@@ -495,7 +495,7 @@ describe('context menus', () => {
     doc.activeElement = tree
     expect(menus.openForElement(tree.dom, { keyboard: true })).toBe(true)
     expect(level(menus)).toMatchObject({ label: 'Object Explorer', active: 0, anchor: { kind: 'below', rect: { left: 18, top: 100, right: 260, bottom: 122 } } })
-    expect(titles(level(menus).items)).toEqual(['Connect…', 'Disconnect', 'Disconnect and Remove from Explorer', 'Environment…', '-', 'New Query', 'Activity Monitor', 'Search Objects…', '-', 'Copy Name', '-', 'Move Up', 'Move Down', '-', 'Refresh'])
+    expect(titles(level(menus).items)).toEqual(['Connect…', 'Disconnect', 'Disconnect and Remove from Explorer', 'Environment…', '-', 'New Query', 'Activity Monitor', 'Search Objects…', 'New Cross-Engine SELECT…', '-', 'Copy Name', '-', 'Move Up', 'Move Down', '-', 'Refresh'])
     expect([row.hasAttribute('data-menu-target'), tree.hasAttribute('data-menu-target'), doc.activeElement]).toEqual([true, false, tree])
     expect(view.scrollTop).toBe(0)
     menus.close('escape')
@@ -544,6 +544,15 @@ describe('context menus', () => {
     menus.openFromEvent(event(one.button))
     fake.fire('scroll', { target: strip.dom })
     expect(menus.ownsKeyboard()).toBe(true)
+    // A pre-open viewport scroll dispatches on `document` on the next frame: ignore it while the viewport has not moved since.
+    const root = Object.assign(new FakeElement(doc, 'html'), { scrollTop: 0, scrollLeft: 240 })
+    Object.assign(doc, { scrollingElement: root.dom })
+    menus.openFromEvent(event(one.button))
+    fake.fire('scroll', { target: doc as unknown as EventTarget })
+    expect(menus.ownsKeyboard()).toBe(true)
+    root.scrollLeft = 280
+    fake.fire('scroll', { target: doc as unknown as EventTarget })
+    expect(menus.ownsKeyboard()).toBe(false)
   })
   it('opens a results grid\'s menu from the keyboard below its active cell, with focus in the grid', () => {
     const { menus, doc, first } = setup()
