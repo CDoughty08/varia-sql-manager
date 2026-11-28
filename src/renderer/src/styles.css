@@ -441,7 +441,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .release-note-intro > p { margin: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); }
 .release-note-intro > .release-note-build { margin-top: var(--varia-space-2); font-size: var(--varia-size-sm); color: var(--varia-descriptionForeground); }
 .release-note-list { display: flex; flex-direction: column; gap: var(--varia-space-5); max-width: 880px; user-select: text; }
-.release-note h3 { margin: 0 0 var(--varia-space-1); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; }
+.release-note h3, .release-note h4 { margin: 0 0 var(--varia-space-1); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; }
+/* An area heading follows Options' in-page group headings: header colour over the dialog separator. */
+.release-note-area + .release-note-area, .release-note + .release-note-area { margin-top: var(--varia-space-4); }
+.release-note-area > .release-note + .release-note { margin-top: var(--varia-space-5); }
+.release-note-area-title { margin: 0 0 var(--varia-space-3); padding-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-dialog-separatorBackground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .release-note p { margin: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
 .go-to-line-dialog { width: min(360px, calc(100vw - 40px)); }
 .go-to-line-dialog label { display: block; font-size: var(--varia-size-xs); color: var(--varia-dialog-labelForeground); margin-bottom: 6px; }

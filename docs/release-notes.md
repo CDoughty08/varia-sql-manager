@@ -26,21 +26,25 @@ records explicitly in `src/shared/releases/catalog.ts`. The same bounded, strict
 `src/shared/releases/schema.ts` produce public GitHub summaries and the published sections of CHANGELOG.md.
 
 Write the benefit, the behavior a user can see and any material prerequisites or limits. Use short titles and plain
-paragraphs. Include relevant limits beside the feature or in **Things to know**. Leave implementation details, commit
+paragraphs. A change may name an optional `area` (such as Google BigQuery or SQL Server Agent) to group a category's
+changes under a subheading: changes without one lead the category, then each area in the order it first appears, in the
+reader and in the exported Markdown. A record without areas reads as a flat list, as earlier releases do. A record has no
+fixed number of changes or file size; its exported release body must fit GitHub's 125,000-character limit. Include relevant limits beside the feature or in **Things to know**. Leave implementation details, commit
 lists, internal refactors and dependency inventories in engineering documentation. Content fields contain no HTML,
 arbitrary links or executable examples. React renders text; no HTML or Markdown renderer is involved in the app.
 
 Feature PRs maintain CHANGELOG.md's **Unreleased** section and affected user docs. At release preparation:
 
 1. Review Unreleased against the behavior that will ship. Curate a new record with the exact package/tag version and
-   release date. Use the schema's added, changed, fixed and limits categories; do not move pending work into an old record.
+   release date. Use the schema's added, changed, fixed and limits categories, with Unreleased's `####` subheadings as
+   areas where they help; do not move pending work into an old record.
 2. Add its explicit import to the bundled catalog. Update the package version as
    [Cutting a release](#cutting-a-release) describes. Clear only the Unreleased items included in this release.
 3. Run `node scripts/release-notes.mjs --changelog`. It preserves Unreleased and the older-history link while regenerating
    published prose and release links from the records. Do not edit generated published sections by hand.
 4. Preview the public body with `node scripts/release-notes.mjs v<version> artifacts/release-notes.md`, review the in-app
    reader, and run `npm run check`. Normal checks load the actual archive through the publishing validator, including
-   each file's version/name match and byte limit, require it to equal the bundled records, check the package version's
+   each file's version/name match and release body length, require it to equal the bundled records, check the package version's
    notes and compare the generated changelog. Publication tests use synthetic records and exercise a subsequent release;
    Electron checks derive installed/history expectations from the archive. A new release does not require editing test
    prose. The publishing command refuses missing, oversized, invalid or mismatched records.
