@@ -81,6 +81,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   // BigQuery before connecting (the dialog's account line and project picker): main injects the credential material.
   'bigquery.account': { ...control, deadlineMs: 30_000, sensitive: true, providers: ['bigquery'] },
   'bigquery.projects': { ...control, deadlineMs: 30_000, sensitive: true, providers: ['bigquery'] },
+  // Connected handle project listing (projects.list, free) for Object Explorer's Star a Project… picker.
+  'bigquery.connectionProjects': { ...metadata, deadlineMs: 30_000, providers: ['bigquery'] },
   // Before every backend stop main makes: idle sessions' ABORT_SESSION jobs in parallel, bounded so a stop never waits long.
   'bigquery.endIdleSessions': { ...control, deadlineMs: 10_000, providers: ['bigquery'] },
   // A saved profile's jobs without a handle: sign in, then cancel, wait for DONE and end each job's session in parallel.
@@ -109,7 +111,7 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   // Load into memory runs like a query, as long as BigQuery takes; Stop is query.cancel.
   'results.remoteQuery': { kind: 'unary', lane: 'query', deadlineMs: 0, backstopMs: () => 0, providers: ['bigquery'] },
   // A commit first waits for SQL Server's log flush; a rollback is bounded inside the backend (closing the session rolls back too).
-  // A commit covers a queued COMMIT and the session's end inside the backend's budgets; every other close (decision 54)
+  // A commit covers a queued COMMIT and the session's end inside the backend's budgets; every other close
   // allows one BigQuery ABORT_SESSION job and its poll. The deadline cannot see the provider.
   'query.session.close': { ...control, ...both, deadlineMs: params => params.transaction === 'commit' ? 60_000 : 30_000 },
   // One SELECT @@TRANCOUNT in an idle session (a busy one answers at once); a prompt waits on it, so it is short.
@@ -154,6 +156,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   // A build reads every database (each within its own 120 s budget) and only Stop (varia:explorer-cancel), a newer build or a
   // disconnect ends it; a search answers its own 5 s budget as a partial value.
   'explorer.index': { kind: 'unary', lane: 'explorer', deadlineMs: 0, ...both },
+  // Reads the index's counters only: what a stopped build kept, since its CANCELLED answer carries no status.
+  'explorer.indexStatus': { kind: 'unary', lane: 'explorer', deadlineMs: 5_000, ...both },
   'explorer.search': { kind: 'unary', lane: 'explorer', deadlineMs: 15_000, ...both },
   // The backend answers its own 15 s budget (peekLimits.budgetMs) as a TIMEOUT value, inside this deadline.
   'explorer.peek': { kind: 'unary', lane: 'explorer', deadlineMs: 30_000 },
@@ -201,10 +205,16 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'agent.counterValues': { kind: 'unary', lane: 'metadata', deadlineMs: 45_000 },
   'agent.errorLogs': { kind: 'unary', lane: 'metadata', deadlineMs: 45_000 },
   'language.parse': { kind: 'unary', lane: 'metadata', deadlineMs: 15_000 },
-  // In-memory reads of the index: completion asks as the user types, so a lookup never waits long.
-  'language.lookup': { kind: 'unary', lane: 'metadata', deadlineMs: 10_000, providers: ['bigquery'] },
+  // In-memory reads of the Search Objects index (both BigQuery and SQL Server): completion, hover and lazy preview drawers never wait long.
+  'language.lookup': { kind: 'unary', lane: 'metadata', deadlineMs: 10_000, ...both },
+  // Free on-demand REST tables.get / routines.get hydration into the in-memory index, rate-limited per principal.
+  'language.hydrate': { kind: 'unary', lane: 'metadata', deadlineMs: 15_000, providers: ['bigquery'] },
   // Help › Clear Entra ID Token Cache: empties memory only, at once.
   'entra.cache.clear': control,
+  // The saved index's folder, key and limit, from main as each backend becomes ready: it checks them and queues a sweep.
+  'explorer.indexStore.configure': { ...control, ...both, sensitive: true },
+  // Clear Saved Search Indexes: deletes the store's files, a few thousand at most, off the frame loop.
+  'explorer.indexStore.clear': { ...control, ...both, deadlineMs: 60_000 },
   // No deadline and no backstop: only CANCEL, a disconnect, a loss or the source ending ends it.
   // Both engines: each source names its own (src/shared/live/catalog.ts), which main (optionsAllow) and the backend check.
   'live.subscribe': { kind: 'stream', lane: 'live', deadlineMs: 0, creditedEvents: true, ...both },
@@ -214,7 +224,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
 }
 
 /** Methods only main sends, on its own behalf: no renderer schema (requestSchemas) or port schema accepts them. */
-export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.clear', 'results.setMemoryLimit', 'debug.results.synthesize', 'bigquery.endIdleSessions', 'bigquery.cancelJobs'] as const satisfies readonly BackendMethod[]
+export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.clear', 'results.setMemoryLimit', 'debug.results.synthesize', 'bigquery.endIdleSessions', 'bigquery.cancelJobs',
+  'explorer.indexStore.configure', 'explorer.indexStore.clear'] as const satisfies readonly BackendMethod[]
 
 /** Every method main may call; a backend whose HELLO lacks one of them is from a different build. `debug.*` methods
  *  exist only in a backend started with test hooks, so HELLO need not list them. */
@@ -255,7 +266,7 @@ export function optionsAllow(method: BackendMethod, provider: ProviderId | undef
   if (method !== 'query.execute') return true
   const options = params as Partial<BackendMethods['query.execute']['params']>
   if (provider === 'bigquery') return !options.stopOnError && !options.includeActualPlan && !options.includeLivePlan && !options.includeClientStatistics
-  return options.dataset === undefined && options.maximumBytesBilled === undefined && options.prices === undefined && options.preview === undefined && options.residence === undefined && options.windowCacheMiB === undefined
+  return options.dataset === undefined && options.noDefaultDataset === undefined && options.maximumBytesBilled === undefined && options.prices === undefined && options.preview === undefined && options.residence === undefined && options.windowCacheMiB === undefined
 }
 
 /** The header deadline and main's backstop for one request, in ms (0 = none). */

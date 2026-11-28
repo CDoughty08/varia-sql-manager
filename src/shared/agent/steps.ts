@@ -5,6 +5,7 @@
 // stand. No React here.
 import { z } from 'zod'
 import { agentLimits, stepActions, stepFlagMask, stepFlags, subsystems } from './catalog.ts'
+import { flowChecks } from './flow.ts'
 
 /** sysjobsteps.on_success_action / on_fail_action: quit reporting success, quit reporting failure, go to the next step, go to a step. */
 export type StepAction = 1 | 2 | 3 | 4
@@ -99,11 +100,14 @@ export function stepDraftOf(step: AgentJobStepRecord): AgentStepDraft {
     ...step.commandTruncated ? { truncated: true } : {}
   }
 }
-/** The described steps as the draft opens with them; the Start step is the job's start_step_id when it names a step, else the first. */
-export function initialStepsDraft(steps: readonly AgentJobStepRecord[], startStepId: number | undefined): AgentStepsDraft {
+/**
+ * The described steps as the draft opens with them; the Start step is the job's start_step_id when it names a step, else the first. A job
+ * with more steps than Varia reads (`truncated`) keeps a start past them: no step read is its Start, in List and Flow alike.
+ */
+export function initialStepsDraft(steps: readonly AgentJobStepRecord[], startStepId: number | undefined, truncated = false): AgentStepsDraft {
   const drafted = [...steps].sort((a, b) => a.id - b.id).map(stepDraftOf)
-  const start = drafted.find(step => step.from === startStepId) ?? drafted[0]
-  return { steps: drafted, ...start ? { startKey: start.key } : {} }
+  const start = drafted.find(step => step.from === startStepId)?.key ?? (truncated && startStepId !== undefined ? keyOf(startStepId) : drafted[0]?.key)
+  return { steps: drafted, ...start ? { startKey: start } : {} }
 }
 
 // --- Operations on the draft --------------------------------------------------------------------------------------------
@@ -125,10 +129,17 @@ export function newStepDraft(steps: readonly AgentStepDraft[], subsystem = 'TSQL
     onSuccess: 3, onFail: 2, retryAttempts: 0, retryInterval: 0, outputFileName: '', flags: 0, cmdexecSuccessCode: 0, proxyId: 0, server: '', osRunPriority: 0
   }
 }
-/** Adds `step` at `index` (the end by default); the first step becomes the Start step. The previous last step's "next step" now reaches it. */
+/**
+ * Adds `step` at `index` (the end by default); the first step becomes the Start step. A step added last that would go to the next step
+ * quits reporting success instead: Agent fails every run whose last step goes to the next step ("JobManager tried to run a non-existent
+ * step"), even when it succeeds. The step it follows then goes to it, when that step is new in this draft and quits reporting success (as
+ * an earlier add left it), so a job built step by step runs through; a step read from the job keeps its action.
+ */
 export function addStep(draft: AgentStepsDraft, step: AgentStepDraft, index = draft.steps.length): AgentStepsDraft {
-  const steps = [...draft.steps]
-  steps.splice(Math.max(0, Math.min(index, steps.length)), 0, step)
+  const at = Math.max(0, Math.min(index, draft.steps.length))
+  const last = at === draft.steps.length
+  const steps = draft.steps.map((item, position) => last && position === at - 1 && item.from === undefined && item.onSuccess === 1 ? { ...item, onSuccess: 3 as const } : item)
+  steps.splice(at, 0, last && step.onSuccess === 3 ? { ...step, onSuccess: 1 } : step)
   return { steps, startKey: draft.startKey ?? step.key }
 }
 /** Moves the step `key` to `index` (its position after the move). Go-to targets are keys, so they follow; the Start step stays the same step. */
@@ -237,7 +248,8 @@ export function stepTargetShort(draft: AgentStepsDraft, step: AgentStepDraft, wh
   const code = which === 'success' ? step.onSuccess : step.onFail, target = which === 'success' ? step.onSuccessTarget : step.onFailTarget
   if (code === 1) return 'Quit, success'
   if (code === 2) return 'Quit, failure'
-  if (code === 3) return draft.steps[draft.steps.length - 1]?.key === step.key ? 'Next step (none: quits)' : 'Next step'
+  // Agent fails the job when the last step goes to the next step, whatever the step's outcome.
+  if (code === 3) return draft.steps[draft.steps.length - 1]?.key === step.key ? 'Next step (none: the job fails)' : 'Next step'
   const at = target ? draft.steps.findIndex(item => item.key === target) : -1
   return at >= 0 ? `Step ${at + 1}` : `Step ${target ? describedId(target) ?? '?' : '?'} (missing)`
 }
@@ -290,7 +302,7 @@ const listed = (numbers: readonly number[]) => numbers.length < 2 ? numbers.join
 
 // --- Problems: on the step, its field, the Steps tab and the header; only what msdb would refuse outright is an error -------
 
-export type AgentStepField = 'name' | 'type' | 'command' | 'database' | 'runAs' | 'onSuccess' | 'onFail' | 'output' | 'runAsUser' | 'package' | 'server'
+export type AgentStepField = 'flow' | 'name' | 'type' | 'command' | 'database' | 'runAs' | 'onSuccess' | 'onFail' | 'output' | 'runAsUser' | 'package' | 'server'
 export interface AgentStepProblem { readonly key: string; readonly field: AgentStepField; readonly severity: 'error' | 'warning'; readonly message: string }
 export interface AgentStepContext {
   readonly sysadmin: boolean
@@ -303,7 +315,7 @@ export interface AgentStepContext {
   readonly original?: AgentStepsDraft
 }
 /** The steps' problems. Errors (Save cannot send them): a missing, duplicate or reserved name, a go-to to itself, a too long command or path.
- *  Warnings: a target that no longer exists, a proxy not active for the type, an output file or run-as user only sysadmin may set, SSIS. */
+ *  Warnings: a target that no longer exists, a proxy not active for the type, an output file or run-as user only sysadmin may set, SSIS, and the flow checks (a step that never runs, a loop, a last step that goes to the next step). */
 export function agentStepProblems(draft: AgentStepsDraft, context: AgentStepContext): AgentStepProblem[] {
   const problems: AgentStepProblem[] = []
   const names = new Map<string, number>()
@@ -349,6 +361,8 @@ export function agentStepProblems(draft: AgentStepsDraft, context: AgentStepCont
     for (const message of context.ssis?.get(step.key) ?? []) push('package', 'warning', message)
   }
   if (saved && draft.steps.length > agentLimits.stepsPerJob) problems.push({ key: draft.steps[agentLimits.stepsPerJob]!.key, field: 'name', severity: 'error', message: stepText.tooMany })
+  // The flow checks (docs/agent-ui-rethink.md › Flow view): warnings in List and Flow alike, never a block on Save.
+  for (const check of flowChecks(draft)) problems.push({ key: check.key, field: check.field, severity: 'warning', message: `${check.title}. ${check.detail}` })
   if (saved && commandChars > agentLimits.stepCommandTotalChars) problems.push({ key: draft.steps[0]?.key ?? '', field: 'command', severity: 'error', message: `The steps' commands hold at most ${agentLimits.stepCommandTotalChars.toLocaleString('en-US')} characters together.` })
   return problems
 }

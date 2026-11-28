@@ -107,7 +107,7 @@ export type CancelReason = typeof cancelReasons[keyof typeof cancelReasons]
 export const errorCodes = [
   // Backend, existing in v1.
   'INVALID_REQUEST', 'INVALID_PARAMS', 'METHOD_NOT_FOUND', 'BUSY', 'CANCELLED', 'SQL_ERROR', 'SMO_ERROR', 'BACKEND_ERROR',
-  'NOT_CONNECTED', 'NOT_FOUND', 'DUPLICATE_QUERY', 'SESSION_BUSY', 'SESSION_LOST', 'SESSION_CLOSED', 'SESSION_TARGET',
+  'NOT_CONNECTED', 'NOT_FOUND', 'NOT_READY', 'DUPLICATE_QUERY', 'SESSION_BUSY', 'SESSION_LOST', 'SESSION_CLOSED', 'SESSION_TARGET',
   'SESSION_LIMIT', 'AUTH_UNSUPPORTED', 'INVALID_SCRIPT',
   // Backend: integrated authentication on Linux and macOS without a usable Kerberos ticket (AUTH_UNSUPPORTED: no GSSAPI library).
   'AUTH_KERBEROS',
@@ -123,7 +123,7 @@ export const errorCodes = [
   // Backend: Preview Rows of a BigQuery table with row access policies, which tabledata.list cannot apply (docs/bigquery.md).
   'ROW_ACCESS',
   // Backend: a BigQuery commit or rollback close on a session whose job is still running (or, for a commit, a cancelled
-  // job not yet DONE); the tab stays (decision 54).
+  // job not yet DONE); the tab stays, so its transaction is never lost unasked.
   'JOB_RUNNING',
   // Backend: Leave it running asked of a session whose job finished meanwhile with its transaction still open; the tab
   // asks about the transaction instead (docs/bigquery.md, Re-attaching to jobs).

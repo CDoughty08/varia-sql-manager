@@ -125,9 +125,28 @@ describe('the step save planner', () => {
     let draft = addStep({ steps: [] }, first)
     draft = addStep(draft, newStepDraft(draft.steps, 'CmdExec'))
     expect(draft.steps.map(item => item.name)).toEqual(['Step 1', 'Step 2'])
-    expect(planAgentSteps(undefined, draft, undefined)).toEqual({ writes: [expect.objectContaining({ id: 1, onSuccessAction: 3 }), expect.objectContaining({ id: 2, subsystem: 'CmdExec', databaseName: '' })] })
+    expect(planAgentSteps(undefined, draft, undefined)).toEqual({ writes: [expect.objectContaining({ id: 1, onSuccessAction: 3 }), expect.objectContaining({ id: 2, subsystem: 'CmdExec', databaseName: '', onSuccessAction: 1 })] })
     expect(planAgentSteps(undefined, { ...draft, startKey: draft.steps[1]!.key }, undefined)).toMatchObject({ startStepId: 2 })
     expect(planAgentSteps(undefined, { steps: [] }, undefined)).toBeUndefined()
+  })
+  it('gives a step added last Quit reporting success, and the new step it follows Go to the next step, so the job never runs past its end', () => {
+    // Agent fails every run whose last step goes to the next step ("JobManager tried to run a non-existent step"), even when it succeeds.
+    const one = addStep({ steps: [] }, newStepDraft([]))
+    expect(one.steps.map(item => item.onSuccess)).toEqual([1])
+    const two = addStep(one, newStepDraft(one.steps))
+    expect(two.steps.map(item => item.onSuccess)).toEqual([3, 1])
+    expect(stepTargetShort(two, two.steps[1]!, 'success')).toBe('Quit, success')
+    // A step chosen to go somewhere else keeps it.
+    const failed = { ...two, steps: two.steps.map((item, at) => at === 1 ? { ...item, onSuccess: 2 as const } : item) }
+    expect(addStep(failed, newStepDraft(failed.steps)).steps.map(item => item.onSuccess)).toEqual([3, 2, 1])
+    // A step read from the job keeps its action; one inserted before the end goes to the next step.
+    const read = opened()
+    const lastRead = read.steps[read.steps.length - 1]!
+    const appended = addStep({ ...read, steps: read.steps.map(item => item.key === lastRead.key ? { ...item, onSuccess: 1 as const } : item) }, newStepDraft(read.steps))
+    expect(appended.steps.slice(-2).map(item => item.onSuccess)).toEqual([1, 1])
+    expect(addStep(read, newStepDraft(read.steps), 1).steps[1]).toMatchObject({ onSuccess: 3 })
+    const lone = { ...newStepDraft([]), onSuccess: 3 as const }
+    expect(stepTargetShort({ steps: [lone] }, lone, 'success')).toBe('Next step (none: the job fails)')
   })
   it('checks a save is in the planner\'s shape, and the job save stays under 255 calls at the caps', () => {
     const swap = plan(moveStep(opened(), 's4', 0))!
@@ -170,7 +189,7 @@ describe('the steps draft', () => {
   })
   it('holds limits on what a save writes only when the steps are saved, and never saves a command the describe cut', () => {
     const long = 'x'.repeat(agentLimits.stepCommandChars + 1)
-    const read = [...described.slice(0, 3), step(4, 'Notify', { command: long.slice(0, agentLimits.stepCommandChars), commandTruncated: true })]
+    const read = [...described.slice(0, 3), step(4, 'Notify', { command: long.slice(0, agentLimits.stepCommandChars), commandTruncated: true, onSuccessAction: 2 })]
     const original = initialStepsDraft(read, 1)
     expect(original.steps[3]).toMatchObject({ truncated: true })
     // Untouched, the cut step only warns, so the job's other settings still save.
@@ -179,9 +198,10 @@ describe('the steps draft', () => {
     expect(agentStepProblems(edited, { sysadmin: true, original }).filter(problem => problem.severity === 'error').map(problem => [problem.key, problem.message]))
       .toEqual([['s4', stepText.truncatedSave]])
     // A step over stepCommandChars written in SSMS blocks only a save that sends the steps.
-    const big = initialStepsDraft([...described.slice(0, 3), step(4, 'Notify', { command: long })], 1)
+    const big = initialStepsDraft([...described.slice(0, 3), step(4, 'Notify', { command: long, onSuccessAction: 2 })], 1)
     expect(agentStepProblems(big, { sysadmin: true, original: big })).toEqual([])
-    expect(agentStepProblems({ ...big, startKey: 's2' }, { sysadmin: true, original: big }).map(problem => problem.field)).toEqual(['command'])
+    // Step 1 then never runs (a flow check); the cut command is the only error.
+    expect(agentStepProblems({ ...big, startKey: 's2' }, { sysadmin: true, original: big }).map(problem => problem.field)).toEqual(['command', 'flow'])
   })
   it('drops a proxy when a step becomes T-SQL, which msdb refuses (14517)', () => {
     const cmd = { ...newStepDraft([], 'CmdExec'), proxyId: 5 }
@@ -479,7 +499,7 @@ describe('the step problems of what msdb already holds', () => {
     expect(agentStepProblems(edited, { sysadmin: true, original: draft }).map(item => item.message)).toContain(stepText.retriesPast)
   })
   it('refuses a save with a success exit code past int32 or a NUL character', () => {
-    const draft = initialStepsDraft([step(1, 'One')], 1)
+    const draft = initialStepsDraft([step(1, 'One', { onSuccessAction: 1 })], 1)
     const past = { ...draft, steps: [{ ...draft.steps[0]!, cmdexecSuccessCode: 2_147_483_648 }] }
     expect(agentStepProblems(past, context(draft)).map(item => item.message)).toContain(stepText.exitCodePast)
     const nul = { ...draft, steps: [{ ...draft.steps[0]!, command: 'SELECT 1\u0000' }] }

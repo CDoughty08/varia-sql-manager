@@ -8,8 +8,8 @@ namespace Varia.Backend.BigQuery;
 /// KeyFile is that opaque reference: the backend never sees a path, only what main read.
 /// </summary>
 internal sealed record BigQueryConnectOptions(string Provider, string Project, string Authentication,
-    string? Location = null, string? Dataset = null, IReadOnlyList<string>? ExtraProjects = null, string? KeyFile = null,
-    string? ImpersonateServiceAccount = null, long? MaximumBytesBilled = null, bool? CostPrompt = null, string? DisplayName = null, string? Color = null,
+    string? Location = null, string? Dataset = null, string? KeyFile = null,
+    string? ImpersonateServiceAccount = null, long? MaximumBytesBilled = null, bool? CostPrompt = null, int? CostThreshold = null, string? DisplayName = null, string? Color = null,
     string? Environment = null, bool NonInteractive = false, BigQueryCredentialMaterial? Credential = null);
 
 /// <summary>
@@ -29,6 +29,9 @@ internal sealed record BigQueryCredentialArgs(string Authentication, string? Key
 internal sealed record BigQueryProjectsArgs(string Authentication, string? KeyFile = null, string? ImpersonateServiceAccount = null,
     BigQueryCredentialMaterial? Credential = null, string? PageToken = null);
 
+/// <summary>bigquery.connectionProjects' parameters: a live BigQuery connection handle and optional page token.</summary>
+internal sealed record BigQueryConnectionProjectsArgs(string ConnectionId, string? PageToken = null);
+
 /// <summary>The dialog's account line: the account the credential signs in as (an email, or a federated subject), what kind
 /// of account it is, and the service account it impersonates, if any.</summary>
 internal sealed record BigQueryAccount(string Kind, string Account, string? Impersonated = null);
@@ -44,8 +47,10 @@ internal static partial class BigQueryLimits
     public const int Project = 128;
     public const int Dataset = 1024;
     public const int Location = 64;
-    public const int ExtraProjects = 16;
+    public const int StarredProjects = 200;
     public const int ServiceAccount = 254;
+    /// <summary>A connection's own cost-prompt threshold, in whole GiB (src/shared/connections.ts, bigQueryLimits).</summary>
+    public const int CostThresholdGiB = 1_048_576;
     public const int DisplayName = 128;
     /// <summary>A key or federation configuration file main reads: at most 64 KiB (docs/bigquery.md, Authentication).</summary>
     public const int CredentialBytes = 64 * 1024;
@@ -97,8 +102,9 @@ internal static partial class BigQueryLimits
         if (!IsProject(options.Project)) Invalid("Enter a Google Cloud project id.");
         if (options.Location is { } location && (location.Length is 0 or > Location || !LocationId().IsMatch(location))) Invalid("The location is not valid.");
         if (options.Dataset is { } dataset && (dataset.Length is 0 or > Dataset || !DatasetId().IsMatch(dataset))) Invalid("A dataset name has only letters, numbers and underscores.");
-        if (options.ExtraProjects is { } extra && (extra.Count > ExtraProjects || extra.Any(project => !IsProject(project)))) Invalid("Extra projects must be at most 16 project ids.");
         if (options.MaximumBytesBilled is < 1 or > MaxSafeInteger) Invalid("Maximum bytes billed is outside its supported range.");
+        // The renderer's prompt threshold in whole GiB (0: Options'); the backend never reads it, only bounds it.
+        if (options.CostThreshold is < 0 or > CostThresholdGiB) Invalid("The cost threshold is outside its supported range.");
         if (options.DisplayName is { Length: > DisplayName }) Invalid("Display name exceeds its supported length.");
         if (options.Color is { } color && !Color().IsMatch(color)) Invalid("The color is not valid.");
         if (options.Environment is { } environment && !ConnectionSettings.IsEnvironmentLabel(environment))
@@ -124,7 +130,7 @@ internal sealed record BigQueryJobSummary(string Project, string JobId, string? 
 /// or the text Execute is about to run) and the tab's default dataset; or, instead of text, Remote: a results.remoteQuery request
 /// whose query is estimated (docs/bigquery.md, Sort and filter in BigQuery). SessionId is the tab's (query.execute's sessionId):
 /// when the tab already has a BigQuery session the text is dry-run in it, so temp tables and variables resolve; none is created.</summary>
-internal sealed record BigQueryDryRunArgs(string ConnectionId, string? Sql = null, string? Dataset = null, RemoteDryRunArgs? Remote = null, string? SessionId = null);
+internal sealed record BigQueryDryRunArgs(string ConnectionId, string? Sql = null, string? Dataset = null, RemoteDryRunArgs? Remote = null, string? SessionId = null, bool NoDefaultDataset = false);
 
 /// <summary>A results.remoteQuery request (view, distinct, sample or rerun) to estimate, without its query ID; the answer says
 /// whether running it would fall back to the original query (BigQueryDryRunResult.Fallback).</summary>
@@ -231,7 +237,7 @@ internal sealed record BigQueryProperties(
 /// <summary>
 /// query.attach (docs/bigquery.md, Re-attaching to jobs): re-attaches the tab <c>SessionId</c> to a job a previous run (or
 /// backend) started, by its id, location and project. AdoptSession takes over the BigQuery session the job ran in, starting
-/// its transaction state from <c>Transaction</c> (the job record's, decision 54); Detached only holds the session's queue
+/// its transaction state from <c>Transaction</c> (the job record's); Detached only holds the session's queue
 /// until the job is DONE and reads no results. JobKey is the tab's job key, which main ties the job's record to.
 /// </summary>
 internal sealed record BigQueryAttachArgs(string ConnectionId, string SessionId, string QueryId, string JobKey, string JobId, string Project, string? Location = null,

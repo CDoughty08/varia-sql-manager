@@ -13,10 +13,10 @@ import { readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const id = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, '0')}`
 const principal = { provider: 'bigquery' as const, project: 'varia-alpha', principal: 'bigquery:user:ada@example.com' }
-const target = (): PersistedConnectionTarget => ({ id: id(1), options: { provider: 'bigquery', project: 'varia-alpha', dataset: 'sales', extraProjects: ['varia-beta'], authentication: 'gcloud' },
+const target = (): PersistedConnectionTarget => ({ id: id(1), options: { provider: 'bigquery', project: 'varia-alpha', dataset: 'sales', authentication: 'gcloud' },
   details: { autoReconnect: 'inherit', environment: 'Production' }, inExplorer: true, resumeWanted: true, expectedPrincipal: principal })
 
-describe('BigQuery connections in the workbench (BQ-2)', () => {
+describe('BigQuery connections in the workbench', () => {
   // The comma commands read GoogleSQL by its own tokens (editing-commands.test.ts runs them). A command that targets a SQL Server
   // object still edits the bound GoogleSQL model by GoogleSQL's rules, so both stay enabled in either engine's query.
   it('offers Move Commas in a GoogleSQL query, from its own tab or a command that targets a SQL Server object', () => {
@@ -73,7 +73,7 @@ describe('BigQuery connections in the workbench (BQ-2)', () => {
         await binding.scheduler.whenIdle()
         expect(value.api.connect).toHaveBeenCalledTimes(1)
         const [options, context] = value.api.connect.mock.calls[0]!
-        expect(options).toEqual({ provider: 'bigquery', project: 'varia-alpha', dataset: 'sales', extraProjects: ['varia-beta'], authentication: 'gcloud', environment: 'Production' })
+        expect(options).toEqual({ provider: 'bigquery', project: 'varia-alpha', dataset: 'sales', authentication: 'gcloud', environment: 'Production' })
         expect(context).toMatchObject({ mode: 'background', targetId: id(1), expectedPrincipal: principal })
         expect(value.connections.get(id(1))).toMatchObject({ id: id(50), server: 'varia-alpha', login: 'ada@example.com' })
         expect(value.connections.isLive(id(50))).toBe(true)
@@ -87,7 +87,7 @@ describe('BigQuery connections in the workbench (BQ-2)', () => {
     try {
       value.connectionTargets.restore({ version: 1, targets: [target()] })
       value.api.push(readyBackend(1))
-      const profile = { id: id(300), favorite: false, autoReconnect: 'on' as const, options: { provider: 'bigquery' as const, project: 'varia-alpha', dataset: 'sales', extraProjects: ['varia-beta'], authentication: 'gcloud' as const, environment: 'Production' } }
+      const profile = { id: id(300), favorite: false, autoReconnect: 'on' as const, options: { provider: 'bigquery' as const, project: 'varia-alpha', dataset: 'sales', authentication: 'gcloud' as const, environment: 'Production' } }
       const loadConnectionLibrary = vi.fn<VariaApi['loadConnectionLibrary']>(async () => ({ ok: true, value: { bigQuery: { profiles: [profile] } } }) as unknown as Awaited<ReturnType<VariaApi['loadConnectionLibrary']>>)
       const api = Object.assign(value.api, { loadConnectionLibrary }) as typeof value.api & Pick<VariaApi, 'loadConnectionLibrary'>
       value.api.connect.mockImplementation(async (_options, context) => ({ ok: true, value: { id: id(50), targetId: context!.targetId, generation: 1, server: 'varia-alpha', database: 'sales', serverVersion: 'BigQuery', login: 'ada@example.com', providerId: 'bigquery', authentication: { principal } } }))
@@ -104,6 +104,29 @@ describe('BigQuery connections in the workbench (BQ-2)', () => {
       loadConnectionLibrary.mockResolvedValueOnce({ ok: false, error: 'Unreadable.' })
       expect(await connectBigQueryProfile(deps, id(300))).toEqual({ ok: false, error: 'Unreadable.' })
       expect(value.api.connect).toHaveBeenCalledTimes(1)
+    } finally { value.dispose() }
+  })
+
+  it('waits for an unrelated document operation to finish before accepting a saved BigQuery profile connect', async () => {
+    const value = workbenchFixture()
+    try {
+      value.connectionTargets.restore({ version: 1, targets: [target()] })
+      value.api.push(readyBackend(1))
+      const profile = { id: id(300), favorite: false, autoReconnect: 'on' as const, options: { provider: 'bigquery' as const, project: 'varia-alpha', dataset: 'sales', authentication: 'gcloud' as const } }
+      const loadConnectionLibrary = vi.fn<VariaApi['loadConnectionLibrary']>(async () => ({ ok: true, value: { bigQuery: { profiles: [profile] } } }) as unknown as Awaited<ReturnType<VariaApi['loadConnectionLibrary']>>)
+      const api = Object.assign(value.api, { loadConnectionLibrary }) as typeof value.api & Pick<VariaApi, 'loadConnectionLibrary'>
+      let finishDocTask!: () => void
+      const docTask = value.documents.runTask(() => new Promise<void>(resolve => { finishDocTask = resolve }))
+      value.api.connect.mockImplementation(async (_options, context) => ({ ok: true, value: { id: id(50), targetId: context!.targetId, generation: 1, server: 'varia-alpha', database: 'sales', serverVersion: 'BigQuery', login: 'ada@example.com', providerId: 'bigquery', authentication: { principal } } }))
+      const signal = new AbortController().signal, deps = { ...value, api, signal }
+      const connecting = connectBigQueryProfile(deps, id(300))
+      await vi.waitFor(() => expect(value.api.connect).toHaveBeenCalledTimes(1))
+      expect(value.api.cancelConnectionRequests).not.toHaveBeenCalled()
+      finishDocTask()
+      await docTask
+      expect(await connecting).toEqual({ ok: true, connectionId: id(50) })
+      expect(value.api.cancelConnectionRequests).not.toHaveBeenCalled()
+      expect(value.connections.isLive(id(50))).toBe(true)
     } finally { value.dispose() }
   })
 
@@ -143,16 +166,17 @@ describe('BigQuery connections in the workbench (BQ-2)', () => {
     } finally { value.dispose() }
   })
 
-  it('attaches a waiting query to a BigQuery connection made from Execute without running it', async () => {
+  it('runs a waiting query on the BigQuery connection its Execute made, as a SQL Server one runs', async () => {
     const connection = { id: id(61), targetId: id(2), generation: 1, providerId: 'bigquery', options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' } }
     const execute = vi.fn(async () => {})
     await executePendingQuery({
       tabId: 'tab', opened: { id: id(61), targetId: id(2), generation: 1, bindingRevision: 1 } as never,
       connections: { get: () => connection, isLive: () => true, bindingRevision: () => 1 } as never,
       documents: { get: () => ({ kind: 'sql', connectionId: id(61), targetId: id(2), attachWanted: true }), getSnapshot: () => ({ busy: false }) } as never,
-      targets: { changeConnection: vi.fn() } as never, queries: { isRunning: () => false, execute } as never
+      targets: { changeConnection: vi.fn() } as never, queries: { isRunning: () => false, execute, holdsUnattachedJobs: () => false } as never
     })
-    expect(execute).not.toHaveBeenCalled()
+    // Execute itself asks for the estimate and the cost prompt (tests/queries.test.ts, BigQuery cost gate).
+    expect(execute).toHaveBeenCalledExactlyOnceWith('tab')
   })
 
   it('opens a new query on BigQuery with no default dataset, and never opens the SSMS T-SQL shortcuts there', async () => {

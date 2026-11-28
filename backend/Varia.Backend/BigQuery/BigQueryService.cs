@@ -322,20 +322,46 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
             var request = client.Service.Projects.List();
             request.MaxResults = BigQueryLimits.ProjectsPerPage;
             request.PageToken = args.PageToken;
-            var page = await request.ExecuteAsync(budget.Token);
-            var projects = new List<BigQueryProject>();
-            foreach (var project in page.Projects ?? [])
-            {
-                // The emulator names a project only by its id; Google fills projectReference too.
-                var id = project.ProjectReference?.ProjectId ?? project.Id;
-                if (!BigQueryLimits.IsProject(id) || projects.Count >= BigQueryLimits.ProjectsPerPage) continue;
-                var name = project.FriendlyName is { Length: > 0 } friendly ? BigQueryIdentity.Account(friendly) : null;
-                projects.Add(new(id!, name is { Length: > BigQueryLimits.FriendlyName } ? name[..BigQueryLimits.FriendlyName] : name));
-            }
-            var next = page.NextPageToken is { Length: > 0 and <= BigQueryLimits.PageToken } value && !value.Any(char.IsControl) ? value : null;
-            return new(projects, next);
+            return MapProjectList(await request.ExecuteAsync(budget.Token));
         }
         catch (Exception error) { throw BigQueryErrors.Map(error, kind: KindOf(args.Authentication), token: token); }
+    }
+
+    /// <summary>bigquery.connectionProjects: one page of projects.list on a live connection handle through the principal's limiter.</summary>
+    public async Task<BigQueryProjectList> ConnectionProjectsAsync(BigQueryConnectionProjectsArgs args, CancellationToken token)
+    {
+        if (!Guid.TryParse(args.ConnectionId, out _)) throw new RequestException("INVALID_PARAMS", "Invalid connection id.");
+        BigQueryLimits.CheckPageToken(args.PageToken);
+        var connection = Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(PreConnectLimit);
+        try
+        {
+            var page = await MetadataAsync(connection, BqMethod.ProjectsList, t =>
+            {
+                var request = connection.Client.Service.Projects.List();
+                request.MaxResults = BigQueryLimits.ProjectsPerPage;
+                request.PageToken = args.PageToken;
+                return request.ExecuteAsync(t);
+            }, budget.Token);
+            return MapProjectList(page);
+        }
+        catch (Exception error) { throw BigQueryErrors.Map(error, kind: KindOf(connection.Options.Authentication), token: token); }
+    }
+
+    static BigQueryProjectList MapProjectList(ProjectList page)
+    {
+        var projects = new List<BigQueryProject>();
+        foreach (var project in page.Projects ?? [])
+        {
+            // The emulator names a project only by its id; Google fills projectReference too.
+            var id = project.ProjectReference?.ProjectId ?? project.Id;
+            if (!BigQueryLimits.IsProject(id) || projects.Count >= BigQueryLimits.ProjectsPerPage) continue;
+            var name = project.FriendlyName is { Length: > 0 } friendly ? BigQueryIdentity.Account(friendly) : null;
+            projects.Add(new(id!, name is { Length: > BigQueryLimits.FriendlyName } ? name[..BigQueryLimits.FriendlyName] : name));
+        }
+        var next = page.NextPageToken is { Length: > 0 and <= BigQueryLimits.PageToken } value && !value.Any(char.IsControl) ? value : null;
+        return new(projects, next);
     }
 
     /// <summary>Resolves the credential main read and pins its identity. Emulator mode signs nothing.</summary>
@@ -430,6 +456,8 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
     public async Task<BigQueryDryRunResult> DryRunQueryAsync(BigQueryDryRunArgs args, CancellationToken token)
     {
         if (string.IsNullOrWhiteSpace(args.Sql) || args.Sql.Length > MaxDryRunCharacters) throw new RequestException("INVALID_PARAMS", "The query text is empty or too long.");
+        if (args.NoDefaultDataset && args.Dataset is not null)
+            throw new RequestException("INVALID_PARAMS", "A dry run cannot name both a dataset and no default dataset.");
         if (args.Dataset is { } dataset && (dataset.Length is 0 or > BigQueryLimits.Dataset || !BigQueryLimits.DatasetId().IsMatch(dataset)))
             throw new RequestException("INVALID_PARAMS", "A dataset name has only letters, numbers and underscores.");
         if (args.SessionId is { } tab && (tab.Length > 36 || !Guid.TryParseExact(tab, "D", out _))) throw new RequestException("INVALID_PARAMS", "The session id is not valid.");
@@ -437,7 +465,7 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         // The tab's session when it already has one on this handle: read, never created (an estimate starts no session). A dry
         // run is not a job, so it does not wait in the session's queue.
         (string Id, string? Location)? session = args.SessionId is { } sessionId && FindSession(sessionId) is { Id: { } id } held && held.Connection == connection ? (id, held.Location) : null;
-        var estimate = await EstimateAsync(connection, args.Sql, token, args.Dataset ?? connection.Options.Dataset, session: session);
+        var estimate = await EstimateAsync(connection, args.Sql, token, args.NoDefaultDataset ? null : args.Dataset ?? connection.Options.Dataset, session: session);
         return new(estimate.BytesProcessed, estimate.Incomplete, estimate.StatementType, estimate.Faked);
     }
 

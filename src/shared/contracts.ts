@@ -4,7 +4,7 @@ import type { EstimatedPlanRequest, EstimatedPlanResult } from './estimated-plan
 import type { ConnectContext, ConnectionEnvironmentInput, ConnectionLibraryView, ConnectionProfileInput, ConnectionSaveView, SecretStorageState } from './connections'
 import type { ConnectionAuthentication, ConnectionFailureReason } from './connection-targets'
 import type { ConnectionBindingsChanged } from './connection-bindings'
-import type { BigQueryLibraryView, BigQueryProfileInput, PickedKeyFile } from './bigquery-connections'
+import type { BigQueryLibraryView, BigQueryProfileInput, BigQueryStarProjectInput, BigQueryStarredProjectsView, PickedKeyFile } from './bigquery-connections'
 import type { StepScriptSubsystem } from './agent/step-file'
 import type { BigQueryDryRunRequest, BigQueryDryRunResult } from './bigquery/dry-run'
 import type { ResultsRemoteQueryParams } from './bigquery/remote-view'
@@ -19,8 +19,8 @@ import type { ErrorCode, ErrorReason } from './ipc/wire/protocol'
 import type { AuthenticationMode, BigQueryAuthenticationMode } from './auth'
 import type { ProviderId } from './providers'
 import type { ExplorerChildrenParams, ExplorerNodeRef } from './explorer/refs.ts'
-import type { BigQueryIndexEstimateRequest, BigQueryIndexEstimateResult, ObjectIndexParams, ObjectIndexProgress, ObjectIndexResult, ObjectSearchParams, ObjectSearchResult } from './explorer/search.ts'
-import type { LanguageLookupRequest, LanguageLookupResult } from './language-lookup.ts'
+import type { BigQueryIndexEstimateRequest, BigQueryIndexEstimateResult, ObjectIndexParams, ObjectIndexProgress, ObjectIndexResult, ObjectIndexStatusParams, ObjectSearchParams, ObjectSearchResult } from './explorer/search.ts'
+import type { LanguageHydrateRequest, LanguageHydrateResult, LanguageLookupRequest, LanguageLookupResult } from './language-lookup.ts'
 import type { ExplorerIcon, NodeStatus, NodeSubtype } from './explorer/catalog.ts'
 import type { PeekDefinitionParams, PeekDefinitionResult, PeekDependenciesParams, PeekDependenciesResult, PeekParams, PeekResult } from './explorer/peek.ts'
 import type { DependenciesParams, DependenciesResult } from './explorer/dependencies.ts'
@@ -110,13 +110,14 @@ export interface BigQueryConnectionOptions {
   project: string
   location?: string
   dataset?: string
-  extraProjects?: string[]
   authentication: BigQueryAuthenticationMode
   keyFile?: string
   impersonateServiceAccount?: string
   maximumBytesBilled?: number
   /** false: Execute does not ask above the cost threshold on this connection (Don't ask again). Not part of its identity. */
   costPrompt?: boolean
+  /** The connection's own cost-prompt threshold in whole GiB, over Options' (0, sent only: back to Options'). Not part of its identity. */
+  costThreshold?: number
   displayName?: string
   color?: string
   environment?: string
@@ -185,6 +186,8 @@ export interface QueryOptions {
   database?: string
   /** A BigQuery query's default dataset, ≤ 1,024 characters (the connection's when absent); SQL Server refuses it. */
   dataset?: string
+  /** BigQuery: run with no default dataset even when the connection sets one (mutually exclusive with `dataset`); SQL Server refuses it. */
+  noDefaultDataset?: true
   sql: string
   queryId: string
   /** Rows stored across the script's result sets, 0..2,147,483,647; 0 stores up to the memory budget only. */
@@ -229,8 +232,10 @@ export interface ResultColumn {
   wire: WireKind
   /** `xml`, `json`, `plan`, `udt`, `vector` and `link` (a live table's link column, whose cells open what they name) are data. The rest are hidden (isHiddenColumn) and always come last: `tone`, a
    *  live table's or a diff's row tone (src/shared/live/catalog.ts), and a diff's suffix, `old` (a previous value), `mark`
-   *  (the change marker) and `leftRow`/`rightRow` (each input's 1-based row). */
-  role?: 'xml' | 'json' | 'plan' | 'udt' | 'vector' | 'old' | 'mark' | 'leftRow' | 'rightRow' | 'tone' | 'link'
+   *  (the change marker) and `leftRow`/`rightRow` (each input's 1-based row); and `hidden`, a live table's identity column,
+   *  which its owner's row actions read but the grid never shows; and `link`, a live table's data column whose cells the grid
+   *  draws as links (src/shared/live/catalog.ts). */
+  role?: 'xml' | 'json' | 'plan' | 'udt' | 'vector' | 'old' | 'mark' | 'leftRow' | 'rightRow' | 'tone' | 'link' | 'hidden'
   /** A previous-value column's (role `old`) pair index: the data column it belongs to. */
   of?: number
   maxLength?: number
@@ -334,6 +339,9 @@ export interface QueryResult {
   clientStatistics?: import('./client-statistics').ClientStatisticsSample
   /** A BigQuery query's job (docs/bigquery.md, Execution); absent for SQL Server. */
   job?: BigQueryJobSummary
+  /** BigQuery: the newest stale mark the connection's Search Objects index has not spent; Object Search asks one stale-only build
+   *  per new mark (docs/object-search.md, BigQuery). */
+  indexStale?: number
 }
 /** A BigQuery query job: its id and the statistics BigQuery reported (each absent when it did not, as the emulator does not).
  *  Bytes are priced on demand by `src/shared/bigquery/cost.ts`. */
@@ -382,6 +390,15 @@ export interface IndexMemoryDetail {
   packedBytes: number; packedTextBytes: number; cut: number; childrenLeftOut: number; recordBytes: number; nameBytes: number; definitionBytes: number; readingBytes: number
   lastBuildMs?: number; lastSearchMs?: number
 }
+/** How the saved Search Objects index stands (docs/object-search.md, Saved index): encrypted under the key main holds,
+ *  unencrypted by the user's choice where the system has no key store, turned off in Options, off because there is no key
+ *  store, or unavailable because its folder cannot be used. */
+export type IndexStoreMode = 'encrypted' | 'clearText' | 'disabled' | 'noKeyStore' | 'unavailable'
+/** The saved index as the Memory panel shows it: the files its folder holds, their bytes, and the disk limit. Never a
+ *  path, a key or a name. */
+export interface IndexStoreStatus { mode: IndexStoreMode; files: number; bytes: number; limitBytes: number }
+/** explorer.indexStore.clear: the files deleted, their bytes, and the files that could not be deleted. */
+export interface IndexStoreCleared { files: number; bytes: number; kept: number }
 /** Rows read so far for one result set of a running script, and why it stopped storing them once it has. */
 export interface ResultProgress { resultId: number; rowsRead: number; rowsStored: number; rowsAvailable: number; bytesStored: number; truncated?: TruncationReason }
 /** Pushed while a script runs (EVENT frames, then the results port). The summary is authoritative once it arrives. */
@@ -689,6 +706,8 @@ export interface RpcMethods {
   'connections.disconnect': { params: { connectionId: string }; result: { disconnected: boolean; failedAborts?: number } }
   'bigquery.account': { params: BigQueryCredentialParams; result: BigQueryAccount }
   'bigquery.projects': { params: BigQueryCredentialParams & { pageToken?: string }; result: BigQueryProjectList }
+  /** Connected BigQuery handle: one page of projects accessible to the handle's principal (for Star a Project…). */
+  'bigquery.connectionProjects': { params: { connectionId: string; pageToken?: string }; result: BigQueryProjectList }
   'bigquery.dryRun': { params: BigQueryDryRunRequest; result: BigQueryDryRunResult }
   'bigquery.properties': { params: BigQueryPropertiesRequest; result: BigQueryProperties }
   /** Job History: one job's details and full SQL, and a script's children (docs/bigquery.md, Job History). */
@@ -719,6 +738,7 @@ export interface RpcMethods {
   'explorer.children': { params: ExplorerChildrenParams; result: ExplorerChildrenResult }
   /** (Re)builds the connection's object index in backend memory; progress EVENTs, and Stop is varia:explorer-cancel. */
   'explorer.index': { params: ObjectIndexParams; result: ObjectIndexResult }
+  'explorer.indexStatus': { params: ObjectIndexStatusParams; result: ObjectIndexResult }
   /** Searches the connection's object index (names and module definitions), in backend memory. */
   'explorer.search': { params: ObjectSearchParams; result: ObjectSearchResult }
   /** Peek: a table's, view's or module's properties (and a module's text), on the Object Explorer pool; Stop is varia:explorer-cancel. */
@@ -756,6 +776,7 @@ export interface RpcMethods {
   'agent.errorLogs': { params: AgentErrorLogsRequest; result: AgentErrorLogsResult }
   'language.parse': { params: LanguageParseRequest; result: LanguageParseResult }
   'language.lookup': { params: LanguageLookupRequest; result: LanguageLookupResult }
+  'language.hydrate': { params: LanguageHydrateRequest; result: LanguageHydrateResult }
 }
 export type RpcMethod = keyof RpcMethods
 /** results.visibility: distinct result ids of the backend's current generation, at most limits.visibility.maxResults.
@@ -812,6 +833,15 @@ export interface AuthMethods {
 export interface ResultMemoryMethods {
   'results.setMemoryLimit': { params: { limitGiB: number }; result: { applied: boolean; globalBytes: number; queryBytes: number } }
 }
+/** The saved Search Objects index's methods, which only main sends: no renderer schema accepts them.
+ *  `explorer.indexStore.configure` tells each backend where the store is (a folder main names under the user-data
+ *  directory), how it is protected (`key`: 32 bytes in base64, the files' key when encrypted, a value that only names files
+ *  in clear text) and its disk limit; the request is sensitive. `explorer.indexStore.clear` deletes every saved file
+ *  (Clear Saved Search Indexes). */
+export interface IndexStoreMethods {
+  'explorer.indexStore.configure': { params: { mode: Exclude<IndexStoreMode, 'unavailable'>; folder: string; limitMiB: number; key?: string }; result: IndexStoreStatus }
+  'explorer.indexStore.clear': { params: Record<string, never>; result: IndexStoreCleared }
+}
 /** BigQuery's pre-connect methods as main sends them: the renderer's parameters with the credential material main read. */
 export interface BigQueryMainMethods {
   'bigquery.account': { params: BigQueryCredentialParams & { credential: BigQueryCredentialMaterial }; result: BigQueryAccount }
@@ -831,7 +861,7 @@ export interface DebugMethods {
 /** Every method main sends to the backend. */
 /** Main compresses plan input before the existing 4 MiB request boundary. Renderers can supply only raw XML. */
 export interface PlanMethods { 'plans.parse': { params: { xml: string; encoding: 'gzip' }; result: PlanDocument } }
-export interface BackendMethods extends Omit<RpcMethods, 'plans.parse' | 'connections.connect' | 'connections.databases' | 'bigquery.account' | 'bigquery.projects'>, PlanMethods, PortMethods, JobMethods, AuthMethods, ResultMemoryMethods, BigQueryMainMethods, DebugMethods {
+export interface BackendMethods extends Omit<RpcMethods, 'plans.parse' | 'connections.connect' | 'connections.databases' | 'bigquery.account' | 'bigquery.projects'>, PlanMethods, PortMethods, JobMethods, AuthMethods, ResultMemoryMethods, IndexStoreMethods, BigQueryMainMethods, DebugMethods {
   'connections.connect': { params: (ConnectionOptions & { nonInteractive?: boolean }) | BigQueryBackendConnectOptions; result: ConnectionInfo }
   'connections.databases': { params: (ConnectionOptions & { nonInteractive?: boolean }) | BigQueryBackendConnectOptions; result: DatabaseInfo[] }
 }
@@ -955,10 +985,14 @@ export interface VariaApi {
   onConnectionBindingsChanged(callback: (event: ConnectionBindingsChanged) => void): () => void
   /** Help › Clear Entra ID Token Cache: main asks first; resolves to false when the user cancels. */
   clearEntraTokenCache(): Promise<ApiResult<boolean>>
+  /** Clear Saved Search Indexes: main has the backend delete every file of the saved index. */
+  clearSavedSearchIndexes(): Promise<ApiResult<IndexStoreCleared>>
+  /** Whether the system has a key store to encrypt the saved Search Objects index with (Options says so when it has none). */
+  searchIndexStorage(): Promise<ApiResult<SecretStorageState>>
   discoverServers(scope: 'local' | 'network'): Promise<ApiResult<{ servers: DiscoveredServer[]; warning?: string }>>
   previewConnection(options: ConnectionOptions): Promise<ApiResult<{ connectionString: string }>>
   /** Both engines' saved connections: SQL Server's `library`, and BigQuery's (key files by name only). */
-  loadConnectionLibrary(): Promise<ApiResult<ConnectionLibraryView & { windowsIdentity: string; warning?: string; passwordStorage: SecretStorageState; passwordWarning?: string; bigQuery: BigQueryLibraryView }>>
+  loadConnectionLibrary(): Promise<ApiResult<ConnectionLibraryView & { windowsIdentity: string; warning?: string; passwordStorage: SecretStorageState; passwordWarning?: string; bigQuery: BigQueryLibraryView; /** BigQuery's file could not be read this time: its empty list is not what it holds. */ bigQueryUnreadable?: true }>>
   /** Off Windows, the Kerberos principal Windows Authentication would sign in as (the dialog's User name). */
   integratedIdentity(): Promise<ApiResult<IntegratedIdentity>>
   /** A BigQuery profile answers with BigQuery's library too (`bigQuery`); a SQL Server one leaves it out (unchanged). */
@@ -970,7 +1004,7 @@ export interface VariaApi {
   /** connections.pickKeyFile: main's open dialog for a service account key or federation configuration. Resolves the
    *  reference to name it by and its file name (never the path), or null when the user cancelled. */
   pickKeyFile(authentication: 'serviceAccountKey' | 'externalAccount'): Promise<ApiResult<PickedKeyFile | null>>
-  /** Decision 49: the user confirmed the token file a picked federation configuration reads. */
+  /** The user confirmed the token file a picked federation configuration reads. */
   confirmFederationSource(keyFile: string, source: string): Promise<ApiResult<void>>
   /** agentStepScript.open (AG-11): Load from file… on a CmdExec or PowerShell job step. Main shows its open dialog, filtered to the step
    *  type's scripts plus All files, and reads the chosen file under the step command's limit. Resolves its text only (never its path), or
@@ -980,6 +1014,11 @@ export interface VariaApi {
   /** BigQuery before connecting: the account the credential signs in as, and a page of the projects it can see. */
   bigQueryAccount(params: BigQueryCredentialParams): Promise<ApiResult<BigQueryAccount>>
   bigQueryProjects(params: BigQueryCredentialParams & { pageToken?: string }): Promise<ApiResult<BigQueryProjectList>>
+  /** Connected BigQuery handle: one page of accessible projects (free REST projects.list). */
+  bigQueryConnectionProjects(params: { connectionId: string; pageToken?: string }): Promise<ApiResult<BigQueryProjectList>>
+  /** Per-principal Starred Projects persisted in bigquery-connections.json (separate from connection identity). */
+  loadBigQueryStarredProjects(input?: { readonly connectionId?: string }): Promise<ApiResult<BigQueryStarredProjectsView>>
+  setBigQueryProjectStar(input: BigQueryStarProjectInput): Promise<ApiResult<BigQueryStarredProjectsView>>
   /** A free dry run of GoogleSQL text on a connected BigQuery handle: the bytes it would process (the estimate chip, the
    *  cost prompts and dry-run diagnostics). It sends the text to Google. */
   bigQueryDryRun(params: BigQueryDryRunRequest): Promise<ApiResult<BigQueryDryRunResult>>
@@ -1002,6 +1041,7 @@ export interface VariaApi {
   explorerCancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   /** Builds a connection's object index; it answers once every database was read or skipped. Stop it with explorerCancel. */
   explorerIndex(params: ObjectIndexParams): Promise<ApiResult<ObjectIndexResult>>
+  explorerIndexStatus(params: ObjectIndexStatusParams): Promise<ApiResult<ObjectIndexResult>>
   /** Searches a connection's object index; a search replaced by a newer one is cancelled with explorerCancel. */
   explorerSearch(params: ObjectSearchParams): Promise<ApiResult<ObjectSearchResult>>
   /** Peek's read of one object; a card closed before it answers cancels it with explorerCancel. */
@@ -1048,6 +1088,8 @@ export interface VariaApi {
   languageParse(params: LanguageParseRequest): Promise<ApiResult<LanguageParseResult>>
   /** The Search Objects index by path, for the editor's completion and hover (BigQuery connections; src/shared/language-lookup.ts). */
   languageLookup(params: LanguageLookupRequest): Promise<ApiResult<LanguageLookupResult>>
+  /** Free on-demand REST tables.get / routines.get schema hydration for referenced BigQuery objects (src/shared/language-lookup.ts). */
+  languageHydrate(params: LanguageHydrateRequest): Promise<ApiResult<LanguageHydrateResult>>
   /** Cancels SSIS requests by their `requestId`s (1–64); `cancelled` counts those still running. A request cancelled this way
    *  answers `CANCELLED`. */
   cancelSsis(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>

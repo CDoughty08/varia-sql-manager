@@ -76,9 +76,10 @@ internal sealed class ResultTextWriter
 
     /// <summary>A column that is not data: a live table's or a diff's row tone (role tone), which the grid shows as the row's
     /// colour, and a diff's hidden suffix (roles old, mark, leftRow, rightRow), which it draws in the row header. Copy, search,
-    /// sort, filters and profiles leave them out; only Save of a diff writes the marker and row numbers (ResultJobs). The
-    /// renderer's isHiddenColumn tests the same roles.</summary>
-    public static bool Hidden(ResultColumn column) => column.Role is "old" or "mark" or "leftRow" or "rightRow" or "tone";
+    /// sort, filters and profiles leave them out; only Save of a diff writes the marker and row numbers (ResultJobs). A live
+    /// table's identity columns (role hidden) are read by its owner's row actions and never shown. The renderer's
+    /// isHiddenColumn tests the same roles.</summary>
+    public static bool Hidden(ResultColumn column) => column.Role is "old" or "mark" or "leftRow" or "rightRow" or "tone" or "hidden";
 
     internal static ValueKind Kind(ResultColumn column)
     {
@@ -336,9 +337,25 @@ internal sealed class ResultTextWriter
                 HexBytes(value);
                 if (options.Format == TextFormat.Json) Write("\""u8);
                 return;
-            case ValueKind.Number when typed && options.Format == TextFormat.Json && IsJsonNumber(value) && KeepsValue(value):
-                Write(value);
-                return;
+            case ValueKind.Number when typed && options.Format == TextFormat.Json:
+                if (page.TryExact(column, row, out var exact) && double.IsFinite(exact))
+                {
+                    Span<byte> formatted = stackalloc byte[32];
+                    var formattedOk = columns[column].DataType.Equals("real", StringComparison.OrdinalIgnoreCase) && (float)exact == exact
+                        ? System.Buffers.Text.Utf8Formatter.TryFormat((float)exact, formatted, out var written)
+                        : System.Buffers.Text.Utf8Formatter.TryFormat(exact, formatted, out written);
+                    if (formattedOk && IsJsonNumber(formatted[..written]))
+                    {
+                        Write(formatted[..written]);
+                        return;
+                    }
+                }
+                if (IsJsonNumber(value) && KeepsValue(value))
+                {
+                    Write(value);
+                    return;
+                }
+                break;
             case ValueKind.Bit when typed && options.Format == TextFormat.Json:
                 var bit = ColumnTypes.BooleanNumber(value);
                 if (bit.Length == 1 && bit[0] is (byte)'0' or (byte)'1')
@@ -479,7 +496,9 @@ internal sealed class ResultTextWriter
             }
             digits++;
         }
-        return first < 0 || last - first < 15;
+        return (first < 0 || last - first < 15)
+            && System.Buffers.Text.Utf8Parser.TryParse(number, out double parsed, out var consumed)
+            && consumed == number.Length && double.IsFinite(parsed);
     }
 
     private void HexBytes(ReadOnlySpan<byte> bytes)

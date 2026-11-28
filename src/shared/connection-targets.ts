@@ -37,7 +37,7 @@ const bigQueryShape = bigQueryConnectionOptionsSchema.shape
 /** BigQuery's branch: what the connection is, without its labels. `keyFile` stays an opaque reference here too. */
 export const bigQueryTargetOptionsSchema = z.object({
   provider: bigQueryShape.provider, project: bigQueryShape.project, location: bigQueryShape.location, dataset: bigQueryShape.dataset,
-  extraProjects: z.array(bigQueryShape.project).max(bigQueryLimits.extraProjects).readonly().optional(), authentication: bigQueryShape.authentication,
+  authentication: bigQueryShape.authentication,
   keyFile: bigQueryShape.keyFile, impersonateServiceAccount: bigQueryShape.impersonateServiceAccount, maximumBytesBilled: bigQueryShape.maximumBytesBilled
 }).strict().readonly()
 /** The target's settings, discriminated on `provider`. A union has no `.shape`: schemas that need fields use a branch. */
@@ -60,7 +60,7 @@ export function connectionTargetOptions(options: ConnectionOptions): SqlServerTa
 }
 /** BigQuery's target settings: the options without their labels, in the schema's key order (so two equal ones encode alike). */
 export function bigQueryTargetOptions(options: BigQueryConnectionOptions): BigQueryTargetOptions {
-  const { displayName: _displayName, color: _color, environment: _environment, costPrompt: _costPrompt, ...snapshot } = bigQueryConnectionOptionsSchema.parse(options)
+  const { displayName: _displayName, color: _color, environment: _environment, costPrompt: _costPrompt, costThreshold: _costThreshold, ...snapshot } = bigQueryConnectionOptionsSchema.parse(options)
   return bigQueryTargetOptionsSchema.parse(snapshot)
 }
 /** Either provider's target settings. */

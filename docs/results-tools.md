@@ -4,8 +4,10 @@
 
 A marker comment just before a statement names its result set: `/* #Name="Sample Query" */` or
 `-- #Name="Open orders"` (`#Name` in any case, name in double quotes, inner quotes doubled, at most 128 characters).
-Unnamed results keep their numbers, so naming one never renumbers another. Markers stacked before one `EXEC` name its
-result sets in order, when no later statement in the batch can return a set. To SQL Server a marker is an ordinary comment.
+BigQuery (GoogleSQL) queries and scripts also accept `# #Name="Open orders"` and `#Name="Open orders"` comments.
+Unnamed results keep their numbers, so naming one never renumbers another. Markers stacked before one SQL Server `EXEC`
+name its result sets in order, when no later statement in the batch can return a set; before a single BigQuery query,
+the last marker wins and earlier ones are noted in Messages. To the server a marker is an ordinary comment.
 
 A name is applied only when the batch's text shows which result set the statement returns. Messages says why one was
 not (put `GO` between statements to name both) when the marker is inside `BEGIN … END`, a branch or a loop; after an
@@ -152,8 +154,9 @@ its column's sort button and a bar along the grid's top.
 **Row memory.** When a running query stops keeping rows (result memory budget full, or the computer low on memory), the
 grid's strip says so while the query keeps reading and counting, with **Stop query** (Cancel Executing Query, Alt+Pause on
 Windows and Linux; Tab reaches it from the grid, Enter or Space presses it). Kept rows stay; when the query ends the
-button goes and focus returns to the grid. The **Maximum rows kept per execution** strip has no button; the toolbar's
-Cancel still stops the query.
+button goes and focus returns to the grid. Messages names the budget's size as the strip does ("<1 MB" for a budget below
+one). The **Maximum rows kept per execution** strip has no button; the toolbar's Cancel still stops the query. That limit
+counts over every result set of one execution, SQL Server's batches and a BigQuery script's statements alike.
 
 A BigQuery result can instead stay windowed in BigQuery: its rows are read into a bounded cache as the grid scrolls, and
 an Automatic result the budget refuses part way switches to windowed rather than stopping. Its sorts, filters and value

@@ -60,13 +60,12 @@ export const connectionOptionsSchema = z.object({
  * (domain-scoped `example.com:proj` included) up to 128 characters, datasets of letters, digits and underscores up to 1,024.
  * SQL Server's 128-character names stay on its own branch.
  */
-export const bigQueryLimits = { project: 128, dataset: 1024, location: 64, extraProjects: 16, serviceAccount: 254 } as const
+export const bigQueryLimits = { project: 128, dataset: 1024, location: 64, starredProjects: 200, serviceAccount: 254, costThresholdGiB: 1_048_576 } as const
 export const bigQueryProjectSchema = z.string().max(bigQueryLimits.project).regex(/^(?:[a-z\d][a-z\d.-]{0,61}[a-z\d]:)?[a-z][a-z\d-]{4,28}[a-z\d]$/, 'Enter a Google Cloud project id.')
 export const bigQueryDatasetSchema = z.string().min(1).max(bigQueryLimits.dataset).regex(/^\w+$/, 'A dataset name has only letters, numbers and underscores.')
 export const bigQueryConnectionOptionsSchema = z.object({
   provider: z.literal('bigquery'), project: bigQueryProjectSchema,
   location: z.string().min(1).max(bigQueryLimits.location).regex(/^[A-Za-z\d-]+$/).optional(), dataset: bigQueryDatasetSchema.optional(),
-  extraProjects: z.array(bigQueryProjectSchema).max(bigQueryLimits.extraProjects).optional(),
   authentication: z.enum(bigQueryAuthenticationModes),
   // An opaque reference (the token main's picker returned, which a saved entry keeps), never a path: only main knows where the file is.
   keyFile: z.uuid().optional(),
@@ -75,6 +74,9 @@ export const bigQueryConnectionOptionsSchema = z.object({
   // false: Execute does not ask above the cost threshold on this connection ("Don't ask again"); a preference, not part of
   // which entry the connection is (connectionKey) or of its target.
   costPrompt: z.boolean().optional(),
+  // The connection's own cost-prompt threshold in whole GiB, overriding Options' (docs/bigquery.md, Cost); a preference like
+  // costPrompt. 0 is only ever sent, never kept: "use the Options default", which clears a saved threshold.
+  costThreshold: z.number().int().min(0).max(bigQueryLimits.costThresholdGiB).optional(),
   displayName: text.optional(), color: z.string().regex(/^#[\da-f]{6}$/i).optional(), environment: environmentSchema.optional()
 }).strict().refine(value => usesKeyFile(value.authentication) === (value.keyFile !== undefined), { error: issue => usesKeyFile((issue.input as BigQueryConnectionOptions).authentication) ? 'This authentication needs a key file.' : 'gcloud credentials take no key file.' })
 const keyFileRule = { error: (issue: { input: unknown }) => usesKeyFile((issue.input as { authentication: BigQueryAuthenticationMode }).authentication) ? 'This authentication needs a key file.' : 'gcloud credentials take no key file.' }
@@ -89,6 +91,8 @@ export const bigQueryCredentialParamsSchema = z.object(bigQueryCredentialShape).
   .refine(value => usesKeyFile(value.authentication) === (value.keyFile !== undefined), keyFileRule)
 export const bigQueryProjectsParamsSchema = z.object({ ...bigQueryCredentialShape, pageToken: bigQueryPageToken.optional() }).strict()
   .refine(value => usesKeyFile(value.authentication) === (value.keyFile !== undefined), keyFileRule)
+/** bigquery.connectionProjects: lists one page of projects accessible on a live BigQuery handle (for Star a Project…). */
+export const bigQueryConnectionProjectsParamsSchema = z.object({ connectionId: z.uuid(), pageToken: bigQueryPageToken.optional() }).strict()
 // One visible line, as BigQueryIdentity.Account writes it.
 const bigQueryLine = (max: number) => z.string().min(1).max(max).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u)
 /** The pre-connect answers, checked in main before the renderer sees them (BigQueryContracts.cs bounds them the same). */
@@ -139,8 +143,10 @@ export function connectionKey(options: ProviderConnectionOptions): string {
     return JSON.stringify(['bigquery', clean.project, clean.dataset ?? '', clean.authentication, clean.keyFile ?? '', clean.impersonateServiceAccount?.toLowerCase() ?? ''])
   }
   const clean = savedConnection(options)
-  return JSON.stringify([clean.server.toLowerCase(), clean.database.toLowerCase(), clean.authentication, clean.username ?? '',
-    clean.encrypt ?? 'mandatory', clean.trustServerCertificate, clean.hostNameInCertificate ?? '', { ...advancedDefaults, ...clean.advanced }])
+  const { commandTimeout: _defaultTimeout, ...otherDefaults } = advancedDefaults
+  const timeout = clean.advanced?.commandTimeout === undefined ? ['inherit'] : ['explicit', clean.advanced.commandTimeout]
+  return JSON.stringify([clean.server.toLowerCase(), clean.database, clean.authentication, clean.username ?? '',
+    clean.encrypt ?? 'mandatory', clean.trustServerCertificate, clean.hostNameInCertificate ?? '', { ...otherDefaults, ...clean.advanced }, timeout])
 }
 
 /** Where the operating system can protect a remembered password; `reason` says why it cannot. */

@@ -10,8 +10,8 @@ docs/language-services.md its [completion](language-services.md#completion-from-
 Varia runs GoogleSQL only; legacy SQL is refused (`LEGACY_SQL`). SQL Server-only features are hidden for a BigQuery
 connection rather than half-working, through the catalogues' `providers` and the method gate (docs/architecture.md,
 Provider gating): Activity Monitor, Integration Services, SQL Server Agent, Table Designer, object actions other than
-Properties, execution plans, client statistics, Toggle Brackets, and Object Explorer's live status chips (their
-probes are SQL Server's). A BigQuery connection's icon is Varia's own (a magnifier over bars), not Google's logo.
+Properties, execution plans, client statistics and Toggle Brackets. Object Explorer's live status chips
+have a BigQuery chip of their own ([Object Explorer](#object-explorer), Running jobs). A BigQuery connection's icon is Varia's own (a magnifier over bars), not Google's logo.
 [docs/mockups/bigquery-ui.html](mockups/bigquery-ui.html) mocks the BigQuery screens on Varia's own renderer; where it and
 this page differ, this page describes what ships.
 
@@ -30,7 +30,7 @@ tab, no Encrypt, TLS or SqlClient options and no Register server.
 | Project | The billing project, typed or picked: the combo and **Browse** (in the sources pane) list `bigquery.projects`, up to 10 pages (10,000 projects). |
 | Location | Automatic (from the default dataset) or a BigQuery location. |
 | Default dataset | Typed or picked from the project's datasets (`connections.databases`, below), loaded when the box is focused or with its button; a dataset in another location is noted. |
-| Advanced tab | Inline properties with a modified-count badge: Maximum bytes billed (MiB, GiB or TiB, binary), Impersonate service account, Extra projects (read-only projects Object Explorer and IntelliSense will list, at most 16, never the billing project), and Ask before running a query over the cost threshold (cleared by "Don't ask again"; Cost, below). |
+| Advanced tab | Inline properties with a modified-count badge: Maximum bytes billed (MiB, GiB or TiB, binary), Impersonate service account, Ask before running a query over the cost threshold (cleared by "Don't ask again"), and **Prompt above**, the connection's own threshold in whole GiB (empty, its placeholder naming Options' value, follows Options'; Cost, below). |
 
 **Test Connection** loads the datasets with the dialog's options (it proves sign-in and the project without creating a
 job); **Connect** opens the connection through main's connection owner like SQL Server's (receipts, reuse, the target's
@@ -47,10 +47,12 @@ a Connect, Test Connection, Browse or the Default dataset list (which loads when
 ## Saved connections
 
 BigQuery entries live in `bigquery-connections.json` beside SQL Server's library: favourites, saved entries and the 30
-most recent connects, each keyed by its settings, with environment labels and the cost-prompt choice (`costPrompt: false`,
-[Cost](#cost)) per entry, written atomically and quarantined if unreadable. An entry with a key file keeps the file's path for main only; after a restart main reads the
-saved connections when a reference is first needed (a reconnect at startup included) and maps it back to its file. A
-target whose entry has left the history (pruned or removed) asks for the key file again. The file also keeps the newest 64 confirmed federation token files. The dialog's history
+most recent connects, each keyed by its settings, with environment labels, the cost-prompt choice (`costPrompt: false`) and the connection's own threshold (`costThreshold`,
+whole GiB; [Cost](#cost)) per entry, written atomically and quarantined if unreadable. An entry with a key file keeps the file's path for main only; after a restart main reads the
+saved connections when a reference is first needed (a reconnect at startup included) and maps it back to its file. An
+entry pruned from the 30 most recent leaves its key file's path behind (`keptKeyFiles`, the newest 48, for main only; with the 200 saved entries that stays within main's 256 remembered key files), so a
+connection still open from it reconnects after a restart without asking for the file again; a later connect from the
+history or the dialog takes the path back into an entry. Removing an entry forgets its path, a kept copy included, so a target whose entry was removed asks for the key file again. The file also keeps the newest 64 confirmed federation token files and per-principal Starred Projects (up to 64 principals, 200 projects each; separate from connection identity, so starring projects never creates duplicate connections; legacy `extraProjects` from earlier files migrate into Starred Projects automatically). The dialog's history
 lists both engines by recency: a BigQuery row shows the project where SQL Server shows the server, then `BigQuery`, the
 default dataset and the sign-in (with the key file's name). Object Explorer, tabs, the query bar and the status bar show
 the project where SQL Server shows the server; the query tab's **Dataset** box, and the palette's Change Database, list the
@@ -175,10 +177,15 @@ BigQuery's rule refuses are dropped, and a location that is not a location id is
 ## Execution
 
 `query.execute` on a BigQuery handle runs the editor's text as one query job (`SqlService.BigQueryExecution.cs`). It
-takes an optional `dataset` (the query's default dataset; the connection's when absent) and ignores `database`. SQL
-Server's options (stop on error, actual and live plans, client statistics) are refused with `UNSUPPORTED_PROVIDER`, in
-main and in the backend, and `#legacySQL` is refused with `LEGACY_SQL` before any job. A BigQuery query tab sends its dataset (when it has one)
-and leaves out SQL Server's options whatever the tab and Tools › Options hold.
+takes an optional `dataset` (the query's default dataset; the connection's when absent) or `noDefaultDataset: true`
+(explicitly clears the connection's default dataset; mutually exclusive with `dataset` and refused on SQL Server) and
+ignores `database`. SQL Server's options (stop on error, actual and live plans, client statistics) are refused with
+`UNSUPPORTED_PROVIDER`, in main and in the backend, and `#legacySQL` is refused with `LEGACY_SQL` before any job. A
+BigQuery query tab sends its dataset (or `noDefaultDataset: true` when the user cleared the connection's default) and
+leaves out SQL Server's options whatever the tab and Tools › Options hold. Execute on a tab with no connection opens
+Connect and, once the
+connection is ready, runs the query as a SQL Server tab does, through the same estimate and cost prompt. A restored tab whose job has
+not re-attached yet only attaches, so that job's session and results come back first; Execute then runs as usual.
 
 - **One job, never two.** The backend sends `jobs.insert` with a client job id (`varia_` and 32 hex digits), GoogleSQL
   (`useLegacySql: false`), the default dataset, the connection's maximum bytes billed, the execution timeout as
@@ -217,11 +224,30 @@ In-memory BOOL columns order false before true when they sort, filter between va
 
 A multi-statement script runs as one parent job whose statements are child jobs. Between polls (every 2 s) the backend
 lists the parent's new children (`jobs.list` with `parentJobId`, newest first, so paging stops at the first child it has
-read) and reads each finished one in statement order: a SELECT's rows become the next result set, a DML statement's
-affected rows a `(N rows affected)` line, any other statement its completion sentence, and "The script completed." ends
+read) and reads each finished one in statement order. The listing uses `projection=full`: the minimal projection leaves
+out `statistics.query`, so it names no statement type, rows affected or DDL target. Full jobs carry each statement's SQL,
+so each page is read under 16 MiB: the final listing asks for 200 jobs a page and a poll for 20, a page that fits doubles
+the next (up to 200, and to at most half a size that was too large) and a larger one is asked again with a quarter. Only
+the statistics are decoded and the SQL is never kept. A statement too large to read alone leaves the listing incomplete:
+a poll's incomplete listing reads nothing and stops the early reads, so statements keep their order, and an incomplete
+final listing says that earlier statements' results may be missing and leaves the transaction unknown. A SELECT's rows become the next result set, a DML statement's affected rows a `(N rows affected)` line, any other statement its completion sentence, and "The script completed." ends
 it. Early results show while the script runs. A listing that fails between polls stops the early reads (`jobs.list`
 needs `bigquery.jobs.list`, which the Job User role lacks); a final listing that fails shows only the last statement's
 rows and says so. A failing statement names its editor position and how many statements before it ran and were billed.
+
+### Named result sets
+
+BigQuery queries and scripts support `#Name="…"` marker comments just before a query statement (`SELECT`, `WITH`, `FROM`
+pipe syntax, or a parenthesized query) without altering the SQL sent to BigQuery
+([Named result sets › BigQuery](named-result-sets-scope.md#bigquery-googlesql)). Markers work in `-- #Name="…"`,
+`/* #Name="…" */`, `# #Name="…"` and bare `#Name="…"` comments (requiring `=` after `#Name`, so `#Names` and prose
+comments like `#Name: orders` are ignored). Single queries keep their name whether in memory, read via Storage Read,
+windowed in BigQuery, loaded into memory, re-run in place, or re-attached via `query.attach`. Multi-statement scripts
+match child jobs using `statistics.scriptStatistics.stackFrames` (`startLine`/`startColumn`, without keeping child SQL
+text), with a safe positional fallback when stack frames are absent and no control-flow or dynamic statement precedes the
+query. Markers on or inside `IF`, `LOOP`, `WHILE`, `REPEAT`, `FOR`, `BEGIN … END`, `CASE`, `CALL` or `EXECUTE IMMEDIATE`,
+on non-result statements, on oversized scripts (> 262,144 characters), or when child jobs cannot be listed leave the
+result unnamed and emit bounded informational notes in Messages (up to 20 per run).
 
 ### Sessions
 
@@ -287,7 +313,8 @@ Stop pressed while a restart waits for idle sessions to end reaches the backend 
   job's record, which would otherwise come back at every restore.
 - **`query.attach`** re-attaches a tab to a job by reference (`jobId`, `project`, `location?`), as a query: it first checks
   that the connection's principal created the job (`jobs.get`, then a free `jobs.list` over its creation time must name
-  it; `AUTH_IDENTITY` otherwise, and the job is left alone). The listing needs `bigquery.jobs.list` (BigQuery User has
+  it; `AUTH_IDENTITY` otherwise, and the job is left alone; a VPC Service Controls refusal of either call is that
+  `PERMISSION_DENIED` instead, which keeps the job to re-attach to). The listing needs `bigquery.jobs.list` (BigQuery User has
   it, Job User does not): without it a re-attach answers `PERMISSION_DENIED` naming the permission and leaves the job
   running, except to a job the tab's session inserted in this backend. A running job shows "Re-attached to BigQuery job … started N
   ago" and Stop cancels it (a Stop during the identity check cancels it once the check passes; when the check or the
@@ -382,11 +409,12 @@ type.
   sends.
 - **Fallback.** When a session cannot be opened, REST reads the result and the Messages tab says why once per
   connection, starting "Large results are read through the BigQuery API, which is slower:": the Storage API is disabled
-  in the project or the credential lacks `bigquery.readsessions.create` (the connection stops asking), Google could not
+  in the project or the credential lacks `bigquery.readsessions.create` (the connection stops asking), VPC Service
+  Controls blocks the Storage API (asked again on the next query, which passes once back inside the perimeter), Google could not
   be reached (a proxy or firewall may block `bigquerystorage.googleapis.com` over HTTP/2; the connection reads through
   REST for ten minutes before trying again), or Google refused the session or sent columns that are not the result's
   (asked again on the next query). Any other failure while deciding also leaves the result to REST. A stream that fails after reading has begun
-  fails the query (`CONNECTION_LOST` or `BACKEND_ERROR`), as a REST page would.
+  fails the query with the error a REST page would give (for example `CONNECTION_LOST`, `AUTH_EXPIRED`, `REMOTE_EXPIRED`, `PERMISSION_DENIED`, including the VPC Service Controls refusal, or `BACKEND_ERROR`).
 - **Proxy.** The gRPC channel uses the system proxy with HTTP CONNECT, like REST: on Windows and macOS the system's
   settings, on Linux `HTTPS_PROXY`/`ALL_PROXY` and `NO_PROXY`. The proxy must pass HTTP/2 through.
 
@@ -471,6 +499,9 @@ BigQuery" (`RemoteResult.cs`, `SqlService.BigQueryResidence.cs`; the protocol is
   suggest filtering, the Pivot builder says the result cannot be pivoted yet, the Compare popover leaves it out, Search
   skips it, and the Highlight commands are greyed. A result kept short by Rows kept per execution says where that limit
   is set (Query Results › SQL Server › Results to Grid, which BigQuery results follow too) and that the query ran in full.
+  The limit counts over every result set of an execution, as SQL Server's does: a script's later SELECT keeps (or windows)
+  only what its earlier ones left, and one with nothing left keeps no rows, in memory, its rows counted. A new query from
+  such a result (Re-run, a BigQuery-side sort or filter) runs with the whole limit.
 
 ### Sort and filter in BigQuery
 
@@ -482,7 +513,7 @@ BigQuery" in their tooltips.
 
 - **Estimate first.** Before each one, `bigquery.dryRun` estimates it (free) and the cost prompts of Cost › Before Execute
   apply as they do to Execute: above the threshold, or an incomplete estimate. A declined prompt runs nothing and the
-  grid keeps what it showed; a failed estimate says why in the toolbar and runs nothing. The query's job, rows and cost
+  grid keeps what it showed; the estimate reads a checklist's ticks without fixing them, and only the query fixes them; a failed estimate says why in the toolbar and runs nothing. The query's job, rows and cost
   go to Messages.
 - **Sort.** Up to 16 keys, ascending with NULLs first and descending with NULLs last, as the in-memory sort orders them.
   BigQuery cannot order ARRAY, STRUCT, GEOGRAPHY, JSON, RANGE or INTERVAL columns: their sort button says so and refuses,
@@ -574,7 +605,16 @@ Messages).
   first, and a pending diagnostics run is dropped. Varia asks in only two cases, each opening with focus on
   Cancel as an alert dialog with a **Cost settings…** link:
   - **Above the threshold** (default 10 GiB): "This query will process 1.41 TiB (about $8.81 on demand), more than the
-    10.00 GiB threshold. Run it?", with Run, Cancel and **Don't ask again for** the connection's name. That choice is
+    10.00 GiB threshold. Run it?", with Run, Cancel and **Don't ask again for** the connection's name. The threshold is
+    the connection's own when its Advanced Properties › Cost › **Prompt above** sets one (1 to 1,048,576 GiB, as Options'),
+    else Options'; the chip's amber follows the same one (read from the saved entry when the tab connects and before each
+    prompt, and at once after a Connect or Save that changes it). Like the choice below, it is a preference of the saved entry,
+    not part of the connection's identity or target, so changing it never opens a second connection: entries with the
+    same settings share it, a connect that names none (a live connection's settings never carry it) keeps it, and the
+    dialog shows the saved one and names a value only when Prompt above changes (emptied, it sends 0, which clears it and
+    is never stored). A connect that reuses a live connection saves it through main; one that cannot be saved holds for the session.
+    A read that finds the saved connections unreadable keeps the threshold last read. When the threshold is the
+    connection's own, the prompt says so. That choice is
     kept on the saved entry as `costPrompt: false` (written through main's `varia:bigquery-cost-prompt`), so reconnects
     and restarts keep it; the connection's Advanced Properties › Cost › **Ask before running a query over the cost
     threshold** shows the saved choice and turns it back on. The Connect form names a choice only when that box is
@@ -588,6 +628,10 @@ Messages).
     do). **Don't warn me about incomplete estimates
     again** clears `queryExecution.bigQuery.incompleteEstimateWarning`.
 
+  Every billed path asks through these same prompts with the same threshold: Execute, Job History's Re-run, a windowed
+  result's sort, filter, value list and sample, Script As › CREATE and the on-demand definitions of Peek and Properties,
+  and the Search Objects index's billed build (`BigQueryCostService.prompts`).
+
   One prompt shows at a time: another tab's waits its turn, so an answer always goes to the query it was shown for, and
   one that the answer before it made moot (Don't ask again) is not shown; the incomplete-estimate warning it was
   hiding still asks.
@@ -598,15 +642,25 @@ Messages).
   the chip and the marker for the old text. Emulator mode's faked estimates never ask.
 - **The cap** is the hard guard: Cost's **Maximum bytes billed per query** (0, none, by default) goes out as the job's
   `maximumBytesBilled` when the connection's Advanced Properties set none; the connection's own cap wins. BigQuery fails a
-  job past it at no charge (`COST_CAP`, which names the cap, in bytes alone under Bytes only).
+  job past it at no charge (`COST_CAP`, which names the cap, in bytes alone under Bytes only). Varia's own session jobs
+  (`COMMIT TRANSACTION` and `ABORT_SESSION`) bill nothing but still carry a 10 MiB cap, BigQuery's minimum for a billed query,
+  so the cap never stands in the way of a commit.
 
 ## Object Explorer
 
 A BigQuery connection's tree loads through `explorer.children`, the method SQL Server's uses, from BigQuery's free REST
 listers; nothing in it runs a job.
 
-- **Shape.** The connection node lists the billing project (sublabel "billing project"), then the extra projects. A project
-  lists its datasets (`datasets.list`, sublabel the location). A dataset has six folders: Tables, Views, Materialized Views,
+- **Shape & Starred Projects.** The connection node lists the billing project (sublabel "billing project"), then the
+  principal's **Starred projects** (persisted per verified Google principal in `bigquery-connections.json`, mirroring
+  BigQuery Studio's explorer starring UX without altering connection identity), then **session-only (unstarred) projects**
+  added when Search Objects' Reveal navigates to an unstarred project or when an open BigQuery query tab references another
+  project. Right-click a connection node (or use the palette's **BigQuery: Star a Project…**) to star any accessible
+  project (`bigquery.connectionProjects`) or type any public/dataset-ACL project id such as `bigquery-public-data`
+  (typed project ids are verified for existence and access via a free `datasets.list` check before starring). Click a
+  non-billing project row's star button (or right-click **Star Project** / **Unstar Project**) to toggle persistence;
+  unstarred session projects offer **Remove from Explorer** and clear on restart unless starred or referenced by an open
+  query tab. A project lists its datasets (`datasets.list`, sublabel the location). A dataset has six folders: Tables, Views, Materialized Views,
   External Tables (`tables.list` filtered by type; a snapshot is a table with the snapshot icon, a clone is a table),
   Routines (`routines.list`, icon by routine type, sublabel a non-SQL language) and Models (`models.list`, sublabel the model
   type). A table-like object has Columns (`tables.get`'s schema, sublabel the type, `ARRAY<…>` for a repeated column and
@@ -614,10 +668,19 @@ listers; nothing in it runs a job.
 - **Paging and limits.** Lists page with BigQuery's own page tokens (carried in the cursor as base64url), Columns by offset;
   each listing has a 30 s budget, and a failure is the row's error, as SQL Server's are. Names a kind's rule refuses are
   dropped, so they never reach a menu or a script.
-- **Rate limiter.** Every metadata read (listers, Preview Rows, Properties, Script As' `tables.get` and `routines.get`) goes
-  through one limiter per principal: at most 16 calls in flight across all of the principal's connections, since BigQuery's
-  per-user API limits count the principal. A rate-limit refusal (429, or 403 `rateLimitExceeded`) retries with jittered
-  backoff until the call's deadline; other transient failures retry a few times; anything else answers at once.
+- **Rate limiter.** Every metadata read (listers, the Search Objects index, Preview Rows, Properties, Script As, Job History,
+  dry runs for cost estimates) goes through one limiter per principal (`BigQueryRateLimiter`), set to BigQuery's API (core)
+  system limits, which count the user across all connections and clients. Each REST method goes at most 100 requests a
+  second (`projects.list` 10), evenly spaced with no burst on top, so no one-second window holds more while slots are free. At most 250 calls
+  are in flight across all methods, leaving the rest of BigQuery's 300 for queries. A call waits for its method's turn
+  first, then a slot, so a method running at its rate never holds slots another method needs. A call whose deadline ends
+  while it waits for either gives its turn back. A rate-limit refusal (429, or 403 `rateLimitExceeded`) halves that
+  method's rate, at most once a second (a burst of refusals from calls already in flight counts once), but never below
+  a tenth of the full rate. The rate then climbs back by a tenth of the full rate each second. The call retries with
+  jittered backoff until its deadline, holding no slot while it waits. For 5 s after any refusal the principal counts as
+  rate limited, whichever method was refused, and the index's status says so. Other transient failures retry a few
+  times; anything else answers at once. Query execution, result reads and Storage Read have their own
+  backoff and do not go through this limiter.
 - **Names in SQL.** BigQuery has no `QUOTENAME` and takes no identifier as a parameter, so a name reaches SQL text only through
   `BqNames` (C#): its kind's rule (the same as `src/shared/bigquery/names.ts`), then backticks with backslashes and backticks
   escaped. A name the rule refuses throws `INVALID_PARAMS` before any text is built. Values are always query parameters.
@@ -627,6 +690,14 @@ listers; nothing in it runs a job.
   punctuation (300 characters, STRUCT fields up to 15 deep). They hold on BigQuery's branches of the zod schemas and C#
   only; SQL Server's names keep their 128 characters.
 - **Copy and drag.** A node inserts its backtick-quoted path (`` `project.dataset.table` ``; a column each part quoted).
+- **Running jobs.** The connection node's status chip, "N jobs running", counts the connection principal's own pending and
+  running jobs in the billing project: jobs.list with `stateFilter` pending and running, without `allUsers`, projection
+  minimal, top-level jobs only (a running script counts once), through the rate limiter above. It is a free API call, never a
+  query. Jobs other principals run in the project, and jobs in starred or session projects, are not counted; Job History's All users
+  shows those. It is the `explorer.bigquery` probe of the `bigquery.explorer` live source (docs/live.md), every 10 s, sampled
+  only while Object Explorer shows and paused while it is hidden, like SQL Server's chips (docs/object-explorer.md, Live
+  status); Options › Environment › Live data › Show live status in Object Explorer turns both off. It counts up to 10,000 ("10,000+" past that), shows
+  nothing while nothing runs or when the listing is refused, and has no click action. Datasets have no chips.
 
 ### Preview Rows
 
@@ -719,7 +790,11 @@ run a billed query). Dataset and routine names are validated through `BqNames` i
 facts are left out and values are clipped at 2,000 characters without splitting surrogate pairs.
 
 Refresh on a project or dataset node also re-reads it in the Search Objects index, on a node below a dataset that dataset,
-and on the connection's node the whole index ([Search Objects › BigQuery](object-search.md#bigquery)).
+and on the connection's node the whole index ([Search Objects › BigQuery](object-search.md#bigquery)). GoogleSQL IntelliSense
+ranks indexed projects **Billing → ★ Starred → Recently Queried → Discovered**, supports cross-project fuzzy table jump on
+`FROM` (2+ characters), auto-hydrates Wave-3-pending or memory-capped tables on demand via free `tables.get` / `routines.get`
+(`textEditor.googleSql.jitHydrate`, on by default), and offers one-click **Fetch schema (free)** and **★ Star project** on
+unstarred external projects ([Completion from the index](language-services.md#completion-from-the-index)).
 
 ## Job History
 
@@ -728,7 +803,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 `jobs.cancel`) through the principal's rate limiter, never a query and never the billed `INFORMATION_SCHEMA.JOBS` views.
 
 - **Opening it.** One document per connection, opened again it is focused: Job History on the connection's or the billing
-  project's Object Explorer menu (an extra project's is greyed: jobs belong to the billing project), the palette's
+  project's Object Explorer menu (a non-billing project's is greyed: jobs belong to the billing project), the palette's
   "BigQuery: Job History" (the active document's connection, the one live BigQuery connection, or a pick), "Show in Job
   History" under a finished BigQuery tab's Messages (filtered to that job), and Show in Job History in the dialog about
   running jobs left without a tab (filtered to them, per project). A project the page is not connected to is connected
@@ -741,7 +816,9 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 - **Scope.** My jobs (the default) lists the principal's jobs. All users lists the project's (`allUsers`): it needs
   `bigquery.jobs.list` (BigQuery User), and without `bigquery.jobs.listAll` BigQuery leaves out other users' configuration,
   so such a row says "Details hidden by BigQuery" in place of its SQL. A refused All users listing turns the toggle back
-  to My jobs, says why, and keeps it off for the connection. In All users a second, minimal listing without `allUsers`
+  to My jobs, says why, and keeps it off for the connection; a VPC Service Controls refusal is no missing permission and
+  fails the listing with its own error, as it fails a pinned job's or a script's children's read instead of leaving them
+  out. In All users a second, minimal listing without `allUsers`
   marks the principal's own jobs (never an email comparison).
 - **Listing and refresh.** The newest 1,000 top-level jobs in the range, newest first, in pages of 100 with `projection=full`;
   each job's SQL is cut to a one-line, 200-character preview as its page is read, and a refresh reads at most 10 MiB of
@@ -752,10 +829,10 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   window for other users' jobs when `jobs.get` on them is refused); an open job in a location the answer could not read
   stays open until it can. A DONE job never changes and is never read again; new scope or filters list from scratch, at
   once, even when the sample under way then finds nothing open. Three samples in a row that the time budget cuts before
-  any answer lands (a stalled network, rate limits retried until the budget runs out) fail with `TIMEOUT`, as does each one
+  any answer lands (a stalled network) fail with `TIMEOUT`, as does each one
   after until an answer lands, so the retries back off; each such sample asks for a quarter of the jobs a page (down to one,
   doubling back once samples finish), so a page too slow for the budget still lands, as does a sample in which another
-  listing answered but one sent in the budget's first quarter was cut before its first page; a failure retries from the asked interval, never the idle one. The
+  listing answered but one sent in the budget's first quarter was cut before its first page. A sample whose time went to BigQuery's rate limit (429 or `rateLimitExceeded`, retried with backoff until the budget ran out) before any answer landed fails at once with `QUOTA`, keeping its page size; a failure retries from the asked interval, never the idle one. The
   open jobs' listing goes on from its page as the others do, ahead of the refresh listing while it is under way, and a job missing from it counts as finished once it is whole. The `bigquery.jobs` live source refreshes every 5 s while a job is running or
   pending and every 60 s otherwise (its `idleIntervalMs`, [docs/live.md](live.md)), and the load guard leaves it alone: its
   cost is network and quota waits, which a longer interval would not ease. Pinned jobs (a link, the dialog) are read by id
@@ -766,8 +843,10 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 - **Columns.** State (Running, Pending, Done, Failed, Cancelled, with row tones: failed and cancelled are DONE jobs with an
   error, cancelled when its reason is `stopped` and it did not time out), Job ID, Type, Statement, User, Created, Duration,
   Processed, Billed, Cost (on demand, from bytes billed; empty with Show cost as Bytes only), Slot time, Cache, Location,
-  Varia (jobs with the `varia_client` label), Destination, Error and SQL; then the identity columns the actions read (Job,
-  Parent job, Mine, Details hidden, Children). A script shows ▸; "Show statements in grid" in the details pane lists up to
+  Varia (jobs with the `varia_client` label), Destination, Error and SQL. Each row also carries the identity columns the
+  actions read (the job's full reference, its parent script, whether it is the principal's, whether BigQuery hid its details
+  and its children's count): hidden columns ([docs/live.md](live.md)), never shown, copied or saved, though Search still
+  matches the job reference. A script shows ▸; "Show statements in grid" in the details pane lists up to
   1,000 of its statements (the newest, when it has more) under it in statement order (at most 4 scripts at once), read again only while it runs.
 - **Filters.** State and Type chips (every chip on is no filter), Range (last hour, 24 hours, 7 days, 30 days, or Custom…
   with From and To, at most 180 days and no older than BigQuery's 180-day retention), Statements (statement types such as
@@ -790,8 +869,10 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
     cost prompts. **Re-attach** on a running one does the same and adopts its session, so Stop cancels it. A tab that
     already holds the job is focused instead. Both need the job's creator, who alone can read its result table.
   - **Open SQL in New Tab** and **Re-run** open the job's whole SQL in a new query tab on the connection, with the job's
-    default dataset when it is in the billing project; Re-run then executes it with the usual cost prompts, unless the SQL
-    was longer than Varia reads. Re-run asks first, naming the job, for anything but a SELECT (DML, DDL such as DROP TABLE
+    default dataset when it is in the billing project. When the job's default dataset lived in another project, the tab
+    opens with no default dataset and a notice instead of executing, so unqualified table names never fall back to the
+    connection's dataset; otherwise Re-run executes it with the usual cost prompts, unless the SQL was longer than Varia
+    reads. Re-run asks first, naming the job, for anything but a SELECT (DML, DDL such as DROP TABLE
     or CREATE OR REPLACE TABLE, a script, or a statement BigQuery did not name) and when another user ran it (it runs as you); the cost prompts name the job too
     ("Re-run this job?"). Re-run and Cancel Job are not in the palette, where their words would outrank Execute and
     Cancel Executing Query.
@@ -801,7 +882,8 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   - **Copy Job ID** copies `project:LOCATION.job_id`, and **Copy Console Link** the job's address in the BigQuery console
     as text (Varia opens no browser; Google does not document the address, so a test pins the form the console uses).
 - **Methods.** `bigquery.jobs.get` (metadata lane): one job's details and full SQL, and a script's children
-  (`jobs.list?parentJobId`, with `allUsers` for another user's script), whose refusal leaves the details and says why.
+  (`jobs.list?parentJobId` with `projection=full`, with `allUsers` for another user's script), whose refusal leaves the
+  details and says why.
   `bigquery.jobs.cancel` (control lane): one job, answered at once with the state BigQuery reports. Both take a connection
   handle, a job id of at most 1,024 characters and a location of at most 64, and serve BigQuery alone. The session a job
   ran in is reported only as whether there was one; its id never leaves the backend.
@@ -816,7 +898,8 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 | `AUTH_EXPIRED` | A refused refresh (`invalid_grant`) of a user sign-in, HTTP 401, or no credentials at all | "Your Google sign-in has expired." or "No Google credentials were found.", with `gcloud auth application-default login` |
 | `AUTH_KEY_FILE` | A key or configuration file Varia cannot read or use, a refused shape, a deleted key (`invalid_grant` for a service account), a federated token Google's STS refuses (`invalid_grant` in federation mode), an unreadable subject token | Names the rule or field; choose the file again |
 | `AUTH_IDENTITY` | The credential now signs in as another principal | Reconnect to use the new account |
-| `PERMISSION_DENIED` | `accessDenied` or HTTP 403 | Names the missing permission (`bigquery.jobs.create` for connect) and the project |
+| `PERMISSION_DENIED` | `accessDenied` or HTTP 403 | Names the missing permission (`bigquery.jobs.create` for connect, with BigQuery Job User; `bigquery.datasets.get` for Test Connection) and the project, then Google's own text (left out of Search Objects skips, which name no object). projects.list needs no single permission, so its refusal names none |
+| `PERMISSION_DENIED` (VPC Service Controls) | `accessDenied`, HTTP 403 or a Storage API `PermissionDenied` whose message opens "VPC Service Controls:" or "Request is prohibited by organization's policy", or whose details hold an `ErrorInfo` with reason `SECURITY_POLICY_VIOLATED` or a `PreconditionFailure` violation of type `VPC_SERVICE_CONTROLS` | "VPC Service Controls blocked this request…": connect from inside the perimeter or ask an administrator, with Google's identifier for the audit log (left out when longer than 128 characters), never a guessed permission and no project, since the blocked resource may be another's. Job History adds no permission advice to it, and an Object Explorer node it refused keeps Retry |
 | `API_DISABLED` | `accessNotConfigured`, `SERVICE_DISABLED` | Enable the BigQuery API in the Google Cloud console |
 | `BILLING_DISABLED` | `billingNotEnabled` | Explains the sandbox limits |
 | `QUOTA` | `quotaExceeded`, `rateLimitExceeded`, HTTP 429 | Which kind, with Google's text |
@@ -881,7 +964,9 @@ and TIME columns, writes BYTES base64-encoded twice and exits on ARRAY columns; 
   `-- --bigquery-checks`) drive connect, disconnect and the pre-connect methods through `SqlService.DispatchAsync`
   against `BigQueryFake`, an HTTP handler injected through `BigQueryEnvironment.Http` that answers Google's endpoints
   from `backend/Varia.Backend.Tests/Fixtures/BigQuery` (hand-written from Google's documented shapes) and fails any
-  request no route answers. They cover every mode's sign-in and pin, every error row, the accepted and refused
+  request no route answers. Like BigQuery, it applies `fields`, `selectedFields` and `jobs.list`'s projection: unless
+  `projection=full`, listed jobs lose their configuration, `statistics.query` and `statistics.parentJobId` (the Job
+  History smoke fake does the same). They cover every mode's sign-in and pin, every error row, the accepted and refused
   credential shapes, emulator mode and the dataset lists. `BigQueryExecutionChecks` drives `query.execute` against a
   scripted BigQuery: the insert's body and job id, polling, paging, every type, the row limit, budget and cell caps, read
   errors, each error row, the lookup after a network failure and the 409 path, statistics and cost text. Its Storage
@@ -936,7 +1021,9 @@ and TIME columns, writes BYTES base64-encoded twice and exits on ARRAY columns; 
   Copy of a whole column across blocks, Save Results As streaming every row, Load into memory in place, and Automatically,
   by size keeping the same small result in memory. `scripts/bigquery-explorer-smoke.mjs` drives Object Explorer against the
   same fake with `objects` (a table, a view, a routine and a model): the folders and objects, Columns with a STRUCT's
-  fields, Preview Rows with no job, a view's menu without Preview Rows, Script View as › SELECT To and Properties.
+  fields, Preview Rows with no job, a view's menu without Preview Rows, Script View as › SELECT To and Properties; then, after a
+  backend restart, a search finds the saved index's objects while the dataset's `tables.list` is held, with no
+  object's details read again (docs/object-search.md, Reloading a BigQuery index).
 - **Throughput.** `-- --bigquery-read-bench [--rows N] [--runs N]` times `query.execute` reading the same rows through
   REST and through Storage Read (four streams and one; uncompressed, LZ4 and Zstandard) against the offline fakes, so
   it measures decoding and storing, not the network or the fakes (the REST fake serializes each page once, and the

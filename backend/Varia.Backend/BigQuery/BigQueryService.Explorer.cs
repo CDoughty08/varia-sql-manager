@@ -7,7 +7,7 @@ namespace Varia.Backend.BigQuery;
 
 /// <summary>
 /// Object Explorer for BigQuery handles (docs/bigquery.md, Object Explorer): explorer.children through BigQuery's free REST
-/// listers, never a job. The connection node lists the billing project and the extra projects; a project its datasets
+/// listers, never a job. The connection node lists the billing project (starred and session projects are managed in Object Explorer); a project its datasets
 /// (datasets.list); a dataset its six static folders; Tables, Views, Materialized Views and External Tables page tables.list
 /// filtered by type; Routines routines.list; Models models.list; a table-like object's Columns and a STRUCT column's fields
 /// come from tables.get. Every call goes through the principal's limiter (<see cref="MetadataAsync"/>); a failure is an
@@ -69,7 +69,8 @@ internal sealed partial class BigQueryService
             _ => "SQL_ERROR"
         };
         var clipped = ExplorerLabels.Clip(message, ExplorerErrors.MaxMessage);
-        return new(code, clipped, code is not ("NOT_FOUND" or "PERMISSION_DENIED"), code == "NOT_FOUND" ? "refreshParent" : null);
+        // A VPC Service Controls refusal passes once the user is back inside the perimeter: Retry stays.
+        return new(code, clipped, code is not ("NOT_FOUND" or "PERMISSION_DENIED") || BigQueryErrors.IsPerimeter(mapped), code == "NOT_FOUND" ? "refreshParent" : null);
     }
 
     async Task<ExplorerChildrenResult> LoadAsync(BigQueryConnection connection, ExplorerRequest request, ExplorerCatalog catalog, CancellationToken token)
@@ -99,14 +100,9 @@ internal sealed partial class BigQueryService
         new(new NodeRefDto("object", value), ExplorerLabels.Clip(label, ExplorerLabels.MaxLabel), catalog.IconFor(value.Kind, subtype), hasChildren,
             sublabel is null ? null : ExplorerLabels.Clip(sublabel, ExplorerLabels.MaxSublabel), Subtype: subtype);
 
-    /// <summary>The billing project, then the extra projects in the order the connection lists them.</summary>
-    static ExplorerChildrenResult Projects(BigQueryConnection connection, ExplorerCatalog catalog)
-    {
-        var nodes = new List<ExplorerNode> { Node(catalog, new("bqProject", Name: connection.Options.Project), connection.Options.Project, true, sublabel: "billing project") };
-        foreach (var extra in connection.Options.ExtraProjects ?? [])
-            if (extra != connection.Options.Project) nodes.Add(Node(catalog, new("bqProject", Name: extra), extra, true));
-        return new(nodes, 0, Total: nodes.Count);
-    }
+    /// <summary>The billing project; starred and session projects are managed in Object Explorer without changing connection identity.</summary>
+    static ExplorerChildrenResult Projects(BigQueryConnection connection, ExplorerCatalog catalog) =>
+        new([Node(catalog, new("bqProject", Name: connection.Options.Project), connection.Options.Project, true, sublabel: "billing project")], 0, Total: 1);
 
     static ExplorerChildrenResult Folders(ExplorerCatalog catalog, ObjectRefDto owner) =>
         new([.. catalog.StaticFolders(owner.Kind, null, Profile).Select(id => new ExplorerNode(new NodeRefDto("folder", Owner: owner, Folder: id), catalog.Folder(id)!.Label, "folder", true))], 0);
@@ -127,7 +123,7 @@ internal sealed partial class BigQueryService
 
     async Task<ExplorerChildrenResult> DatasetsAsync(BigQueryConnection connection, ExplorerCatalog catalog, string project, ExplorerRequest request, CancellationToken token)
     {
-        var list = await MetadataAsync(connection, t =>
+        var list = await MetadataAsync(connection, BqMethod.DatasetsList, t =>
         {
             var call = connection.Client.Service.Datasets.List(project);
             call.MaxResults = PageSize(request);
@@ -157,7 +153,7 @@ internal sealed partial class BigQueryService
     async Task<ExplorerChildrenResult> TablesAsync(BigQueryConnection connection, ExplorerCatalog catalog, ObjectRefDto dataset, ExplorerRequest request, CancellationToken token)
     {
         var folder = request.Folder!;
-        var list = await MetadataAsync(connection, t =>
+        var list = await MetadataAsync(connection, BqMethod.TablesList, t =>
         {
             var call = connection.Client.Service.Tables.List(dataset.Project, dataset.Name);
             call.MaxResults = PageSize(request);
@@ -182,7 +178,7 @@ internal sealed partial class BigQueryService
 
     async Task<ExplorerChildrenResult> RoutinesAsync(BigQueryConnection connection, ExplorerCatalog catalog, ObjectRefDto dataset, ExplorerRequest request, CancellationToken token)
     {
-        var list = await MetadataAsync(connection, t =>
+        var list = await MetadataAsync(connection, BqMethod.RoutinesList, t =>
         {
             var call = connection.Client.Service.Routines.List(dataset.Project, dataset.Name);
             call.MaxResults = PageSize(request);
@@ -202,7 +198,7 @@ internal sealed partial class BigQueryService
 
     async Task<ExplorerChildrenResult> ModelsAsync(BigQueryConnection connection, ExplorerCatalog catalog, ObjectRefDto dataset, ExplorerRequest request, CancellationToken token)
     {
-        var list = await MetadataAsync(connection, t =>
+        var list = await MetadataAsync(connection, BqMethod.ModelsList, t =>
         {
             var call = connection.Client.Service.Models.List(dataset.Project, dataset.Name);
             call.MaxResults = PageSize(request);
@@ -228,7 +224,7 @@ internal sealed partial class BigQueryService
         var offset = 0;
         if (request.Cursor is { } cursor && !int.TryParse(cursor.AsSpan(cursor.IndexOf('.', 3) + 1), System.Globalization.NumberStyles.None, null, out offset))
             throw new RequestException("INVALID_PARAMS", "Invalid Object Explorer request: cursor.");
-        var schema = await MetadataAsync(connection, t =>
+        var schema = await MetadataAsync(connection, BqMethod.TablesGet, t =>
         {
             var call = connection.Client.Service.Tables.Get(project, dataset, table);
             call.Fields = "schema";

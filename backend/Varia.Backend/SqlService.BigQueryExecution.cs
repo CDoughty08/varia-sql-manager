@@ -25,6 +25,8 @@ internal sealed partial class SqlService
 {
     /// <summary>The tabs running a BigQuery query, so a tab runs one at a time (SESSION_BUSY), as a SQL Server session does.</summary>
     private readonly ConcurrentDictionary<string, byte> bigQueryTabs = new();
+    /// <summary>The note on a script whose final children listing was cut short.</summary>
+    internal const string IncompleteScript = "Varia could not list all of the script's statements, so the results of earlier statements may be missing.";
 
     /// <summary>The rows the first getQueryResults answer asks for (the page the grid shows first); later pages are sized by
     /// the result's width (<see cref="BigQueryPageRows"/>).</summary>
@@ -74,7 +76,9 @@ internal sealed partial class SqlService
         // SQL Server's options have no BigQuery meaning; main refuses them first (methods.ts, providerOptionsAllow).
         if (args.StopOnError || args.IncludeActualPlan || args.IncludeLivePlan || args.IncludeClientStatistics)
             throw new RequestException("UNSUPPORTED_PROVIDER", "Stop on error, actual and live plans and client statistics are not available for BigQuery connections.");
-        var dataset = args.Dataset ?? connection.Options.Dataset;
+        if (args.NoDefaultDataset && args.Dataset is not null)
+            throw new RequestException("INVALID_PARAMS", "A query cannot name both a dataset and no default dataset.");
+        var dataset = args.NoDefaultDataset ? null : args.Dataset ?? connection.Options.Dataset;
         if (dataset is not null && (dataset.Length is 0 or > BigQueryLimits.Dataset || !BigQueryLimits.DatasetId().IsMatch(dataset)))
             throw new RequestException("INVALID_PARAMS", "A dataset name has only letters, numbers and underscores.");
         if (args.JobKey is not null && !BigQueryLimits.Uuid().IsMatch(args.JobKey)) throw new RequestException("INVALID_PARAMS", "The job key is not valid.");
@@ -161,11 +165,33 @@ internal sealed partial class SqlService
         var startState = BigQueryTransaction.None;
         // The finished job's statements were applied to the session's transaction.
         var tracked = false;
+        // The finished job's DDL marked the index (MarkIndexAsync); a job left unsettled is marked once it is DONE instead.
+        var indexMarked = false;
         BigQueryJobSummary? summary = null;
         // A script's children read so far (DONE, in statement order), how many succeeded, and the rows their DML changed.
         var readChildren = new HashSet<string>(StringComparer.Ordinal);
         var succeededChildren = 0;
         long childRowsAffected = -1;
+        // The rows the script's result sets have kept so far: Maximum rows counts over every result set of the execution, as
+        // SQL Server's reader does, so a later SELECT keeps only what is left.
+        long keptRows = 0;
+        // Named result sets (#Name="…", BigQueryResultNames.cs): planned once from the submitted (or re-attached) SQL text,
+        // applied to single queries and script children, with bounded informational notes in Messages.
+        var nameNotes = new ResultNameNotes(text => messages.Add(text));
+        BigQueryResultNamePlan? namePlan = null;
+        BigQueryResultNameBinder? nameBinder = null;
+        var isScript = false;
+        var scriptListedAll = true;
+        var scriptListingFailed = false;
+        var scriptHasChildren = false;
+        void PrepareNames(string? sql, int startLine)
+        {
+            if (namePlan is not null || attach?.Detached == true) return;
+            namePlan = BigQueryResultNamePlan.Build(sql, startLine);
+            if (namePlan is null) return;
+            foreach (var note in namePlan.Notes) nameNotes.Add(note);
+            if (namePlan.Slots.Count > 0) nameBinder = new BigQueryResultNameBinder(namePlan);
+        }
         // Stop (or the timeout) cancels the job in BigQuery too, best-effort; the session's next job waits for its DONE. Asked
         // once, from the token and again where the run sees the cancellation: a cancel whose continuations run inline can
         // unwind the run and dispose the registration before its callback runs (callbacks run newest first).
@@ -185,29 +211,41 @@ internal sealed partial class SqlService
         using var stopJob = token.Register(StopJob);
 
         // One finished child of a script: a SELECT's rows as the next result set, a DML's row count, a DDL's sentence.
-        async Task ChildAsync(BigQueryChild child)
+        async Task ChildAsync(BigQueryChild child, bool incompleteListing)
         {
-            if (child.Error is not null) return;
+            if (child.Error is not null) { nameBinder?.NoteChildError(); return; }
             succeededChildren++;
             var statement = child.StatementType;
             if (statement == "SELECT")
             {
-                if (args.DiscardResults || sets.Count >= args.MaxResultSets) { discarded++; return; }
+                if (args.DiscardResults) { nameBinder?.TakeChild(child, incompleteListing, discarded: true); discarded++; return; }
+                if (sets.Count >= args.MaxResultSets) { nameBinder?.RefusedChild(child, incompleteListing, "the run kept no more result sets"); discarded++; return; }
                 var first = await bigQuery.QueryResultsAsync(connection, project, child.Id, child.Location ?? location, null, BigQueryFirstPageRows, 0, token);
                 var childPlan = BigQueryColumnPlan.From(first.Schema);
                 var rows = first.TotalRows ?? 0;
-                if (childPlan is null) { first.Dispose(); return; }
+                if (childPlan is null)
+                {
+                    nameBinder?.StopPositional("a SELECT statement returned no columns, so the place of later result sets is unknown");
+                    first.Dispose();
+                    return;
+                }
                 if (childPlan.TruncatedColumns)
                     messages.Add("The result has " + childPlan.SchemaColumns.ToString("N0", CultureInfo.InvariantCulture) + " columns; the first " + PageBuilder.MaxColumns.ToString("N0", CultureInfo.InvariantCulture) + " are shown.");
-                var set = store.Open(budget!, sets.Count, 1, 1, "rows", childPlan.Columns, childPlan.Wires, lengths: childPlan.Lengths);
-                if (set is null) { first.Dispose(); discarded++; return; }
+                var childName = nameBinder?.TakeChild(child, incompleteListing);
+                var set = store.Open(budget!, sets.Count, 1, 1, "rows", childPlan.Columns, childPlan.Wires, lengths: childPlan.Lengths, name: childName);
+                if (set is null) { nameBinder?.RefusedLast("result memory kept no more result sets"); first.Dispose(); discarded++; return; }
+                // What Maximum rows leaves this result set. With nothing left it stays in memory and keeps no rows (counted from
+                // BigQuery's total, marked as cut by the row limit), since a window's MaxRows of 0 would show every row.
+                var left = args.MaxRows > 0 ? args.MaxRows - keptRows : long.MaxValue;
+                var childArgs = args.MaxRows <= 0 ? args : left > 0 ? args with { MaxRows = (int)left } : args with { Residence = "memory" };
+                var keptBefore = left > 0 ? 0 : keptRows;
                 sets.Add(set);
                 currentSet = set;
                 BigQueryWindow? window = null;
                 RemoteResult? windowed;
                 // The first page is the reader's only once the residence is decided: a failure or Stop while deciding frees it, and
                 // the set is still announced, so the run's end closes a set the grid heard open.
-                try { windowed = await DecideResidenceAsync(args, connection, project, child.Id, child.Location ?? location, null, true, childPlan, first, set, budget!, messages, value => window = value, token); }
+                try { windowed = await DecideResidenceAsync(childArgs, connection, project, child.Id, child.Location ?? location, null, true, childPlan, first, set, budget!, messages, value => window = value, token, args.MaxRows); }
                 catch
                 {
                     first.Dispose();
@@ -215,9 +253,10 @@ internal sealed partial class SqlService
                     throw;
                 }
                 events.Opened(set);
-                if (windowed is null) await ReadBigQueryRowsAsync(args, connection, project, child.Id, child.Location ?? location, childPlan, first, set, budget!, rows, roomWaited, events, warn, token, window, messages);
+                if (windowed is null) await ReadBigQueryRowsAsync(childArgs, connection, project, child.Id, child.Location ?? location, childPlan, first, set, budget!, rows, roomWaited, events, warn, token, window, messages, keptBefore);
                 else first.Dispose();
                 set.Complete();
+                keptRows += set.RowsAvailable;
                 events.Closed(set);
                 currentSet = null;
                 messages.Add(rows == 1 ? "(1 row affected)" : "(" + rows.ToString(CultureInfo.InvariantCulture) + " rows affected)");
@@ -235,13 +274,16 @@ internal sealed partial class SqlService
         async Task<(List<BigQueryChild> Children, bool Complete)> ChildrenAsync(bool full)
         {
             var listed = await bigQuery.ChildrenAsync(connection, project, jobId, full ? null : readChildren, token);
+            // An incremental listing cut short holds only the newest children: reading them now would skip the ones before,
+            // so they wait for the next poll or the final listing.
+            if (!full && !listed.Complete) return listed;
             foreach (var child in listed.Children)
             {
                 if (readChildren.Contains(child.Id)) continue;
                 if (!child.Done) break;
                 readChildren.Add(child.Id);
                 // A child's rows that fail to read fail the query, unlike a listing that fails: its set is cut short.
-                try { await ChildAsync(child); }
+                try { await ChildAsync(child, incompleteListing: !listed.Complete); }
                 catch (Exception error) when (!token.IsCancellationRequested) { throw new ChildReadFailure(error); }
             }
             return listed;
@@ -290,7 +332,7 @@ internal sealed partial class SqlService
                 // The job already exists: after the identity check its session (when adopted) and state are taken over, and the
                 // poll below follows it as it would a job this request inserted.
                 Job own;
-                // The checked job's location and, when adopted, its session (with the record's transaction, decision 54).
+                // The checked job's location and, when adopted, its session (with the record's transaction).
                 void Adopt(Job checkedJob)
                 {
                     location = KnownLocation(checkedJob.JobReference?.Location) ?? location;
@@ -336,7 +378,7 @@ internal sealed partial class SqlService
                 sent = created = true;
                 // A Stop between the check and here found nothing sent to cancel: it is asked again now.
                 if (token.IsCancellationRequested && Interlocked.Exchange(ref stopAsked, 0) != 0) StopJob();
-                // The adopted session's transaction starts from the job record's (decision 54), not from a listing.
+                // The adopted session's transaction starts from the job record's, not from a listing.
                 Adopt(own);
                 // Set before the tail is cleared, so a close in between still sees a job to leave running; only a job in the
                 // tab's own session holds it.
@@ -352,8 +394,14 @@ internal sealed partial class SqlService
                     + (own.Status?.State == "DONE" ? ", which finished meanwhile." : ", which is still running."));
                 if (attach.Detached) messages.Add("The job was left running: Varia waits for it to finish, holding the tab's BigQuery session, and reads no results.");
                 events.Job(JobEvent(project, jobId, location, own.Status?.State == "DONE" ? "done" : "running", startState));
+                // Re-attaching recovers #Name markers from the job's own SQL text when BigQuery reports it (1-based).
+                PrepareNames(own.Configuration?.Query?.Query, 1);
             }
-            else location = await TabLocationAsync(session, connection, dataset, token);
+            else
+            {
+                location = await TabLocationAsync(session, connection, dataset, token);
+                PrepareNames(args.Sql, args.StartLine);
+            }
             for (var attempt = 1; attach is null; attempt++)
             {
                 sessionJob = session.Id is not null;
@@ -434,7 +482,9 @@ internal sealed partial class SqlService
                         page.Dispose();
                         page = null;
                         if (!listing) continue;
-                        try { await ChildrenAsync(full: false); }
+                        // A poll's listing cut short would be read again in full at every poll: the early reads stop, and the
+                        // final listing reads the rest.
+                        try { if (!(await ChildrenAsync(full: false)).Complete) listing = false; }
                         catch (Exception error) when (!token.IsCancellationRequested && error is not ChildReadFailure) { listing = false; }
                     }
                 }
@@ -443,6 +493,7 @@ internal sealed partial class SqlService
                 session.ActiveJob = false;
                 session.FollowsJob = false;
                 var finished = await bigQuery.GetJobAsync(connection, project, jobId, location, token);
+                if (attach is not null) PrepareNames(finished.Configuration?.Query?.Query, 1);
                 // A re-attach that did not adopt the job's session (another tab uses it, or adoptSession was false) never takes
                 // it over when the job finishes: closing this tab would end the other tab's session.
                 if (attach is null || sessionJob) BigQueryService.CaptureSession(session, finished, location);
@@ -450,6 +501,7 @@ internal sealed partial class SqlService
                 var statement = summary.StatementType;
                 // A script's children: the rest are read now, and the full listing decides the transaction.
                 var script = statement == "SCRIPT" || readChildren.Count > 0 || finished.Statistics?.NumChildJobs > 0;
+                isScript = script;
                 List<BigQueryChild>? children = null;
                 var listedAll = false;
                 if (script)
@@ -457,9 +509,14 @@ internal sealed partial class SqlService
                     try { (children, listedAll) = await ChildrenAsync(full: true); }
                     // A listing that fails leaves the children unread: the parent's own rows are shown, and the summary says so.
                     catch (Exception error) when (!token.IsCancellationRequested && error is not (BigQueryJobException or ChildReadFailure)) { children = null; }
+                    scriptListedAll = listedAll;
+                    scriptListingFailed = children is null;
+                    scriptHasChildren = children is { Count: > 0 };
                 }
-                // DDL changes what the Search Objects index holds: its datasets are re-read by the next build (MarkStale).
-                foreach (var (ddlProject, ddlDataset) in DdlDatasets(finished, statement, children, project, dataset)) search.MarkStale(args.ConnectionId, ddlProject, ddlDataset);
+                // DDL changes what the Search Objects index holds: its datasets are re-read by the next stale-only build.
+                // A re-attached job ran under its own default dataset (its configuration's), not this tab's.
+                MarkIndex(args.ConnectionId, connection, finished, statement, children, listedAll, project, attach is null ? dataset : null, attach is null ? args.Sql : null);
+                indexMarked = true;
                 if (sessionJob)
                 {
                     if (!script) session.Transaction = BigQueryService.Apply(startState, statement, jobFailed is not null);
@@ -476,6 +533,8 @@ internal sealed partial class SqlService
                             : succeededChildren.ToString(CultureInfo.InvariantCulture) + " statements before the failing one ran, and BigQuery billed them.");
                     throw jobFailed;
                 }
+                // A listing cut short (a statement too large to list, or more than Varia reads) holds only the later statements.
+                if (script && children is not null && !listedAll) messages.Add(IncompleteScript);
                 // BigQuery reports a script's statements as children; with none listed (the emulator) the parent's rows stand.
                 if (script && children is { Count: > 0 })
                 {
@@ -492,14 +551,16 @@ internal sealed partial class SqlService
                     if (plan is not null && args.DiscardResults)
                     {
                         // Statistics only: nothing is read back; the rows are counted from BigQuery's total.
+                        nameBinder?.DiscardSingle(script);
                         discarded = 1;
                     }
                     else if (plan is not null)
                     {
                         if (plan.TruncatedColumns)
                             messages.Add("The result has " + plan.SchemaColumns.ToString("N0", CultureInfo.InvariantCulture) + " columns; the first " + PageBuilder.MaxColumns.ToString("N0", CultureInfo.InvariantCulture) + " are shown.");
-                        currentSet = store.Open(budget, 0, 1, 1, "rows", plan.Columns, plan.Wires, lengths: plan.Lengths);
-                        if (currentSet is null) discarded = 1;
+                        var resultName = nameBinder?.TakeSingle(script, listingFailed: script && children is null, noChildren: script && children is { Count: 0 });
+                        currentSet = store.Open(budget, 0, 1, 1, "rows", plan.Columns, plan.Wires, lengths: plan.Lengths, name: resultName);
+                        if (currentSet is null) { nameBinder?.RefusedLast("result memory kept no more result sets"); discarded = 1; }
                         else
                         {
                             sets.Add(currentSet);
@@ -557,6 +618,10 @@ internal sealed partial class SqlService
                 messages.Add("Varia asked BigQuery to cancel job " + JobName(project, location, jobId) + ", whose results could not be read. Cancelling is best-effort: BigQuery may still bill work done before the job stopped.");
             }
             if (currentSet is not null) currentSet.Incomplete = true;
+            // A job this run did not see through to its marks (Stop, a lost connection, a tab closed or left running, a failed read)
+            // marks the index once BigQuery reports it DONE.
+            if (sent && !indexMarked && (created || error is BigQueryJobMayExist { Exists: true }))
+                MarkIndexWhenDone(args.ConnectionId, connection, project, jobId, location, attach is null ? dataset : null, attach is null ? args.Sql : null);
             // A disconnect that closed the handle under the run (its client disposed) stopped it, as one that cancelled it does.
             if (!token.IsCancellationRequested && bigQuery.Find(args.ConnectionId) != connection) running.Cancel();
             // A job the session started and Varia stopped, or lost track of, holds the session until it is DONE.
@@ -640,6 +705,13 @@ internal sealed partial class SqlService
             bigQueryTabs.TryRemove(args.SessionId, out _);
             running.Ended.TrySetResult();
         }
+        if (nameBinder is not null && status is not ("detached" or "superseded") && attach?.Detached != true)
+        {
+            var ended = status == "failed" ? "the run failed before its result set arrived"
+                : status is "cancelled" or "timedOut" ? "the run stopped before its result set arrived" : null;
+            foreach (var note in nameBinder.Unapplied(ended, isScript, scriptListedAll, scriptListingFailed, scriptHasChildren)) nameNotes.Add(note);
+        }
+        nameNotes.Finish();
         if (summary is not null && BigQueryCost.Summary(summary, args.Prices != false) is { } cost) messages.Add(cost);
         var output = messages.Snapshot();
         void Note(string text) => output.Add(new(text, QueryMessages.Info));
@@ -648,14 +720,14 @@ internal sealed partial class SqlService
         if (budget?.Stopped is { } stopped and not TruncationReason.None) reasons.Add(ResultSetBuffer.Name(stopped));
         if (reasons.Contains("rowLimit") || descriptors.Any(set => set.TruncatedCells > 0)) Note("Results were truncated by display limits. Display limits do not stop script execution.");
         if (reasons.Contains("queryBudget") || reasons.Contains("globalBudget"))
-            Note("Results were truncated because the result memory budget (" + (budget?.StoppedBytes ?? (reasons.Contains("queryBudget") ? (budget is null ? store.QueryBytes : store.QueryLimit(budget)) : store.GlobalBytes)) / (1024 * 1024)
-                + " MB) is full. Execution continued; close other query results to free memory.");
+            Note(BudgetFullNote(budget?.StoppedBytes ?? (reasons.Contains("queryBudget") ? (budget is null ? store.QueryBytes : store.QueryLimit(budget)) : store.GlobalBytes)));
         if (reasons.Contains("systemMemory")) Note("Results were truncated because the computer is low on memory. Execution continued.");
         if (discarded > 0 && args.DiscardResults && attach?.Detached != true) Note("Results were discarded after execution, as Query Options ask.");
         if (context is not null) context.Unsent = () => store.Release(descriptors.Select(set => set.ResultId));
         var completedAt = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture);
         return new(descriptors, discarded, output, recordsAffected, watch.ElapsedMilliseconds, status, failure, status is "completed" ? 1 : 0, 1,
-            dataset ?? "", messages.Truncated, SummaryBudget(budget?.StoppedBytes), completedAt, Job: summary ?? (created ? new BigQueryJobSummary(project, jobId, location) : null));
+            dataset ?? "", messages.Truncated, SummaryBudget(budget?.StoppedBytes), completedAt, Job: summary ?? (created ? new BigQueryJobSummary(project, jobId, location) : null),
+            IndexStale: search.StaleMarkOf(args.ConnectionId));
     }
 
     /// <summary>The query.job event body (docs/ipc.md, Query events): the request's top-level job, never its session id.</summary>
@@ -665,8 +737,8 @@ internal sealed partial class SqlService
     /// <summary>
     /// Where the tab's job runs: its session's location once it has one; otherwise, when the connection's location is
     /// Automatic, its dataset's (datasets.get, free, kept per connection), else the connection's. A dataset in another
-    /// location than the tab's session is refused up front (LOCATION_MISMATCH): switching it ends the session first
-    /// (decision 18), which the tab's Dataset box asks about.
+    /// location than the tab's session is refused up front (LOCATION_MISMATCH): switching it ends the session first,
+    /// which the tab's Dataset box asks about.
     /// </summary>
     private async Task<string?> TabLocationAsync(BigQueryTabSession session, BigQueryConnection connection, string? dataset, CancellationToken token)
     {
@@ -700,11 +772,12 @@ internal sealed partial class SqlService
     /// it reads past. Each page's bytes are charged to the query's budget while its rows are decoded (one page at a time).</summary>
     private async Task ReadBigQueryRowsAsync(QueryArgs args, BigQueryConnection connection, string project, string jobId, string? location, BigQueryColumnPlan plan,
         BigQueryPage first, ResultSetBuffer set, QueryBudget budget, long totalRows, RoomWaited roomWaited, QueryEventSink events, Action<string> warn, CancellationToken token,
-        BigQueryWindow? window = null, QueryMessages? messages = null)
+        BigQueryWindow? window = null, QueryMessages? messages = null, long keptBefore = 0)
     {
         var page = first;
         long counted = 0;
-        long storedRows = 0;
+        // Maximum rows counts over the execution: a script's earlier result sets kept keptBefore of them.
+        long storedRows = keptBefore;
         var storing = true;
         try
         {
@@ -780,33 +853,6 @@ internal sealed partial class SqlService
 
     /// <summary><c>project:LOCATION.job_id</c>, the fully qualified id the console and bq show.</summary>
     internal static string JobName(string project, string? location, string jobId) => project + ":" + (location is null ? "" : location + ".") + jobId;
-
-    /// <summary>Whether a statement type is DDL that can change what an index lists (CREATE_TABLE, DROP_VIEW, ALTER_TABLE, CREATE_SCHEMA,
-    /// UNDROP_SCHEMA …).</summary>
-    internal static bool ChangesObjects(string? statement) =>
-        statement is not null && (statement.StartsWith("CREATE_", StringComparison.Ordinal) || statement.StartsWith("DROP_", StringComparison.Ordinal) || statement.StartsWith("ALTER_", StringComparison.Ordinal)
-            || statement.StartsWith("UNDROP_", StringComparison.Ordinal));
-
-    /// <summary>
-    /// The datasets a finished job's DDL changed: its target table's, routine's or dataset's, as the job's statistics name them. A
-    /// script's child jobs carry no target in their listing, so DDL among them marks the tab's default dataset (the one an unqualified
-    /// name lands in); DDL that names another dataset inside a script is found by the next full build or a Refresh.
-    /// </summary>
-    internal static IEnumerable<(string Project, string Dataset)> DdlDatasets(Google.Apis.Bigquery.v2.Data.Job job, string? statement, IReadOnlyList<BigQueryChild>? children, string project, string? dataset)
-    {
-        var query = job.Statistics?.Query;
-        var found = new HashSet<(string, string)>();
-        if (ChangesObjects(statement))
-        {
-            if (query?.DdlTargetTable is { ProjectId: { } tableProject, DatasetId: { } tableDataset }) found.Add((tableProject, tableDataset));
-            else if (query?.DdlTargetRoutine is { ProjectId: { } routineProject, DatasetId: { } routineDataset }) found.Add((routineProject, routineDataset));
-            else if (query?.DdlTargetDataset is { ProjectId: { } datasetProject, DatasetId: { } targetDataset }) found.Add((datasetProject, targetDataset));
-            else if (dataset is not null) found.Add((project, dataset));
-        }
-        // A script whose child jobs could not be listed (the Job User role cannot list them) may hold DDL: its dataset is marked too.
-        if (dataset is not null && (children is null ? statement == "SCRIPT" : children.Any(child => ChangesObjects(child.StatementType)))) found.Add((project, dataset));
-        return found;
-    }
 
     /// <summary>"CREATE TABLE completed." from a statement type and DDL operation BigQuery reports.</summary>
     internal static string StatementSentence(string statement, string? ddl)

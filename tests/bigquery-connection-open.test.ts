@@ -40,7 +40,7 @@ async function fixture() {
   return { service, open, close, authentication, bigQuery, request, signInAs: (value: string | null) => { principal = value } }
 }
 
-describe('BigQuery connections through the connection owner (BQ-2)', () => {
+describe('BigQuery connections through the connection owner', () => {
   it('opens a BigQuery target, pins the verified Google account to it, and records the connect in BigQuery\'s history', async () => {
     const { service, open, authentication, bigQuery, request } = await fixture()
     const context = request()
@@ -101,5 +101,33 @@ describe('BigQuery connections through the connection owner (BQ-2)', () => {
     const result = await service.databases(options, request(), load)
     expect(result).toMatchObject({ ok: true, value: [{ name: 'sales', location: 'EU' }] })
     expect(load.mock.calls[0]![0]).toMatchObject(options)
+  })
+
+  it('deduplicates equivalent live BigQuery connections, exposes verified live handles, and claims only matching target migrated projects', async () => {
+    const { service, open, close, bigQuery, request } = await fixture()
+    const first = request(), otherTarget = randomUUID()
+    await bigQuery.addMigratedTargetProjects(first.targetId, ['varia-beta', 'bigquery-public-data'])
+    await bigQuery.addMigratedTargetProjects(otherTarget, ['other-only-project'])
+    const firstResult = await service.connect(options, first)
+    expect(firstResult).toMatchObject({ ok: true })
+    const liveId = (firstResult as { ok: true; value: ConnectionInfo }).value.id
+    await service.accept(first.requestId)
+    // Main exposes the verified live BigQuery handle and live principals for star IPC and bulk validation.
+    expect(service.bigQueryHandle(liveId)).toEqual({ principal: ada, billingProject: 'varia-alpha' })
+    expect(service.bigQueryHandle(randomUUID())).toBeUndefined()
+    expect([...service.liveBigQueryPrincipals()]).toEqual([ada])
+    // Only the matching target's migrated projects were claimed; the other target's remain untouched.
+    expect(await bigQuery.loadStarredProjects()).toEqual({ byPrincipal: { [ada]: ['varia-beta', 'bigquery-public-data'] } })
+    expect((await bigQuery.load()).library.migratedTargets).toEqual([{ targetId: otherTarget, projects: ['other-only-project'] }])
+    // Connecting again with identical BigQuery settings and principal reuses the live handle and disposes the duplicate.
+    const second = request()
+    const secondResult = await service.connect(options, second)
+    expect(secondResult).toMatchObject({ ok: true, value: { id: liveId, targetId: first.targetId } })
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(close).toHaveBeenCalledTimes(1)
+    // Disconnecting drops the handle from bigQueryHandle / liveBigQueryPrincipals.
+    await service.disconnect(liveId)
+    expect(service.bigQueryHandle(liveId)).toBeUndefined()
+    expect([...service.liveBigQueryPrincipals()]).toEqual([])
   })
 })

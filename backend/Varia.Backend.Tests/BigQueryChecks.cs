@@ -90,8 +90,8 @@ internal static partial class BigQueryChecks
         finally { temp.Delete(recursive: true); }
     }
 
-    /// <summary>The rules a federation file source is read under on every exchange (the owner's option A, with decision 49's
-    /// guards): a regular file of at most 64 KiB, none of Varia's own files, no known credential file. A refusal names the
+    /// <summary>The rules a federation file source is read under on every exchange (with the Connect dialog's confirmation
+    /// as the first guard): a regular file of at most 64 KiB, none of Varia's own files, no known credential file. A refusal names the
     /// rule, never the path or the content.</summary>
     static void FileGuards(Action<bool, string> check, string temp, JsonObject key)
     {
@@ -576,6 +576,13 @@ internal static partial class BigQueryChecks
             check(code == expected && message.Contains(text, StringComparison.Ordinal) && !message.Contains("ya29", StringComparison.Ordinal) && !message.Contains('\n'),
                 $"the probe's {fixture} answer is {expected} with a recovery: {code} {message}");
         }
+        var perimeter = await Fails(keyed, fake => fake.On("POST", BigQueryFake.Jobs, BigQueryFake.Fixture("error-vpc-service-controls", 403)));
+        check(perimeter.Code == "PERMISSION_DENIED" && perimeter.Message.StartsWith("VPC Service Controls blocked this request:", StringComparison.Ordinal)
+            && perimeter.Message.Contains("identifier Vpc-Fixture_01", StringComparison.Ordinal) && !perimeter.Message.Contains("bigquery.jobs.create", StringComparison.Ordinal),
+            $"a probe VPC Service Controls refuses names the perimeter and its identifier, not a missing permission: {perimeter}");
+        var deniedProbe = await Fails(keyed, fake => fake.On("POST", BigQueryFake.Jobs, BigQueryFake.Fixture("error-access-denied", 403)));
+        check(deniedProbe.Message.Contains("(BigQuery Job User)", StringComparison.Ordinal) && deniedProbe.Message.Contains("Google says: Access Denied: Project varia-alpha", StringComparison.Ordinal),
+            $"a refused probe keeps Google's own text beside the permission Varia names: {deniedProbe}");
         var revokedUser = await Fails(AdcConnect(BigQueryCredentialChecks.User()), fake => fake.On("POST", BigQueryFake.Token, BigQueryFake.Fixture("token-invalid-grant", 400)));
         check(revokedUser is ("AUTH_EXPIRED", BigQueryErrors.Expired), $"a revoked gcloud sign-in (invalid_grant) is AUTH_EXPIRED naming the sign-in command: {revokedUser}");
         var revokedKey = await Fails(keyed, fake => fake.On("POST", BigQueryFake.Token, BigQueryFake.Fixture("token-invalid-grant", 400)));
@@ -643,10 +650,41 @@ internal static partial class BigQueryChecks
         var denied = BigQueryFake.Google().On("GET", BigQueryFake.Projects, BigQueryFake.Fixture("error-access-denied", 403));
         using var deniedHarness = new Harness(denied);
         var refused = await deniedHarness.Call("bigquery.projects", Args(user));
-        check(refused.Code == "PERMISSION_DENIED", $"a refused projects.list is PERMISSION_DENIED: {refused.Code} {refused.Message}");
+        check(refused.Code == "PERMISSION_DENIED" && !refused.Message.Contains("this project", StringComparison.Ordinal),
+            $"a refused projects.list is PERMISSION_DENIED naming no project, since it lists them all: {refused.Code} {refused.Message}");
+        using var perimeterHarness = new Harness(BigQueryFake.Google()
+            .On("GET", BigQueryFake.Projects, BigQueryFake.Fixture("error-vpc-service-controls", 403))
+            .On("GET", BigQueryFake.DatasetList, BigQueryFake.Fixture("error-vpc-service-controls", 403)));
+        var perimeterProjects = await perimeterHarness.Call("bigquery.projects", Args(user));
+        var perimeterTest = await perimeterHarness.Call("connections.databases", user);
+        check(perimeterProjects.Code == "PERMISSION_DENIED" && perimeterProjects.Message.StartsWith("VPC Service Controls blocked this request:", StringComparison.Ordinal)
+            && perimeterTest.Code == "PERMISSION_DENIED" && perimeterTest.Message.StartsWith("VPC Service Controls blocked this request:", StringComparison.Ordinal)
+            && perimeterTest.Message.Contains("identifier Vpc-Fixture_01", StringComparison.Ordinal) && !perimeterTest.Message.Contains("bigquery.datasets.get", StringComparison.Ordinal),
+            $"Load projects and Test Connection (datasets.list) refused by VPC Service Controls say so: {perimeterProjects.Message} | {perimeterTest.Message}");
         var discovered = await harness.Call("connections.databases", user);
         check(discovered.Code == "ok" && Datasets(discovered.Result).SequenceEqual(["archive@us-east1", "sales@", "staging@US"]) && harness.Fake.To(BigQueryFake.Jobs).Any() is false,
             $"connections.databases with BigQuery's options lists the project's datasets for the Connect dialog without creating any job: {discovered.Code} {discovered.Message}");
+        // bigquery.connectionProjects: lists projects on a live BigQuery handle through the shared rate limiter.
+        var connected = await harness.Call("connections.connect", user);
+        var connectionId = Text(connected.Result, "id");
+        var connFirst = await harness.Call("bigquery.connectionProjects", new JsonObject { ["connectionId"] = connectionId });
+        var connListed = harness.Fake.To(BigQueryFake.Projects).Last();
+        var connProjects = connFirst.Code == "ok" ? connFirst.Result.GetProperty("projects").EnumerateArray().Select(project => Text(project, "id") + "=" + Text(project, "friendlyName")).ToArray() : [];
+        var connSecond = await harness.Call("bigquery.connectionProjects", new JsonObject { ["connectionId"] = connectionId, ["pageToken"] = "page-2" });
+        var connBadToken = await harness.Call("bigquery.connectionProjects", new JsonObject { ["connectionId"] = connectionId, ["pageToken"] = "page\n2" });
+        var connUnknown = await harness.Call("bigquery.connectionProjects", new JsonObject { ["connectionId"] = Guid.NewGuid().ToString() });
+        var directDisconnected = false;
+        try { await harness.Service.BigQuery.ConnectionProjectsAsync(new BigQueryConnectionProjectsArgs(Guid.NewGuid().ToString()), CancellationToken.None); }
+        catch (RequestException error) { directDisconnected = error.Code == "NOT_CONNECTED"; }
+        check(connFirst.Code == "ok" && connProjects.SequenceEqual(["varia-alpha=Varia Alpha", "example.com:varia-beta=Beta  project"]) && Text(connFirst.Result, "nextPageToken") == "page-2"
+            && connListed.Uri.Query.Contains("maxResults=1000", StringComparison.Ordinal) && connListed.Header("Authorization") == "Bearer ya29.fake-access-token"
+            && connSecond.Code == "ok" && connSecond.Result.GetProperty("projects").EnumerateArray().Select(project => Text(project, "id")).SequenceEqual(["bigquery-public-data"])
+            && !connSecond.Result.TryGetProperty("nextPageToken", out _) && connBadToken.Code == "INVALID_PARAMS" && connUnknown.Code == "UNSUPPORTED_PROVIDER" && directDisconnected
+            && harness.Service.LaneOf("bigquery.connectionProjects") == Protocol.RequestLane.Metadata && !harness.Service.Sensitive("bigquery.connectionProjects"),
+            $"bigquery.connectionProjects pages projects on a live connection with shared mapping, metadata lane and provider/connection guards: {connFirst.Code} {connSecond.Code} {connBadToken.Code} {connUnknown.Code} {directDisconnected}");
+        var deniedConn = await deniedHarness.Call("connections.connect", user);
+        var connRefused = await deniedHarness.Call("bigquery.connectionProjects", new JsonObject { ["connectionId"] = Text(deniedConn.Result, "id") });
+        check(connRefused.Code == "PERMISSION_DENIED", $"bigquery.connectionProjects maps 403 to PERMISSION_DENIED: {connRefused.Code} {connRefused.Message}");
         Clean(check, harness.Fake, "pre-connect");
         Clean(check, denied, "pre-connect refused");
     }
@@ -665,8 +703,10 @@ internal static partial class BigQueryChecks
             && !fake.To(".*/jobs").Any() && estimate is { Faked: true },
             $"emulator mode connects anonymously with no probe, and estimates are faked: {code} {message} {info}");
         var projects = await harness.Call("bigquery.projects", Args(anonymous));
-        check(projects.Code == "ok" && projects.Result.GetProperty("projects").EnumerateArray().Select(project => Text(project, "id")).SequenceEqual(["varia-emulator"]),
-            $"emulator mode lists the emulator's projects, which name only their id: {projects.Code} {projects.Message}");
+        var connProjects = await harness.Call("bigquery.connectionProjects", new JsonObject { ["connectionId"] = Text(info, "id") });
+        check(projects.Code == "ok" && projects.Result.GetProperty("projects").EnumerateArray().Select(project => Text(project, "id")).SequenceEqual(["varia-emulator"])
+            && connProjects.Code == "ok" && connProjects.Result.GetProperty("projects").EnumerateArray().Select(project => Text(project, "id")).SequenceEqual(["varia-emulator"]),
+            $"emulator mode lists the emulator's projects, which name only their id: {projects.Code} {projects.Message} / {connProjects.Code}");
         check(fake.Seen.All(request => request.Header("Authorization") is null && request.Uri.Host == "localhost"), "emulator mode sends no credential and nothing beyond the emulator's address");
         var google = await harness.Call("connections.connect", AdcConnect(BigQueryCredentialChecks.User(), options => options["project"] = "varia-emulator"));
         check(google.Code == "INVALID_PARAMS", $"emulator mode refuses real credential material: {google.Code}");

@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (451)
+## Commands (467)
 
 ### File
 
@@ -344,10 +344,14 @@ keys it uses are listed below.
 | Refresh Peek | `peek.refresh` | F5 (`peekFocus \|\| peekTabFocus`) | F5 (`peekFocus \|\| peekTabFocus`) | F5 (`peekFocus \|\| peekTabFocus`) | `backendReady` | — |
 | Preview Rows | `explorer.previewRows` | — | — | — | `backendReady && explorerSelectionKind == 'bqTable' && !documentBusy` | Object Explorer context menu › Preview Rows; Search Objects result context menu › Preview Rows |
 | BigQuery Properties | `explorer.bigQueryProperties` | — | — | — | `backendReady && explorerSelectionPeekable` | Object Explorer context menu › Properties |
+| Star Project | `bigquery.starProject` | — | — | — | `hasConnection` | Object Explorer context menu › Star Project |
+| Unstar Project | `bigquery.unstarProject` | — | — | — | `hasConnection` | Object Explorer context menu › Unstar Project |
+| Remove Project from Explorer | `bigquery.removeSessionProject` | — | — | — | `hasConnection` | Object Explorer context menu › Remove from Explorer |
 | Copy Name | `explorer.copyName` | — | — | — | `hasConnection` | Object Explorer context menu › Copy Name |
 | Search Objects… | `explorer.searchObjects` | — | — | — | `hasConnection` | View › Search Objects…; Object Explorer context menu › Search Objects… |
 | Rebuild Search Index | `explorer.rebuildIndex` | — | — | — | `hasConnection` | — |
 | Stop Indexing | `explorer.stopIndexing` | — | — | — | Always | — |
+| Clear Saved Search Indexes | `explorer.clearSavedIndexes` | — | — | — | Always | — |
 | Reveal in Object Explorer (not in the palette) | `search.revealHit` | — | — | — | `hasConnection` | Search Objects result context menu › Reveal in Object Explorer |
 | Copy Name (not in the palette) | `search.copyName` | Ctrl+C * (`searchHitsFocus`) | Ctrl+C * (`searchHitsFocus`) | ⌘C * (`searchHitsFocus`) | `hasConnection` | Search Objects result context menu › Copy › Name |
 | Copy Schema-Qualified Name (not in the palette) | `search.copySchemaName` | — | — | — | `hasConnection` | Search Objects result context menu › Copy › Schema-Qualified Name |
@@ -468,8 +472,17 @@ keys it uses are listed below.
 | Start Job at Step… | `agentJob.startAtStep` | — | — | — | `backendReady && activeDocumentIsAgentJob` | — |
 | Stop Job | `agentJob.stop` | — | — | — | `backendReady && activeDocumentIsAgentJob` | — |
 | Reload Job | `agentJob.reload` | — | — | — | `backendReady && activeDocumentIsAgentJob` | — |
-| Move Step Up | `agentJob.moveStepUp` | Alt+Up (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | Alt+Up (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | ⌥↑ (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | `backendReady && activeDocumentIsAgentJob` | — |
-| Move Step Down | `agentJob.moveStepDown` | Alt+Down (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | Alt+Down (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | ⌥↓ (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | `backendReady && activeDocumentIsAgentJob` | — |
+| Move Step Up | `agentJob.moveStepUp` | Alt+Up (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | Alt+Up (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | ⌥↑ (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Move up |
+| Move Step Down | `agentJob.moveStepDown` | Alt+Down (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | Alt+Down (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | ⌥↓ (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Move down |
+| Edit Step (not in the palette) | `agentJob.editStep` | Enter (`activeDocumentIsAgentJob && agentFlowFocus`) | Enter (`activeDocumentIsAgentJob && agentFlowFocus`) | ↩ (`activeDocumentIsAgentJob && agentFlowFocus`) | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Edit step |
+| Start Job at This Step (not in the palette) | `agentJob.startAtThisStep` | — | — | — | `backendReady && activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Start job at this step |
+| Make Start Step (not in the palette) | `agentJob.makeStartStep` | — | — | — | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Make Start step |
+| Set Step Action (not in the palette) | `agentJob.setStepAction` | — | — | — | `activeDocumentIsAgentJob` | — |
+| On Success… (not in the palette) | `agentJob.pickStepOnSuccess` | — | — | — | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › On success… (macOS only) |
+| On Failure… (not in the palette) | `agentJob.pickStepOnFailure` | — | — | — | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › On failure… (macOS only) |
+| Add Step After (not in the palette) | `agentJob.addStepAfter` | — | — | — | `activeDocumentIsAgentJob` | — |
+| Add Step After… (not in the palette) | `agentJob.pickStepToAdd` | — | — | — | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Add step after… (macOS only) |
+| Delete Step (not in the palette) | `agentJob.deleteStep` | Delete (`activeDocumentIsAgentJob && agentFlowFocus`) | Delete (`activeDocumentIsAgentJob && agentFlowFocus`) | ⌘⌫ (`activeDocumentIsAgentJob && agentFlowFocus`), ⌦ (`activeDocumentIsAgentJob && agentFlowFocus`) | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Delete step |
 | New Alert… | `agent.newAlert` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › New Alert… |
 | Alert… (not in the palette) | `agent.newAlertOnAgent` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › New › Alert… |
 | Open Alert… | `agent.openAlert` | — | — | — | `backendReady && hasConnection` | — |
@@ -501,6 +514,8 @@ keys it uses are listed below.
 | Refresh Schedules | `agentSchedules.refresh` | — | — | — | `backendReady && activeDocumentIsAgentSchedules` | — |
 | Delete Schedule | `agentSchedules.delete` | — | — | — | `backendReady && activeDocumentIsAgentSchedules` | — |
 | Create Job Like This… | `agent.createJobLike` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Create Job Like This…; Job Activity Monitor context menu › Create Job Like This… |
+| Agent Overview | `agent.overview` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Agent Overview |
+| Refresh Agent Overview | `agent.refreshOverview` | — | — | — | `backendReady && activeDocumentIsAgentOverview` | — |
 
 ### BigQuery
 
@@ -517,6 +532,7 @@ keys it uses are listed below.
 | Job Details | `bigquery.jobDetails` | Enter (`activeDocumentIsJobHistory && !activeDocumentIsJobActivity && liveGridFocus`) | Enter (`activeDocumentIsJobHistory && !activeDocumentIsJobActivity && liveGridFocus`) | ↩ (`activeDocumentIsJobHistory && !activeDocumentIsJobActivity && liveGridFocus`) | `activeDocumentIsJobHistory && jobHistoryJobSelected` | BigQuery Job History context menu › Details |
 | Refresh Job History | `bigquery.refreshJobs` | F5 (`activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && activeDocumentIsJobHistory && jobHistoryRefreshable` | BigQuery Job History context menu › Refresh |
 | Pause Job History | `bigquery.pauseJobs` | — | — | — | `activeDocumentIsJobHistory && jobHistoryPausable`; checked when `jobHistoryPaused` | BigQuery Job History context menu › Pause |
+| Star a Project… | `bigquery.starProjectPrompt` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Star a Project… |
 
 ### Preferences
 
@@ -823,6 +839,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `1_monitor` | View **H**istory | `agent.viewHistory` | `(explorerNode == 'agent' \|\| (explorerNode == 'folder' && explorerFolder == 'agentJobs') \|\| explorerNode == 'agentJob') && !explorerServerLost` |
 | `1_monitor` | **M**anage Schedules | `agent.schedules` | `explorerNode == 'folder' && explorerFolder == 'agentJobs' && !explorerServerLost` |
 | `1_monitor` | View A**g**ent Log | `agent.viewAgentLog` | `((explorerNode == 'folder' && explorerFolder == 'agentErrorLogs') \|\| explorerNode == 'agentErrorLog') && !explorerServerLost` |
+| `1_monitor` | Agent Overvie**w** | `agent.overview` | `explorerNode == 'agent' && !explorerServerLost` |
 | `1_monitor` | Rec**y**cle | `agent.recycleErrorLog` | `((explorerNode == 'folder' && explorerFolder == 'agentErrorLogs') \|\| explorerNode == 'agentErrorLog') && !explorerServerLost && explorerServerEngine == 'box'` |
 | `1_operations` | A**c**tive Operations | `ssis.activeOperations` | `explorerNode == 'ssisCatalog' && !explorerServerLost` |
 | `1_operations` | E**x**ecutions | `ssis.packageExecutions` | `explorerNode == 'ssisPackage' && !explorerServerLost` |
@@ -836,8 +853,12 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `1_query` | Select Top 1000 Ro**w**s | `explorer.selectTopRows` | `explorerActionSelectTop != '' && explorerNode != 'background'` |
 | `1_query` | Modif**y** | `explorer.modify` | `explorerSelectionModifiable && explorerNode != 'background'` |
 | `1_query` | Ac**t**ivity Monitor | `activity.open` | `explorerNode == 'server' && !explorerServerLost` |
-| `1_query` | Searc**h** Objects… | `explorer.searchObjects` | `(explorerNode == 'server' && !explorerServerLost) \|\| explorerNode == 'database'` |
+| `1_query` | Searc**h** Objects… | `explorer.searchObjects` | `((explorerNode == 'server' \|\| explorerNode == 'bqProject' \|\| explorerNode == 'bqDataset') && !explorerServerLost) \|\| explorerNode == 'database'` |
 | `1_query` | Pee**k** | `explorer.peek` | `explorerNodePeekable && !explorerServerLost` |
+| `1_query` | Star a **P**roject… | `bigquery.starProjectPrompt` | `explorerNode == 'server' && explorerProvider == 'bigquery' && !explorerServerLost` |
+| `1_query` | **S**tar Project | `bigquery.starProject` | `explorerNode == 'bqProject' && explorerBigQueryProjectRole == 'session' && !explorerServerLost` |
+| `1_query` | **U**nstar Project | `bigquery.unstarProject` | `explorerNode == 'bqProject' && explorerBigQueryProjectRole == 'starred' && !explorerServerLost` |
+| `1_query` | Remove from **E**xplorer | `bigquery.removeSessionProject` | `explorerNode == 'bqProject' && explorerBigQueryProjectRole == 'session' && !explorerServerLost` |
 | `2_job` | S**t**art Job at Step… | `explorer.startJob` | `explorerActionStartJob != '' && explorerNode != 'background'` |
 | `2_job` | Stop **J**ob | `explorer.stopJob` | `explorerActionStopJob != '' && explorerNode != 'background'` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != '' && explorerNode != 'background'` |
@@ -1294,7 +1315,48 @@ Right-click a job in Job Activity Monitor's list (a right-click outside the sele
 | `5_history` | View **H**istory | `agent.viewHistory` | Always |
 | `9_view` | Re**f**resh | `agent.refreshJobs` | Always |
 
-## Context keys (209)
+#### Job step context menu (Steps › Flow) (`agent.steps.context`)
+
+Right-click a step in a job document's Steps › Flow view, which selects it, or press Shift+F10 or the context-menu key with a step focused there. Items act on that step; On success, On failure and Add step after list their choices from the draft (on macOS, On success…, On failure… and Add step after… pick from the same lists).
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `1_edit` | **E**dit step | `agentJob.editStep` | Always |
+| `1_edit` | **S**tart job at this step | `agentJob.startAtThisStep` | Always |
+| `1_edit` | Ma**k**e Start step | `agentJob.makeStartStep` | Always |
+| `2_actions` | **O**n success › | Submenu: Job step context menu › On success | Windows, Linux only |
+| `2_actions` | On success… | `agentJob.pickStepOnSuccess` | macOS only |
+| `2_actions` | On **f**ailure › | Submenu: Job step context menu › On failure | Windows, Linux only |
+| `2_actions` | On failure… | `agentJob.pickStepOnFailure` | macOS only |
+| `3_order` | **A**dd step after › | Submenu: Job step context menu › Add step after | Windows, Linux only |
+| `3_order` | Add step after… | `agentJob.pickStepToAdd` | macOS only |
+| `3_order` | Move **u**p | `agentJob.moveStepUp` | Always |
+| `3_order` | Move do**w**n | `agentJob.moveStepDown` | Always |
+| `4_delete` | **D**elete step | `agentJob.deleteStep` | Always |
+
+#### Job step context menu › On success
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| step actions | Go to the next step (N · name, or none: the job fails) | `agentJob.setStepAction` | Always |
+| step actions | Go to step N: name, one item per other step; the current choice checked | `agentJob.setStepAction` | Always |
+| step actions | Quit the job reporting success, Quit the job reporting failure | `agentJob.setStepAction` | Always |
+
+#### Job step context menu › On failure
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| step actions | Go to the next step (N · name, or none: the job fails) | `agentJob.setStepAction` | Always |
+| step actions | Go to step N: name, one item per other step; the current choice checked | `agentJob.setStepAction` | Always |
+| step actions | Quit the job reporting success, Quit the job reporting failure | `agentJob.setStepAction` | Always |
+
+#### Job step context menu › Add step after
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| step types | One item per step type the server offers (T-SQL, PowerShell, CmdExec, SSIS…) | `agentJob.addStepAfter` | Always |
+
+## Context keys (212)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1323,6 +1385,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `designerFocus` | boolean | focus | Focus is in the active table designer; activePanel is then 'editor'. |
 | `queryBarFocus` | boolean | focus | Focus is in the active query's bar (Execute, Cancel and its server and database lists); activePanel is then 'editor'. |
 | `agentStepsFocus` | boolean | focus | Focus is in a SQL Server Agent job document's Steps section (its list or the selected step's fields, but not its command editor, whose Monaco keeps Alt+Up/Down). |
+| `agentFlowFocus` | boolean | focus | Focus is on the graph of a SQL Server Agent job document's Steps › Flow view, where Enter edits the selected step and Delete deletes it. |
 | `activityMonitorFocus` | boolean | focus | Focus is in the active Activity Monitor; activePanel is then 'editor'. |
 | `documentTabFocus` | boolean | focus | Focus is on a document tab in the strip, or in its rename box; activePanel is then 'editor'. |
 | `peekFocus` | boolean | focus | Focus is in Object Explorer's Peek card, which floats outside every pane (activePanel is then ''). |
@@ -1360,6 +1423,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `jobHistoryCanRerun` | boolean | state | The job selected in Job History is a top-level query job whose SQL BigQuery shows (Re-run). |
 | `jobHistoryCanCancel` | boolean | state | The job selected in Job History is running or pending, no cancel of it is on its way, and BigQuery has not refused cancelling other users' jobs on this connection. |
 | `activeDocumentIsAgentSchedules` | boolean | state | The active document is SQL Server Agent's Schedules document (Manage Schedules). |
+| `activeDocumentIsAgentOverview` | boolean | state | The active document is SQL Server Agent's overview and health checks (Agent Overview). |
 | `ssisOperationStoppable` | boolean | state | The operation selected in the active Integration Services Operations document is an execution or validation that is running or pending, and no stop of it is on its way. |
 | `ssisOperationsPaused` | boolean | state | The active Integration Services Operations document is paused (Pause): it reads nothing until resumed. |
 | `ssisOperationsRefreshable` | boolean | state | The active Integration Services Operations document reads the catalog, or stopped on a failure that Refresh may get past (not a missing catalog). |
@@ -1489,6 +1553,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `explorerServerEngine` | `''`, `'box'`, `'managedInstance'`, `'cloud'` | target | The kind of server the Object Explorer node the menu is for is on: 'box', 'managedInstance' or 'cloud', or '' for the empty area. |
 | `explorerServerLinux` | boolean | target | The menu is for a node on SQL Server on Linux. |
 | `explorerProvider` | `''`, `'sqlserver'`, `'bigquery'` | target | The engine of the server the Object Explorer node the menu is for is on: 'sqlserver' or 'bigquery', or '' for the empty area. Items whose `providers` lack it are left out. |
+| `explorerBigQueryProjectRole` | `''`, `'billing'`, `'starred'`, `'session'` | target | The role of the BigQuery project node the menu is for: 'billing', 'starred', or 'session' (shown for this session only), or '' for any other node. |
 | `agentRole` | `''`, `'sysadmin'`, `'operator'`, `'reader'`, `'user'`, `'none'`, `'unknown'`, `'profileFailed'` | target | The login's SQL Server Agent role on the server of the Object Explorer node the menu is for, when that node is an Agent node: 'sysadmin', 'operator', 'reader', 'user', 'none', 'unknown' (not read yet) or 'profileFailed'; '' for any other node. |
 | `outputView` | `'grid'`, `'messages'`, `'live'`, `''` | target | The Query Output view the menu is for: a results grid, the messages, or a grid with its own source: a live view's (an Activity Monitor pane) or a local table's (a Peek list). |
 | `outputGridTransposable` | boolean | target | The menu is for a results grid that can be drawn transposed: a query's rows or a pivot, not a comparison or a plan set. |

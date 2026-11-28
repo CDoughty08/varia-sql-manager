@@ -35,7 +35,7 @@ internal static class ProviderChecks
         var sqlServerHandle = await Code(() => service.DispatchAsync("tables.columns", byHandle, wire));
         service.ConnectionProvider = id => id == connectionId ? Providers.BigQuery : Providers.SqlServer;
         var bigQueryHandle = await Code(() => service.DispatchAsync("tables.columns", byHandle, wire));
-        // Object Explorer's tree serves both engines (BQ-5); Peek is SQL Server's.
+        // Object Explorer's tree serves both engines; Peek is SQL Server's.
         var bigQueryExplorer = await Code(() => service.DispatchAsync("explorer.peek", Parse($$"""{"connectionId":"{{connectionId}}","requestId":"{{Guid.NewGuid()}}","nodeId":"server"}"""), wire));
         var bigQueryLanguage = await Code(() => service.DispatchAsync("language.complete", Parse($$"""{"text":"","context":{"providerId":"sqlserver","connectionId":"{{connectionId}}"},"position":{"line":1,"column":1} }"""), wire));
         check(bigQueryLanguage == "UNSUPPORTED_PROVIDER", $"a language request for a stub BigQuery connection, named in its context, is refused with UNSUPPORTED_PROVIDER: {bigQueryLanguage}");
@@ -49,8 +49,9 @@ internal static class ProviderChecks
         check(closeBigQuery != "UNSUPPORTED_PROVIDER" && health == "ok" && planBigQuery == "UNSUPPORTED_PROVIDER",
             $"a method declared for both engines passes the check for a BigQuery request, and a SQL Server-only one does not: {closeBigQuery} {health} {planBigQuery}");
 
-        check(Providers.Of("results.read").SequenceEqual([Providers.SqlServer, Providers.BigQuery]) && Providers.Of("connections.connect").SequenceEqual([Providers.SqlServer, Providers.BigQuery]) && Providers.Of("bigquery.projects").SequenceEqual([Providers.BigQuery]) && Providers.Of("connections.preview").SequenceEqual([Providers.SqlServer])
-            && Providers.Of("not.a.method").SequenceEqual([Providers.SqlServer]),
+        check(Providers.Of("results.read").SequenceEqual([Providers.SqlServer, Providers.BigQuery]) && Providers.Of("connections.connect").SequenceEqual([Providers.SqlServer, Providers.BigQuery])
+            && Providers.Of("bigquery.projects").SequenceEqual([Providers.BigQuery]) && Providers.Of("bigquery.connectionProjects").SequenceEqual([Providers.BigQuery])
+            && Providers.Of("connections.preview").SequenceEqual([Providers.SqlServer]) && Providers.Of("not.a.method").SequenceEqual([Providers.SqlServer]),
             "a method serves SQL Server only unless Providers.BothMethods names it");
     }
 

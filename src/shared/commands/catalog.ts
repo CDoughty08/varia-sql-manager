@@ -15,6 +15,7 @@ import { createFromCommandEntries } from '../agent/create-from.ts'
 import { agentProxyCommandEntries } from '../actions/agent-proxy.ts'
 import { logViewerCommandEntries } from '../agent/history.ts'
 import { errorLogCommandEntries } from '../agent/error-log.ts'
+import { agentOverviewCommandEntries } from '../agent/overview.ts'
 import { jobHistoryCommandEntries } from '../bigquery/history-catalog.ts'
 import type { IconId } from '../icons.ts'
 import { ssisCommandEntries } from '../ssis/catalog.ts'
@@ -535,13 +536,15 @@ export const commandCatalog = {
   ...logViewerCommandEntries(),
   // The Agent error logs in the Log File Viewer (AG-5b): View Agent Log and Recycle, from src/shared/agent/error-log.ts.
   ...errorLogCommandEntries(),
-  // BigQuery Job History (BQ-9): the document on a connection's and billing project's menus and in the palette, and its row
+  // BigQuery Job History: the document on a connection's and billing project's menus and in the palette, and its row
   // actions, generated from src/shared/bigquery/history-catalog.ts.
   ...jobHistoryCommandEntries(),
   // The Schedules document (AG-6c): Manage Schedules, New Schedule… and the document's verbs, from src/shared/actions/agent-schedule.ts.
   ...agentScheduleCommandEntries(),
   // Create Job Like This (AG-6e): from src/shared/agent/create-from.ts.
   ...createFromCommandEntries(),
+  // SQL Server Agent's overview and health checks (AG-15).
+  ...agentOverviewCommandEntries(),
   // Script as › <verb> To › <destination>: 30 commands generated from src/shared/scripting/catalog.ts, which keep the
   // table menu's explorer.scriptCreateTo* ids. Each acts on its menu's node, else the selection.
   ...scriptCommandEntries(),
@@ -615,6 +618,30 @@ export const commandCatalog = {
     precondition: 'backendReady && explorerSelectionPeekable',
     unavailableHint: 'Select a BigQuery dataset, table, view, or routine in Object Explorer.',
     menus: [{ menu: 'explorer.context', group: '9_properties', order: 2, title: 'Properties', mnemonic: 'r', when: "(explorerNode == 'bqTable' || explorerNode == 'bqView' || explorerNode == 'bqMaterializedView' || explorerNode == 'bqExternalTable' || explorerNode == 'bqRoutine' || explorerNode == 'bqDataset') && !explorerServerLost" }]
+  },
+  // BigQuery Starred Projects: per-principal pinned projects in Object Explorer (separate from connection identity).
+  'bigquery.starProjectPrompt': {
+    title: 'Star a Project…', category: 'BigQuery', icon: 'star-empty', keywords: ['bigquery', 'star', 'project', 'explorer', 'pin', 'add'],
+    precondition: 'backendReady && hasConnection', unavailableHint: 'Connect to BigQuery first.', providers: ['bigquery'], methods: ['bigquery.connectionProjects'], providerContext: 'own',
+    menus: [{ menu: 'explorer.context', group: '1_query', order: 8, title: 'Star a Project…', mnemonic: 'p', when: "explorerNode == 'server' && explorerProvider == 'bigquery' && !explorerServerLost" }]
+  },
+  'bigquery.starProject': {
+    title: 'Star Project', category: 'Object Explorer', icon: 'star-empty', keywords: ['bigquery', 'star', 'project', 'explorer', 'pin'],
+    precondition: 'hasConnection',
+    unavailableHint: 'Select an unstarred BigQuery project in Object Explorer.', providers: ['bigquery'],
+    menus: [{ menu: 'explorer.context', group: '1_query', order: 9, title: 'Star Project', mnemonic: 's', when: "explorerNode == 'bqProject' && explorerBigQueryProjectRole == 'session' && !explorerServerLost" }]
+  },
+  'bigquery.unstarProject': {
+    title: 'Unstar Project', category: 'Object Explorer', icon: 'star-full', keywords: ['bigquery', 'unstar', 'project', 'explorer', 'unpin'],
+    precondition: 'hasConnection',
+    unavailableHint: 'Select a starred BigQuery project in Object Explorer.', providers: ['bigquery'],
+    menus: [{ menu: 'explorer.context', group: '1_query', order: 9, title: 'Unstar Project', mnemonic: 'u', when: "explorerNode == 'bqProject' && explorerBigQueryProjectRole == 'starred' && !explorerServerLost" }]
+  },
+  'bigquery.removeSessionProject': {
+    title: 'Remove Project from Explorer', category: 'Object Explorer', icon: 'close', keywords: ['bigquery', 'remove', 'session', 'project', 'explorer', 'hide'],
+    precondition: 'hasConnection',
+    unavailableHint: 'Select an unstarred session BigQuery project in Object Explorer.', providers: ['bigquery'],
+    menus: [{ menu: 'explorer.context', group: '1_query', order: 10, title: 'Remove from Explorer', mnemonic: 'e', when: "explorerNode == 'bqProject' && explorerBigQueryProjectRole == 'session' && !explorerServerLost" }]
   },
   'explorer.copyName': {
     title: 'Copy Name', category: 'Object Explorer', icon: 'copy', precondition: 'hasConnection', unavailableHint: 'Select an object that has a name.', providers: both,
@@ -898,7 +925,7 @@ export const commandCatalog = {
   },
   'edit.refreshIntelliSense': {
     title: 'Refresh Local Cache', category: 'Edit', icon: 'refresh', keywords: ['intellisense', 'schema', 'metadata', 'cache'],
-    precondition: 'backendReady && !documentBusy', unavailableHint: 'Connect a SQL query to refresh its IntelliSense cache.',
+    precondition: 'backendReady && !documentBusy', unavailableHint: 'Connect a SQL query to refresh its IntelliSense cache.', providers: both,
     keybindings: [{ key: 'mod+shift+r', when: 'editorFocus && !inputFocus' }],
     menus: [{ menu: 'edit.intellisense', group: '2_cache', order: 1, mnemonic: 'r' }]
   },
@@ -1527,7 +1554,7 @@ export const commandCatalog = {
     precondition: 'hasConnection', unavailableHint: noServer,
     menus: [
       { menu: 'view', group: '0_palette', order: 4, mnemonic: 'j' },
-      { menu: 'explorer.context', group: '1_query', order: 6, mnemonic: 'h', when: "(explorerNode == 'server' && !explorerServerLost) || explorerNode == 'database'" }
+      { menu: 'explorer.context', group: '1_query', order: 6, mnemonic: 'h', when: "((explorerNode == 'server' || explorerNode == 'bqProject' || explorerNode == 'bqDataset') && !explorerServerLost) || explorerNode == 'database'" }
     ]
   },
   'explorer.rebuildIndex': {
@@ -1536,6 +1563,11 @@ export const commandCatalog = {
     precondition: 'hasConnection', unavailableHint: noServer
   },
   'explorer.stopIndexing': { providers: both, title: 'Stop Indexing', category: 'Object Explorer', icon: 'debug-stop', keywords: ['search', 'index', 'cancel'] },
+  // Deletes every file of the saved index (docs/object-search.md, Saved index): main sends the backend's clear itself.
+  'explorer.clearSavedIndexes': {
+    providers: both, title: 'Clear Saved Search Indexes', category: 'Object Explorer', icon: 'trash', keywords: ['search', 'index', 'saved', 'disk', 'cache', 'delete', 'remove'],
+    methods: ['explorer.indexStore.clear']
+  },
   // A Search Objects result's menu (search.hit.context) and keys. They act on the result the menu was opened for, else the
   // selected result of the list that has focus; the palette offers none of them, since it has no result to act on.
   'search.revealHit': {

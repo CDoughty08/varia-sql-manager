@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { connectionAcceptSchema, connectionCancelSchema, connectionPruneSchema, requestSchemas, resultsCopyRequestSchema, resultsSaveRequestSchema, validateRequest, validateResult } from '../src/main/validation'
+import { jumpLookupLimits, languageHydrateLimits } from '../src/shared/language-lookup'
 import { connectContext } from '../src/main/connection-requests'
 import { jobProgressSchema, portRequestSchema, queryEventSchema, queryResultSchema, sessionCloseResultSchema } from '../src/shared/ipc/port-messages'
 import { explorerCancelParamsSchema } from '../src/shared/explorer/schema'
@@ -66,7 +67,7 @@ describe('IPC validation', () => {
       { sql: 'SELECT 1' }, { node: { type: 'object', object: { kind: 'server' } }, subtype: 'history' }
     ]) expect(() => validateRequest('explorer.children', { ...valid, ...patch }), JSON.stringify(patch)).toThrow('Invalid request')
     // Loads run on the explorer lane under the backend's own gates; main keeps the default 45 s deadline.
-    // BigQuery's tree loads through the same method (BQ-5).
+    // BigQuery's tree loads through the same method.
     expect(methodPolicies['explorer.children']).toEqual({ kind: 'unary', lane: 'explorer', deadlineMs: 45_000, providers: ['sqlserver', 'bigquery'] })
     // Cancellation is main's own channel (varia:explorer-cancel), not a backend method.
     expect(() => validateRequest('explorer.cancel', { requestIds: [requestId] })).toThrow('Unsupported backend method')
@@ -279,7 +280,7 @@ describe('IPC validation', () => {
     for (const transaction of [undefined, 'commit', 'rollback']) expect(validateRequest('query.session.close', { sessionId, ...transaction ? { transaction } : {} })).toEqual({ sessionId, ...transaction ? { transaction } : {} })
     for (const params of [{ sessionId, transaction: 'save' }, { sessionId, transaction: null }, { sessionId, commit: true }]) expect(() => validateRequest('query.session.close', params)).toThrow()
     expect(deadlineFor('query.session.close', { sessionId, transaction: 'commit' }).deadlineMs).toBe(60_000)
-    // Decision 54: every close but a commit has 30 s, enough for a BigQuery session's wait for DONE and its abort.
+    // Every close but a commit has 30 s, enough for a BigQuery session's wait for DONE and its abort.
     expect(deadlineFor('query.session.close', { sessionId, transaction: 'rollback' }).deadlineMs).toBe(30_000)
     expect(deadlineFor('query.session.close', { sessionId }).deadlineMs).toBe(30_000)
     // A BigQuery commit refused at quit keeps the session (abortOnRefusedCommit false); nothing else is accepted.
@@ -411,6 +412,9 @@ describe('IPC validation', () => {
     expect(methodAllows('connections.connect', 'bigquery')).toBe(true)
     expect(methodAllows('connections.preview', 'bigquery')).toBe(false)
     expect(methodAllows('bigquery.projects', 'sqlserver')).toBe(false)
+    expect(methodAllows('bigquery.connectionProjects', 'bigquery')).toBe(true)
+    expect(methodAllows('bigquery.connectionProjects', 'sqlserver')).toBe(false)
+    expect(requestProvider('bigquery.connectionProjects', { connectionId: 'bq-handle' }, lookup)).toBe('bigquery')
     expect(requestProvider('bigquery.account', { authentication: 'gcloud' }, lookup)).toBeUndefined()
     // Load datasets and the query tab's dataset box use the database methods for BigQuery too.
     expect(methodAllows('databases.list', 'bigquery')).toBe(true)
@@ -453,6 +457,31 @@ describe('IPC validation', () => {
     expect(connectionPruneSchema.safeParse({ targetIds: Array.from({ length: 200 }, () => crypto.randomUUID()) }).success).toBe(true)
     for (const value of [{ targetIds: [] }, { targetIds: ['server'] }, { targetIds: [id], force: true }, { targetIds: Array.from({ length: 201 }, () => id) }]) expect(connectionPruneSchema.safeParse(value).success).toBe(false)
   })
+  it('validates explorer.index, bigquery.indexEstimate and bigquery.connectionProjects schemas strictly', () => {
+    const connectionId = crypto.randomUUID(), requestId = crypto.randomUUID()
+    expect(validateRequest('explorer.index', { connectionId, requestId, definitions: true, allProjects: true, starredProjects: ['varia-alpha', 'varia-beta'] }))
+      .toEqual({ connectionId, requestId, definitions: true, allProjects: true, starredProjects: ['varia-alpha', 'varia-beta'] })
+    for (const bad of [
+      { connectionId, requestId, extraDetails: true }, { connectionId, requestId, allProjects: 'true' },
+      { connectionId, requestId, starredProjects: ['Bad Project'] },
+      { connectionId, requestId, starredProjects: Array.from({ length: 201 }, (_, i) => `varia-proj-${i}`) }
+    ]) expect(() => validateRequest('explorer.index', bad), JSON.stringify(bad).slice(0, 80)).toThrow('Invalid request')
+
+    expect(validateRequest('bigquery.indexEstimate', { connectionId, definitions: false, starredProjects: ['varia-alpha'] }))
+      .toEqual({ connectionId, definitions: false, starredProjects: ['varia-alpha'] })
+    for (const bad of [
+      { connectionId, extraDetails: true }, { connectionId, starredProjects: ['Bad Project'] },
+      { connectionId, starredProjects: Array.from({ length: 201 }, (_, i) => `varia-proj-${i}`) }
+    ]) expect(() => validateRequest('bigquery.indexEstimate', bad), JSON.stringify(bad).slice(0, 80)).toThrow('Invalid request')
+
+    expect(validateRequest('bigquery.connectionProjects', { connectionId })).toEqual({ connectionId })
+    expect(validateRequest('bigquery.connectionProjects', { connectionId, pageToken: 'next-page-1' })).toEqual({ connectionId, pageToken: 'next-page-1' })
+    expect(methodPolicies['bigquery.connectionProjects']).toEqual({ kind: 'unary', lane: 'metadata', deadlineMs: 30_000, providers: ['bigquery'] })
+    for (const bad of [{}, { connectionId: 'not-a-uuid' }, { connectionId, pageToken: '' }, { connectionId, authentication: 'gcloud' }, { connectionId, extra: 1 }])
+      expect(() => validateRequest('bigquery.connectionProjects', bad), JSON.stringify(bad).slice(0, 80)).toThrow('Invalid request')
+    expect(validateResult('bigquery.connectionProjects', { projects: [{ id: 'varia-alpha', friendlyName: 'Alpha' }], nextPageToken: 'tok' }))
+      .toEqual({ projects: [{ id: 'varia-alpha', friendlyName: 'Alpha' }], nextPageToken: 'tok' })
+  })
   it('rejects an oversized array at its bound without one issue per element (GHSA-mrhx-c7xc-m3w5)', () => {
     const oversized = connectionCancelSchema.safeParse({ requestIds: Array.from({ length: 2000 }, () => null) })
     expect(oversized.success).toBe(false)
@@ -461,5 +490,78 @@ describe('IPC validation', () => {
     const invalid = connectionCancelSchema.safeParse({ requestIds: [crypto.randomUUID(), null, 'stop'] })
     expect(invalid.success).toBe(false)
     expect(invalid.error?.issues.map(issue => issue.path)).toEqual([['requestIds', 1], ['requestIds', 2]])
+  })
+  it('validates language.lookup jump mode and language.hydrate strictly and mirrors C# limits', () => {
+    const connectionId = crypto.randomUUID()
+    expect(validateRequest('language.lookup', { connectionId, requests: [{ path: [], prefix: 'daily_rev', mode: 'jump', limit: 50, dataset: 'sales' }] }))
+      .toEqual({ connectionId, requests: [{ path: [], prefix: 'daily_rev', mode: 'jump', limit: 50, dataset: 'sales' }] })
+    for (const bad of [
+      { path: ['varia-alpha'], prefix: 'da', mode: 'jump' },
+      { path: [], prefix: 'd', mode: 'jump' },
+      { path: [], prefix: '   ', mode: 'jump' },
+      { path: [], prefix: 'a'.repeat(jumpLookupLimits.maxPrefixChars + 1), mode: 'jump' },
+      { path: [], prefix: 'da', exact: true, mode: 'jump' },
+      { path: [], prefix: 'da', limit: jumpLookupLimits.items + 1, mode: 'jump' },
+      { path: [], prefix: 'da', dataset: 'sales' },
+      { path: [], prefix: 'da', mode: 'fuzzy' }
+    ]) expect(() => validateRequest('language.lookup', { connectionId, requests: [bad] }), JSON.stringify(bad)).toThrow('Invalid request')
+
+    const validHydrate = {
+      connectionId,
+      targets: [
+        { project: 'varia-alpha', dataset: 'sales', name: 'orders' },
+        { project: 'bigquery-public-data', dataset: 'samples', name: 'shakespeare', kind: 'table', allowExternal: true },
+        { project: 'varia-alpha', dataset: 'sales', name: 'to_cents', kind: 'routine' }
+      ]
+    }
+    expect(validateRequest('language.hydrate', validHydrate)).toEqual(validHydrate)
+    expect(methodPolicies['language.hydrate']).toEqual({ kind: 'unary', lane: 'metadata', deadlineMs: 15_000, providers: ['bigquery'] })
+    expect(methodAllows('language.hydrate', 'bigquery')).toBe(true)
+    expect(methodAllows('language.hydrate', 'sqlserver')).toBe(false)
+    for (const bad of [
+      { connectionId: 'not-a-uuid', targets: [{ project: 'varia-alpha', dataset: 'sales', name: 'orders' }] },
+      { connectionId, targets: [] },
+      { connectionId, targets: Array.from({ length: languageHydrateLimits.targets + 1 }, (_, i) => ({ project: 'varia-alpha', dataset: 'sales', name: `t_${i}` })) },
+      { connectionId, targets: [{ project: 'Bad Project!', dataset: 'sales', name: 'orders' }] },
+      { connectionId, targets: [{ project: 'varia-alpha', dataset: 'bad-dataset', name: 'orders' }] },
+      { connectionId, targets: [{ project: 'varia-alpha', dataset: 'sales', name: 'bad`table' }] },
+      { connectionId, targets: [{ project: 'varia-alpha', dataset: 'sales', name: 'bad-routine name', kind: 'routine' }] },
+      { connectionId, targets: [{ project: 'varia-alpha', dataset: 'sales', name: 'a'.repeat(300), kind: 'routine' }] },
+      { connectionId, targets: [{ project: 'varia-alpha', dataset: 'sales', name: 'orders', kind: 'view' }] },
+      { connectionId, targets: [{ project: 'varia-alpha', dataset: 'sales', name: 'orders', extra: 1 }] }
+    ]) expect(() => validateRequest('language.hydrate', bad), JSON.stringify(bad).slice(0, 80)).toThrow('Invalid request')
+
+    expect(validateResult('language.hydrate', {
+      outcomes: [
+        { project: 'varia-alpha', dataset: 'sales', name: 'orders', status: 'hydrated' },
+        { project: 'bigquery-public-data', dataset: 'samples', name: 'shakespeare', status: 'external' },
+        { project: 'varia-alpha', dataset: 'sales', name: 'missing', status: 'notFound', code: 'NOT_FOUND' }
+      ]
+    })).toBeTruthy()
+    for (const bad of [
+      { outcomes: [] },
+      { outcomes: [{ project: 'varia-alpha', dataset: 'sales', name: 'orders', status: 'unknown' }] },
+      { outcomes: [{ project: 'varia-alpha', dataset: 'sales', name: 'orders', status: 'hydrated', extra: true }] }
+    ]) expect(() => validateResult('language.hydrate', bad)).toThrow('invalid answer')
+
+    // Parity between TS jumpLookupLimits / languageHydrateLimits and C# EditorLookup.cs constants.
+    const source = readFileSync('backend/Varia.Backend/Search/EditorLookup.cs', 'utf8')
+    const parseConsts = (className: string) => {
+      const match = new RegExp(`class ${className}\\s*\\{\\s*public const int ([^;]+);`).exec(source)
+      if (!match) throw new Error(`${className} not found`)
+      return Object.fromEntries(match[1].split(',').map(entry => entry.split('=').map(part => part.trim())).map(([k, v]) => [k, Number(v.replaceAll('_', ''))]))
+    }
+    expect(parseConsts('JumpLookupLimits')).toEqual({
+      MinPrefixChars: jumpLookupLimits.minPrefixChars,
+      MaxPrefixChars: jumpLookupLimits.maxPrefixChars,
+      Items: jumpLookupLimits.items,
+      MaxScanObjects: jumpLookupLimits.maxScanObjects
+    })
+    expect(parseConsts('LanguageHydrateLimits')).toEqual({
+      Targets: languageHydrateLimits.targets,
+      MaxNegativeEntries: languageHydrateLimits.maxNegativeEntries,
+      MaxPerMinute: languageHydrateLimits.maxPerMinute,
+      MaxConcurrent: languageHydrateLimits.maxConcurrent
+    })
   })
 })

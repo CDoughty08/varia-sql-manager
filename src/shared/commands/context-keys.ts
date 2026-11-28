@@ -60,6 +60,7 @@ export const contextKeys = {
   designerFocus: { type: 'boolean', scope: 'focus', description: "Focus is in the active table designer; activePanel is then 'editor'." },
   queryBarFocus: { type: 'boolean', scope: 'focus', description: "Focus is in the active query's bar (Execute, Cancel and its server and database lists); activePanel is then 'editor'." },
   agentStepsFocus: { type: 'boolean', scope: 'focus', description: "Focus is in a SQL Server Agent job document's Steps section (its list or the selected step's fields, but not its command editor, whose Monaco keeps Alt+Up/Down)." },
+  agentFlowFocus: { type: 'boolean', scope: 'focus', description: "Focus is on the graph of a SQL Server Agent job document's Steps › Flow view, where Enter edits the selected step and Delete deletes it." },
   activityMonitorFocus: { type: 'boolean', scope: 'focus', description: "Focus is in the active Activity Monitor; activePanel is then 'editor'." },
   documentTabFocus: { type: 'boolean', scope: 'focus', description: "Focus is on a document tab in the strip, or in its rename box; activePanel is then 'editor'." },
   peekFocus: { type: 'boolean', scope: 'focus', description: "Focus is in Object Explorer's Peek card, which floats outside every pane (activePanel is then '')." },
@@ -100,6 +101,7 @@ export const contextKeys = {
   jobHistoryCanRerun: { type: 'boolean', scope: 'state', description: 'The job selected in Job History is a top-level query job whose SQL BigQuery shows (Re-run).' },
   jobHistoryCanCancel: { type: 'boolean', scope: 'state', description: 'The job selected in Job History is running or pending, no cancel of it is on its way, and BigQuery has not refused cancelling other users\' jobs on this connection.' },
   activeDocumentIsAgentSchedules: { type: 'boolean', scope: 'state', description: "The active document is SQL Server Agent's Schedules document (Manage Schedules)." },
+  activeDocumentIsAgentOverview: { type: 'boolean', scope: 'state', description: "The active document is SQL Server Agent's overview and health checks (Agent Overview)." },
   ssisOperationStoppable: { type: 'boolean', scope: 'state', description: 'The operation selected in the active Integration Services Operations document is an execution or validation that is running or pending, and no stop of it is on its way.' },
   ssisOperationsPaused: { type: 'boolean', scope: 'state', description: 'The active Integration Services Operations document is paused (Pause): it reads nothing until resumed.' },
   ssisOperationsRefreshable: { type: 'boolean', scope: 'state', description: 'The active Integration Services Operations document reads the catalog, or stopped on a failure that Refresh may get past (not a missing catalog).' },
@@ -235,6 +237,10 @@ export const contextKeys = {
   explorerProvider: {
     type: 'enum', scope: 'target', menu: 'explorer.context', values: ['', ...providerIds],
     description: "The engine of the server the Object Explorer node the menu is for is on: 'sqlserver' or 'bigquery', or '' for the empty area. Items whose `providers` lack it are left out."
+  },
+  explorerBigQueryProjectRole: {
+    type: 'enum', scope: 'target', menu: 'explorer.context', values: ['', 'billing', 'starred', 'session'],
+    description: "The role of the BigQuery project node the menu is for: 'billing', 'starred', or 'session' (shown for this session only), or '' for any other node."
   },
   agentRole: {
     type: 'enum', scope: 'target', menu: 'explorer.context', values: ['', ...agentRoleValues],
