@@ -3029,8 +3029,14 @@ const bqDeclareExprContinuingKeywords = new Set([
 ])
 
 const bqExportTargets = new Set(['DATA', 'MODEL', 'TABLE'])
-const bqDropTargets = new Set(['TABLE', 'VIEW', 'SCHEMA', 'FUNCTION', 'PROCEDURE'])
-const bqAlterTargets = new Set(['TABLE', 'SCHEMA', 'VIEW'])
+const bqDropTargets = new Set([
+  'TABLE', 'VIEW', 'SCHEMA', 'FUNCTION', 'PROCEDURE', 'MODEL', 'SNAPSHOT', 'MATERIALIZED',
+  'EXTERNAL', 'ROW', 'SEARCH', 'VECTOR', 'INDEX', 'RESERVATION', 'CAPACITY', 'ASSIGNMENT', 'ALL'
+])
+const bqAlterTargets = new Set([
+  'TABLE', 'SCHEMA', 'VIEW', 'MODEL', 'MATERIALIZED', 'PROJECT', 'ORGANIZATION', 'RESERVATION', 'BI_CAPACITY', 'ALL'
+])
+const bqUndropTargets = new Set(['SCHEMA', 'TABLE'])
 
 function isBqTypeInteger(tok: BqSigToken | undefined, min: number): boolean {
   if (!tok || tok.token.kind !== 'number' || !/^[0-9]+$/.test(tok.text)) return false
@@ -3089,7 +3095,7 @@ function parseBigQueryType(
         next += 2
       }
       if (stmt[next]?.token.kind !== 'punctuation' || stmt[next]!.text !== ')') {
-        return { ok: false, token: stmt[next] ?? tok, message: `Expected ')' in ${typeName} type parameter in BigQuery DECLARE statement.` }
+        return { ok: false, token: stmt[next] ?? stmt[stmt.length - 1]!, message: `Expected ')' in ${typeName} type parameter in BigQuery DECLARE statement.` }
       }
       next++
     }
@@ -3098,19 +3104,19 @@ function parseBigQueryType(
 
   if (typeName === 'ARRAY' || typeName === 'RANGE') {
     if (stmt[pos + 1]?.token.kind !== 'punctuation' || stmt[pos + 1]!.text !== '<') {
-      return { ok: false, token: stmt[pos + 1] ?? tok, message: `Expected '<' after ${typeName} in BigQuery DECLARE statement.` }
+      return { ok: false, token: stmt[pos + 1] ?? stmt[stmt.length - 1]!, message: `Expected '<' after ${typeName} in BigQuery DECLARE statement.` }
     }
     const inner = parseBigQueryType(stmt, pos + 2, depth + 1)
     if (!inner.ok) return inner
     if (stmt[inner.next]?.token.kind !== 'punctuation' || stmt[inner.next]!.text !== '>') {
-      return { ok: false, token: stmt[inner.next] ?? tok, message: `Expected '>' to close ${typeName} type in BigQuery DECLARE statement.` }
+      return { ok: false, token: stmt[inner.next] ?? stmt[stmt.length - 1]!, message: `Expected '>' to close ${typeName} type in BigQuery DECLARE statement.` }
     }
     return { ok: true, next: inner.next + 1 }
   }
 
   if (typeName === 'STRUCT') {
     if (stmt[pos + 1]?.token.kind !== 'punctuation' || stmt[pos + 1]!.text !== '<') {
-      return { ok: false, token: stmt[pos + 1] ?? tok, message: "Expected '<' after STRUCT in BigQuery DECLARE statement." }
+      return { ok: false, token: stmt[pos + 1] ?? stmt[stmt.length - 1]!, message: "Expected '<' after STRUCT in BigQuery DECLARE statement." }
     }
     let next = pos + 2
     if (stmt[next]?.token.kind === 'punctuation' && stmt[next]!.text === '>') {
@@ -3119,7 +3125,7 @@ function parseBigQueryType(
     while (true) {
       const fieldTok = stmt[next]
       if (!fieldTok) {
-        return { ok: false, token: tok, message: "Unterminated STRUCT type in BigQuery DECLARE statement." }
+        return { ok: false, token: stmt[stmt.length - 1]!, message: "Unterminated STRUCT type in BigQuery DECLARE statement." }
       }
       const isFieldName = fieldTok.token.kind === 'word' || fieldTok.token.kind === 'quotedIdentifier'
       const after = stmt[next + 1]
@@ -3139,7 +3145,7 @@ function parseBigQueryType(
       if (stmt[next]?.token.kind === 'punctuation' && stmt[next]!.text === '>') {
         return { ok: true, next: next + 1 }
       }
-      return { ok: false, token: stmt[next] ?? tok, message: "Expected ',' or '>' in STRUCT type in BigQuery DECLARE statement." }
+      return { ok: false, token: stmt[next] ?? stmt[stmt.length - 1]!, message: "Expected ',' or '>' in STRUCT type in BigQuery DECLARE statement." }
     }
   }
 
@@ -3155,8 +3161,9 @@ function isBqTwoWordStatementPair(upper: string, nextUpper: string): boolean {
   if (upper === 'LOAD' && nextUpper === 'DATA') return true
   if (upper === 'DROP' && bqDropTargets.has(nextUpper)) return true
   if (upper === 'ALTER' && bqAlterTargets.has(nextUpper)) return true
+  if (upper === 'UNDROP' && bqUndropTargets.has(nextUpper)) return true
   if (upper === 'TRUNCATE' && nextUpper === 'TABLE') return true
-  if (upper === 'BEGIN' && nextUpper === 'TRANSACTION') return true
+  if ((upper === 'BEGIN' || upper === 'COMMIT' || upper === 'ROLLBACK') && nextUpper === 'TRANSACTION') return true
   return false
 }
 
@@ -3173,6 +3180,13 @@ function isBqPostOperandBoundary(stmt: readonly BqSigToken[], idx: number): bool
   if (kind === 'word') {
     const prevAfterDot = idx >= 2 && stmt[idx - 2]!.token.kind === 'punctuation' && stmt[idx - 2]!.text === '.'
     if (prevAfterDot) return true
+    if (prev.upper === 'FROM' && idx >= 2) {
+      const beforePrev = stmt[idx - 2]!
+      const beforePrevAfterDot = idx >= 3 && stmt[idx - 3]!.token.kind === 'punctuation' && stmt[idx - 3]!.text === '.'
+      if (beforePrev.token.kind === 'word' && !beforePrevAfterDot && beforePrev.upper === 'DISTINCT') {
+        return false
+      }
+    }
     return prev.upper !== 'DEFAULT' && !bqDeclareExprContinuingKeywords.has(prev.upper)
   }
   return false
@@ -3213,7 +3227,7 @@ function validateBigQueryDeclareStatement(stmt: readonly BqSigToken[], starts: r
   }
 
   if (pos >= stmt.length) {
-    return makeViolation(stmt[0]!, 'DECLARE', 'BigQuery DECLARE statement must specify a type or DEFAULT expression.')
+    return makeViolation(stmt[stmt.length - 1]!, 'DECLARE', 'BigQuery DECLARE statement must specify a type or DEFAULT expression.')
   }
 
   // Optional <type> clause when current token is not DEFAULT.

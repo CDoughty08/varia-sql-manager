@@ -440,7 +440,8 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         // An expired session estimates as a new one would (Execute starts one and says so), without the old temp tables.
         catch (Exception error) when (session is { } held && !token.IsCancellationRequested && SessionGone(error, held.Id))
         {
-            return await EstimateAsync(connection, sql, token, dataset, parameters, location);
+            var fallbackLocation = location ?? await ResolveDatasetLocationAsync(connection, dataset, token);
+            return await EstimateAsync(connection, sql, token, dataset, parameters, fallbackLocation);
         }
         catch (Exception error) { failure = BigQueryErrors.Map(error, connection.Options.Project, token: token); }
         if (failure is not RequestException { Code: "NOT_FOUND" } missing) throw failure;

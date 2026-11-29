@@ -22,10 +22,29 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
     private const string BeginTransactionSql = "BEGIN TRANSACTION;";
     private static readonly HashSet<string> CrossEngineForbiddenStatements = new(StringComparer.OrdinalIgnoreCase)
     {
-        "INSERT", "UPDATE", "DELETE", "MERGE", "TRUNCATE_TABLE", "EXPORT_DATA", "LOAD_DATA",
-        "CALL", "EXECUTE_IMMEDIATE", "SET", "BEGIN_TRANSACTION", "COMMIT_TRANSACTION",
-        "ROLLBACK_TRANSACTION", "ASSERT", "RAISE", "GRANT", "REVOKE"
+        "INSERT", "UPDATE", "DELETE", "MERGE", "CALL", "EXECUTE_IMMEDIATE", "SET",
+        "BEGIN_TRANSACTION", "COMMIT_TRANSACTION", "ROLLBACK_TRANSACTION",
+        "ASSERT", "RAISE", "GRANT", "REVOKE"
     };
+
+    private static bool IsForbiddenCrossEngineStatement(string? statement) =>
+        statement is { Length: > 0 }
+        && (CrossEngineForbiddenStatements.Contains(statement)
+            || statement.StartsWith("CREATE_", StringComparison.OrdinalIgnoreCase)
+            || statement.StartsWith("DROP_", StringComparison.OrdinalIgnoreCase)
+            || statement.StartsWith("ALTER_", StringComparison.OrdinalIgnoreCase)
+            || statement.StartsWith("UNDROP_", StringComparison.OrdinalIgnoreCase)
+            || statement.StartsWith("EXPORT_", StringComparison.OrdinalIgnoreCase)
+            || statement.StartsWith("LOAD_", StringComparison.OrdinalIgnoreCase)
+            || statement.StartsWith("TRUNCATE", StringComparison.OrdinalIgnoreCase));
+
+    private static void AuditCrossEngineStatement(long? dmlAffected, string? ddl, string? statement, string context)
+    {
+        if (dmlAffected is >= 0)
+            throw new RequestException("READ_ONLY_VIOLATION", $"Cross-Engine BigQuery detected a mutating DML statement {context}.");
+        if (ddl is { Length: > 0 } || IsForbiddenCrossEngineStatement(statement))
+            throw new RequestException("READ_ONLY_VIOLATION", $"Cross-Engine BigQuery detected a forbidden or mutating statement ({statement ?? ddl ?? "unknown"}) {context}.");
+    }
     private readonly BigQueryService bigQuery = service.BigQuery;
     private readonly CrossEngineRunner crossEngine = crossEngine ?? new CrossEngineRunner(service, new ReadOnlySqlValidator());
     private readonly ConditionalWeakTable<QueryBudget, RunState> runs = new();
@@ -321,12 +340,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
             var isExpression = string.Equals(child.ScriptEvaluationKind, "EXPRESSION", StringComparison.OrdinalIgnoreCase);
             if (target.Mode == "crossEngineReadOnly")
             {
-                if (child.DmlAffected is >= 0)
-                    throw new RequestException("READ_ONLY_VIOLATION", "Cross-Engine BigQuery detected a mutating DML statement during script execution.");
-                if (child.Ddl is { Length: > 0 } || SqlService.ChangesObjects(statement))
-                    throw new RequestException("READ_ONLY_VIOLATION", $"Cross-Engine BigQuery detected a DDL or object-modifying statement ({statement ?? child.Ddl ?? "unknown"}) during script execution.");
-                if (statement is { Length: > 0 } && CrossEngineForbiddenStatements.Contains(statement))
-                    throw new RequestException("READ_ONLY_VIOLATION", $"Cross-Engine BigQuery detected a forbidden {statement} statement during script execution.");
+                AuditCrossEngineStatement(child.DmlAffected, child.Ddl, statement, "during script execution");
                 if (statement == "SELECT" && !isExpression && ++crossEngineSelectCount > 1)
                     throw new RequestException("READ_ONLY_VIOLATION", "Cross-Engine BigQuery supports at most one SELECT result statement.");
             }
@@ -740,6 +754,15 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
 
                 if (script && children is not null && !listedAll)
                     target.Messages.Add(SqlService.IncompleteScript, MessageKind.Info, targetKey: target.Target.TargetKey, dialect: Providers.BigQuery);
+
+                if (target.Mode == "crossEngineReadOnly" && (!script || children is null || children.Count == 0))
+                {
+                    var topDml = finished.Statistics?.Query?.NumDmlAffectedRows is >= 0
+                        ? finished.Statistics.Query.NumDmlAffectedRows
+                        : page?.NumDmlAffectedRows;
+                    var topDdl = finished.Statistics?.Query?.DdlOperationPerformed;
+                    AuditCrossEngineStatement(topDml, topDdl, statement, "on completed job");
+                }
 
                 if (script && children is { Count: > 0 })
                 {

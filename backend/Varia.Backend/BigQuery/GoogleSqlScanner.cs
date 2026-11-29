@@ -119,13 +119,35 @@ internal static class GoogleSqlScanner
     /// scripts, and non-SELECT/WITH statements).</summary>
     public static bool IsReadOnlySelect(string sql) => InspectReadOnlySelect(sql).Allowed;
 
-    /// <summary>Whether <paramref name="sql"/> contains a top-level <c>DECLARE</c> statement (used for windowed script-child
-    /// rerun notices and hints).</summary>
+    /// <summary>Whether <paramref name="sql"/> contains a top-level <c>DECLARE</c> statement (including inside
+    /// leading <c>BEGIN ... END</c> blocks or labeled blocks, used for windowed script-child rerun notices and hints).</summary>
     public static bool HasTopLevelDeclare(string sql)
     {
         foreach (var stmt in SplitStatements(Tokens(sql)))
         {
-            if (stmt.Count > 0 && stmt[0].Kind == Kind.Word && Is(sql, stmt[0], "DECLARE"))
+            var idx = 0;
+            while (idx < stmt.Count)
+            {
+                if (idx + 1 < stmt.Count && IsLabelToken(sql, stmt[idx]) && IsChar(sql, stmt[idx + 1], ':'))
+                {
+                    idx += 2;
+                    continue;
+                }
+                if (stmt[idx].Kind == Kind.Word && Is(sql, stmt[idx], "BEGIN"))
+                {
+                    var hasNext = idx + 1 < stmt.Count;
+                    var nextIsTx = hasNext && stmt[idx + 1].Kind == Kind.Word
+                        && (Is(sql, stmt[idx + 1], "TRANSACTION") || Is(sql, stmt[idx + 1], "TRAN"))
+                        && !(idx + 2 < stmt.Count && IsChar(sql, stmt[idx + 2], ':'));
+                    if (hasNext && !nextIsTx)
+                    {
+                        idx++;
+                        continue;
+                    }
+                }
+                break;
+            }
+            if (idx < stmt.Count && stmt[idx].Kind == Kind.Word && Is(sql, stmt[idx], "DECLARE"))
                 return true;
         }
         return false;
@@ -415,10 +437,11 @@ internal static class GoogleSqlScanner
         ("EXECUTE", "IMMEDIATE") => true,
         ("EXPORT", "DATA" or "MODEL" or "TABLE") => true,
         ("LOAD", "DATA") => true,
-        ("DROP", "TABLE" or "VIEW" or "SCHEMA" or "FUNCTION" or "PROCEDURE") => true,
-        ("ALTER", "TABLE" or "SCHEMA" or "VIEW") => true,
+        ("DROP", "TABLE" or "VIEW" or "SCHEMA" or "FUNCTION" or "PROCEDURE" or "MODEL" or "SNAPSHOT" or "MATERIALIZED" or "EXTERNAL" or "ROW" or "SEARCH" or "VECTOR" or "INDEX" or "RESERVATION" or "CAPACITY" or "ASSIGNMENT" or "ALL") => true,
+        ("ALTER", "TABLE" or "SCHEMA" or "VIEW" or "MODEL" or "MATERIALIZED" or "PROJECT" or "ORGANIZATION" or "RESERVATION" or "BI_CAPACITY" or "ALL") => true,
+        ("UNDROP", "SCHEMA" or "TABLE") => true,
         ("TRUNCATE", "TABLE") => true,
-        ("BEGIN", "TRANSACTION") => true,
+        ("BEGIN" or "COMMIT" or "ROLLBACK", "TRANSACTION") => true,
         _ => false
     };
 
@@ -431,6 +454,11 @@ internal static class GoogleSqlScanner
         if (prev.Kind == StrictKind.Word)
         {
             if (IsStrictQualifiedWord(sql, stmt, prevIndex)) return true;
+            if (IsStrict(sql, prev, "FROM") && prevIndex > 0
+                && stmt[prevIndex - 1].Kind == StrictKind.Word
+                && !IsStrictQualifiedWord(sql, stmt, prevIndex - 1)
+                && IsStrict(sql, stmt[prevIndex - 1], "DISTINCT"))
+                return false;
             return !DeclareContinuingKeywords.Contains(sql.Substring(prev.Start, prev.Length));
         }
         return false;

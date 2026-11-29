@@ -176,11 +176,23 @@ internal static class MultiQueryBigQueryChecks
         var declSel = GoogleSqlScanner.InspectReadOnlySelect("DECLARE target_store INT64 DEFAULT 10;\nSELECT target_store;");
         check(declSel.Allowed && declSel.HasDeclarePrefix, $"InspectReadOnlySelect marks DECLARE + SELECT with HasDeclarePrefix=true: {declSel}");
 
-        // HasTopLevelDeclare helper.
+        // HasTopLevelDeclare helper (including leading BEGIN ... END and labeled blocks).
         check(GoogleSqlScanner.HasTopLevelDeclare("DECLARE x INT64 DEFAULT 1; SET x = 2; SELECT x;"),
             "HasTopLevelDeclare detects DECLARE in multi-statement scripts including SET");
         check(!GoogleSqlScanner.HasTopLevelDeclare("-- DECLARE x INT64;\nSELECT 'DECLARE y INT64;'"),
             "HasTopLevelDeclare ignores DECLARE inside comments and strings");
+        check(GoogleSqlScanner.HasTopLevelDeclare("BEGIN\n  DECLARE x INT64 DEFAULT 1;\n  SELECT x;\nEND;"),
+            "HasTopLevelDeclare detects single DECLARE inside BEGIN ... END block");
+        check(GoogleSqlScanner.HasTopLevelDeclare("lbl: BEGIN\n  DECLARE x INT64 DEFAULT 1;\n  SELECT x;\nEND;"),
+            "HasTopLevelDeclare detects DECLARE inside labeled BEGIN ... END block");
+        check(GoogleSqlScanner.HasTopLevelDeclare("`outer`: BEGIN\n  inner: BEGIN\n    DECLARE x INT64;\n    SELECT x;\n  END;\nEND;"),
+            "HasTopLevelDeclare detects DECLARE inside nested backtick-labeled BEGIN blocks");
+        check(GoogleSqlScanner.HasTopLevelDeclare("BEGIN transaction: BEGIN DECLARE x INT64 DEFAULT 1; END transaction; END;"),
+            "HasTopLevelDeclare handles labeled BEGIN transaction: block without mistaking it for BEGIN TRANSACTION");
+        check(!GoogleSqlScanner.HasTopLevelDeclare("BEGIN TRANSACTION;\nSELECT 1;\nCOMMIT TRANSACTION;"),
+            "HasTopLevelDeclare returns false for BEGIN TRANSACTION without DECLARE");
+        check(!GoogleSqlScanner.HasTopLevelDeclare("BEGIN;\nSELECT 1;"),
+            "HasTopLevelDeclare returns false for standalone BEGIN; without DECLARE");
 
         // Allowed DECLARE* + SELECT / WITH forms, all GoogleSQL types, and rich DEFAULT expressions.
         foreach (var (sql, label) in new (string, string)[]
@@ -206,6 +218,8 @@ internal static class MultiQueryBigQueryChecks
             ("DECLARE cmp BOOL DEFAULT 1 < 2 AND 3 > 1 AND 1 <> 2; DECLARE cond INT64 DEFAULT IF(TRUE, 1, 2); SELECT cmp, cond;", "comparison operators and IF() scalar function in DEFAULT"),
             ("DECLARE begin INT64 DEFAULT 1; DECLARE return INT64 DEFAULT 2; DECLARE drop INT64 DEFAULT 3; DECLARE c INT64 DEFAULT CASE WHEN begin > 0 THEN return ELSE drop END; SELECT c;", "non-reserved variable names in CASE expression"),
             ("DECLARE begin STRING DEFAULT 'a'; DECLARE m BOOL DEFAULT 'x' LIKE begin ESCAPE begin; SELECT m;", "LIKE ... ESCAPE continuing keywords"),
+            ("DECLARE return INT64 DEFAULT 1; DECLARE changed BOOL DEFAULT 1 IS DISTINCT FROM return; SELECT changed;", "IS DISTINCT FROM non-reserved variable"),
+            ("DECLARE return INT64 DEFAULT 1; DECLARE same BOOL DEFAULT 1 IS NOT DISTINCT FROM return; SELECT same;", "IS NOT DISTINCT FROM non-reserved variable"),
             ("DECLARE `default` INT64 DEFAULT 1; DECLARE v INT64 DEFAULT `default` + 1; SELECT v;", "backtick-quoted reserved variable name"),
             ("DECLARE m INT64 DEFAULT (SELECT MAX(id) FROM ds.t); DECLARE w INT64 DEFAULT (WITH cte AS (SELECT 1 AS v) SELECT v FROM cte); DECLARE ids ARRAY<INT64> DEFAULT ARRAY(SELECT id FROM ds.t); SELECT m, w, ids;", "subquery, CTE subquery, and ARRAY(SELECT ...) DEFAULTs"),
             ("DECLARE x STRING DEFAULT 'a; DELETE FROM t'; -- ; DROP TABLE t\nDECLARE y STRING DEFAULT r'\\'; DELETE'; DECLARE z STRING DEFAULT \"\"\"a; DELETE FROM t\"\"\"; SELECT x, y, z;", "semicolons and keywords inside comments, strings, raw and triple strings"),
@@ -240,6 +254,22 @@ internal static class MultiQueryBigQueryChecks
             ("DECLARE x INT64 DEFAULT CREATE TABLE t (a INT64); SELECT 1", "CREATE inside DEFAULT expr"),
             ("DECLARE x INT64 DEFAULT MERGE t USING s ON TRUE WHEN MATCHED THEN DELETE; SELECT 1", "MERGE inside DEFAULT expr"),
             ("DECLARE x INT64 DEFAULT DELETE FROM t; SELECT 1", "DELETE FROM directly after DEFAULT"),
+            ("DECLARE x INT64 DEFAULT UNDROP SCHEMA ds; SELECT 1", "UNDROP SCHEMA directly after DEFAULT"),
+            ("DECLARE x INT64 DEFAULT UNDROP TABLE ds.t; SELECT 1", "UNDROP TABLE directly after DEFAULT"),
+            ("DECLARE x INT64 DEFAULT COMMIT TRANSACTION; SELECT 1", "COMMIT TRANSACTION directly after DEFAULT"),
+            ("DECLARE x INT64 DEFAULT ROLLBACK TRANSACTION; SELECT 1", "ROLLBACK TRANSACTION directly after DEFAULT"),
+            ("DECLARE x INT64 DEFAULT DROP MODEL ds.m; SELECT 1", "DROP MODEL directly after DEFAULT"),
+            ("DECLARE x INT64 DEFAULT DROP ALL ROW ACCESS POLICIES ON ds.t; SELECT 1", "DROP ALL directly after DEFAULT"),
+            ("DECLARE x INT64 DEFAULT DROP SEARCH INDEX ix ON ds.t; SELECT 1", "DROP SEARCH directly after DEFAULT"),
+            ("DECLARE x INT64 DEFAULT DROP VECTOR INDEX ix ON ds.t; SELECT 1", "DROP VECTOR directly after DEFAULT"),
+            ("DECLARE x INT64 DEFAULT DROP RESERVATION r; SELECT 1", "DROP RESERVATION directly after DEFAULT"),
+            ("DECLARE x INT64 DEFAULT ALTER PROJECT p SET OPTIONS(); SELECT 1", "ALTER PROJECT directly after DEFAULT"),
+            ("DECLARE x INT64 DEFAULT ALTER ORGANIZATION o SET OPTIONS(); SELECT 1", "ALTER ORGANIZATION directly after DEFAULT"),
+            ("DECLARE x INT64 DEFAULT ALTER BI_CAPACITY c SET OPTIONS(); SELECT 1", "ALTER BI_CAPACITY directly after DEFAULT"),
+            ("DECLARE x INT64 DEFAULT ALTER MODEL ds.m SET OPTIONS(); SELECT 1", "ALTER MODEL directly after DEFAULT"),
+            ("DECLARE x BOOL DEFAULT s.distinct FROM return; SELECT 1", "qualified s.distinct FROM non-reserved starter"),
+            ("DECLARE x BOOL DEFAULT 1 FROM return; SELECT 1", "bare FROM without DISTINCT before non-reserved starter"),
+            ("DECLARE x BOOL DEFAULT 1 IS DISTINCT FROM DELETE FROM t; SELECT 1", "IS DISTINCT FROM followed by DELETE FROM"),
             ("DECLARE x INT64 DEFAULT @ SET y = 1; SELECT 1;", "standalone @ followed by SET in DEFAULT expr"),
             ("DECLARE x INT64 DEFAULT @ DELETE FROM t; SELECT 1;", "standalone @ followed by DELETE FROM in DEFAULT expr"),
             ("DECLARE x INT64 DEFAULT @ CREATE TABLE t(a INT64); SELECT 1;", "standalone @ followed by CREATE TABLE in DEFAULT expr"),
@@ -272,6 +302,15 @@ internal static class MultiQueryBigQueryChecks
         var multiDeclOnly = GoogleSqlScanner.InspectReadOnlySelect("DECLARE x INT64 DEFAULT 1;\nDECLARE y INT64 DEFAULT 2;");
         check(!multiDeclOnly.Allowed && multiDeclOnly.HasDeclarePrefix && multiDeclOnly.Line == 1,
             $"Multi-DECLARE-only reports first DECLARE line=1: {multiDeclOnly}");
+
+        // Multi-line malformed DECLARE / STRUCT report the trailing token line (1:1 parity with TS checkBigQueryReadOnly).
+        var malformedDeclLine = GoogleSqlScanner.InspectReadOnlySelect("DECLARE\n  x;\nSELECT 1;");
+        var malformedStructLine = GoogleSqlScanner.InspectReadOnlySelect("DECLARE x\n  STRUCT<\n  a INT64;\nSELECT 1;");
+        var malformedStructCommaLine = GoogleSqlScanner.InspectReadOnlySelect("DECLARE x\n  STRUCT<\n  a INT64,;\nSELECT 1;");
+        check(!malformedDeclLine.Allowed && malformedDeclLine.Line == 2
+            && !malformedStructLine.Allowed && malformedStructLine.Line == 3
+            && !malformedStructCommaLine.Allowed && malformedStructCommaLine.Line == 3,
+            $"Multi-line malformed DECLARE / STRUCT report trailing token lines (2, 3, 3): decl={malformedDeclLine.Line}, struct={malformedStructLine.Line}, structComma={malformedStructCommaLine.Line}");
     }
 
     static async Task DryRunAndLocationChecksAsync(Action<bool, string> check, JsonObject key)
@@ -1129,6 +1168,86 @@ internal static class MultiQueryBigQueryChecks
                 ["status"] = new JsonObject { ["state"] = "DONE" },
                 ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "SET" } }
             })),
+            ("ALTER_PROJECT without ddlOperationPerformed", new JsonArray(new JsonObject
+            {
+                ["id"] = "varia-alpha:US.bad_alter_proj",
+                ["state"] = "DONE",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "bad_alter_proj", ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "ALTER_PROJECT" } }
+            })),
+            ("ALTER_ORGANIZATION without ddlOperationPerformed", new JsonArray(new JsonObject
+            {
+                ["id"] = "varia-alpha:US.bad_alter_org",
+                ["state"] = "DONE",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "bad_alter_org", ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "ALTER_ORGANIZATION" } }
+            })),
+            ("ALTER_BI_CAPACITY without ddlOperationPerformed", new JsonArray(new JsonObject
+            {
+                ["id"] = "varia-alpha:US.bad_bi_cap",
+                ["state"] = "DONE",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "bad_bi_cap", ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "ALTER_BI_CAPACITY" } }
+            })),
+            ("CREATE_RESERVATION without ddlOperationPerformed", new JsonArray(new JsonObject
+            {
+                ["id"] = "varia-alpha:US.bad_res",
+                ["state"] = "DONE",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "bad_res", ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "CREATE_RESERVATION" } }
+            })),
+            ("CREATE_ROW_ACCESS_POLICY without ddlOperationPerformed", new JsonArray(new JsonObject
+            {
+                ["id"] = "varia-alpha:US.bad_rap",
+                ["state"] = "DONE",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "bad_rap", ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "CREATE_ROW_ACCESS_POLICY" } }
+            })),
+            ("DROP_ALL_ROW_ACCESS_POLICIES without ddlOperationPerformed", new JsonArray(new JsonObject
+            {
+                ["id"] = "varia-alpha:US.bad_drop_rap",
+                ["state"] = "DONE",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "bad_drop_rap", ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "DROP_ALL_ROW_ACCESS_POLICIES" } }
+            })),
+            ("CREATE_SEARCH_INDEX without ddlOperationPerformed", new JsonArray(new JsonObject
+            {
+                ["id"] = "varia-alpha:US.bad_sidx",
+                ["state"] = "DONE",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "bad_sidx", ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "CREATE_SEARCH_INDEX" } }
+            })),
+            ("CREATE_VECTOR_INDEX without ddlOperationPerformed", new JsonArray(new JsonObject
+            {
+                ["id"] = "varia-alpha:US.bad_vidx",
+                ["state"] = "DONE",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "bad_vidx", ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "CREATE_VECTOR_INDEX" } }
+            })),
+            ("EXPORT_MODEL without ddlOperationPerformed", new JsonArray(new JsonObject
+            {
+                ["id"] = "varia-alpha:US.bad_exp_model",
+                ["state"] = "DONE",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "bad_exp_model", ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "EXPORT_MODEL" } }
+            })),
+            ("EXPORT_METADATA without ddlOperationPerformed", new JsonArray(new JsonObject
+            {
+                ["id"] = "varia-alpha:US.bad_exp_meta",
+                ["state"] = "DONE",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "bad_exp_meta", ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "EXPORT_METADATA" } }
+            })),
             ("More than 1 non-EXPRESSION SELECT child", new JsonArray(
                 new JsonObject
                 {
@@ -1274,6 +1393,132 @@ internal static class MultiQueryBigQueryChecks
             var res = await runner.ExecutePhase1Async(ctx, cancelCts.Token);
             check(res.Result.Outcome.Status == "cancelled" && service.IndexMarkWatches == 0 && Volatile.Read(ref getJobWatchHits) == 0,
                 $"Cancelled Cross-Engine run with load/call column names skips MarkBigQueryIndexWhenDone: status={res.Result.Outcome.Status}, watches={service.IndexMarkWatches}, gets={getJobWatchHits}");
+        }
+
+        // 4b. Unsettled crossEngineReadOnly job that fails with READ_ONLY_VIOLATION during incremental polling
+        //     still triggers MarkBigQueryIndexWhenDone when SQL contains a MayChangeObjects word.
+        {
+            var bq = new BigQuerySessionChecks.Bq();
+            var fake = bq.Fake();
+            var watchHit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var getJobWatchHits = 0;
+
+            fake.On("POST", BaseUrl + "/jobs", req =>
+            {
+                var body = JsonNode.Parse(req.Body!)!.AsObject();
+                var id = body["jobReference"]?["jobId"]?.GetValue<string>() ?? "ce-unsettled-rov";
+                return new(200, new JsonObject
+                {
+                    ["kind"] = "bigquery#job",
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = id, ["location"] = "US" },
+                    ["status"] = new JsonObject { ["state"] = "RUNNING" }
+                }.ToJsonString());
+            });
+            fake.On("GET", BaseUrl + "/queries/[^/]+", _ =>
+                new(200, "{\"kind\":\"bigquery#getQueryResultsResponse\",\"jobComplete\":false,\"totalRows\":\"0\"}"));
+            fake.On("GET", BaseUrl + "/jobs", req =>
+            {
+                var parentId = HttpUtility.ParseQueryString(req.Uri.Query)["parentJobId"] ?? "ce-unsettled-rov";
+                return new(200, new JsonObject
+                {
+                    ["kind"] = "bigquery#jobList",
+                    ["jobs"] = new JsonArray(new JsonObject
+                    {
+                        ["id"] = "varia-alpha:US.rov_child",
+                        ["state"] = "DONE",
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "rov_child", ["location"] = "US" },
+                        ["status"] = new JsonObject { ["state"] = "DONE" },
+                        ["statistics"] = new JsonObject
+                        {
+                            ["parentJobId"] = parentId,
+                            ["query"] = new JsonObject { ["statementType"] = "CREATE_TABLE", ["ddlOperationPerformed"] = "CREATE" }
+                        }
+                    })
+                }.ToJsonString());
+            });
+            fake.On("POST", BaseUrl + "/jobs/[^/]+/cancel", _ => new(200, "{\"kind\":\"bigquery#jobCancelResponse\",\"job\":{\"status\":{\"state\":\"DONE\"}}}"));
+            fake.On("GET", BaseUrl + "/jobs/[^/]+", req =>
+            {
+                Interlocked.Increment(ref getJobWatchHits);
+                watchHit.TrySetResult();
+                return new(200, new JsonObject
+                {
+                    ["kind"] = "bigquery#job",
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = req.Uri.Segments[^1].TrimEnd('/'), ["location"] = "US" },
+                    ["status"] = new JsonObject { ["state"] = "DONE" },
+                    ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "SCRIPT" } }
+                }.ToJsonString());
+            });
+
+            using var service = NewService(fake);
+            service.IndexMarkPoll = TimeSpan.FromMilliseconds(10);
+            var connId = await ConnectGoogleAsync(service, key, location: "US", dataset: "sales");
+            var runner = new BigQueryMultiRunner(service);
+            var budget = service.Results.BeginQuery(Guid.NewGuid().ToString());
+            using var events = new QueryEventSink(null);
+            var messages = new QueryMessages(events.Message);
+            var ctx = MakeContext("bq-ce-rov-watch", connId, "crossEngineReadOnly", "DECLARE load INT64 DEFAULT 1; SELECT load;", budget, messages, events);
+            var res = await runner.ExecutePhase1Async(ctx, CancellationToken.None);
+            var watched = await Task.WhenAny(watchHit.Task, Task.Delay(5000)) == watchHit.Task;
+            check(res.Result.Outcome.Status == "failed" && res.Result.Outcome.Error?.Code == "READ_ONLY_VIOLATION" && watched && Volatile.Read(ref getJobWatchHits) >= 1,
+                $"Unsettled READ_ONLY_VIOLATION triggers MarkBigQueryIndexWhenDone and polls GET /jobs/{{id}}: status={res.Result.Outcome.Status}, code={res.Result.Outcome.Error?.Code}, watched={watched}, gets={getJobWatchHits}");
+        }
+
+        // 5. Top-level finished job audit in crossEngineReadOnly when !script or children is null:
+        //    Direct ExecutePhase1Async without PreflightAsync rejects mutating DML, DDL, and forbidden statement types.
+        foreach (var (caseName, queryStatsJson, listDenied) in new (string, JsonObject, bool)[]
+        {
+            ("non-script top-level ALTER_PROJECT", new JsonObject { ["statementType"] = "ALTER_PROJECT" }, false),
+            ("non-script top-level EXPORT_METADATA", new JsonObject { ["statementType"] = "EXPORT_METADATA" }, false),
+            ("non-script top-level numDmlAffectedRows >= 0", new JsonObject { ["statementType"] = "SELECT", ["numDmlAffectedRows"] = "1" }, false),
+            ("non-script top-level ddlOperationPerformed", new JsonObject { ["statementType"] = "SELECT", ["ddlOperationPerformed"] = "CREATE" }, false),
+            ("script with failed child listing and top-level DML", new JsonObject { ["statementType"] = "SCRIPT", ["numDmlAffectedRows"] = "2" }, true)
+        })
+        {
+            var bq = new BigQuerySessionChecks.Bq();
+            var fake = bq.Fake();
+            fake.On("POST", BaseUrl + "/jobs", req =>
+            {
+                var body = JsonNode.Parse(req.Body!)!.AsObject();
+                var id = body["jobReference"]?["jobId"]?.GetValue<string>() ?? "top-audit";
+                return new(200, new JsonObject
+                {
+                    ["kind"] = "bigquery#job",
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = id, ["location"] = "US" },
+                    ["status"] = new JsonObject { ["state"] = "DONE" },
+                    ["statistics"] = new JsonObject { ["query"] = queryStatsJson.DeepClone() }
+                }.ToJsonString());
+            });
+            fake.On("GET", BaseUrl + "/queries/[^/]+", _ => new(200, new JsonObject
+            {
+                ["kind"] = "bigquery#getQueryResultsResponse",
+                ["jobComplete"] = true,
+                ["totalRows"] = "1",
+                ["schema"] = new JsonObject { ["fields"] = new JsonArray(new JsonObject { ["name"] = "a", ["type"] = "INT64" }) },
+                ["rows"] = new JsonArray(new JsonObject { ["f"] = new JsonArray(new JsonObject { ["v"] = "1" }) })
+            }.ToJsonString()));
+            fake.On("GET", BaseUrl + "/jobs/[^/]+", req => new(200, new JsonObject
+            {
+                ["kind"] = "bigquery#job",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = req.Uri.Segments[^1].TrimEnd('/'), ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = queryStatsJson.DeepClone() }
+            }.ToJsonString()));
+            if (listDenied)
+            {
+                fake.On("GET", BaseUrl + "/jobs", _ => new(403, BigQuerySessionChecks.Bq.Error(403, "Access Denied", "accessDenied")));
+            }
+
+            using var service = NewService(fake);
+            var connId = await ConnectGoogleAsync(service, key, location: "US", dataset: "sales");
+            var runner = new BigQueryMultiRunner(service);
+            var budget = service.Results.BeginQuery(Guid.NewGuid().ToString());
+            using var events = new QueryEventSink(null);
+            var messages = new QueryMessages(events.Message);
+            var ctx = MakeContext("bq-top-audit", connId, "crossEngineReadOnly", "SELECT 1", budget, messages, events);
+            var res = await runner.ExecutePhase1Async(ctx, CancellationToken.None);
+            check(res.Result.Outcome.Status == "failed" && res.Result.Outcome.Error?.Code == "READ_ONLY_VIOLATION" && res.Result.ResultSets.Count == 0,
+                $"Top-level finished job audit catches {caseName} with READ_ONLY_VIOLATION and 0 result sets: status={res.Result.Outcome.Status}, code={res.Result.Outcome.Error?.Code}, sets={res.Result.ResultSets.Count}");
         }
     }
 

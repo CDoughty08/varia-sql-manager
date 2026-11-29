@@ -1640,6 +1640,8 @@ describe('checkCrossEngineReadOnly & hasExecutableSql', () => {
       'DECLARE cmp BOOL DEFAULT 1 < 2 AND 3 > 1 AND 1 <> 2;\nDECLARE cond INT64 DEFAULT IF(TRUE, 1, 2);\nSELECT cmp, cond;',
       "DECLARE begin INT64 DEFAULT 1;\nDECLARE return INT64 DEFAULT 2;\nDECLARE drop INT64 DEFAULT 3;\nDECLARE res INT64 DEFAULT CASE WHEN begin > 0 THEN return ELSE drop END;\nSELECT res;",
       "DECLARE begin STRING DEFAULT 'a';\nDECLARE matched BOOL DEFAULT 'x' LIKE begin ESCAPE begin;\nSELECT matched;",
+      'DECLARE return INT64 DEFAULT 1;\nDECLARE changed BOOL DEFAULT 1 IS DISTINCT FROM return;\nSELECT changed;',
+      'DECLARE return INT64 DEFAULT 1;\nDECLARE same BOOL DEFAULT 1 IS NOT DISTINCT FROM return;\nSELECT same;',
       'DECLARE max_id INT64 DEFAULT (SELECT MAX(id) FROM ds.t);\nDECLARE cte_val INT64 DEFAULT (WITH cte AS (SELECT 1 AS v) SELECT v FROM cte);\nDECLARE ids ARRAY<INT64> DEFAULT ARRAY(SELECT id FROM ds.t);\nSELECT max_id, cte_val, ids;',
       // Non-reserved / backticked variable names, struct field access, and comments/strings containing `; DELETE`
       "DECLARE `default` INT64 DEFAULT 1;\nDECLARE s STRUCT<set INT64, create INT64, delete INT64> DEFAULT STRUCT(1 AS set, 2 AS create, 3 AS delete);\nDECLARE f INT64 DEFAULT s.set + s.create + s.delete;\nSELECT `default`, f;",
@@ -1707,6 +1709,22 @@ describe('checkCrossEngineReadOnly & hasExecutableSql', () => {
       'DECLARE x INT64 DEFAULT LOAD DATA INTO t; SELECT 1',
       "DECLARE x INT64 DEFAULT EXPORT DATA OPTIONS(uri='gs://b/*') AS SELECT 1; SELECT 1",
       'DECLARE x INT64 DEFAULT BEGIN TRANSACTION; SELECT 1',
+      'DECLARE x INT64 DEFAULT COMMIT TRANSACTION; SELECT 1',
+      'DECLARE x INT64 DEFAULT ROLLBACK TRANSACTION; SELECT 1',
+      'DECLARE x INT64 DEFAULT UNDROP SCHEMA ds; SELECT 1',
+      'DECLARE x INT64 DEFAULT UNDROP TABLE ds.t; SELECT 1',
+      'DECLARE x INT64 DEFAULT DROP MODEL ds.m; SELECT 1',
+      'DECLARE x INT64 DEFAULT DROP ALL ROW ACCESS POLICIES ON ds.t; SELECT 1',
+      'DECLARE x INT64 DEFAULT DROP SEARCH INDEX ix ON ds.t; SELECT 1',
+      'DECLARE x INT64 DEFAULT DROP VECTOR INDEX ix ON ds.t; SELECT 1',
+      'DECLARE x INT64 DEFAULT DROP RESERVATION r; SELECT 1',
+      'DECLARE x INT64 DEFAULT ALTER PROJECT p SET OPTIONS(); SELECT 1',
+      'DECLARE x INT64 DEFAULT ALTER ORGANIZATION o SET OPTIONS(); SELECT 1',
+      'DECLARE x INT64 DEFAULT ALTER BI_CAPACITY c SET OPTIONS(); SELECT 1',
+      'DECLARE x INT64 DEFAULT ALTER MODEL ds.m SET OPTIONS(); SELECT 1',
+      'DECLARE x BOOL DEFAULT s.distinct FROM return; SELECT 1',
+      'DECLARE x BOOL DEFAULT 1 FROM return; SELECT 1',
+      'DECLARE x BOOL DEFAULT 1 IS DISTINCT FROM DELETE FROM t; SELECT 1',
       '(DECLARE x INT64 DEFAULT 1); SELECT x',
       'lbl: DECLARE x INT64 DEFAULT 1; SELECT x',
       'DECLARE lbl: INT64 DEFAULT 1; SELECT 1',
@@ -1743,5 +1761,10 @@ describe('checkCrossEngineReadOnly & hasExecutableSql', () => {
     for (const q of strictLexCases) {
       expect(checkCrossEngineReadOnly(q, 'bigquery').length, q).toBeGreaterThan(0)
     }
+
+    // Multi-line malformed DECLARE / STRUCT report the trailing token line (1:1 parity with C# GoogleSqlScanner).
+    expect(checkCrossEngineReadOnly('DECLARE\n  x;\nSELECT 1;', 'bigquery')[0]?.line).toBe(2)
+    expect(checkCrossEngineReadOnly('DECLARE x\n  STRUCT<\n  a INT64;\nSELECT 1;', 'bigquery')[0]?.line).toBe(3)
+    expect(checkCrossEngineReadOnly('DECLARE x\n  STRUCT<\n  a INT64,;\nSELECT 1;', 'bigquery')[0]?.line).toBe(3)
   })
 })

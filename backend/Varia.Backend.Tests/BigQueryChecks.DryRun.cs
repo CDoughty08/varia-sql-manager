@@ -59,7 +59,7 @@ internal static partial class BigQueryChecks
 
         // Cross-region dataset location resolution when connection location is Automatic and no session exists:
         // DryRunQueryAsync resolves dataset location via ResolveDatasetLocationAsync and caches it on DatasetLocations.
-        harness.Fake.On("GET", BigQueryFake.Datasets, new BigQueryFake.Reply(200,
+        harness.Fake.On("GET", @"https://bigquery\.googleapis\.com/bigquery/v2/projects/[^/]+/datasets/eu_analytics", new BigQueryFake.Reply(200,
             "{\"kind\":\"bigquery#dataset\",\"datasetReference\":{\"projectId\":\"varia-alpha\",\"datasetId\":\"eu_analytics\"},\"location\":\"EU\"}"));
         var datasetGetsBefore = harness.Fake.To(BigQueryFake.Datasets).Count();
         var euDry1 = await harness.Call("bigquery.dryRun", Args("DECLARE x INT64 DEFAULT 1; SELECT x FROM orders", "eu_analytics"));
@@ -72,6 +72,62 @@ internal static partial class BigQueryChecks
             && euBody2["jobReference"]?["location"]?.GetValue<string>() == "EU"
             && datasetGetsAfter == datasetGetsBefore + 1,
             $"bigquery.dryRun resolves and caches cross-region dataset location when Automatic and sessionless: {euDry1.Code} {euDry2.Code} loc1={euBody1["jobReference"]?["location"]} loc2={euBody2["jobReference"]?["location"]} gets={datasetGetsAfter - datasetGetsBefore}");
+
+        // Expired-session dry-run retry resolves cross-region dataset location before retrying without the expired session.
+        {
+            harness.Fake.On("GET", @"https://bigquery\.googleapis\.com/bigquery/v2/projects/[^/]+/datasets/eu_expired_ds", new BigQueryFake.Reply(200,
+                "{\"kind\":\"bigquery#dataset\",\"datasetReference\":{\"projectId\":\"varia-alpha\",\"datasetId\":\"eu_expired_ds\"},\"location\":\"EU\"}"));
+            var expiredTabId = Guid.NewGuid().ToString("D");
+            var bqConn = harness.Service.BigQuery.Find(id)!;
+            var heldSession = harness.Service.BigQuery.Session(expiredTabId, bqConn);
+            heldSession.Id = "sess-expired-eu";
+            heldSession.Location = "US";
+            var expiredAttempts = new List<JsonNode>();
+            harness.Fake.On("POST", BigQueryFake.Jobs, req =>
+            {
+                var reqBody = JsonNode.Parse(req.Body)!;
+                expiredAttempts.Add(reqBody);
+                var sid = reqBody["configuration"]?["query"]?["connectionProperties"]?.AsArray()
+                    .FirstOrDefault(p => p?["key"]?.GetValue<string>() == "session_id")?["value"]?.GetValue<string>();
+                if (sid == "sess-expired-eu")
+                {
+                    var gone = new JsonObject
+                    {
+                        ["error"] = new JsonObject
+                        {
+                            ["code"] = 400,
+                            ["message"] = "Session sess-expired-eu has expired and is no longer available.",
+                            ["status"] = "INVALID_ARGUMENT",
+                            ["errors"] = new JsonArray(new JsonObject { ["message"] = "Session sess-expired-eu has expired and is no longer available.", ["domain"] = "global", ["reason"] = "invalidQuery" })
+                        }
+                    }.ToJsonString();
+                    return new BigQueryFake.Reply(400, gone);
+                }
+                return new BigQueryFake.Reply(200, reply);
+            });
+
+            var expiredArgs = Args("DECLARE x INT64 DEFAULT 1; SELECT x FROM orders", "eu_expired_ds");
+            expiredArgs["sessionId"] = expiredTabId;
+            var expUncached = await harness.Call("bigquery.dryRun", expiredArgs);
+            var getsAfterUncached = harness.Fake.To(BigQueryFake.Datasets).Count();
+            check(expUncached.Code == "ok" && expiredAttempts.Count == 2
+                && expiredAttempts[0]["jobReference"]?["location"]?.GetValue<string>() == "US"
+                && expiredAttempts[1]["jobReference"]?["location"]?.GetValue<string>() == "EU"
+                && expiredAttempts[1]["configuration"]?["query"]?["connectionProperties"] is null,
+                $"bigquery.dryRun expired-session retry resolves cross-region dataset location: {expUncached.Code} attempts={expiredAttempts.Count} loc0={expiredAttempts.FirstOrDefault()?["jobReference"]?["location"]} loc1={expiredAttempts.LastOrDefault()?["jobReference"]?["location"]}");
+
+            // Repeat with already-cached dataset location: hits DatasetLocations cache with 0 extra GET /datasets calls.
+            expiredAttempts.Clear();
+            var expCached = await harness.Call("bigquery.dryRun", expiredArgs);
+            var getsAfterCached = harness.Fake.To(BigQueryFake.Datasets).Count();
+            check(expCached.Code == "ok" && expiredAttempts.Count == 2
+                && expiredAttempts[1]["jobReference"]?["location"]?.GetValue<string>() == "EU"
+                && getsAfterCached == getsAfterUncached,
+                $"bigquery.dryRun expired-session retry reuses cached cross-region dataset location with 0 extra GETs: {expCached.Code} loc1={expiredAttempts.LastOrDefault()?["jobReference"]?["location"]} extraGets={getsAfterCached - getsAfterUncached}");
+
+            harness.Service.BigQuery.Forget(heldSession);
+            harness.Fake.On("POST", BigQueryFake.Jobs, _ => new BigQueryFake.Reply(200, reply));
+        }
 
         foreach (var (answer, expected, what) in new (string, string?, string)[]
         {
