@@ -1,7 +1,7 @@
 # Search index tiering plan
 
-Status: **proposed on 2026-11-27 and revised after nine owner reviews. Not yet agreed.** Every lane ships in 0.10.0,
-so the release is one whole change. Three decisions are already the owner's: the saved index moves into one SQLite
+Status: **proposed on 2026-11-27 and revised after ten owner reviews. Not yet agreed.** Every lane ships in 0.10.0 (D12),
+so the release is one whole change. Four decisions are already the owner's: every lane in 0.10.0 (D12), the saved index moves into one SQLite
 database (D16), **Index memory limit**'s minimum rises to 512 MiB, its default (D10), and one backend at a time writes the store,
 under an OS lock (D18). The open questions are in [Decisions for
 the owner](#decisions-for-the-owner), each with a recommendation. Once they are agreed, this page is the plan of record
@@ -191,8 +191,7 @@ The detail is in object-search.md. These are the facts the lanes depend on.
   read left definitions out (`DefinitionsLeftOut`), for a BigQuery unit whether every object is detailed, whole and
   not stale (`AllWhole`), why any part is left out (`LeftOutCause`), for BigQuery the
   number of its last whole details attempt, the room a cut read needed (both also in its sealed header), its last
-  stored or attempted bytes (kept after a tombstone or a refused first save, so admission can predict a whole read's
-  disk room), and its entry counts per tier (names and children) and foreign-key count, from which an overload of
+  stored or attempted bytes (kept on a hint row, so admission can predict a whole read's disk room), and its entry counts per tier (names and children) and foreign-key count, from which an overload of
   `TableLookup.BytesFor` that takes counts sizes a request's lookup reservation before
   any tier loads. About 300 bytes. The 15-minute and 1-hour checks, due marks and counts work on stubs and names, so
   they never load cold parts. A check that finds a cold-whole unit changed loads its names, then re-reads it as today.
@@ -241,32 +240,28 @@ The detail is in object-search.md. These are the facts the lanes depend on.
   queued. When such a part does not fit, today's rules leave
   it out.
 - **Refused for disk space** is another exception: there is a disk, it is just full. Every unit whose disk copy is
-  gone is handled the same way: refused for space, pushed out, any cause-2 tombstone, or the file it was in found
-  damaged. The exceptions are a fully hot unit held at a Clear, a key reset or a mode change, and one held when a
-  damaged file is first replaced by a new one (Damage), which are announced to the new file once, at the change; a cause-2 tombstone in a working file, whether from
-  a refusal, a push-out or a block failing authentication, never announces a unit again, so the sweep and a re-save
-  can't push each other out in turn. Such a unit keeps what it holds hot, all of it evictable: its names under the
-  cap, and its children and definitions while memory has room, so IntelliSense stays whole while memory allows.
-  An evicted part is marked left out, with the cause in the stub beside the mark (disk space, damage, larger than the
-  disk limit, names above startup's bound) so the index line says why. Evicting its names leaves its stub, marked
-  the same way, and a later use of anything left out reads the unit whole from the server under the deleted-cold-part
-  rule. Refused units therefore never pin memory, and lowering the limit frees them like any other. A refused unit still
-  fully hot is offered to the store again, as an ordinary admitted save (not an announce), at most once every 10
-  minutes, once admission predicts room for its last attempted bytes in free room or by pushing out only units no
-  connected source holds, never another held unit, so two refused units can't push each other out in turn. Its
-  `@carried` is the `applied` of the generation the copy holds, which the stub records whenever the copy saves or
-  adopts a generation, and at a refusal as the `applied` the refusal wrote, so a tombstone whose `applied` covers details the copy lacks fails the row check and the copy
-  waits for a new read. Every cause-2 unit (a refusal, a push-out, a damaged block) is re-offered the same way. A re-offer keeps the
-  unit's recorded `used_at` instead of taking its own time, so a background save never makes an idle unit look
-  used. A unit pushed out after a re-offer is not re-offered again until it is used, so a re-offer and the sweep
-  never push each other out in turn.
-  Admission for a re-offer counts pages in use, as the sweep does, and a space pass a re-offer starts never reaches
-  held units; if it would need to, the re-offer is refused. The store checks the row before it
-  writes any block, and the swap checks it again; a re-offer that fails the swap sends its blocks to the deferred
-  delete, as an old generation's are. A copy read before the store was configured (sequence 0), which can only
-  insert into an empty row, and a unit held as `pendingPass2`, whose pass 2 saves it, are never re-offered; until then it stays unsaved, with `Apply`, hydrate and the 4 h re-read merging
-  into it in memory, until a read that takes a new number or a pass 2 saves it, an adoption's queued `Apply` saves its merges, a part
-  is evicted and later used, or the backend restarts, so a full disk never turns into a loop of retries. A unit with a part left out is read again at its next use of it once space frees (Storage, Use and the sweep).
+  gone is handled the same way: refused for space, pushed out, a block failing authentication, or the file it was in
+  found damaged. The exceptions are a fully hot unit held at a Clear, a key reset or a mode change, and one held when a
+  damaged file is first replaced by a new one (Damage), which are announced to the new file once, at the change. Such
+  a unit keeps what it holds hot, all of it evictable: its names under the cap, and its children and definitions
+  while memory has room, so IntelliSense stays whole while memory allows. An evicted part is marked left out, with the
+  cause in the stub beside the mark (disk space, damage, larger than the disk limit, names above startup's bound) so
+  the index line says why. Evicting its names leaves its stub, marked the same way, and a later use of anything left
+  out reads the unit whole from the server under the deleted-cold-part rule. Refused units therefore never pin
+  memory, and lowering the limit frees them like any other.
+  - **Re-offered, never announced again.** A copy still fully hot and at its slot's current version (Storage, The unit
+    coordinator) is offered to the store again as an ordinary save, at most once every 10 minutes, once admission
+    predicts room for its last attempted bytes in free room or by pushing out only units no connected source holds,
+    never another held unit, so two refused units can't push each other out in turn. Admission counts pages in use,
+    as the sweep does, and a re-offer that would need to reach held units is refused. A re-offer keeps the unit's
+    recorded `used_at`, so a background save never makes an idle unit look used, and a unit pushed out after a
+    re-offer is not re-offered until it is used, so a re-offer and the sweep never push each other out in turn.
+  - **What a re-offer needs.** A copy behind its slot's version (it missed a merge, or another connection saved)
+    adopts or waits for a new read instead. A copy read before the store was configured (number 0) and a unit held as
+    `pendingPass2`, whose pass 2 saves it, are never re-offered. Until a save succeeds the unit stays unsaved, with
+    `Apply`, hydrate and the 4 h re-read merging into it in memory, and a unit with a part left out is read again at
+    its next use of it once space frees (Storage, Use and the sweep), so a full disk never turns into a loop of
+    retries.
 
 ### Work that needs a cold part
 
@@ -276,7 +271,8 @@ one unit at a time.
 - **The rebuilds.**
   - a merge: a selective re-read (SQL Server) or a changed listing (BigQuery);
   - BigQuery's `Apply`, which leaves the `bigquery.properties` response (below);
-  - `language.hydrate` (`MergeHydratedEntry`), which calls `BigQueryEntries.Known(old)` and rebuilds the dataset;
+  - `language.hydrate` (`MergeHydratedEntry`, which calls `BigQueryEntries.Known(old)` and rebuilds the dataset
+    today), whose details now go to the `Apply` job (below);
   - the 4 h background re-read, when a digest differs.
 - **Measured before anything is carried.** A rebuild could keep a cold section's stored blocks instead of loading and
   rewriting them, but only where every text-derived fact, digest, owner number and left-out flag is proven unchanged,
@@ -327,14 +323,18 @@ one unit at a time.
     - **a re-created object**: every fetched detail records the creation time its get returned (`BigQueryDetail`
       gains it), and a detail whose creation time differs from the newer listing's `Created` is dropped, whichever
       was fetched later. This rule itself never compares fetch numbers with listing sequences, which a slow
-      pass 1 numbered before a later re-creation; only the mismatch retry and Dropped once saved do, to tell which
-      listing is newer, and what slips past them is healed by the 4 h digest check.
+      pass 1 numbered before a later re-creation; only a read's merge (Storage, The unit coordinator), the missing-object rule (Applied under
+      the unit's turn, and the overlay) and Dropped once saved do, to tell which listing is newer, and what slips past them is healed by the 4 h digest check. A
+      hydrated detail whose creation time is later than the held entry's `Created` (the table was re-created after
+      the listing, by another tool) answers lookups from the overlay, sends no `evicted`, and gives its dataset a
+      re-list mark (D13's set), and the job keeps it pending until that listing confirms it; a detail kept for a re-list never schedules the
+      job, which runs for it only after the re-list commits or a new detail is queued.
   - **Queued per unit, not per connection.** Pending details live in `ObjectSearchService`, not in `IndexStore`, keyed
     by store scope (the scope seed's hex, as `IndexStore.StaleKey` keys its marks, since `IndexStoreScope` has no value
     equality: two connections of one principal share a set, and two signed in as different Google principals never do),
     unit and object, a newer fetch replacing an older one. Two connections of one process applying details to
     different tables of one dataset add to one set, and neither overwrites the other. `ObjectSearchService` does the
-    rebuild under its own reservations; the store only swaps.
+    rebuild under its own reservations; the store only writes what its coordinator accepts.
   - **Bounded.** At most 1,000 pending objects and 16 MiB across the service. The 16 MiB is held back from the build
     allowance up front, as the reserve is, outside the queued-writes cap (Building inside the limit), so `TableRead`
     always finds room for a detail even while builds hold the rest, and no build waits for them; builds wait only for
@@ -359,69 +359,93 @@ one unit at a time.
     them, and nothing touches another connection's state under a gate, so a drop never loops or starves the sweep.
   - **During a build** the job waits instead of being refused (`Apply` is refused today while `state.Building`). It runs
     once the build ends, and is dropped only if the build re-read those details itself.
-  - **Saved over the generation it was built on.** The rebuild applies every pending detail to the newest held copy
-    and saves it only if the unit's stored generation is still the one that copy came from (Storage, Generations).
-  - **Retried on a mismatch.** On a mismatch it adopts the stored generation and keeps only the pending details whose
-    fetch number is above that object's stored one and, where the stored listing's sequence is above the detail's
-    `detailFetch`, whose creation time still matches it; the rest are dropped, as the store already has them or newer. If
-    any are left it retries.
-  - **A held `pendingPass2` dataset comes first.** Whatever the stored row's state, the details merge into it in
-    memory as hydrate's do, before any swap is tried, and pass 2 saves them. A unit with any write queued or in flight,
-    from any connection (all are in this one process, D18, so the store looks them up by unit id), waits for that
-    write's swap to commit before the stored row is read. The store never merges into a queued write, so it stays
-    swap-only. Only then does the missing-row case apply, so it never refuses a save under way.
+  - **Applied under the unit's turn.** The `Apply` job reserves room for the dataset's cold parts, takes the unit's
+    write turn (Storage, The unit coordinator), and applies every pending detail by the newer-wins rule to a copy at
+    the slot's current version: a held one if any connection has it, otherwise the stored generation, whose cold
+    parts it loads within that reservation. It leases the held copy's tiers only after it takes the turn, and checks
+    then that the copy is still at the version and charge it sized for; a copy evicted or moved meanwhile counts as
+    a version move under the same 3 tries. It saves that copy built on the current version. A detail that every target copy already supersedes by the
+    newer-wins rule leaves the queue and the overlay at once, moving no version and never counted as dropped (for
+    hydrate, superseded counts as having it), and a job whose whole merge changes nothing releases the turn without
+    saving, in both this path and the one for a unit with no disk copy. If the version moved
+    between its reservation and the turn, it gives the turn back and tries again, at most 3 times, after which its
+    details count as dropped (Dropped details), except hydrate's (Hydrate's details are kept, below). An object missing from the listing is added, as `MergeHydratedEntry`
+    adds one today (`ObjectSearchService.BigQuery.cs:2005`), but only while the slot's listing sequence is below the
+    detail's `detailFetch`; a committed listing numbered above it that lacks the object drops the detail, so a
+    dropped table never comes back. The overlay answers such an object alone under the same rule. The job's own
+    unit is never among its reservation's eviction victims, so it doesn't evict the copy it sized for. Saves of one unit run one at a time, so
+    nothing moves the unit while the job holds the turn, and the save is never retried as a merge.
+  - **Coalesced per dataset.** The job runs for a dataset 2 s after its last queued detail, and at most 10 s after
+    its first, so browsing 10 tables of a large dataset in Properties, or hovering 10 of them, costs one cold load and
+    one rewrite, not ten. Until then the pending details are an overlay that `EditorLookup` and `bigquery.properties`
+    read first, by the newer-wins rule against the held entry (a higher `detailFetch` and a matching creation time), alone
+    for an object the held copy doesn't list, or by a creation time later than the held entry's (a re-created
+    table),
+    so completion, hover and Properties see a fetched detail at once and never an older one; search sees it after
+    the save. The
+    overlay is the pending set itself, under its bounds above.
+  - **A held `pendingPass2` dataset comes first.** Its details merge into it in memory and pass 2's save carries
+    them, so nothing is saved over a dataset whose first save is still to come.
   - **`Hold` merges again before it reads.** `DetailAsync` snapshots the held dataset (`Known`, `:500`) and gets
-    details for minutes, and `Hold` builds from that snapshot. Its cold parts load first, before any gate is taken. Just before `BigQueryReader.Read`, under `State.Gate`,
-    on entries already loaded and by the newer-wins rule, `Hold` merges in the current held copy's details and the dataset's pending details.
-    The read runs outside the gate and its `Put` takes the gate again later (`ObjectSearchService.BigQuery.cs:1600`,
-    `:1673`), so the held copy carries a change stamp that records which entries moved. Under the `Put`'s own gate hold,
-    a stamp that moved since the merge never stops the `Put`: the read is put as it is, and the held copy's details
-    of the entries that moved, only those whose `detailFetch` is above the read's, are queued as pending `Apply`
-    details, which the `Apply` job applies over the new generation once the build ends; hydrated targets among
-    them get an `evicted` event meanwhile, so a hover can hydrate them again before then; nothing is rebuilt under a gate and nothing is retried. An
-    `Apply`, a hydrate or a merge into `pendingPass2` that landed meanwhile is therefore never overwritten, which closes today's hydrate race too.  A check runs a hydrate and an `Apply` during a slow pass 2.
-  - **Otherwise, by the stored row.** A DDL tombstone drops the details and the unit is treated as marked. A cause-2
-    tombstone over a unit that any connection of the scope holds fully hot (refused while hot) merges them into
-    every such copy in memory by the newer-wins rule, unsaved and evictable with it, taking each connection's
-    `State.Gate` in turn, never nested, with each copy's reservation taken before its gate. The details leave the
-    queue either way; if one copy's merge fails or it is evicted meanwhile, its details count as dropped (Dropped details), and if no copy took
-    them the branch for any other unit applies instead, raising `applied`;
-    a connection whose copy has parts left out reads the unit whole at its next use, as for any refused unit; hydrate and the 4 h re-read do
-    the same. The row's `applied` is not raised, so a later read's swap is never refused for details it carries. A copy
-    holding such merges adopts a newer stored generation by the per-object rule, never by replacing (Copies follow
-    the store), so an older same-sequence save from another read never overwrites them, and the merged details whose held
-    `detailFetch` is above the stored one are queued again as an `Apply` against the adopted generation, which saves
-    them. The copy's unsaved-merges mark clears when that `Apply` or the copy's own re-offer commits, when that `Apply` is dropped, or at an adoption that queues
-    nothing. Eviction or a restart reads the unit whole under the deleted-cold-part rule. Over
-    any other unit a cause-2 tombstone drops them, since the unit's cold parts are already gone and a partial unit is
-    never saved, and raises the row's `applied` with `SET applied = MAX(applied, @highest) WHERE tombstone = 2`, so a pass 2 or other
-    read at the same sequence that began before them fails the swap, as for an `Apply` saved after the read began. A
-    missing row (no pass-1 flush) drops them and writes a cause-2
-    tombstone carrying that `applied`, with sequence 0, `last_bytes` from the stub's last stored or attempted bytes, or, for a unit never stored, an estimate from its
-    in-memory charge clamped to the disk limit (a bound that can be off either way, since memory charges are not
-    stored bytes; the 10-minute limit bounds what a wrong estimate costs),
-    and its saved time now; it brings back no unit (Storage, What inserts a row). A pass 2 begun before those details then fails the swap, as `applied` is above
-    its sequence. Either way the unit
-    gets no due mark and stays under the deleted-cold-part rule, whose whole read at the next use, under admission,
-    fetches the details again.
+    details for minutes, and `Hold` builds from that snapshot. Its cold parts load first, before any gate is taken.
+    Just before `BigQueryReader.Read`, under `State.Gate`, on entries already loaded and by the newer-wins rule,
+    `Hold` merges in the current held copy's details and the dataset's pending details. The read runs outside the
+    gate and its `Put` takes the gate again later (`ObjectSearchService.BigQuery.cs:1600`, `:1673`), so the held copy
+    carries a change stamp that records which entries moved. A stamp that moved since the merge never stops the
+    `Put`: the read is put as it is, and the held copy's details of the entries that moved, only those whose
+    `detailFetch` is above the read's, are queued as pending `Apply` details, which the job applies over the new
+    generation once the build ends; hydrated targets among them get an `evicted` event meanwhile, so a hover can
+    hydrate them again before then. Nothing is rebuilt under a gate, and an `Apply`, a hydrate or a merge into
+    `pendingPass2` that landed meanwhile is never overwritten, which closes today's hydrate race too. A check runs a
+    hydrate and an `Apply` during a slow pass 2.
+  - **A unit with no disk copy** (refused, pushed out, a damaged block) takes the details into every copy a
+    connection of the scope holds fully hot, by the newer-wins rule, unsaved and evictable with it, taking each
+    connection's `State.Gate` in turn, never nested. Each copy's reservation is taken before the turn, never under
+    it, and a copy whose reservation can't be had at once counts the details as dropped. The job
+    moves the slot's version once, and only if at least one copy takes the details (a merge that changes no object
+    doesn't count); each copy that was at the old
+    version and takes them moves to the new one, so its re-offer carries them. A copy that can't (evicted meanwhile,
+    or its merge failed) counts them as dropped (Dropped details) and, if no copy took them, stays current, lacking
+    only those details, which the Dropped details set guards. A version that no held copy has any more (its last
+    copy was released or evicted, or the connection that held a refused save closed) is given up: the slot falls
+    back to the newest copy a held connection has (this applies only to versions that exist only in memory). The
+    fallback try-takes the unit's turn and, if the turn is held, runs when its holder releases it, so it never moves
+    the version under an `Apply`; once it holds the turn it checks again that the version still has no stored
+    generation and no held copy, and does nothing if a save (a re-offer, say) stored it meanwhile; it takes that copy's listing and `applied`
+    under a fresh version number (versions only ever rise, and every held copy at the chosen version is stamped with it); the
+    objects the given-up version held with a `detailFetch` above the fallback's `applied` are recorded as dropped
+    (Dropped details), so no digest check counts them unchanged, and if the given-up version's listing was newer the
+    dataset gets a re-list mark (D13's set), so no copy is stranded behind a version that exists nowhere and no older copy inherits a newer one's
+    numbers. If no copy is fully hot the details are dropped, since
+    a partial unit is never saved, and the unit stays under the deleted-cold-part rule, whose whole read at the next
+    use, under admission, fetches them again.
+  - **A marked unit** (a DDL mark since the dataset was read) drops the details fetched at or below the mark's
+    number, hydrate's included, sending no `evicted` (their targets stay recorded until that read), and is read
+    whole at its next check. Details fetched after the mark stay pending: an `Apply` refused because of the mark
+    uses no try, and when the slot's listing sequence rises above the mark (the save of a read numbered above it, refused or not)
+    the job is scheduled for what is left.
+  - **Hydrate's details are kept, not dropped**, wherever the job can't apply them (no fully hot copy, a reservation
+    not had at once, its 3 tries running out, on any unit): they stay in the overlay until the unit is read whole or
+    the connection closes, and send no `evicted`, so a completion that asks for columns never hydrates the same
+    table again in a loop. They have a bound of their own (200 objects and 2 MiB, inside the pending bounds, oldest
+    first); the service-wide bound never drops them, a detail dropped past their own bound sends no `evicted`
+    either, and its target stays recorded until the unit is read whole or the connection reconnects, so the bound
+    can't restart the loop. They never push out other entries, and the job runs for them again only when a copy
+    they are missing from becomes fully hot, a new copy appears, the admission queue releases room for one, or a
+    save of the unit commits, at most once a minute per dataset; a trigger inside that minute is deferred to its
+    end, not dropped.
   - **Dropped once saved.** A detail leaves the queue when a save that includes it commits, or when a commit stores
     that object with a `detailFetch` at or above it, or with a different creation time under a listing whose
-    sequence is above the detail's `detailFetch`. Nothing
-    re-applies it afterwards, so no two connections trade re-applies. When a scope's last connection closes, the
-    `Apply` job runs for its pending details within its own deadline and then drops what is left; a Clear, a key
-    reset or a sign-out drops them at once.
-  - **What a merge-retry commits.** It sets `sequence = @mine` and `applied` to the highest fetch number in the merged
-    generation. It retries at most 3 times while other saves keep changing the generation, then gives up, and its details count as dropped (Dropped details). A check covers: pass 1 refused for space, then an `Apply`, then pass 2.
-  - **A slower read can't undo it.** The unit's row keeps `applied`: the highest per-object fetch number in its current
-    generation, from every path that writes details (pass 2, `DetailAsync`, `Apply`, hydrate, the 4 h re-read). A read
-    whose sequence is below it began before some stored detail was fetched, so its swap fails (Storage, The swap is
-    atomic). If the stored row is live and its sequence is at most the read's, the read adopts the stored generation,
-    merges by the per-object rule, and retries with the generation check, carrying its own listing. If the stored
-    sequence is higher, or the row is a DDL tombstone, the read is not saved and the stored state is adopted. If the
-    row is a cause-2 tombstone whose `applied` is above the read's number (`@carried` for a same-number read; a refused read
-    fetched later), the read is
-    held as refused: it keeps what it holds, evictable, and is not saved until a read numbered above that `applied`;
-    the details behind that `applied` that it lacks count as dropped (Dropped details).
+    sequence is above the detail's `detailFetch`, or when such a listing lacks the object. A detail the job merged only into held copies (a unit
+    with no disk copy, or no store) leaves once it is merged into every copy the job moved to the new version; a hydrated one leaves only once
+    every hydrating connection's copy has it, and otherwise stays in the overlay.
+    Nothing re-applies it afterwards, so no two connections trade
+    re-applies. When a scope's last connection closes, the job runs for its pending details within its own deadline
+    and then drops what is left; a Clear, a key reset or a sign-out drops them at once.
+  - **A slower read can't undo it.** The unit's slot keeps `applied`: the highest per-object fetch number its current
+    version holds, from every path that writes details (pass 2, `DetailAsync`, `Apply`, hydrate, the 4 h re-read). A
+    read whose number is below it began before some held detail was fetched, so it merges those details before it is
+    saved (Storage, The unit coordinator).
   - **Without a store** (unconfigured, saving off, or the store held by another process) the fetch numbers come from the
     same in-memory counter (Storage, The counter), which orders details within the backend the same way. Numbers taken
     before the counter first adopted a store's ceiling in this backend's life are never saved: a unit saved later records 0 for them, as a pre-configure read
@@ -432,26 +456,23 @@ one unit at a time.
   load the dataset's cold parts and apply the changes as `Apply` does, directly, never through the bounded queue,
   so a due re-read can't push out another dataset and make it due in turn.
 - **`language.hydrate`.**
-  - It loads the dataset's cold parts before its 15 s network budget starts, bounded by 8 s as hover's wait is; its
-    per-method deadline (15 s today, `src/shared/ipc/methods.ts:215`) rises by that bound in all five places, so the
-    load never eats the network budget. It then
-    merges, and answers with its existing statuses. No new status is added, so main's response validation works
-    as today.
-  - It moves to the slotless `Lookup` lane with `language.lookup`, so a cold load never holds a metadata slot.
+  - Its fetched details go into the pending set as `Apply`'s do, and it answers once they are there, with its
+    existing statuses, so the overlay answers the next lookup and the `Apply` job saves them. It loads no cold part
+    itself, so it stays on the `Metadata` lane with its 15 s deadline, and no new status is added.
   - The renderer records targets as attempted before the answer (`recordBounded(attempted, …)`, `IndexCompletionService.ts:724–734`) and clears them only through
     `clearConnectionCaches`, on reconnect. A target whose outcome is `error` or `throttled` is now un-recorded, and so is every target of a request
     that fails as a whole (a timeout, `TOO_MANY_REQUESTS`, a transport error), which returns no outcomes
     (`IndexCompletionService.ts:742`), so a timeout is retried later instead of never.
-  - A stub-only dataset loads its names first. The object is merged into the real dataset, never into a one-object
-    unit added to `HydratedOnlyDatasets`, which would make `EditorLookup` answer `absent` for every other object.
-  - A dataset still held as `pendingPass2` has no saved row yet, so the update-only swap would match nothing. Hydrate
-    merges into it in memory instead and leaves the store alone; pass 2's save carries the hydrated object, and the
-    per-object rule keeps whichever detail is newer. A dataset held fully hot over a cause-2 tombstone is merged in
-    memory only, as `Apply`'s details are there.
-  - The hydrated dataset is now rebuilt from every part, so it is saved like `Apply`'s result and becomes evictable.
+  - A dataset outside the index keeps today's direct path: hydrate builds or updates its `HydratedOnlyDatasets` unit
+    in memory at once, never saved (`ObjectSearchService.BigQuery.cs:2023`), so a public dataset's fetched schema
+    answers straight away and is never dropped by the job.
+  - A detail for a stub-only dataset is applied by the job after the dataset's names load. It is merged into the real
+    dataset, never into a one-object unit added to `HydratedOnlyDatasets`, which would make `EditorLookup` answer
+    `absent` for every other object.
+  - A `pendingPass2` dataset, and one with no disk copy, take hydrate's details as `Apply`'s rules above say.
 - **DDL marks and cold parts.**
-  - A BigQuery mark of one dataset replaces that dataset's stored rows with a tombstone (Storage, Generations) and
-    drops its cold parts, as not saved. K3's retry makes sure the next check reads it whole.
+  - A BigQuery mark of one dataset records the mark in its slot, turns its row into a hint row (Storage, The unit
+    coordinator) and drops its cold parts, as not saved. K3's retry makes sure the next check reads it whole.
   - **A whole-project mark** (decision D13) changes from today. Today it deletes every held dataset's file
     (`MarkProjectStale`); it sets `StaleProjects`, which forces whole reads, refuses saves and `Apply`, and keeps saved
     datasets from loading; and the store-level mark deletes every file of the project for the whole principal
@@ -462,7 +483,7 @@ one unit at a time.
       forces a whole read, `:649`, and not `Due`), cleared only once that dataset's own
       listing has finished. K1 counts it as one project;
     - the connection that ran the script re-lists at its next search or run, other connections at their next check,
-      at the rate limiter's normal pace. A dataset whose listing changed is re-read as today. The newer-listing rule
+      at the rate limiter's normal pace. A dataset whose listing changed is re-read as today. The unit coordinator
       (Storage) keeps an older read from winning;
     - one script whose targets are unknown therefore no longer throws away thousands of datasets;
     - T-3b checks each call site (including `Freshness.cs:135` and `IsScopeCoveredLocked`) and updates the two
@@ -546,7 +567,7 @@ credit move goes through the admission rule. The Memory panel shows each part.
 
 The saved index moves from one file per unit into one SQLite database per store (decision D16), written by one
 backend at a time (decision D18). The folder, the key in main, the no-key-store rule and the unencrypted
-setting stay, and so does the 30-day rule, now by the later of last use and last save, and skipping held units (Generations, Tombstones).
+setting stay, and so does the 30-day rule, now by the later of last use and last save, and skipping held units (Use and the sweep).
 
 - **The dependency.** `Microsoft.Data.Sqlite.Core` with `SQLitePCLRaw.bundle_e_sqlite3`, which ships a native
   `e_sqlite3`. SQLite is public domain and the Microsoft packages are MIT and Apache-2.0; the project's own no-license
@@ -565,17 +586,29 @@ setting stay, and so does the 30-day rule, now by the later of last use and last
   - on macOS, `electron-builder.yml` sets `mac.identity: null` today, so builds are unsigned. T-1a checks that
     `libe_sqlite3.dylib` loads on osx-arm64 with ad-hoc signing (Apple silicon refuses unsigned native code), and that
     `extraResources` natives get signed once an identity is configured;
-  - the CI lanes and the WSL smoke run against the RID-published backend (today they use `dotnet build`, and only the
-    bench lane publishes), with the cost recorded in docs/ci.md; osx-x64 packages only on tags, manual runs and the
-    weekly schedule, so the weekly release run is its check.
+  - the CI lanes and the WSL smoke stay on `dotnet build`: a framework-dependent build resolves the native library
+    from `runtimes/<rid>/native/` through its `deps.json`, and a RID-specific publish turns on ReadyToRun and the
+    runtime-pack downloads that `tests/backend-restore.test.ts` keeps out of a plain restore. The published layout is
+    checked where a publish already runs: the bench lane (`dotnet publish -r linux-x64`) loads the store and reads
+    `health`'s `sqlite3_libversion()`, and the packaged smoke asserts it per RID; osx-x64 packages only on tags,
+    manual runs and the weekly schedule, so the weekly release run is its check.
 - **One writer, by lock** (D18). Main already allows one instance per profile, so the store needs no protocol between
   processes. When the store is configured, the backend opens `SearchIndex/store.lock` with `FileShare.None` and keeps
   it open while it uses the store. The OS releases it when the process exits or is killed (.NET takes an advisory
   `flock` on Linux and macOS). Only the holder opens the database:
   - **the old backend lets go first.** In `SqlService.BeginShutdown`, which `ProtocolHost` calls at stdin's end
     before it cancels requests in flight and before anything else drains (BigQuery sessions, SSIS or object actions
-    can drain for up to two minutes), a backend cancels the store's own lifetime token, bumps its epoch, commits its queued tombstones and Clear within 1 s, as
-    `IndexStore.Dispose` performs queued deletions today, closes its connections and releases the lock;
+    can drain for up to two minutes), a backend sets the store's closing flag, which stops new block batches, swaps, part loads and every other reader slice, cold scans included (it doesn't bump
+    the epoch, which would fence the hint rows and marks shutdown still commits), and interrupts every statement in flight
+    (`sqlite3_interrupt` on each connection's handle: an `SqliteConnection` can't be disposed while another thread
+    runs a command on it). It puts any counter reservation the interrupt rolled back at the head of the queue, then any hint-row or mark
+    transaction it rolled back, then commits its queued hint rows and Clear, as `IndexStore.Dispose` performs queued
+    deletions today, waits for every connection's slice to end, and closes them with SQLite's checkpoint on close
+    turned off (`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`), so a full `-wal` never holds up the close; the next open recovers
+    from it. It releases the lock only once every connection has closed. The whole sequence is idempotent (`SqlService.Dispose`
+    calls `BeginShutdown` again) and bounded by 1 s, commits included, with a short busy timeout at shutdown; what
+    doesn't finish is left to the next open, as after a crash. If closing takes more than that, it keeps the
+    lock, which the OS releases when the process exits or main kills it, and the new backend's retry covers the gap;
   - **a backend restart** overlaps the old backend while it closes (`BackendSupervisor.restart` launches the next one,
     then ends the old one's stdin). The new backend tries the lock with backoff (100 ms up to 1 s). `explorer.indexStore.configure`
     never waits for it: it has a 10 s deadline and main doesn't resend it, so it tries the lock once without
@@ -592,8 +625,8 @@ setting stay, and so does the 30-day rule, now by the later of last use and last
   - the lock file is link-checked like the database files and never deleted.
 
   Everything the store coordinates is therefore in one process: the counter, writes in flight, held copies, use and
-  Clear. The concurrency left is between connections and builds of one backend, which the swap rule and the store's
-  gate handle.
+  Clear. The concurrency left is between connections and builds of one backend, which the unit coordinator
+  (Generations) decides in memory.
 - **The file.** `index-<n>.db` (Clear, key reset and mode says how n moves), with its `-wal` and `-shm` files, in the
   existing `SearchIndex` folder. The store uses the highest n and deletes every lower one when it opens. A new file takes 1 more than the highest
   n among `.db`, `-wal`, `-shm` and `-journal` files, so a `-wal` left behind when a delete was refused never sits
@@ -606,11 +639,16 @@ setting stay, and so does the 30-day rule, now by the later of last use and last
 - **Settings.** `journal_mode=WAL`, `synchronous=NORMAL` (decision D14), `busy_timeout=5000`,
   `auto_vacuum=INCREMENTAL`, `temp_store=MEMORY`, no foreign keys (blocks are written before their unit's row exists
   and deleted in batches after it, so no table carries a foreign key or cascade), `journal_size_limit` of 32 MiB (so
-  `-wal` doesn't stay at its high-water mark after a heavy build), and `Pooling=False` in the connection string, since
+  `-wal` doesn't stay at its high-water mark after a heavy build), `wal_autocheckpoint=0` on the writer (SQLitePCLRaw exposes no
+  `sqlite3_wal_hook`, and neither does Microsoft.Data.Sqlite): checkpoints run as writer-queue items of their own,
+  between transactions and outside any slot lock, so a swap's commit never runs one. The writer counts the pages its
+  transactions write (through `sqlite3_db_status` with `SQLITE_DBSTATUS_CACHE_WRITE`, which T-1a confirms, with the
+  hook's absence) and queues one passive checkpoint, coalesced, once that passes 1,000 pages since the last,
+  SQLite's own default, and the idle `TRUNCATE` below resets the file; a check covers a build queuing checkpoints, and `Pooling=False` in the connection string, since
   the store owns its fixed connections and a pooled one would keep the file open after `Dispose` (and block deleting
   it on Windows). Every connection pins `cache_size` and `mmap_size = 0` (What the limit covers). `page_size` and
   `auto_vacuum` are set on a new file before `journal_mode=WAL` and before the first table: `page_size` can't change
-  once the file is in WAL, and `auto_vacuum` set later silently stays off, so it is read back after creation and a
+  once the file is in WAL, and `auto_vacuum` set later silently stays off, so both are read back after creation and a
   mismatch counts as damage. `cache_size` is set in negative KiB. T-1a picks the page size from its bench.
 - **Transactions.** Every write transaction is `BEGIN IMMEDIATE` on the one writer connection. It never waits on
   another writer; WAL readers never block it, but a checkpoint or recovery lock, or a tool outside Varia writing the
@@ -623,15 +661,16 @@ setting stay, and so does the 30-day rule, now by the later of last use and last
   of block writes, deferred deletes, sweeps and `incremental_vacuum`. Reader connections that WAL never blocks behind
   the writer, in three pools: 2 for cold scans, 2 for interactive loads (hover, Go To Definition, completion,
   Properties, Peek, the details pane), and 2 for background loads (merges, the `Apply` job, the 4 h re-read, pass 1 of
-  changed datasets, adopting newer generations, hydrate). Background loads never take an interactive reader.
+  changed datasets, adopting newer generations). Background loads never take an interactive reader.
 - **The counter.** Listing sequences, fetch numbers and generations come from one Interlocked counter in memory, one
   for the whole backend, with or without a store. The store reserves numbers 4,096 at a time: when the counter reaches
   its ceiling, the writer runs `UPDATE meta SET counter = MAX(counter, @ceiling)` with an absolute ceiling, ahead of
   anything else. When the backend opens a store, a new one after a Clear included, the counter becomes
-  `max(meta.counter, its value in memory)` and that ceiling is written at once, so a file made after a Clear never
-  starts below the sequences of units announced to it again. A number is never handed out twice, even after a crash,
+  the highest of `meta.counter`, the numbers in the `units` rows' clear columns, and its value in memory, and that ceiling is written at once, so a file made after a Clear never
+  starts below the sequences of units announced to it again. No number past a ceiling not yet committed is used for a generation: a reservation that fails its bounded retries
+  gives the store up for the session, as a second damaged file does (Damage). A number is never handed out twice, even after a crash,
   which skips at most the rest of a range, and 32 BigQuery readers' fetch numbers cost no transactions of their own. A
-  check covers a Clear, a reopen, then a read's swap.
+  check covers a Clear, a reopen, then a read's save.
 - **Constant SQL.** The store's statements are constant text with values as parameters, in one class (`IndexDbSql`)
   with its own offline lint, like `ObjectSearchSql`'s. architecture.md's list of SQL paths gains it.
 
@@ -641,7 +680,7 @@ development builds already delete an incompatible store.
 | Table | Holds |
 | --- | --- |
 | `meta` | One row (id 1): the schema version, a random store id, the mode (encrypted or unencrypted), a key check (an HMAC of the store id under the "key-check" subkey, so a wrong key is told at open without any GCM nonce), and the counter's reserved ceiling |
-| `units` | One row per unit: its id (an HMAC of scope and unit under the names key, 32 bytes), its scope's HMAC (in a partial covering index `units(scope_hmac, names_bytes) WHERE tombstone = 0`, so startup's sum reads the index alone), the current generation, the listing sequence it carries, the highest fetch number applied (`applied`), the generation's salt (in clear), its sealed header (stub, sync, listing identity and digest, tiers, kind mask, sizes), its stored bytes, `last_bytes` (kept on a tombstone) and its Names' bytes (`names_bytes`: an upper bound on the Names tier's memory charge, counting every text in full whatever `StringPool` shares, not its sealed size, in clear like stored bytes), when it was saved, a tombstone cause (0 live, 1 DDL mark, 2 removed: pushed out, refused or damaged), the too-large flag (larger than the disk limit) and the names-too-large flag (`names_bytes` above startup's bound). Small (no names or use time in it), so sweeps read small rows |
+| `units` | One row per unit: its id (an HMAC of scope and unit under the names key, 32 bytes), its scope's HMAC (in a partial covering index `units(scope_hmac, names_bytes) WHERE generation IS NOT NULL`, so startup's sum reads the index alone; SQLite matches a partial index only against the query's own literal terms, so every query meant to use it repeats `generation IS NOT NULL` as text, never as a parameter, and `IndexDbSql`'s check runs `EXPLAIN QUERY PLAN` on each), the current generation (NULL on a hint row), the generation's salt (in clear), its sealed header (stub, sync, listing identity and digest, tiers, kind mask, sizes), its stored bytes, `last_bytes` (kept on a hint row) and its Names' bytes (`names_bytes`: an upper bound on the Names tier's memory charge, counting every text in full whatever `StringPool` shares, not its sealed size, in clear like stored bytes), when it was saved, the too-large flag (larger than the disk limit) and the names-too-large flag (`names_bytes` above startup's bound). The listing sequence, `applied` and the last mark's number, in clear, from which the unit coordinator seeds its slots (Generations); no tombstone cause or predicate. Small (no names or use time in it), so sweeps read small rows |
 | `unit_names` | The Names section inline when it fits one block: unit id, generation and the sealed block, keyed by (unit, generation) so a new generation never overwrites the current one. A connect joins its scope's live `units` rows to this key, without touching `parts`, so no second scope index is written |
 | `unit_child_names` | Children range 1's blocks: unit id, generation, scope HMAC, block number and the sealed block, keyed by (unit, generation, block) and indexed by (scope, unit, generation, block), so a child-name scan over 5,000 datasets is one sequential scan of a compact table, as Names' is, never thousands of seeks in `parts` between 1 MiB definition and listing blocks |
 | `unit_use` | `used_at` per unit id, so the use batches rewrite about 40 bytes a row, never a row holding names |
@@ -662,8 +701,9 @@ development builds already delete an incompatible store.
 - **Unencrypted mode** stores blocks zstd-compressed with a plain SHA-256 of the same associated data and the block
   beside it, for integrity against damage only, so it adds nothing a reader of the file could not compute. Row ids are
   still HMACs under the names key derived from main's store key, as file names are today (`IndexStore.cs:240`).
-- **What the database reveals** is what the folder reveals today: how many units, their sizes, and when each was saved
-  and used. In encrypted mode, freed pages may hold old ciphertext until reused or vacuumed, never plaintext. In
+- **What the database reveals** is about what the folder reveals today: how many units, their sizes, and when each was
+  saved and used, plus each unit's block count per section and its `names_bytes` (still no object names or SQL
+  text). In encrypted mode, freed pages may hold old ciphertext until reused or vacuumed, never plaintext. In
   unencrypted mode they may hold old compressed text. So switching from unencrypted to encrypted or off, a key reset,
   and every Clear delete the file instead of its rows (Clear, key reset and mode).
 
@@ -673,7 +713,9 @@ development builds already delete an incompatible store.
   live cold scans;
 - it closes every connection to the store once their slices end, then deletes `index-<n>.db`, `-wal` and `-shm`
   (each link-checked first) and creates `index-<n+1>.db`, in a few milliseconds whatever the file's size. Turning
-  saving off deletes and creates nothing new;
+  saving off deletes and creates nothing new. With saving off, the store's start and `Dispose` delete any
+  `index-*.db` files, their sidecars and `damaged-index.db` left behind (a scanner can hold one open past the turn-off
+  and the app may exit before a next open), each link-checked;
 - **if a file can't be deleted** (on Windows another program, such as a backup tool or a scanner, can hold it open
   without delete sharing), the new store is made anyway, and the old files are deleted at the next open, or within a
   minute meanwhile. Numbering is what makes this safe: the store only ever opens the highest n;
@@ -717,121 +759,204 @@ is stored as blocks, one row each, so any section, range or block is read on its
 - **Empty sections** have no rows. The header lists the blocks each section has, so a missing block is told from an
   empty section.
 
-**Generations and the newer-listing rule.**
+**Generations and the unit coordinator.**
 
 - **Writes in two steps.** A save takes its new generation number from the counter. It writes the generation's blocks
   in several short transactions; they are invisible while `units` still points at the old generation. A last short
-  transaction makes it current with one statement, `INSERT INTO units … ON CONFLICT(id) DO UPDATE SET … WHERE <the
-  swap rule>`, so it takes well under a millisecond. Then the old generation's `parts`, `unit_names`,
-  `unit_child_names` and `filters` rows are deleted in short batched transactions on the writer thread, so a large SQL
-  Server database's hundreds of blocks never hold the writer lock. A save whose swap fails, or that is abandoned,
-  deletes the blocks it wrote the same way.
+  transaction makes it current with one statement, `INSERT INTO units … ON CONFLICT(id) DO UPDATE SET … WHERE
+  units.generation IS @expected`, so it takes well under a millisecond. The coordinator decided the save before its
+  blocks were written and checks again at the commit (below), so only a bug fails that condition: a check fails if
+  one does, and the save is dropped. Then the old
+  generation's `parts`, `unit_names`, `unit_child_names` and `filters` rows are deleted in short batched transactions
+  on the writer thread, so a large SQL Server database's hundreds of blocks never hold the writer lock. A save that
+  is refused or abandoned deletes the blocks it wrote the same way.
+- **The unit coordinator.** Every read, write, mark and merge runs in this one backend (D18), so the store decides
+  between them in memory, never in SQL. `IndexStore` keeps a slot per (scope, unit) that a connected source holds or
+  that has a read or write in flight, dropped when it has neither. A slot holds the current stored generation (none
+  for a hint row or no row), whether that has blocks, the listing sequence the unit's current version carries, the
+  number of its last DDL mark, `applied` (the highest fetch number its current version holds), and a version that
+  moves only under the unit's turn: at a save's commit or disk refusal, at an `Apply`'s merge into a unit with no
+  disk copy, and at the fallback (a merge into `pendingPass2` and `Hold`'s merge never move it). Each held copy records the version it reflects. A slot is about
+  80 bytes, charged with stubs. The row keeps the listing sequence, `applied` and the last mark's number in clear
+  columns, written with every save and hint row, and a new slot starts from its row's, so a slot dropped while
+  another connection's read was still listing loses nothing: that read meets the same numbers when it reaches the
+  unit. The row's numbers only seed slots; every decision is made in memory, never by a SQL predicate, apart from the number-0 rule's absent-row test
+  (`ON CONFLICT DO NOTHING`), since a slot can't tell a hint row from no row. A slot can be
+  created in memory as a placeholder (by `Sink.Stale`, which runs no SQL, or by a read reaching the unit), but only a
+  writer-queue item seeds it, at swap priority and ordered with every commit, so a seed never reads a row the sweep
+  or a hint row has since changed. A mark recorded in a placeholder is combined with the seeded mark by the higher
+  number, and no turn is granted and no acceptance rule evaluated until the seed has landed. With no store open
+  (unconfigured, saving off, no key store, held elsewhere, given up) a placeholder is seeded at once as "no row" with
+  zero numbers, and seeds still queued when the store is given up complete the same way; when a store opens, every
+  existing slot is re-seeded by a writer item that takes the higher of the row's numbers and its own, except that
+  numbers and versions made before the counter adopted the store's ceiling count as 0, so a store-less `Apply`
+  before configure never blocks a number-0 save. A slot with a
+  mark is kept, pinned, while any read numbered below that mark is in flight, so a Clear, a damaged-file
+  replacement or the 30-day removal taking the row never forgets the mark before that read reaches the unit.
+  - **A save moves the slot only when it ends**: its version, listing and `applied` move at its commit or its disk
+    refusal, never at the decision, so a fenced save leaves the slot as it was and is re-decided against that.
+  - **Every version move takes the unit's turn**: saves, the `Apply` job and the fallback below. A merge into a held
+    `pendingPass2` dataset moves no version, since pass 2's save carries it, so the commit's version check fails only
+    for a bug.
+  - **One write per unit at a time.** A save, the `Apply` job and a re-offer take the unit's write turn, a queue per
+    slot. Waiting for it holds no gate, lease or reader, and a turn holder never waits for memory: what a save needs
+    is reserved before it takes the turn. A pass-1 batch takes each dataset's turn without waiting, and a dataset
+    whose turn is taken is flushed alone after the batch. The sweep decides on the writer thread inside its own transaction:
+    for each unit it would push out or remove it try-takes the turn (skipping a unit whose turn is held), creating
+    and pinning a slot for a unit that has none, and holds those turns and pins until the transaction ends. Only
+    after it commits does it set those slots to no generation and no blocks, under their locks; a transaction that
+    fails (`SQLITE_FULL` on a full disk, an I/O error) changes no slot. So no save or slot seed meets a row the
+    sweep is about to change, and no slot says a row is gone that is still there.
+  - **Checked again at the commit.** Marks and damaged-block hint rows don't wait for the turn, so the swap's
+    transaction checks, under the slot's lock, that the slot's last mark is still below the save's number; if not,
+    the save is dropped and its blocks go to the deferred delete, so a mark during a long write of a large BigQuery
+    dataset still stops it. A damaged-block hint row never drops a save. Every hint-row write (a mark, a damaged
+    block, a refusal, the sweep) is conditional on the generation it replaces (`WHERE generation IS @replaced`, or
+    an insert where the unit has no row), and only its commit sets the slot to no generation and no blocks, under
+    the slot's lock, and queues the replaced generation for the deferred delete; one that matches nothing (a newer
+    save committed first) is a no-op, and one that fails changes no slot. A mark's write that fails keeps its slot
+    pinned with the mark and is queued again, a bounded number of times, after which the store is given up as for a
+    failed counter reservation, so a mark is never lost. A write the epoch fences (a Clear or a file replacement came first) is a no-op, never a failure that is retried:
+    the new file gets the slot's marks as Slots across a new file says. Each epoch bump records its cause. A write fenced by a
+    damaged-file replacement is not lost, as Damage says: a fenced `Apply` puts its details back as pending, using
+    no try, and a fenced read's save is re-decided there. A write fenced by a Clear, a key
+    reset or a mode change is dropped with its details, which those drop anyway. A mark's number goes into the slot at once,
+    since the commit recheck reads it. The swap reads `@expected` from the slot under its lock at the commit, so
+    whichever of a save and a hint row commits first, the other still finds the row it expects or does nothing.
+    Damage is recorded only if the slot's generation is still the one the failed load read, so a load that met an
+    old generation's deferred delete adopts the newer one instead. A SQL Server read begun before DDL is saved as today, and the
+    next check's fingerprint or `SqlStale` re-reads it.
+  - **SQL Server's fingerprint re-run** gives back the turn first, and runs at most 3 times;
+    after that the copy adopts the current version.
+  - **Number-0 saves** (Reads begun before the store is configured) take the turn and are exempt from the number
+    rules: one is saved, through `INSERT … ON CONFLICT DO NOTHING`, only while the slot records no mark and no accepted
+    version (its listing and `applied` are 0 and no in-memory version exists) and the row is absent, and it updates
+    the slot only if the insert happened, so a later read sees it; otherwise it is handled as a copy behind the
+    current version. At its commit, under the slot's lock, it checks both conditions again, and is dropped if a mark
+    or a version landed meanwhile.
+  - **The slot's lock is a leaf**, below the store's gate in the lock order (Evicting and loading parts, Locks), held
+    only to read or write the slot's numbers, at the decision, and across the swap's one statement and `COMMIT`,
+    which take well under a millisecond on the writer thread. So a mark is recorded either before a swap's commit
+    (which then drops the save) or after it (and its hint row is conditional on the new generation), never in
+    between, and a save numbered below a mark can't commit and leave the row without it; number-0 saves are checked
+    the same way. The store's epoch is checked under the same lock just before the swap's statement and every
+    hint-row commit, and a Clear or a damaged-file replacement resets each slot under its lock after bumping the
+    epoch, so no swap commits into a file being replaced. Nothing else runs under the slot's lock: merges hold the
+    turn, part loads and `State.Gate` sections take neither the turn nor the slot's lock beyond recording a number,
+    and the commit checks the version again, so recording a mark from `Sink.Stale` under `State.Gate` never waits
+    behind a merge. The swap's `generation IS @expected` belt covers only the update branch of its upsert; an
+    absent row is covered by the epoch check.
+  - **A generation at or below a mark is marked.** Startup, adoption and part loads treat a generation whose listing
+    number is at or below its slot's last mark as marked, even while the mark's hint row is still being retried:
+    it drops to its stub and is read whole at the next check.
+  - **What the coordinator accepts**, with the turn held:
+    - a save whose number is at or below the last DDL mark is never saved, whatever kind it is (a read, a
+      re-offer, an announce), since the mark came after its data was read; a mark also ends a held copy's re-offer
+      eligibility until a new read. Marks
+      are BigQuery dataset marks only: a SQL Server mark records nothing in the slot, and its next check's
+      fingerprint decides (DDL marks and cold parts);
+    - a whole read numbered above both the slot's listing and `applied` is saved as it is, since every detail it
+      holds was fetched under its own number;
+    - any other save (pass 2 after its pass 1, a changed-listing merge, a SQL selective re-read, `Apply`, a
+      re-offer) is saved as it is only if it was built on the slot's current version;
+    - an announce to a new file is saved only if it was built on the slot's current version and the slot has no
+      generation in the new file yet; otherwise it is dropped, never merged, re-run or adopted, since the save that
+      came first is newer;
+    - otherwise the unit moved since the save was built. A SQL Server read, whose objects carry no fetch numbers,
+      is never saved as it is then: if its number is above the slot's listing it re-runs its fingerprint check
+      against the current version (below), and otherwise its copy adopts the current version (Copies follow the
+      store);
+      A BigQuery read merges the current version's newer details into its own copy by the per-object rule, keeps the newer of the
+      two listings, and saves that. It checks before taking the turn whether it will merge and tries to reserve room for
+      the current version's cold parts then, without waiting, since its own copy is already charged as a queued write;
+      a refused reservation takes the after-3-tries path below at once; if the version moved between that check and the turn, it gives the turn
+      back and tries again, at most 3 times. After that it adopts the current version instead, queues its own details
+      above the adopted ones' `detailFetch` as an `Apply` as far as the pending bounds allow, records the rest as
+      dropped (Dropped details), and gives the dataset a re-list mark (D13's set), so its newer listing is read again
+      at the next check rather than lost;
+    - a current version that exists only in memory (a save the disk refused) has nothing to adopt or load, so a
+      save that loses to it is handled as refused (Tiers, Refused for disk space): its copy stays held and
+      evictable, is never re-offered, and is read whole at its next use, and a BigQuery read's own newer details go
+      to the `Apply` job, which merges them into the copies held at the current version.
+  - **A refused save still moves the slot.** A save the coordinator accepted but the disk refused leaves its copy as
+    the unit's current version in memory (Refused for disk space), raising the slot's listing and `applied`, so an
+    older read in flight never replaces it (the last rule above).
+- **Nothing to fence across a restart.** Every read in flight ends with its backend, and after a restart the counter
+  starts above every number handed out (The counter), so the row's numbers never need to fence anything across one,
+  and a missing generation simply means a fresh read. A BigQuery DDL mark therefore removes the generation instead
+  of fencing it. A crash
+  before a queued mark commits can leave the old generation, which the next check's fingerprint or listing, or the
+  4 h re-read, catches, as a crash before today's deletion does.
+- **Reads begun before the store is configured.** `explorer.indexStore.configure` can arrive after a build has
+  started (the OS key store may be slow), and a restarted backend may wait for the lock. Such a read has number 0, so
+  it is saved only under the number-0 rule above (no row, no mark, no accepted version). Otherwise
+  the next check's fingerprint or listing decides: a stored generation whose listing digest matches the held copy,
+  with the same `DefinitionsLeftOut` and no `LeftOutCause`, is adopted for either provider; BigQuery also requires
+  whole details in both the held copy and the stored generation (Tiers, A matching digest means unchanged only for a
+  whole detail). It is adopted (Copies follow the store), freeing the copy; any other keeps the copy until the check's
+  read. Under a hint row the copy is handled as refused for disk space (Tiers), keeping what it holds.
+- **Marks before the store is configured.** DDL marks and drops that arrive before configure stay queued as today's
+  `LaterDrop` is (`IndexStore.cs:101`), and are written at open, each with a number taken then, once the counter has
+  adopted the store's ceiling, before startup loads anything or a pre-configure read is adopted: a mark writes a hint
+  row carrying its number, and a dropped database's rows are removed.
 - **Orphans.** Only this backend writes, so a block is an orphan exactly when its (unit, generation) is no `units`
   row's current generation and no write of this backend is in flight for it. What a crash left is deleted by one
   background pass at open, over generations below the counter's value at open, so it never touches a write begun
   since.
 - **The epoch fences every write.** Each block batch and swap checks the store's in-memory epoch (Clear, key reset and
   mode), so no write straddling a Clear brings a unit back. Part loads and scans check it at every slice.
-- **Reads begun before the store is configured.** `explorer.indexStore.configure` can arrive after a build has
-  started (the OS key store may be slow), and a restarted backend may wait for the lock. Such a read has no sequence,
-  so it is saved with sequence 0 and only if the unit has no row at all, through `INSERT … ON CONFLICT DO NOTHING`
-  rather than the swap, so a sequence-0 tombstone never passes the swap's same-number case. If a row or tombstone
-  exists it is not saved,
-  and the next check's fingerprint or listing decides: a stored live generation whose listing digest matches the
-  held copy, with the same `DefinitionsLeftOut` and no `LeftOutCause`, is adopted for either provider; BigQuery also
-  requires whole details in both the held copy and the stored generation (Tiers, A matching digest means unchanged
-  only for a whole detail). It is adopted (Copies follow the store), freeing the copy; any other keeps the
-  copy until the check's read. A tombstone is handled by its cause: under a cause-2 tombstone the copy is handled as
-  refused for disk space (Tiers), keeping what it holds, so a fresh copy is never released only because a tombstone
-  exists.
-- **Marks before the store is configured.** DDL marks and drops that arrive before configure (today's `LaterDrop`,
-  `IndexStore.cs:101`) are queued, and written at open, each with a number taken then, once the counter has adopted the store's ceiling, before
-  startup loads anything or a pre-configure read is adopted: as cause-1 tombstones, or as row deletions for a dropped
-  database.
+- **Slots across a new file.** When a Clear, a key reset, a mode change or a damaged-file replacement makes a new
+  file, every slot keeps its listing, `applied`, last mark and version and is set to no generation and no blocks, and
+  the new file gets a hint row for each slot's mark, as pre-configure marks are written at open, so a read begun
+  before a mark still can't be saved into the new file.
 - **One sequence.** When a read or a re-listing starts, it takes the next number from the counter. Listings compare by
   number: the higher wins. There are no clocks and no ties, and a clock stepped back changes nothing.
 - **Which saves take a new number.** A whole read and a re-listing take a new number when they start. Everything else
   carries the number of the listing it was built on: BigQuery's pass 2 carries its pass 1's, a changed-listing merge
   carries that listing's, a SQL selective re-read carries its fingerprint check's, and `Apply` and `language.hydrate`,
   which list nothing, carry their predecessor's.
-- **The swap is atomic.** A read's save makes itself current only
-  `WHERE (sequence < @mine AND applied < @mine) OR (sequence = @mine AND ((tombstone = 0 AND generation = @expected) OR (tombstone = 2 AND applied <= @carried)))`,
-  where `@carried` is the `applied` the read's stored predecessor had when the read began (for pass 2, as its pass 1
-  saved it, or as the refusal wrote it after a refused pass 1; 0 for a unit with no row, and for SQL Server, where nothing sets `applied`). A comparison with the read's
-  own fetch numbers would not do: pass 2 fetching object Y at 18 would pass over an `Apply` of object X at 15. Or,
-  after merging applied details, `WHERE generation = @expected AND tombstone = 0 AND sequence <= @mine`. A removed
-  tombstone at the same number (pass 1 saved, then pushed out, then pass 2) is replaced; a DDL tombstone never is, and
-  `generation = @expected` is never compared with a tombstone's empty generation. An older read never replaces a newer
-  one, whichever connection made either, and a save carrying the stored listing's number (pass 2 after a saved pass 1,
-  a SQL re-read) replaces only the generation it was built on. `Apply` and hydrate are an
-  `UPDATE … WHERE generation = @expected AND tombstone = 0` only, keeping the stored sequence. Their only other writes are
-  `Apply`'s raising of a cause-2 tombstone's `applied`, over a unit not held fully hot, and its tombstone for
-  a missing row (Apply, Otherwise, by the
-  stored row). They never insert a live row, so they can't bring back a unit whose row is gone.
-- **What inserts a row.** Live rows: a read's save, through the swap; a pre-configure read, through
-  `ON CONFLICT DO NOTHING`; and a fully hot unit announced to a new file after a Clear, a key reset, a mode change or
-  the first damaged-file replacement, through the swap with the sequence it holds (or, for a unit read before the store was configured, whose sequence
-  is 0, through `ON CONFLICT DO NOTHING`, as a pre-configure read is), which an empty file accepts unless the rebuild's higher-numbered save landed first; then the re-announce fails
-  the swap and is dropped. Tombstones: a DDL mark's upsert, a refused save (including a refused first save, which keeps its flag and
-  attempted bytes), and `Apply`'s tombstone for a missing row. Nothing else inserts.
-- **Tombstones.** A tombstone is a `units` row with no generation and no stored blocks. It keeps, in a clear column (`last_bytes`),
-  the bytes its unit last stored or attempted. A tombstone has no header, so no stub is restored from it; a unit
-  a build lists (at the connect for SQL Server, in pass 1 for BigQuery) is matched to it by id, and admission predicts the unit's whole read from `last_bytes`. It keeps the row's `applied` (0
-  for a unit that had no row), so a read older than a detail already applied still fails the swap once the unit is
-  pushed out. A check covers it: a slow read begun at 12, an `Apply` at 15, the unit pushed out, then the read's swap.
-  Its sequence depends on why:
-  - **a DDL mark** (cause 1) upserts one whether or not the unit has a row (a just-created dataset has none), with the
-    sequence `max(the old one, a number taken at the mark)`. A read begun before the mark carries a lower number and
-    fails the swap;
-  - **pushed out for space, a damaged block** (cause 2) keep the unit's old sequence, since no newer information came
-    with them; **a refused save** takes `MAX(sequence, @mine)`, since its read carried a newer listing, so an older
-    read in flight can't then store an older listing. Either way pass 2 after a refused pass 1, at the same number, still passes the swap,
-    while an in-flight read older than what was stored still fails it. If any `Apply` saved details after the read
-    began and before the unit was pushed out, `applied` moved past `@carried`, so the same-number read is not saved, and
-    the unit falls under the deleted-cold-part rule, or, held fully hot, keeps what it holds as a refused unit does
-    and the details it lacks count as dropped (Dropped details). Checks cover both orders of pass 2 and such an `Apply`;
-  - **the 30-day removal**, the sweep's first step, removes rows outright, live or tombstone, except the row of any unit a
-    connected source holds, since no read runs that
-    long, with their `unit_use` rows in the same transaction (there are no foreign keys, so every row removal deletes
-    its `unit_use` row). Its test is the later of `used_at` and the row's own saved time, which every tombstone write also sets,
-    so a fresh DDL tombstone for a unit with no `unit_use` row is never removed as unused.
-
-  Tombstones free no space, so the disk sweep's space pass never removes them. They expire after 24 hours, longer than
-  any read can run, except a cause-2 tombstone whose unit a connected source holds, which stays while it is held,
-  and a flagged one (too large for the disk limit, or names above startup's bound), which keeps
-  its flag until one of the clearing paths that flag's bullet lists (Use and the sweep). A DDL mark keeps it.
-- **Copies follow tombstones.** The store makes every tombstone itself, so when it writes a DDL tombstone (cause 1) it
-  queues a notice for each connection holding a copy of that unit, delivered once the caller's `State.Gate` and the
-  store's gate are released (`Sink.Stale` runs under `State.Gate`, `ObjectSearchService.BigQuery.cs:97`, so telling
-  another connection inline would take its gate under this one's): the copy's cold parts and pending details are dropped and it is
-  read whole at the next check, as K3 retries a marked dataset. A held copy is never saved again without a new read. A cause-2 tombstone only means
-  the disk copy is gone: the unit is handled as refused for disk space (Tiers), and cold parts fall under the
-  deleted-cold-part rule.
+- **What inserts a row.** Rows with a generation: a read's save; a pre-configure read, through `ON CONFLICT DO
+  NOTHING`; and a fully hot unit announced to a new file after a Clear, a key reset, a mode change or the first
+  damaged-file replacement, which the coordinator drops if the rebuild's newer save came first. Hint rows: a BigQuery
+  DDL mark, whether or not the unit has a row (a just-created dataset has none), so its number survives the slot, a refused save (a refused first save included, keeping its flag and attempted bytes), a push-out
+  and a damaged block. `Apply` and hydrate only replace a generation, so they never bring back a unit whose row is
+  gone.
+- **Hint rows.** A hint row is a `units` row with no generation and no blocks. It keeps, in clear columns, the bytes
+  its unit last stored or attempted (`last_bytes`) and the two flags, so admission predicts a unit's whole read and a
+  unit too large to save isn't read again to be refused again. It has no header, so no stub is restored from it; a
+  unit a build lists (at the connect for SQL Server, in pass 1 for BigQuery) is matched to it by id. A DDL mark keeps
+  a row's flags. Hint rows free no space, so the space pass never removes them; the 30-day removal does, and a save
+  replaces one.
+- **Copies follow marks.** When a BigQuery DDL mark lands, the store queues a notice for each connection holding a copy of that
+  unit, delivered once the caller's `State.Gate` and the store's gate are released (`Sink.Stale` runs under
+  `State.Gate`, `ObjectSearchService.BigQuery.cs:97`, so telling another connection inline would take its gate under
+  this one's): the copy's cold parts and the pending details fetched at or below the mark's number are dropped and it is read whole at the next check, as K3
+  retries a marked dataset. A held copy is never saved again without a new read. A hint row a refusal, a push-out or a
+  damaged block leaves only means the disk copy is gone: the unit is handled as refused for disk space (Tiers), and
+  cold parts fall under the deleted-cold-part rule.
 - **The stale check stays.** The store's existing stale marks (`StaleSeen`, `StoreSeen`) still refuse a read begun
   before a DDL mark of its dataset.
-- **Copies follow the store.** When another connection makes a newer generation current, the index adopts it at the
-  next quiet moment: names swap whole, so entry numbering always matches, and cold parts point at the new generation.
-  The exception is a copy holding unsaved in-memory merges (Apply, Otherwise, by the stored row), which keeps the
-  newer of each object's details and queues those above the stored `detailFetch` as an `Apply`; an adoption that
-  queues nothing clears the copy's unsaved-merges mark.
-  If the swap does not fit, the copy's unsaved merges are queued as an `Apply` first, then it drops to its stub and
-  is adopted when room frees.
-- **Part loads name their generation.** A cold part loads only from the generation its names came from. If that
-  generation is gone, the load reads the `units` row again: a newer live generation is adopted (its names loaded,
-  then the part), as Copies follow the store says, and only a cause-2 tombstone or a missing row applies the
-  deleted-cold-part rule; a DDL tombstone marks the unit (Copies follow tombstones). A save by another connection never costs a hover a server re-read.
+- **Copies follow the store.** When another connection's save is accepted, the index adopts it at the next quiet
+  moment: names swap whole, so entry numbering always matches, and cold parts point at the new generation. A copy
+  holding unsaved in-memory merges (Apply, A unit with no disk copy) keeps the newer of each object's details and
+  queues those above the new version's `detailFetch` as an `Apply`. If the swap does not fit, the copy's unsaved
+  merges are queued as an `Apply` first, then it drops to its stub and is adopted when room frees.
+- **Part loads name their generation.** A cold part loads only from the generation its names came from. If the slot
+  has moved past it, the load adopts the newer generation (its names loaded, then the part), as Copies follow the
+  store says; a mark marks the unit, and only a hint row, a missing row or a failed block applies the
+  deleted-cold-part rule. A save by another connection never costs a hover a server re-read.
 
 **Startup.** A connect reads its scope's `units` rows, with `unit_use`, through the scope index, in three steps:
 
-- **the size first.** `SELECT COALESCE(SUM(MAX(0, MIN(names_bytes, @bound))), 0)` over the scope's live rows, from the scope index
+- **the size first.** `SELECT COALESCE(SUM(MAX(0, MIN(names_bytes, @bound))), 0)` over the scope's rows with a generation, from the scope index
   alone, in well under a millisecond, so each row counts between 0 and the bound: half the limit's maximum, the most a
   unit read alone may hold, never the current limit, in the same units as the full-text `names_bytes`. Each row's figure is checked against the sealed
   header once that is opened, in either path below, and a header figure above the bound counts as damage too. Whatever the sum said, names load only while each unit's header
   figure still fits the remaining room, so a figure stored too low never loads names past the cap; the rest stay
   stubs: a row whose clear figure disagrees with its header is treated
-  as a damaged block (a cause-2 tombstone), so a damaged clear column can never skew startup or a reservation;
+  as a damaged block (a hint row), so a damaged clear column can never skew startup or a reservation;
 - **when the sum fits the names cap's remaining room** (the cap less the names every other connected source already
-  holds), one query joins each row to its current generation's `unit_names` block, in one read transaction, so no row
+  holds), one query joins each such row to its current generation's `unit_names` block, in one read transaction, so no row
   is paired with another generation's names or with a write in progress. The headers are opened first and the names
   unpacked in the names cap's order, so a figure stored too low can only leave the last units as stubs;
 - **when it doesn't,** a first query reads only the rows and their sealed headers. The process opens the headers and
@@ -856,21 +981,23 @@ three opens per file.
 - **Held** means a connected source of this backend holds the unit, which the backend knows without a table. A
   sweep that skips held units writes their ids into a temp table it joins, never as parameters, which thousands of
   datasets would push past SQLite's variable limit.
-- **The sweep's order.** One short transaction decides, removes and tombstones; the blocks of what it removed are deleted
+- **The sweep's order.** One short transaction decides, removes and leaves hint rows; the blocks of what it removed are deleted
   afterwards by the deferred batched path, like an old generation's. The order: units no connected source holds that are
-  unused for 30 days, whose rows are removed outright (Generations, Tombstones); then units
+  unused for 30 days, whose rows are removed outright, with their `unit_use` rows (there are no foreign
+  keys, so every row removal deletes its `unit_use` row), by the later of `used_at` and the row's own saved time,
+  which every hint row write also sets; then units
   no connected source holds, least recently used first; then held units unused for 10 minutes, least recently used
   first.
 - **If everything on disk was used in the last 10 minutes,** a save is refused for disk space. The unit keeps what
   it holds, evictable, as Refused for disk space says (Tiers), and the index line suggests raising **Saved index disk
   limit**. A unit with a part evicted is never saved as it is (No rebuild from a partial unit): once space frees or
   units age past 10 minutes, it is read whole at its next use of a part left out, and saved then.
-- **Units pushed out for space** become tombstones (Generations), never bare deletions.
-- **The deleted-cold-part rule.** A cold part whose rows are gone (any cause-2 tombstone, a missing row such as the 30-day removal leaves, a failed load, a damaged file) is
+- **Units pushed out for space** become hint rows (Generations), so admission still predicts their whole read.
+- **The deleted-cold-part rule.** A cold part whose rows are gone (a hint row, a missing row such as the 30-day removal leaves, a failed load, a damaged file) is
   left out until used. No background build, check or re-read reads it again. A use of it, or any save of its unit,
   reads the unit whole from the server first, but only when admission predicts room on disk for it, and at most once
   every 10 minutes per unit, so a full disk never turns each hover into a whole read that is refused again; until
-  then the use answers from what is hot, as `partial`. Room is predicted from `last_bytes` (Generations, Tombstones), or from the stub's figure while the unit is held.
+  then the use answers from what is hot, as `partial`. Room is predicted from `last_bytes` (Generations, Hint rows), or from the stub's figure while the unit is held.
   SQL Server reads the unit as a scoped `explorer.index` does. BigQuery has no index source outside a build
   (`ObjectSearchService` gets `IBigQueryIndexSource` per call), so each connection gets a single-unit read
   coordinator holding the source captured at `IndexBigQueryAsync`, as the background sweep's `StartSweep` does;
@@ -884,18 +1011,15 @@ three opens per file.
     the pages less the stored bytes it has removed and the deletes already pending, and pushes out units until that
     fits the limit; it measures pages again only after those deletes finish;
   - freed pages are given back with `PRAGMA incremental_vacuum` in small steps on the background lane;
-  - the `-wal` file is outside the limit, bounded by `journal_size_limit` (32 MiB) after each checkpoint, which is
-    documented. The Memory panel shows stored bytes, pages in use and the file's size.
+  - the `-wal` file is outside the limit. `journal_size_limit` (32 MiB) truncates it only when a checkpoint resets it,
+    and a passive checkpoint can't while reader slices run, so after a heavy batch of deletes or vacuum steps the
+    writer runs `PRAGMA wal_checkpoint(TRUNCATE)` once the store is idle (no slice in flight), which is documented. The Memory panel shows stored bytes, pages in use and the file's size.
 - **A refused save never leaves a stale unit.** In the same transaction that refuses it, the store turns the unit's
-  current generation into a cause-2 tombstone only where the read's swap would have succeeded, with the swap's whole
-  `WHERE` (`@expected` and `@carried` included); a sequence-0 read writes one only if the unit has no row. The
-  tombstone's `applied` becomes `MAX(applied, the highest fetch number the refused read took itself)`, leaving out
-  details it merged from elsewhere, so an older
-  same-sequence pass 2 can't then store details older than the refused ones. A newer
-  generation, or one an `Apply` moved past the read, is never removed, and an older one is never left to load.
+  row into a hint row, which it does for every save the coordinator accepted, merged ones included, so a newer
+  generation is never removed and an older one is never left to load. A number-0 read leaves a hint only where the unit has no row.
 - **A unit whose `names_bytes` exceeds startup's bound** (half the limit's maximum) is refused at save with a
   flag of its own, so startup never meets a legitimate figure above the bound. The refusal is like any other: its
-  row becomes a cause-2 tombstone with no generation and `names_bytes` 0, so startup's sum never counts it, and the
+  row becomes a hint row, which startup's sum never counts, and the
   unit is handled as refused (Tiers), keeping what it holds, all evictable. While the flag stands, admission
   predicts no room for it, so the deleted-cold-part rule never re-reads it to be refused again, and no check re-reads
   it either, apart from a DDL mark's one read. The bound is a constant, so no setting change clears the flag. It is cleared only by the clearing paths both
@@ -903,21 +1027,34 @@ three opens per file.
   a new file (a Clear, a key reset, a mode change, a damaged-file replacement); the disk-limit flag also clears when
   the limit grows. While either flag stands only two reads can make that save: Ctrl+Shift+R's whole
   read of the unit, and the one whole read a DDL mark brings at the next check (K3), once per mark: a read whose save is refused
-  clears the mark as it ends, so neither K3's retry nor `SqlStale` (`ObjectSearchService.Freshness.cs`) repeats it until a new DDL mark. A DDL mark's
-  upsert keeps the flag, so a read refused again leaves it standing. Since no check verifies it while flagged, the index line counts flagged units,
+  clears the mark as it ends, so neither K3's retry nor `SqlStale` (`ObjectSearchService.Freshness.cs`) repeats it until a new DDL mark. A DDL mark
+  keeps the flag, so a read refused again leaves it standing. Since no check verifies it while flagged, the index line counts flagged units,
   this flag's and the disk-limit flag's, as unverified, never as checked. T-1c owns it.
 - **A unit larger than the disk limit by itself** is flagged after its first refused write. It is not written again,
   except by the two reads above, until one of the clearing paths both flags share clears it, and like every refused unit it keeps what it holds, evictable.
 
 **Damage.** At open the pragmas run outside any transaction (`PRAGMA journal_mode=WAL` must return `wal`), the
-`CREATE TABLE IF NOT EXISTS` and `INSERT OR IGNORE INTO meta` transaction runs, and then `PRAGMA quick_check` runs on
-`meta`, `units` and `unit_use` on the background lane, which takes milliseconds. A whole-database check would read
+`CREATE TABLE IF NOT EXISTS` and `INSERT OR IGNORE INTO meta` transaction runs, and then `PRAGMA integrity_check` runs
+on `meta`, `units` and `unit_use` (one table each) on the background lane, which takes milliseconds on tables that
+small and, unlike `quick_check`, checks that the covering index on `units` matches its rows. A brand-new file whose
+`journal_mode=WAL` doesn't return `wal` (a network share or a file system without shared memory) is not damage: a
+new file would fail the same way, so the store is unavailable, the index line says the folder can't hold it, and the
+backend runs store-less until the next configure. A whole-database check would read
 every page of a 2 GiB file at each start, `unit_names` alone can be hundreds of MiB at 50,000 units, and the `parts`,
 `unit_names` and `unit_child_names` blocks are already guarded by each block's authentication tag and by
 `SQLITE_CORRUPT` on access. A failed check, or `SQLITE_CORRUPT` or `SQLITE_NOTADB` from any statement, makes a new file
 as a Clear does (Clear, key reset and mode), closing every connection before the file is touched, since Windows can't
 move an open file. Unlike a Clear, nothing is dropped from memory and the renderer rebuilds nothing: fully hot units are
-announced to the new file again, other units are handled as refused for disk space (Tiers), and every cold part falls
+announced to the new file again, except a unit with a read's save in flight. That save is re-decided under its turn by the whole acceptance list
+(Generations, What the coordinator accepts), and one it accepts keeps its own kind's rule and is written to the new file
+borrowing only an announce's exemptions from the 10-minute and admission gates (sized by the copy itself), moving the slot even if the disk then refuses
+it; one it doesn't accept is handled as refused for disk space. A pass-1 flush goes back to `pendingPass2` only if
+its pass 2 is still scheduled in a running build, and otherwise is re-decided the same way; a number-0 save is
+dropped and its copy falls under the refused rules. A fenced re-offer's unit is announced like any fully hot unit, and a fenced 4 h apply leaves its dataset to the next 4 h
+pass rather than queuing its details. A fenced `Apply` is not re-decided: it puts its details back, which schedules the job as a fresh queue would once
+the announce releases the turn,
+and its unit is announced once the `Apply` releases the turn if a copy is held fully hot, and otherwise its details
+follow A unit with no disk copy (Work that needs a cold part), other units are handled as refused for disk space (Tiers), and every cold part falls
 under the deleted-cold-part rule, so damage found mid-session never starts a whole project's reads. That happens only
 at the first replacement in a backend's life, so a failing disk never rewrites the hot set again and again. A second
 damaged file in the same life gives the store up:
@@ -937,7 +1074,7 @@ pattern (`damaged-index.db`, replacing any earlier one, whose `-wal` and `-shm` 
 diagnosis) instead of deleted. Clear,
 a key reset, any mode change and turning saving off delete it too, so no old text outlives them. If it can't be moved,
 no copy is kept: like any lower n, it is deleted at the next open. A block that
-fails authentication turns only its unit into a cause-2 tombstone.
+fails authentication turns only its unit into a hint row.
 
 **What goes away.** The file format, the 2 s ties and their re-listings, salt compare-and-swap between files, use
 journals, the hourly touch, `DELETE_PENDING` and `File.Replace` windows, temp files, and the three opens per file at
@@ -946,7 +1083,10 @@ connect. With one writer (D18), nothing in the store is shared between processes
 ### Building inside the limit
 
 - **The build allowance** is shared by all reads in flight. Each reader in flight has a share of
-  `allowance / readers`, and unused share is lent to whichever reader needs it.
+  `allowance / readers`, and unused share is lent to whichever reader needs it. A reader reserves its share before
+  it opens (waiting in the admission queue then, while it holds nothing), and while it streams it only borrows
+  without waiting: lent share and free room, never a wait in the queue, so a streaming reader never stalls behind a
+  hover that waits for that reader's bytes.
 - **Queued writes take at most half the allowance.** Queued writes and `pendingPass2` count toward the cap together, `pendingPass2`'s names included (one
   charge, bounded by both this cap and the names cap), since they have no saved copy and can't be evicted until
   flushed (`Apply`'s pending details are charged beside it, never in it, so nothing a build waits on drains only after that build);
@@ -983,8 +1123,7 @@ connect. With one writer (D18), nothing in the store is shared between processes
   is kept as `pendingPass2`. Its names are charged to Names. Anything else it holds has no saved copy, so that charge
   counts against the build allowance. `pendingPass2` is bounded to pass 2's next window, at most 100 datasets: older
   pass-1 datasets are flushed in batches of up to 100. A batch runs each dataset's two steps with shared transactions (a few
-  for the blocks, one for the swaps), reads back each row's swap result
-  (`changes()` per statement) so a refused dataset is handled alone, and takes a few milliseconds per transaction
+  for the blocks, one for the swaps), and a dataset the disk refuses or whose turn is taken is handled alone, and takes a few milliseconds per transaction
   under WAL with `NORMAL`. A disconnect or crash never leaves thousands unwritten. A pending write is also queued when the names cap needs to
   make it cold, when admission can't evict enough (oldest first), when `pendingPass2` reaches the queued-writes cap
   (oldest first, before any unit waits, so pass 2 never waits on memory only it frees), and when the build stops, ends or its connection
@@ -1037,6 +1176,9 @@ connect. With one writer (D18), nothing in the store is shared between processes
     another window is using;
   - it skips leased tiers. If only leased tiers are left, the reservation waits for leases to end, up to the request's
     deadline, then refuses as the budget does today;
+  - **no hold and wait.** Nothing that holds a lease, a reader's memory or a unit's write turn ever waits in the
+    queue below: a build reserves its share before it opens a reader (Building inside the limit), a request reserves
+    every cold tier it needs before any lease, and diagnostics take only without waiting;
   - **one admission queue.** Reservations that must evict or wait join one queue, interactive ones ahead of background
     ones, first come first served within each. Only the head evicts, and what eviction, a last lease, or any other
     release (a build ending, scratch returned) frees goes to the head's reservation, not back to the shared budget, so a
@@ -1053,7 +1195,8 @@ connect. With one writer (D18), nothing in the store is shared between processes
   - it reads nothing from disk first. It trusts the generation the index holds, and the part-load rule catches a
     generation that went meanwhile.
 - **Locks.** The code's lock order stays: `State.Gate`, then `ConnectionIndex.gate`, then `DatabaseIndex.gate`, then
-  `ResourceCatalog.gate`, then `StringPool.gate`, with the store's gate last. The budget is Interlocked. Under that
+  `ResourceCatalog.gate`, then `StringPool.gate`, with the store's gate last and the unit coordinator's slot locks
+  below it as leaves. The budget is Interlocked. Under that
   order:
   - **Room is reserved before any gate is taken.** `TryAcquire`, `Put` and `Settle` only use up the reservation, so
     nothing evicts while it holds a gate.
@@ -1085,8 +1228,8 @@ connect. With one writer (D18), nothing in the store is shared between processes
 - **Lowering the limit** evicts down to the new limit at once, where saved copies exist.
 - **Loading.** A part loads through the charged load path and pools its texts again. It is never saved again
   (`SaveWhenHeld` false). It attaches only if the unit's read stamp is still the one it was loaded for. A load that
-  fails is handled as Part loads name their generation says: a newer live generation is adopted, a DDL tombstone
-  marks the unit, and only a cause-2 tombstone, a missing row or a failed block leaves the part out, answering the
+  fails is handled as Part loads name their generation says: a newer generation is adopted, a mark
+  marks the unit, and only a hint row, a missing row or a failed block leaves the part out, answering the
   use `partial` and putting the unit under the deleted-cold-part rule (Use and the sweep). A load the epoch fenced
   (Clear, key reset, mode change, a damaged file's replacement) is dropped and answers `partial` without marking anything.
 - **Resource sets** (K19). A resource set is keyed by the server's identity and resource version. Today
@@ -1130,11 +1273,17 @@ connect. With one writer (D18), nothing in the store is shared between processes
   - a renderer counter of its own, at most 2, outside `indexCompletionLimits.inFlight`, so waiting hovers
     never take completion's 4 slots;
   - a waiting lookup never takes `batchedJump` in `ask()`, so a hover can't hold completion's batched jump for 8 s;
-  - **a cancelled hover stops waiting.** `language.hover` and a waiting `language.lookup` join `cancellableRequests`;
-    the renderer cancels them on Monaco's token, and ends `beginForeground` and the document's pending hover at the
+  - **a cancelled hover stops waiting.** `cancellableRequests` routes by method and needs a `requestId` in the
+    params, and no `language.*` method has one today. So `language.hover` and `language.lookup` gain an optional
+    `requestId` (bounded like the others) in the contract, zod and C#, main gains a `LanguageRequests` registry and a
+    `varia:language-cancel` channel beside the existing ones, and `cancellableRequests` routes the two methods there
+    only when the validated params carry a `requestId` (passed to it as an argument of its own: the connect branch's
+    `connectRequestId` comes from `context.requestId` at its call site, `src/main/index.ts`), so a lookup without a
+    wait never registers; a vitest case covers both. The renderer sends one with every waiting lookup and every hover, cancels them on Monaco's token, and ends `beginForeground` and the document's pending hover at the
     cancel, not at the answer. Otherwise moving off a cold symbol leaves an 8 s wait that the next hover awaits
     (`pending.previous`, `SqlLanguageService.ts:174`) and that pauses diagnostics.
-- **Its own lane.** `language.lookup` (and SQL Server's `language.complete` and `language.hover`, below) moves to a new
+- **Its own lane.** `language.lookup` (and SQL Server's `language.complete` and `language.hover`, below; hydrate loads
+  nothing and stays on `Metadata`) moves to a new
   `Lookup` lane with no slots, as `Explorer` has none, so waiters
   never hold the 8 global metadata slots. The lane is added to `RequestLane`, `SqlService.LaneOf`, `MethodLane` and
   `methodPolicies`, and a check pins it.
@@ -1167,7 +1316,17 @@ connect. With one writer (D18), nothing in the store is shared between processes
     per-document `binding.Serial` (`LanguageServiceBroker.cs:177`) and runs `CompleteAsync`, `HoverAsync` and
     `DiagnosticsAsync` inside it, and close and refresh cancel its `binding.Active`. So the wait below runs in a
     provider pre-pass that the broker calls before `binding.Serial.WaitAsync`, with its token registered in the
-    broker's binding as well, which the broker's `CloseAsync` and `RefreshAsync` cancel. Under T-3c, in this order:
+    broker's binding as well, which the broker's `CloseAsync` and `RefreshAsync` cancel. The pre-pass runs before
+    the broker counts the request in `binding.Foreground` and cancels background analysis (`LanguageServiceBroker.cs:153`),
+    so an 8 s wait never pauses diagnostics; the broker captures the binding's epoch before the pre-pass (today it captures it in the admission loop, which
+    would see a refresh during the wait as current) and compares it after, with `binding.Closing` and `suspensions`
+    checked as today, so a close, refresh or suspension during the wait ends the request as STALE or BUSY at the
+    broker. The broker creates the document's binding before the pre-pass, so a first request has one to register
+    in, and counts the request in a `Prepass` count of its own that the document-limit reclaim (`LanguageServiceBroker.cs:124`)
+    treats as busy, so a binding whose only request is waiting is never reclaimed. The pre-pass only warms index tiers, which no provider owns, so a provider switch meanwhile changes
+    nothing it did. Synonyms need nothing more: completion and hover list a synonym as an object of its own database
+    and never resolve `base_object_name` (`TsqlCompletionService.cs:856`), so a synonym into another database names no
+    tier of it. Under T-3c, in this order:
     - the request registers its token in the document's pending set before it waits, under the service's `gate` and
       refused once `document.Closing` is set, and `CloseAsync`, `RefreshAsync`, `Dispose` and `Reset` cancel that set
       wherever they cancel `Active`. A newer completion doesn't cancel a waiting hover, as it doesn't today;
@@ -1226,17 +1385,18 @@ connect. With one writer (D18), nothing in the store is shared between processes
 ### Clear, key reset and saving off
 
 - **Clear Saved Search Indexes starts over** (decision D6):
-  - first the backend sends `explorer.index.changed` (`invalidated`) for every connection with an index, and bumps the
-    store's epoch, so part loads already in flight fail cleanly;
+  - first the backend bumps the store's epoch, so writes and part loads already in flight fail cleanly;
   - then the store deletes its file and makes the next one (Storage, Clear, key reset and mode), in a few
     milliseconds whatever its size, well within `explorer.indexStore.clear`'s deadline;
   - every unit that had a cold part, or was past the names cap, is dropped from memory. Fully hot units stay, and are
     announced to the store again;
+  - only then does it send `explorer.index.changed` (`invalidated`) for every connection with an index, so the
+    rebuilds the renderer starts on it never race the file's replacement;
   - the renderer clears its `LookupCache`s (BigQuery and SQL Server) and `IndexCompletionService`'s jump cache, and
     closes its live cold scans;
   - the renderer answers the event by running `explorer.index` for each connected source that had an index (not one
     left unindexed with **Index on connect** off), once per connection, from the one renderer that popouts and dialog windows
-    share, so no two builds compete. It runs as on a first connect, so units held fully hot are read again too; the swap orders their re-announce and
+    share, so no two builds compete. It runs as on a first connect, so units held fully hot are read again too; the coordinator orders their re-announce and
     the rebuild's save, so the double write is harmless. The
     backend can't start that itself: it has no BigQuery index source, and the projects to read are the renderer's
     settings. Units come back and are saved as each is read, and meanwhile the index line says the index is being
@@ -1378,7 +1538,7 @@ connect. With one writer (D18), nothing in the store is shared between processes
 - **SQL paths.** SQL Server's SQL goes only through the existing paths (`ObjectSearchSql`, `CatalogSql`, `BigQuery`),
   and the T lanes add no SQL Server text. The store's SQLite statements are their own constant path (`IndexDbSql`).
 - **Store rules.** The key in main and the no-key-store rule stay as they are. The 30-day rule stays in spirit, but
-  goes by the later of last use and last save, and skips held units (Generations, Tombstones).
+  goes by the later of last use and last save, and skips held units (Use and the sweep).
 - **Freshness times.** 15 minutes, 1 hour, and the 4 h background re-read stay. The mark handling changes only as
   K1, K3 and D13 say.
 - **BigQuery tests** run on fakes and the emulator only ([testing.md](testing.md)), and on the real project only when
@@ -1395,7 +1555,7 @@ connect. With one writer (D18), nothing in the store is shared between processes
 | K5 | A queued resource-set save is not withdrawn when its set is dropped | `IndexStore` queue; the set is shared (`ResourceCatalog`) | Withdraw it when the last connection releases the set | G-1 |
 | K6 | The resource set's fingerprint and the statistics checksums use `CHECKSUM_AGG(BINARY_CHECKSUM(...))` | `ObjectSearchSql.cs:266`, `:193` | Summed row hashes, as the database fingerprint uses | G-2 |
 | K7 | Weak hashes: 32-bit row hashes are summed, and the listing's row checksum is `BINARY_CHECKSUM` | `ObjectSearchSql.cs:190`, `:225` | 64-bit row hashes summed as two 32-bit halves in bigint (safe below 2^31 rows). Each object's statistics hash (`sk`, now summed row hashes) folds into its `ob` row hash, and the separate aggregate `ss` goes: statistics are indexed only for tables and views, and `ss`, which has no `ObjectTypes` filter, also counts table types' and internal tables' (Query Store) statistics, which would make K11's sums never match. One 8-byte hash per object is then the same in the fingerprint, the listing (rows of 28 bytes, fitting the 32 MiB `Extra` limit up to about 1.2M rows) and the batch's first result set. `HASHBYTES` runs once per row through `CROSS APPLY`. Bench the cost on the 300k database | G-2 |
-| K8 | A permission change (VIEW DEFINITION, a column grant, a role or group membership, a server permission, ownership) changes what the login sees without changing a hashed row | Permissions are not hashed. GRANT, REVOKE and DENY run from Varia are marked (`TsqlChanges.cs:15`); changes made elsewhere are missed | A permissions hash in the sync over `sys.user_token`'s `principal_id`, `sid` and `usage` (the login's principals: user, `public`, Windows and Entra groups, and every nested role, readable with `public` alone, so a low-privilege login's nested roles are seen), the `sys.database_permissions` rows whose grantee is in it, `sys.fn_my_permissions(NULL, 'DATABASE')`, and `sys.fn_my_permissions(NULL, 'SERVER')` only where the session has a server scope (not Azure SQL Database, and not a contained user: `ServerProfile.ServerScopeInMaster`). No `INSERT`, so `ObjectSearchSql.Lint()` passes. **Ownership** joins the object's own hash: `COALESCE(o.principal_id, s.principal_id)` in `ob`, the listing and the batch, and the schema's owner in `NamedObjects`' `'SC'` row, as a sixth column in every branch of that UNION ALL (NULL except on `'SC'`), in its alias in the fingerprint, in `RowHash` and in the batch reader. `ALTER AUTHORIZATION` therefore shows as a changed object and is re-read. **Token age:** `sys.user_token` is fixed when a session logs in, and SqlClient retires an expired pooled connection only when it is returned. So `SearchPool`, which both the check (`Freshness.cs:325`) and the read (`ObjectSearchService.cs:782`) open, gets a 15-minute connection lifetime. A pool of the check's own would not do: it would see a new role while the read, on an older `SearchPool` connection, saved the old token's hash as verified, and every check would mismatch again. A membership change is seen within two checks, up to about 30 minutes, which is documented. An explicit refresh (Ctrl+Shift+R through `RefreshLanguageIndexAsync`, Object Explorer's Refresh) first calls `SqlConnection.ClearPool` on every `SearchPool` connection string of the connection (one per database on Azure SQL Database), as `ClearPoolsFor` does, so a user just granted a role sees it at once. No pool suffix is added, so `OwnSuffixes` and `VariaSuffixes` stay as they are. A permissions mismatch calls `ClearPool` on those same strings before it reads the database whole, so the read and the next check open connections of one age. The new literals join `FingerprintLiterals`. A live check grants and revokes a nested role | G-2 |
+| K8 | A permission change (VIEW DEFINITION, a column grant, a role or group membership, a server permission, ownership) changes what the login sees without changing a hashed row | Permissions are not hashed. GRANT, REVOKE and DENY run from Varia are marked (`TsqlChanges.cs:15`); changes made elsewhere are missed | A permissions hash in the sync over `sys.user_token`'s `principal_id`, `sid` and `usage` (the login's principals: user, `public`, Windows and Entra groups, and every nested role, readable with `public` alone, so a low-privilege login's nested roles are seen), the `sys.database_permissions` rows whose grantee is in it, `sys.fn_my_permissions(NULL, 'DATABASE')`, and `sys.fn_my_permissions(NULL, 'SERVER')` only where the session has a server scope (not Azure SQL Database, and not a contained user: `ServerProfile.ServerScopeInMaster`). No `INSERT`, so `ObjectSearchSql.Lint()` passes. **Ownership** joins the object's own hash: `COALESCE(o.principal_id, s.principal_id)` in `ob`, the listing and the batch, and the schema's owner in `NamedObjects`' `'SC'` row, as a sixth column in every branch of that UNION ALL (NULL except on `'SC'`), in its alias in the fingerprint, in `RowHash` and in the batch reader. `ALTER AUTHORIZATION` therefore shows as a changed object and is re-read. **Token age:** `sys.user_token` is fixed when a session logs in, and SqlClient retires an expired pooled connection only when it is returned. So `SearchPool`, which both the check (`Freshness.cs:325`) and the read (`ObjectSearchService.cs:782`) open, gets a 15-minute connection lifetime. A pool of the check's own would not do: it would see a new role while the read, on an older `SearchPool` connection, saved the old token's hash as verified, and every check would mismatch again. A membership change is seen within two checks, up to about 30 minutes, which is documented. An explicit refresh (Ctrl+Shift+R through `RefreshLanguageIndexAsync`, Object Explorer's Refresh) first calls `SqlConnection.ClearPool` on the `SearchPool` connection strings it refreshes, as `ClearPoolsFor` does: on Azure SQL Database (one string per database) a refresh of one database, such as Ctrl+Shift+R's scoped refresh, clears only that database's pool, and only a refresh of the whole connection (`CheckAll`, Object Explorer's server Refresh) clears all of them, so a user just granted a role sees it at once. No pool suffix is added, so `OwnSuffixes` and `VariaSuffixes` stay as they are. A permissions mismatch calls `ClearPool` on those same strings before it reads the database whole, so the read and the next check open connections of one age. The new literals join `FingerprintLiterals`. A live check grants and revokes a nested role | G-2 |
 | K9 | Adding the `microsoft_database_tools_support` extended property hides an object but changes no hashed row | `ObjectSearchSql.cs:124` joins `sys.extended_properties` unhashed | Hash the property (class 1, `minor_id = 0`, that name) into the object's own row hash in `ob`, the listing and the batch, so a selective re-read sees which object it hid | G-2 |
 | K10 | A selective re-read misses foreign keys and history tables whose visibility follows an object it re-reads | `SqlReloadPlan` re-reads only changed ids, and a key whose referenced table was hidden was stored with `Referenced` -1 (`ObjectDetails.cs:149`) | One constant query on its own path adds to `plan.Units` and `plan.Reread`: the parent tables of keys whose `referenced_object_id` is re-read (the batch reads key columns by `fk.parent_object_id`, `ObjectSearchSql.cs:147`), and the history tables of re-read current tables (the batch joins `cur.history_table_id = o.object_id`, `:123`), guarded by `r.Band >= 13` as that join is. Memory's links (`loaded.Table.Via`) add history tables that were dropped or swapped, which the server no longer reports. `plan.Reread` is derived again after the additions, so an added table's children are re-read too, and `plan.Worth` is checked again. `DatabaseReader.Seed` keeps a kept current table's id mapping, so a history table that becomes visible links up. Checks for each case | G-2 |
 | K11 | Uncommitted DDL rolled back during a read is saved as verified | The read runs READ UNCOMMITTED and the fingerprints READ COMMITTED, so before and after match | **Objects:** the batch's first result sets return the server-side row hash (K7), and the read is verified only when the sums of its rows (kept rows' stored hashes plus re-read rows', over distinct object ids as `KeptListing` dedups them, since `Batch(only)` also streams table types' keys and constraints that the kept rows hold, `ObjectSearchSql.cs:126`) equal the committed aggregates (bumping `BatchShape` and `SqlSync.Version`). **Children and definitions:** `DatabaseReader` counts the raw rows each result set streams, before any of its own filtering, with each definition's byte length capped at 2,000,000 per row (`ReadText`'s 1,000,000-character cap). The length comes from a column the batch returns beside each text (`DATALENGTH`, capped the same way), read even for rows `DatabaseReader` skips without reading their text (`byId`, `parent < 0`) or cuts (`Repeated`), so its own filtering and truncation never skew the sums. The post-read check takes committed counts and capped lengths with exactly the batch's `FROM` and `WHERE`, built from the same constants, so filters never cause a mismatch. **A selective re-read** (`only: true`) streams rows only for its ids (`Only`, `TableTypeIds`, `DdlTriggerIds`), and kept objects keep no raw counts, so its check is scoped by the same ids the batch used. **Computed columns** are counted on the batch's own `sys.columns LEFT JOIN sys.computed_columns … WHERE <ColumnVisibility(r)>`, and only when the batch reads definitions, as that join is added only then, not on `sys.computed_columns` alone, which differs on graph and ledger tables. It covers `sys.columns`, `sys.indexes`, `sys.index_columns`, `sys.foreign_key_columns` (so `CREATE INDEX … WITH (DROP_EXISTING = ON)` with an unchanged index count is still seen), `sys.parameters`, and the definitions of `sys.sql_modules` (database DDL triggers included), `sys.check_constraints`, `sys.default_constraints`, `sys.computed_columns` and `sys.plan_guides`, with empty strings counted as the batch reads them. `sys.stats` and `sys.key_constraints` need no count: statistics fold into each object's `ob` hash (K7), and keys are objects that `ob` hashes. A read with parts left out verifies only what it read, and its sync is marked so the next mismatch reads it whole. **Residue, documented:** a rolled-back change that keeps every count and length can still be saved until the next fingerprint. Checks run on a database with heaps, graph and ledger tables, Query Store and DDL triggers, and on master and msdb. **Cost, measured first:** G-2's first commit benches the post-read counts and `DATALENGTH` sums on the 300k database with realistic module bodies against the 15 s `FingerprintBudget`, before any of K11's plumbing. `DATALENGTH` under READ COMMITTED reads the LOB root page of every off-row module, and summing only what the read streamed still touches all of them on a whole read. The race it closes is narrow (DDL begun after the first fingerprint, seen by the read, and rolled back before the second, which blocks on open DDL), so the bar is low: if the counts and lengths add more than 1 s to the post-read check on the 300k database, whole reads verify counts only and lengths are summed only on selective re-reads, which is documented | G-2 |
@@ -1439,14 +1599,14 @@ come with screenshots for the owner, and T-5 and T-6 update a mock first.
 | G-4 | Live version matrix: K15 | G-2 | Proposed |
 | G-5 | Test tooling: K16, K17 | — | Proposed |
 | T-0 | The in-memory layout, independent of SQLite: `Builder.Build`'s stable partition of entries and texts by tier, `BigQueryReader`'s `BuiltAt` remapping of facts, descriptions and shards, the per-tier text classifiers, and names' facts charged and pooled as names, in a dense array indexed by entry with `BigQueryFacts.ObjectBytes` replaced by the array's real size, an object count beside it, and `IndexFileUnit.Uses` counting fact text ids; each duplicated text slot with its own pool reference; the per-provider kind numbering; with checks for the ranges and the remapping. Bench: names-tier bytes per object for D1, on the 300k database and fake BigQuery projects | — | Proposed |
-| T-1a | The SQLite engine and packaging (D16), with no caller yet: the dependency and its packaging checklist (RIDs, publish layout, restore parity, `Batteries_V2.Init`, `sqlite3_libversion()` in `health` asserted by the packaged smoke, `backend-check.cjs`, loading under ad-hoc signing on macOS, `package-licenses.json`), CI and the WSL smoke on the published backend; `IndexDbSql` and its lint; the schema; the store lock (D18), released in `BeginShutdown`, with configure trying it without blocking, its retry over a backend restart, and the store-less state when another process holds it; connections and the three reader pools with `Pooling=False`; pragmas set before WAL and the first table, `auto_vacuum` read back, `synchronous=NORMAL` (D14), `cache_size` and `mmap_size = 0` on every connection; file numbering over sidecars and 0600 files on Unix; init before `quick_check`, with `journal_mode` verified; `BEGIN IMMEDIATE` with bounded retry; the writer queue; the counter's reserved ranges; no snapshot across a slice; `quick_check` of `meta`, `units` and `unit_use`; link checks; architecture.md's SQL paths | — | Proposed |
-| T-1b | The store protocol and cutover (D7), with a whole-unit adapter so today's callers read and write whole units through the new store until T-3a-2 brings tiers, keeping `main` green: keys, salts, fixed-width nonces, associated data and the key check; the unencrypted mode; an existing file under `noKeyStore` and `clearText`; the store status's held-elsewhere and damaged modes, and Clear refused while another process holds the lock; sections and blocks (Names inline in `unit_names` or in `parts`, Listing, Children's two ranges with block-local strings and BigQuery column types, range 1 in `unit_child_names`, Definitions as one zstd frame per block with per-block ownership, oversized and raw texts, empty sections), with the bench of a Definitions part load against stored `PackedText` frames; generations from the counter, two-step writes, the in-memory epoch fencing every block batch and swap, deferred deletes of old generations and the orphan pass at open; the sequence, the `INSERT … ON CONFLICT` swap for reads and update-only swaps for `Apply` and hydrate; tombstones by cause, keeping `applied`: DDL marks (cause 1), with copies told of them, and cause 2 for a block failing authentication; pre-configure reads and marks, and reads made while a restarted backend waits for the lock; startup's size query, `names_bytes` clamped and checked against the header, then one query, or two steps when the scope's names exceed the cap's remaining room; Clear, key reset, mode change and saving off deleting the file, with the numbered fallback when a delete fails; damage at open or mid-session, which keeps hot parts and rebuilds nothing, with the once-per-life replacement and the store given up after a second damaged file, and a block failing authentication; deleting development builds' files; writing T-0's layout. Until T-1c, a save past the disk limit is refused and its unit stays whole in memory. Benches: 5,000 small datasets' startup, and the child-name scan inside a populated store (1–2 GiB of other sections in `parts`), on Windows with Defender, at page sizes of 4, 8, 16 and 32 KiB against block throughput and `unit_use` write volume, the 300k database in memory for D4, saves per second; K18 | T-0, T-1a | Proposed |
-| T-1c | The disk as a cache (D3): use batched into `unit_use`; held units known in memory; the sweep in SQL with its order, its tombstones and deferred deletes; the disk limit over stored, in-flight and pending-delete bytes, and over the pages in use, with `incremental_vacuum` in small steps; refused saves and push-outs as cause-2 tombstones, under the swap's own predicate, never removing a newer generation; the 30-day removal by the later of use and save, skipping held units, whose ids the sweep joins from a temp table rather than parameters; held units' cause-2 tombstones exempt from the 24-hour expiry; the too-large flag, and the `names_bytes` refusal with its own flag; until T-3a-2 brings tiers, a pushed-out or refused unit stays whole in memory as with saving off, and refused units become evictable once eviction turns on (whichever of T-3b and T-3c lands second), with the names cap recorded but not enforced until then; the Memory panel's stored bytes, pages in use and file size. Benches: the sweep and vacuum on a 2 GiB store with random unit ids, and the file's size against the limit after a day of churn | T-1b | Proposed |
+| T-1a | The SQLite engine and packaging (D16), with no caller yet: the dependency and its packaging checklist (RIDs, publish layout, restore parity, `Batteries_V2.Init`, `sqlite3_libversion()` in `health` asserted by the packaged smoke, `backend-check.cjs`, loading under ad-hoc signing on macOS, `package-licenses.json`), CI and the WSL smoke kept on `dotnet build` with the published layout checked in the bench lane and the packaged smoke; `IndexDbSql` and its lint, with `EXPLAIN QUERY PLAN` checks of the partial index; the schema; the store lock (D18), released in `BeginShutdown` only after statements are interrupted and every connection has closed (checkpoint on close off), and kept when that takes over 1 s, with configure trying it without blocking, its retry over a backend restart, and the store-less state when another process holds it; connections and the three reader pools with `Pooling=False`; pragmas set before WAL and the first table, `page_size` and `auto_vacuum` read back, a new file that refuses WAL reported as unavailable, not damaged, `synchronous=NORMAL` (D14), `cache_size` and `mmap_size = 0` on every connection; file numbering over sidecars and 0600 files on Unix; init before the integrity check, with `journal_mode` verified; `BEGIN IMMEDIATE` with bounded retry; the writer queue; the counter's reserved ranges; no snapshot across a slice; `integrity_check` of `meta`, `units` and `unit_use`; the idle `wal_checkpoint(TRUNCATE)`; link checks; architecture.md's SQL paths | — | Proposed |
+| T-1b | The store protocol and cutover (D7), with a whole-unit adapter so today's callers read and write whole units through the new store until T-3a-2 brings tiers, keeping `main` green: keys, salts, fixed-width nonces, associated data and the key check; the unencrypted mode; an existing file under `noKeyStore` and `clearText`; the store status's held-elsewhere and damaged modes, and Clear refused while another process holds the lock; sections and blocks (Names inline in `unit_names` or in `parts`, Listing, Children's two ranges with block-local strings and BigQuery column types, range 1 in `unit_child_names`, Definitions as one zstd frame per block with per-block ownership, oversized and raw texts, empty sections), with the bench of a Definitions part load against stored `PackedText` frames; generations from the counter, two-step writes, the in-memory epoch fencing every block batch and swap, deferred deletes of old generations and the orphan pass at open; the sequence; the unit coordinator (slots with generation, listing, last mark, `applied` and version, one write turn per unit, what it accepts, a refused save still moving the slot) and the swap's `generation IS @expected` belt; hint rows: DDL marks, with copies told of them, and a block failing authentication; pre-configure reads and marks, and reads made while a restarted backend waits for the lock; startup's size query, `names_bytes` clamped and checked against the header, then one query, or two steps when the scope's names exceed the cap's remaining room; Clear, key reset, mode change and saving off deleting the file, with the numbered fallback when a delete fails and saving off sweeping leftovers at start and `Dispose`; damage at open or mid-session, which keeps hot parts and rebuilds nothing, with the once-per-life replacement and the store given up after a second damaged file, and a block failing authentication; deleting development builds' files; writing T-0's layout. Until T-1c, a save past the disk limit is refused and its unit stays whole in memory. Benches: 5,000 small datasets' startup, and the child-name scan inside a populated store (1–2 GiB of other sections in `parts`), on Windows with Defender, at page sizes of 4, 8, 16 and 32 KiB against block throughput and `unit_use` write volume, the 300k database in memory for D4, saves per second; K18 | T-0, T-1a | Proposed |
+| T-1c | The disk as a cache (D3): use batched into `unit_use`; held units known in memory; the sweep in SQL with its order, its hint rows and deferred deletes; the disk limit over stored, in-flight and pending-delete bytes, and over the pages in use, with `incremental_vacuum` in small steps; refused saves and push-outs as hint rows, only for saves the coordinator accepted, never removing a newer generation; the 30-day removal by the later of use and save, skipping held units, whose ids the sweep joins from a temp table rather than parameters; the too-large flag, and the `names_bytes` refusal with its own flag; until T-3a-2 brings tiers, a pushed-out or refused unit stays whole in memory as with saving off, and refused units become evictable once eviction turns on (whichever of T-3b and T-3c lands second), with the names cap recorded but not enforced until then; the Memory panel's stored bytes, pages in use and file size. Benches: the sweep and vacuum on a 2 GiB store with random unit ids, and the file's size against the limit after a day of churn | T-1b | Proposed |
 | T-2 | Building inside the limit: one read-alone unit across the service, with its encoding scratch reserved; the 512 MiB minimum in `objectSearchLimits` and `ObjectIndexLimits`, with the settings parser clamping a stored value below it to 512 MiB before validation (today an out-of-range value is dropped to the default). The clamp applies only to integers in [64, 511], the old valid range below it, so 0, negatives, fractions and other bad values still go through today's invalid-value path and its salvage tests stay as they are. Tests for both, and the settings catalogue regenerated; `explorer.index.setMemoryLimit` from main at start and on change; the shares table and names-cap formula; reader shares and outgrowing; read alone with its own bound, less other connections' builds and queued writes, its write-queue reservation, and its slot held until its write commits; builds waiting only between units; due marks only once room has grown; the write-queue bound; scratch held back like the reserve; `pendingPass2` bounded to 100 datasets with its names in the write-queue cap, and batched pass-1 flushes (D14); the selective re-read's listing merge in place of `SqlListing.From`'s dictionary and `SqlReloadPlan.Current`, its Listing loaded and `Worth` checked before cold parts, and `Seed`'s children as flat arrays; K22 | T-1b, G-1, G-2 | Proposed |
-| T-3a-1 | Accounting and admission, before any tier is evicted: `StringPool`'s `NamesRefs` and the names-cap total; per-tier structural charges; the ledger with its own lock and Interlocked recency stamps; the one admission queue (interactive first, only the head takes what is freed, every release waking it, background never starved), with `StringPool`'s release into the head's reservation, and its lock below `StringPool.gate`; `TableLookup.BytesFor` in the requests' up-front reservations and a non-blocking take for diagnostics; resource definitions reserved before any gate; the names cap's overage recorded in `Put` (enforcing it needs tiers, so T-3a-2 does) | T-2, G-1 | Proposed |
-| T-3a-2 | The cache core: immutable, leased sibling tiers; split lookups; stubs with the kind mask, in `BigQueryLookup` and its jump, wave and has-object paths; eviction in strict least-recently-used order with recency across connections, leased tiers skipped, through T-3a-1's queue; leases released outside the store's gate; eviction behind an internal flag, off by default and on in this lane's tests, until T-3b and T-3c land; the names cap enforced after the gates are released; DDL-tombstone notices delivered off the gates; lowering the limit evicts; every unit whose disk copy is gone keeping what it holds, all evictable, a fully hot one announced once to a file made by a Clear, a key reset, a mode change or the first damaged-file replacement; the deleted-cold-part rule with its disk-room prediction, 10-minute limit and BigQuery's single-unit read coordinator; the 10-minute re-offer of refused fully hot units, with its recorded `@carried`, page-aware admission that never pushes out a held unit, and row check; part loads by generation; adopting newer generations; the listing outside "fully hot"; hydrated-only datasets evictable; `explorer.index.changed` in the five places, with its coalescing, bound and truncation, and the renderer un-recording evicted hydrated targets; Clear and epochs, with Clear's new confirmation dialog; resource sets kept across rebuilds and floors folded into the cache (K19), since both need eviction; the eviction bench over 5,000 small units, and the structure memory of two connections to one store scope for D17 | T-3a-1, T-1c | Proposed |
-| T-3b | Rebuilds with cold parts: merges, `Apply`, `language.hydrate` and the 4 h re-read loading every cold part first; the partial-unit check; whole reads when parts can't all be made hot; pass 1 deciding "unchanged" from Names facts or the stub with `AllWhole`; `Known` only where it carries; `Apply` off the request path, queued per unit with its bound held back up front and dropped details recorded so no digest match passes them, waiting out builds and writes in flight, never merging into a queued write; `Hold` merging the held copy and pending details before it reads; with `detailFetch` taken before each get (per batch of 64 in pass 2, 0 for objects only listed), pending details held in `ObjectSearchService`, saved over its generation, newer-wins merging per object, with re-created objects told by the detail's creation time, dropped once saved, and a slower read's swap failing below `applied`; the details digest; the measurement of rebuilds that fall back to a whole read for room; requests with details loading Children; Ctrl+Shift+R's scoped refreshes with cold parts, SQL Server's and BigQuery's (K14); hydrate merging in memory into a `pendingPass2` dataset; whole-project marks (D13) with their own re-list set; whichever of T-3b and T-3c lands second turns eviction on | T-3a-2, G-1, G-2, G-3 | Proposed |
-| T-3c | Editor lookups: the slotless `Lookup` lane, for `language.lookup` and `language.hydrate`; hydrate un-recording `error` and `throttled` targets, and every target of a request that fails whole; `loading` and `wait` in all five places; the async lookup path; the renderer's waiting counter; `batchedJump`, `keepJumpCache`, `classifyLookupTargets` (checking `loading` first), `definition.ts`, BigQuery's preview drawer and `classifyQuerySourceHealth` handling `loading`; waiting hovers and lookups cancellable, ending foreground and pending at the cancel; jumps with details never waiting; SQL Server's preview drawers (`EditorLookup.OneSql`, `SqlLanguageService.resolveSuggestion`, `IntelliSensePopover`) loading Children and not caching `loading`; SQL Server completion, hover and diagnostics: the scope pre-pass naming databases and tiers, leases held while `Complete` and `Hover` run, hover's 8 s wait, completion's 300 ms wait then `incomplete`, one reservation for all cold tiers before any lease; waits outside `document.Serial` and the broker's `binding.Serial`, in a pre-pass the broker calls first, under a per-document token that close and refresh cancel in both, with leases taken only inside `Serial` after the version check; diagnostics leasing hot tiers lazily inside `Analyze`, treating cold tiers as not checkable, reporting `coldDatabases`, `coldCount` and the attach sequence, bounded in zod and C#, with `language.diagnostics`' own request type carrying `active`; the renderer clearing the connection's BigQuery and SQL Server `LookupCache`s and jump cache on `attached`, with `keepJumpCache` checking `cacheEpoch` at both call sites, loading only for the active tab, and re-running on `explorer.index.changed` only for a database they reported cold; `LookupDatabase` taking the collation flags from the stub, for all six `DottedI` readers; cross-database fuzzy jump over hot Names only; and `language.complete` and `language.hover` on the `Lookup` lane; hydrate waiting for cold loads within its budget | T-3a-2 | Proposed |
+| T-3a-1 | Accounting and admission, before any tier is evicted: `StringPool`'s `NamesRefs` and the names-cap total; per-tier structural charges; the ledger with its own lock and Interlocked recency stamps; the no-hold-and-wait rule and the one admission queue (interactive first, only the head takes what is freed, every release waking it, background never starved), with `StringPool`'s release into the head's reservation, and its lock below `StringPool.gate`; `TableLookup.BytesFor` in the requests' up-front reservations and a non-blocking take for diagnostics; resource definitions reserved before any gate; the names cap's overage recorded in `Put` (enforcing it needs tiers, so T-3a-2 does) | T-2, G-1 | Proposed |
+| T-3a-2 | The cache core: immutable, leased sibling tiers; split lookups; stubs with the kind mask, in `BigQueryLookup` and its jump, wave and has-object paths; eviction in strict least-recently-used order with recency across connections, leased tiers skipped, through T-3a-1's queue; leases released outside the store's gate; eviction behind an internal flag, off by default and on in this lane's tests, until T-3b and T-3c land; the names cap enforced after the gates are released; mark notices delivered off the gates; lowering the limit evicts; every unit whose disk copy is gone keeping what it holds, all evictable, a fully hot one announced once to a file made by a Clear, a key reset, a mode change or the first damaged-file replacement; the deleted-cold-part rule with its disk-room prediction, 10-minute limit and BigQuery's single-unit read coordinator; the 10-minute re-offer of refused fully hot units at their slot's version, with page-aware admission that never pushes out a held unit; part loads by generation; adopting newer generations; the listing outside "fully hot"; hydrated-only datasets evictable; `explorer.index.changed` in the five places, with its coalescing, bound and truncation, and the renderer un-recording evicted hydrated targets; Clear and epochs, with Clear's new confirmation dialog; resource sets kept across rebuilds and floors folded into the cache (K19), since both need eviction; the eviction bench over 5,000 small units, and the structure memory of two connections to one store scope for D17 | T-3a-1, T-1c | Proposed |
+| T-3b | Rebuilds with cold parts: merges, `Apply` (hydrate's details included) and the 4 h re-read loading every cold part first; the partial-unit check; whole reads when parts can't all be made hot; pass 1 deciding "unchanged" from Names facts or the stub with `AllWhole`; `Known` only where it carries; `Apply` off the request path, queued per unit with its bound held back up front and dropped details recorded so no digest match passes them, coalesced per dataset (2 s after the last detail, 10 s at most) with the pending set as an overlay `EditorLookup` and Properties read, run under the unit's write turn after its room is reserved, waiting out builds; `Hold` merging the held copy and pending details before it reads; with `detailFetch` taken before each get (per batch of 64 in pass 2, 0 for objects only listed), pending details held in `ObjectSearchService`, saved under the unit's turn on a copy at the slot's current version, newer-wins merging per object, with re-created objects told by the detail's creation time, dropped once saved, and a slower read merging below `applied`; the details digest; the measurement of rebuilds that fall back to a whole read for room; requests with details loading Children; Ctrl+Shift+R's scoped refreshes with cold parts, SQL Server's and BigQuery's (K14); hydrate's details going through the pending set and the `Apply` job; whole-project marks (D13) with their own re-list set; whichever of T-3b and T-3c lands second turns eviction on | T-3a-2, G-1, G-2, G-3 | Proposed |
+| T-3c | Editor lookups: the slotless `Lookup` lane, for `language.lookup`; hydrate un-recording `error` and `throttled` targets, and every target of a request that fails whole; `loading` and `wait` in all five places; the async lookup path; the renderer's waiting counter; `batchedJump`, `keepJumpCache`, `classifyLookupTargets` (checking `loading` first), `definition.ts`, BigQuery's preview drawer and `classifyQuerySourceHealth` handling `loading`; waiting hovers and lookups cancellable through an optional `requestId`, a `LanguageRequests` registry and `varia:language-cancel`, ending foreground and pending at the cancel; jumps with details never waiting; SQL Server's preview drawers (`EditorLookup.OneSql`, `SqlLanguageService.resolveSuggestion`, `IntelliSensePopover`) loading Children and not caching `loading`; SQL Server completion, hover and diagnostics: the scope pre-pass naming databases and tiers, leases held while `Complete` and `Hover` run, hover's 8 s wait, completion's 300 ms wait then `incomplete`, one reservation for all cold tiers before any lease; waits outside `document.Serial` and the broker's `binding.Serial`, in a pre-pass the broker calls first, before `binding.Foreground` counts the request, under a per-document token that close and refresh cancel in both, with leases taken only inside `Serial` after the version check; diagnostics leasing hot tiers lazily inside `Analyze`, treating cold tiers as not checkable, reporting `coldDatabases`, `coldCount` and the attach sequence, bounded in zod and C#, with `language.diagnostics`' own request type carrying `active`; the renderer clearing the connection's BigQuery and SQL Server `LookupCache`s and jump cache on `attached`, with `keepJumpCache` checking `cacheEpoch` at both call sites, loading only for the active tab, and re-running on `explorer.index.changed` only for a database they reported cold; `LookupDatabase` taking the collation flags from the stub, for all six `DottedI` readers; cross-database fuzzy jump over hot Names only; and `language.complete` and `language.hover` on the `Lookup` lane | T-3a-2 | Proposed |
 | T-4 | Reload by tier, BigQuery and SQL Server: every saved unit's names at connect under the cap, the rest when used (through T-3c), pass 2 sharing the allowance, and SQL Server's re-read of left-out definitions under the admission rule instead of `budget.Free >= NamesReserveBytes + loaded.Bytes` (`ObjectSearchService.SqlReload.cs:72`, `Freshness.cs:366`, `ObjectSearchService.cs:976`) | T-3b, T-3c | Proposed |
 | T-5 | Cold search: `explorer.search.more`, `explorer.search.close` and `surface` in all five places, `BothMethods` and `cancellableRequests`; live searches only for Search Objects tabs, capped, and closed by their tab through `explorer.search.close`; `explorer.search.more`'s 15 s deadline and the idle timer running only between calls; leases dropped after the hot phase; at most 2 scans; stub skips; short keyset slices pinned to the hot phase's generations; no hit twice, by the hot phase's whole rule; hits in stub-only units resolving their names from the unit's Names blocks in scratch, and column hits keeping their type from Children range 1; whole-block reads decrypted in place; the UTF-8 pre-filter on dot-free runs, with Children range 1 answering "maybe" for its parents' names, the whole run checked in pure-ASCII blocks and the case-partner split only elsewhere, `boundedInput` in scratch, and raw blocks bypassing it; the On disk group, its cap and All servers subgroups with scroll anchoring; hits that never move; patches; Ctrl+Q and the explorer box with their note and a full-query `open()` (D15); the 2 GiB and 5,000-unit benches; the results mock | T-3a-2 | Proposed |
 | T-6 | The disk as a use-driven cache in the product: the index line's left-out, disk-limit, store-held-elsewhere and store-damaged states; the Memory panel (`SqlService.ReportIndexMemory` reporting when memory shrinks, and `IndexMemoryReport` naming stubs, hot listings, leased evicted tiers, scratch and pending writes); Options wording; docs, CHANGELOG, guide impact, screenshots | T-3c, T-4, T-5 | Proposed |
@@ -1458,16 +1618,16 @@ come with screenshots for the owner, and T-5 and T-6 update a mock first.
 | --- | --- | --- |
 | D1 | Object names (not columns) always in memory with BigQuery's lean facts, capped at `min(limit / 2, what the other shares leave)` across all connections by recency, units past the cap searched on disk, SQL Server's listing as its own cold tier, and only table descriptions moved to Children? | Yes. Instant object search is the feature, `StringPool`'s `NamesRefs` makes the cap count names' texts exactly, and keeping the listing (up to 32 MiB a database) and descriptions out keeps 300k–500k objects inside the cap at the default limit. BigQuery's facts become a dense array in T-0, about 64 bytes an object instead of well over 100 with no GC references. T-0 measures bytes per object on the 300k database and on fake BigQuery projects before the cap is fixed. When a scope's names exceed the cap, startup orders its units before reading any names, so the cap's order holds without opening names only to evict them |
 | D2 | Cold names, children and definitions searched on disk, with hits streaming in under their own deadline (30 s by default, with Stop)? | Yes. Keeping all definitions in memory would leave little to tier, and the byte pre-filter keeps a 2 GiB scan inside the deadline without T-7's filters |
-| D3 | The disk limit stays hard, counted over stored, in-flight and pending-delete bytes and over the database's pages in use (B-tree slack and fragmentation included, the `-wal` file outside it and bounded at 32 MiB), with use kept in its own small table and removals left as tombstones with a cause, and the disk working as a cache driven by use: after units no connected source holds that are unused for 30 days, and other units no connected source holds, a save may push out a held unit unused for 10 minutes. A just-saved unit counts as used (a re-offer keeps its old `used_at`), so when everything was used in the last 10 minutes a save is refused and the index line suggests a larger limit. Pushed-out parts are read again only when used, and a refused unit keeps what it holds, all evictable? | Yes. Counting pages as well as payload keeps a 2 GiB limit near 2 GiB on disk, where payload alone can let random-key fragmentation and pending deletes take the file well past it. The disk never wedges, and churn follows use with no loop. A refused or pushed-out unit keeps what it holds, all evictable, and leaves a tombstone, so IntelliSense stays whole while memory allows, and a full disk never pins memory or lets an older read back in. Keep 2 GiB until T-0 gives bytes per object, then revisit in T-6 |
+| D3 | The disk limit stays hard, counted over stored, in-flight and pending-delete bytes and over the database's pages in use (B-tree slack and fragmentation included, the `-wal` file outside it, truncated to 32 MiB at idle checkpoints), with use kept in its own small table and removals left as hint rows, and the disk working as a cache driven by use: after units no connected source holds that are unused for 30 days, and other units no connected source holds, a save may push out a held unit unused for 10 minutes. A just-saved unit counts as used (a re-offer keeps its old `used_at`), so when everything was used in the last 10 minutes a save is refused and the index line suggests a larger limit. Pushed-out parts are read again only when used, and a refused unit keeps what it holds, all evictable? | Yes. Counting pages as well as payload keeps a 2 GiB limit near 2 GiB on disk, where payload alone can let random-key fragmentation and pending deletes take the file well past it. The disk never wedges, and churn follows use with no loop. A refused or pushed-out unit keeps what it holds, all evictable, and leaves a hint row, so IntelliSense stays whole while memory allows and a full disk never pins memory; the unit coordinator, in memory, keeps an older read from coming back in. Keep 2 GiB until T-0 gives bytes per object, then revisit in T-6 |
 | D4 | A build allowance of `min(limit / 4, 256 MiB)`, one read-alone unit at a time across the service, lookup arrays sized up front in the requests' own reservations (a non-blocking take otherwise), shared by readers that lend unused share, an interactive reserve of `min(32 MiB, limit / 8)`, scratch of `min(16 MiB, limit / 16)`, a unit that outgrows the allowance read alone with up to `min(limit / 2, limit` less the reserve, scratch, the pending-details hold-back, stubs, forced, unevictable memory, other connections' builds and queued writes`)`, its write reserved and its slot held until its write ends, and no streaming builder? | Yes, if T-1b's measurement of the 300k database fits; otherwise revisit before T-2. Lending share stops BigQuery's 32 readers aborting each other. Reservations that must evict wait in one queue, interactive first, and the scan scratch is held back like the reserve |
 | D5 | Hits found on disk shown as an **On disk** group below the hot hits (a subgroup per server under All servers), with an exact name match moved to the top only before the user has interacted? | Yes. Hits already shown never move, and selection follows `serverHitKey` |
-| D6 | Clear (and a new key, a mode change, or saving off) starts over: the backend sends `explorer.index.changed` (`invalidated`) before deleting anything, units that had cold parts, or were past the names cap, are dropped while fully hot ones stay searchable and are announced to the new file where one is made (not for saving off), and the renderer rebuilds each connected source as on a first connect, costing a first build's BigQuery calls, with the dialog saying so? | Yes. Clear is rare and deliberate. A key store that answers only on some launches, for a user who opted into clear text, flips the mode and rebuilds each time. The event is needed because only the renderer knows which projects to read |
-| D7 | The store's schema version 1 is the only saved format 0.10.0 ships, frozen at release rather than at T-1b: T-1b aims to hold everything the later lanes read (tiers, both Children ranges with block-local strings, per-block ownership, oversized and raw texts, generations, the sequence, tombstones, the kind mask, the details digest, the `filters` table), and a later pre-release lane may still bump it? | Yes. T-1b's review checks the schema against T-1c's, T-3a-2's, T-3b's and T-5's sections, but a column T-3b or T-5 finds it needs costs nothing before release, since development builds delete an incompatible store |
+| D6 | Clear (and a new key, a mode change, or saving off) starts over: the backend fences writes with its epoch, replaces the file, drops units that had cold parts or were past the names cap while fully hot ones stay searchable and are announced to the new file where one is made (not for saving off), and only then sends `explorer.index.changed` (`invalidated`), on which the renderer rebuilds each connected source as on a first connect, costing a first build's BigQuery calls, with the dialog saying so? | Yes. Clear is rare and deliberate. A key store that answers only on some launches, for a user who opted into clear text, flips the mode and rebuilds each time. The event is needed because only the renderer knows which projects to read |
+| D7 | The store's schema version 1 is the only saved format 0.10.0 ships, frozen at release rather than at T-1b: T-1b aims to hold everything the later lanes read (tiers, both Children ranges with block-local strings, per-block ownership, oversized and raw texts, generations, hint rows, the kind mask, the details digest, the `filters` table), and a later pre-release lane may still bump it? | Yes. T-1b's review checks the schema against T-1c's, T-3a-2's, T-3b's and T-5's sections, but a column T-3b or T-5 finds it needs costs nothing before release, since development builds delete an incompatible store |
 | D8 | Ctrl+Shift+R on SQL Server also checks the tab's database in the index, and BigQuery keeps `main`'s scoped refresh unchanged? | **Settled on `main`.** `RefreshLanguageIndexAsync` already does this for SQL Server (K14); T-3b only checks it with cold parts |
 | D9 | SQL Server 2016: test it on your machine, or accept it as untested beside containers for 2017–2022? | Containers for 2017–2022 now, and 2016 once on your machine before release |
 | D10 | **Index memory limit** keeps its name and 512 MiB default, with its minimum raised from 64 MiB to that default? | **Decided by the owner.** A saved value below 512 MiB is clamped to 512 MiB when read, not dropped to the default, and the description says the rest of the index stays on disk. At the minimum a build leaves hot lower tiers about 80 MiB beside a full names cap |
 | D11 | K8's server-scope permissions only where the session has a server scope: not on Azure SQL Database and not for contained users, with Azure SQL Database checked live once against one you provide? | Yes. Until then, Azure SQL Database and contained users are documented as checked at database scope only |
-| D12 | Every lane ships in 0.10.0, and the release waits for the last one? | Yes, as you asked, with G-1, G-2 and G-3 landed first, since T-2, T-3a-1 and T-3b build on their fixes. T-7 may turn out empty. G-4 and G-5 change no format or behaviour, so they are the only lanes that could slip to a patch release without harm, if you ever choose to. T-0 takes the layout out of T-1b, and T-3c covers SQL Server completion, hover and diagnostics. G-1, G-2 and G-3 change no saved format and fix freshness and correctness on their own, so they could also ship early in a 0.9 patch release; the target stays 0.10.0 unless you choose that |
+| D12 | Every lane ships in 0.10.0, and the release waits for the last one? | **Decided by the owner**: yes, G-1, G-2 and G-3 included rather than shipped early in a 0.9 patch, landed first, since T-2, T-3a-1 and T-3b build on their fixes. T-7 may turn out empty. G-4 and G-5 change no format or behaviour, so they are the only lanes that could slip to a patch release without harm, if you ever choose to. T-0 takes the layout out of T-1b, and T-3c covers SQL Server completion, hover and diagnostics. |
 | D13 | A BigQuery whole-project DDL mark stops deleting the project's saved datasets and reading every dataset whole, and re-lists each dataset instead, leaving what a listing can't see (`ALTER VIEW`, in-place `ALTER TABLE`, older date shards) to the background re-read's pace? | Yes. Today one unresolved script costs a whole project's details calls, hundreds of thousands on your project. It stays in T-3b, since it relies on the shared sequence and re-list marks |
 | D14 | SQLite with `synchronous=NORMAL` in WAL (no device flush on every commit), the counter reserved in ranges, and BigQuery's pass 1 kept out of the write queue only for pass 2's next window, with older pass-1 datasets flushed in batches? | Yes. The store is a cache that can be rebuilt: WAL with `NORMAL` never corrupts, and a power loss loses at most the last commits, which are read again once. T-2 records saves per second and how many datasets were written twice |
 | D15 | Only Search Objects tabs scan the disk. Ctrl+Q searches names in memory, and Object Explorer's box everything in memory under its filters, both with a note and a link carrying the full query whenever something relevant is on disk? | Yes. Those surfaces must stay instant, and the note says why a definition or column hit is only found in Search Objects |
