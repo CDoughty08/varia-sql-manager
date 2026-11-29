@@ -115,13 +115,18 @@ internal static class SearchFreshnessLiveChecks
                 check(cross.Error is null && service.Search.SqlStaleOf(connectionId).Contains(created), "DDL that names another database by three parts marks it: " + cross.Error);
                 await Check();
                 check(Found(marker + "_cross") == 1, "the next check reads the other database's new table");
-                var used = await sql("USE " + Bracket(created.ToUpperInvariant()) + "; CREATE TABLE dbo." + marker + "_used (id int); USE " + Bracket(database) + ";", database);
+                // Spelled in another case only where the server's names compare without case (its collation), as most do.
+                var collation = await sql("SELECT CONVERT(nvarchar(128), SERVERPROPERTY('Collation'));", "master");
+                var insensitive = collation.Error is null && collation.Sets is [[[string name, ..], ..], ..] && name.Contains("_CI", StringComparison.OrdinalIgnoreCase);
+                var spelled = insensitive ? created.ToUpperInvariant() : created;
+                check(!insensitive || spelled != created, "the scratch name has letters a case change alters");
+                var used = await sql("USE " + Bracket(spelled) + "; CREATE TABLE dbo." + marker + "_used (id int); USE " + Bracket(database) + ";", database);
                 var stale = service.Search.SqlStaleOf(connectionId);
                 check(used.Error is null && stale.Contains(created) && !stale.Contains(database),
                     "DDL after an intermediate USE marks that database by its listed name, matched without case, and not the one the script began and ended in: " + used.Error);
                 await Check();
                 check(Found(marker + "_used") == 1, "the next check reads the table created after the USE");
-                await Check(database.ToUpperInvariant());
+                await Check(insensitive ? database.ToUpperInvariant() : database);
                 check(outcomes.GetValueOrDefault(database) == "kept", "Refresh of a database spelled in another case checks the listed database (" + outcomes.GetValueOrDefault(database) + ")");
             }
             finally

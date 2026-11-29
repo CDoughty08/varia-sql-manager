@@ -7,7 +7,13 @@ namespace Varia.Backend.Search;
 /// <param name="Unread">Too long to scan: nothing but <paramref name="Changes"/> is known.</param>
 /// <param name="FromStart">It may have changed objects in the database it began in while that was unknown (no start database was given).</param>
 /// <param name="Ended">The database the scan followed it to by its last <c>USE</c> (the start database when it has none).</param>
-internal sealed record ScriptChanges(bool Changes, IReadOnlyCollection<string> Databases, bool Server, bool Unread, bool FromStart, string? Ended);
+/// <param name="Everywhere">It may have changed a database it names in no way the scan can read (<c>RESTORE DATABASE @name</c>,
+/// <c>sp_attach_db</c>): every database is marked.</param>
+internal sealed record ScriptChanges(bool Changes, IReadOnlyCollection<string> Databases, bool Server, bool Unread, bool FromStart, string? Ended, bool Everywhere = false);
+
+/// <summary>What a script marks stale (<see cref="TsqlChanges.Marks"/>): databases by name (null: the server's own objects), and
+/// every database the index holds or listed when <paramref name="Everywhere"/>.</summary>
+internal sealed record ScriptMarks(IReadOnlyList<string?> Databases, bool Everywhere);
 
 /// <summary>
 /// Whether a T-SQL script a query tab ran may have changed what the Search Objects index lists, and where (docs/object-search.md,
@@ -40,7 +46,14 @@ internal static class TsqlChanges
 
     /// <summary>What follows CREATE DATABASE, ALTER DATABASE or DROP DATABASE in DDL of an object in the current database rather than
     /// of a database (DATABASE SCOPED CREDENTIAL, DATABASE AUDIT SPECIFICATION, DATABASE ENCRYPTION KEY).</summary>
-    private static readonly HashSet<string> InDatabase = new(StringComparer.OrdinalIgnoreCase) { "SCOPED", "AUDIT", "ENCRYPTION" };
+    private static readonly Dictionary<string, string[]> InDatabase = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["SCOPED"] = ["CREDENTIAL", "CONFIGURATION"], ["AUDIT"] = ["SPECIFICATION"], ["ENCRYPTION"] = ["KEY"],
+    };
+
+    /// <summary>System procedures that attach a database under a name in a string the scan does not read: the database may be one
+    /// listed under that name already (detached and attached again), so every database is marked.</summary>
+    private static readonly HashSet<string> AttachProcedures = new(StringComparer.OrdinalIgnoreCase) { "sp_attach_db", "sp_attach_single_file_db" };
 
     /// <summary>System procedures that change the server's own objects (logins, server roles, linked servers, backup devices) or its
     /// databases (attach, detach, rename), and SQL Server Agent's (in msdb, read with the server's).</summary>
@@ -69,7 +82,7 @@ internal static class TsqlChanges
 
     /// <summary>What a script that began in <paramref name="started"/> and ended in <paramref name="ended"/> marks stale (null in the
     /// list: the server's own objects), or null when it may have changed nothing.</summary>
-    public static List<string?>? Marks(string sql, string? started, string? ended)
+    public static ScriptMarks? Marks(string sql, string? started, string? ended)
     {
         var changes = Scan(sql, started);
         if (!changes.Changes) return null;
@@ -85,7 +98,7 @@ internal static class TsqlChanges
         // unknown: the database it ended in is marked too.
         if (ended is { Length: > 0 } && (changes.Unread || changes.FromStart || !string.Equals(ended, changes.Ended, StringComparison.OrdinalIgnoreCase)))
             marks.Add(ended);
-        return [.. marks.Distinct(StringComparer.Ordinal)];
+        return new([.. marks.Distinct(StringComparer.Ordinal)], changes.Everywhere);
     }
 
     public static ScriptChanges Scan(string sql, string? started)
@@ -93,13 +106,13 @@ internal static class TsqlChanges
         if (sql.Length > MostChars) return new(true, [], false, true, false, started);
         var scan = new Scanner(sql, started);
         scan.Run();
-        return new(scan.Changes, scan.Databases, scan.Server, false, scan.FromStart, scan.Current);
+        return new(scan.Changes, scan.Databases, scan.Server, false, scan.FromStart, scan.Current, scan.Everywhere);
     }
 
     private enum Kind { End, Word, Quoted, Text, Number, Dot, Semicolon, Other }
 
-    /// <summary>One token: a word (its text), a quoted or bracketed identifier (its name, undoubled), a string, a number, a dot, a
-    /// semicolon or another character.</summary>
+    /// <summary>One token: a word (its text), a quoted or bracketed identifier (its name, undoubled), a string (its text when short,
+    /// for sp_rename's object type), a number, a dot, a semicolon or another character.</summary>
     private readonly record struct Token(Kind Kind, string? Text = null, char Char = '\0')
     {
         public bool IsName => Kind is Kind.Word or Kind.Quoted;
@@ -111,7 +124,12 @@ internal static class TsqlChanges
         private int at;
         private readonly List<Token> ahead = [];
         private readonly HashSet<string> databases = new(StringComparer.Ordinal);
-        public bool Changes, Server, FromStart;
+        public bool Changes, Server, FromStart, Everywhere;
+        // The batch the scan is in (GO starts the next), the batch of the last USE and the database current before it: a USE that
+        // failed ends only its own batch, so DDL in a later batch may have run where the script was before it.
+        private int batch, useBatch;
+        private string? beforeUse;
+        private bool switched;
         public string? Current = started is { Length: > 0 } ? started : null;
         public IReadOnlyCollection<string> Databases => databases;
 
@@ -121,19 +139,27 @@ internal static class TsqlChanges
             // marks its database.
             var changing = false;
             var intoPending = false;
+            // sp_rename in this statement: its 'DATABASE' object type renames a database, which is the server's.
+            var renaming = false;
             string? previous = null;
             while (true)
             {
                 var token = Take();
                 if (token.Kind == Kind.End) return;
-                if (token.Kind == Kind.Semicolon) { changing = false; intoPending = false; previous = null; continue; }
-                if (!token.IsName) { intoPending = false; previous = null; continue; }
+                if (token.Kind == Kind.Semicolon) { changing = false; intoPending = false; renaming = false; previous = null; continue; }
+                if (!token.IsName)
+                {
+                    if (renaming && token.Kind == Kind.Text && string.Equals(token.Text, "DATABASE", StringComparison.OrdinalIgnoreCase)) Server = true;
+                    intoPending = false;
+                    previous = null;
+                    continue;
+                }
                 var parts = Parts(token);
                 var last = parts[^1];
                 var single = parts.Count == 1;
                 var word = single && token.Kind == Kind.Word ? token.Text! : null;
-                if (word is not null && word.Equals("GO", StringComparison.OrdinalIgnoreCase)) { changing = false; intoPending = false; previous = null; continue; }
-                if (word is not null && word.Equals("USE", StringComparison.OrdinalIgnoreCase) && Use()) { changing = false; intoPending = false; previous = null; continue; }
+                if (word is not null && word.Equals("GO", StringComparison.OrdinalIgnoreCase)) { batch++; changing = false; intoPending = false; renaming = false; previous = null; continue; }
+                if (word is not null && word.Equals("USE", StringComparison.OrdinalIgnoreCase) && Use()) { changing = false; intoPending = false; renaming = false; previous = null; continue; }
                 var change = false;
                 if (intoPending)
                 {
@@ -157,10 +183,13 @@ internal static class TsqlChanges
                 // A procedure call: a bare sp_ or xp_ name, or the last part of a longer one.
                 var procedure = last is { Length: > 3 } && (token.Kind == Kind.Word || !single)
                     && (last.StartsWith("sp_", StringComparison.OrdinalIgnoreCase) || last.StartsWith("xp_", StringComparison.OrdinalIgnoreCase));
-                if (procedure)
+                if (procedure) change = true;
+                // A server procedure, bracketed bare names (EXEC [sp_addlogin]) included.
+                if ((procedure || changing && single) && last.Length > 3)
                 {
-                    change = true;
                     if (ServerProcedures.Contains(last)) Server = true;
+                    if (AttachProcedures.Contains(last)) Everywhere = true;
+                    if (last.Equals("sp_rename", StringComparison.OrdinalIgnoreCase)) renaming = true;
                 }
                 if (word is not null && word.Equals("ALL", StringComparison.OrdinalIgnoreCase) && Peek(0).Is("SERVER") && (changing || change)) Server = true;
                 if (change)
@@ -189,7 +218,13 @@ internal static class TsqlChanges
                 return false;
             Take();
             if (Peek(0).Kind == Kind.Dot) return false;
-            Current = name.Text is { Length: > 0 and <= NameChars } text ? text : Current;
+            if (name.Text is { Length: > 0 and <= NameChars } text)
+            {
+                if (!switched || useBatch != batch) beforeUse = Current;
+                switched = true;
+                useBatch = batch;
+                Current = text;
+            }
             return true;
         }
 
@@ -198,7 +233,8 @@ internal static class TsqlChanges
         private void ObjectDdl()
         {
             var next = Peek(0);
-            if (next.Is("DATABASE") && !(Peek(1).Kind == Kind.Word && InDatabase.Contains(Peek(1).Text!)))
+            // DATABASE SCOPED CREDENTIAL and the like only when the word after confirms it: a database may be named Audit.
+            if (next.Is("DATABASE") && !(Peek(1).Kind == Kind.Word && InDatabase.TryGetValue(Peek(1).Text!, out var then) && then.Any(Peek(2).Is)))
             {
                 Take();
                 DatabaseNames();
@@ -218,6 +254,8 @@ internal static class TsqlChanges
                 if (!name.IsName || Peek(1).Kind == Kind.Dot) return;
                 Take();
                 if (name.Kind == Kind.Word && name.Is("CURRENT")) MarkCurrent();
+                // RESTORE DATABASE @name: which database is not in the text.
+                else if (name.Kind == Kind.Word && name.Text![0] == '@') { Changes = true; Everywhere = true; }
                 else Mark(name.Text!);
                 if (Peek(0) is not { Kind: Kind.Other, Char: ',' }) return;
                 Take();
@@ -227,8 +265,15 @@ internal static class TsqlChanges
         private void MarkCurrent()
         {
             Changes = true;
-            if (Current is null) FromStart = true;
-            else databases.Add(Current);
+            Add(Current);
+            // The USE was in an earlier batch, which a failed USE ends alone: the DDL may have run where the script was before it.
+            if (switched && useBatch < batch) Add(beforeUse);
+        }
+
+        private void Add(string? database)
+        {
+            if (database is null) FromStart = true;
+            else databases.Add(database);
         }
 
         private void Mark(string database)
@@ -307,7 +352,7 @@ internal static class TsqlChanges
                     }
                     var end = Math.Min(at, n);
                     at = Math.Min(at + 1, n);
-                    if (c == '\'') return new(Kind.Text);
+                    if (c == '\'') return new(Kind.Text, end - start <= 16 && !doubled ? sql[start..end] : null);
                     // Only a name a database could have is kept whole; a longer one is a name all the same.
                     var text = end - start > NameChars * 2 ? "" : sql[start..end];
                     if (doubled) text = text.Replace(new string(close, 2), close.ToString(), StringComparison.Ordinal);
@@ -319,9 +364,21 @@ internal static class TsqlChanges
                     while (at < n && (char.IsLetterOrDigit(sql[at]) || sql[at] is '_' or '@' or '#' or '$')) at++;
                     return new(Kind.Word, sql[start..at]);
                 }
-                if (char.IsDigit(c))
+                if (char.IsAsciiDigit(c))
                 {
-                    while (at < n && (char.IsLetterOrDigit(sql[at]) || sql[at] == '.')) at++;
+                    // Digits, a decimal point and an exponent, or a 0x binary: a keyword may follow with no space (1DROP).
+                    if (c == '0' && at + 1 < n && sql[at + 1] is 'x' or 'X')
+                    {
+                        at += 2;
+                        while (at < n && char.IsAsciiHexDigit(sql[at])) at++;
+                        return new(Kind.Number);
+                    }
+                    while (at < n && (char.IsAsciiDigit(sql[at]) || sql[at] == '.')) at++;
+                    if (at + 1 < n && sql[at] is 'e' or 'E' && (char.IsAsciiDigit(sql[at + 1]) || sql[at + 1] is '+' or '-' && at + 2 < n && char.IsAsciiDigit(sql[at + 2])))
+                    {
+                        at += 2;
+                        while (at < n && char.IsAsciiDigit(sql[at])) at++;
+                    }
                     return new(Kind.Number);
                 }
                 at++;

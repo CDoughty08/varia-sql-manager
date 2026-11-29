@@ -90,7 +90,8 @@ internal static class FreshnessChecks
     /// <summary>Where a script's changes are marked (<see cref="TsqlChanges.Marks"/>): "(server)" is the server's own objects.</summary>
     private static void ScriptMarks(Action<bool, string> check)
     {
-        static string Of(List<string?>? marks) => marks is null ? "none" : string.Join(",", marks.Select(mark => mark ?? "(server)").Order(StringComparer.Ordinal));
+        static string Of(ScriptMarks? marks) => marks is null ? "none"
+            : string.Join(",", marks.Databases.Select(mark => mark ?? "(server)").Concat(marks.Everywhere ? ["*"] : []).Order(StringComparer.Ordinal));
         void Expect(string sql, string expected, string name, string? started = "Sales", string? ended = "Sales")
         {
             var got = Of(TsqlChanges.Marks(sql, started, ended));
@@ -140,7 +141,25 @@ internal static class FreshnessChecks
         Expect("DROP TABLE t; SELECT * FROM Ops.dbo.x", "Sales", "a semicolon ends the statement that changes objects");
         Expect("CREATE TABLE t (id int)\nGO\nSELECT * FROM Ops.dbo.x", "Sales", "GO ends it too");
         Expect("CREATE TABLE t (id int)", "Sales", "a script that began somewhere unknown marks where it ended", started: null);
-        Expect(new string(' ', TsqlChanges.MostChars + 1), "(server)|Ops|Sales", "a script too long to scan marks where it began and ended, and the server's own objects", ended: "Ops");
+        Expect("EXEC sp_rename N'Ops', N'Ops2', N'DATABASE'", "(server)|Sales", "sp_rename of a database marks the server's own objects");
+        Expect("EXEC sp_rename @objname = N'dbo.t', @newname = N'u', @objtype = 'OBJECT'", "Sales", "sp_rename of an object does not");
+        Expect("SELECT 1DROP TABLE t", "Sales", "a keyword right after a number is still read");
+        Expect("SELECT 0x1F, 1.5e+3, 2. FROM t", "none", "numbers, binary and exponents are not words");
+        Expect("EXEC [sp_addlinkedserver] N'Lnk'", "(server)|Sales", "a bracketed bare server procedure marks the server's own objects");
+        Expect("DROP DATABASE Audit", "(server)|Audit|Sales", "a database named Audit is a database");
+        Expect("CREATE DATABASE AUDIT SPECIFICATION s FOR SERVER AUDIT a", "Sales", "DATABASE AUDIT SPECIFICATION is the current database's object");
+        Expect("CREATE DATABASE ENCRYPTION KEY WITH ALGORITHM = AES_256 ENCRYPTION BY SERVER CERTIFICATE c", "Sales", "DATABASE ENCRYPTION KEY likewise");
+        Expect("ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = 1", "Sales", "DATABASE SCOPED CONFIGURATION likewise");
+        Expect("DECLARE @db sysname = N'Ops'; RESTORE DATABASE @db FROM DISK = N'x.bak' WITH REPLACE", "(server)|*|Sales", "RESTORE DATABASE @name marks every database");
+        Expect("EXEC sp_attach_db N'Ops', N'x.mdf'", "(server)|*|Sales", "attaching a database marks every database (it may be listed under that name already)");
+        Expect("RESTORE LOG Ops FROM DISK = N'x.trn'", "(server)|Ops|Sales", "RESTORE LOG marks the database");
+        Expect("DBCC CLONEDATABASE (Sales, Sales_c)", "(server)|Sales", "DBCC CLONEDATABASE marks the server's own objects");
+        Expect("SELECT 1 OPTION (USE PLAN N'<x/>'); CREATE TABLE t (id int)", "Sales", "USE PLAN is a query hint, not a USE");
+        Expect("CREATE CREDENTIAL c WITH IDENTITY = 'x'", "(server)|Sales", "a credential is the server's own object");
+        Expect("CREATE SERVER AUDIT a TO APPLICATION_LOG", "(server)|Sales", "a server audit is the server's own object");
+        Expect("USE OPS; CREATE TABLE t (id int)", "OPS", "an end database spelled otherwise than the USE is the same database", ended: "Ops");
+        Expect("USE Ops\nGO\nCREATE TABLE t (id int)\nGO\nUSE Sales", "Ops|Sales", "DDL in a batch after the USE's marks where the script was before it too (a failed USE ends only its batch)");
+        Expect(new string(' ', TsqlChanges.MostChars + 1),"(server)|Ops|Sales", "a script too long to scan marks where it began and ended, and the server's own objects", ended: "Ops");
     }
 
     // ---- SQL Server stale marks ----
@@ -177,6 +196,21 @@ internal static class FreshnessChecks
         cased.MarkSqlStaleIn(other, ["OPS", "Nowhere"]);
         check(cased.SqlStaleOf(other).Order(StringComparer.Ordinal).SequenceEqual(["Ops", "Sales", "ops"]),
             "a name matched without case marks both names that differ only by case (a case-sensitive server), and one that matches none keeps no mark");
+
+        using var listedOnly = new ObjectSearchService(new ProfileHost());
+        var third = Guid.NewGuid().ToString();
+        listedOnly.Held(third).Put(Read("Sales"));
+        listedOnly.CompleteSimulatedListing(third, ["Sales", "Archive"]);
+        listedOnly.MarkSqlStale(third, "ARCHIVE");
+        check(listedOnly.SqlStaleOf(third) is ["Archive"], "a database listed but not held is matched without case too");
+        listedOnly.MarkSqlStaleIn(third, [], everywhere: true);
+        check(listedOnly.SqlStaleOf(third).Order(StringComparer.Ordinal).SequenceEqual([ObjectSearchService.ServerScope, "Archive", "Sales"]),
+            "a script that changed a database it does not name readably marks every database held or listed, and the server's own objects");
+
+        string[] names = ["Sales", "ops", "Ops", "New"];
+        check(ObjectSearchService.CheckList(names, ["SALES", "OPS", "Gone"], name => name == "New").SequenceEqual(["Sales", "ops", "Ops", "New"])
+            && ObjectSearchService.CheckList(names, ["Ops"], _ => false).SequenceEqual(["Ops"]),
+            "a check reads a target the list names only in another case as each name it matches, an exact target as itself, and each new database");
     }
 
     private static void Skips(Action<bool, string> check)

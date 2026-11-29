@@ -60,14 +60,20 @@ internal sealed partial class ObjectSearchService
     /// <see cref="MarkSqlStale(string, string?)"/> for several databases at once, under one turn of the gate. A name the index neither
     /// holds nor listed exactly is matched without case (a script's <c>USE sales</c> for <c>Sales</c>), marking every held or listed
     /// name it matches (two that differ only by case, on a case-sensitive server); one that matches none keeps no mark, which no
-    /// check would ever spend.
+    /// check would ever spend. <paramref name="everywhere"/> marks every database the index holds or listed, and the server's own
+    /// objects (a script that changed a database it does not name readably).
     /// </summary>
-    public void MarkSqlStaleIn(string connectionId, IEnumerable<string?> databases)
+    public void MarkSqlStaleIn(string connectionId, IEnumerable<string?> databases, bool everywhere = false)
     {
         if (!states.TryGetValue(connectionId, out var state)) return;
         lock (state.Gate)
         {
             if (state.BigQuery) return;
+            if (everywhere)
+            {
+                MarkLocked(state, ServerScope);
+                foreach (var name in KnownNamesLocked(state)) MarkLocked(state, name);
+            }
             ILookup<string, string>? known = null;
             foreach (var database in databases)
             {
@@ -80,6 +86,19 @@ internal sealed partial class ObjectSearchService
                 }
             }
         }
+    }
+
+    /// <summary>The databases a check reads, in list order: each target the list names, and each new one (<paramref name="isNew"/>).
+    /// A target the list names only without case (a Refresh of a database spelled otherwise) is each name it matches.</summary>
+    internal static List<string> CheckList(IReadOnlyList<string> names, IEnumerable<string> targets, Func<string, bool> isNew)
+    {
+        var listed = names.ToHashSet(StringComparer.Ordinal);
+        ILookup<string, string>? folded = null;
+        var resolved = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var target in targets)
+            if (listed.Contains(target)) resolved.Add(target);
+            else resolved.UnionWith((folded ??= names.ToLookup(name => name, StringComparer.OrdinalIgnoreCase))[target]);
+        return [.. names.Where(name => resolved.Contains(name) || isNew(name))];
     }
 
     /// <summary>Under Gate: the SQL Server database names the index holds or listed, each once.</summary>
@@ -269,13 +288,7 @@ internal sealed partial class ObjectSearchService
             {
                 if (!Current()) throw new OperationCanceledException(source.Token);
                 // New since the last full build: read whole, as a full build would. Gone: dropped, with their marks.
-                // A target the list names only without case (a Refresh of a database spelled otherwise) is each name it matches.
-                var folded = names.ToLookup(name => name, StringComparer.OrdinalIgnoreCase);
-                var resolved = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var target in targets)
-                    if (listed.Contains(target)) resolved.Add(target);
-                    else resolved.UnionWith(folded[target]);
-                databases = [.. names.Where(name => resolved.Contains(name) || !state.Listed.Contains(name) && state.Index.Get(name) is null)];
+                databases = CheckList(names, targets, name => !state.Listed.Contains(name) && state.Index.Get(name) is null);
                 foreach (var gone in targets.Where(name => name.Length > 0 && !listed.Contains(name)))
                 {
                     state.SqlStale.Remove(gone);

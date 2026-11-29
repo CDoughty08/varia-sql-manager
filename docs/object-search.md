@@ -448,13 +448,15 @@ and BigQuery's background re-read is scheduled by the backend.
   `USE`'s; a `USE` alone marks nothing), each database a three-part name in such a statement names (`OtherDb.dbo.T`,
   `OtherDb..T`; never a four-part linked-server name), and each a procedure call names (`OtherDb.dbo.sp_rename`, the
   extended-property procedures, and `OtherDb.sys.sp_executesql`, whose text runs there whatever it says). Database DDL
-  (`CREATE`, `ALTER`, `DROP`, `RESTORE DATABASE`) marks the database it names and the server's own objects, so the
-  next check lists the databases again; DDL of the server's own objects (logins, server roles and audits, endpoints,
-  credentials, server triggers) and the procedures for linked servers, logins and Agent mark the server's own objects
-  and Agent's. Bracketed and quoted names are names (`[My.Db].dbo.T` names `My.Db`, `[a]]b]` is `a]b`), and a name the
-  index holds only in another case is matched without case (both, if two differ only by case). The database the session
-  ended in is marked too when the scan did not follow it there, and a script over a million characters marks where it
-  started and ended and the server's own objects. Object actions and Table Designer mark their object's database; an
+  (`CREATE`, `ALTER`, `DROP`, `RESTORE DATABASE`, `sp_rename` with `'DATABASE'`) marks the database it names and the
+  server's own objects, so the next check lists the databases again; one whose database is not in the text
+  (`RESTORE DATABASE @name`, `sp_attach_db`) marks every database. DDL of the server's own objects (logins, server roles
+  and audits, endpoints, credentials, server triggers) and the procedures for linked servers, logins and Agent mark the
+  server's own objects and Agent's. Bracketed and quoted names are names (`[My.Db].dbo.T` names `My.Db`, `[a]]b]` is
+  `a]b`), and a name the index holds or listed only in another case is matched without case (both, if two differ only
+  by case). DDL in a batch after a `USE`'s also marks where the script was before it (a `USE` that fails ends only its
+  own batch), the database the session ended in is marked too when the scan did not follow it there, and a script over
+  a million characters marks where it started and ended and the server's own objects. Object actions and Table Designer mark their object's database; an
   action on a database marks it and the server's own objects. A mark is free: nothing is read until the index is next
   used. A script that only reads or writes rows marks nothing.
 - **Check on use.** A search that uses a unit last checked more than 15 minutes ago (SQL Server) or an hour ago

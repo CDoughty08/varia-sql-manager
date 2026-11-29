@@ -726,7 +726,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     private void MarkIndexStale(string connectionId, string sql, string? started, string? ended)
     {
-        if (TsqlChanges.Marks(sql, started, ended) is { } marks) search.MarkSqlStaleIn(connectionId, marks);
+        if (TsqlChanges.Marks(sql, started, ended) is { } marks) search.MarkSqlStaleIn(connectionId, marks.Databases, marks.Everywhere);
     }
 
     /// <summary>explorer.index for SQL Server: BigQuery's refresh options are refused.</summary>
