@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { createPortal } from 'react-dom'
 import ServerDropLayer, { bindServerDrop } from './ServerDropLayer'
 import { DockviewReact, positionToDirection, themeDark, themeLight, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type IDockviewHeaderActionsProps, type IDockviewPanel, type IDockviewPanelHeaderProps, type IDockviewPanelProps, type IWatermarkPanelProps, type Position, type SerializedDockview } from 'dockview-react'
-import { captureEditorGroups, editorGroupLimits, parseWindowGroupId, remapEditorGroups, restoreEditorGroups, windowGroupId, type EditorFloatingGroup, type EditorGroupNode, type EditorGroupsLayout, type EditorTabRows } from '../../../shared/editor-groups'
+import { captureEditorGroups, editorGroupLimits, layoutViews, parseWindowGroupId, restoreEditorLayout, windowGroupId, type EditorGroupNode, type EditorGroupsLayout, type EditorPopoutBounds, type EditorPopoutWindow, type EditorTabRows, type RestoredEditorWindow } from '../../../shared/editor-groups'
 import { editorPopoutLimits } from '../../../shared/popouts'
 import { environmentPreset, environmentTag } from '../../../shared/environments'
 import { connectionPresets } from '../../../shared/theme/connection-colors'
@@ -90,11 +90,25 @@ export interface QueryPopoutRecord {
   readonly window: Window
   readonly root: HTMLElement
   readonly status: EditorStatusService
-  bounds: { x: number; y: number; width: number; height: number }
-  /** Documents waiting for the popout's `<DockviewReact onReady>` to fire on the next React commit. */
-  pendingInit?: { readonly documents: readonly string[]; readonly active?: string }
+  bounds: EditorPopoutBounds
+  /** Documents (and optional full split-tree JSON for Hot Exit restore) waiting for `<DockviewReact onReady>`. */
+  pendingInit?: { readonly documents: readonly string[]; readonly active?: string; readonly layout?: SerializedDockview }
+  /** Suppresses synthetic OS focus on restored non-active popouts so they do not steal activeId at startup. */
+  suppressInitialFocus?: boolean
+  /** When true, synthetic OS focus on this restored popout hands OS focus back to Main Window. */
+  refocusMainOnInitialFocus?: boolean
   title(value: string): void
   dispose(): void
+}
+
+interface FrozenPopoutSnapshot {
+  readonly id: string
+  readonly layout?: SerializedDockview
+  readonly tabRows: ReadonlyMap<string, EditorTabRows>
+  readonly documents: readonly string[]
+  readonly active?: string
+  readonly bounds: EditorPopoutBounds
+  closedDuringClose: boolean
 }
 
 interface PaneRuntime {
@@ -592,6 +606,8 @@ export class EditorAreaController implements EditorGroupHost {
   private readonly workbenchDisposables: { dispose(): void }[] = []
   private reconciling = false
   private restoringLayout = false
+  private closing = false
+  private frozenPopouts: FrozenPopoutSnapshot[] = []
   private unloading = false
   private disposed = false
   private globalStatus?: { editor: QueryEditorInstance['instance']; binding: { dispose(): void } }
@@ -653,7 +669,11 @@ export class EditorAreaController implements EditorGroupHost {
   private totalGroupCount(): number {
     let total = 0
     for (const pane of this.panes.values()) total += pane.api.groups.length
-    for (const record of this.popouts) if (!this.panes.has(record.id)) total += 1
+    for (const record of this.popouts) {
+      if (!this.panes.has(record.id)) {
+        total += record.pendingInit?.layout ? Math.max(1, groupsOf(record.pendingInit.layout, record.id).length) : 1
+      }
+    }
     return total
   }
 
@@ -696,7 +716,11 @@ export class EditorAreaController implements EditorGroupHost {
     // Main Window also hosts Results, Object Explorer and Menubar, so clicking Main must NOT switch activeId away from a popout.
     const onWindowFocus = () => {
       if (this.disposed || this.reconciling) return
-      if (windowId) this.activateWindow(windowId)
+      if (windowId) {
+        const record = this.popoutById(windowId)
+        if (record?.suppressInitialFocus) return
+        this.activateWindow(windowId)
+      }
     }
     if (windowId) view?.addEventListener('focus', onWindowFocus)
     const windowName = windowId ? this.popoutById(windowId)?.name ?? '' : 'main'
@@ -839,14 +863,33 @@ export class EditorAreaController implements EditorGroupHost {
       const docs = documents.getSnapshot().documents
       const byId = new Map(docs.map(doc => [doc.id, doc]))
       this.reconciling = true
+      this.restoringLayout = !!init.layout
       try {
+        if (init.layout) {
+          try {
+            api.fromJSON(init.layout, { reuseExistingPanels: true })
+            for (const panel of api.panels) this.guard(panel)
+          } catch {
+            // Fall back to flat group placement if the restored split JSON is rejected.
+            for (const docId of init.documents) {
+              const doc = byId.get(docId)
+              if (!doc || this.ownerOf(docId) !== windowId || api.getPanel(docId)) continue
+              this.addToPane(pane, docId, doc.name, docId !== init.active)
+            }
+          }
+        }
+        this.restoringLayout = false
         for (const docId of init.documents) {
           const doc = byId.get(docId)
           if (!doc || this.ownerOf(docId) !== windowId || api.getPanel(docId)) continue
           this.addToPane(pane, docId, doc.name, docId !== init.active)
         }
+        for (const panel of [...api.panels]) {
+          if (!byId.has(panel.id) || this.ownerOf(panel.id) !== windowId) api.removePanel(panel)
+        }
         if (init.active && api.getPanel(init.active)) api.getPanel(init.active)?.api.setActive()
-      } finally { this.reconciling = false }
+      } finally { this.restoringLayout = false; this.reconciling = false }
+      for (const group of [...pane.editors.keys()]) if (!api.groups.some(item => item.id === group)) this.dropEditor(pane, group)
       this.keepPinsFirst(pane)
     }
     this.reconcile()
@@ -888,7 +931,7 @@ export class EditorAreaController implements EditorGroupHost {
   }
 
   /** Brings every open pane's panels in line with `DocumentService`: new/closed documents, titles, and active tab. */
-  private reconcile(): void {
+  private reconcile(defaultToMain = false): void {
     if (this.disposed || this.reconciling) return
     const mainPane = this.paneFor(undefined)
     if (!mainPane) return
@@ -899,8 +942,9 @@ export class EditorAreaController implements EditorGroupHost {
     let customOpenedFromPopout = false
 
     // Forget ownership for closed documents and assign ownership for brand-new documents.
+    const isClosedDuringClose = (winId: string) => this.closing && this.frozenPopouts.some(item => item.id === winId && item.closedDuringClose)
     for (const [docId, winId] of [...this.owners]) {
-      if (!open.has(docId) || !this.popoutById(winId)) this.owners.delete(docId)
+      if (!open.has(docId) || (!this.popoutById(winId) && !isClosedDuringClose(winId))) this.owners.delete(docId)
     }
     const pendingGroupByDoc = new Map<string, string>()
     for (const doc of list) {
@@ -908,12 +952,12 @@ export class EditorAreaController implements EditorGroupHost {
       if (existingOwner) continue
       const inMain = !!mainPane.api.getPanel(doc.id)
       if (inMain) continue
-      const route = this.routeNewDocument(doc)
+      const route = defaultToMain ? {} : this.routeNewDocument(doc)
       if (route.windowId) {
         this.owners.set(doc.id, route.windowId)
         const rec = this.popoutById(route.windowId)
         if (rec?.pendingInit && !rec.pendingInit.documents.includes(doc.id)) {
-          rec.pendingInit = { documents: [...rec.pendingInit.documents, doc.id], active: doc.id === activeId ? doc.id : rec.pendingInit.active }
+          rec.pendingInit = { ...rec.pendingInit, documents: [...rec.pendingInit.documents, doc.id], active: doc.id === activeId ? doc.id : rec.pendingInit.active }
         }
       } else if (isCustomKind(documentKind(doc)) && windows.active() !== window) {
         customOpenedFromPopout = true
@@ -947,7 +991,7 @@ export class EditorAreaController implements EditorGroupHost {
       if (record.pendingInit) {
         const remaining = record.pendingInit.documents.filter(id => open.has(id) && this.ownerOf(id) === record.id)
         record.pendingInit = remaining.length
-          ? { documents: remaining, active: record.pendingInit.active && remaining.includes(record.pendingInit.active) ? record.pendingInit.active : remaining[0] }
+          ? { ...record.pendingInit, documents: remaining, active: record.pendingInit.active && remaining.includes(record.pendingInit.active) ? record.pendingInit.active : remaining[0] }
           : undefined
       }
       const hasOwned = list.some(doc => this.ownerOf(doc.id) === record.id)
@@ -1031,12 +1075,31 @@ export class EditorAreaController implements EditorGroupHost {
       if (pane) {
         groups.push(...refreshPane(pane))
       } else if (record.pendingInit?.documents.length) {
-        groups.push({
-          id: windowGroupId(record.id, 'pending'),
-          documents: [...record.pendingInit.documents],
-          ...record.pendingInit.active ? { active: record.pendingInit.active } : {},
-          windowId: record.id
-        })
+        const pendingDocs = record.pendingInit.documents
+        const pendingSet = new Set(pendingDocs)
+        const pendingGroups = (record.pendingInit.layout ? groupsOf(record.pendingInit.layout, record.id) : [])
+          .map(group => {
+            const docs = group.documents.filter(docId => pendingSet.has(docId))
+            const active = group.active && docs.includes(group.active) ? group.active : docs[0]
+            return { ...group, documents: docs, ...active ? { active } : {} }
+          })
+          .filter(group => group.documents.length > 0)
+        if (pendingGroups.length) {
+          const placed = new Set(pendingGroups.flatMap(group => group.documents))
+          const extras = pendingDocs.filter(docId => !placed.has(docId))
+          if (extras.length) {
+            const last = pendingGroups[pendingGroups.length - 1]
+            pendingGroups[pendingGroups.length - 1] = { ...last, documents: [...last.documents, ...extras] }
+          }
+          groups.push(...pendingGroups)
+        } else {
+          groups.push({
+            id: windowGroupId(record.id, 'pending'),
+            documents: [...pendingDocs],
+            ...record.pendingInit.active ? { active: record.pendingInit.active } : {},
+            windowId: record.id
+          })
+        }
       }
     }
     const activeDocId = overrideActiveId ?? this.workbench.documents.getSnapshot().activeId
@@ -1289,29 +1352,41 @@ export class EditorAreaController implements EditorGroupHost {
       status.dispose()
       attached?.dispose()
       prepared?.dispose()
-      if (child && !child.closed) child.close()
+      if (child && !child.closed) {
+        try { child.close() } catch {}
+        if (!child.closed) void window.varia?.closePopout?.(name).catch(() => {})
+      }
       this.workbench.commands.reportWarning(`Could not open a new window for ${doc.name}. The query stays in its current window.`)
       return
     }
     const target = child, frame = prepared, listeners = attached
     const closed = () => this.popoutClosed(windowId)
-    target.addEventListener('pagehide', closed)
+    const dipBounds: EditorPopoutBounds = {
+      x: clampCoordinate(Math.round(bounds.x * scale)),
+      y: clampCoordinate(Math.round(bounds.y * scale)),
+      width: clampSize(Math.round(bounds.width * scale), editorPopoutLimits.minWidth),
+      height: clampSize(Math.round(bounds.height * scale), editorPopoutLimits.minHeight)
+    }
     const record: QueryPopoutRecord = {
       id: windowId,
       name,
       window: target,
       root: frame.root,
       status,
-      bounds,
+      bounds: dipBounds,
       pendingInit: { documents: movingIds, active: activeMoving },
       title: frame.setTitle,
       dispose: () => {
         try { target.removeEventListener('pagehide', closed) } catch {}
+        try { target.removeEventListener('resize', resized) } catch {}
         status.dispose()
         listeners.dispose()
         frame.dispose()
       }
     }
+    const resized = () => { record.bounds = this.windowBounds(record) }
+    target.addEventListener('pagehide', closed)
+    target.addEventListener('resize', resized)
     // Detach every moving document BEFORE removing from the source Dockview so unmount cannot overwrite view states.
     for (const docId of movingIds) this.workbench.documents.detachDocument(docId)
     for (const docId of movingIds) this.owners.set(docId, windowId)
@@ -1447,7 +1522,7 @@ export class EditorAreaController implements EditorGroupHost {
     this.owners.set(id, targetWindowId)
     this.removeFromSourceWindow(sourceWindowId, id)
     if (targetRecord.pendingInit) {
-      targetRecord.pendingInit = { documents: [...targetRecord.pendingInit.documents.filter(item => item !== id), id], active: id }
+      targetRecord.pendingInit = { ...targetRecord.pendingInit, documents: [...targetRecord.pendingInit.documents.filter(item => item !== id), id], active: id }
     }
     if (sourceWindowId) this.closePopoutIfEmpty(sourceWindowId)
     this.publish(id)
@@ -1468,7 +1543,7 @@ export class EditorAreaController implements EditorGroupHost {
     if (sourceRecord?.pendingInit) {
       const remaining = sourceRecord.pendingInit.documents.filter(item => item !== docId)
       sourceRecord.pendingInit = remaining.length
-        ? { documents: remaining, active: sourceRecord.pendingInit.active === docId ? remaining[0] : sourceRecord.pendingInit.active }
+        ? { ...sourceRecord.pendingInit, documents: remaining, active: sourceRecord.pendingInit.active === docId ? remaining[0] : sourceRecord.pendingInit.active }
         : undefined
     }
   }
@@ -1493,7 +1568,10 @@ export class EditorAreaController implements EditorGroupHost {
     this.unregisterPane(windowId)
     this.popouts = this.popouts.filter(item => item !== record)
     record.dispose()
-    if (!record.window.closed) try { record.window.close() } catch {}
+    if (!record.window.closed) {
+      try { record.window.close() } catch {}
+      if (!record.window.closed) void window.varia?.closePopout?.(record.name).catch(() => {})
+    }
     this.emitPopouts()
   }
 
@@ -1544,9 +1622,117 @@ export class EditorAreaController implements EditorGroupHost {
     for (const id of ids) this.moveWindowToMain(id)
   }
 
-  /** The user closed an OS query popout window via `×` / `Alt+F4`: dock all of its tabs back into Main Window. */
+  /** Where an OS query popout window currently sits in zoom-independent screen DIPs for `session.json`. */
+  private windowBounds(record: QueryPopoutRecord): EditorPopoutBounds {
+    const view = record.window
+    // Minimized Windows BrowserWindows report (-32000, -32000) and 0×0 content size: keep the last visible bounds.
+    if (view.closed || view.innerWidth <= 0 || view.innerHeight <= 0 || view.screenX <= -30_000 || view.screenY <= -30_000) return record.bounds
+    const scale = this.pageZoomFactor()
+    const rawX = Math.round(view.screenX)
+    let rawY = Math.round(view.screenY)
+    // Maximized framed Windows BrowserWindows sit ~8px above availTop due to invisible DWM borders: clamp onto availTop so onDisplay() accepts them on restore.
+    const viewScreen = view.screen as Screen & { availTop?: number }
+    const availTop = typeof viewScreen?.availTop === 'number' && Number.isFinite(viewScreen.availTop) ? Math.round(viewScreen.availTop) : 0
+    if (rawY < availTop && rawY >= availTop - 16) rawY = availTop
+    return {
+      x: clampCoordinate(rawX),
+      y: clampCoordinate(rawY),
+      width: clampSize(view.innerWidth * scale, editorPopoutLimits.minWidth),
+      height: clampSize(view.innerHeight * scale, editorPopoutLimits.minHeight)
+    }
+  }
+
+  /** Captures an OS query popout window's live split tree (or pending restore layout), shelf rows, and bounds. */
+  private snapshotPopout(record: QueryPopoutRecord): FrozenPopoutSnapshot {
+    const bounds = this.windowBounds(record)
+    record.bounds = bounds
+    const pane = this.paneFor(record.id)
+    let layout: SerializedDockview | undefined
+    const tabRows = new Map<string, EditorTabRows>()
+    if (pane) {
+      try {
+        layout = pane.api.toJSON()
+        for (const group of pane.api.groups) {
+          const rows = this.workbench.editorGroups.getTabRows(windowGroupId(record.id, group.id))
+          if (rows) tabRows.set(group.id, rows)
+        }
+      } catch { layout = undefined }
+    } else if (record.pendingInit?.layout) {
+      layout = record.pendingInit.layout
+      for (const group of groupsOf(layout, record.id)) {
+        const localId = parseWindowGroupId(group.id).localId
+        const rows = this.workbench.editorGroups.getTabRows(group.id)
+        if (rows) tabRows.set(localId, rows)
+      }
+    }
+    const documents = this.ownedIdsOf(record.id)
+    let active: string | undefined
+    try { active = pane?.api.activePanel?.id ?? record.pendingInit?.active ?? documents[0] }
+    catch { active = record.pendingInit?.active ?? documents[0] }
+    return { id: record.id, layout, tabRows, documents, active, bounds, closedDuringClose: false }
+  }
+
+  /** Freezes all open OS query popout windows before quit teardown so closing them preserves their layout in `session.json`. */
+  prepareClose(): void {
+    this.closing = true
+    const alreadyClosed = this.frozenPopouts.filter(item => item.closedDuringClose)
+    const live = this.popouts.map(record => this.snapshotPopout(record))
+    this.frozenPopouts = [...alreadyClosed, ...live]
+  }
+
+  /** Restores any OS query popout documents whose window closed during an aborted quit back into Main Window. */
+  closeCancelled(): void {
+    if (!this.closing && !this.frozenPopouts.length) return
+    this.closing = false
+    const closedSnapshots = this.frozenPopouts.filter(item => item.closedDuringClose)
+    this.frozenPopouts = []
+    if (!closedSnapshots.length) return
+    const mainPane = this.paneFor(undefined)
+    for (const snapshot of closedSnapshots) {
+      const stillOpen = snapshot.documents.filter(docId => !!this.workbench.documents.get(docId) && this.ownerOf(docId) === snapshot.id)
+      for (const [docId, owner] of [...this.owners]) {
+        if (owner === snapshot.id) this.owners.delete(docId)
+      }
+      if (mainPane && stillOpen.length) {
+        const active = snapshot.active && stillOpen.includes(snapshot.active) ? snapshot.active : stillOpen[0]
+        this.reconciling = true
+        try { this.placeIdsInPane(mainPane, stillOpen, active) }
+        finally { this.reconciling = false }
+      }
+    }
+    if (mainPane) this.keepPinsFirst(mainPane)
+    this.reconcile()
+    this.publish()
+    this.followStatus()
+  }
+
+  /** The user closed an OS query popout window via `×` / `Alt+F4`: dock all of its tabs back into Main Window (unless quitting). */
   private popoutClosed(windowId: string): void {
-    if (this.unloading || this.disposed || !this.popoutById(windowId)) return
+    if (this.unloading || this.disposed) return
+    const record = this.popoutById(windowId)
+    if (!record) return
+    if (this.closing) {
+      // Closed by the OS/quit after prepareClose(): preserve the frozen split tree/tabRows if teardown prevents a fresh read.
+      const index = this.frozenPopouts.findIndex(item => item.id === windowId)
+      const existing = index >= 0 ? this.frozenPopouts[index] : undefined
+      const fresh = this.snapshotPopout(record)
+      const snapshot: FrozenPopoutSnapshot = {
+        id: windowId,
+        layout: fresh.layout ?? existing?.layout,
+        tabRows: fresh.layout ? fresh.tabRows : (existing?.tabRows ?? fresh.tabRows),
+        documents: fresh.documents.length ? fresh.documents : (existing?.documents ?? []),
+        active: fresh.active ?? existing?.active,
+        bounds: fresh.bounds,
+        closedDuringClose: true
+      }
+      if (index >= 0) this.frozenPopouts[index] = snapshot
+      else this.frozenPopouts.push(snapshot)
+      for (const docId of snapshot.documents) {
+        try { this.workbench.documents.detachDocument(docId) } catch {}
+      }
+      this.closePopoutRecord(windowId, snapshot.documents)
+      return
+    }
     this.moveWindowToMain(windowId)
   }
 
@@ -1554,12 +1740,7 @@ export class EditorAreaController implements EditorGroupHost {
     if (this.disposed || this.unloading) return
     for (const record of [...this.popouts]) {
       if (record.window.closed) { this.popoutClosed(record.id); continue }
-      record.bounds = {
-        x: clampCoordinate(record.window.screenX),
-        y: clampCoordinate(record.window.screenY),
-        width: clampSize(record.window.innerWidth, editorPopoutLimits.minWidth),
-        height: clampSize(record.window.innerHeight, editorPopoutLimits.minHeight)
-      }
+      record.bounds = this.windowBounds(record)
     }
   }
 
@@ -1644,41 +1825,199 @@ export class EditorAreaController implements EditorGroupHost {
     pane.root.querySelector<HTMLElement>(`.dv-tab[data-tab-panel-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true })
   }
 
+  /** Opens a persisted OS query popout window at its saved DIP bounds; returns false if main refuses it (e.g. unplugged monitor). */
+  private openRestoredPopout(win: RestoredEditorWindow, suppressInitialFocus: boolean): boolean {
+    if (this.disposed || this.unloading || !win.documents.length || this.popouts.length >= editorPopoutLimits.maxWindows) return false
+    const activeId = win.active && win.documents.includes(win.active) ? win.active : win.documents[0]
+    const doc = this.workbench.documents.get(activeId)
+    if (!doc) return false
+    const dipBounds: EditorPopoutBounds = {
+      x: clampCoordinate(win.bounds.x),
+      y: clampCoordinate(win.bounds.y),
+      width: clampSize(win.bounds.width, editorPopoutLimits.minWidth),
+      height: clampSize(win.bounds.height, editorPopoutLimits.minHeight)
+    }
+    const scale = this.pageZoomFactor()
+    const maxWidthCss = Math.max(editorPopoutLimits.minWidth, Math.floor(editorPopoutLimits.maxSize / scale))
+    const maxHeightCss = Math.max(editorPopoutLimits.minHeight, Math.floor(editorPopoutLimits.maxSize / scale))
+    const openRect = {
+      x: clampCoordinate(Math.round(dipBounds.x / scale)),
+      y: clampCoordinate(Math.round(dipBounds.y / scale)),
+      width: Math.min(maxWidthCss, clampSize(Math.round(dipBounds.width / scale), editorPopoutLimits.minWidth)),
+      height: Math.min(maxHeightCss, clampSize(Math.round(dipBounds.height / scale), editorPopoutLimits.minHeight))
+    }
+    // Never round a saved top coordinate 1px below its display workArea top under non-100% zoom.
+    if (Math.round(openRect.y * scale) < dipBounds.y) openRect.y = clampCoordinate(openRect.y + 1)
+    const name = 'varia-editor-' + crypto.randomUUID()
+    let child: Window | null = null
+    try { child = window.open('about:blank', name, `left=${openRect.x},top=${openRect.y},width=${openRect.width},height=${openRect.height}`) } catch { child = null }
+    if (!child) return false
+    let prepared: PopoutDocument | undefined, attached: { dispose(): void } | undefined
+    const status = new EditorStatusService(callback => nextFrame(callback))
+    const initialTitle = `${doc.dirty ? '* ' : ''}${doc.name} — Varia SQL Manager`
+    try {
+      prepared = preparePopoutDocument(child, document, initialTitle)
+      prepared.root.dataset.pane = 'editor'
+      prepared.root.dataset.queryPopout = win.id
+      attached = this.workbench.attachWindow(child)
+    } catch {
+      status.dispose()
+      attached?.dispose()
+      prepared?.dispose()
+      if (!child.closed) {
+        try { child.close() } catch {}
+        if (!child.closed) void window.varia?.closePopout?.(name).catch(() => {})
+      }
+      return false
+    }
+    const target = child, frame = prepared, listeners = attached
+    const closed = () => this.popoutClosed(win.id)
+    let focusTimer: ReturnType<typeof setTimeout> | undefined
+    const onInitialFocus = (event: FocusEvent) => {
+      if (!record.suppressInitialFocus) return
+      event.stopImmediatePropagation()
+      const refocusMain = !!record.refocusMainOnInitialFocus
+      clearSuppress()
+      if (refocusMain) try { window.focus() } catch {}
+    }
+    const clearSuppress = () => {
+      record.suppressInitialFocus = false
+      record.refocusMainOnInitialFocus = false
+      if (focusTimer !== undefined) { clearTimeout(focusTimer); focusTimer = undefined }
+      try { target.removeEventListener('focus', onInitialFocus) } catch {}
+      try { target.removeEventListener('pointerdown', clearSuppress, true) } catch {}
+    }
+    const record: QueryPopoutRecord = {
+      id: win.id,
+      name,
+      window: target,
+      root: frame.root,
+      status,
+      bounds: dipBounds,
+      pendingInit: { documents: win.documents, active: activeId, layout: win.json },
+      suppressInitialFocus,
+      refocusMainOnInitialFocus: false,
+      title: frame.setTitle,
+      dispose: () => {
+        if (focusTimer !== undefined) { clearTimeout(focusTimer); focusTimer = undefined }
+        try { target.removeEventListener('pagehide', closed) } catch {}
+        try { target.removeEventListener('resize', resized) } catch {}
+        try { target.removeEventListener('focus', onInitialFocus) } catch {}
+        try { target.removeEventListener('pointerdown', clearSuppress, true) } catch {}
+        status.dispose()
+        listeners.dispose()
+        frame.dispose()
+      }
+    }
+    const resized = () => { record.bounds = this.windowBounds(record) }
+    target.addEventListener('pagehide', closed)
+    target.addEventListener('resize', resized)
+    if (suppressInitialFocus) {
+      target.addEventListener('focus', onInitialFocus)
+      target.addEventListener('pointerdown', clearSuppress, true)
+      focusTimer = setTimeout(clearSuppress, 2000)
+    }
+    for (const docId of win.documents) this.owners.set(docId, win.id)
+    this.popouts.push(record)
+    return true
+  }
+
   capture(place: (id: string) => number | undefined): EditorGroupsLayout | undefined {
     const mainPane = this.paneFor(undefined)
     if (!mainPane) return undefined
-    const mainLayout = captureEditorGroups(mainPane.api.toJSON(), place, group => this.workbench.editorGroups.getTabRows(windowGroupId(undefined, group)))
-    if (!this.popouts.length) return mainLayout
-    const extras: EditorFloatingGroup[] = []
-    for (const record of this.popouts) {
-      const position = { left: 0, top: 0, width: record.bounds.width, height: record.bounds.height }
-      const pane = this.paneFor(record.id)
-      let sub: EditorGroupsLayout | undefined
-      if (pane) {
-        try { sub = captureEditorGroups(pane.api.toJSON(), place, group => this.workbench.editorGroups.getTabRows(windowGroupId(record.id, group))) }
-        catch { sub = undefined }
+    const claimed = new Set<number>()
+    const unclaimedPlace = (id: string): number | undefined => {
+      const value = place(id)
+      return value !== undefined && !claimed.has(value) ? value : undefined
+    }
+    const markClaimed = (layout: EditorGroupsLayout) => { for (const view of layoutViews(layout)) claimed.add(view) }
+    const mainLayout = captureEditorGroups(mainPane.api.toJSON(), unclaimedPlace, group => this.workbench.editorGroups.getTabRows(windowGroupId(undefined, group)))
+    if (mainLayout) markClaimed(mainLayout)
+
+    const snapshots: FrozenPopoutSnapshot[] = []
+    if (this.closing) {
+      const seenIds = new Set<string>()
+      for (const frozen of this.frozenPopouts) {
+        seenIds.add(frozen.id)
+        const live = this.popoutById(frozen.id)
+        snapshots.push(live ? this.snapshotPopout(live) : frozen)
       }
-      if (sub) {
-        extras.push({ root: sub.root, orientation: sub.orientation, position })
-      } else {
-        const fallbackDocs = record.pendingInit?.documents.length
-          ? record.pendingInit.documents
-          : [...this.owners.entries()].filter(([, owner]) => owner === record.id).map(([docId]) => docId)
-        const views = fallbackDocs.map(place).filter((item): item is number => item !== undefined)
-        if (views.length) {
-          const active = record.pendingInit?.active === undefined ? undefined : place(record.pendingInit.active)
-          extras.push({ root: { type: 'leaf', views, ...active !== undefined && views.includes(active) ? { active } : {} }, position })
+      for (const live of this.popouts) {
+        if (!seenIds.has(live.id)) snapshots.push(this.snapshotPopout(live))
+      }
+    } else {
+      for (const record of this.popouts) snapshots.push(this.snapshotPopout(record))
+    }
+
+    const clampDim = (value: number | undefined, fallback: number) => Math.min(32_000, Math.max(0, Math.round(typeof value === 'number' && Number.isFinite(value) ? value : fallback)))
+    const capturedWindows: EditorPopoutWindow[] = []
+    for (const snapshot of snapshots) {
+      let sub: EditorGroupsLayout | undefined
+      if (snapshot.layout) {
+        // Scope to documents currently owned by this window so stale pendingInit.layout never steals a moved-out tab.
+        const allowed = new Set(snapshot.documents)
+        const windowPlace = (id: string) => allowed.has(id) ? unclaimedPlace(id) : undefined
+        try { sub = captureEditorGroups(snapshot.layout, windowPlace, group => snapshot.tabRows.get(group) ?? { pinned: 1, unpinned: 1 }) }
+        catch { sub = undefined }
+        if (sub) {
+          const inSub = new Set(layoutViews(sub))
+          const extras: number[] = []
+          for (const docId of snapshot.documents) {
+            const mapped = unclaimedPlace(docId)
+            if (mapped !== undefined && !inSub.has(mapped) && !extras.includes(mapped)) extras.push(mapped)
+          }
+          if (extras.length) sub = { ...sub, root: appendViewsToLastLeaf(sub.root, extras) }
         }
       }
+      if (!sub) {
+        const seenInWindow = new Set<number>()
+        const views: number[] = []
+        for (const docId of snapshot.documents) {
+          const mapped = unclaimedPlace(docId)
+          if (mapped !== undefined && !seenInWindow.has(mapped)) { seenInWindow.add(mapped); views.push(mapped) }
+        }
+        if (views.length) {
+          const active = snapshot.active === undefined ? undefined : unclaimedPlace(snapshot.active)
+          const rows = snapshot.tabRows.values().next().value
+          sub = {
+            root: { type: 'branch', children: [{ type: 'leaf', views, ...active !== undefined && views.includes(active) ? { active } : {}, ...rows && (rows.pinned !== 1 || rows.unpinned !== 1) ? { tabRows: rows } : {} }] },
+            orientation: 'HORIZONTAL',
+            width: snapshot.bounds.width,
+            height: snapshot.bounds.height,
+            activeGroup: 0
+          }
+        }
+      }
+      if (!sub) continue
+      markClaimed(sub)
+      capturedWindows.push({
+        id: snapshot.id,
+        root: sub.root,
+        orientation: sub.orientation,
+        width: clampDim(sub.width, snapshot.bounds.width),
+        height: clampDim(sub.height, snapshot.bounds.height),
+        ...sub.activeGroup !== undefined ? { activeGroup: sub.activeGroup } : {},
+        bounds: snapshot.bounds
+      })
     }
-    if (!extras.length) return mainLayout
-    const combined: EditorGroupsLayout = mainLayout
-      ? { ...mainLayout, floating: extras }
-      : { root: extras[0].root, orientation: extras[0].orientation ?? 'HORIZONTAL', width: 800, height: 600, floating: extras.slice(1) }
-    const merged = remapEditorGroups(combined, view => view)
-    if (!merged) return undefined
+
+    if (!mainLayout && !capturedWindows.length) return undefined
+    const base: EditorGroupsLayout = mainLayout
+      ? {
+          ...mainLayout,
+          width: clampDim(mainLayout.width, 800),
+          height: clampDim(mainLayout.height, 600),
+          ...capturedWindows.length ? { windows: capturedWindows } : {}
+        }
+      : {
+          root: { type: 'branch', children: [] },
+          orientation: 'HORIZONTAL',
+          width: clampDim(mainPane.api.width, 800),
+          height: clampDim(mainPane.api.height, 600),
+          windows: capturedWindows
+        }
     const activePlace = place(this.workbench.documents.getSnapshot().activeId)
-    return boundCapturedGroups(merged, activePlace)
+    return boundCapturedMultiWindow(base, activePlace)
   }
 
   restore(layout: EditorGroupsLayout, id: (place: number) => string | undefined): void {
@@ -1686,27 +2025,75 @@ export class EditorAreaController implements EditorGroupHost {
     if (!mainPane) return
     const names = new Map(this.workbench.documents.getSnapshot().documents.map(document => [document.id, document.name]))
     const rows = new Map<string, EditorTabRows>()
-    const json = restoreEditorGroups(layout, place => { const value = id(place); return value && names.has(value) ? value : undefined }, panelId => panelOptions(panelId, names.get(panelId) ?? ''), (group, value) => rows.set(windowGroupId(undefined, group), value))
-    if (!json) return
+    const restored = restoreEditorLayout(
+      layout,
+      place => { const value = id(place); return value && names.has(value) ? value : undefined },
+      panelId => panelOptions(panelId, names.get(panelId) ?? ''),
+      (windowId, group, value) => rows.set(windowGroupId(windowId, group), value)
+    )
+    if (!restored) return
+    this.closing = false
+    this.frozenPopouts = []
     for (const record of [...this.popouts]) this.closePopoutRecord(record.id)
     this.owners.clear()
     this.workbench.editorGroups.restoreTabRows(rows)
+    // Detach any document that will move out of Main Window before clearing/replacing Main's Dockview.
+    for (const win of restored.windows) {
+      for (const docId of win.documents) this.workbench.documents.detachDocument(docId)
+    }
     this.reconciling = true
     this.restoringLayout = true
     try {
-      // Live panels are reused, so their editors' models and undo stay; documents the layout leaves out come back below.
-      mainPane.api.fromJSON(json, { reuseExistingPanels: true })
-      for (const panel of mainPane.api.panels) this.guard(panel)
+      if (restored.main) {
+        // Live panels are reused, so their editors' models and undo stay; documents the layout leaves out come back below.
+        mainPane.api.fromJSON(restored.main, { reuseExistingPanels: true })
+        for (const panel of mainPane.api.panels) this.guard(panel)
+      } else {
+        mainPane.api.clear()
+      }
     } catch (error) {
       this.workbench.commands.reportWarning('The editor groups could not be restored: ' + (error instanceof Error ? error.message : 'the layout was refused.'))
     } finally { this.restoringLayout = false; this.reconciling = false }
     for (const group of [...mainPane.editors.keys()]) if (!mainPane.api.groups.some(item => item.id === group)) this.dropEditor(mainPane, group)
-    this.reconcile()
+
+    const dockedToMain: { readonly windowId: string; readonly documents: readonly string[]; readonly active?: string }[] = []
+    for (const win of restored.windows) {
+      if (!this.allTextDocuments(win.documents) || !this.openRestoredPopout(win, win.id !== restored.activeWindowId)) {
+        dockedToMain.push({ windowId: win.id, documents: win.documents, active: win.active })
+      }
+    }
+    // Drop savedTabRows entries for any refused/off-screen popout windows so they never leak.
+    for (const fallback of dockedToMain) {
+      for (const key of rows.keys()) {
+        if (parseWindowGroupId(key).windowId === fallback.windowId) this.workbench.editorGroups.forgetTabRows(key)
+      }
+    }
+    // Dock refused/off-screen windows directly into Main Window BEFORE reconcile() so routeNewDocument() cannot hijack them into another popout.
+    if (dockedToMain.length) {
+      this.reconciling = true
+      try {
+        for (const fallback of dockedToMain) this.placeIdsInPane(mainPane, fallback.documents, fallback.active)
+      } finally { this.reconciling = false }
+      this.keepPinsFirst(mainPane)
+    }
+    const activeInMain = !restored.activeWindowId || !this.popoutById(restored.activeWindowId)
+    if (activeInMain) {
+      for (const record of this.popouts) if (record.suppressInitialFocus) record.refocusMainOnInitialFocus = true
+    }
+    this.emitPopouts()
+    this.reconcile(true)
+    this.publish(restored.activeDocumentId)
+    this.followStatus()
+    if (activeInMain && this.popouts.length > 0) {
+      try { window.focus() } catch {}
+    }
   }
 
   dispose(): void {
     this.disposed = true
     this.unloading = true
+    this.closing = false
+    this.frozenPopouts = []
     for (const record of [...this.popouts]) this.closePopoutRecord(record.id)
     for (const key of [...this.panes.keys()]) this.unregisterPane(key === 'main' ? undefined : key)
     this.workbenchDisposables.forEach(item => item.dispose())
@@ -1717,33 +2104,131 @@ export class EditorAreaController implements EditorGroupHost {
   }
 }
 
-/**
- * Ensures a combined multi-window capture obeys `editorGroupLimits` (groups <= 16, depth <= 8, nodes <= 128) and points
- * `activeGroup` at `activePlace` when present so hot exit and Reload Window always satisfy `editorGroupsLayoutSchema`.
- */
-function boundCapturedGroups(layout: EditorGroupsLayout, activePlace: number | undefined): EditorGroupsLayout {
-  const leaves: Extract<EditorGroupNode, { type: 'leaf' }>[] = []
-  let nodeCount = 0, maxDepth = 0
-  const collect = (node: EditorGroupNode, depth: number) => {
-    nodeCount++
+type LeafNode = Extract<EditorGroupNode, { type: 'leaf' }>
+
+function appendViewsToLastLeaf(node: EditorGroupNode, extras: readonly number[]): EditorGroupNode {
+  if (node.type === 'leaf') return { ...node, views: [...node.views, ...extras] }
+  if (!node.children.length) return node
+  const last = node.children.length - 1
+  return { ...node, children: [...node.children.slice(0, last), appendViewsToLastLeaf(node.children[last], extras)] }
+}
+
+function measureTree(root: EditorGroupNode): { readonly leaves: LeafNode[]; readonly nodes: number; readonly maxDepth: number } {
+  const leaves: LeafNode[] = []
+  let nodes = 0, maxDepth = 0
+  const walk = (node: EditorGroupNode, depth: number) => {
+    nodes++
     if (depth > maxDepth) maxDepth = depth
     if (node.type === 'leaf') leaves.push(node)
-    else node.children.forEach(child => collect(child, depth + 1))
+    else node.children.forEach(child => walk(child, depth + 1))
   }
-  collect(layout.root, 0)
-  if (leaves.length <= editorGroupLimits.groups && maxDepth <= editorGroupLimits.depth && nodeCount <= editorGroupLimits.nodes) {
-    const activeGroup = activePlace === undefined ? layout.activeGroup : leaves.findIndex(leaf => leaf.views.includes(activePlace))
-    return activeGroup !== undefined && activeGroup >= 0 ? { ...layout, activeGroup } : layout
+  walk(root, 0)
+  return { leaves, nodes, maxDepth }
+}
+
+function foldLeaves(leaves: readonly LeafNode[], maxLeaves: number, activePlace: number | undefined): LeafNode[] {
+  if (leaves.length <= maxLeaves) return leaves.map(({ size: _size, ...leaf }) => leaf)
+  if (maxLeaves <= 0) return []
+  const kept = leaves.slice(0, maxLeaves - 1).map(({ size: _size, ...leaf }) => leaf)
+  const overflow = leaves.slice(maxLeaves - 1)
+  const foldedViews = overflow.flatMap(leaf => leaf.views)
+  const foldedActive = activePlace !== undefined && foldedViews.includes(activePlace) ? activePlace : overflow[0]?.active ?? foldedViews[0]
+  const foldedRows = overflow[0]?.tabRows
+  const foldedLeaf: LeafNode = { type: 'leaf', views: foldedViews, ...foldedActive !== undefined ? { active: foldedActive } : {}, ...foldedRows ? { tabRows: foldedRows } : {} }
+  return [...kept, foldedLeaf]
+}
+
+/**
+ * Ensures a captured single- or multi-window layout obeys every `editorGroupsLayoutSchema` bound (per-window groups <= 16,
+ * total groups <= 64, total nodes <= 128, depth <= 8, windows <= 16) and points `activeGroup` at `activePlace` when present.
+ */
+function boundCapturedMultiWindow(layout: EditorGroupsLayout, activePlace: number | undefined): EditorGroupsLayout {
+  let mainRoot: EditorGroupNode = layout.root.type === 'branch' ? layout.root : { type: 'branch', children: [layout.root] }
+  let mainInfo = measureTree(mainRoot)
+  const origMainLeafCount = mainInfo.leaves.length
+  let mainFolded = false
+  if (mainInfo.leaves.length > editorGroupLimits.groups || mainInfo.maxDepth > editorGroupLimits.depth) {
+    mainRoot = { type: 'branch', children: foldLeaves(mainInfo.leaves, editorGroupLimits.groups, activePlace) }
+    mainInfo = measureTree(mainRoot)
+    mainFolded = true
   }
-  const all = leaves.length <= editorGroupLimits.groups
-    ? leaves.map(({ size: _size, ...leaf }) => leaf)
-    : (() => {
-        const kept = leaves.slice(0, editorGroupLimits.groups - 1).map(({ size: _size, ...leaf }) => leaf)
-        const foldedViews = leaves.slice(editorGroupLimits.groups - 1).flatMap(leaf => leaf.views)
-        const foldedActive = activePlace !== undefined && foldedViews.includes(activePlace) ? activePlace : leaves[editorGroupLimits.groups - 1]?.active ?? foldedViews[0]
-        const foldedLeaf: Extract<EditorGroupNode, { type: 'leaf' }> = { type: 'leaf', views: foldedViews, ...foldedActive !== undefined ? { active: foldedActive } : {} }
-        return [...kept, foldedLeaf]
-      })()
-  const activeGroup = activePlace === undefined ? 0 : Math.max(0, all.findIndex(leaf => leaf.views.includes(activePlace)))
-  return { root: { type: 'branch', children: all }, orientation: layout.orientation, width: layout.width, height: layout.height, activeGroup }
+
+  const windows = (layout.windows ?? []).slice(0, editorGroupLimits.windows).map(win => {
+    let winRoot: EditorGroupNode = win.root.type === 'branch' ? win.root : { type: 'branch', children: [win.root] }
+    let info = measureTree(winRoot)
+    if (info.leaves.length > editorGroupLimits.groups || info.maxDepth > editorGroupLimits.depth) {
+      winRoot = { type: 'branch', children: foldLeaves(info.leaves, editorGroupLimits.groups, activePlace) }
+      info = measureTree(winRoot)
+    }
+    return { win: { ...win, root: winRoot }, info }
+  })
+
+  // Enforce totalGroups <= maxTotalGroups (64) by folding leaves from the last windows first, then Main.
+  let totalGroups = mainInfo.leaves.length + windows.reduce((sum, entry) => sum + entry.info.leaves.length, 0)
+  if (totalGroups > editorGroupLimits.maxTotalGroups) {
+    for (let index = windows.length - 1; index >= 0 && totalGroups > editorGroupLimits.maxTotalGroups; index--) {
+      const current = windows[index].info.leaves.length
+      if (current <= 1) continue
+      const excess = totalGroups - editorGroupLimits.maxTotalGroups
+      const target = Math.max(1, current - excess)
+      const root: EditorGroupNode = { type: 'branch', children: foldLeaves(windows[index].info.leaves, target, activePlace) }
+      const info = measureTree(root)
+      totalGroups -= current - info.leaves.length
+      windows[index] = { win: { ...windows[index].win, root }, info }
+    }
+    if (totalGroups > editorGroupLimits.maxTotalGroups && mainInfo.leaves.length > 1) {
+      const target = Math.max(1, mainInfo.leaves.length - (totalGroups - editorGroupLimits.maxTotalGroups))
+      mainRoot = { type: 'branch', children: foldLeaves(mainInfo.leaves, target, activePlace) }
+      mainInfo = measureTree(mainRoot)
+      mainFolded = true
+    }
+  }
+
+  // Enforce totalNodes <= nodes (128) by flattening nested split branches in place until within budget.
+  let nodes = mainInfo.nodes + windows.reduce((sum, entry) => sum + entry.info.nodes, 0)
+  if (nodes > editorGroupLimits.nodes) {
+    if (mainInfo.nodes > mainInfo.leaves.length + 1) {
+      const prevNodes = mainInfo.nodes
+      mainRoot = { type: 'branch', children: mainInfo.leaves.map(({ size: _size, ...leaf }) => leaf) }
+      mainInfo = measureTree(mainRoot)
+      nodes -= prevNodes - mainInfo.nodes
+    }
+    for (let index = 0; index < windows.length && nodes > editorGroupLimits.nodes; index++) {
+      const entry = windows[index]
+      if (entry.info.nodes <= entry.info.leaves.length + 1) continue
+      const prevNodes = entry.info.nodes
+      const root: EditorGroupNode = { type: 'branch', children: entry.info.leaves.map(({ size: _size, ...leaf }) => leaf) }
+      const info = measureTree(root)
+      nodes -= prevNodes - info.nodes
+      windows[index] = { win: { ...entry.win, root }, info }
+    }
+  }
+
+  const finalWindows: EditorPopoutWindow[] = windows.map(({ win, info }) => {
+    const activeByPlace = activePlace === undefined ? -1 : info.leaves.findIndex(leaf => leaf.views.includes(activePlace))
+    const activeGroup = activeByPlace >= 0
+      ? activeByPlace
+      : win.activeGroup !== undefined && win.activeGroup < info.leaves.length
+        ? win.activeGroup
+        : 0
+    return { ...win, activeGroup }
+  })
+
+  const allLeaves: LeafNode[] = [...mainInfo.leaves, ...windows.flatMap(entry => entry.info.leaves)]
+  const globalByPlace = activePlace === undefined ? -1 : allLeaves.findIndex(leaf => leaf.views.includes(activePlace))
+  const fallbackGlobal = mainFolded && layout.activeGroup !== undefined && layout.activeGroup < origMainLeafCount
+    ? Math.min(layout.activeGroup, Math.max(0, mainInfo.leaves.length - 1))
+    : layout.activeGroup !== undefined && layout.activeGroup < allLeaves.length
+      ? layout.activeGroup
+      : 0
+  const activeGroup = globalByPlace >= 0 ? globalByPlace : fallbackGlobal
+
+  return {
+    root: mainRoot,
+    orientation: layout.orientation,
+    width: layout.width,
+    height: layout.height,
+    ...finalWindows.length ? { windows: finalWindows } : {},
+    activeGroup
+  }
 }

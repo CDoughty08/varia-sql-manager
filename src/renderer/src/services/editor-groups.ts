@@ -31,6 +31,10 @@ export interface EditorGroupHost {
   capture(place: (id: string) => number | undefined): EditorGroupsLayout | undefined
   /** Arranges the open documents as `layout` says, each place's document by `id(place)`. */
   restore(layout: EditorGroupsLayout, id: (place: number) => string | undefined): void
+  /** Freezes open OS query popout snapshots before quit closes windows in arbitrary order. */
+  prepareClose?(): void
+  /** Quit aborted after `prepareClose()`: restores any OS query popouts that closed meanwhile into Main Window. */
+  closeCancelled?(): void
   /** The document whose tab has focus across any window, if one does. */
   focusedDocument(): string | undefined
   /** Moves keyboard focus to a document's native tab after it is activated, foregrounding its OS window when needed. */
@@ -268,10 +272,11 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
     if (target) this.host!.join(target.windowId)
   }
 
-  /** The groups as hot exit keeps them; an ordinary single group needs only the documents' order. */
+  /** The groups as hot exit keeps them; an ordinary single docked group needs only the documents' order. */
   capture(place: (id: string) => number | undefined): EditorGroupsLayout | undefined {
     const layout = this.host?.capture(place)
     if (!layout) return undefined
+    if (layout.windows?.length) return layout
     let groups = 0, hasRows = false
     const visit = (node: EditorGroupNode) => {
       if (node.type === 'branch') { node.children.forEach(visit); return }
@@ -286,6 +291,10 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
     if (this.host) this.host.restore(layout, id)
     else this.pending = { layout, id }
   }
+  /** Freezes open OS query popouts at the start of quit so child window closure never alters `session.json`. */
+  prepareClose(): void { this.host?.prepareClose?.() }
+  /** Aborted quit: docks any OS query popout tabs whose window closed during the close attempt back into Main Window. */
+  closeCancelled(): void { this.host?.closeCancelled?.() }
   dispose(): void { this.host = undefined; this.pending = undefined; this.tabRows.clear(); this.savedTabRows.clear(); this.clearListeners() }
 }
 

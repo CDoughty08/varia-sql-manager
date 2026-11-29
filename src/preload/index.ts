@@ -225,6 +225,7 @@ const api: VariaApi = {
   writeClipboardText: text => { clipboardWrites++; return ipcRenderer.invoke('varia:clipboard-write', text) },
   clipboardWrites: () => clipboardWrites,
   raisePopout: name => ipcRenderer.invoke('varia:popout-raise', name),
+  closePopout: name => ipcRenderer.invoke('varia:popout-close', name),
   windowRects: () => ipcRenderer.invoke('varia:window-rects'),
   zoomFactor: () => webFrame.getZoomFactor(),
   confirmClose: name => ipcRenderer.invoke('varia:confirm-close', name),

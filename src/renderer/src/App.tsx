@@ -231,8 +231,8 @@ export default function App() {
     toggleOutput: () => workspaceRef.current?.toggleOutput(activeOutputView()) ?? 'shown',
     manageLayouts: mode => workspaceRef.current?.manage(mode),
     resetLayout: () => workspaceRef.current?.reset(),
-    flushLayout: async () => { await workspaceRef.current?.flush(true) },
-    layoutCloseCancelled: () => workspaceRef.current?.closeCancelled(),
+    flushLayout: async () => { workbench.editorGroups.prepareClose(); await workspaceRef.current?.flush(true) },
+    layoutCloseCancelled: () => { workspaceRef.current?.closeCancelled(); workbench.editorGroups.closeCancelled() },
     showConnect: () => triggerConnect({ kind: 'open' }),
     reconnect: async id => {
       const lost = workbench.connections.get(id)

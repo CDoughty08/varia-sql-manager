@@ -209,7 +209,8 @@ const popouts = new PopoutWindows<BrowserWindow>({
   zoomLevel: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.getZoomLevel() : 0,
   setZoomLevel: level => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setZoomLevel(level) },
   changed: open => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setBackgroundThrottling(open === 0 && process.env.VARIA_SMOKE_TEST !== '1') },
-  parent: () => mainWindow ?? undefined
+  parent: () => mainWindow ?? undefined,
+  holdClose: () => closePending && !closeApproved && !!mainWindow && !mainWindow.isDestroyed() && rendererCanConfirm(mainWindow)
 })
 /** The window the user is working in: a popout or main with newer trusted input (e.g. background right-click on macOS), else the focused window. */
 function activeWindow(): { window: BrowserWindow; activation: UserActivation } | undefined {
@@ -1815,6 +1816,11 @@ app.whenReady().then(async () => {
     const previous = activeWindow()?.window ?? mainWindow
     popouts.raise(name, () => { if (previous && !previous.isDestroyed() && !previous.isFocused()) previous.focus() })
   })
+  // Programmatically closes one of the page's own popouts (panel or query editor), bypassing holdClose during close prompts.
+  handle('varia:popout-close', value => {
+    const name = z.string().refine(anyPopoutWindowName, 'Invalid popout window name.').parse(value)
+    popouts.closeByName(name)
+  })
   // Read-only geometry of visible Varia windows in top-to-bottom MRU z-order, plus Wayland/mixed-DPI metadata for cross-window drag & drop.
   handle('varia:window-rects', () => {
     const displays = screen.getAllDisplays()
@@ -1912,7 +1918,10 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
 app.on('before-quit', event => {
-  if (!closeApproved && mainWindow && !mainWindow.isDestroyed() && rendererCanConfirm(mainWindow)) { event.preventDefault(); requestClose('quit'); return }
+  if (!closeApproved && mainWindow && !mainWindow.isDestroyed()) {
+    if (rendererCanConfirm(mainWindow)) { event.preventDefault(); requestClose('quit'); return }
+    if (rendererUnresponsive) { event.preventDefault(); confirmUnresponsiveClose(mainWindow, true); return }
+  }
   quitting = true
 })
 // A window can still cancel the quit (e.g. 'Wait' for a hung workbench), so the backend stops only once quitting is
