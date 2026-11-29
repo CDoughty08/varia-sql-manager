@@ -22,7 +22,7 @@ export const suiteSeconds = {
   linux: {
     'scripts/retained-plans-smoke.mjs': 33,
     'scripts/live-plan-smoke.mjs': 38,
-    'scripts/electron-smoke.mjs': 23, 'scripts/layout-smoke.mjs': 20, 'scripts/popout-smoke.mjs': 12,
+    'scripts/electron-smoke.mjs': 23, 'scripts/layout-smoke.mjs': 20, 'scripts/popout-smoke.mjs': 12, 'scripts/query-popout-smoke.mjs': 7,
     'scripts/connections-smoke.mjs': 59, 'scripts/theme-smoke.mjs': 9, 'scripts/palette-smoke.mjs': 13,
     'scripts/backend-smoke.mjs': 45, 'scripts/live-smoke.mjs': 25, 'scripts/chart-smoke.mjs': 26,
     'scripts/live-grid-smoke.mjs': 21, 'scripts/activity-monitor-smoke.mjs': 60, 'scripts/menus-smoke.mjs': 74,
@@ -35,7 +35,7 @@ export const suiteSeconds = {
   windows: {
     'scripts/retained-plans-smoke.mjs': 17,
     'scripts/live-plan-smoke.mjs': 2,
-    'scripts/electron-smoke.mjs': 23, 'scripts/layout-smoke.mjs': 39, 'scripts/popout-smoke.mjs': 15,
+    'scripts/electron-smoke.mjs': 23, 'scripts/layout-smoke.mjs': 39, 'scripts/popout-smoke.mjs': 15, 'scripts/query-popout-smoke.mjs': 8,
     'scripts/connections-smoke.mjs': 55, 'scripts/theme-smoke.mjs': 10, 'scripts/palette-smoke.mjs': 12,
     'scripts/backend-smoke.mjs': 37, 'scripts/live-smoke.mjs': 27, 'scripts/chart-smoke.mjs': 27,
     'scripts/live-grid-smoke.mjs': 22, 'scripts/activity-monitor-smoke.mjs': 87, 'scripts/menus-smoke.mjs': 104,
