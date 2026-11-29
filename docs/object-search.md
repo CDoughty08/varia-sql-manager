@@ -454,11 +454,12 @@ and BigQuery's background re-read is scheduled by the backend.
   and audits, endpoints, credentials, server triggers) and the procedures for linked servers, logins and Agent mark the
   server's own objects and Agent's. Bracketed and quoted names are names (`[My.Db].dbo.T` names `My.Db`, `[a]]b]` is
   `a]b`), and a name the index holds or listed only in another case is matched without case (both, if two differ only
-  by case). A procedure named first in a batch runs as `EXEC` would, and counts as a call. DDL after several `USE`s with
-  no change between them (`IF … USE A ELSE USE B`) marks each of their databases (in a batch with `IF`, `WHILE` or a block, where the script was before them too), DDL in a batch after a `USE`'s also
-  marks where the script was before it (a `USE` that fails ends only its own batch; only a line's own `GO` separates
-  batches), the database the session ended in is marked too when the scan did not follow it there, and a script over
-  a million characters marks where it started and ended and the server's own objects. Object actions and Table Designer mark their object's database; an
+  by case). A procedure named first in a batch runs as `EXEC` would, and counts as a call.
+  Where the scan may not follow the session (after `IF`, `ELSE`, `WHILE`, `GOTO`, `RETURN` or a block, and in a
+  later batch than a `USE`, since a `USE` that fails ends only its own batch), DDL marks every database the script has
+  been in; a loop or a repeated batch (`GO 2`) marks them all once anything changed. Only a line's own `GO` separates
+  batches. The database the session ended in is marked too when the scan did not follow it there, and a script over a
+  million characters marks where it started and ended and the server's own objects. Object actions and Table Designer mark their object's database; an
   action on a database marks it and the server's own objects. A mark is free: nothing is read until the index is next
   used. A script that only reads or writes rows marks nothing.
 - **Check on use.** A search that uses a unit last checked more than 15 minutes ago (SQL Server) or an hour ago

@@ -21,7 +21,9 @@ internal sealed record ScriptMarks(IReadOnlyList<string?> Databases, bool Everyw
 /// that creates, alters, drops or renames an object, grants or takes away what a login may see, runs other text (EXEC, a bare sp_ or
 /// xp_ call), or ends a transaction (COMMIT, ROLLBACK: DDL earlier in the transaction becomes visible, or goes). SELECT … INTO a
 /// permanent table counts; INSERT INTO, MERGE INTO, OUTPUT INTO and INTO a #temp table or @variable do not.
-/// Where: each change marks the database current at that point (the start database, then each <c>USE</c>'s); a three-part name
+/// Where: each change marks the database current at that point (the start database, then each <c>USE</c>'s), or every database
+/// the script has been in where the scan may not follow the session (control flow, a later batch than a <c>USE</c>, a loop or a
+/// repeated batch); a three-part name
 /// (<c>OtherDb.dbo.Obj</c>, <c>OtherDb..Obj</c>, never a four-part linked-server name) in a statement that changes objects, or one
 /// that is itself a procedure call (<c>OtherDb.dbo.sp_rename</c>, <c>OtherDb.sys.sp_executesql</c>, whose text runs in OtherDb
 /// whatever it says), marks its database; database DDL (<c>CREATE</c>, <c>ALTER</c>, <c>DROP</c>, <c>RESTORE DATABASE</c>) marks the
@@ -113,7 +115,7 @@ internal static class TsqlChanges
 
     /// <summary>One token: a word (its text), a quoted or bracketed identifier (its name, undoubled), a string (its text when short,
     /// for sp_rename's object type), a number, a dot, a semicolon or another character.</summary>
-    private readonly record struct Token(Kind Kind, string? Text = null, char Char = '\0', bool Go = false)
+    private readonly record struct Token(Kind Kind, string? Text = null, char Char = '\0', bool Go = false, bool Repeat = false)
     {
         public bool IsName => Kind is Kind.Word or Kind.Quoted;
         public bool Is(string word) => Kind == Kind.Word && string.Equals(Text, word, StringComparison.OrdinalIgnoreCase);
@@ -125,21 +127,30 @@ internal static class TsqlChanges
         private readonly List<Token> ahead = [];
         private readonly HashSet<string> databases = new(StringComparer.Ordinal);
         public bool Changes, Server, FromStart, Everywhere;
-        // The batch the scan is in (GO starts the next), the batch of the last USE, and where the script was before each batch's first USE
-        // since the last change in a later batch: a USE that failed ends only its own batch, so DDL in a later batch may have run there.
-        private int batch, useBatch;
-        private readonly List<string?> beforeUses = [];
-        private bool switched;
-        // The databases USE switched to since the last change (a switch outlasts GO): a USE that control flow chose (IF … USE A
-        // ELSE USE B) may be any of them, so the next change marks them all; and in a batch with control flow, where the script was
-        // before the first of them too, which a USE that IF skipped leaves current (null: where it began, unknown).
-        private readonly List<string?> usedSince = [];
-        // The batch has IF, ELSE, WHILE or a BEGIN block before this point.
+        // Every database the script has been in by its text: where it began (null: unknown), then each USE's, each once. While the
+        // scan follows the session exactly (straight-line text), a change marks only the current one. Where it may not, a change
+        // marks them all: after control flow (IF … USE A ELSE USE B, a USE that IF or GOTO skips), and in a later batch than a USE
+        // (a USE that failed ends only its own batch, so the session may still be in any earlier one).
+        private readonly List<string?> visited = [];
+        private readonly HashSet<string> seen = new(StringComparer.Ordinal);
+        // How many of visited a change has marked already (they stay marked, so each is added once).
+        private int flushed;
+        // The batch the scan is in (GO starts the next) and the batch of the last USE.
+        private int batch, useBatch = -1;
+        // IF, ELSE, WHILE, GOTO, RETURN or a BEGIN block has been read.
         private bool control;
+        // A loop (WHILE, GOTO) or a repeated batch (GO 2): text after a change may run before it, so at the end every database the
+        // script was in is marked once anything changed.
+        private bool repeats;
         // No token of the lexer's yet on this line (GO counts only as a line's first word).
         private bool lineStart = true;
         public string? Current = started is { Length: > 0 } ? started : null;
         public IReadOnlyCollection<string> Databases => databases;
+
+        private void Visit(string? database)
+        {
+            if (database is null ? visited.Count == 0 : seen.Add(database)) visited.Add(database);
+        }
 
         public void Run()
         {
@@ -152,10 +163,15 @@ internal static class TsqlChanges
             // No name read yet in this batch: a batch that begins with a procedure's name runs it (an implicit EXEC).
             var batchStart = true;
             string? previous = null;
+            Visit(Current);
             while (true)
             {
                 var token = Take();
-                if (token.Kind == Kind.End) return;
+                if (token.Kind == Kind.End)
+                {
+                    if (Changes && repeats) Flush();
+                    return;
+                }
                 if (token.Kind == Kind.Semicolon) { changing = false; intoPending = false; renaming = false; previous = null; continue; }
                 if (!token.IsName)
                 {
@@ -171,7 +187,7 @@ internal static class TsqlChanges
                 if (token.Go && single)
                 {
                     batch++;
-                    control = false;
+                    if (token.Repeat) repeats = true;
                     changing = false; intoPending = false; renaming = false; batchStart = true; previous = null;
                     continue;
                 }
@@ -179,7 +195,10 @@ internal static class TsqlChanges
                 if (word is not null && (word.Equals("IF", StringComparison.OrdinalIgnoreCase) || word.Equals("ELSE", StringComparison.OrdinalIgnoreCase)
                     || word.Equals("WHILE", StringComparison.OrdinalIgnoreCase) || word.Equals("GOTO", StringComparison.OrdinalIgnoreCase) || word.Equals("RETURN", StringComparison.OrdinalIgnoreCase)
                     || word.Equals("BEGIN", StringComparison.OrdinalIgnoreCase) && !(Peek(0).Is("TRAN") || Peek(0).Is("TRANSACTION") || Peek(0).Is("DISTRIBUTED"))))
+                {
                     control = true;
+                    if (word.Equals("WHILE", StringComparison.OrdinalIgnoreCase) || word.Equals("GOTO", StringComparison.OrdinalIgnoreCase)) repeats = true;
+                }
                 var change = false;
                 // Ops.dbo.usp_deploy, or [usp_deploy], first in a batch: SQL Server runs it as EXEC would.
                 if (batchStart && (!single || token.Kind == Kind.Quoted)) change = true;
@@ -243,12 +262,9 @@ internal static class TsqlChanges
             if (Peek(0).Kind == Kind.Dot) return false;
             if (name.Text is { Length: > 0 and <= NameChars } text)
             {
-                if (!switched || useBatch != batch) beforeUses.Add(Current);
-                switched = true;
                 useBatch = batch;
-                if (control && usedSince.Count == 0) usedSince.Add(Current);
                 Current = text;
-                usedSince.Add(text);
+                Visit(text);
             }
             return true;
         }
@@ -291,14 +307,13 @@ internal static class TsqlChanges
         {
             Changes = true;
             Add(Current);
-            foreach (var used in usedSince) Add(used);
-            usedSince.Clear();
-            // The USE was in an earlier batch, which a failed USE ends alone: the DDL may have run where the script was before it.
-            if (switched && useBatch < batch)
-            {
-                foreach (var before in beforeUses) Add(before);
-                beforeUses.Clear();
-            }
+            if (control || useBatch >= 0 && useBatch < batch) Flush();
+        }
+
+        /// <summary>Marks every database the script has been in that no change has marked yet.</summary>
+        private void Flush()
+        {
+            for (; flushed < visited.Count; flushed++) Add(visited[flushed]);
         }
 
         private void Add(string? database)
@@ -405,7 +420,8 @@ internal static class TsqlChanges
                 {
                     var start = at;
                     while (at < n && (char.IsLetterOrDigit(sql[at]) || sql[at] is '_' or '@' or '#' or '$')) at++;
-                    return new(Kind.Word, sql[start..at], Go: first && at - start == 2 && sql.AsSpan(start, 2).Equals("GO", StringComparison.OrdinalIgnoreCase) && GoLine(at));
+                    var go = first && at - start == 2 && sql.AsSpan(start, 2).Equals("GO", StringComparison.OrdinalIgnoreCase) ? GoLine(at) : 0;
+                    return new(Kind.Word, sql[start..at], Go: go > 0, Repeat: go > 1);
                 }
                 if (char.IsAsciiDigit(c))
                 {
@@ -436,12 +452,14 @@ internal static class TsqlChanges
         }
 
         /// <summary>After a line's first word GO: the rest of the line is only a repeat count, spaces and a line comment, as the
-        /// script splitter reads a batch separator (not GO: as a label, nor GO beside other text).</summary>
-        private bool GoLine(int from)
+        /// script splitter reads a batch separator (not GO: as a label, nor GO beside other text). How many times it runs the batch
+        /// (2 for a count above 1), or 0 when it is no separator.</summary>
+        private int GoLine(int from)
         {
             var n = sql.Length;
             var i = from;
             var count = false;
+            var times = 1;
             while (true)
             {
                 while (i < n && sql[i] is ' ' or '\t' or '\r') i++;
@@ -459,11 +477,15 @@ internal static class TsqlChanges
                 }
                 if (!count && i < n && char.IsAsciiDigit(sql[i]))
                 {
+                    var digits = i;
                     while (i < n && char.IsAsciiDigit(sql[i])) i++;
+                    // A count above 1 repeats the batch (leading zeros aside).
+                    var value = sql.AsSpan(digits, i - digits).TrimStart('0');
+                    if (value.Length > 1 || value.Length == 1 && value[0] > '1') times = 2;
                     count = true;
                     continue;
                 }
-                return i >= n || sql[i] == '\n' || sql[i] == '-' && i + 1 < n && sql[i + 1] == '-';
+                return !(i >= n || sql[i] == '\n' || sql[i] == '-' && i + 1 < n && sql[i + 1] == '-') ? 0 : times;
             }
         }
     }

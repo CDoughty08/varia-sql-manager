@@ -170,7 +170,13 @@ internal static class FreshnessChecks
         Expect("GOTO deploy; USE Ops; deploy: CREATE TABLE dbo.t (id int); USE Ops", "Ops|Sales", "GOTO is control flow that may skip a USE", ended: "Ops");
         Expect("USE Ops\nGO\nUSE Reports\nGO\nCREATE TABLE t (id int)\nGO\nUSE Archive", "Ops|Reports|Sales", "two USEs in separate batches that may both have failed keep where the script began", ended: "Archive");
         Expect("USE\nGO\nCREATE TABLE t (a int)\nGO\nUSE Ops", "Sales", "a USE with no name before a GO line leaves the GO a separator", ended: "Ops");
-        Expect("[sp_addlinkedserver] N'Lnk'", "(server)|Sales", "a bracketed server procedure first in a batch marks the server's own objects");
+        Expect("CREATE TABLE dbo.t (x int)\nUSE B\nGO 2", "B|Sales", "a repeated batch's USE after DDL is where its next pass runs it", ended: "B");
+        Expect("CREATE TABLE dbo.t (x int)\nGO 1\nUSE Ops\nSELECT 1", "Sales", "GO 1 runs its batch once", ended: "Ops");
+        Expect("WHILE @i < 2 BEGIN CREATE TABLE t (i int); USE B; SET @i += 1 END", "B|Sales", "a loop's USE after DDL likewise", ended: "B");
+        Expect("USE A\nGO\nIF DB_NAME() = N'x' USE B\nCREATE TABLE t (i int)\nGO\nUSE Reports", "A|B|Sales", "a USE IF may skip after an earlier batch's USE keeps every database the script was in", ended: "Reports");
+        Expect("RETURN; USE Ops; CREATE TABLE t (id int)", "Ops|Sales", "RETURN is control flow that may skip a USE", ended: "Ops");
+        Expect("DROP DATABASE\nGO\nCREATE TABLE t (a int)\nGO\nUSE Ops", "(server)|Sales", "a DATABASE with no name before a GO line marks no database GO, and leaves the GO a separator", ended: "Ops");
+        Expect("[sp_addlinkedserver] N'Lnk'","(server)|Sales", "a bracketed server procedure first in a batch marks the server's own objects");
         Expect("CREATE CRYPTOGRAPHIC PROVIDER p FROM FILE = 'x.dll'", "(server)|Sales", "a cryptographic provider is the server's own object");
         Expect("ALTER AVAILABILITY GROUP ag ADD DATABASE Ops", "(server)|Sales", "an availability group is the server's own object");
         Expect("DROP TRIGGER tr ON ALL SERVER", "(server)|Sales", "dropping a server trigger marks the server's own objects");
@@ -216,6 +222,12 @@ internal static class FreshnessChecks
         cased.MarkSqlStaleIn(other, ["OPS", "Nowhere"]);
         check(cased.SqlStaleOf(other).Order(StringComparer.Ordinal).SequenceEqual(["Ops", "Sales", "ops"]),
             "a name matched without case marks both names that differ only by case (a case-sensitive server), and one that matches none keeps no mark");
+        using var partners = new ObjectSearchService(new ProfileHost());
+        var fourth = Guid.NewGuid().ToString();
+        partners.Held(fourth).Put(Read("ops"));
+        partners.Held(fourth).Put(Read("Ops"));
+        partners.MarkSqlStaleIn(fourth, ["OPS"]);
+        check(partners.SqlStaleOf(fourth).Order(StringComparer.Ordinal).SequenceEqual(["Ops", "ops"]), "both case partners are marked when neither was before");
 
         using var listedOnly = new ObjectSearchService(new ProfileHost());
         var third = Guid.NewGuid().ToString();
