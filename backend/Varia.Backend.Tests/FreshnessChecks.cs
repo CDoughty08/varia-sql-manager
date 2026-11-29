@@ -30,7 +30,9 @@ internal static class FreshnessChecks
         await BigQueryDue(check);
         await BigQueryMarks(check);
         await BigQueryRetry(check);
+        await BigQueryRetryWhileBuilding(check);
         await ActionMarks(check);
+        await SweepGone(check);
         await DetailsRead(check);
         await Sweep(check);
     }
@@ -315,6 +317,15 @@ internal static class FreshnessChecks
         source.FailObjects = null;
         check(search.StaleOf(id).ToList() is [("proj-b", "ds1")] && search.StaleProjectsOf(id).Count == 0 && search.DueOf(id).Count == 0 && after.Stale == 1,
             "a dataset whose read failed after its project's mark spread to it stays marked, not due as well: one may have changed");
+        // The spread recorded the dataset's try: it is asked again a threshold after it, not before.
+        long? Mark() => search.IndexStatus(new(id), bigQuery: true).Status.StaleMark;
+        var spread = Mark();
+        clock.Now += ObjectSearchService.BigQueryCheckAfter - TimeSpan.FromSeconds(30);
+        Hits(search, id, "t1");
+        var early = Mark();
+        clock.Now += TimeSpan.FromMinutes(1);
+        Hits(search, id, "t1");
+        check(early == spread && Mark() > spread, "the dataset the spread mark's read failed on is asked again a threshold after that try, not before");
     }
 
     /// <summary>K3: a BigQuery DDL mark whose read failed is asked again once the threshold has passed since it was tried, as SQL
@@ -354,6 +365,8 @@ internal static class FreshnessChecks
         // A project marked whole whose listing fails is asked again the same way.
         source.OnDatasets = (project, _) => project == "proj-b" ? throw new RequestException("QUOTA", "Quota exceeded.") : Task.CompletedTask;
         search.MarkProjectStale(id, "proj-b");
+        // The try comes a while after the mark: the retry waits a threshold from the try, not from the mark.
+        clock.Now += TimeSpan.FromMinutes(5);
         await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Stale: true), source, CancellationToken.None);
         var projectMark = Mark();
         check(search.StaleProjectsOf(id).Contains("proj-b") && projectMark is > 0, "a project mark whose listing failed stays");
@@ -365,6 +378,40 @@ internal static class FreshnessChecks
         ProjectB();
         check(early == projectMark && Mark() > projectMark, "and is asked again a threshold after its try, not before");
         source.OnDatasets = null;
+    }
+
+    /// <summary>K3: a search while a stale-only build runs gives no mark a new number: the build took the marks it reads at its
+    /// start, and a project it has not reached yet would otherwise keep a mark its listing no longer spends.</summary>
+    private static async Task BigQueryRetryWhileBuilding(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var source = World();
+        var clock = new Clock(DateTime.UtcNow);
+        using var search = Session(folder);
+        search.UtcNow = () => clock.Now;
+        var id = Guid.NewGuid().ToString();
+        await Build(search, source, id);
+        long? Mark() => search.IndexStatus(new(id), bigQuery: true).Status.StaleMark;
+        // Two projects marked whole whose listings failed an hour and more ago.
+        source.OnDatasets = (_, _) => throw new RequestException("QUOTA", "Quota exceeded.");
+        search.MarkProjectStale(id, Billing);
+        search.MarkProjectStale(id, "proj-b");
+        await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Stale: true), source, CancellationToken.None);
+        clock.Now += ObjectSearchService.BigQueryCheckAfter + TimeSpan.FromMinutes(1);
+        // The next stale-only build waits in its first listing; a search meanwhile renumbers nothing.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.OnDatasets = async (_, token) => { entered.TrySetResult(); await release.Task.WaitAsync(token); };
+        var before = Mark();
+        var running = search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Stale: true), source, CancellationToken.None);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Hits(search, id, "orders");
+        var during = Mark();
+        release.SetResult();
+        source.OnDatasets = null;
+        var done = (await running).Status;
+        check(during == before && search.StaleProjectsOf(id).Count == 0 && done.Stale is null,
+            "a search during a stale-only build gives no mark a new number, and the build's listings spend both project marks (" + before + ", " + during + ")");
     }
 
     /// <summary>K2: each entry point that runs DDL through actions.execute marks what it may have changed: an object action (a
@@ -427,6 +474,39 @@ internal static class FreshnessChecks
             await Build(next, source, again);
             check(Hits(next, again, "added_in_place") == 1 && source.TableCalls == 0, "a new session loads the refreshed details from the saved index, with no tables.get");
         }
+    }
+
+    /// <summary>K1: the background re-read meeting an object gone makes its dataset due, unless DDL already marked the dataset or
+    /// its project (whose read whole re-lists it): such a dataset is not due as well, so it counts once.</summary>
+    private static async Task SweepGone(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var source = World();
+        var clock = new Clock(DateTime.UtcNow);
+        using var search = Session(folder);
+        search.UtcNow = () => clock.Now;
+        search.SweepIdle = TimeSpan.FromMilliseconds(20);
+        search.SweepPace = TimeSpan.FromMilliseconds(1);
+        var id = Guid.NewGuid().ToString();
+        await Build(search, source, id);
+        await search.Store.Idle();
+        check(await WaitUntilAsync(() => search.Sweeps == 1), "the background re-read starts after the build");
+        var visited = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
+        search.SweepGetting = (project, dataset, _) => { visited[project + "/" + dataset] = true; return Task.CompletedTask; };
+        // Every table's get answers NOT_FOUND: each was dropped since the listing.
+        source.OnTable = (_, _, _, _) => Task.FromException(new RequestException("NOT_FOUND", "Not found."));
+        search.MarkStale(id, Billing, "sales");
+        search.MarkProjectStale(id, "proj-b");
+        clock.Now = DateTime.UtcNow + search.SweepAfter;
+        var all = new[] { Billing + "/sales", Billing + "/ops", "proj-b/ds1", "proj-b/ds2" };
+        var swept = await WaitUntilAsync(() => all.All(visited.ContainsKey) && search.DueOf(id).Contains(Billing + "ops"));
+        source.OnTable = null;
+        search.SweepGetting = null;
+        var due = search.DueOf(id);
+        check(swept && due is [var only] && only == Billing + "ops" && search.IndexStatus(new(id), bigQuery: true).Status.Stale == 3,
+            "an object gone makes an unmarked dataset due, and leaves a dataset marked by DDL, or in a project marked whole, marked only: three counted ("
+            + string.Join(", ", visited.Keys.Order(StringComparer.Ordinal)) + "; due " + string.Join(", ", due) + ")");
+        search.Forget(id);
     }
 
     private static async Task Sweep(Action<bool, string> check)

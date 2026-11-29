@@ -524,18 +524,38 @@ internal static class SqlReloadChecks
             check(world.Empty, "leaving nothing once disconnected");
         }
         {
-            // K21: a listing left out of what is held gives its charge back, from the read's own charge first.
+            // K21: a read held without its listing kept as Extra (whatever path holds it: a fingerprint that moved, a read kept
+            // after it failed part way or its batch failed to close) gives the listing's charge back as it is held; one that keeps
+            // it stays charged for it, once.
             var world = new IndexFileChecks.World();
             var reader = new DatabaseReader("Sales", world.Limits, world.Pool);
             var read = (await reader.ReadAsync(Batch(Start()), true, CancellationToken.None))!;
-            var bytes = read.Bytes;
-            var used = world.Budget.Used;
-            var length = reader.Listing!.Length;
-            read.GiveBack(length, world.Budget);
-            check(length > 0 && read.Bytes == bytes - length && world.Budget.Used == used - length, "a read whose listing is left out gives the listing's charge back");
+            var (bytes, used, length) = (read.Bytes, world.Budget.Used, reader.Listing!.Length);
+            check(length > 0 && read.ListingCharge == length, "a read with a listing knows what its listing was charged");
             world.Connection.Put(read);
+            check(read.Bytes == bytes - length && world.Budget.Used == used - length && read.ListingCharge == 0, "held without it, the listing's charge goes back");
+            var keeper = new DatabaseReader("Sales", world.Limits, world.Pool);
+            var kept = (await keeper.ReadAsync(Batch(Start()), true, CancellationToken.None))!;
+            kept.Extra = keeper.Listing;
+            var keptBytes = kept.Bytes;
+            world.Connection.Put(kept);
+            check(kept.Bytes == keptBytes && kept.Extra.Length == length, "held with it kept as Extra, the read stays charged for it");
             world.Connection.KeepWhere(_ => false, gone: false);
-            check(world.Empty, "and is charged exactly what it holds");
+            check(world.Empty, "and each is charged exactly what it holds, given back once");
+            // The part taken from credit goes back to the share it was lent from, never past it.
+            var lent = new IndexFileChecks.World();
+            var firstReader = new DatabaseReader("Sales", lent.Limits, lent.Pool);
+            var first = (await firstReader.ReadAsync(Batch(Start()), true, CancellationToken.None))!;
+            first.Extra = firstReader.Listing;
+            lent.Connection.Put(first);
+            var pinned = lent.Connection.GetAndPin("Sales");
+            var again = (await new DatabaseReader("Sales", lent.Limits, lent.Pool, pinned).ReadAsync(Batch(Start()), true, CancellationToken.None))!;
+            check(again.Credited == again.Bytes && again.ListingCharge > 0, "a rebuild the size of its predecessor is all credit, its listing included");
+            lent.Connection.Put(again);
+            lent.Connection.Unpin(pinned);
+            check(again.Credited == again.Bytes && lent.Budget.CreditForced == 0, "held without its listing, it gives the listing back from its credit");
+            lent.Connection.KeepWhere(_ => false, gone: false);
+            check(lent.Empty, "leaving nothing once dropped");
         }
     }
 

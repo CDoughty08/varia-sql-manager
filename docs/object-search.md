@@ -287,8 +287,8 @@ index](#reloading-a-sql-server-index)).
   The index line and the Memory panel then say, for the rest of the run, that the saved indexes were reset because the
   key store no longer opened the key: a key store that refused to decrypt for a while looks the same, since the system
   does not say why. The file set aside (`search-index-key.json.invalid-<id>.json`, beside it) can be restored by hand
-  while Varia is closed, by renaming it back to `search-index-key.json`; that brings back the key, for a key store that
-  opens it again, but not the indexes already deleted, which the next builds save again.
+  while Varia is closed: delete the new `search-index-key.json`, then rename the one set aside to that name. That brings
+  back the key, for a key store that opens it again, but not the indexes already deleted, which the next builds save again.
 - **No key store.** Where the system has none (Linux without GNOME Keyring or KWallet), nothing is saved, and Options
   says so beside the settings. A keyring that is there but not reachable yet (locked, or a prompt nobody has answered)
   is not taken for none: nothing is saved or deleted meanwhile, and Varia asks it again a little later. Nor does
@@ -713,7 +713,7 @@ dropped the same way, from BigQuery's free metadata calls only: no job runs and 
   followed. Every mark is free REST metadata, never a query. Marks carry a number: a query's result (`indexStale`), a search's
   index status and a build's status (`staleMark`) name the newest, and the renderer asks one stale-only build for each new
   number, so a mark set after its tab closed is read at the next search, run or build; a dataset (or a project marked whole)
-  whose read failed keeps its mark and is asked again by the first search an hour after the read was tried, as a SQL Server
+  whose read failed keeps its mark and is asked again by the first search an hour after the read was tried (once no build runs), as a SQL Server
   database's is 15 minutes on, whether or not the index holds it yet (a dataset just created does not). A stale-only build that failed, or was cancelled other than by Stop, is asked
   again at the next hint; one you Stop waits for a newer mark. Marked datasets are re-read whole, or by a build already running
   when it reaches them. A dataset DDL names in a starred or discovered project is marked like any other, and one in a project the index does

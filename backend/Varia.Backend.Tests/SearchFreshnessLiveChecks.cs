@@ -78,9 +78,13 @@ internal static class SearchFreshnessLiveChecks
             // limit, every pin is given back, and the read that follows holds the change.
             var index = service.Search.Held(connectionId);
             var pinnedReads = new List<DatabaseIndex>();
+            // The server's own objects and Agent's are pinned the same way by a full build's reads of them.
+            var (server, agent) = (index.Server, index.Agent);
+            var others = new List<DatabaseIndex>();
             index.Pinned = read =>
             {
-                if (read is null || read.Key != database) return;
+                if (read is not null && (ReferenceEquals(read, server) || ReferenceEquals(read, agent))) others.Add(read);
+                if (read is null || read.Key != database || ReferenceEquals(read, agent)) return;
                 pinnedReads.Add(read);
                 index.KeepWhere(other => !ReferenceEquals(other, read), gone: false);
             };
@@ -95,6 +99,8 @@ internal static class SearchFreshnessLiveChecks
             check(pinnedReads.Count >= 2 && pinnedReads.All(read => read.Pins == 0) && service.Search.Budget.CreditForced == forcedBefore && Names(marker + "_pinned").Count == 1,
                 "a check and a full build whose database read a listing dropped as it was pinned force nothing, give every pin back, and hold the change ("
                 + pinnedReads.Count + " pinned, " + (service.Search.Budget.CreditForced - forcedBefore) + " bytes forced)");
+            check(server is not null && others.Any(read => ReferenceEquals(read, server)) && (agent is null || others.Any(read => ReferenceEquals(read, agent))) && others.All(read => read.Pins == 0),
+                "a full build pins the server's own objects and Agent's it reads again, and gives each pin back (agent " + (agent is null ? "not held" : "held") + ")");
 
             // DDL still open in another session: the check's fingerprint waits on it, gives up within its budget, and keeps the read and
             // the mark (as a deployment's open transaction would).

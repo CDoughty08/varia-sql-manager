@@ -157,7 +157,8 @@ internal sealed partial class ObjectSearchService
             state.Tried[key] = now;
             return true;
         }
-        if (state.BigQuery)
+        // Not while a stale-only build runs: it took the marks it reads at its start, and a new number would outlive the read it spends.
+        if (state.BigQuery && !state.Building)
         {
             // BigQuery's DDL marks the search covers, held or not (a dataset just created is marked before any read holds it): one
             // whose read failed is asked again with a new number once the threshold has passed, as SQL Server's are. A project's

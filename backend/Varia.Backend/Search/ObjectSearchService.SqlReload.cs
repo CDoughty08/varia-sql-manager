@@ -216,9 +216,8 @@ internal sealed partial class ObjectSearchService
         {
             var same = before is { } was && after is { } now && now.Sync(definitions, children).Unchanged(was.Sync(definitions, children));
             read.Sync = same ? before!.Value.Sync(definitions, children).ToBytes() : default(ReadOnlyMemory<byte>);
+            // The listing was charged with the read (DatabaseReader.KeptListing): one left out gives its charge back as it is held.
             read.Extra = same && listing is not null ? listing : default(ReadOnlyMemory<byte>);
-            // The listing was charged with the read (DatabaseReader.KeptListing): one left out gives its charge back.
-            if (!same && listing is not null) read.GiveBack(listing.Length, budget);
             if (!same && before is not null) Interlocked.Increment(ref reloadUnverified);
             put(read);
         }

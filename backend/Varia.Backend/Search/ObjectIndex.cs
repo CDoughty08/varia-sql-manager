@@ -151,6 +151,10 @@ internal sealed class DatabaseIndex(string database, ObjectTable table, long byt
     /// compare with the source to tell how stale the file is), and Extra in the body. Both are the builder's own bytes.</summary>
     public ReadOnlyMemory<byte> Sync { get; set; }
     public ReadOnlyMemory<byte> Extra { get; set; }
+
+    /// <summary>What its builder charged for its listing (<c>DatabaseReader.KeptListing</c>), until it is held: a read held without
+    /// the listing kept as <see cref="Extra"/> gives it back then (<see cref="ConnectionIndex"/>'s puts), whichever path holds it.</summary>
+    internal long ListingCharge { get; set; }
     /// <summary>Whether holding the read queues its save. False (set before it is held) for a read its builder knows no file
     /// may stand for, and for one the store loaded, whose file it already is.</summary>
     public bool SaveWhenHeld { get; set; } = true;
@@ -430,6 +434,7 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
     {
         lock (gate)
         {
+            Unlisted(value);
             if (Disposed) { Drop(value, value.Bytes - value.Credited); return; }
             Settle(agent, value);
             agent = value;
@@ -442,6 +447,7 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
     {
         lock (gate)
         {
+            Unlisted(value);
             if (Disposed) { Drop(value, value.Bytes - value.Credited); return; }
             Settle(server, value);
             server = value;
@@ -522,6 +528,15 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         if (back > 0) budget.Release(back);
     }
 
+    /// <summary>A read held without its listing kept as <see cref="DatabaseIndex.Extra"/> (one that failed part way, one whose
+    /// fingerprint moved, one whose batch failed to close) gives the listing's charge back before it is settled, so it is charged
+    /// only what it holds.</summary>
+    private void Unlisted(DatabaseIndex value)
+    {
+        if (value.ListingCharge > 0 && value.Extra.IsEmpty) value.GiveBack(value.ListingCharge, budget);
+        value.ListingCharge = 0;
+    }
+
     /// <summary>Releases a read that was never held and whose charge a reader took over (<see cref="DatabaseReader.Adopt"/>): its
     /// references to pooled texts and its lookup arrays go, and none of its charge, which is the reader's now.</summary>
     public void Disown(DatabaseIndex value) => Drop(value, 0);
@@ -563,6 +578,7 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
     {
         lock (gate)
         {
+            Unlisted(value);
             if (Disposed) { Drop(value, value.Bytes - value.Credited); return; }
             databases.Remove(value.Key, out var old);
             Settle(old, value);

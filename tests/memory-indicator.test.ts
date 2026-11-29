@@ -233,6 +233,10 @@ describe('the saved index in the Memory panel', () => {
     push({ usedBytes: 8 * MB, globalBytes: 512 * MB, generation: 1, seq: 3, store: store({ files: 1205 }) })
     expect(changes).toBe(2)
     expect(service.getSnapshot().store?.files).toBe(1205)
+    // A key reset alone is a change too.
+    push({ usedBytes: 8 * MB, globalBytes: 512 * MB, generation: 1, seq: 4, store: store({ files: 1205, keyReset: true }) })
+    expect(changes).toBe(3)
+    expect(service.getSnapshot().store?.keyReset).toBe(true)
     // An event from a backend main has not configured yet carries no store, and none is shown.
     push({ usedBytes: 0, globalBytes: 512 * MB, generation: 2, seq: 1 })
     expect(service.getSnapshot().store).toBeUndefined()
@@ -257,6 +261,11 @@ describe('the saved index in the Memory panel', () => {
       expect(row().querySelector<HTMLElement>('.memory-store')!.dataset.store).toBe(mode)
       expect(row().querySelector(`.memory-store [data-icon="${icon}"]`), mode).not.toBeNull()
     }
+    // A key reset says so below the line, as a note.
+    await act(async () => { mounted.indexMemory.update({ usedBytes: 32 * MB, globalBytes: 512 * MB, generation: 1, seq: ++seq, store: store({ keyReset: true }) }) })
+    expect(row().querySelector('.memory-store [role="note"]')?.textContent).toBe('Saved indexes were reset because the key store no longer opened the key.')
+    await act(async () => { mounted.indexMemory.update({ usedBytes: 32 * MB, globalBytes: 512 * MB, generation: 1, seq: ++seq, store: store() }) })
+    expect(row().querySelector('.memory-store [role="note"]')).toBeNull()
   })
   it('draws the line with theme tokens only', () => {
     const rules = stylesheetRules().filter(rule => rule.selector.includes('.memory-store'))

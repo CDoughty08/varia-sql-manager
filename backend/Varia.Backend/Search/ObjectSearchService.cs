@@ -1186,6 +1186,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         Listing = KeptListing();
         var index = new DatabaseIndex(database, table, taken + credited, modules, cut, credited, credited > 0 ? credit : null, pooled: true)
         {
+            ListingCharge = Listing?.Length ?? 0,
             // A read that failed part way (KeepPartial) says what it read as much as a whole one.
             DefinitionsLeftOut = !definitionsRead, CaseSensitive = caseSensitive, DottedI = dottedI, LeftOut = leftOut
         };

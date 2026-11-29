@@ -83,11 +83,10 @@ export class SearchIndexKeyStore {
         const key = randomBytes(searchIndexKeyBytes)
         // Sealed first: a key store that refuses now (a declined Keychain prompt) leaves the file as it is.
         const sealed = await this.seal(key)
-        // A ciphertext that no longer opens is kept aside, never overwritten.
-        if (file.key) await quarantine(this.path)
+        // A ciphertext that no longer opens is kept aside, never overwritten. What was saved under it no longer opens either: the
+        // backend says so for the run (IndexStoreConfig's keyReset), also when the write below fails and a later call makes the key.
+        if (file.key) { await quarantine(this.path); this.reset = true }
         await this.write({ version: 1, key: sealed, ...file.key ? {} : file.names ? { names: file.names } : {} })
-        // What was saved under the old key no longer opens: the backend says so for the run (IndexStoreConfig's keyReset).
-        if (file.key) this.reset = true
         return this.answer(this.held = key)
       } catch {
         // The key store or the file refused: nothing was overwritten, and it is asked again later.
