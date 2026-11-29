@@ -29,8 +29,10 @@ static class OfflineSuites
 
     public static bool OsScope => string.Equals(Environment.GetEnvironmentVariable("VARIA_TEST_OFFLINE_SCOPE"), "os", StringComparison.OrdinalIgnoreCase);
 
-    // Measured seconds per suite on CI (PR #729, 2026-11-24, and IndexFile on Linux on 2026-11-29; suites under 0.3 s count as 0.1 s). Refresh when a suite moves
+    // Measured seconds per suite on CI (PR #729, 2026-11-24; suites under 0.3 s count as 0.1 s). Refresh when a suite moves
     // by more than a few seconds. Heavy CPU-bound suites carry their contended CI times so no two land on the same lane.
+    // IndexFile (about 40 s on CI) stays at 8: weighed as measured it starts beside SearchNarrowing, Text and View, and on the
+    // 3-CPU macOS runner its budget sweep then took over 3 minutes; queued behind them it takes about 22 s.
     public static readonly Dictionary<string, double> Weights = new()
     {
         ["SearchNarrowing"] = 85.0, ["BigQueryExecution.Residence"] = 73.0, ["ParallelResult"] = 72.0, ["FusedWhole.Diffs"] = 64.0,
@@ -39,7 +41,7 @@ static class OfflineSuites
         ["View"] = 22.0, ["BigQuerySession"] = 20.0, ["PageFilter"] = 19.0, ["IdlePacker"] = 19.0,
         ["FusedWhole.Faults"] = 15.0, ["Explorer"] = 13.0, ["FusedWhole.MixedServices"] = 12.0, ["SealPacking"] = 11.0,
         ["LoginDelete"] = 11.0, ["Profile"] = 10.0, ["Store"] = 9.0, ["Ssis"] = 9.0, ["LiveScheduler"] = 8.5,
-        ["Search"] = 8.4, ["IndexDb"] = 22, ["IndexFile"] = 43.0, ["BigQueryReload"] = 8.0, ["Live"] = 7.8, ["AgentActions"] = 7.1, ["SqlLanguage"] = 6.2,
+        ["Search"] = 8.4, ["IndexDb"] = 22, ["IndexFile"] = 8.0, ["BigQueryReload"] = 8.0, ["Live"] = 7.8, ["AgentActions"] = 7.1, ["SqlLanguage"] = 6.2,
         ["BigQueryExecution.ViewsCopySave"] = 6.0, ["Packer"] = 5.8, ["RoomPool"] = 5.6, ["Restore"] = 5.5, ["Page"] = 5.5,
         ["Seam"] = 5.1, ["LiveTable"] = 5.0, ["MultiQuerySql"] = 5.0, ["Plan"] = 4.8, ["ActionProgress"] = 4.6, ["ServerFiles"] = 4.2,
         ["SqlLanguageDiagnostics"] = 4.2, ["BigQueryExecution.Core"] = 4.0, ["ActivityAction"] = 4.0, ["Agent"] = 3.9,
