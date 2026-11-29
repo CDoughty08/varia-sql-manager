@@ -1,7 +1,7 @@
-import { dialogLimits, dialogWindowKind, dialogWindowKinds, popoutLimits, popoutWindowName, type DialogWindowKind } from '../shared/popouts'
+import { anyPopoutWindowName, dialogLimits, dialogWindowKind, dialogWindowKinds, editorPopoutLimits, editorPopoutWindowName, popoutLimits, popoutWindowName, type DialogWindowKind } from '../shared/popouts'
 import { windowControls } from '../shared/theme/metrics'
 import type { NativeThemeLike } from './appearance'
-import { UserActivation } from './window-roles'
+import { nextActivationSequence, UserActivation } from './window-roles'
 
 export interface Bounds { x: number; y: number; width: number; height: number }
 /** The window-open details main sees for a page's `window.open` (Electron's `HandlerDetails`, the fields used here). */
@@ -23,6 +23,19 @@ export function popoutRequest(details: OpenDetails): Bounds | undefined {
 }
 
 /**
+ * The bounds an OS query editor popout request asks for, or undefined when it is not one: only a new `about:blank`
+ * window named `varia-editor-<uuid>` with exact `left`, `top`, `width` and `height` within `editorPopoutLimits`.
+ */
+export function editorPopoutRequest(details: OpenDetails): Bounds | undefined {
+  if (details.url !== 'about:blank' || details.disposition !== 'new-window' || !editorPopoutWindowName.test(details.frameName)) return undefined
+  const match = featurePattern.exec(details.features)
+  if (!match) return undefined
+  const [x, y, width, height] = match.slice(1).map(Number)
+  if (width < editorPopoutLimits.minWidth || height < editorPopoutLimits.minHeight || width > editorPopoutLimits.maxSize || height > editorPopoutLimits.maxSize) return undefined
+  return { x, y, width, height }
+}
+
+/**
  * The kind and bounds a dialog window request asks for, or undefined when it is not one: a new `about:blank` window named
  * `varia-dialog-<kind>-<uuid>` with exactly `left`, `top`, `width` and `height`, at least its kind's minimum size.
  */
@@ -37,12 +50,19 @@ export function dialogRequest(details: OpenDetails): { readonly kind: DialogWind
 }
 
 /** Whether enough of `bounds` lies on one display's work area to grab the window there: its top strip, at least. */
-export function onDisplay(bounds: Bounds, workAreas: readonly Bounds[]): boolean {
+export function onDisplay(bounds: Bounds, workAreas: readonly Bounds[], grab: { readonly grabWidth: number; readonly grabHeight: number } = popoutLimits): boolean {
   return workAreas.some(area => {
     const width = Math.min(bounds.x + bounds.width, area.x + area.width) - Math.max(bounds.x, area.x)
-    const top = bounds.y >= area.y && bounds.y < area.y + area.height - popoutLimits.grabHeight
-    return width >= popoutLimits.grabWidth && top
+    const top = bounds.y >= area.y && bounds.y < area.y + area.height - grab.grabHeight
+    return width >= grab.grabWidth && top
   })
+}
+
+/** Scales CSS-pixel bounds to screen DIPs, enforcing post-scale min/max bounds so zoom cannot bypass limits or distort onDisplay(). */
+function fittedBounds(requested: Bounds, factor: number, limits: { readonly minWidth: number; readonly minHeight: number; readonly maxSize: number }): Bounds | undefined {
+  const scaled = scaleBounds(requested, factor)
+  if (scaled.width > limits.maxSize || scaled.height > limits.maxSize) return undefined
+  return { x: scaled.x, y: scaled.y, width: Math.max(scaled.width, limits.minWidth), height: Math.max(scaled.height, limits.minHeight) }
 }
 
 /** Electron's zoom factor for a zoom level (each level is 20 %). */
@@ -70,7 +90,7 @@ export interface PopoutWindow<W = unknown> {
   setAutoHideMenuBar(hide: boolean): void
   /** A dialog window stays above the main window and goes with it (BrowserWindow has both; test fakes may leave them out). */
   setParentWindow?(parent: W | null): void
-  on(event: 'closed', listener: () => void): void
+  on(event: 'closed' | 'focus', listener: () => void): void
   once(event: 'focus', listener: () => void): void
   removeListener(event: 'focus', listener: () => void): void
   readonly webContents: {
@@ -80,6 +100,7 @@ export interface PopoutWindow<W = unknown> {
     on(event: 'zoom-changed', listener: () => void): void
     setZoomLevel(level: number): void
     getZoomLevel(): number
+    isDevToolsFocused?(): boolean
   }
 }
 
@@ -101,11 +122,15 @@ export const restoreFocusMs = 2000
 /** How long after 'closed' Electron may still be tearing a window down (`settled`). */
 const teardownMs = 500
 
+type TrackedWindowKind = 'panel' | 'editor' | 'dialog'
+
 export class PopoutWindows<W extends PopoutWindow<W>> {
-  private readonly windows = new Map<number, { window: W; activation: UserActivation; name?: string; dialog?: DialogWindowKind }>()
-  /** When each allowed window that Electron has not created yet was allowed: they count against the limit too. */
-  private pending: number[] = []
-  /** Dialog windows allowed and not yet adopted, counted against the dialog limit as `pending` is against the popouts'. */
+  private readonly windows = new Map<number, { window: W; activation: UserActivation; focusSeq: number; kind: TrackedWindowKind; name?: string; dialog?: DialogWindowKind }>()
+  /** When each allowed panel popout that Electron has not created yet was allowed: they count against the panel limit. */
+  private panelPending: number[] = []
+  /** When each allowed OS query popout that Electron has not created yet was allowed: they count against the editor limit. */
+  private editorPending: number[] = []
+  /** Dialog windows allowed and not yet adopted, counted against the dialog limit. */
   private dialogPending: { readonly at: number; readonly kind: DialogWindowKind }[] = []
   /** Until when a child window that closed may still be torn down natively, and the work held until then (`settled`). */
   private quietUntil = 0
@@ -128,38 +153,57 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
   }) {}
   private now(): number { return this.options.now?.() ?? Date.now() }
 
-  /** `allow` with the window's options for a popout or dialog window request on a display; `deny` for anything else. */
+  /** `allow` with the window's options for a popout, query editor popout, or dialog window request on a display; `deny` for anything else. */
   open(details: OpenDetails, base: WindowBase): { action: 'deny' } | { action: 'allow'; overrideBrowserWindowOptions: Record<string, unknown> } {
     const dialog = dialogRequest(details)
     if (dialog) return this.openDialog(dialog.kind, dialog.bounds, base)
+    const editorRequested = editorPopoutRequest(details)
+    if (editorRequested) return this.openEditorPopout(editorRequested, base)
     const requested = popoutRequest(details)
     if (!requested) return { action: 'deny' }
     // The page measures in CSS pixels, which its zoom scales; windows are placed in screen DIPs.
-    const bounds = scaleBounds(requested, zoomFactor(this.options.zoomLevel()))
+    const bounds = fittedBounds(requested, zoomFactor(this.options.zoomLevel()), popoutLimits)
+    if (!bounds) return { action: 'deny' }
     // An allowed window Electron failed to create never arrives: it stops counting after a while.
     const now = this.now()
-    this.pending = this.pending.filter(at => now - at < pendingMs)
-    if (this.popoutCount() + this.pending.length >= popoutLimits.maxWindows || !onDisplay(bounds, this.options.workAreas())) return { action: 'deny' }
-    this.pending.push(now)
+    this.panelPending = this.panelPending.filter(at => now - at < pendingMs)
+    if (this.popoutCount() + this.panelPending.length >= popoutLimits.maxWindows || !onDisplay(bounds, this.options.workAreas(), popoutLimits)) return { action: 'deny' }
+    this.panelPending.push(now)
     return { action: 'allow', overrideBrowserWindowOptions: {
       ...bounds, useContentSize: true, minWidth: popoutLimits.minWidth, minHeight: popoutLimits.minHeight, show: base.show, backgroundColor: base.backgroundColor,
       autoHideMenuBar: false, title: 'Varia SQL Manager',
       webPreferences: childPreferences
     } }
   }
-  private popoutCount(): number { return [...this.windows.values()].filter(item => !item.dialog).length }
+  private popoutCount(): number { return [...this.windows.values()].filter(item => item.kind === 'panel' && !item.window.isDestroyed()).length }
+  private editorCount(): number { return [...this.windows.values()].filter(item => item.kind === 'editor' && !item.window.isDestroyed()).length }
+  private openEditorPopout(requested: Bounds, base: WindowBase): { action: 'deny' } | { action: 'allow'; overrideBrowserWindowOptions: Record<string, unknown> } {
+    const bounds = fittedBounds(requested, zoomFactor(this.options.zoomLevel()), editorPopoutLimits)
+    if (!bounds) return { action: 'deny' }
+    const now = this.now()
+    this.editorPending = this.editorPending.filter(at => now - at < pendingMs)
+    if (this.editorCount() + this.editorPending.length >= editorPopoutLimits.maxWindows || !onDisplay(bounds, this.options.workAreas(), editorPopoutLimits)) return { action: 'deny' }
+    this.editorPending.push(now)
+    return { action: 'allow', overrideBrowserWindowOptions: {
+      ...bounds, useContentSize: true, minWidth: editorPopoutLimits.minWidth, minHeight: editorPopoutLimits.minHeight, show: base.show, backgroundColor: base.backgroundColor,
+      autoHideMenuBar: false, title: 'Varia SQL Manager',
+      webPreferences: childPreferences
+    } }
+  }
   /**
    * A dialog window (the page shows one of each kind; a bounded few, so one can open while the last closes), on a display,
    * kept above the main window by `adopt`. macOS keeps its traffic lights in the page's title bar; elsewhere the window is
    * frameless and the page draws the title bar and its close button, in the theme's colours with nothing to keep in step.
    */
   private openDialog(kind: DialogWindowKind, requested: Bounds, base: WindowBase): { action: 'deny' } | { action: 'allow'; overrideBrowserWindowOptions: Record<string, unknown> } {
-    const bounds = scaleBounds(requested, zoomFactor(this.options.zoomLevel())), limits = dialogWindowKinds[kind], controls = windowControls()
+    const limits = dialogWindowKinds[kind], controls = windowControls()
+    const bounds = fittedBounds(requested, zoomFactor(this.options.zoomLevel()), { minWidth: limits.minWidth, minHeight: limits.minHeight, maxSize: dialogLimits.maxSize })
+    if (!bounds) return { action: 'deny' }
     const open = [...this.windows.values()].filter(item => item.dialog && !item.window.isDestroyed())
     const now = this.now()
     this.dialogPending = this.dialogPending.filter(item => now - item.at < pendingMs)
     const ofKind = open.filter(item => item.dialog === kind).length + this.dialogPending.filter(item => item.kind === kind).length
-    if (ofKind >= dialogLimits.perKind || open.length + this.dialogPending.length >= dialogLimits.maxWindows || !onDisplay(bounds, this.options.workAreas())) return { action: 'deny' }
+    if (ofKind >= dialogLimits.perKind || open.length + this.dialogPending.length >= dialogLimits.maxWindows || !onDisplay(bounds, this.options.workAreas(), popoutLimits)) return { action: 'deny' }
     this.dialogPending.push({ at: now, kind })
     return { action: 'allow', overrideBrowserWindowOptions: {
       ...bounds, useContentSize: true, minWidth: limits.minWidth, minHeight: limits.minHeight, show: base.show, backgroundColor: base.backgroundColor,
@@ -170,15 +214,23 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
   }
 
   /** Takes a window `open` allowed: it denies popups and navigation, counts its own input for Paste, and shares the zoom.
-   *  `name` is the frame name the page opened it with (`varia-popout-<uuid>`), by which the page asks to raise it. */
+   *  `name` is the frame name the page opened it with (`varia-popout-<uuid>` or `varia-editor-<uuid>`), by which the page asks to raise it. */
   adopt(window: W, name?: string): void {
     const activation = new UserActivation()
     const dialog = name === undefined ? undefined : dialogWindowKind(name)
+    const isEditor = !dialog && name !== undefined && editorPopoutWindowName.test(name)
+    const kind: TrackedWindowKind = dialog ? 'dialog' : isEditor ? 'editor' : 'panel'
     if (dialog) {
       const index = this.dialogPending.findIndex(item => item.kind === dialog)
       if (index >= 0) this.dialogPending.splice(index, 1)
-    } else this.pending.shift()
-    this.windows.set(window.id, { window, activation, ...name !== undefined && (popoutWindowName.test(name) || dialog) ? { name } : {}, ...dialog ? { dialog } : {} })
+    } else if (isEditor) {
+      this.editorPending.shift()
+    } else {
+      this.panelPending.shift()
+    }
+    const tracked = { window, activation, focusSeq: window.isFocused() ? nextActivationSequence() : 0, kind, ...name !== undefined && (anyPopoutWindowName(name) || dialog) ? { name } : {}, ...dialog ? { dialog } : {} }
+    this.windows.set(window.id, tracked)
+    window.on('focus', () => { tracked.focusSeq = nextActivationSequence() })
     if (dialog) { const parent = this.options.parent?.(); if (parent && !parent.isDestroyed()) window.setParentWindow?.(parent) }
     const contents = window.webContents
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -201,8 +253,13 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     })
     this.options.changed(this.windows.size)
   }
-  /** The focused popout, if one is focused, with its own record of the user's input. */
-  focused(): { window: W; activation: UserActivation } | undefined { return [...this.windows.values()].find(item => !item.window.isDestroyed() && item.window.isFocused()) }
+  /** The focused popout, if one is focused, with its own record of the user's input and focus sequence. */
+  focused(): { window: W; activation: UserActivation; focusSeq: number } | undefined { return [...this.windows.values()].find(item => !item.window.isDestroyed() && item.window.isFocused()) }
+  /** Looks up an open tracked popout window by the frame name the page opened it with. */
+  byName(name: string): { window: W; activation: UserActivation } | undefined {
+    const item = [...this.windows.values()].find(value => value.name === name && !value.window.isDestroyed())
+    return item ? { window: item.window, activation: item.activation } : undefined
+  }
   /** The popout that most recently received trusted user input within the activation window, if any. */
   recent(): { window: W; activation: UserActivation } | undefined {
     let best: { window: W; activation: UserActivation } | undefined
@@ -260,10 +317,13 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
   get size(): number { return this.windows.size }
   /** The page that owns them is going (reload, crash, close): its popouts go at once, without asking. */
   closeAll(): void {
+    const had = this.windows.size > 0
     for (const { window } of [...this.windows.values()]) if (!window.isDestroyed()) window.destroy()
     this.windows.clear()
-    this.pending = []
+    this.panelPending = []
+    this.editorPending = []
     this.dialogPending = []
+    if (had) this.options.changed(0)
   }
 }
 

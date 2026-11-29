@@ -58,7 +58,7 @@ Chromium, or a library and cannot be remapped. "Choices" are the modifiers the S
 
 | Gesture | Id | What it does | Kind | Windows | Linux | macOS | Choices or lock | Keyboard |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Move Back into Main Window | `popout.returnToMain` | Docks a popout window's panel back into the main window. | Command | Ctrl+Double-click a popout tab | Ctrl+Double-click a popout tab | ⌘ Double-click a popout tab | Choose: Ctrl / ⌘, Alt / ⌥, Shift / ⇧, None | Move Back into Main Window (`pane.moveToMainWindow`) |
+| Move Back into Main Window | `popout.returnToMain` | Docks a popout window's panel back into the main window. | Command | Ctrl+Double-click a popout tab | Ctrl+Double-click a popout tab | ⌘ Double-click a popout tab | Choose: Ctrl / ⌘, Alt / ⌥, Shift / ⇧, None | Move Back into Main Window (`pane.moveToMainWindow`), Move Editor Back into Main Window (`editor.moveToMainWindow`) |
 
 ### Document Tabs
 

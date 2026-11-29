@@ -8,15 +8,29 @@ import type { SerializedDockview } from 'dockview-react'
  * panels by document id, and ids do not outlive the process.
  */
 export const editorGroupLimits = {
-  /** Groups at once; a split that would make more is refused. */
+  /** Groups at once per window; a split that would make more in a window is refused. */
   groups: 16,
+  /** Total groups across the main window and all OS query popouts (matches sessionLimits.documents). */
+  maxTotalGroups: 64,
   /** Splits within splits. */
   depth: 8,
-  /** Nodes of the grid. */
-  nodes: 48,
+  /** Nodes across the grid and OS query windows. */
+  nodes: 128,
+  /** OS query popout windows at once (matches editorPopoutLimits.maxWindows). */
+  windows: 16,
   /** Kept documents (`sessionLimits.documents`), the highest place a group may name. */
   documents: 64
 } as const
+
+/** Window-qualified group ID (`main:<localId>` or `<windowId>:<localId>`) so Dockview group IDs never collide across windows. */
+export const windowGroupId = (windowId: string | undefined, localGroupId: string): string => `${windowId || 'main'}:${localGroupId}`
+/** Splits a window-qualified group ID back into its owning window (`undefined` for main) and local Dockview group ID. */
+export function parseWindowGroupId(id: string): { readonly windowId?: string; readonly localId: string } {
+  const sep = id.indexOf(':')
+  if (sep < 0) return { localId: id }
+  const prefix = id.slice(0, sep), localId = id.slice(sep + 1)
+  return !prefix || prefix === 'main' ? { localId } : { windowId: prefix, localId }
+}
 
 export type EditorGroupOrientation = 'HORIZONTAL' | 'VERTICAL'
 /** Requested shelf heights, independent of the current width and number of open tabs. */

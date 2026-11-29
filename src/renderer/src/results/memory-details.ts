@@ -166,7 +166,11 @@ export interface IndexStoreLine {
    *  bytes, since what is saved is usually a small part of the limit. */
   readonly usage?: string
   readonly state: string
+  /** The saved indexes were reset this run because their key could no longer be read (the key store no longer opened it, or its file did not parse). */
+  readonly reset?: string
 }
+/** Why the saved indexes started over, in the index line and the Memory panel. */
+export const indexKeyResetText = 'Saved indexes were reset because their key could no longer be read'
 const storeStates: Readonly<Record<IndexStoreMode, Pick<IndexStoreLine, 'icon' | 'state'>>> = {
   encrypted: { icon: 'lock', state: 'Encrypted' },
   clearText: { icon: 'unlock', state: 'Not encrypted (your choice in Options)' },
@@ -177,7 +181,8 @@ const storeStates: Readonly<Record<IndexStoreMode, Pick<IndexStoreLine, 'icon' |
 export function indexStoreLine(store: IndexStoreStatus): IndexStoreLine {
   const saves = store.mode === 'encrypted' || store.mode === 'clearText'
   const bytes = (value: number) => value <= 0 ? '0 MB' : formatBytes(value)
-  return { mode: store.mode, ...storeStates[store.mode], ...saves ? { usage: `${plural(store.files, 'file', 'files')} · ${bytes(store.bytes)} / ${bytes(store.limitBytes)}` } : {} }
+  return { mode: store.mode, ...storeStates[store.mode], ...saves ? { usage: `${plural(store.files, 'file', 'files')} · ${bytes(store.bytes)} / ${bytes(store.limitBytes)}` } : {},
+    ...store.keyReset && store.mode === 'encrypted' ? { reset: indexKeyResetText + '.' } : {} }
 }
 
 /** The Search Indexer part of Nerd metrics, from an explorer.index.memory event's detail. */

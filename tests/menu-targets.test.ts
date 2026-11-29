@@ -21,7 +21,7 @@ describe('menu targets', () => {
       { kind: 'agentStep', tabId: 't9', key: 's1' }
     ]
     expect(targets.map(target => menuForTarget[target.kind])).toEqual(contextMenuIds)
-    const none = { explorerNode: '', explorerServerLost: false, explorerMultiSelected: false, explorerSameEngineMultiple: false, explorerFolderFilterable: false, explorerFolderFiltered: false, explorerFolder: '', explorerFolderInsertable: false, explorerNodeNameless: false, explorerNodePeekable: false, explorerNodeDependencies: false, explorerNodeStatus: '', explorerServerEngine: '', explorerServerLinux: false, explorerProvider: '', explorerBigQueryProjectRole: '', agentRole: '', outputView: '', outputGridTransposable: false, outputGridBare: false, outputLiveFilterable: false, outputLiveRows: '', outputLiveSortable: false, pane: '', panePopout: false, explorerToolsLost: false, explorerToolsPopout: false, searchHitSchema: false, searchHitBigQuery: false, outputGridComparison: false }
+    const none = { explorerNode: '', explorerServerLost: false, explorerMultiSelected: false, explorerSameEngineMultiple: false, explorerFolderFilterable: false, explorerFolderFiltered: false, explorerFolder: '', explorerFolderInsertable: false, explorerNodeNameless: false, explorerNodePeekable: false, explorerNodeDependencies: false, explorerNodeStatus: '', explorerServerEngine: '', explorerServerLinux: false, explorerProvider: '', explorerBigQueryProjectRole: '', agentRole: '', outputView: '', outputGridTransposable: false, outputGridBare: false, outputLiveFilterable: false, outputLiveRows: '', outputLiveSortable: false, pane: '', panePopout: false, documentTabPopout: false, explorerToolsLost: false, explorerToolsPopout: false, searchHitSchema: false, searchHitBigQuery: false, outputGridComparison: false }
     expect(targets.map(targetKeys)).toEqual([none, { ...none, explorerNode: 'table', explorerNodePeekable: true, explorerNodeDependencies: true, explorerProvider: 'sqlserver' }, none, none, none, { ...none, outputView: 'messages' }, { ...none, pane: 'results', panePopout: true }, none, none, none, { ...none, searchHitSchema: true }, none, none, none, none, none, none])
     expect(targetKeys(undefined)).toEqual(none)
     // The empty area below the servers, and a server lost with its backend generation.
@@ -43,6 +43,8 @@ describe('menu targets', () => {
     expect(targetKeys({ kind: 'explorer', node: agentRow('agentErrorLog') }).explorerNodeNameless).toBe(true)
     expect(targetKeys({ kind: 'dockTab', pane: 'editor', popout: false }).panePopout).toBe(false)
     expect(targetKeys({ kind: 'dockTab', pane: 'results', popout: true }).panePopout).toBe(true)
+    expect(targetKeys({ kind: 'documentTab', tabId: 't2', popout: false }).documentTabPopout).toBe(false)
+    expect(targetKeys({ kind: 'documentTab', tabId: 't2', popout: true }).documentTabPopout).toBe(true)
     // Folders Filter Settings can narrow, with or without a filter; folders that list nothing to filter.
     const folder = (id: 'tables' | 'programmability', filtered?: boolean) => ({ id: 2, lost: false, kind: 'folder', folder: id, connectionId: 'c', label: id, ref: { type: 'folder', owner: { kind: 'database', name: 'd' }, folder: id }, ...(filtered ? { filtered } : {}) } as const)
     // explorerFolder names the folder, so only Tables offers New › Table….

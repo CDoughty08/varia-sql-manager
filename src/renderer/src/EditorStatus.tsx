@@ -4,7 +4,8 @@ import type { IconId } from '../../shared/icons'
 import { modalOpen } from './core/modal'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import Icon from './Icon'
-import { isQueryDocument } from './documents'
+import { isQueryDocument, isTextDocument, type QueryTab } from './documents'
+import type { EditorStatusService } from './services/editor-status'
 import { useCommandEnabled, useKeybindingLabel } from './core/useCommand'
 import IntelliSensePopover from './languages/IntelliSensePopover'
 import { withKey } from './query-context'
@@ -58,15 +59,15 @@ export function sqlStatusChip(language: SqlStatusItem | undefined, issues: SqlSt
  * ending, the file's encoding (what a new query will be saved in), the condensed SQL language/analysis status chip
  * (which opens the unified IntelliSense status popover), and Read-only. Shown while a document is open.
  */
-export default function EditorStatus() {
+export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab; readonly status?: EditorStatusService } = {}) {
   const { editorStatus, inputMode, documents, settings, commands, sqlLanguage, sqlDiagnostics, bigQueryCost, indexCompletion, menus } = useWorkbench()
   useServiceSnapshot(sqlLanguage)
   useServiceSnapshot(sqlDiagnostics)
   useServiceSnapshot(bigQueryCost)
   useServiceSnapshot(indexCompletion)
-  const canGoToLine = useCommandEnabled('edit.goToLine'), canToggleMode = useCommandEnabled('editor.toggleOvertype')
+  const canGoToLineGlobal = useCommandEnabled('edit.goToLine'), canToggleMode = useCommandEnabled('editor.toggleOvertype')
   const goToLineKey = useKeybindingLabel('edit.goToLine')
-  const caret = useServiceSnapshot(editorStatus)
+  const caret = useServiceSnapshot(status ?? editorStatus)
   const { mode } = useServiceSnapshot(inputMode)
   const { documents: list, activeId } = useServiceSnapshot(documents)
   const values = useServiceSnapshot(settings).values
@@ -74,7 +75,8 @@ export default function EditorStatus() {
   const [popoverAutoFocus, setPopoverAutoFocus] = useState(false)
   const sqlTriggerRef = useRef<HTMLButtonElement>(null)
   const popoverId = useId()
-  const active = list.find(document => document.id === activeId)
+  const active = tab ?? list.find(document => document.id === activeId)
+  const canGoToLine = tab ? isTextDocument(tab) : canGoToLineGlobal
 
   const closePopover = useCallback((restoreFocus = false) => {
     setPopoverOpen(false)
@@ -102,9 +104,9 @@ export default function EditorStatus() {
   return <span className="editor-status">
     <span className="editor-status-group editor-status-caret">
       <button type="button" className="editor-status-position editor-status-action" disabled={!canGoToLine} title={withKey('Go to line', goToLineKey)} aria-label={`Line ${caret.line}, column ${caret.column}, character ${caret.character}`}
-        onClick={() => void commands.execute('edit.goToLine', undefined, 'toolbar')}><span>Ln {caret.line}</span><span>Col {caret.column}</span><span>Ch {caret.character}</span></button>
+        onClick={() => { if (tab && tab.id !== activeId) documents.activate(tab.id); void commands.execute('edit.goToLine', undefined, 'toolbar') }}><span>Ln {caret.line}</span><span>Col {caret.column}</span><span>Ch {caret.character}</span></button>
       <button type="button" className="editor-status-mode editor-status-action" disabled={!canToggleMode} aria-pressed={mode === 'overtype'} aria-label={mode === 'insert' ? 'Switch to overtype mode' : 'Switch to insert mode'} title={mode === 'insert' ? 'Insert mode (Insert switches to overtype). Click to switch to overtype.' : 'Overtype mode (Insert switches to insert). Click to switch to insert.'}
-        onClick={() => { void commands.execute('editor.toggleOvertype', undefined, 'toolbar'); documents.focusActive() }}>{mode === 'insert' ? 'INS' : 'OVR'}</button>
+        onClick={() => { if (tab && tab.id !== activeId) documents.activate(tab.id); void commands.execute('editor.toggleOvertype', undefined, 'toolbar'); documents.focusActive() }}>{mode === 'insert' ? 'INS' : 'OVR'}</button>
     </span>
     <span className="editor-status-group editor-status-file">
       <span className="editor-status-eol" title="Line endings">{lineEndingLabel(caret.eol)}</span>

@@ -154,6 +154,8 @@ describe('real .NET sidecar over protocol v2', () => {
     expect(health.runtime).toMatch(/\.NET 11\./)
     expect(health.smoVersion).toMatch(/^\d+\./)
     expect(health.sqlClientVersion).toMatch(/^\d+\./)
+    // The saved index's native e_sqlite3 (docs/object-search.md, Saved index), from a native call.
+    expect(health.sqliteVersion).toMatch(/^3\.\d+\.\d+/)
   })
   it('correlates concurrent requests', async () => {
     const connection = sharedBackend()

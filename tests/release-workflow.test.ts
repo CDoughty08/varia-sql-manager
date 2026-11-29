@@ -111,15 +111,26 @@ describe('Release builds', () => {
     expect(updaterProblem('linux', join('artifacts', 'no-such-project'))).toBeNull()
     expect(updaterProblem('darwin', join('artifacts', 'no-such-project'))).toBeNull()
     // The same for the backend: without its self-contained publish for the target, the app fails at launch (spawn ENOENT).
-    const { backendFramework, backendProblem } = createRequire(import.meta.url)('../build/backend-check.cjs')
+    const { backendFramework, backendProblem, sqliteNative, machOSigned, glibcNeeded, glibcFloor } = createRequire(import.meta.url)('../build/backend-check.cjs')
     expect(backendFramework('.')).toBe(JSON.parse(readFileSync('global.json', 'utf8')).sdk.version.split('.').slice(0, 2).join('.'))
     expect(readFileSync('build/before-pack.cjs', 'utf8')).toMatch(/const backend = backendProblem\(rid, context\.packager\.projectDir\)\n {2}if \(backend\) throw new Error\(backend\)/)
     const project = mkdtempSync(join(tmpdir(), 'varia-backend-check-')), published = join(project, 'artifacts', 'release-backend')
     mkdirSync(join(project, 'backend', 'Varia.Backend'), { recursive: true })
     writeFileSync(join(project, 'backend', 'Varia.Backend', 'Varia.Backend.csproj'), '<TargetFramework>net11.0</TargetFramework>')
-    const publish = (rid: string, selfContained: boolean, version = '11.0') => {
+    // A thin 64-bit Mach-O with one load command: LC_CODE_SIGNATURE (0x1d) when signed, LC_SEGMENT_64 (0x19) otherwise.
+    const machO = (signed: boolean) => {
+      const bytes = Buffer.alloc(48)
+      bytes.writeUInt32LE(0xfeedfacf, 0)
+      bytes.writeUInt32LE(1, 16)
+      bytes.writeUInt32LE(signed ? 0x1d : 0x19, 32)
+      bytes.writeUInt32LE(16, 36)
+      return bytes
+    }
+    const publish = (rid: string, selfContained: boolean, version = '11.0', native: 'signed' | 'unsigned' | 'none' = 'signed') => {
+      rmSync(published, { recursive: true, force: true })
       mkdirSync(published, { recursive: true })
       writeFileSync(join(published, rid.startsWith('win-') ? 'Varia.Backend.exe' : 'Varia.Backend'), '')
+      if (native !== 'none') writeFileSync(join(published, sqliteNative(rid)), machO(native === 'signed'))
       writeFileSync(join(published, 'Varia.Backend.deps.json'), JSON.stringify({ runtimeTarget: { name: `.NETCoreApp,Version=v${version}/${rid}` } }))
       writeFileSync(join(published, 'Varia.Backend.runtimeconfig.json'), JSON.stringify({ runtimeOptions: selfContained ? { includedFrameworks: [{ name: 'Microsoft.NETCore.App' }] } : { framework: { name: 'Microsoft.NETCore.App' } } }))
     }
@@ -139,6 +150,29 @@ describe('Release builds', () => {
       publish('osx-arm64', true)
       writeFileSync(join(project, 'backend', 'Varia.Backend', 'Varia.Backend.csproj'), '<TargetFrameworks>net11.0</TargetFrameworks>')
       expect(backendProblem('osx-arm64', project)).toMatch(/Could not read the \.NET version/)
+      writeFileSync(join(project, 'backend', 'Varia.Backend', 'Varia.Backend.csproj'), '<TargetFramework>net11.0</TargetFramework>')
+      // SQLite's native library sits at the RID publish's root, by the RID's own name; on Apple silicon it must be signed.
+      expect(['win-x64', 'linux-x64', 'osx-arm64', 'osx-x64'].map(rid => sqliteNative(rid))).toEqual(['e_sqlite3.dll', 'libe_sqlite3.so', 'libe_sqlite3.dylib', 'libe_sqlite3.dylib'])
+      for (const rid of ['win-x64', 'linux-x64', 'osx-arm64', 'osx-x64']) {
+        publish(rid, true, '11.0', 'none')
+        expect(backendProblem(rid, project), rid).toContain(`has no ${sqliteNative(rid)} (SQLite's native library for ${rid})`)
+        publish(rid, true)
+        expect(backendProblem(rid, project), rid).toBeNull()
+      }
+      publish('osx-arm64', true, '11.0', 'unsigned')
+      expect(backendProblem('osx-arm64', project)).toMatch(/carries no code signature, which Apple silicon refuses to load/)
+      publish('osx-x64', true, '11.0', 'unsigned')
+      expect(backendProblem('osx-x64', project)).toBeNull()
+      expect(machOSigned(join(project, 'no-such-file'))).toBe(false)
+      // The Linux native may need glibc up to the documented floor, never past it.
+      expect(glibcFloor).toBe('2.34')
+      writeFileSync(join(published, 'libe_sqlite3.so'), 'GLIBC_2.2.5\0GLIBC_2.34\0GLIBC_2.17\0')
+      publish('linux-x64', true, '11.0', 'none')
+      writeFileSync(join(published, 'libe_sqlite3.so'), 'GLIBC_2.2.5\0GLIBC_2.34\0GLIBC_2.17\0')
+      expect(glibcNeeded(join(published, 'libe_sqlite3.so'))).toBe('2.34')
+      expect(backendProblem('linux-x64', project)).toBeNull()
+      writeFileSync(join(published, 'libe_sqlite3.so'), 'GLIBC_2.34\0GLIBC_2.35\0')
+      expect(backendProblem('linux-x64', project)).toMatch(/needs glibc 2\.35, above the documented floor of 2\.34/)
     } finally { rmSync(project, { recursive: true, force: true }) }
     const updaterProject = readFileSync('backend/Varia.Updater/Varia.Updater.csproj', 'utf8')
     expect(updaterProject).toContain('<PublishAot Condition="\'$(RuntimeIdentifier)\' != \'\'">true</PublishAot>')

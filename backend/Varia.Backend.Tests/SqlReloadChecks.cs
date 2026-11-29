@@ -26,6 +26,8 @@ internal static class SqlReloadChecks
         Plans(check);
         Lint(check);
         await Merges(check);
+        await Adopted(check);
+        await Credits(check);
     }
 
     private static SqlSync Sample(bool definitions = true, bool children = true) =>
@@ -361,6 +363,203 @@ internal static class SqlReloadChecks
         check(seedRefused && tight.Budget.Used == used, "a seed past the budget answers false and gives back what it took");
         tight.Connection.Abandon(small);
         check(tight.Empty, "and the saved read given back leaves nothing held");
+    }
+
+    /// <summary>K20: a reload's selective re-read takes over the loaded read's charge as its own (the loaded read is never held, so
+    /// it gives no credit): with room for only one copy, the merge fits, nothing is forced past the limit, and once the merged
+    /// read is held and the loaded one let go, the merged read is charged once and nothing is left over.</summary>
+    private static async Task Adopted(Action<bool, string> check)
+    {
+        var start = Start();
+        var changed = Changed(start);
+        // What each read costs alone (records and texts) and what its texts cost the pool, in a world of its own.
+        static async Task<(long Used, long Texts)> Alone(Model model)
+        {
+            var alone = new IndexFileChecks.World();
+            var read = (await new DatabaseReader("Sales", alone.Limits, alone.Pool).ReadAsync(Batch(model), true, CancellationToken.None))!;
+            var used = alone.Budget.Used;
+            alone.Connection.Abandon(read);
+            return (used, used - read.Bytes);
+        }
+        var ((savedAlone, _), (mergedAlone, mergedTexts)) = (await Alone(start), await Alone(changed));
+        // No names' reserve: what is checked is the budget alone (the reserve's own check follows).
+        var world = new IndexFileChecks.World(new ObjectIndexLimits { DefinitionChars = 2000, NamesReserveBytes = 0 });
+        var reader = new DatabaseReader("Sales", world.Limits, world.Pool);
+        var loaded = (await reader.ReadAsync(Batch(start), true, CancellationToken.None))!;
+        var listing = SqlListing.From(reader.Listing!, loaded.Table.Count)!;
+        var plan = SqlReloadPlan.Of(listing, changed.Listing());
+        // Room for the loaded read and what the changes add, never for a second copy of it.
+        world.Budget.Limit = world.Budget.Used + Math.Max(0, mergedAlone - savedAlone) + 4096;
+        var merge = new DatabaseReader("Sales", world.Limits, world.Pool);
+        merge.Adopt(loaded.Bytes - loaded.Credited);
+        var seeded = merge.Seed(loaded, listing, plan.Keeps);
+        var merged = await merge.ReadAsync(Batch(changed, plan.Reread), true, CancellationToken.None);
+        check(seeded && merged is { Credited: 0, CreditFrom: null }, "with room for one copy of the database, a re-read that took over the loaded read's charge fits, with no credit"
+            + " (limit " + world.Budget.Limit + ", saved " + savedAlone + ", merged " + mergedAlone + ")");
+        if (merged is null) return;
+        world.Connection.Put(merged);
+        var atPut = world.Budget.Used;
+        merge.ReleaseAdopted();
+        world.Connection.Disown(loaded);
+        check(world.Budget.CreditForced == 0 && atPut <= world.Budget.Limit && world.Budget.Used - merged.Bytes == mergedTexts,
+            "holding it forces nothing past the limit, and once the loaded read is let go the merged read is charged once: its records and"
+            + " its texts, as a whole read's (" + (world.Budget.Used - merged.Bytes) + " of " + mergedTexts + ", at put " + atPut + " of " + world.Budget.Limit + ")");
+        world.Connection.KeepWhere(_ => false, gone: false);
+        check(world.Empty, "and dropping it leaves nothing charged and nothing released twice");
+
+        // Below the names' reserve, a charge taken over lets the re-read find the definitions the loaded read holds, as credit did.
+        async Task<string> Reserved(bool adopt)
+        {
+            var tight = new IndexFileChecks.World();
+            var first = new DatabaseReader("Sales", tight.Limits, tight.Pool);
+            var saved = (await first.ReadAsync(Batch(start), true, CancellationToken.None))!;
+            tight.Budget.Limit = tight.Budget.Used + tight.Limits.NamesReserveBytes / 2;
+            var reread = new DatabaseReader("Sales", tight.Limits, tight.Pool, adopt ? null : saved);
+            if (adopt) reread.Adopt(saved.Bytes);
+            reread.Seed(saved, SqlListing.From(first.Listing!, saved.Table.Count)!, plan.Keeps);
+            var read = await reread.ReadAsync(Batch(changed, plan.Reread), true, CancellationToken.None);
+            return read is null ? "none" : Content(read);
+        }
+        var (byAdopt, byCredit) = (await Reserved(true), await Reserved(false));
+        check(byAdopt == byCredit && byAdopt != "none", "below the names' reserve, a re-read that took the loaded read's charge over holds what one credited from it held\n" + Diff(byAdopt, byCredit));
+
+        // A re-read given up after taking the charge over gives back the whole of it, and the loaded read only its references.
+        var again = new IndexFileChecks.World();
+        var first = new DatabaseReader("Sales", again.Limits, again.Pool);
+        var held = (await first.ReadAsync(Batch(start), true, CancellationToken.None))!;
+        var failing = new DatabaseReader("Sales", again.Limits, again.Pool);
+        failing.Adopt(held.Bytes - held.Credited);
+        failing.Seed(held, SqlListing.From(first.Listing!, held.Table.Count)!, plan.Keeps);
+        failing.Abandon();
+        again.Connection.Disown(held);
+        check(again.Empty, "a re-read abandoned after taking the loaded read's charge over leaves nothing charged");
+    }
+
+    /// <summary>K20: a rebuild's predecessor is pinned with its lookup (GetAndPin). One dropped while the rebuild reads (a listing
+    /// that no longer names it, a read that replaced it, a disconnect) keeps its share charged as the rebuild's credit: the rebuild
+    /// takes it over when held, nothing is forced past the limit, and the unpin gives back what is left. An unpinned predecessor's
+    /// credit is still forced, and counted (CreditForced), which the checks of each site watch.</summary>
+    private static async Task Credits(Action<bool, string> check)
+    {
+        var none = new HashSet<string>(StringComparer.Ordinal);
+        {
+            var world = new IndexFileChecks.World();
+            var first = await IndexFileChecks.Database(world);
+            world.Connection.Put(first);
+            var pinned = world.Connection.GetAndPin("Sales");
+            check(ReferenceEquals(pinned, first) && first.Pins == 1 && world.Connection.GetAndPin("Nowhere") is null, "GetAndPin answers the held read, pinned, and nothing for a database not held");
+            var next = await IndexFileChecks.Database(world, credit: pinned, extraTables: 2);
+            world.Connection.Keep(none);
+            world.Connection.Put(next);
+            world.Connection.Unpin(pinned);
+            check(world.Budget.CreditForced == 0 && next.Credited > 0 && first.Pins == 0, "a rebuild whose pinned predecessor a listing dropped meanwhile takes its held-back share over: nothing forced");
+            world.Connection.KeepWhere(_ => false, gone: false);
+            check(world.Empty, "and once it is dropped too, nothing is left charged or released twice");
+        }
+        {
+            var world = new IndexFileChecks.World();
+            world.Connection.Put(await IndexFileChecks.Database(world));
+            var unpinned = world.Connection.Get("Sales");
+            var next = await IndexFileChecks.Database(world, credit: unpinned, extraTables: 2);
+            world.Connection.Keep(none);
+            world.Connection.Put(next);
+            check(world.Budget.CreditForced == next.Credited && next.Credited > 0, "an unpinned predecessor dropped meanwhile leaves its credit to be forced, and counted");
+            world.Connection.KeepWhere(_ => false, gone: false);
+            check(world.Empty, "which is charged once all the same");
+        }
+        {
+            var world = new IndexFileChecks.World();
+            world.Connection.Put(await IndexFileChecks.Database(world));
+            var pinned = world.Connection.GetAndPin("Sales");
+            var next = await IndexFileChecks.Database(world, credit: pinned, extraTables: 2);
+            // Another read replaces the predecessor (a check's whole read), then the rebuild lands on top of it.
+            world.Connection.Put(await IndexFileChecks.Database(world, extraTables: 1));
+            world.Connection.Put(next);
+            world.Connection.Unpin(pinned);
+            check(world.Budget.CreditForced == 0, "a rebuild whose pinned predecessor another read replaced meanwhile takes the held-back share over");
+            world.Connection.KeepWhere(_ => false, gone: false);
+            check(world.Empty, "and the read between them is given back whole");
+        }
+        {
+            var world = new IndexFileChecks.World();
+            world.Connection.Put(await IndexFileChecks.Database(world));
+            var pinned = world.Connection.GetAndPin("Sales");
+            var next = await IndexFileChecks.Database(world, credit: pinned, extraTables: 2);
+            world.Connection.Keep(none);
+            world.Connection.Abandon(next);
+            world.Connection.Unpin(pinned);
+            check(world.Empty, "a rebuild given up after its pinned predecessor was dropped gives everything back once unpinned");
+        }
+        {
+            var world = new IndexFileChecks.World();
+            world.Connection.Put(await IndexFileChecks.Database(world));
+            var pinned = world.Connection.GetAndPin("Sales");
+            var next = await IndexFileChecks.Database(world, credit: pinned, extraTables: 2);
+            world.Connection.Put(next);
+            world.Connection.Unpin(pinned);
+            world.Connection.KeepWhere(_ => false, gone: false);
+            check(world.Budget.CreditForced == 0 && world.Empty, "a rebuild held over its pinned predecessor moves its share over as before");
+        }
+        {
+            var world = new IndexFileChecks.World();
+            world.Connection.Put(await IndexFileChecks.Database(world));
+            var pinned = world.Connection.GetAndPin("Sales");
+            var next = await IndexFileChecks.Database(world, credit: pinned, extraTables: 2);
+            world.Connection.Dispose();
+            world.Connection.Abandon(next);
+            world.Connection.Unpin(pinned);
+            check(world.Budget.CreditForced == 0 && world.Empty, "a disconnect while a rebuild reads gives everything back, the pinned predecessor's share at its unpin");
+        }
+        {
+            // The server's own objects are pinned the same way.
+            var world = new IndexFileChecks.World();
+            world.Connection.PutServer(await IndexFileChecks.Database(world, name: ObjectSearchService.ServerScope));
+            var server = world.Connection.PinServer();
+            var next = await IndexFileChecks.Database(world, credit: server, name: ObjectSearchService.ServerScope, extraTables: 2);
+            world.Connection.PutServer(await IndexFileChecks.Database(world, name: ObjectSearchService.ServerScope, extraTables: 1));
+            world.Connection.PutServer(next);
+            world.Connection.Unpin(server);
+            check(world.Budget.CreditForced == 0 && server!.Pins == 0 && world.Connection.PinAgent() is null, "the server's objects are pinned too, and a replaced one's share moves over");
+            world.Connection.Dispose();
+            check(world.Empty, "leaving nothing once disconnected");
+        }
+        {
+            // K21: a read held without its listing kept as Extra (whatever path holds it: a fingerprint that moved, a read kept
+            // after it failed part way or its batch failed to close) gives the listing's charge back as it is held; one that keeps
+            // it stays charged for it, once.
+            var world = new IndexFileChecks.World();
+            var reader = new DatabaseReader("Sales", world.Limits, world.Pool);
+            var read = (await reader.ReadAsync(Batch(Start()), true, CancellationToken.None))!;
+            var (bytes, used, length) = (read.Bytes, world.Budget.Used, reader.Listing!.Length);
+            check(length > 0 && read.ListingCharge == length, "a read with a listing knows what its listing was charged");
+            world.Connection.Put(read);
+            check(read.Bytes == bytes - length && world.Budget.Used == used - length && read.ListingCharge == 0, "held without it, the listing's charge goes back");
+            var keeper = new DatabaseReader("Sales", world.Limits, world.Pool);
+            var kept = (await keeper.ReadAsync(Batch(Start()), true, CancellationToken.None))!;
+            kept.Extra = keeper.Listing;
+            var keptBytes = kept.Bytes;
+            world.Connection.Put(kept);
+            check(kept.Bytes == keptBytes && kept.Extra.Length == length, "held with it kept as Extra, the read stays charged for it");
+            world.Connection.KeepWhere(_ => false, gone: false);
+            check(world.Empty, "and each is charged exactly what it holds, given back once");
+            // The part taken from credit goes back to the share it was lent from, never past it.
+            var lent = new IndexFileChecks.World();
+            var firstReader = new DatabaseReader("Sales", lent.Limits, lent.Pool);
+            var first = (await firstReader.ReadAsync(Batch(Start()), true, CancellationToken.None))!;
+            first.Extra = firstReader.Listing;
+            lent.Connection.Put(first);
+            var pinned = lent.Connection.GetAndPin("Sales");
+            var again = (await new DatabaseReader("Sales", lent.Limits, lent.Pool, pinned).ReadAsync(Batch(Start()), true, CancellationToken.None))!;
+            var (againBytes, againListing, lentUsed) = (again.Bytes, again.ListingCharge, lent.Budget.Used);
+            check(again.Credited == again.Bytes && againListing > 0 && againBytes == first.Bytes, "a rebuild the size of its predecessor is all credit, its listing included");
+            lent.Connection.Put(again);
+            lent.Connection.Unpin(pinned);
+            // The listing left its credit, so the predecessor's share released on the swap includes it: the budget falls by it.
+            check(again.Bytes == againBytes - againListing && again.Credited == again.Bytes && lent.Budget.Used == lentUsed - againListing && lent.Budget.CreditForced == 0,
+                "held without its listing, it gives the listing back from its credit, and the swap releases that part of the share");
+            lent.Connection.KeepWhere(_ => false, gone: false);
+            check(lent.Empty, "leaving nothing once dropped");
+        }
     }
 
     private static bool ReleaseRead(IndexFileChecks.World world, DatabaseIndex read)

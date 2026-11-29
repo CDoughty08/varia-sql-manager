@@ -87,9 +87,10 @@ internal sealed class IndexStore : IDisposable
     /// <summary>The shared sets this store has saved: a build that holds the same set again marks its file used instead of
     /// writing it again. Emptied when the store starts afresh or is cleared.</summary>
     private readonly ConditionalWeakTable<ResourceSet, object> savedSets = [];
-    /// <summary>The reads a queued save holds, by reference: a read its index drops (replaced, disconnected, left out) has its
-    /// queued save withdrawn, so the queue never keeps alive memory the index budget no longer counts.</summary>
-    private readonly Dictionary<DatabaseIndex, string> queuedReads = new(ReferenceEqualityComparer.Instance);
+    /// <summary>The reads and shared sets a queued save holds, by reference: a read its index drops (replaced, disconnected, left
+    /// out), or a set its last connection releases, has its queued save withdrawn, so the queue never keeps alive memory the index
+    /// budget no longer counts.</summary>
+    private readonly Dictionary<object, string> queuedSaves = new(ReferenceEqualityComparer.Instance);
     /// <summary>When DDL last marked a BigQuery dataset, or a whole project, stale, per principal (the files' scope) rather
     /// than per connection: a read of it begun before the mark is not saved, by whichever connection of the principal holds
     /// it. Bounded: past <see cref="MaxStaleMarks"/> the marks are forgotten and every read begun before is refused instead.</summary>
@@ -133,6 +134,9 @@ internal sealed class IndexStore : IDisposable
     /// another folder, or saving turned on again): whoever holds reads announces them again, so a read held before main had
     /// configured the store, or saved under a key that is gone, is saved now rather than at its next build.</summary>
     internal Action? Opened { get; set; }
+    /// <summary>The SQLite store's lifetime (lock and database, D16 and D18), with the backend's one counter. Nothing configures it
+    /// yet: T-1b moves the saved index onto it. Its shutdown already runs first in <see cref="BeginShutdown"/>.</summary>
+    internal IndexDbHost Db { get; } = new(new IndexCounter());
     /// <summary>A check's hook: called on the writing thread as a save is about to write, with the file's name.</summary>
     internal Action<string>? Saving { get; set; }
     /// <summary>How a file is deleted (the checks make one undeletable).</summary>
@@ -149,9 +153,15 @@ internal sealed class IndexStore : IDisposable
     {
         get
         {
-            lock (gate) return open is null ? null : new(ModeName(open.Mode), files, bytes, open.LimitBytes);
+            lock (gate) return open is null ? null : new(ModeName(open.Mode), files, bytes, open.LimitBytes, keyReset && open.Mode == IndexStoreMode.Encrypted ? true : null);
         }
     }
+
+    private bool keyReset;
+
+    /// <summary>The saved indexes were reset this run: main made a new key because the old one could no longer be read, so
+    /// what was saved under it no longer opens (the sweep removes it). The index line and the Memory panel say so.</summary>
+    public bool KeyReset { get { lock (gate) return keyReset && open is { Mode: IndexStoreMode.Encrypted }; } }
 
     internal IndexStoreMode? Mode { get { lock (gate) return open?.Mode; } }
     /// <summary>Whether the store saves and reads now (encrypted, or clear text by choice).</summary>
@@ -193,6 +203,7 @@ internal sealed class IndexStore : IDisposable
         if (args.LimitMiB is not (>= IndexStoreLimits.MinDiskMiB and <= IndexStoreLimits.MaxDiskMiB)) throw Invalid("limitMiB.");
         var saves = mode is IndexStoreMode.Encrypted or IndexStoreMode.ClearText;
         if (saves != args.Key is not null) throw Invalid("key.");
+        if (args.KeyReset is { } reset && (!reset || mode != IndexStoreMode.Encrypted)) throw Invalid("keyReset.");
         byte[] key = [];
         if (args.Key is { } text)
         {
@@ -207,6 +218,11 @@ internal sealed class IndexStore : IDisposable
         {
             // A stopped store answers as one that cannot be used; nothing is queued.
             if (disposed) return new(ModeName(IndexStoreMode.Unavailable), 0, 0, limit);
+            if (keyReset != (args.KeyReset == true))
+            {
+                keyReset = args.KeyReset == true;
+                Interlocked.Increment(ref changes);
+            }
             if (open is { } current && current.Mode == mode && current.Folder == folder && CryptographicOperations.FixedTimeEquals(current.Key, key))
             {
                 open = current with { LimitBytes = limit };
@@ -231,7 +247,7 @@ internal sealed class IndexStore : IDisposable
                 pending.Clear();
                 order.Clear();
                 deletions.Clear();
-                queuedReads.Clear();
+                queuedSaves.Clear();
                 savedSets.Clear();
                 try { currentStop?.Cancel(); } catch (ObjectDisposedException) { }
                 var epoch = ++epochs;
@@ -245,7 +261,7 @@ internal sealed class IndexStore : IDisposable
                 // After the opening sweep, before what is announced: what went stale meanwhile goes first.
                 if (opened) DropRemembered(open);
             }
-            status = new(ModeName(open.Mode), files, bytes, open.LimitBytes);
+            status = new(ModeName(open.Mode), files, bytes, open.LimitBytes, keyReset && open.Mode == IndexStoreMode.Encrypted ? true : null);
         }
         // After the opening sweep is queued, so what is announced is written once the folder has been swept.
         if (opened) Opened?.Invoke();
@@ -280,7 +296,7 @@ internal sealed class IndexStore : IDisposable
         catch (Exception error) when (IsIo(error)) { return false; }
     }
 
-    private static bool RealFolder(string folder)
+    internal static bool RealFolder(string folder)
     {
         try
         {
@@ -384,14 +400,22 @@ internal sealed class IndexStore : IDisposable
     public void Released(DatabaseIndex read)
     {
         lock (gate)
-            if (queuedReads.TryGetValue(read, out var name) && pending.TryGetValue(name, out var work)) Unqueue(name, work);
+            if (queuedSaves.TryGetValue(read, out var name) && pending.TryGetValue(name, out var work)) Unqueue(name, work);
+    }
+
+    /// <summary>Withdraws <paramref name="set"/>'s queued save: its last connection released it (<see cref="ResourceCatalog"/>
+    /// dropped it). A save of a newer set under its key stays; the write in progress, if it is this set's, finishes.</summary>
+    public void ReleasedResource(ResourceSet set)
+    {
+        lock (gate)
+            if (queuedSaves.TryGetValue(set, out var name) && pending.TryGetValue(name, out var work)) Unqueue(name, work);
     }
 
     /// <summary>Takes a queued entry out (under the gate); its name stays in the order, which skips names with nothing queued.</summary>
     private void Unqueue(string name, Work work)
     {
         pending.Remove(name);
-        if (work is SaveWork { Read: { } read }) queuedReads.Remove(read);
+        if (work is SaveWork save && (save.Read ?? (object?)save.Set) is { } holder) queuedSaves.Remove(holder);
     }
 
     /// <summary>Queues the shared resource set's save, once per set: a set already saved by this store has its file marked used.</summary>
@@ -465,7 +489,7 @@ internal sealed class IndexStore : IDisposable
             else order.Enqueue(name);
             if (work is DeleteWork) deletions.Enqueue(name);
             pending[name] = work;
-            if (work is SaveWork { Read: { } held }) queuedReads[held] = name;
+            if (work is SaveWork save && (save.Read ?? (object?)save.Set) is { } holder) queuedSaves[holder] = name;
             // The unit being written is no longer the one to keep: stop it, and this entry takes its place.
             if (currentName == name) try { currentStop?.Cancel(); } catch (ObjectDisposedException) { }
             Wake();
@@ -508,7 +532,7 @@ internal sealed class IndexStore : IDisposable
                     pending.Clear();
                     order.Clear();
                     deletions.Clear();
-                    queuedReads.Clear();
+                    queuedSaves.Clear();
                     while (controls.TryDequeue(out var dropped))
                         if (dropped is ClearWork clear) clear.Done.TrySetResult(new(0, 0, 0));
                 }
@@ -516,12 +540,12 @@ internal sealed class IndexStore : IDisposable
                 {
                     // Deletions first; a name whose entry was taken already is skipped wherever it is met again.
                     while (work is null && deletions.TryDequeue(out var urgent)) pending.Remove(urgent, out work);
-                    if (work is SaveWork { Read: { } urgentRead }) queuedReads.Remove(urgentRead);
+                    if (work is SaveWork urgentSave && (urgentSave.Read ?? (object?)urgentSave.Set) is { } urgentHolder) queuedSaves.Remove(urgentHolder);
                     while (work is null && order.TryDequeue(out var name))
-                        if (pending.Remove(name, out work) && work is SaveWork { Read: { } read } save)
+                        if (pending.Remove(name, out work) && work is SaveWork save)
                         {
-                            queuedReads.Remove(read);
-                            if (save.Scope is { } scope && Stale(scope, read)) work = null;
+                            if ((save.Read ?? (object?)save.Set) is { } holder) queuedSaves.Remove(holder);
+                            if (save is { Read: { } read, Scope: { } scope } && Stale(scope, read)) work = null;
                         }
                     // The queue ran dry after saves: the age and limit rules run once more over what they left.
                     if (work is null && unswept && at is { Saves: true }) work = new SweepWork(at.Epoch, Full: false);
@@ -765,7 +789,7 @@ internal sealed class IndexStore : IDisposable
             pending.Clear();
             order.Clear();
             deletions.Clear();
-            queuedReads.Clear();
+            queuedSaves.Clear();
             try { currentStop?.Cancel(); } catch (ObjectDisposedException) { }
             Control(new ClearWork(done, open.Epoch));
         }
@@ -950,11 +974,16 @@ internal sealed class IndexStore : IDisposable
         catch (Exception error) when (IsIo(error)) { return false; }
     }
 
+    /// <summary>The old backend lets go of the SQLite store first (D18), before requests are cancelled and anything drains.</summary>
+    public void BeginShutdown() => Db.BeginShutdown();
+
     /// <summary>Stops the store: nothing queued is written, and the write in progress is cancelled, which leaves the earlier
     /// file or none. The deletions queued are done first; then it waits a moment for that write to clear its temporary file
     /// away, never for a save to finish.</summary>
+
     public void Dispose()
     {
+        Db.Dispose();
         Thread? thread;
         Open? at;
         List<DeleteWork> deleting;
@@ -974,7 +1003,7 @@ internal sealed class IndexStore : IDisposable
             pending.Clear();
             order.Clear();
             deletions.Clear();
-            queuedReads.Clear();
+            queuedSaves.Clear();
             thread = worker;
         }
         try { lifetime.Cancel(); } catch (ObjectDisposedException) { }

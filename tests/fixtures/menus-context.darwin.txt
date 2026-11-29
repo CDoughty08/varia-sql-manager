@@ -53,6 +53,7 @@ documentTab.context, for a saved query's tab
   Split Do&wn  ⌘K ⌘\  ----
   Move to Ne&xt Group  ⌃⌘→  ----
   Mo&ve to Previous Group  ⌃⌘←  ----
+  &Move into New Window  ----
 documentTab.context, for an unsaved query's tab
   &Save  ⌘S  +++-
   Save &As…  ⇧⌘S  +++-
@@ -76,6 +77,7 @@ documentTab.context, for an unsaved query's tab
   Split Do&wn  ⌘K ⌘\  ----
   Move to Ne&xt Group  ⌃⌘→  ----
   Mo&ve to Previous Group  ⌃⌘←  ----
+  &Move into New Window  ----
 dockTab.context, for a docked panel's tab
   Dock &Left  ++++
   Dock &Right  ++++

@@ -593,7 +593,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             Runtime = RuntimeInformation.FrameworkDescription,
             Platform = RuntimeInformation.OSDescription,
             SmoVersion = typeof(Server).Assembly.GetName().Version?.ToString(),
-            SqlClientVersion = typeof(SqlConnection).Assembly.GetName().Version?.ToString()
+            SqlClientVersion = typeof(SqlConnection).Assembly.GetName().Version?.ToString(),
+            // From a native call, so the published layout's e_sqlite3 really loaded (the packaged smoke asserts it).
+            SqliteVersion = Varia.Backend.Search.IndexDbNative.Version
         },
         "connections.connect" => Providers.OfOptions(parameters) == Providers.BigQuery
             ? await bigQuery.ConnectAsync(Read<BigQueryConnectOptions>(parameters, json), Token(context), context)
@@ -3748,6 +3750,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// <summary>A stop never cancels a BigQuery job: each running BigQuery request leaves its job before shutdown cancels it.</summary>
     public void BeginShutdown()
     {
+        // First: a restarted backend waits for the saved index's lock, which this lets go of within 1 s (D18).
+        search.Store.BeginShutdown();
         foreach (var query in queries.Values) if (query.Detachable || query.AbandonBigQueryOnShutdown) query.Abandon();
     }
     public void CancelAll()

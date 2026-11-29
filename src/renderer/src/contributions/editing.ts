@@ -3,6 +3,7 @@ import type { Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { defaultRules, type Platform, type ResolvedRule } from '../../../shared/commands/keybindings'
 import { focusedEditor } from '../editor/actions'
+import { focusWindowOf } from '../core/focus'
 import { caretFindSeed } from '../editor/find-seed'
 import { followEditorBridge, registerEditorBridge, type BridgeMonaco } from '../editor/keybinding-bridge'
 import { onUnexpectedError } from '../core/errors'
@@ -126,6 +127,7 @@ export function editingContribution(workbench: Pick<Workbench, 'commands' | 'doc
         const snippet = snippetById(item.id), current = documents.boundEditor
         const owns = documents.ownsModel ? documents.ownsModel(tabId, current?.getModel()) : current?.getModel() === documents.getModel(tabId)
         if (!snippet || !current?.getModel() || !owns) return
+        focusWindowOf(current.getContainerDomNode?.())
         current.focus()
         snippetController(current).insert(snippet.body, { undoStopBefore: true, undoStopAfter: true })
       }

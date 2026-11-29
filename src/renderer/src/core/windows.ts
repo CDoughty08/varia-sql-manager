@@ -9,6 +9,7 @@ export class WindowRegistry {
   private readonly windows = new Set<Window>()
   private last: Window | undefined
   private inputVersion = 0
+  private focusVersion = 0
   private readonly adoptions = new Set<() => void>()
   constructor(readonly main: Window | undefined) {
     if (main) this.add(main)
@@ -19,16 +20,21 @@ export class WindowRegistry {
     // The user's input, not focus: code focusing an element (a dialog opening in the main window) is not the user moving
     // there, and the windows' own focus is read from document.hasFocus().
     const used = () => { this.last = target; this.inputVersion++ }
+    const focused = () => { this.focusVersion++ }
     const events = ['pointerdown', 'keydown'] as const
     for (const event of events) target.addEventListener(event, used, true)
+    target.addEventListener('focus', focused)
     return { dispose: () => {
       for (const event of events) target.removeEventListener(event, used, true)
+      target.removeEventListener('focus', focused)
       this.windows.delete(target)
       if (this.last === target) this.last = undefined
     } }
   }
   /** Changes only for user input, so deferred focus can yield to a newer interaction in any workbench window. */
   get inputRevision(): number { return this.inputVersion }
+  /** Changes on every OS window focus transition across registered windows. */
+  get focusRevision(): number { return this.focusVersion }
   /**
    * The window the user is working in: of the windows with focus, the one used last (a test driver can give every window
    * focus at once), else any focused popout; with none focused (a native dialog, another application), the window used

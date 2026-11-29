@@ -8,6 +8,7 @@ import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkben
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
 import { formatAge } from '../kit/format'
+import { indexKeyResetText } from '../results/memory-details'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import EnvironmentTag from '../EnvironmentTag'
 import { isBigQueryConnection, isLiveConnection } from '../services/connection-availability'
@@ -121,6 +122,11 @@ export function moreMatches(definition: DefinitionMatch): string | undefined {
  *  BigQuery listing cut short is TOO_LARGE too, and names no memory). */
 const memorySkip = (skip: ObjectIndexSkip): boolean => skip.code === childrenLeftOut || (skip.code === 'TOO_LARGE' && /memory/i.test(skip.message))
 
+/** The saved indexes started over this run (their key could no longer be read), for the index line. */
+function keyResetNote(status: Pick<ObjectIndexStatus, 'keyReset'>): string {
+  return status.keyReset ? ` · ${indexKeyResetText.charAt(0).toLowerCase()}${indexKeyResetText.slice(1)}` : ''
+}
+
 /** The definitions an index left out because its memory ran out, for its line: a search inside definitions cannot find them.
  *  The count is the whole index's (its databases', the server's own and the system objects'), so the line names no database. */
 function leftOutText(status: ObjectIndexStatus): string {
@@ -201,7 +207,7 @@ export function indexSummary(entry: IndexEntry | undefined, status: ObjectIndexS
     + (partial ? ` · columns and other children left out of ${count(partial, 'large database')}` : '') + leftOutText(status)
   const modules = status.definitions ? `, ${count(status.modules, 'definition')}` : ' (names only)'
   const fresh = freshnessText(entry, status, now)
-  return `Index: ${count(status.objects, 'object')}${modules} in ${count(status.indexed, 'database')}${skipped}${fresh ? ` · ${fresh}` : ''}`
+  return `Index: ${count(status.objects, 'object')}${modules} in ${count(status.indexed, 'database')}${skipped}${fresh ? ` · ${fresh}` : ''}${keyResetNote(status)}`
 }
 
 /** A BigQuery index's summary: datasets in place of databases, the pass a build is in (projects, names, then details), how
@@ -240,7 +246,7 @@ export function bigQueryIndexSummary(entry: IndexEntry | undefined, status: Obje
   const modules = status.definitions ? `, ${count(status.modules, 'definition')}` : ' (names only)'
   const across = status.projects && status.projects > 1 ? ` across ${count(status.projects, 'project')}` : ''
   const fresh = freshnessText(entry, status, now)
-  return `Index: ${count(status.objects, 'object')}${modules} in ${count(status.indexed, 'dataset')}${across}${skipped}${billed}${fresh ? ` · ${fresh}` : ''}`
+  return `Index: ${count(status.objects, 'object')}${modules} in ${count(status.indexed, 'dataset')}${across}${skipped}${billed}${fresh ? ` · ${fresh}` : ''}${keyResetNote(status)}`
 }
 
 /**
@@ -260,7 +266,7 @@ export function unindexedServers(servers: readonly string[], indexes: Readonly<R
  *  databases skipped, or names only). A healthy index's detail is a click away. */
 export function indexIncomplete(entry: IndexEntry | undefined, status: ObjectIndexStatus | undefined): boolean {
   return !!entry?.requestId || !!entry?.error || !status || status.state !== 'ready' || !!status.skipped.length || !status.definitions || !!status.namesOnly?.length || !!status.stopped
-    || !!status.leftOut || !!status.savedAt || !!status.checking || !!status.stale || !!status.unverified
+    || !!status.leftOut || !!status.savedAt || !!status.checking || !!status.stale || !!status.unverified || !!status.keyReset
 }
 
 /** What a finished server index leaves out, in a few words, or undefined when it holds everything (a build still running is
@@ -306,7 +312,9 @@ export function allIndexesSummary(entries: readonly IndexEntry[], label: (connec
   const building = entries.filter(entry => entry.requestId).length
   const objects = entries.reduce((sum, entry) => sum + (entry.status?.objects ?? entry.objects), 0)
   const gaps = entries.flatMap(entry => { const gap = indexGap(entry); return gap ? [` · ${label(entry.connectionId)}: ${gap}`] : [] })
-  return `Indexes: ${count(objects, 'object')} on ${count(entries.length, 'server')}${building ? ` · ${numbers.format(building)} indexing` : ''}${gaps.join('')}`
+  // The key is the store's, not a server's: a reset is said once, after the servers.
+  const reset = keyResetNote({ keyReset: entries.some(entry => entry.status?.keyReset) || undefined })
+  return `Indexes: ${count(objects, 'object')} on ${count(entries.length, 'server')}${building ? ` · ${numbers.format(building)} indexing` : ''}${gaps.join('')}${reset}`
 }
 
 /** A group's own note, beside its server's name: its results, or what kept them back, and whether its answer is on its way. */

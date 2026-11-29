@@ -37,9 +37,11 @@ function glyph(position: Position, edge: boolean) {
 
 /** An app-owned SSMS-style compass using Dockview's public drop resolver. */
 export class DockingGuides implements PositionResolver {
-  private layer = document.createElement('div')
-  private preview = document.createElement('div')
-  private compass = document.createElement('div')
+  private readonly doc: Document
+  private readonly view: Window
+  private readonly layer: HTMLDivElement
+  private readonly preview: HTMLDivElement
+  private readonly compass: HTMLDivElement
   private cells: { cell: GuideCell; element: HTMLElement }[] = []
   private source: IDockviewPanel | DockviewGroupPanel | null = null
   private sourceIds = new Set<string>()
@@ -59,10 +61,15 @@ export class DockingGuides implements PositionResolver {
     /** Moves the dragged panels into a new window at a screen point; false when they cannot go (the query editor). */
     private popOut: (ids: string[], at: { x: number; y: number }) => boolean = () => false,
     private dragEnded: () => void = () => {}) {
+    this.doc = root.ownerDocument ?? document
+    this.view = this.doc.defaultView ?? window
+    this.layer = this.doc.createElement('div')
+    this.preview = this.doc.createElement('div')
+    this.compass = this.doc.createElement('div')
     this.layer.className = 'docking-guides'; this.layer.hidden = true; this.layer.setAttribute('aria-hidden', 'true')
     this.preview.className = 'docking-preview'; this.preview.hidden = true
     this.compass.className = 'docking-compass'
-    this.layer.append(this.preview, this.compass); document.body.append(this.layer)
+    this.layer.append(this.preview, this.compass); this.doc.body.append(this.layer)
     this.disposables.push(api.onWillDragPanel(event => this.start(event.panel, event.nativeEvent)),
       api.onWillDragGroup(event => this.start(event.group, event.nativeEvent)),
       api.onWillShowOverlay(event => {
@@ -81,11 +88,11 @@ export class DockingGuides implements PositionResolver {
           else this.dropped = true
         }
       }))
-    window.addEventListener('pointermove', this.move, true)
-    window.addEventListener('pointerup', this.end, true)
-    window.addEventListener('pointercancel', this.pointerCancelled, true)
-    document.addEventListener('keydown', this.key, true)
-    window.addEventListener('blur', this.cancel)
+    this.view.addEventListener('pointermove', this.move, true)
+    this.view.addEventListener('pointerup', this.end, true)
+    this.view.addEventListener('pointercancel', this.pointerCancelled, true)
+    this.doc.addEventListener('keydown', this.key, true)
+    this.view.addEventListener('blur', this.cancel)
   }
   private start(source: IDockviewPanel | DockviewGroupPanel, event: PointerEvent | DragEvent) {
     this.cancel()
@@ -127,7 +134,7 @@ export class DockingGuides implements PositionResolver {
     this.layer.hidden = false
     const rect = bounds(this.target.element)
     this.cells = guideCells(rect).map(cell => {
-      const element = document.createElement('span')
+      const element = this.doc.createElement('span')
       element.className = 'docking-guide-cell'; element.dataset.guidePosition = cell.position
       element.dataset.guideScope = cell.edge ? 'workspace' : 'panel'
       element.title = cell.position === 'center' ? 'Tab into this panel' : 'Dock ' + cell.position + (cell.edge ? ' of workspace' : ' of panel')
@@ -176,7 +183,8 @@ export class DockingGuides implements PositionResolver {
             source.api.moveTo({ group, position: hit.edge ? 'center' : hit.position })
             return
           }
-          const view = this.root.ownerDocument.defaultView!
+          const view = this.view
+          if (!view || view.closed) return
           // Released outside the window: the panels move into a window of their own there, as VS Code's editors do.
           const outside = point.x < 0 || point.y < 0 || point.x > view.innerWidth || point.y > view.innerHeight
           if (outside) this.popOut(sourceIds, this.screen)
@@ -210,8 +218,8 @@ export class DockingGuides implements PositionResolver {
   }
   dispose() {
     this.disposed = true; this.cancel(); this.disposables.forEach(value => value.dispose()); this.layer.remove()
-    window.removeEventListener('pointermove', this.move, true); window.removeEventListener('pointerup', this.end, true)
-    window.removeEventListener('pointercancel', this.pointerCancelled, true); document.removeEventListener('keydown', this.key, true)
-    window.removeEventListener('blur', this.cancel)
+    this.view.removeEventListener('pointermove', this.move, true); this.view.removeEventListener('pointerup', this.end, true)
+    this.view.removeEventListener('pointercancel', this.pointerCancelled, true); this.doc.removeEventListener('keydown', this.key, true)
+    this.view.removeEventListener('blur', this.cancel)
   }
 }

@@ -88,7 +88,7 @@ describe('gesture labels', () => {
   it('keeps docs/gestures.md in sync', async () => {
     const docs = renderGestureDocs()
     for (const id of gestureIds) expect(docs, id).toContain(`| \`${id}\` |`)
-    expect(docs).toContain('| Move Back into Main Window | `popout.returnToMain` | Docks a popout window\'s panel back into the main window. | Command | Ctrl+Double-click a popout tab | Ctrl+Double-click a popout tab | ⌘ Double-click a popout tab | Choose: Ctrl / ⌘, Alt / ⌥, Shift / ⇧, None | Move Back into Main Window (`pane.moveToMainWindow`) |')
+    expect(docs).toContain('| Move Back into Main Window | `popout.returnToMain` | Docks a popout window\'s panel back into the main window. | Command | Ctrl+Double-click a popout tab | Ctrl+Double-click a popout tab | ⌘ Double-click a popout tab | Choose: Ctrl / ⌘, Alt / ⌥, Shift / ⇧, None | Move Back into Main Window (`pane.moveToMainWindow`), Move Editor Back into Main Window (`editor.moveToMainWindow`) |')
     expect(docs).toContain('Choose: Ctrl / ⌘, Shift / ⇧, Off')
     await expect(docs).toMatchFileSnapshot('../docs/gestures.md')
   })

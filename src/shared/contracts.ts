@@ -178,6 +178,8 @@ export interface BackendHealth {
   platform: string
   smoVersion: string
   sqlClientVersion: string
+  /** SQLite's `sqlite3_libversion()` from the backend's native e_sqlite3; absent when the library did not load. */
+  sqliteVersion?: string
 }
 export interface QueryOptions {
   connectionId: string
@@ -477,9 +479,9 @@ export interface IndexMemoryDetail {
  *  unencrypted by the user's choice where the system has no key store, turned off in Options, off because there is no key
  *  store, or unavailable because its folder cannot be used. */
 export type IndexStoreMode = 'encrypted' | 'clearText' | 'disabled' | 'noKeyStore' | 'unavailable'
-/** The saved index as the Memory panel shows it: the files its folder holds, their bytes, and the disk limit. Never a
- *  path, a key or a name. */
-export interface IndexStoreStatus { mode: IndexStoreMode; files: number; bytes: number; limitBytes: number }
+/** The saved index as the Memory panel shows it: the files its folder holds, their bytes, and the disk limit, and keyReset
+ *  when the saved indexes were reset this run because their key could no longer be read. Never a path, a key or a name. */
+export interface IndexStoreStatus { mode: IndexStoreMode; files: number; bytes: number; limitBytes: number; keyReset?: true }
 /** explorer.indexStore.clear: the files deleted, their bytes, and the files that could not be deleted. */
 export interface IndexStoreCleared { files: number; bytes: number; kept: number }
 /** Rows read so far for one result set of a running script, and why it stopped storing them once it has. */
@@ -943,7 +945,7 @@ export interface ResultMemoryMethods {
  *  in clear text) and its disk limit; the request is sensitive. `explorer.indexStore.clear` deletes every saved file
  *  (Clear Saved Search Indexes). */
 export interface IndexStoreMethods {
-  'explorer.indexStore.configure': { params: { mode: Exclude<IndexStoreMode, 'unavailable'>; folder: string; limitMiB: number; key?: string }; result: IndexStoreStatus }
+  'explorer.indexStore.configure': { params: { mode: Exclude<IndexStoreMode, 'unavailable'>; folder: string; limitMiB: number; key?: string; keyReset?: true }; result: IndexStoreStatus }
   'explorer.indexStore.clear': { params: Record<string, never>; result: IndexStoreCleared }
 }
 /** BigQuery's pre-connect methods as main sends them: the renderer's parameters with the credential material main read. */
@@ -1065,7 +1067,7 @@ export interface VariaApi {
   /** Which native menu items are disabled and checked; main validates the ids against its own catalogue. */
   setMenuState(state: MenuState): void
   /** Runs an Electron role (Cut, Zoom In, Reload, …) on the window, for custom menus and the palette. */
-  runRole(role: RendererRole, reloadPins?: ReloadPins): Promise<ApiResult<void>>
+  runRole(role: RendererRole, reloadPins?: ReloadPins, targetWindow?: string): Promise<ApiResult<void>>
   /** Replaces an in-flight Reload Window checkpoint from the outgoing page's synchronous unload handler. */
   refreshReloadPins(capture: () => ReloadPins | undefined): ApiResult<void>
   /** Main's choice of context menus: 'native' (macOS) shows them through `showContextMenu`. */

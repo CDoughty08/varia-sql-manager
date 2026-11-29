@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (471)
+## Commands (473)
 
 ### File
 
@@ -123,6 +123,8 @@ keys it uses are listed below.
 | Join All Editor Groups | `editor.joinGroups` | — | — | — | `multipleEditorGroups` | Window › Join All Editor Groups |
 | Increase Tab Stack Height | `editor.increaseTabRows` | — | — | — | `hasActiveDocument` | Query tab context menu › Increase Tab Stack Height |
 | Decrease Tab Stack Height | `editor.decreaseTabRows` | — | — | — | `hasActiveDocument` | Query tab context menu › Decrease Tab Stack Height |
+| Move Editor into New Window | `editor.moveToNewWindow` | — | — | — | `hasActiveDocument` | Query tab context menu › Move into New Window |
+| Move Editor Back into Main Window | `editor.moveToMainWindow` | — | — | — | `hasActiveDocument` | Query tab context menu › Move Back into Main Window |
 | Toggle Word Wrap | `editor.toggleWordWrap` | Alt+Z | Alt+Z | — | Always; checked when `editorWordWrap` | Edit › Advanced › Word Wrap |
 | View White Space | `editor.toggleWhitespace` | — | — | — | Always; checked when `editorWhitespace` | Edit › Advanced › View White Space |
 | Toggle Line Numbers | `editor.toggleLineNumbers` | — | — | — | Always; checked when `editorLineNumbers` | — |
@@ -1056,6 +1058,8 @@ Right-click a query tab, or press Shift+F10 or the context-menu key on a focused
 | `5_groups` | Split Do**w**n | `editor.splitDown` | Always |
 | `5_groups` | Move to Ne**x**t Group | `editor.moveToNextGroup` | Always |
 | `5_groups` | Mo**v**e to Previous Group | `editor.moveToPreviousGroup` | Always |
+| `5_groups` | **M**ove into New Window | `editor.moveToNewWindow` | Always |
+| `5_groups` | Move Bac**k** into Main Window | `editor.moveToMainWindow` | `documentTabPopout` |
 
 #### Query Output context menu (`output.context`)
 
@@ -1361,7 +1365,7 @@ Right-click a step in a job document's Steps › Flow view, which selects it, or
 | --- | --- | --- | --- |
 | step types | One item per step type the server offers (T-SQL, PowerShell, CmdExec, SSIS…) | `agentJob.addStepAfter` | Always |
 
-## Context keys (213)
+## Context keys (215)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1459,7 +1463,8 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `activeDocumentIsMultiServer` | boolean | state | The active document targets two or more servers (Same-Engine Multi-Server or Cross-Engine SELECT). |
 | `activeDocumentCrossFile` | boolean | state | The active document is a Cross-Engine SELECT tab in single-file view, where Transact-SQL and GoogleSQL share one editor. |
 | `multipleDocuments` | boolean | state | Two or more queries are open. |
-| `multipleEditorGroups` | boolean | state | The query editor shows two or more split editor groups. |
+| `multipleEditorGroups` | boolean | state | The query editor shows two or more editor groups (split or across OS query windows). |
+| `activeDocumentPopout` | boolean | state | The active document is in a separate OS query window (Move Editor into New Window). |
 | `documentBusy` | boolean | state | A document task is in progress: opening, saving, or closing a query, or changing its connection. |
 | `hasConnection` | boolean | state | At least one server is connected (lost connections do not count). |
 | `activeDocumentConnected` | boolean | state | The active query's server is connected and its connection was not lost. |
@@ -1574,6 +1579,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `panePopout` | boolean | target | The panel the menu is for is in a window of its own (Move into New Window). |
 | `explorerToolsLost` | boolean | target | The selected Object Explorer server in the ⋯ menu is disconnected or lost. |
 | `explorerToolsPopout` | boolean | target | Object Explorer is in a window of its own when its ⋯ menu opens. |
+| `documentTabPopout` | boolean | target | The document tab the menu is for is in a separate OS query window. |
 | `searchHitSchema` | boolean | target | The Search Objects result the menu is for is in a schema (itself, or its parent for a column, key or trigger), so it has schema-qualified and fully qualified names. |
 | `searchHitBigQuery` | boolean | target | The Search Objects result the menu is for is a BigQuery object, whose full name is its backtick-quoted path rather than a bracketed one. |
 | `resultsGridComparison` | boolean | state | The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is. |

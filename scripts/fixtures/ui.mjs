@@ -691,6 +691,15 @@ export async function dockPopoutBack(page) {
   }
   await closed
 }
+export const queryPopoutDockButton = page => page.getByRole('button', { name: 'Move window back into main window', exact: true })
+/** Docks a query popout window's tabs back into the main window and waits for its OS window to close. */
+export async function dockQueryPopoutBack(page) {
+  const closed = page.isClosed() ? Promise.resolve() : page.waitForEvent('close', { timeout: 30000 })
+  try { await queryPopoutDockButton(page).click() } catch (error) {
+    if (!page.isClosed() && !/has been closed/.test(String(error?.message))) { closed.catch(() => {}); throw error }
+  }
+  await closed
+}
 
 // Query output
 
