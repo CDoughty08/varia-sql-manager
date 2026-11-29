@@ -199,6 +199,11 @@ internal static class TsqlChanges
                     control = true;
                     if (word.Equals("WHILE", StringComparison.OrdinalIgnoreCase) || word.Equals("GOTO", StringComparison.OrdinalIgnoreCase)) repeats = true;
                 }
+                // SET NOEXEC (or PARSEONLY, FMTONLY, SHOWPLAN_*) compiles a USE without running it: the session may stay where it was.
+                if (word is not null && word.Equals("SET", StringComparison.OrdinalIgnoreCase) && Peek(0) is { Kind: Kind.Word, Text: { } option }
+                    && (option.Equals("NOEXEC", StringComparison.OrdinalIgnoreCase) || option.Equals("PARSEONLY", StringComparison.OrdinalIgnoreCase)
+                        || option.Equals("FMTONLY", StringComparison.OrdinalIgnoreCase) || option.StartsWith("SHOWPLAN_", StringComparison.OrdinalIgnoreCase)))
+                    control = true;
                 var change = false;
                 // Ops.dbo.usp_deploy, or [usp_deploy], first in a batch: SQL Server runs it as EXEC would.
                 if (batchStart && (!single || token.Kind == Kind.Quoted)) change = true;
@@ -467,12 +472,15 @@ internal static class TsqlChanges
                 {
                     // A block comment beside GO is blanked as the splitter blanks it (it nests, and may end on a later line).
                     var depth = 0;
+                    var crossed = false;
                     while (i < n)
                     {
                         if (sql[i] == '/' && i + 1 < n && sql[i + 1] == '*') { depth++; i += 2; }
                         else if (sql[i] == '*' && i + 1 < n && sql[i + 1] == '/') { depth--; i += 2; if (depth == 0) break; }
-                        else i++;
+                        else { crossed |= sql[i] == '\n'; i++; }
                     }
+                    // The splitter decides from the GO's own line: a comment that runs on past it leaves GO alone there.
+                    if (crossed) return times;
                     continue;
                 }
                 if (!count && i < n && char.IsAsciiDigit(sql[i]))

@@ -167,6 +167,13 @@ internal static class FreshnessChecks
         Expect("IF DB_ID('A') IS NOT NULL USE A ELSE USE B\nGO\nCREATE TABLE dbo.t (i int)\nGO\nUSE Sales", "A|B|Sales", "a USE control flow chose outlasts GO");
         Expect("BEGIN TRAN; USE Ops; CREATE TABLE t (id int)", "Ops", "BEGIN TRAN is no control flow", ended: "Ops");
         Expect("BEGIN TRANSACTION; BEGIN DISTRIBUTED TRANSACTION; USE Ops; CREATE TABLE t (id int)", "Ops", "BEGIN TRANSACTION and BEGIN DISTRIBUTED TRANSACTION neither", ended: "Ops");
+        Expect("BEGIN TRY SELECT 1/0; USE Ops END TRY BEGIN CATCH END CATCH; CREATE TABLE t (id int); USE Ops", "Ops|Sales", "a TRY block that may skip a USE is control flow", ended: "Ops");
+        Expect("BEGIN USE Ops END; CREATE TABLE t (id int); USE Ops", "Ops|Sales", "a plain BEGIN block is control flow", ended: "Ops");
+        Expect("SET NOEXEC ON; USE Ops; SET NOEXEC OFF; CREATE TABLE t (id int); USE Ops", "Ops|Sales", "a USE under SET NOEXEC may not run", ended: "Ops");
+        Expect("SET PARSEONLY ON; USE Ops; SET PARSEONLY OFF; CREATE TABLE t (id int); USE Ops", "Ops|Sales", "SET PARSEONLY too", ended: "Ops");
+        Expect("SET NOCOUNT ON; USE Ops; CREATE TABLE t (id int)", "Ops", "another SET option is no control flow", ended: "Ops");
+        Expect("SELECT 1\nGO /* deploy\n*/ Ops.dbo.usp_deploy", "Ops|Sales", "GO with a block comment running on to a later line still ends the batch");
+        Expect("CREATE TABLE dbo.t (x int)\nUSE Ops\nGO 2 /* again\n*/ SELECT 1", "Sales|Ops", "GO 2 with a block comment running on still repeats", ended: "Ops");
         Expect("GOTO deploy; USE Ops; deploy: CREATE TABLE dbo.t (id int); USE Ops", "Ops|Sales", "GOTO is control flow that may skip a USE", ended: "Ops");
         Expect("USE Ops\nGO\nUSE Reports\nGO\nCREATE TABLE t (id int)\nGO\nUSE Archive", "Ops|Reports|Sales", "two USEs in separate batches that may both have failed keep where the script began", ended: "Archive");
         Expect("USE\nGO\nCREATE TABLE t (a int)\nGO\nUSE Ops", "Sales", "a USE with no name before a GO line leaves the GO a separator", ended: "Ops");
