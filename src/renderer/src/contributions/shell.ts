@@ -31,8 +31,8 @@ export interface ShellHost {
   /** The close `flushLayout` prepared for did not happen. */
   layoutCloseCancelled(): void
   showConnect(): void
-  /** Opens the Connect dialog filled in from an offline target. */
-  reconnect(connectionId: string): void
+  /** Reconnects an offline target, prompting when the connection needs attention. */
+  reconnect(connectionId: string): Promise<void> | void
   /** Opens the Connection Environment dialog for a connected server. */
   editEnvironment(connectionId: string): void
   /** Closes a panel as its × button does: its content and state are kept for when it is shown again. */

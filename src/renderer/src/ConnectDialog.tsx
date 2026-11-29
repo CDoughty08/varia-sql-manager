@@ -77,6 +77,7 @@ function saveRailWidth(width: number): void {
 
 interface Props {
   initial: ProviderConnectionOptions
+  initialError?: string
   initialTargetId?: string
   raise?: number
   incomingRequest?: ConnectIncomingRequest
@@ -222,7 +223,7 @@ function ConnectFooterReset({ disabled, onReset }: { readonly disabled: boolean;
   return useDialogWindow().inWindow ? null : <button className="ui-button" data-control-variant="secondary" type="button" disabled={disabled} onClick={onReset}>Reset Form</button>
 }
 
-export default function ConnectDialog({ initial, initialTargetId, raise, incomingRequest, onAcceptRequest, reviewOpen, review, initialAutoReconnect, onConnected, onClose }: Props) {
+export default function ConnectDialog({ initial, initialError, initialTargetId, raise, incomingRequest, onAcceptRequest, reviewOpen, review, initialAutoReconnect, onConnected, onClose }: Props) {
   const { theme, platform, gestures, connections, backend, connectionReady, startupReconnect, settings, documents, bigQueryCost } = useWorkbench()
   const defaultCostThreshold = useServiceSnapshot(settings).values['queryExecution.bigQuery.costThreshold']
   const executionTimeout = settings.get('queryExecution.executionTimeout')
@@ -276,7 +277,7 @@ export default function ConnectDialog({ initial, initialTargetId, raise, incomin
   const [pendingConnectLabel, setPendingConnectLabel] = useState<string>()
   const busy = pendingConnectLabel !== undefined
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState(initialError ?? '')
   // The failed connection's code and details, shown only while its message is the dialog's error.
   // `options` is SQL Server's form, which the certificate fixes change; a BigQuery failure has none.
   const [failure, setFailure] = useState<{ error: string; code?: ErrorCode; details?: ErrorDetails; server: string; options?: ConnectionOptions; checking?: 'test' | 'save' }>()

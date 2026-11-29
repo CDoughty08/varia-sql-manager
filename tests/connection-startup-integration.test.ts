@@ -16,6 +16,54 @@ function fixture(records: readonly PersistedConnectionTarget[] = [target()]) {
 }
 
 describe('workbench startup connection owner', () => {
+  it('reconnects an explicitly disconnected target with startup reconnect off using its pinned account and credential', async () => {
+    const record = { ...target(), resumeWanted: false, details: { autoReconnect: 'off' as const } }
+    const value = fixture([record])
+    try {
+      const query = value.documents.create('sales.sql', 'SELECT 1', 'Sales')
+      value.documents.update(query.id, { targetId: record.id, attachWanted: true })
+      value.api.push(readyBackend(1))
+      await value.settings.load()
+      value.ready.resolve()
+      await Promise.resolve()
+      await value.binding.scheduler.whenIdle()
+      expect(value.api.connect).not.toHaveBeenCalled()
+      expect(await value.binding.scheduler.reconnect(record.id, 1)).toEqual({ status: 'connected', connectionId: id(50) })
+      expect(value.api.connect).toHaveBeenCalledTimes(1)
+      expect(value.api.connect.mock.calls[0][1]).toMatchObject({ targetId: record.id, mode: 'background', expectedPrincipal: record.expectedPrincipal,
+        credential: record.credential, credentialPolicy: 'preserve', credentialIntent: 'preserve' })
+      expect(value.documents.get(query.id)).toMatchObject({ connectionId: id(50), database: 'Sales' })
+      expect(value.api.execute).not.toHaveBeenCalled()
+    } finally { value.dispose() }
+  })
+
+  it.each(['expectedPrincipal', 'credential'] as const)('prompts for a SQL reconnect before sending a request when %s is missing', async field => {
+    const record = { ...target(), [field]: undefined, resumeWanted: false }
+    const value = fixture([record])
+    try {
+      value.api.push(readyBackend(1))
+      expect(await value.binding.scheduler.reconnect(record.id, 1)).toEqual({ status: 'prompt' })
+      expect(value.api.connect).not.toHaveBeenCalled()
+      expect(value.connectionTargets.get(record.id)).toMatchObject({ resumeWanted: false, lifecycle: { state: 'disconnected' } })
+    } finally { value.dispose() }
+  })
+
+  it.each([false, true])('offers a dialog after a rejected reconnect only while the target remains in Explorer (removed=%s)', async removed => {
+    const record = { ...target(), resumeWanted: false }
+    const value = fixture([record]), reply = deferred<Awaited<ReturnType<typeof value.api.connect>>>()
+    try {
+      value.api.push(readyBackend(1))
+      value.api.connect.mockImplementationOnce(() => reply.promise)
+      const reconnect = value.binding.scheduler.reconnect(record.id, 1)
+      expect(value.api.connect).toHaveBeenCalledTimes(1)
+      if (removed) value.connectionTargets.removeFromExplorer(record.id)
+      const error = 'The saved credential was rejected.'
+      reply.resolve({ ok: false, error, connectionFailure: 'credentials-required' })
+      expect(await reconnect).toEqual(removed ? { status: 'cancelled' } : { status: 'prompt', error })
+      expect(value.api.acceptConnectionRequest).not.toHaveBeenCalled()
+    } finally { value.dispose() }
+  })
+
   it('waits for restore, valid settings and backend-ready, then attaches only wanted queries without execution', async () => {
     const value = fixture()
     try {

@@ -18,7 +18,7 @@ const failureReason = (code?: string): ConnectionFailureReason => {
   return 'unknown'
 }
 
-/** The startup pass shares ordinary receipt adoption; its only actions are connect and exact wanted-query attachment. */
+/** Startup and explicit Reconnect share a noninteractive open of the exact target and ordinary receipt adoption. */
 export function bindStartupReconnect({ api, connections, documents, targets, backend, settings, ready }: {
   api: Pick<VariaApi, 'connect' | 'cancelConnectionRequests' | 'acceptConnectionRequest'>
   connections: ConnectionService
@@ -51,7 +51,7 @@ export function bindStartupReconnect({ api, connections, documents, targets, bac
       const result = await api.connect(options, { targetId: target.id, requestId, mode: 'background', credentialPolicy: 'preserve', credentialIntent: 'preserve', credential: target.credential, expectedPrincipal: target.expectedPrincipal })
       if (!result.ok) {
         connections.failAttempt(attempt, result.connectionFailure ?? failureReason(result.code))
-        return { ...result.credentialRejected ? { credentialRejected: true as const } : {}, ...result.code === 'CANCELLED' ? { interrupted: true as const } : {} }
+        return { error: result.error, ...result.credentialRejected ? { credentialRejected: true as const } : {}, ...result.code === 'CANCELLED' ? { interrupted: true as const } : {} }
       }
       while (documents.getSnapshot().busy) if (!await whenDocumentsIdle(pending.signal)) return { interrupted: true }
       if (!pending.beginAcceptance()) return { interrupted: true }
@@ -64,13 +64,13 @@ export function bindStartupReconnect({ api, connections, documents, targets, bac
       const current = connections.get(opened.id)
       if (!current || !connections.isLive(opened.id) || current.generation !== opened.generation || current.targetId !== opened.targetId || !pending.finishAttachment()) return {}
       if (opened.sourceTargetId && opened.sourceTargetId !== opened.targetId) {
-        targets.coalesceTarget(opened.sourceTargetId, opened.targetId, opened.id)
+        targets.coalesceTarget(opened.sourceTargetId, opened.targetId, opened.id, pending.explicit)
         registry.removeFromExplorer(opened.sourceTargetId)
       }
       targets.rememberConnection(opened.id, opened.targetId)
-      targets.attachTarget(opened.targetId, opened.id)
+      targets.attachTarget(opened.targetId, opened.id, pending.explicit)
       opened.association?.complete()
-      return {}
+      return { connectionId: opened.id }
     } catch {
       connections.failAttempt(attempt)
       return {}

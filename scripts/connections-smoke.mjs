@@ -1130,10 +1130,17 @@ async function rememberPassword() {
   // (6b) An untrusted certificate: trusting it changes the certificate settings the remembered password was saved for, and
   // main gives a password only to those, so the fix checks the box and asks for the password instead of connecting.
   await disconnectPasswordServer()
+  await writeFile(join(control, 'untrusted-certificate'), '')
+  // Reconnect falls back to the prefilled dialog when the certificate prevents a direct connection.
+  const connects = async () => (await calls()).filter(call => call.method === 'connections.connect').length
+  const beforeReconnect = await connects()
   // The longer label fits under the form even if the groups wrap with the system font. High zoom forces the wrap.
   await explorerLabel(await explorerRow(page, 'password-check')).click({ button: 'right' })
   await page.getByRole('menu', { name: 'Object Explorer', exact: true }).getByRole('menuitem', { name: 'Reconnect…', exact: true }).click()
   ;({ window: connectWin, dialog } = await connectDialogWindow(app))
+  expect(await connects()).toBe(beforeReconnect + 1)
+  await expect(dialog.getByRole('alert')).toContainText('not trusted')
+  await expect(dialog.getByLabel('Server Name', { exact: true })).toHaveValue('password-check')
   await expect(form(dialog).password).toHaveAttribute('placeholder', '••••••••')
   await form(dialog).password.fill(marker)
   const reconnect = dialog.getByRole('button', { name: 'Update Credentials and Reconnect', exact: true })
@@ -1149,11 +1156,9 @@ async function rememberPassword() {
   await form(dialog).password.fill('')
   await clickToClose(dialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(connectWin, 'Connect')
-  await writeFile(join(control, 'untrusted-certificate'), '')
   dialog = await remembered()
   await dialog.getByRole('button', { name: 'Connect', exact: true }).click()
   await expect(dialog.getByRole('alert')).toContainText('not trusted')
-  const connects = async () => (await calls()).filter(call => call.method === 'connections.connect').length
   const attempted = await connects()
   await dialog.getByRole('button', { name: 'Trust server certificate and connect', exact: true }).click()
   await expect(dialog.getByText(/enter the password, then connect/)).toBeVisible()
