@@ -113,6 +113,13 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
                 options = storeOptions;
                 heldLock = storeLock;
                 if (opened.Task.IsCompleted) opened = New();
+                if (storeOptions.Purpose == IndexDbPurpose.Release)
+                {
+                    // Nothing to open or delete (the folder can't be used now): the lock retry stops, so a lock taken later never
+                    // opens the store under the options it was waiting with.
+                    storeLock.Release();
+                    return Settle(IndexDbHostState.Off, null);
+                }
             }
         }
         if (heldLock is null) return StoppedCleanup(storeOptions.Purpose);
@@ -332,7 +339,11 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
             if (result.Db is not null || result.Number < 0 || result.Created || attempt >= 2) return result;
             switch (result.Problem)
             {
-                case IndexDbOpenProblem.Mismatch or IndexDbOpenProblem.Incompatible:
+                case IndexDbOpenProblem.Mismatch:
+                    // A key reset or a mode change met at open: no damaged copy made under the old key or mode outlives it.
+                    IndexDbFiles.DeleteDamaged(storeFolder);
+                    break;
+                case IndexDbOpenProblem.Incompatible:
                     break;
                 case IndexDbOpenProblem.Damaged:
                     if (Interlocked.Increment(ref damages) > 1) return result;

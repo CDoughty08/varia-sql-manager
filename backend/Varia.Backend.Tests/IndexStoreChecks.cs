@@ -45,9 +45,13 @@ internal static class IndexStoreChecks
         await FolderLost(check);
         await Modes(check);
         await Clear(check);
+        await Drops(check);
+        await MarkFailures(check);
         await Opening(check);
         await Uses(check);
         await LoadPoints(check);
+        await Mistyped(check);
+        await Oversized(check);
         await Dispatch(check);
     }
 
@@ -241,6 +245,8 @@ internal static class IndexStoreChecks
         foreach (var c in cases)
             check(IndexStore.Accept(c.Row, c.Listing, c.Applied, c.Mark, c.Dropped, c.Version, c.Number, c.BuiltOn, c.BigQuery) == (c.Accept, c.InsertOnly),
                 "the coordinator " + (c.Accept ? "accepts " : "refuses ") + c.What);
+        check(IndexStore.Accept(false, 9, 9, 0, 0, 3, 0, -1, false, versionHere: 0) == (true, true) && IndexStore.Accept(false, 9, 9, 0, 0, 3, 0, -1, false, versionHere: 1) == (false, true),
+            "the coordinator accepts a number-0 read where the slot's versions were all made before its new file, and refuses one after a version moved in it");
     }
 
     private static void Headers(Action<bool, string> check)
@@ -348,6 +354,10 @@ internal static class IndexStoreChecks
         check(first.Status is { Mode: "noEngine", Files: 0, Bytes: 0 }, "a saving mode whose SQLite native library did not load says noEngine, with nothing counted");
         first.EngineForChecks = null;
         first.Dispose();
+        // The same configuration again (a new disk limit alone) tries the lock at once, not at the next 30 s retry.
+        second.Configure(Args(folder, limitMiB: IndexStoreLimits.DefaultDiskMiB + 1));
+        await second.Idle();
+        check(second.Saves && second.Status is { Mode: "encrypted" }, "a configure that changes only the limit tries the lock again, and opens the store another process let go of");
         second.Dispose();
     }
 
@@ -650,6 +660,11 @@ internal static class IndexStoreChecks
                 "a new key starts the store over in the next file, and the old file and the damaged copy are deleted");
             world.Connection.Dispose();
         }
+        // A key or mode that differs found at open (a key reset at launch) starts over, and deletes the damaged copy too.
+        File.WriteAllBytes(folder.File(IndexDbFiles.Damaged), [1, 2, 3]);
+        using (var store = await Open(folder))
+            check(store.Saves && folder.Databases.SequenceEqual(["index-3.db"]) && !File.Exists(folder.File(IndexDbFiles.Damaged)),
+                "a file under another key met at open starts the store over in the next file, and the damaged copy is deleted with it");
         // A clear-text file under no key store is deleted.
         using (var store = await Open(folder, "clearText"))
         {
@@ -693,7 +708,113 @@ internal static class IndexStoreChecks
         world.Connection.Put(await Read(store, world, credit: world.Connection.Get(Database)));
         await store.Idle();
         check(folder.Units == 1, "the next build saves again");
+
+        // A configuration that comes in after a Clear left the gate but before its host call is the latest word: the Clear's
+        // earlier options never reach the host after it.
+        store.Clearing = () => store.Configure(Args(folder, key: OtherKey));
+        await store.ClearAsync();
+        store.Clearing = null;
+        await store.Idle();
+        world.Connection.Put(await Read(store, world, credit: world.Connection.Get(Database)));
+        await store.Idle();
+        check(store.Saves && folder.Units == 1 && folder.Query(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT store_id, key_check FROM meta";
+            using var row = command.ExecuteReader();
+            row.Read();
+            return IndexStoreKeys.From(OtherKey, true).KeyCheck((byte[])row.GetValue(0)).SequenceEqual((byte[])row.GetValue(1));
+        }), "a new key that comes in during a Clear leaves the store open under the new key, never the Clear's old one");
+        store.Clearing = () => store.Configure(Args(folder, "disabled"));
+        await store.ClearAsync();
+        store.Clearing = null;
+        await store.Idle();
+        using (var other = new IndexDbLock(folder.Path))
+            check(store.Status is { Mode: "disabled" } && folder.Databases.Length == 0 && other.TryAcquire(),
+                "saving turned off during a Clear leaves no store file and no lock held");
         world.Connection.Dispose();
+    }
+
+    // ---- A mark whose write fails ----
+
+    private static async Task MarkFailures(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var scope = IndexStoreScope.BigQuery("bigquery:user:failing@example.com")!;
+        var world = Connected(store, scope);
+        var entries = IndexFileChecks.DatasetEntries();
+        void Save(string dataset)
+        {
+            var seen = store.StaleSeq;
+            var read = IndexFileChecks.Dataset(world, entries);
+            store.Save(scope, IndexUnitKind.Dataset, new DatabaseIndex("proj", read.Table, read.Bytes, read.Modules, read.Cut) { Dataset = dataset, Facts = read.Facts, StaleSeen = seen });
+        }
+        Save("once");
+        Save("always");
+        await store.Idle();
+        // One failed write (an I/O error, a full disk, busy past its retries) is written again.
+        var failures = 1;
+        store.Marking = _ => { if (Interlocked.Decrement(ref failures) >= 0) throw new IndexDbException(IndexDbFailure.Io, "failing for the check"); };
+        store.MarkStale(scope, "proj", "once");
+        await store.Idle();
+        check(store.Counts.Failed == 1 && folder.Hints == 1 && store.Find(scope, IndexUnitKind.Dataset, "proj", "once") is null && store.Status is { Mode: "encrypted" },
+            "a mark whose write fails once is queued again and written: its hint row stands");
+        // One that keeps failing gives the store up for the session, as a failed counter reservation does.
+        store.Marking = _ => throw new IndexDbException(IndexDbFailure.Io, "failing for the check");
+        store.MarkStale(scope, "proj", "always");
+        await store.Idle();
+        var gaveUp = Until(() => store.Status is { Mode: "damaged" }, 10_000);
+        store.Marking = null;
+        check(gaveUp && store.Db.State == IndexDbHostState.GivenUp && store.Counts.Failed == 1 + 1 + IndexStore.MarkAttempts,
+            "a mark that fails its retries gives the store up for the session, and the status says damaged (off until a restart), not a folder problem");
+        world.Connection.Dispose();
+    }
+
+    // ---- Drops and marks across a new file ----
+
+    private static async Task Drops(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var world = Connected(store);
+        var first = await Read(store, world);
+        world.Connection.Put(first);
+        await store.Idle();
+        // A read begun before its database left the listing, finishing after the drop was written, is not saved over the drop.
+        var slow = await Read(store, world, credit: first);
+        world.Connection.Keep(new HashSet<string>(StringComparer.Ordinal));
+        await store.Idle();
+        var skipped = store.Counts.Skipped;
+        store.Save(Scope(), IndexUnitKind.Database, slow);
+        await store.Idle();
+        check(store.Counts.Skipped == skipped + 1 && folder.Units == 0 && folder.Hints == 0 && store.Find(Scope(), IndexUnitKind.Database, Database) is null,
+            "a read begun before its unit was dropped is not saved after the drop, so a dropped database never comes back");
+        // The slots outlive a new file: after a Clear the same read is still not saved into it.
+        await store.ClearAsync();
+        await store.Idle();
+        store.Save(Scope(), IndexUnitKind.Database, slow);
+        await store.Idle();
+        check(store.Counts.Skipped == skipped + 2 && folder.Units == 0 && store.Find(Scope(), IndexUnitKind.Database, Database) is null,
+            "a slot keeps its droppedAt across a Clear: a read begun before the drop is not saved into the new file");
+        world.Connection.Dispose();
+
+        // A BigQuery mark outlives a new file: the new file gets a hint row for it.
+        var scope = IndexStoreScope.BigQuery("bigquery:user:carried@example.com")!;
+        var bq = Connected(store, scope);
+        var entries = IndexFileChecks.DatasetEntries();
+        var seen = store.StaleSeq;
+        var read = IndexFileChecks.Dataset(bq, entries);
+        store.Save(scope, IndexUnitKind.Dataset, new DatabaseIndex("proj", read.Table, read.Bytes, read.Modules, read.Cut) { Dataset = "ds", Facts = read.Facts, StaleSeen = seen });
+        await store.Idle();
+        store.MarkStale(scope, "proj", "ds");
+        await store.Idle();
+        var marked = folder.Scalar("SELECT MAX(last_mark) FROM units");
+        await store.ClearAsync();
+        await store.Idle();
+        check(marked > 0 && folder.Hints == 1 && folder.Scalar("SELECT MAX(last_mark) FROM units") == marked,
+            "a Clear's new file gets a hint row for each slot's DDL mark, with its number");
+        bq.Connection.Dispose();
     }
 
     // ---- Damage mid-session, a store given up ----
@@ -827,6 +948,32 @@ internal static class IndexStoreChecks
         check(store.Saves && folder.Databases.SequenceEqual(["index-0.db"]) && folder.Units == 1 && store.Find(Scope(), IndexUnitKind.Database, Database) is not null,
             "the folder back, the same key opens the same file again with what it held, rather than deleting it");
         world.Connection.Dispose();
+
+        // The folder lost while another process holds the store: the lock retry stops, so no store opens later under the earlier
+        // options, which the configure that finds the folder again would then delete as a mode change.
+        using var waited = new Folder();
+        using (var saving = await Open(waited))
+        {
+            var savingWorld = Connected(saving);
+            savingWorld.Connection.Put(await Read(saving, savingWorld));
+            await saving.Idle();
+            savingWorld.Connection.Dispose();
+        }
+        var holder = new IndexDbLock(waited.Path);
+        holder.TryAcquire();
+        using var late = new IndexStore();
+        late.Db.Tune = storeLock => (storeLock.FirstBackoff, storeLock.MostBackoff) = (TimeSpan.FromMilliseconds(5), TimeSpan.FromMilliseconds(10));
+        var heldAway = late.Configure(Args(waited));
+        late.FolderFails = true;
+        late.Configure(Args(waited));
+        holder.Dispose();
+        // Settled: the retry stopped (the lock is free), or it took the lock and opened the store.
+        var settled = Until(() => late.Db.Lock is { } storeLock && storeLock.State != IndexDbLockState.Waiting && (storeLock.State != IndexDbLockState.Held || late.Db.Db is not null), 10_000);
+        late.FolderFails = false;
+        late.Configure(Args(waited));
+        await late.Idle();
+        check(heldAway.Mode == "heldElsewhere" && settled && late.Saves && waited.Databases.SequenceEqual(["index-0.db"]) && waited.Units == 1,
+            "a folder lost while the store waits for another process's lock stops the wait, and the folder back opens the same file with what it held");
     }
 
     // ---- At open: orphans, legacy files ----
@@ -905,12 +1052,24 @@ internal static class IndexStoreChecks
         var loaded = store.Load(unit, again.Connection, again.Limits, again.Pool);
         if (loaded.Value is { } read) again.Connection.Abandon(read);
         check(loaded.Problem == IndexFileProblem.None && again.Empty, "K18 slot accounting: a loaded unit given back leaves nothing charged or pooled");
-        // The children fallback: a unit too large with its children loads without them, and says so.
-        var tight = new World(new ObjectIndexLimits { DefinitionChars = 2000, MemoryBytes = Math.Max(1, database.Bytes - database.Bytes / 8) });
-        var fallback = store.Load(unit, tight.Connection, tight.Limits, tight.Pool, childrenFallback: true);
-        check(fallback.Value is { ChildrenLeftOut: true } || fallback.Problem == IndexFileProblem.Budget, "K18 children fallback: a unit that does not fit whole loads without its children");
+        // The children fallback: a BigQuery dataset whose columns would dip below the details' floor at one and a half times what
+        // it needs (IndexFileChecks' sizing) answers Budget whole, and with the fallback loads without its columns, saying so.
+        var bqScope = IndexStoreScope.BigQuery("bigquery:user:fallback@example.com")!;
+        var source = Connected(store, bqScope);
+        var seen = store.StaleSeq;
+        var dataset = IndexFileChecks.Dataset(source, IndexFileChecks.DatasetEntries());
+        var cost = source.Budget.Used;
+        store.Save(bqScope, IndexUnitKind.Dataset, new DatabaseIndex("proj", dataset.Table, dataset.Bytes, dataset.Modules, dataset.Cut) { Dataset = "ds", Facts = dataset.Facts, StaleSeen = seen });
+        await store.Idle();
+        var savedDataset = store.Find(bqScope, IndexUnitKind.Dataset, "proj", "ds")!;
+        var tight = new World(new ObjectIndexLimits { DefinitionChars = 2000, MemoryBytes = cost * 3 / 2, NamesReserveBytes = cost * 3 / 8 });
+        var strict = store.Load(savedDataset, tight.Connection, tight.Limits, tight.Pool, discovered: false);
+        var fallback = store.Load(savedDataset, tight.Connection, tight.Limits, tight.Pool, discovered: false, childrenFallback: true);
+        check(strict.Problem == IndexFileProblem.Budget && fallback.Value is { ChildrenLeftOut: true },
+            $"K18 children fallback: a unit that fits only without its children answers Budget whole, and with the fallback loads without them: {strict.Problem}, {fallback.Problem}");
         if (fallback.Value is { } partial) tight.Connection.Abandon(partial);
         check(tight.Empty, "and a fallback given back leaves nothing charged");
+        source.Connection.Dispose();
         // The leaked reference: a memory failure between the account answering a text and the load holding it still gives back
         // every reference the load took, and the failure is Limits, not damage (the row stays).
         var failing = new World();
@@ -927,6 +1086,13 @@ internal static class IndexStoreChecks
         var reserved = again.Budget.Used;
         using (IndexStore.Holding(listed)) { }
         check(listed.Count == 1 && reserved > 0 && again.Budget.Used == 0, "startup reserves its names in the budget, and gives what no load took back");
+        // Two listings of one scope (two connections of one principal): the second never gives back the first's reservations.
+        var firstListing = store.List(Scope());
+        var secondListing = store.List(Scope());
+        var bothHeld = firstListing.Single().Hold is { Bytes: > 0 } && again.Budget.Used == 2 * reserved;
+        using (IndexStore.Holding(firstListing)) { }
+        using (IndexStore.Holding(secondListing)) { }
+        check(bothHeld && again.Budget.Used == 0, "a second listing of the same scope leaves the first's names reservations to its own loads, and each gives its own back");
         // A blob column holding another storage class (a flipped serial type, a crafted file: the tables are not STRICT) is a
         // damaged row, never an exception that keeps the reservation.
         using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = folder.File(folder.Databases.Single()), Pooling = false, DefaultTimeout = 10 }.ToString()))
@@ -941,6 +1107,138 @@ internal static class IndexStoreChecks
         check(mistyped.Count == 0 && unreadable == 1 && again.Budget.Used == 0 && folder.Hints == 1,
             "a row whose blob holds another type is counted unreadable and becomes a hint row, and startup's names reservation all goes back");
         world.Connection.Dispose();
+    }
+
+    /// <summary>Runs <paramref name="sql"/> on a connection of the check's own against the store's highest file.</summary>
+    private static void Exec(Folder folder, string sql, params (string Name, object Value)[] values)
+    {
+        var highest = folder.Databases.OrderBy(name => int.Parse(name[6..^3], System.Globalization.CultureInfo.InvariantCulture)).Last();
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = folder.File(highest), Pooling = false, DefaultTimeout = 10 }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var (name, value) in values) command.Parameters.AddWithValue(name, value);
+        command.ExecuteNonQuery();
+    }
+
+    // ---- Rows of another type, read by every path ----
+
+    private static async Task Mistyped(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var world = Connected(store);
+        world.Connection.Put(await Read(store, world));
+        world.Connection.PutResource(await world.Catalog.AcquireAsync(IndexFileChecks.ResourceKey, _ => IndexFileChecks.ResourceObjects(world)));
+        await store.Idle();
+        var listed = store.List(Scope()).Single();
+        // A header or salt holding another storage class (a flipped serial type, a crafted file: the tables are not STRICT).
+        Exec(folder, "UPDATE units SET header = CAST(header AS TEXT), salt = CAST(salt AS TEXT) WHERE generation IS NOT NULL");
+        bool used = true, threw = false;
+        SavedUnit? found = null;
+        IndexLoad<SavedResourceSet> resource = default;
+        try
+        {
+            used = store.MarkUsed(listed);
+            found = store.Find(Scope(), IndexUnitKind.Database, Database);
+            resource = store.LoadResource(IndexFileChecks.ResourceKey, long.MaxValue);
+        }
+        catch (Exception) { threw = true; }
+        await store.Idle();
+        check(!threw && !used && found is null && resource.Value is null && folder.Hints == 2 && folder.Units == 0,
+            "a row of another type answers MarkUsed, Find and LoadResource as values, never an exception, and becomes a hint row");
+        world.Connection.Dispose();
+
+        // A whole project's mark still queued at shutdown over a row whose id is of another type: the closing store still lets go.
+        var scope = IndexStoreScope.BigQuery("bigquery:user:mistyped@example.com")!;
+        var bq = Connected(store, scope);
+        var entries = IndexFileChecks.DatasetEntries();
+        DatabaseIndex Dataset(string dataset)
+        {
+            var seen = store.StaleSeq;
+            var read = IndexFileChecks.Dataset(bq, entries);
+            return new DatabaseIndex("proj", read.Table, read.Bytes, read.Modules, read.Cut) { Dataset = dataset, Facts = read.Facts, StaleSeen = seen };
+        }
+        store.Save(scope, IndexUnitKind.Dataset, Dataset("ds"));
+        await store.Idle();
+        Exec(folder, "UPDATE units SET id = CAST(id AS TEXT) WHERE generation IS NOT NULL");
+        var stopped = false;
+        using (var held = new Held(store))
+        {
+            store.Save(scope, IndexUnitKind.Dataset, Dataset("busy"));
+            held.WaitEntered();
+            store.MarkStale(scope, "proj", null);
+            try { store.BeginShutdown(); stopped = true; }
+            catch (Exception) { }
+            held.Release();
+        }
+        using var other = new IndexDbLock(folder.Path);
+        check(stopped && Until(other.TryAcquire, 5_000), "a shutdown whose queued project mark meets a row of another type still closes the store and lets go of the lock");
+        bq.Connection.Dispose();
+    }
+
+    // ---- Blobs past a legitimate seal, and clear figures out of range ----
+
+    private static async Task Oversized(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var store = await Open(folder, "clearText");
+        var world = Connected(store);
+        var database = await Read(store, world);
+        world.Connection.Put(database);
+        await store.Idle();
+        // A block longer than its section's seal can be is damage, refused before it is loaded or opened.
+        Exec(folder, "UPDATE parts SET block = zeroblob(@length) WHERE rowid = (SELECT MIN(rowid) FROM parts)", ("@length", IndexStore.MostSealedBlock + 1));
+        var longest = 0;
+        IndexStore.BlockOpening = length => longest = Math.Max(longest, length);
+        IndexLoad<DatabaseIndex> loaded;
+        var again = new World();
+        try
+        {
+            var unit = store.Find(Scope(), IndexUnitKind.Database, Database)!;
+            loaded = store.Load(unit, again.Connection, again.Limits, again.Pool);
+        }
+        finally { IndexStore.BlockOpening = null; }
+        await store.Idle();
+        check(loaded.Problem == IndexFileProblem.Corrupt && longest <= IndexStore.MostSealedBlock && folder.Hints == 1 && again.Empty,
+            "a stored block longer than a legitimate seal is damage: never loaded or opened, the load answers Corrupt and the row becomes a hint row");
+
+        // A clear-text header whose sync bytes pass their bound (its hash is anyone's to compute) is damage.
+        world.Connection.Put(await Read(store, world, credit: database));
+        await store.Idle();
+        var (id, generation, salt, header) = folder.Query(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT id, generation, salt, header FROM units WHERE generation IS NOT NULL";
+            using var row = command.ExecuteReader();
+            row.Read();
+            return ((byte[])row.GetValue(0), row.GetInt64(1), (byte[])row.GetValue(2), (byte[])row.GetValue(3));
+        });
+        var storeId = folder.Query(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT store_id FROM meta";
+            return (byte[])command.ExecuteScalar()!;
+        });
+        var seal = IndexStoreKeys.From(Key, encrypted: false).For(storeId, id, generation, salt);
+        var (summary, sync) = IndexStore.ReadHeaderPayload(seal.OpenHeader(header)!)!.Value;
+        Exec(folder, "UPDATE units SET header = @header WHERE id = @id",
+            ("@header", seal.SealHeader(IndexStore.HeaderPayload(summary, [.. sync, .. new byte[IndexStoreLimits.SyncBytes + 1]]))), ("@id", id));
+        var listed = store.List(Scope(), out var unreadable);
+        await store.Idle();
+        check(listed.Count == 0 && unreadable == 1 && folder.Hints == 1 && folder.Units == 0,
+            "a header whose sync bytes pass their bound is counted unreadable and becomes a hint row, as the save path would refuse it");
+        world.Connection.Dispose();
+
+        // A clear stored_bytes out of range (damage, a crafted file) never skews the tally or admission.
+        var third = Connected(store);
+        third.Connection.Put(await Read(store, third, name: "Third"));
+        await store.Idle();
+        third.Connection.Dispose();
+        store.Dispose();
+        Exec(folder, "UPDATE units SET stored_bytes = -1099511627776 WHERE generation IS NOT NULL");
+        using var reopened = await Open(folder, "clearText");
+        check(reopened.Status is { Files: 1, Bytes: 0 }, "a row's negative stored_bytes counts as none: the store's tally and admission never go below what is stored");
     }
 
     // ---- Names ----

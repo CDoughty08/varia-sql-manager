@@ -787,7 +787,9 @@ internal sealed class IndexDb : IDisposable
         }
     }
 
-    private void GiveUp()
+    /// <summary>Gives the store up for the session (a counter reservation, or a mark the store could not write after its retries):
+    /// nothing more is written, and the host's <see cref="GaveUp"/> makes it terminal until a restart.</summary>
+    internal void GiveUp()
     {
         lock (writeGate)
         {

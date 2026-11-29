@@ -77,19 +77,23 @@ internal sealed class IndexStore : IDisposable
     /// store was configured), <paramref name="BuiltOn"/> the slot version of the copy it was built on (-1: none).</summary>
     private sealed record SaveWork(long Epoch, string Name, IndexUnitKind Kind, DatabaseIndex? Read, ResourceSet? Set, byte[] UnitId, byte[] ScopeId, byte[] Sync, byte[] Extra,
         IndexStoreScope? Scope, long Number, int BuiltOn, bool TouchFirst = false) : Work(Epoch);
-    /// <summary>A whole project's DDL mark (each of its datasets' rows in the scope), or with <paramref name="Whole"/> every row of the store.</summary>
-    private sealed record DropProjectWork(long Epoch, IndexStoreScope Scope, string Project, long Mark, bool Whole = false) : Work(Epoch);
+    /// <summary>A whole project's DDL mark (each of its datasets' rows in the scope), or with <paramref name="Whole"/> every row of
+    /// the store. <paramref name="Attempt"/> counts the times its read failed (<see cref="MarkAttempts"/>).</summary>
+    private sealed record DropProjectWork(long Epoch, IndexStoreScope Scope, string Project, long Mark, bool Whole = false, int Attempt = 0) : Work(Epoch);
     /// <summary>A unit gone from its source (or a listed unit that no longer matches it): its row and use go.</summary>
     private sealed record DeleteWork(long Epoch, string Name, byte[] UnitId, long Number) : Work(Epoch);
-    /// <summary>A DDL mark: the unit's row becomes a hint row carrying the mark's number.</summary>
-    private sealed record MarkWork(long Epoch, string Name, byte[] UnitId, byte[] ScopeId, long Mark) : Work(Epoch);
+    /// <summary>A DDL mark: the unit's row becomes a hint row carrying the mark's number. <paramref name="Attempt"/> counts the
+    /// times its write failed; <paramref name="Carried"/>: a slot's mark carried into a new file (Slots across a new file).</summary>
+    private sealed record MarkWork(long Epoch, string Name, byte[] UnitId, byte[] ScopeId, long Mark, int Attempt = 0, bool Carried = false) : Work(Epoch);
     /// <summary>A generation found damaged (a block or header failing authentication, or a clear figure its header contradicts).</summary>
     private sealed record DamageWork(long Epoch, string Name, byte[] UnitId, byte[] ScopeId, long Generation) : Work(Epoch);
     /// <summary>A store just opened: the orphan pass below the counter's value at open, the legacy files, the tally.</summary>
     private sealed record OpenWork(long Epoch, long Below) : Work(Epoch);
     private sealed record UseWork(long Epoch) : Work(Epoch);
 
-    /// <summary>A unit's slot (Generations): seeded from its row, moved by every save, mark and drop the coordinator takes.</summary>
+    /// <summary>A unit's slot (Generations): seeded from its row, moved by every save, mark and drop the coordinator takes. A slot
+    /// outlives its file (Slots across a new file): an ended epoch keeps its numbers and version, sets it to no generation and no
+    /// blocks, and leaves it to be seeded again from the next file's row, taking the higher of each number.</summary>
     private sealed class Slot
     {
         public bool Row;
@@ -98,6 +102,14 @@ internal sealed class IndexStore : IDisposable
         public long StoredBytes;
         public long Listing, Applied, LastMark, DroppedAt;
         public int Version;
+        /// <summary>Seeded from the current file's row; false for a slot carried from an ended epoch, or a mark's placeholder.</summary>
+        public bool Seeded;
+        /// <summary>The version when the slot last crossed to a new file: versions made before count as none for a number-0 read.</summary>
+        public int VersionAt;
+        /// <summary>The mark the row held when the slot was seeded (a carried mark the row already holds is not written again).</summary>
+        public long SeededMark;
+        /// <summary>The unit's scope id, once a mark has named it (a carried mark's hint row needs it).</summary>
+        public byte[]? ScopeId;
     }
 
     /// <summary>A generation's blocks waiting to be deleted, and what they store.</summary>
@@ -125,8 +137,29 @@ internal sealed class IndexStore : IDisposable
     internal const int DeleteRows = 256;
     /// <summary>How often the use times are written (one batch of upserts).</summary>
     internal static TimeSpan UseEvery { get; set; } = TimeSpan.FromSeconds(30);
+    /// <summary>How many times a mark whose write failed (or a project mark whose read failed) is queued again before the store is
+    /// given up for the session, as for a failed counter reservation, so a mark is never lost.</summary>
+    internal const int MarkAttempts = 3;
+    /// <summary>The most a sealed block read back may hold: a framed payload is at most 5 bytes over its raw bytes, plus the larger
+    /// seal overhead (the clear hash). A longer blob is damage, refused before it is loaded.</summary>
+    internal const long MostSealedBlock = IndexUnitCodec.MaxBlockBytes + 5 + IndexStoreKeys.HashBytes;
+    /// <summary>The same for a Names block, whose stream is cut at <see cref="IndexUnitCodec.NamesBlockBytes"/>.</summary>
+    internal const long MostSealedNamesBlock = IndexUnitCodec.NamesBlockBytes + 5 + IndexStoreKeys.HashBytes;
+    /// <summary>The most a sealed header may hold: the version and summary (its length is 16 bits), the unit's two names and the
+    /// builder's sync bytes, and the seal.</summary>
+    internal const long MostSealedHeader = 3 + ushort.MaxValue + 6 + 4L * IndexFileLimits.NameChars + IndexStoreLimits.SyncBytes + IndexStoreKeys.HashBytes;
+    /// <summary>The most a row's clear <c>stored_bytes</c> counts for (the largest disk limit): a damaged or crafted figure never
+    /// skews the tally or admission.</summary>
+    internal const long MostStoredBytes = (long)IndexStoreLimits.MaxDiskMiB * 1024 * 1024;
 
     private readonly object gate = new();
+    /// <summary>Taken around every call into the host that a configuration, a Clear or damage makes (outside the gate: an open or
+    /// a close can take a second), so they reach it in the order they were decided, and one a newer configuration superseded is dropped.</summary>
+    private readonly object hostTurn = new();
+    /// <summary>Counts configurations and Clears; each host call checks, inside the host turn, that it is still the latest.</summary>
+    private long configs;
+    /// <summary>The key the slots' unit ids were made under: under another key they name no unit.</summary>
+    private byte[] slotsKey = [];
     private readonly Dictionary<string, Work> pending = new(StringComparer.Ordinal);
     private readonly Queue<string> order = new();
     private readonly Queue<string> deletions = new();
@@ -143,7 +176,8 @@ internal sealed class IndexStore : IDisposable
     private readonly Dictionary<string, Slot> slots = new(StringComparer.Ordinal);
     private readonly Queue<Pending> deferred = new();
     private readonly Dictionary<string, (byte[] UnitId, long Ticks)> uses = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<NamesHold>> holds = new(StringComparer.Ordinal);
+    /// <summary>Each listing's names reservations not yet given back, released when the epoch ends or the store stops.</summary>
+    private readonly HashSet<List<NamesHold>> holds = new(ReferenceEqualityComparer.Instance);
     private Open? open;
     private long epochs;
     private string? currentName;
@@ -194,6 +228,10 @@ internal sealed class IndexStore : IDisposable
     internal bool FolderFails { get; set; }
     /// <summary>A check's hook: called on the writing thread as a deferred delete step is about to write.</summary>
     internal Action? Deleting { get; set; }
+    /// <summary>A check's hook: called as a Clear's host call is about to begin (after the Clear left the gate).</summary>
+    internal Action? Clearing { get; set; }
+    /// <summary>A check's hook: called with each sealed block's length as it is handed to authentication.</summary>
+    internal static Action<int>? BlockOpening { get; set; }
     /// <summary>The time saves and uses are stamped with (the checks move it).</summary>
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
 
@@ -204,8 +242,9 @@ internal sealed class IndexStore : IDisposable
     internal (long InFlight, long PendingDelete) Admission { get { lock (gate) return (inFlightBytes, pendingBytes); } }
 
     /// <summary>The store as the Memory panel shows it; null until main has configured it. A saving mode reads heldElsewhere while
-    /// another process holds the store, damaged once a second damaged file gave it up, and noEngine when SQLite's native
-    /// library did not load (Linux below glibc 2.34): store-less, with nothing counted.</summary>
+    /// another process holds the store, damaged once the store is given up for the session (a second damaged file, a counter
+    /// reservation or a mark that failed its retries, a close past its limit: saving is off until a restart), and noEngine
+    /// when SQLite's native library did not load (Linux below glibc 2.34): store-less, with nothing counted.</summary>
     public IndexStoreStatus? Status
     {
         get
@@ -223,8 +262,9 @@ internal sealed class IndexStore : IDisposable
                 mode = Db.State switch
                 {
                     IndexDbHostState.Waiting or IndexDbHostState.HeldElsewhere => "heldElsewhere",
-                    IndexDbHostState.Damaged => "damaged",
-                    IndexDbHostState.Unavailable or IndexDbHostState.Refused or IndexDbHostState.Incompatible or IndexDbHostState.GivenUp => "unavailable",
+                    // Given up is the second damaged file's state in all but its cause (Damage): off until a restart.
+                    IndexDbHostState.Damaged or IndexDbHostState.GivenUp => "damaged",
+                    IndexDbHostState.Unavailable or IndexDbHostState.Refused or IndexDbHostState.Incompatible => "unavailable",
                     _ => mode
                 };
             }
@@ -287,7 +327,8 @@ internal sealed class IndexStore : IDisposable
         }
         var limit = args.LimitMiB.Value * 1024L * 1024;
         if (!Prepare(folder) || FolderFails) mode = IndexStoreMode.Unavailable;
-        Open? before, next;
+        Open? before, next, same = null;
+        long mine;
         lock (gate)
         {
             if (disposed) return new(ModeName(IndexStoreMode.Unavailable), 0, 0, limit);
@@ -297,46 +338,70 @@ internal sealed class IndexStore : IDisposable
                 Interlocked.Increment(ref changes);
             }
             before = open;
+            mine = configs;
             if (open is { } current && current.Mode == mode && current.Folder == folder && CryptographicOperations.FixedTimeEquals(current.Key, key))
             {
                 if (current.LimitBytes != limit) Interlocked.Increment(ref changes);
-                open = current with { LimitBytes = limit };
+                open = same = current with { LimitBytes = limit };
                 next = null;
             }
             else
             {
                 EndEpochLocked();
+                // Slots are keyed by unit ids made under the names key: under another key they name no unit, so they go.
+                if (saves && mode != IndexStoreMode.Unavailable && !CryptographicOperations.FixedTimeEquals(slotsKey, key))
+                {
+                    slots.Clear();
+                    slotsKey = key;
+                }
                 var keys = saves && mode != IndexStoreMode.Unavailable ? IndexStoreKeys.From(key, mode == IndexStoreMode.Encrypted) : null;
                 open = next = new(folder, mode, keys, key, limit, epochs);
                 (files, bytes) = (0, 0);
+                mine = ++configs;
                 Interlocked.Increment(ref changes);
             }
         }
-        if (next is not null) Apply(before, next);
+        if (next is not null) Apply(before, next, mine);
+        else if (same is { Saves: true }) TryLockAgain(same, mine);
         return Status!;
     }
 
-    /// <summary>Ends the epoch (under the gate): nothing queued is written, the write in progress stops, the slots and the names
-    /// reservations go. Project marks queued are remembered for the next saving epoch; a unit's queued deletion or mark makes
-    /// that epoch's open mark every row (its name stands only under the key it was made under).</summary>
+    /// <summary>The same configuration again while another process holds the store: the lock is tried now, as at each configure
+    /// (D18), rather than at the next 30 s retry.</summary>
+    private void TryLockAgain(Open at, long mine)
+    {
+        if (Db.State is not (IndexDbHostState.Waiting or IndexDbHostState.HeldElsewhere)) return;
+        lock (hostTurn)
+        {
+            lock (gate)
+                if (disposed || configs != mine) return;
+            Db.Configure(at.Folder, Options(at));
+        }
+    }
+
+    /// <summary>Ends the epoch (under the gate): nothing queued is written, the write in progress stops, and the names reservations
+    /// go. The slots stay, at no generation and no blocks, keeping their numbers and versions (Slots across a new file). Project
+    /// marks queued are remembered for the next saving epoch; a unit's queued deletion or mark makes that epoch's open mark every
+    /// row (its name stands only under the key it was made under).</summary>
     private void EndEpochLocked()
     {
         foreach (var work in pending.Values)
             if (work is DeleteWork or MarkWork) laterOverflow = true;
         foreach (var work in controls)
             if (work is DropProjectWork { Whole: false } drop) Remember(new(drop.Scope, IndexUnitKind.Dataset, drop.Project, null, Project: true, drop.Mark));
-            else if (work is DropProjectWork { Whole: true }) laterOverflow = true;
+            else if (work is DropProjectWork { Whole: true } or MarkWork) laterOverflow = true;
         pending.Clear();
         order.Clear();
         deletions.Clear();
         queuedSaves.Clear();
         controls.Clear();
         savedSets.Clear();
-        slots.Clear();
+        foreach (var slot in slots.Values)
+            (slot.Row, slot.Generation, slot.HasBlocks, slot.StoredBytes, slot.Seeded, slot.VersionAt) = (false, null, false, 0, false, slot.Version);
         deferred.Clear();
         uses.Clear();
         (pendingBytes, inFlightBytes) = (0, 0);
-        foreach (var list in holds.Values) foreach (var hold in list) hold.Release();
+        foreach (var list in holds) foreach (var hold in list) hold.Release();
         holds.Clear();
         try { currentStop?.Cancel(); } catch (ObjectDisposedException) { }
         epochs++;
@@ -354,22 +419,30 @@ internal sealed class IndexStore : IDisposable
         _ => new() { Purpose = IndexDbPurpose.DeleteAll }
     };
 
-    /// <summary>Puts the host in step with a new configuration, outside the gate (an open or a close can take a second).</summary>
-    private void Apply(Open? before, Open next)
+    /// <summary>Puts the host in step with a new configuration, outside the gate (an open or a close can take a second), in its
+    /// turn: a configuration a newer one superseded meanwhile does nothing, the newer one's call being the latest word.</summary>
+    private void Apply(Open? before, Open next, long mine)
     {
-        if (next.Mode == IndexStoreMode.Unavailable)
+        lock (hostTurn)
         {
-            // Nothing is saved or deleted: an open store closes keeping its file and lets go of the lock, so the next configure
-            // that can use the folder opens the same file again rather than replacing it.
-            if (Db.Db is not null) Db.Replace(new IndexDbOptions { Purpose = IndexDbPurpose.Release }, IndexDbClose.Keep);
-            return;
+            lock (gate)
+                if (disposed || configs != mine) return;
+            if (next.Mode == IndexStoreMode.Unavailable)
+            {
+                // Nothing is saved or deleted: an open store closes keeping its file and lets go of the lock, so the next configure
+                // that can use the folder opens the same file again rather than replacing it. The host takes the release whatever
+                // it is doing: an open in flight closes what it opens, and a lock retry stops, so no store opens later under the
+                // earlier options (which the next configure would then delete as a mode change).
+                Db.Replace(new IndexDbOptions { Purpose = IndexDbPurpose.Release }, IndexDbClose.Keep);
+                return;
+            }
+            var options = Options(next);
+            // No key store keeps an encrypted file, which opens again once the key store is back; anything else that ends a saving
+            // epoch deletes the file: its freed pages may hold old content. A store given up opens nothing, and only deletes.
+            var how = next.Mode == IndexStoreMode.NoKeyStore && before is { Mode: IndexStoreMode.Encrypted } ? IndexDbClose.Keep : IndexDbClose.Delete;
+            if (Db.Db is not null || Db.Terminal) Db.Replace(options, how);
+            else Db.Configure(next.Folder, options);
         }
-        var options = Options(next);
-        // No key store keeps an encrypted file, which opens again once the key store is back; anything else that ends a saving
-        // epoch deletes the file: its freed pages may hold old content. A store given up opens nothing, and only deletes.
-        var how = next.Mode == IndexStoreMode.NoKeyStore && before is { Mode: IndexStoreMode.Encrypted } ? IndexDbClose.Keep : IndexDbClose.Delete;
-        if (Db.Db is not null || Db.Terminal) Db.Replace(options, how);
-        else Db.Configure(next.Folder, options);
     }
 
     /// <summary>The host's open: wires damage, queues the open's own work and what was remembered, then announces (outside the gate).</summary>
@@ -392,16 +465,21 @@ internal sealed class IndexStore : IDisposable
     /// session; a second gives the store up). Hot copies stay as they are and nothing is rebuilt: the reopen announces them.</summary>
     private void DamagedFile(IndexDb db)
     {
-        Open at;
-        lock (gate)
+        // In the host turn, so no configuration or Clear reaches the host between the check that the damaged store is still the
+        // open one and its replacement: a store replaced meanwhile is never moved aside.
+        lock (hostTurn)
         {
-            if (disposed || open is not { Saves: true } current || !ReferenceEquals(Db.Db, db)) return;
-            EndEpochLocked();
-            open = at = current with { Epoch = epochs };
-            (files, bytes) = (0, 0);
-            Interlocked.Increment(ref damaged);
+            Open at;
+            lock (gate)
+            {
+                if (disposed || open is not { Saves: true } current || !ReferenceEquals(Db.Db, db)) return;
+                EndEpochLocked();
+                open = at = current with { Epoch = epochs };
+                (files, bytes) = (0, 0);
+                Interlocked.Increment(ref damaged);
+            }
+            Db.Replace(Options(at), IndexDbClose.MoveAside);
         }
-        Db.Replace(Options(at), IndexDbClose.MoveAside);
         Interlocked.Increment(ref changes);
     }
 
@@ -522,7 +600,13 @@ internal sealed class IndexStore : IDisposable
             else
             {
                 var (scopeId, unitId) = Ids(at, scope, IndexUnitKind.Dataset, project, dataset);
-                QueueLocked(at, NameOf(unitId), new MarkWork(at.Epoch, NameOf(unitId), unitId, scopeId, mark));
+                var name = NameOf(unitId);
+                // The mark's number goes into the slot at once (a placeholder until a writer item seeds it), so a new file made
+                // before its hint row is written still gets it.
+                if (!slots.TryGetValue(name, out var slot)) slots[name] = slot = new Slot();
+                slot.LastMark = Math.Max(slot.LastMark, mark);
+                slot.ScopeId ??= scopeId;
+                QueueLocked(at, name, new MarkWork(at.Epoch, name, unitId, scopeId, mark));
             }
         }
     }
@@ -599,6 +683,11 @@ internal sealed class IndexStore : IDisposable
     /// with a deletion of an ended epoch, every row of the store is marked instead (a whole-store mark: reads begun before go).</summary>
     private void DropRemembered(Open at)
     {
+        // Slots carried from an ended epoch keep their marks: the file gets a hint row for each (one the row already holds, the
+        // same file opened again, writes nothing), so a read begun before a mark is never saved into a new file.
+        foreach (var (name, slot) in slots)
+            if (!slot.Seeded && slot.LastMark > 0 && slot.ScopeId is { } scopeId)
+                QueueLocked(at, name, new MarkWork(at.Epoch, name, Convert.FromHexString(name), scopeId, slot.LastMark, Carried: true));
         if (laterOverflow)
         {
             Control(new DropProjectWork(at.Epoch, IndexStoreScope.Resource, "", Db.Counter.Next(), Whole: true));
@@ -717,7 +806,7 @@ internal sealed class IndexStore : IDisposable
                             case UseWork: WriteUses(at, db); break;
                             case SaveWork save: Write(at, db, save, stop.Token); break;
                             case DeleteWork delete: Remove(at, db, delete); break;
-                            case MarkWork mark: MarkUnit(at, db, mark.Name, mark.UnitId, mark.ScopeId, mark.Mark); break;
+                            case MarkWork mark: MarkUnit(at, db, mark.Name, mark.UnitId, mark.ScopeId, mark.Mark, mark.Attempt, mark.Carried); break;
                             case DamageWork hurt: Damage(at, db, hurt); break;
                             case DropProjectWork drop: DropProject(at, db, drop, stop.Token); break;
                         }
@@ -756,29 +845,38 @@ internal sealed class IndexStore : IDisposable
 
     // ---- Slots ----
 
-    private Slot SlotFor(Open at, IndexDb db, string name, byte[] unitId)
+    private Slot SlotFor(Open at, IndexDb db, string name, byte[] unitId, byte[]? scopeId = null)
     {
         lock (gate)
-            if (slots.TryGetValue(name, out var known)) return known;
-        var slot = db.Read(IndexDbPool.Background, slice =>
+            if (slots.TryGetValue(name, out var known) && known.Seeded) return known;
+        var row = db.Read(IndexDbPool.Background, slice =>
         {
             using var command = slice.Command(IndexDbSql.SelectUnit);
             command.Parameters.AddWithValue("@id", unitId);
-            using var row = command.ExecuteReader();
+            using var reader = command.ExecuteReader();
             var seeded = new Slot();
-            if (!row.Read()) return seeded;
+            if (!reader.Read()) return seeded;
             seeded.Row = true;
-            seeded.Generation = row.IsDBNull(0) ? null : row.GetInt64(0);
+            seeded.Generation = reader.IsDBNull(0) ? null : reader.GetInt64(0);
             seeded.HasBlocks = seeded.Generation is not null;
-            seeded.StoredBytes = row.GetInt64(3);
-            (seeded.Listing, seeded.Applied, seeded.LastMark, seeded.DroppedAt) = (row.GetInt64(8), row.GetInt64(9), row.GetInt64(10), row.GetInt64(11));
+            seeded.StoredBytes = Math.Clamp(reader.GetInt64(3), 0, MostStoredBytes);
+            (seeded.Listing, seeded.Applied, seeded.LastMark, seeded.DroppedAt) = (reader.GetInt64(8), reader.GetInt64(9), reader.GetInt64(10), reader.GetInt64(11));
             return seeded;
         });
         lock (gate)
         {
             Fence(at);
-            if (slots.TryGetValue(name, out var raced)) return raced;
-            slots[name] = slot;
+            if (!slots.TryGetValue(name, out var slot)) slots[name] = slot = new Slot();
+            if (slot.Seeded) return slot;
+            // A slot carried from an ended epoch, or a mark's placeholder: the row's generation, and the higher of each number.
+            (slot.Row, slot.Generation, slot.HasBlocks, slot.StoredBytes) = (row.Row, row.Generation, row.HasBlocks, row.StoredBytes);
+            slot.Listing = Math.Max(slot.Listing, row.Listing);
+            slot.Applied = Math.Max(slot.Applied, row.Applied);
+            slot.LastMark = Math.Max(slot.LastMark, row.LastMark);
+            slot.DroppedAt = Math.Max(slot.DroppedAt, row.DroppedAt);
+            slot.SeededMark = row.LastMark;
+            slot.ScopeId ??= scopeId;
+            slot.Seeded = true;
             return slot;
         }
     }
@@ -788,7 +886,7 @@ internal sealed class IndexStore : IDisposable
     /// <list type="number">
     /// <item>a number at or below the slot's last mark or its droppedAt is dropped: DDL or the source moved after the read began;</item>
     /// <item>a number-0 read (taken before the store adopted the counter) is saved only where the unit has no row, no mark and no
-    /// version (InsertFirst, which a row made meanwhile refuses);</item>
+    /// version made in this file (<paramref name="versionHere"/>; InsertFirst, which a row made meanwhile refuses);</item>
     /// <item>a read built on the slot's current version, with <c>applied</c> at or below its number, is accepted (pass 2 on its
     /// pass 1, an announce of the copy the store holds);</item>
     /// <item>a whole read whose number is above both the listing and <c>applied</c> is accepted;</item>
@@ -796,17 +894,19 @@ internal sealed class IndexStore : IDisposable
     /// above the listing.</item>
     /// </list>
     /// </summary>
-    internal static (bool Accept, bool InsertOnly) Accept(bool row, long listing, long applied, long lastMark, long droppedAt, int version, long number, int builtOn, bool bigQuery)
+    internal static (bool Accept, bool InsertOnly) Accept(bool row, long listing, long applied, long lastMark, long droppedAt, int version, long number, int builtOn, bool bigQuery,
+        int? versionHere = null)
     {
         if (lastMark > 0 && number <= lastMark || droppedAt > 0 && number <= droppedAt) return (false, false);
-        if (number == 0) return (!row && lastMark == 0 && version == 0, true);
+        // Versions made before the slot crossed to this file were made before the counter adopted it: they count as none.
+        if (number == 0) return (!row && lastMark == 0 && (versionHere ?? version) == 0, true);
         if (builtOn >= 0 && builtOn == version && applied <= number) return (true, false);
         if (number > listing && number > applied) return (true, false);
         return (bigQuery && number > listing, false);
     }
 
     private static (bool Accept, bool InsertOnly) Accept(Slot slot, long number, int builtOn, bool bigQuery) =>
-        Accept(slot.Row, slot.Listing, slot.Applied, slot.LastMark, slot.DroppedAt, slot.Version, number, builtOn, bigQuery);
+        Accept(slot.Row, slot.Listing, slot.Applied, slot.LastMark, slot.DroppedAt, slot.Version, number, builtOn, bigQuery, slot.Version - slot.VersionAt);
 
     // ---- Writing ----
 
@@ -1023,7 +1123,7 @@ internal sealed class IndexStore : IDisposable
             // The belt: the row no longer held what the slot expected (or a row came first for a number-0 save). The new blocks
             // go, and the slot is seeded again from the row.
             Settle(at, sink.Bytes, new Pending(work.UnitId, generation, sink.Bytes));
-            lock (gate) slots.Remove(work.Name);
+            lock (gate) slot.Seeded = false;
             Interlocked.Increment(ref skipped);
             return;
         }
@@ -1075,11 +1175,12 @@ internal sealed class IndexStore : IDisposable
         var applied = Math.Max(slot.Applied, number);
         if (HintRow(at, db, work.UnitId, work.ScopeId, slot, lastBytes, tooLarge, namesTooLarge, listing, applied, slot.LastMark))
             lock (gate)
-            {
-                slot.Listing = listing;
-                slot.Applied = applied;
-                slot.Version++;
-            }
+                if (open?.Epoch == at.Epoch)
+                {
+                    slot.Listing = listing;
+                    slot.Applied = applied;
+                    slot.Version++;
+                }
         Interlocked.Increment(ref refused);
     }
 
@@ -1121,7 +1222,8 @@ internal sealed class IndexStore : IDisposable
             if (open?.Epoch != at.Epoch) return;
             if (!wrote)
             {
-                slots.Remove(NameOf(unitId));
+                // The row did not hold what the slot expected: seeded again from it, keeping the slot's numbers.
+                slot.Seeded = false;
                 return;
             }
             if (slot.Generation is { } old)
@@ -1138,37 +1240,75 @@ internal sealed class IndexStore : IDisposable
         Interlocked.Increment(ref changes);
     }
 
-    private void MarkUnit(Open at, IndexDb db, string name, byte[] unitId, byte[] scopeId, long mark)
+    private void MarkUnit(Open at, IndexDb db, string name, byte[] unitId, byte[] scopeId, long mark, int attempt = 0, bool carried = false)
     {
-        var slot = SlotFor(at, db, name, unitId);
-        var replaced = slot.Generation;
-        Marking?.Invoke(name);
-        var now = Clock().Ticks;
-        var rows = db.WriteAsync(IndexDbWork.Mark, writer =>
-        {
-            Fence(at);
-            return writer.Transaction(() =>
-            {
-                using var command = writer.Command(IndexDbSql.Mark);
-                var p = command.Parameters;
-                p.AddWithValue("@id", unitId);
-                p.AddWithValue("@scope", scopeId);
-                p.AddWithValue("@now", now);
-                p.AddWithValue("@listing", slot.Listing);
-                p.AddWithValue("@applied", slot.Applied);
-                p.AddWithValue("@mark", Math.Max(slot.LastMark, mark));
-                p.AddWithValue("@droppedAt", slot.DroppedAt);
-                p.AddWithValue("@replaced", replaced is { } r ? r : DBNull.Value);
-                return command.ExecuteNonQuery();
-            });
-        }).GetAwaiter().GetResult();
+        var slot = SlotFor(at, db, name, unitId, scopeId);
+        // A mark carried into a file whose row already holds it (the same file opened again) has nothing to write.
+        if (carried && slot.SeededMark >= mark) return;
+        // The mark's number is in the slot at once, before its write: a save that commits meanwhile carries it into the row, and
+        // a write that fails leaves it there for the next try (or for the next file).
         lock (gate)
-            if (rows == 1)
+        {
+            slot.LastMark = Math.Max(slot.LastMark, mark);
+            slot.ScopeId ??= scopeId;
+        }
+        var replaced = slot.Generation;
+        int rows;
+        try
+        {
+            Marking?.Invoke(name);
+            var now = Clock().Ticks;
+            rows = db.WriteAsync(IndexDbWork.Mark, writer =>
             {
-                slot.LastMark = Math.Max(slot.LastMark, mark);
-                slot.Version++;
-            }
+                Fence(at);
+                return writer.Transaction(() =>
+                {
+                    using var command = writer.Command(IndexDbSql.Mark);
+                    var p = command.Parameters;
+                    p.AddWithValue("@id", unitId);
+                    p.AddWithValue("@scope", scopeId);
+                    p.AddWithValue("@now", now);
+                    p.AddWithValue("@listing", slot.Listing);
+                    p.AddWithValue("@applied", slot.Applied);
+                    p.AddWithValue("@mark", Math.Max(slot.LastMark, mark));
+                    p.AddWithValue("@droppedAt", slot.DroppedAt);
+                    p.AddWithValue("@replaced", replaced is { } r ? r : DBNull.Value);
+                    return command.ExecuteNonQuery();
+                });
+            }).GetAwaiter().GetResult();
+        }
+        catch (Exception error) when (!Abandoned(error))
+        {
+            Interlocked.Increment(ref failed);
+            Again(at, db, new MarkWork(at.Epoch, name, unitId, scopeId, mark, attempt + 1, carried), attempt + 1);
+            return;
+        }
+        lock (gate)
+            if (rows == 1 && open?.Epoch == at.Epoch) slot.Version++;
         ToHint(at, slot, unitId, rows == 1);
+        // The row held another generation than the slot expected (seeded again now): the mark is written again.
+        if (rows != 1) Again(at, db, new MarkWork(at.Epoch, name, unitId, scopeId, mark, attempt + 1, carried), attempt + 1);
+    }
+
+    /// <summary>A closed or replaced store, an abandoned epoch, a stop: not a failure.</summary>
+    private static bool Abandoned(Exception error) =>
+        error is OperationCanceledException or IndexDbException { Failure: IndexDbFailure.Closed or IndexDbFailure.Interrupted };
+
+    /// <summary>A mark whose write failed (or a project mark whose read failed) is queued again, ahead of saves, at most
+    /// <see cref="MarkAttempts"/> times; past that the store is given up for the session as for a failed counter reservation
+    /// (the status says damaged), so a mark is never lost. An ended epoch's slots carry the mark into the next file themselves.</summary>
+    private void Again(Open at, IndexDb db, Work work, int attempt)
+    {
+        lock (gate)
+        {
+            if (disposed || open?.Epoch != at.Epoch) return;
+            if (attempt <= MarkAttempts)
+            {
+                Control(work);
+                return;
+            }
+        }
+        db.GiveUp();
     }
 
     private void Damage(Open at, IndexDb db, DamageWork work)
@@ -1224,7 +1364,15 @@ internal sealed class IndexStore : IDisposable
     private void DropProject(Open at, IndexDb db, DropProjectWork work, CancellationToken token)
     {
         var scopeId = work.Whole ? null : IndexStoreNames.ScopeId(at.Keys!.Names, work.Scope);
-        foreach (var unit in Rows(at, db, scopeId, token))
+        List<SavedUnit> units;
+        try { units = Rows(at, db, scopeId, token); }
+        catch (Exception error) when (!Abandoned(error))
+        {
+            Interlocked.Increment(ref failed);
+            Again(at, db, work with { Attempt = work.Attempt + 1 }, work.Attempt + 1);
+            return;
+        }
+        foreach (var unit in units)
         {
             token.ThrowIfCancellationRequested();
             if (work.Whole || unit.Kind == IndexUnitKind.Dataset && unit.Database == work.Project) MarkUnit(at, db, unit.Name, unit.Identity, unit.ScopeId, work.Mark);
@@ -1245,14 +1393,16 @@ internal sealed class IndexStore : IDisposable
                 if (scopeId is not null) command.Parameters.AddWithValue("@scope", scopeId);
                 command.Parameters.AddWithValue("@rowid", after);
                 using var row = command.ExecuteReader();
-                var rows = new List<(long RowId, byte[] Id, long? Generation, byte[]? Salt, byte[]? Header, byte[] Scope)>();
+                var rows = new List<(long RowId, byte[]? Id, long? Generation, byte[]? Salt, byte[]? Header, byte[]? Scope)>();
+                // A blob column holding another type, or a header past its bound, reads as null: the row is passed over.
                 while (row.Read())
-                    rows.Add((row.GetInt64(0), (byte[])row.GetValue(1), row.IsDBNull(2) ? null : row.GetInt64(2), row.IsDBNull(3) ? null : (byte[])row.GetValue(3),
-                        row.IsDBNull(4) ? null : (byte[])row.GetValue(4), scopeId ?? (byte[])row.GetValue(5)));
+                    rows.Add((row.GetInt64(0), Blob(row, 1), row.IsDBNull(2) ? null : row.GetInt64(2), Blob(row, 3),
+                        Blob(row, 4, lengthColumn: scopeId is null ? 6 : 9, MostSealedHeader), scopeId ?? Blob(row, 5)));
                 return rows;
             }, token);
             foreach (var (_, id, generation, salt, header, scope) in batch)
-                if (generation is { } g && salt is not null && header is not null && Describe(at, db, scope, id, g, salt, header, 0, -1, 0, null) is { } unit) units.Add(unit);
+                if (id is not null && generation is { } g && salt is not null && header is not null && scope is not null
+                    && Describe(at, db, scope, id, g, salt, header, 0, -1, 0, null) is { } unit) units.Add(unit);
             if (batch.Count < 256) return units;
             after = batch[^1].RowId;
         }
@@ -1311,6 +1461,8 @@ internal sealed class IndexStore : IDisposable
         var (count, total) = db.Read(IndexDbPool.Background, slice =>
         {
             using var stored = slice.Command(IndexDbSql.StoredBytes);
+            // Each row's clear figure counts within its bounds: a damaged one never skews the tally or admission.
+            stored.Parameters.AddWithValue("@most", MostStoredBytes);
             using var units = slice.Command(IndexDbSql.UnitCount);
             return ((int)(long)units.ExecuteScalar()!, (long)stored.ExecuteScalar()!);
         });
@@ -1389,6 +1541,7 @@ internal sealed class IndexStore : IDisposable
         Open at;
         int count;
         long total;
+        long mine;
         lock (gate)
         {
             if (disposed || open is null) return Task.FromResult(new IndexStoreClearResult(0, 0, 0));
@@ -1401,17 +1554,26 @@ internal sealed class IndexStore : IDisposable
             open = at = open with { Epoch = epochs };
             (files, bytes) = (0, 0);
             quietOpen = true;
+            mine = ++configs;
         }
         return Task.Run(() =>
         {
-            if (at.Mode != IndexStoreMode.Unavailable)
+            Clearing?.Invoke();
+            // In the host turn, and only while no configuration came since: a newer one (a key, a mode, saving off) makes its own
+            // host call, which deletes the file anyway, and this Clear's earlier options must never reach the host after it.
+            lock (hostTurn)
             {
-                // A store given up (a second damaged file) deletes its files and the damaged copy and makes no new file.
-                if (Db.Db is not null || Db.Terminal) Db.Replace(Options(at), IndexDbClose.Delete);
-                else
+                bool current;
+                lock (gate) current = !disposed && configs == mine;
+                if (current && at.Mode != IndexStoreMode.Unavailable)
                 {
-                    Db.Configure(at.Folder, new IndexDbOptions { Purpose = IndexDbPurpose.DeleteAll });
-                    if (at.Mode != IndexStoreMode.Disabled) Db.Configure(at.Folder, Options(at));
+                    // A store given up (a second damaged file) deletes its files and the damaged copy and makes no new file.
+                    if (Db.Db is not null || Db.Terminal) Db.Replace(Options(at), IndexDbClose.Delete);
+                    else
+                    {
+                        Db.Configure(at.Folder, new IndexDbOptions { Purpose = IndexDbPurpose.DeleteAll });
+                        if (at.Mode != IndexStoreMode.Disabled) Db.Configure(at.Folder, Options(at));
+                    }
                 }
             }
             lock (gate) quietOpen = false;
@@ -1432,7 +1594,8 @@ internal sealed class IndexStore : IDisposable
         if (seal.OpenHeader(sealedHeader) is not { } payload || ReadHeaderPayload(payload) is not { } read) return null;
         var (summary, sync) = read;
         if (summary.NamesBytes > NamesBound || namesBytes >= 0 && Math.Min(summary.NamesBytes, NamesBound) != namesBytes) return null;
-        if (!IndexStoreNames.TryReadSync(sync, out var database, out var dataset, out var own)) return null;
+        // The builder's own sync bytes are bounded on read as on save.
+        if (!IndexStoreNames.TryReadSync(sync, out var database, out var dataset, out var own) || own.Length > IndexStoreLimits.SyncBytes) return null;
         if (summary.Kind != IndexUnitKind.Resource
             && !CryptographicOperations.FixedTimeEquals(unitId, IndexStoreNames.UnitId(at.Keys.Names, scopeId, summary.Kind, database, dataset))) return null;
         var header = new IndexFileHeader(summary.Format, at.Keys.Encrypted, summary.Kind, summary.Provider, summary.ReadAt, summary.Definitions, summary.Children, summary.Objects,
@@ -1450,16 +1613,14 @@ internal sealed class IndexStore : IDisposable
     /// bound, from the scope index alone); when that fits the budget's free room it is reserved at once and the rows are read
     /// in keyset-paged batches of 256 with their one-block Names, each unit holding its share until its load begins; otherwise
     /// the rows and headers alone. A row whose header fails, or whose clear figure its header contradicts, is damaged: it
-    /// becomes a hint row, and is counted in <paramref name="unreadable"/>. A scope's earlier reservations go back first.
+    /// becomes a hint row, and is counted in <paramref name="unreadable"/>. The reservations are this listing's own: the caller
+    /// gives back what no load took (<see cref="Holding"/>), and another listing of the scope leaves them alone.
     /// </summary>
     public List<SavedUnit> List(IndexStoreScope scope, out int unreadable, CancellationToken token = default)
     {
         unreadable = 0;
         if (Active() is not { } at || Db.Db is not { } db) return [];
         var scopeId = IndexStoreNames.ScopeId(at.Keys!.Names, scope);
-        var key = NameOf(scopeId);
-        lock (gate)
-            if (holds.Remove(key, out var earlier)) foreach (var hold in earlier) hold.Release();
         var units = new List<SavedUnit>();
         var budget = Budget;
         var mine = new List<NamesHold>();
@@ -1490,9 +1651,10 @@ internal sealed class IndexStore : IDisposable
                     using var row = command.ExecuteReader();
                     var rows = new List<(long RowId, byte[]? Id, long Generation, byte[]? Salt, byte[]? Header, long StoredBytes, long NamesBytes, long Used, byte[]? Names)>();
                     // A blob column holding another type (a flipped serial type, a crafted file) reads as null: the row is damaged.
+                    // So does a header or an inline Names block longer than a legitimate seal: neither is loaded.
                     while (row.Read())
-                        rows.Add((row.GetInt64(0), Blob(row, 1), row.GetInt64(2), Blob(row, 3), Blob(row, 4),
-                            row.GetInt64(5), row.GetInt64(6), row.IsDBNull(11) ? 0 : row.GetInt64(11), withNames ? Blob(row, 12) : null));
+                        rows.Add((row.GetInt64(0), Blob(row, 1), row.GetInt64(2), Blob(row, 3), Blob(row, 4, lengthColumn: withNames ? 13 : 12, MostSealedHeader),
+                            row.GetInt64(5), row.GetInt64(6), row.IsDBNull(11) ? 0 : row.GetInt64(11), withNames ? Blob(row, 12, lengthColumn: 14, MostSealedNamesBlock) : null));
                     return rows;
                 }, token);
                 foreach (var row in batch)
@@ -1540,14 +1702,23 @@ internal sealed class IndexStore : IDisposable
         unreadable = damagedRows;
         lock (gate)
         {
-            if (open?.Epoch == at.Epoch) holds[key] = mine;
-            else foreach (var hold in mine) hold.Release();
+            // Each listing's own reservations, which its loads and its caller's Holding give back: another listing of the same
+            // scope (two connections of one principal) never releases them. Spent ones go as each listing comes in.
+            holds.RemoveWhere(list => list.TrueForAll(hold => hold.Bytes == 0));
+            if (open?.Epoch == at.Epoch && mine.Count > 0) holds.Add(mine);
+            else if (open?.Epoch != at.Epoch) foreach (var hold in mine) hold.Release();
         }
         return units;
     }
 
     /// <summary>A blob column, or null when it is NULL or holds another storage class (the tables are not STRICT).</summary>
     private static byte[]? Blob(SqliteDataReader row, int column) => row.IsDBNull(column) ? null : row.GetValue(column) as byte[];
+
+    /// <summary>A blob column whose length (SQLite's <c>length()</c>, selected beside it, which reads no content) is at most
+    /// <paramref name="most"/>: a longer one is damage and is never loaded, so a damaged or crafted row can't make a read allocate
+    /// past what a legitimate seal holds.</summary>
+    private static byte[]? Blob(SqliteDataReader row, int column, int lengthColumn, long most) =>
+        row.IsDBNull(column) || row.IsDBNull(lengthColumn) || row.GetInt64(lengthColumn) > most ? null : Blob(row, column);
 
     /// <summary>Gives back the names reservations of listed units no load took (a reload that ended, or one that loaded only some).</summary>
     public static void ReleaseNames(IEnumerable<SavedUnit> units)
@@ -1598,11 +1769,13 @@ internal sealed class IndexStore : IDisposable
                 using var command = slice.Command(IndexDbSql.SelectUnit);
                 command.Parameters.AddWithValue("@id", unitId);
                 using var reader = command.ExecuteReader();
-                if (!reader.Read() || reader.IsDBNull(0) || reader.IsDBNull(1) || reader.IsDBNull(2)) return ((long, byte[], byte[], long, long, long)?)null;
-                return (reader.GetInt64(0), (byte[])reader.GetValue(1), (byte[])reader.GetValue(2), reader.GetInt64(3), reader.GetInt64(5), reader.IsDBNull(12) ? 0 : reader.GetInt64(12));
+                if (!reader.Read() || reader.IsDBNull(0)) return ((long, byte[]?, byte[]?, long, long, long)?)null;
+                // A salt or header of another type, or a header past its bound, is damage: never cast, never loaded.
+                return (reader.GetInt64(0), Blob(reader, 1), Blob(reader, 2, lengthColumn: 13, MostSealedHeader), Math.Clamp(reader.GetInt64(3), 0, MostStoredBytes), reader.GetInt64(5),
+                    reader.IsDBNull(12) ? 0 : reader.GetInt64(12));
             });
             if (row is not { } r) return null;
-            var unit = Describe(at, db, scopeId, unitId, r.Item1, r.Item2, r.Item3, r.Item4, r.Item5, r.Item6, null);
+            var unit = r.Item2 is null || r.Item3 is null ? null : Describe(at, db, scopeId, unitId, r.Item1, r.Item2, r.Item3, r.Item4, r.Item5, r.Item6, null);
             if (unit is null) Queue(at, NameOf(unitId), new DamageWork(at.Epoch, NameOf(unitId), unitId, scopeId, r.Item1));
             return unit;
         }
@@ -1615,7 +1788,7 @@ internal sealed class IndexStore : IDisposable
     {
         private const int Run = 4;
         private readonly Dictionary<(IndexSection, int), byte[]> cache = [];
-        /// <summary>A block failed its tag or hash: the generation is damaged.</summary>
+        /// <summary>A block failed its tag or hash, or is longer than a legitimate seal: the generation is damaged.</summary>
         public bool Damaged { get; private set; }
         /// <summary>A block is not there (the generation was replaced and deleted meanwhile).</summary>
         public bool Missing { get; private set; }
@@ -1628,10 +1801,11 @@ internal sealed class IndexStore : IDisposable
                 Fetch(section, number);
                 if (!cache.Remove((section, number), out sealedBlock))
                 {
-                    Missing = true;
+                    if (!Damaged) Missing = true;
                     return null;
                 }
             }
+            BlockOpening?.Invoke(sealedBlock.Length);
             if (seal.OpenBlock(section, number, sealedBlock) is not { } plain)
             {
                 Damaged = true;
@@ -1646,16 +1820,21 @@ internal sealed class IndexStore : IDisposable
             {
                 if (number != 0) return;
                 if (unit.NamesBlock is { } inline) { cache[(section, 0)] = inline; return; }
-                var block = db.Read(IndexDbPool.Interactive, slice =>
+                var (block, tooLong) = db.Read(IndexDbPool.Interactive, slice =>
                 {
                     using var command = slice.Command(IndexDbSql.SelectNamesBlock);
                     command.Parameters.AddWithValue("@unit", unit.Identity);
                     command.Parameters.AddWithValue("@generation", unit.Generation);
-                    return command.ExecuteScalar() as byte[];
+                    using var reader = command.ExecuteReader();
+                    if (!reader.Read()) return ((byte[]?)null, false);
+                    var found = Blob(reader, 0, lengthColumn: 1, MostSealedNamesBlock);
+                    return (found, found is null && !reader.IsDBNull(0));
                 }, token);
                 if (block is not null) cache[(section, 0)] = block;
+                Damaged |= tooLong;
                 return;
             }
+            var most = section == IndexSection.Names ? MostSealedNamesBlock : MostSealedBlock;
             var rows = db.Read(IndexDbPool.Interactive, slice =>
             {
                 using var command = slice.Command(section == IndexSection.ChildNames ? IndexDbSql.SelectChildNames : IndexDbSql.SelectParts);
@@ -1665,11 +1844,14 @@ internal sealed class IndexStore : IDisposable
                 command.Parameters.AddWithValue("@count", (long)Run);
                 if (section != IndexSection.ChildNames) command.Parameters.AddWithValue("@section", (long)section);
                 using var reader = command.ExecuteReader();
-                var found = new List<(int, byte[])>();
-                while (reader.Read()) found.Add(((int)reader.GetInt64(0), (byte[])reader.GetValue(1)));
+                var found = new List<(int, byte[]?)>();
+                while (reader.Read()) found.Add(((int)reader.GetInt64(0), Blob(reader, 1, lengthColumn: 2, most)));
                 return found;
             }, token);
-            foreach (var (at, block) in rows) cache[(section, at)] = block;
+            // A block longer than its section's seal can be, or of another type, is damage: it is never loaded.
+            foreach (var (at, block) in rows)
+                if (block is null) Damaged = true;
+                else cache[(section, at)] = block;
         }
     }
 
@@ -1701,7 +1883,7 @@ internal sealed class IndexStore : IDisposable
             return new(null, IndexFileProblem.Identity, loaded.Header);
         }
         read.SaveWhenHeld = false;
-        lock (gate) read.Version = slots.TryGetValue(unit.Name, out var slot) && slot.Generation == unit.Generation ? slot.Version : 0;
+        lock (gate) read.Version = slots.TryGetValue(unit.Name, out var slot) && slot.Seeded && slot.Generation == unit.Generation ? slot.Version : 0;
         Used(at, unit.Name, unit.Identity);
         return loaded;
     }
@@ -1779,6 +1961,7 @@ internal sealed class IndexStore : IDisposable
         {
             if (disposed || open is not { Saves: true } at || at.Epoch != unit.Epoch) return false;
             if (pending.ContainsKey(unit.Name) || currentName == unit.Name || since < staleFloor) return false;
+            if (controls.Any(work => work is MarkWork mark && mark.Name == unit.Name)) return false;
             var project = StaleKey(scope, unit.Database, null);
             if (dropping == project || controls.Any(work => work is DropProjectWork drop && (drop.Whole || StaleKey(drop.Scope, drop.Project, null) == project))) return false;
             return !(staleMarks.TryGetValue(StaleKey(scope, unit.Database, dataset), out var mark) && mark > since
@@ -1792,7 +1975,7 @@ internal sealed class IndexStore : IDisposable
     {
         if (Active() is not { } at || at.Epoch != unit.Epoch || Db.Db is not { } db) return false;
         lock (gate)
-            if (slots.TryGetValue(unit.Name, out var slot) && slot.Generation != unit.Generation) return false;
+            if (slots.TryGetValue(unit.Name, out var slot) && slot.Seeded && slot.Generation != unit.Generation) return false;
         if (Row(at, db, unit.ScopeId, unit.Identity) is not { } current || current.Generation != unit.Generation) return false;
         Used(at, unit.Name, unit.Identity);
         return true;
@@ -1814,6 +1997,13 @@ internal sealed class IndexStore : IDisposable
     /// within <see cref="ShutdownMarksLimit"/>.</summary>
     public void BeginShutdown()
     {
+        // Whatever the store's own last writes meet, the host still lets go of the lock in its second.
+        try { HandOver(); }
+        finally { Db.BeginShutdown(); }
+    }
+
+    private void HandOver()
+    {
         List<Work> urgent;
         List<DropProjectWork> drops;
         Open? at;
@@ -1823,11 +2013,13 @@ internal sealed class IndexStore : IDisposable
             at = open;
             urgent = [.. pending.Values.Where(work => work is DeleteWork or MarkWork)];
             foreach (var work in urgent) Unqueue(work is DeleteWork d ? d.Name : ((MarkWork)work).Name, work);
+            // A mark queued again after a failed write goes too.
+            urgent.AddRange(controls.OfType<MarkWork>());
             drops = [.. controls.OfType<DropProjectWork>()];
             if (runningDrop is { } running) drops.Add(running);
-            if (drops.Count > 0)
+            if (drops.Count > 0 || controls.Any(work => work is MarkWork))
             {
-                var rest = controls.Where(work => work is not DropProjectWork).ToList();
+                var rest = controls.Where(work => work is not (DropProjectWork or MarkWork)).ToList();
                 controls.Clear();
                 foreach (var work in rest) controls.Enqueue(work);
             }
@@ -1846,7 +2038,8 @@ internal sealed class IndexStore : IDisposable
                             urgent.Add(new MarkWork(at.Epoch, unit.Name, unit.Identity, unit.ScopeId, drop.Mark));
                 }
             }
-            catch (Exception error) when (error is OperationCanceledException or IndexDbException or SqliteException) { }
+            // Whatever stops the reading (the limit, a closing store, a damaged file), the marks found so far are handed over.
+            catch (Exception error) when (error is not OutOfMemoryException) { }
         }
         if (db is not null && at is { Saves: true })
         {
@@ -1882,7 +2075,6 @@ internal sealed class IndexStore : IDisposable
                     return hint.ExecuteNonQuery();
                 })).ContinueWith(task => _ = task.Exception, TaskScheduler.Default);
         }
-        Db.BeginShutdown();
     }
 
     /// <summary>Stops the store: nothing queued is written, the write in progress abandons. With saving off, what a scanner kept
@@ -1905,7 +2097,7 @@ internal sealed class IndexStore : IDisposable
             deletions.Clear();
             queuedSaves.Clear();
             controls.Clear();
-            foreach (var list in holds.Values) foreach (var hold in list) hold.Release();
+            foreach (var list in holds) foreach (var hold in list) hold.Release();
             holds.Clear();
             thread = worker;
         }

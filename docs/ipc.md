@@ -2915,10 +2915,12 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
 | Results picker: 1,251 views of 1,000 results listed, filtered and windowed per keystroke | ≥ 2,000 ops/s | ≥ 500 ops/s | – | – |
 | Object search: one letter over 1,000,000 indexed objects (700,000 hits), p95 | ≤ 75 ms | ≤ 500 ms | 55 ms (Windows, 24 CPUs) | not measured |
 | Object search: memory allocated by that search, median | ≤ 16 MB | ≤ 64 MB | 9 MB | not measured |
-| Index file: save a 300,000-object database unit, encrypted and flushed to disk, median of 5 | ≤ 150 ms | ≤ 1,500 ms | 48 ms, clear text 53 ms (Windows, 24 CPUs) | not measured |
-| Index file: load that unit into an empty pool and budget, every check made, median of 5 | ≤ 300 ms | ≤ 3,000 ms | 135 ms, clear text 120 ms (Windows, 24 CPUs) | not measured |
-| Index file: that unit's bytes on disk ÷ the bytes of the index's budget it holds | ≤ 0.35 | ≤ 0.6 | 0.29 (9.7 MB for 33.6 MB) | not measured |
-| Index file: open that file and read its header alone, mean of 200 | ≤ 1 ms | reported only | 0.2 ms (Windows, 24 CPUs) | not measured |
+| Index store: save a 300,000-object database unit, encrypted, its blocks and swap committed, median of 5 | ≤ 150 ms | ≤ 1,500 ms | 122 ms (Windows, 24 CPUs) | not measured |
+| Index store: load that unit whole into an empty pool and budget, every check made, median of 5 | ≤ 300 ms | ≤ 3,000 ms | 152 ms (Windows, 24 CPUs) | not measured |
+| Index store: that unit's stored bytes ÷ the bytes of the index's budget it holds | ≤ 0.35 | ≤ 0.6 | 0.30 | not measured |
+| Index store: read that unit's row and open its sealed header alone, mean of 200 | ≤ 1 ms | reported only | 0.016 ms (Windows, 24 CPUs) | not measured |
+| Index store: 5,000 small database units saved one after another, encrypted, saves a second | ≥ 2,000 saves/s | reported only | 2,292 saves/s (Windows, 24 CPUs) | not measured |
+| Index store: a new session's List of those 5,000 units (names sizes, then one batch) | ≤ 50 ms | reported only | 31 ms (Windows, 24 CPUs) | not measured |
 | Plan ordered layout: 2,000 operators, 1,999 ordered inputs, p95 | ≤ 20 ms | ≤ 500 ms | 2.8 – 4.1 ms (Windows, 24 CPUs) | not measured |
 | Plan ordered layout: 10,000 operators, four-way tree, p95 | ≤ 75 ms | ≤ 1,000 ms | 9.9 – 12 ms (Windows, 24 CPUs) | not measured |
 | Plan cached layout lookup: 10,000 operators, p95 | ≤ 5 ms | ≤ 50 ms | 0.92 – 1.08 ms (Windows, 24 CPUs) | not measured |
