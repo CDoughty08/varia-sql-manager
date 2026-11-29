@@ -89,7 +89,8 @@ system. Server objects name no database, so a search limited to one database lea
 **Resource database objects.** The `sys` and `INFORMATION_SCHEMA` views, procedures and functions every database shows
 (with columns and parameters) are read once per build and shown once, as master's (or the database a search names).
 Servers whose resource objects share a fingerprint (version, edition, and those objects' count, latest change and
-summed SHA-256 hashes) share one copy, charged once; a server whose objects differ never reuses another's. A failed read is listed as
+summed SHA-256 hashes, folded to 32 bits) share one copy, charged once; a server whose objects differ reuses another's only if
+that fold collides. A failed read is listed as
 skipped as `mssqlsystemresource`.
 
 ### Editor metadata

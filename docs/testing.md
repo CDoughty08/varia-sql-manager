@@ -173,7 +173,8 @@ npm run test:smoke:wsl -- --all
   `tests/fixtures/scripting/`, and lets live vitest files create and drop a uniquely named, marked `varia_scratch_…`
   database (`tests/explorer-live.test.ts`, for graph and temporal tables); without it those are skipped. With it, `VARIA_TEST_SEARCH_RELOAD_ONLY=1` makes
   `--live-suite Explorer` run only the Search Objects reload, freshness and fingerprint hardening checks
-  (`SearchReloadLiveChecks`, `SearchFreshnessLiveChecks`, `SearchHardeningLiveChecks`), on their own scratch databases.
+  (`SearchReloadLiveChecks`, `SearchFreshnessLiveChecks`, `SearchHardeningLiveChecks`), on their own scratch databases. The hardening checks' containment step runs only where the
+  server has `contained database authentication` on; neither CI's container nor the session hook turns it on, so it is skipped there.
 - **Rewriting fixtures.** `VARIA_UPDATE_SCRIPT_GOLDENS=1` rewrites the goldens whose manifest source is `varia`;
   `VARIA_UPDATE_ORDINAL_CASING=1` (offline) rewrites `src/shared/ordinal-casing.ts` from the runtime's casing.
 - **Shared servers.** Run live suites one at a time where you can. Runs sharing a server tolerate each other's scratch

@@ -800,15 +800,18 @@ internal sealed partial class ObjectSearchService : IDisposable
             }
             // The fingerprint is taken before the batch, and again after it (HoldVerifiedAsync), only where a file would keep it; one
             // that fails leaves the read as it was, with nothing to compare next time.
-            var fingerprint = state.Index.Sink?.Scope is not null && Store.Saves ? await TryFingerprintAsync(connection, database, render, state.InMaster, perDatabase, budgetSource.Token) : null;
-            if (fingerprint is null) reader.ListNothing();
-            // A reload or fingerprint stopped at its deadline can leave its session closed: the batch opens another.
-            if (connection.State != System.Data.ConnectionState.Open)
+            // A reload or fingerprint stopped at its deadline can leave its session closed: the next statement opens another.
+            async Task OpenAgainIfClosed()
             {
+                if (connection.State == System.Data.ConnectionState.Open) return;
                 await connection.DisposeAsync();
                 connection = host.Connection(connectionId, perDatabase ? database : null);
                 await host.OpenAsync(connection, budgetSource.Token);
             }
+            await OpenAgainIfClosed();
+            var fingerprint = state.Index.Sink?.Scope is not null && Store.Saves ? await TryFingerprintAsync(connection, database, render, state.InMaster, perDatabase, budgetSource.Token) : null;
+            if (fingerprint is null) reader.ListNothing();
+            await OpenAgainIfClosed();
             if (BeforeRead is { } before) await before(database);
             await using var command = connection.CreateCommand();
             command.CommandTimeout = 0;

@@ -133,6 +133,22 @@ internal readonly record struct SqlFingerprint(int DatabaseId, long Created, Gui
     public SqlSync Sync(bool definitions, bool children, bool partsLeftOut = false) =>
         new(definitions, children, DatabaseId, Created, Broker, Collation, Digest, Containment, Permissions, partsLeftOut);
 
+    /// <summary>The sync state a verified read saves: marked as having left parts out when it read no children or left definitions
+    /// out for memory (<paramref name="leftOut"/>), since its check verified only what it read.</summary>
+    public SqlSync Verified(bool definitions, bool children, int leftOut) => Sync(definitions, children, partsLeftOut: !children || leftOut > 0);
+
+    /// <summary>What this fingerprint says of a saved read, before anything is loaded: "identity" (another database under the name),
+    /// "permissions" (the login sees other objects, K8), "unchanged", "whole" (changed, and no selective re-read can serve it: the
+    /// version lacks OPENJSON, or the read left parts out and verified only what it read), or "changed" (a selective re-read may).</summary>
+    public string Compare(SqlSync saved, bool definitions, bool children)
+    {
+        var current = Sync(definitions, children);
+        if (!current.SameDatabase(saved)) return "identity";
+        if (!current.SamePermissions(saved)) return "permissions";
+        if (current.Unchanged(saved)) return "unchanged";
+        return !Selective || saved.PartsLeftOut ? "whole" : "changed";
+    }
+
     /// <summary>A selective re-read names its ids through OPENJSON, which needs compatibility level 130.</summary>
     public bool Selective => Compatibility >= 130;
 

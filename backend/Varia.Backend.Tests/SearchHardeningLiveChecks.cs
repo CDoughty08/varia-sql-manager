@@ -50,6 +50,7 @@ internal static class SearchHardeningLiveChecks
             if (major >= 16) await Run("CREATE TABLE hd.Ledgered (id int CONSTRAINT pk_ledgered PRIMARY KEY, v int) WITH (SYSTEM_VERSIONING = ON, LEDGER = ON);", "create a ledger table");
             await Run("ALTER DATABASE CURRENT SET QUERY_STORE = ON;", "turn Query Store on");
             await Run("CREATE PROCEDURE hd.usp_a AS SELECT N'" + marker + "_a' AS v;", "create a procedure");
+            await Run("CREATE PROCEDURE hd2.usp_b AS SELECT 1 AS v;", "create a procedure its schema owns");
             await Run("CREATE PROCEDURE hd.usp_text AS SELECT N'" + marker + "_text', N'" + new string('x', 6000) + "' AS v;", "create a long procedure");
             await Run("CREATE PROCEDURE hd.usp_hidden WITH ENCRYPTION AS SELECT 1 AS v;", "create an encrypted procedure");
             await Run("CREATE TRIGGER tr_hd ON DATABASE FOR CREATE_SYNONYM AS DECLARE @v nvarchar(64) = N'" + marker + "_ddl';", "create a database DDL trigger");
@@ -176,7 +177,7 @@ internal static class SearchHardeningLiveChecks
             check(Reread() == 1, "a procedure whose owner changed is read again (" + outcomes.GetValueOrDefault(database) + ")");
             await Run("ALTER AUTHORIZATION ON SCHEMA::hd2 TO hd_owner;", "change a schema's owner");
             await Session(connectionId);
-            check(outcomes.GetValueOrDefault(database) is { } owned && owned.StartsWith("reread:", StringComparison.Ordinal), "a schema whose owner changed is a change (" + outcomes.GetValueOrDefault(database) + ")");
+            check(Reread() == 1, "a schema whose owner changed reads again the object it owns through the schema (" + outcomes.GetValueOrDefault(database) + ")");
             await Run("EXEC sys.sp_addextendedproperty @name = N'microsoft_database_tools_support', @value = 1, @level0type = N'SCHEMA', @level0name = N'hd', @level1type = N'TABLE', @level1name = N'Heap';",
                 "mark a table as diagram support");
             await Session(connectionId);
@@ -211,8 +212,8 @@ internal static class SearchHardeningLiveChecks
                 "an explicit refresh signs in again: a nested role granted is a permissions change, and the database is read whole with what the login now sees ("
                 + checks.GetValueOrDefault(database) + "; " + string.Join(",", granted.Skipped.Select(skip => skip.Code)) + ")");
             await Run("ALTER ROLE r_inner DROP MEMBER r_outer;", "take the nested role away");
-            // A session that outlived its 15 minutes: the pool signs in again.
-            SqlConnection.ClearAllPools();
+            // The next session's reload runs on a pooled session whose token still has the role: the membership row it reads (public
+            // can) changes the permissions digest, so it clears the index's pools and reads whole on a session that signs in again.
             var permissions = service.Search.SqlReloads.Permissions;
             await Session(low);
             check(service.Search.SqlReloads.Permissions > permissions && outcomes.GetValueOrDefault(database) == "permissions" && Names(low, marker + "_longer").Count == 0,

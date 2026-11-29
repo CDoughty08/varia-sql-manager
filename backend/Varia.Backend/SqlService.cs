@@ -1257,14 +1257,21 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// <summary>Clears the connection's object index pools (K8): an explicit refresh, or a fingerprint whose permissions changed, then
     /// reads on sessions that sign in again, with the login's token as it is now. Busy sessions are discarded when they return. With
     /// <paramref name="database"/> (Azure SQL Database's pools, one per database) only that database's.</summary>
+    /// <summary>Whether <paramref name="pooled"/> is the object index's pool (its program-name suffix), in <paramref name="database"/>
+    /// when one is given: the pools <see cref="IObjectSearchHost.ClearSearchPools"/> clears, and no other.</summary>
+    internal static bool IsSearchPool(string pooled, string? database)
+    {
+        var builder = new SqlConnectionStringBuilder(pooled);
+        return builder.ApplicationName.EndsWith(SearchPool, StringComparison.Ordinal)
+            && (database is null || string.Equals(builder.InitialCatalog, database, StringComparison.OrdinalIgnoreCase));
+    }
+
     void IObjectSearchHost.ClearSearchPools(string connectionId, string? database)
     {
         if (!pools.TryGetValue(connectionId, out var used)) return;
         foreach (var pooled in used.Keys)
         {
-            var builder = new SqlConnectionStringBuilder(pooled);
-            if (!builder.ApplicationName.EndsWith(SearchPool, StringComparison.Ordinal)) continue;
-            if (database is not null && !string.Equals(builder.InitialCatalog, database, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!IsSearchPool(pooled, database)) continue;
             using var connection = new SqlConnection(pooled);
             if (entraPools.TryGetValue(connectionId, out var authentication)) authentication.Configure(connection);
             SqlConnection.ClearPool(connection);

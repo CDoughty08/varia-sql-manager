@@ -53,6 +53,8 @@ internal sealed partial class SqlService
         {
             if (status.State == "none" && status.Databases == 0)
             {
+                // A refresh signs in again (K8), as the checks below do.
+                ((Search.IObjectSearchHost)this).ClearSearchPools(connectionId, null);
                 await search.IndexAsync(new ObjectIndexArgs(connectionId, Guid.NewGuid().ToString("D")), token);
                 return true;
             }

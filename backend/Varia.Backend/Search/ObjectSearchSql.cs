@@ -179,12 +179,17 @@ internal static class ObjectSearchSql
         + " UNION ALL SELECT " + defaults + " FROM sys.default_constraints AS dc"
         + (only ? " WHERE dc.parent_object_id IN " + Only + " OR dc.parent_object_id IN " + TableTypeIds : "");
 
-    /// <summary>The most bytes one text's length counts for (K11): <see cref="DatabaseReader"/>'s 1,000,000-character cap.</summary>
+    /// <summary>The most bytes one text's length counts for (K11): the reader's default cap of 1,000,000 characters
+    /// (<see cref="ObjectIndexLimits.DefinitionChars"/>), in UTF-16 bytes.</summary>
     internal const int LengthCap = 2_000_000;
 
     /// <summary>A text's byte length, capped at <see cref="LengthCap"/>, as a bigint (NULL for NULL): the batch returns it just
     /// before each text, so a reader with sequential access reads it without streaming a text it skips or cuts.</summary>
-    internal static string Length(string column) => "CONVERT(bigint, CASE WHEN DATALENGTH(" + column + ") > 2000000 THEN 2000000 ELSE DATALENGTH(" + column + ") END)";
+    internal static string Length(string column)
+    {
+        var cap = LengthCap.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return "CONVERT(bigint, CASE WHEN DATALENGTH(" + column + ") > " + cap + " THEN " + cap + " ELSE DATALENGTH(" + column + ") END)";
+    }
 
     /// <summary>
     /// The post-read check (K11), one row run after the fingerprint that follows a read, under READ COMMITTED: the committed rows of
@@ -332,8 +337,10 @@ internal static class ObjectSearchSql
     /// <summary>A date as text in a form that no session language or date format changes (style 121).</summary>
     private static string Date(string column) => "CONVERT(nvarchar(30), " + column + ", 121)";
 
-    /// <summary>The literals the hashes and <see cref="Permissions"/> add.</summary>
-    private static readonly IReadOnlySet<string> FingerprintLiterals = new HashSet<string>(StringComparer.Ordinal) { "'SHA2_256'", "N'|'", "N'DATABASE'", "N'SERVER'" };
+    /// <summary>The literals the row hashes add (the batch, the listing and both fingerprints).</summary>
+    private static readonly IReadOnlySet<string> HashLiterals = new HashSet<string>(StringComparer.Ordinal) { "'SHA2_256'", "N'|'" };
+    /// <summary>The hashes' literals and those <see cref="Permissions"/> adds, for the database fingerprint only.</summary>
+    private static readonly IReadOnlySet<string> FingerprintLiterals = new HashSet<string>(HashLiterals.Concat(["N'DATABASE'", "N'SERVER'"]), StringComparer.Ordinal);
 
     /// <summary>The indexed sys.objects rows as a selective re-read compares them with a saved database's (<see cref="SqlListing"/>):
     /// id, parent, date and <see cref="ObjectHash"/>, in id order.</summary>
@@ -387,7 +394,7 @@ internal static class ObjectSearchSql
     public static List<string> Lint()
     {
         var problems = new List<string>();
-        var hashed = new HashSet<string>(OnlyLiterals.Concat(FingerprintLiterals), StringComparer.Ordinal);
+        var hashed = new HashSet<string>(OnlyLiterals.Concat(HashLiterals), StringComparer.Ordinal);
         var texts = new List<string> { Databases, ResourceFingerprint, ModuleCall, ModuleCallIds, Listing, ResourceObjects(true), Server(true, true), Agent };
         for (var band = ExplorerCatalog.MinBand; band <= ExplorerCatalog.MaxBand; band++)
         {
@@ -415,7 +422,7 @@ internal static class ObjectSearchSql
                 foreach (var box in new[] { false, true })
                     problems.AddRange(CatalogSql.Lint(Server(box, definitions), render, list: false, mayCheckAccess: false).Select(problem => "server " + problem));
             }
-            problems.AddRange(CatalogSql.Lint(ResourceFingerprint, render, list: false, mayCheckAccess: false, FingerprintLiterals).Select(problem => "fingerprint " + problem));
+            problems.AddRange(CatalogSql.Lint(ResourceFingerprint, render, list: false, mayCheckAccess: false, HashLiterals).Select(problem => "fingerprint " + problem));
             foreach (var serverScope in new[] { false, true })
             {
                 texts.Add(Committed + Fingerprint(render, serverScope));
@@ -423,7 +430,7 @@ internal static class ObjectSearchSql
             }
             texts.Add(Related(render));
             problems.AddRange(CatalogSql.Lint(Related(render), render, list: false, mayCheckAccess: false, OnlyLiterals).Select(problem => "related " + band + " " + problem));
-            problems.AddRange(CatalogSql.Lint(Listing, render, list: false, mayCheckAccess: false, FingerprintLiterals).Select(problem => "listing " + problem));
+            problems.AddRange(CatalogSql.Lint(Listing, render, list: false, mayCheckAccess: false, HashLiterals).Select(problem => "listing " + problem));
             problems.AddRange(CatalogSql.Lint(Agent, render, list: false, mayCheckAccess: false, AgentLiterals).Select(problem => "agent " + problem));
         }
         foreach (var text in texts)

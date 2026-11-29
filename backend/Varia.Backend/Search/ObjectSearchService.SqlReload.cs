@@ -37,7 +37,7 @@ internal sealed partial class ObjectSearchService
 
     /// <summary>
     /// Whether a whole read's post-read check sums its texts' lengths as well as counting its rows (K11). Measured on the
-    /// 300k-object database (docs/object-search.md, Cost of the checks): the counts add about 1.4 s and the lengths about 7 s more,
+    /// 300k-object database (docs/object-search.md, Cost of the checks): the counts add about 1.0 s and the lengths about 7 s more,
     /// past the plan's 1 s bar, so whole reads verify counts only. A selective re-read sums its lengths (about 0.1 s for 1,000 ids).
     /// </summary>
     internal const bool WholeLengths = false;
@@ -68,19 +68,17 @@ internal sealed partial class ObjectSearchService
         try { fingerprint = await FingerprintAsync(connection, database, render, state.InMaster, perDatabase, token); }
         catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException && !token.IsCancellationRequested) { return Count(ref reloadFailed, database, "failed"); }
         if (fingerprint is not { } now) return Count(ref reloadFailed, database, "failed");
-        var current = now.Sync(definitions, children);
-        if (!current.SameDatabase(saved)) return Count(ref reloadIdentity, database, "identity");
+        var compared = now.Compare(saved, definitions, children);
+        if (compared == "identity") return Count(ref reloadIdentity, database, "identity");
         // The login sees other objects now (a role, a grant, a group): read whole on a connection whose token is that new.
-        if (!current.SamePermissions(saved))
+        if (compared == "permissions")
         {
             host.ClearSearchPools(state.Connection, perDatabase ? database : null);
             Count(ref reloadPermissions, database, "permissions");
             return new(null, Reopen: true);
         }
-        var unchanged = current.Unchanged(saved);
-        if (!unchanged && !now.Selective) return Count(ref reloadWhole, database, "whole");
-        // A read that left parts out (children, or definitions for memory) verified only what it read: a change reads it whole.
-        if (!unchanged && saved.PartsLeftOut) return Count(ref reloadWhole, database, "whole");
+        if (compared == "whole") return Count(ref reloadWhole, database, "whole");
+        var unchanged = compared == "unchanged";
         var load = Store.Load(unit, state.Index, Limits, pool, children: children, token: token);
         if (load.Value is not { } loaded) return Count(ref reloadRefused, database, "refused:" + load.Problem);
         // Rewritten since it was found (another connection's build saved it meanwhile): its sync state is not the one compared.
@@ -283,7 +281,7 @@ internal sealed partial class ObjectSearchService
             var why = same ? null : "fingerprint";
             if (same && (reader.ObjectSums is not { } sums || sums != after!.Value.Objects)) (same, why) = (false, "objects");
             if (same && (committed is null || !reader.Counts.Matches(committed, definitions, children, mode.Lengths))) (same, why) = (false, "counts");
-            read.Sync = same ? before!.Value.Sync(definitions, children, partsLeftOut: !children || read.LeftOut > 0).ToBytes() : default(ReadOnlyMemory<byte>);
+            read.Sync = same ? before!.Value.Verified(definitions, children, read.LeftOut).ToBytes() : default(ReadOnlyMemory<byte>);
             read.Extra = same && listing is not null ? listing : default(ReadOnlyMemory<byte>);
             if (!same && before is not null)
             {

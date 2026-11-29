@@ -229,11 +229,11 @@ internal static class FreshnessChecks
     /// sessions sign in again with the login's token as it is now; a check of what was marked stale alone does not.</summary>
     private static async Task Refreshes(Action<bool, string> check)
     {
-        async Task<List<string>> Cleared(int edition, ObjectIndexArgs args, bool mark = false)
+        async Task<List<string>> Cleared(int edition, ObjectIndexArgs args, bool mark = false, bool held = true)
         {
             var host = new ClearingHost(edition);
             using var search = new ObjectSearchService(host);
-            search.Held(args.ConnectionId).Put(Read("Sales"));
+            if (held) search.Held(args.ConnectionId).Put(Read("Sales"));
             if (mark) search.MarkSqlStale(args.ConnectionId, "Sales");
             try { await search.IndexAsync(args, CancellationToken.None); }
             catch (InvalidOperationException) { }
@@ -248,6 +248,15 @@ internal static class FreshnessChecks
         check(one is ["*"] && all is ["*"] && cloud is ["Sales"] && cloudAll is ["*"] && marked.Count == 0,
             "an explicit refresh clears the index's pools first (on Azure SQL Database only the refreshed database's), and a check of marks alone clears none ("
             + string.Join(",", one) + "; " + string.Join(",", all) + "; " + string.Join(",", cloud) + "; " + string.Join(",", cloudAll) + "; " + string.Join(",", marked) + ")");
+        // A refresh that finds nothing to check (or a full build running) still clears, so the build that reads next signs in again.
+        var early = await Cleared(3, new(id, Guid.NewGuid().ToString(), Stale: true, Database: "Sales"), held: false);
+        check(early is ["*"], "a refresh that answers early still clears the index's pools (" + string.Join(",", early) + ")");
+        // The real filter: only the index's own program name, and with a database only that database's pool.
+        string Pooled(string suffix, string database) => "Data Source=s;Initial Catalog=" + database + ";Application Name=" + Varia.Backend.Activity.ActivityCatalog.ProgramName("Varia SQL Manager", suffix);
+        var search = SqlService.OwnSuffixes.Single(suffix => SqlService.IsSearchPool(Pooled(suffix, "Sales"), null));
+        check(search == " - Object Search" && SqlService.IsSearchPool(Pooled(search, "Sales"), "sales") && !SqlService.IsSearchPool(Pooled(search, "Sales"), "Other")
+            && SqlService.OwnSuffixes.Where(suffix => suffix != search).All(suffix => !SqlService.IsSearchPool(Pooled(suffix, "Sales"), "Sales")),
+            "a refresh clears only the index's own pools: no Object Explorer, Scripting or other pool, and on Azure SQL Database only the refreshed database's");
     }
 
     private static async Task Registered(Action<bool, string> check)

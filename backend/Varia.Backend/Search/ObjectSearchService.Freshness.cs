@@ -196,6 +196,11 @@ internal sealed partial class ObjectSearchService
             running.Unregister(args.RequestId, entry);
             return new(Status(state), watch.ElapsedMilliseconds);
         }
+        // An explicit refresh (a database's, or every one's) reads on sessions that sign in again (K8), so a membership change the
+        // pooled sessions' tokens predate is seen at once, by this check or by the full build it finds running. On Azure SQL Database
+        // (a pool per database) a database's refresh clears only its own. Outside the gate: clearing waits on the pool, not the index.
+        if (args.Database is { } refreshed) host.ClearSearchPools(args.ConnectionId, perDatabase ? refreshed : null);
+        else if (args.CheckAll == true) host.ClearSearchPools(args.ConnectionId, null);
         lock (state.Gate)
         {
             if (state.Building && !state.Checking || !state.Built && state.Index.Databases.Count == 0) return Early();
@@ -208,11 +213,6 @@ internal sealed partial class ObjectSearchService
             }
             if (targets.Count == 0) return Early();
             seen = state.StaleMarks;
-            // An explicit refresh (a database's, or every one's) reads on sessions that sign in again (K8), so a membership change
-            // the pooled sessions' tokens predate is seen at once.
-            // On Azure SQL Database (a pool per database) a database's refresh clears only its own.
-            if (args.Database is { } refreshed) host.ClearSearchPools(args.ConnectionId, perDatabase ? refreshed : null);
-            else if (args.CheckAll == true) host.ClearSearchPools(args.ConnectionId, null);
             definitions = state.Definitions;
             try { state.Build?.Cancel(); } catch (ObjectDisposedException) { }
             state.Build = source;
@@ -369,18 +369,18 @@ internal sealed partial class ObjectSearchService
         try { fingerprint = await FingerprintAsync(connection, database, render, state.InMaster, perDatabase, token); }
         catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException && !stop.IsCancellationRequested) { return "failed"; }
         if (fingerprint is not { } now) return "whole";
-        var current = now.Sync(definitions, children);
-        if (!current.SameDatabase(saved)) return "whole";
+        var compared = now.Compare(saved, definitions, children);
+        if (compared is "identity" or "whole") return "whole";
         // The login sees other objects now (K8): its pools are cleared, so the whole read that follows signs in again.
-        if (!current.SamePermissions(saved))
+        if (compared == "permissions")
         {
             host.ClearSearchPools(state.Connection, perDatabase ? database : null);
             return "permissions";
         }
-        if (current.Unchanged(saved))
+        if (compared == "unchanged")
             // Definitions left out for memory come back once there is room for them, as a reload does.
             return held.LeftOut > 0 && budget.Free >= Limits.NamesReserveBytes + held.Bytes ? "whole" : "kept";
-        if (!now.Selective || saved.PartsLeftOut || held.LeftOut > 0 || held.Extra.IsEmpty || SqlListing.From(held.Extra.Span, held.Table.Count) is not { } listing) return "whole";
+        if (held.LeftOut > 0 || held.Extra.IsEmpty || SqlListing.From(held.Extra.Span, held.Table.Count) is not { } listing) return "whole";
         DatabaseReader? reader = null;
         DatabaseIndex? kept = null;
         using var selective = CancellationTokenSource.CreateLinkedTokenSource(token);

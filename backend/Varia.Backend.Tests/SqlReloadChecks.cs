@@ -26,6 +26,7 @@ internal static class SqlReloadChecks
         Plans(check);
         Lint(check);
         await Merges(check);
+        await HistoryCases(check);
     }
 
     private static SqlSync Sample(bool definitions = true, bool children = true) =>
@@ -64,6 +65,15 @@ internal static class SqlReloadChecks
         var granted = sample with { Permissions = [.. sample.Permissions!.Select(value => (byte)(value ^ 1))] };
         check(sample.SameDatabase(granted) && !sample.SamePermissions(granted) && !sample.Unchanged(granted) && (sample with { Permissions = null }).SamePermissions(sample with { Permissions = new byte[SqlSync.DigestBytes] }),
             "the login's permissions changing is the same database but not unchanged (K8)");
+        // The fingerprint's verdict on a saved read, as a reload and a check both take it.
+        var print = new SqlFingerprint(sample.DatabaseId, sample.Created, sample.Broker, sample.Collation, 150, sample.Containment, sample.Digest, new SqlHashSum(1, 2, 3), sample.Permissions!);
+        var changed = print with { Digest = other.Digest };
+        check(print.Compare(sample, true, true) == "unchanged" && changed.Compare(sample, true, true) == "changed" && (changed with { Compatibility = 120 }).Compare(sample, true, true) == "whole"
+            && changed.Compare(sample with { PartsLeftOut = true }, true, true) == "whole" && print.Compare(sample with { PartsLeftOut = true }, true, true) == "unchanged"
+            && (print with { Containment = 0 }).Compare(sample, true, true) == "identity" && (print with { Permissions = granted.Permissions! }).Compare(sample, true, true) == "permissions",
+            "a fingerprint says unchanged, changed (a selective re-read may serve it), whole (no OPENJSON, or a saved read that left parts out and verified only what it read), another database or other permissions");
+        check(!print.Verified(true, true, 0).PartsLeftOut && print.Verified(true, true, 3).PartsLeftOut && print.Verified(true, false, 0).PartsLeftOut,
+            "a verified read is saved as having left parts out when it left definitions out for memory or read no children");
     }
 
     private static void Digests(Action<bool, string> check)
@@ -214,7 +224,7 @@ internal static class SqlReloadChecks
     private static SearchCostChecks.Batch Batch(Model model, HashSet<int>? only = null) => new([.. Sets(model, only)]);
 
     /// <summary>A text's length as <see cref="ObjectSearchSql.Length"/> returns it (nvarchar bytes, capped), or null for NULL.</summary>
-    private static long? Length(string? text) => text is null ? null : Math.Min(2_000_000L, text.Length * 2L);
+    private static long? Length(string? text) => text is null ? null : Math.Min(ObjectSearchSql.LengthCap, text.Length * 2L);
 
     /// <summary>The fake batch's result sets (see <see cref="Batch"/>).</summary>
     private static List<DataTable> Sets(Model model, HashSet<int>? only = null)
@@ -446,6 +456,49 @@ internal static class SqlReloadChecks
         check(seedRefused && tight.Budget.Used == used, "a seed past the budget answers false and gives back what it took");
         tight.Connection.Abandon(small);
         check(tight.Empty, "and the saved read given back leaves nothing held");
+    }
+
+    /// <summary>Reads <paramref name="start"/> whole, then <paramref name="changed"/> both whole and as a selective re-read merged with
+    /// the saved read (widened by the tables the server reports as <paramref name="related"/>, or not widened); null when they hold the
+    /// same, else their difference.</summary>
+    private static async Task<string?> MergeDiff(Model start, Model changed, int[] related, bool widen = true)
+    {
+        var world = new IndexFileChecks.World();
+        var first = new DatabaseReader("Sales", world.Limits, world.Pool);
+        var saved = (await first.ReadAsync(Batch(start), true, CancellationToken.None))!;
+        var listing = SqlListing.From(first.Listing!, saved.Table.Count)!;
+        var expected = (await new DatabaseReader("Sales", world.Limits, world.Pool).ReadAsync(Batch(changed), true, CancellationToken.None))!;
+        var plan = SqlReloadPlan.Of(listing, changed.Listing());
+        if (widen) plan = plan.Widen(related, listing, saved.Table, changed.Listing());
+        var merge = new DatabaseReader("Sales", world.Limits, world.Pool, saved);
+        if (!merge.Seed(saved, listing, plan.Keeps)) return "the seed was refused";
+        var merged = await merge.ReadAsync(new SearchCostChecks.Batch([.. Sets(changed, plan.Reread)]), true, CancellationToken.None);
+        if (merged is null) return "the merge failed";
+        return Content(merged) == Content(expected) ? null : Diff(Content(merged), Content(expected));
+    }
+
+    /// <summary>K10's history cases: a history table that becomes visible below a kept current table, and one that versioning was
+    /// turned off for (the server no longer reports it, so only the saved read's Via finds it).</summary>
+    private static async Task HistoryCases(Action<bool, string> check)
+    {
+        var plain = Start();
+        plain.Objects.RemoveAll(item => item.Id == 11);
+        plain.Columns.Remove((11, "rate", 1, 56));
+        var appears = plain.Clone();
+        appears.Objects.Add(new(11, "Prices_History", "U", Modified: Later, Variant: 6, Current: 12));
+        appears.Columns.Add((11, "rate", 1, 56));
+        var shown = await MergeDiff(plain, appears, []);
+        check(shown is null, "a history table that appears below a kept current table is linked below it as a whole read links it (K10)\n" + shown);
+
+        var start = Start();
+        var off = start.Clone();
+        Obj Find(int id) => off.Objects.Single(item => item.Id == id);
+        off.Objects[off.Objects.IndexOf(Find(12))] = Find(12) with { Modified = Later };
+        off.Objects[off.Objects.IndexOf(Find(11))] = Find(11) with { Variant = 0, Current = null };
+        var unlinked = await MergeDiff(start, off, []);
+        var unwidened = await MergeDiff(start, off, [], widen: false);
+        check(unlinked is null && unwidened is not null,
+            "a history table whose versioning was turned off is read again through the saved Via, as a whole read shows it; without widening it would stay below its old table (K10)\n" + unlinked);
     }
 
     private static bool ReleaseRead(IndexFileChecks.World world, DatabaseIndex read)
