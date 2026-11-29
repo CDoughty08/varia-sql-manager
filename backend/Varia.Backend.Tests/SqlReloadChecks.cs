@@ -550,10 +550,13 @@ internal static class SqlReloadChecks
             lent.Connection.Put(first);
             var pinned = lent.Connection.GetAndPin("Sales");
             var again = (await new DatabaseReader("Sales", lent.Limits, lent.Pool, pinned).ReadAsync(Batch(Start()), true, CancellationToken.None))!;
-            check(again.Credited == again.Bytes && again.ListingCharge > 0, "a rebuild the size of its predecessor is all credit, its listing included");
+            var (againBytes, againListing, lentUsed) = (again.Bytes, again.ListingCharge, lent.Budget.Used);
+            check(again.Credited == again.Bytes && againListing > 0 && againBytes == first.Bytes, "a rebuild the size of its predecessor is all credit, its listing included");
             lent.Connection.Put(again);
             lent.Connection.Unpin(pinned);
-            check(again.Credited == again.Bytes && lent.Budget.CreditForced == 0, "held without its listing, it gives the listing back from its credit");
+            // The listing left its credit, so the predecessor's share released on the swap includes it: the budget falls by it.
+            check(again.Bytes == againBytes - againListing && again.Credited == again.Bytes && lent.Budget.Used == lentUsed - againListing && lent.Budget.CreditForced == 0,
+                "held without its listing, it gives the listing back from its credit, and the swap releases that part of the share");
             lent.Connection.KeepWhere(_ => false, gone: false);
             check(lent.Empty, "leaving nothing once dropped");
         }

@@ -50,7 +50,8 @@ export class SearchIndexKeyStore {
   private work: Promise<unknown> = Promise.resolve()
   private held: Buffer | undefined
   private heldNames: Buffer | undefined
-  /** The key was made this run because the key store no longer opened the stored one: the saved indexes were reset. */
+  /** The key file was set aside this run (a ciphertext the key store no longer opened, or a file that did not parse), so a key
+   *  made since replaces one the saved indexes may have been written under: they were reset. */
   private reset = false
   private readonly timeoutMs: number
   constructor(private readonly path: string, private readonly cipher: SecretCipher, options: { timeoutMs?: number } = {}) {
@@ -127,7 +128,9 @@ export class SearchIndexKeyStore {
       const parsed = fileSchema.safeParse(read.value)
       if (parsed.success) return parsed.data
     }
+    // Whatever it held, a key among it is gone: a key made from here on says the saved indexes were reset.
     await quarantine(this.path)
+    this.reset = true
     return { version: 1 }
   }
 

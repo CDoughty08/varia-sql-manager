@@ -122,8 +122,8 @@ export function moreMatches(definition: DefinitionMatch): string | undefined {
  *  BigQuery listing cut short is TOO_LARGE too, and names no memory). */
 const memorySkip = (skip: ObjectIndexSkip): boolean => skip.code === childrenLeftOut || (skip.code === 'TOO_LARGE' && /memory/i.test(skip.message))
 
-/** The saved indexes started over this run (the key store no longer opened their key), for the index line. */
-function keyResetNote(status: ObjectIndexStatus): string {
+/** The saved indexes started over this run (their key could no longer be read), for the index line. */
+function keyResetNote(status: Pick<ObjectIndexStatus, 'keyReset'>): string {
   return status.keyReset ? ` · ${indexKeyResetText.charAt(0).toLowerCase()}${indexKeyResetText.slice(1)}` : ''
 }
 
@@ -312,7 +312,9 @@ export function allIndexesSummary(entries: readonly IndexEntry[], label: (connec
   const building = entries.filter(entry => entry.requestId).length
   const objects = entries.reduce((sum, entry) => sum + (entry.status?.objects ?? entry.objects), 0)
   const gaps = entries.flatMap(entry => { const gap = indexGap(entry); return gap ? [` · ${label(entry.connectionId)}: ${gap}`] : [] })
-  return `Indexes: ${count(objects, 'object')} on ${count(entries.length, 'server')}${building ? ` · ${numbers.format(building)} indexing` : ''}${gaps.join('')}`
+  // The key is the store's, not a server's: a reset is said once, after the servers.
+  const reset = keyResetNote({ keyReset: entries.some(entry => entry.status?.keyReset) || undefined })
+  return `Indexes: ${count(objects, 'object')} on ${count(entries.length, 'server')}${building ? ` · ${numbers.format(building)} indexing` : ''}${gaps.join('')}${reset}`
 }
 
 /** A group's own note, beside its server's name: its results, or what kept them back, and whether its answer is on its way. */

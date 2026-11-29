@@ -283,10 +283,10 @@ index](#reloading-a-sql-server-index)).
   system's key store form: the key's ciphertext (DPAPI on Windows, the Keychain on macOS, the Secret Service or KWallet
   on Linux) in `search-index-key.json` beside the saved passwords. Only the main process reads it and hands it to the
   backend in memory; the window never sees the key or the folder. If the key store is reset so the ciphertext no longer
-  opens, that file is set aside, a new key is made, and the files written under the old key are deleted by the sweep.
-  The index line and the Memory panel then say, for the rest of the run, that the saved indexes were reset because the
-  key store no longer opened the key: a key store that refused to decrypt for a while looks the same, since the system
-  does not say why. The file set aside (`search-index-key.json.invalid-<id>.json`, beside it) can be restored by hand
+  opens, or the file no longer parses, that file is set aside, a new key is made, and the files written under the old key
+  are deleted by the sweep. The index line and the Memory panel then say, for the rest of the run, that the saved indexes
+  were reset because their key could no longer be read: a key store that refused to decrypt for a while looks the same,
+  since the system does not say why. The file set aside (`search-index-key.json.invalid-<id>.json`, beside it) can be restored by hand
   while Varia is closed: delete the new `search-index-key.json`, then rename the one set aside to that name. That brings
   back the key, for a key store that opens it again, but not the indexes already deleted, which the next builds save again.
 - **No key store.** Where the system has none (Linux without GNOME Keyring or KWallet), nothing is saved, and Options
@@ -494,7 +494,9 @@ and BigQuery's background re-read is scheduled by the backend.
   yet checked; the server's own objects are checked with them but not counted; a BigQuery dataset counts once however it
   is marked, and a project marked whole counts once for all its datasets), and "1 database not verified" (a SQL Server read with no fingerprint, while the saved index is on). The
   line's tooltip gives the times on your clock. Ages are worked out when the line is drawn. The band keeps the line in
-  view while checking, while something may have changed and while something is not verified.
+  view while checking, while something may have changed and while something is not verified, and, for the rest of the
+  run, once the saved indexes were reset (Encryption, under Saved index). An All servers search's line says that once,
+  after the servers.
 
 | Limit | Value |
 |---|---|

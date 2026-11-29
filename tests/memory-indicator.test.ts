@@ -213,9 +213,9 @@ describe('the saved index in the Memory panel', () => {
     expect(indexStoreLine(store({ mode: 'noKeyStore' }))).toEqual({ mode: 'noKeyStore', icon: 'circle-slash', state: 'Off: this system has no key store' })
     expect(indexStoreLine(store({ mode: 'unavailable' }))).toEqual({ mode: 'unavailable', icon: 'warning', state: 'Unavailable: its folder cannot be used' })
   })
-  it('says the saved indexes were reset when the key store no longer opened the key, while the store is encrypted', () => {
+  it('says the saved indexes were reset when their key could no longer be read, while the store is encrypted', () => {
     expect(indexStoreLine(store({ keyReset: true }))).toEqual({ mode: 'encrypted', icon: 'lock', state: 'Encrypted', usage: '1,204 files · 312 MB / 2,048 MB',
-      reset: 'Saved indexes were reset because the key store no longer opened the key.' })
+      reset: 'Saved indexes were reset because their key could no longer be read.' })
     expect(indexStoreLine(store({ mode: 'disabled', keyReset: true }))).not.toHaveProperty('reset')
   })
   it('follows the store an index event carries, publishes only when a figure changes, and forgets it with the backend', () => {
@@ -263,7 +263,7 @@ describe('the saved index in the Memory panel', () => {
     }
     // A key reset says so below the line, as a note.
     await act(async () => { mounted.indexMemory.update({ usedBytes: 32 * MB, globalBytes: 512 * MB, generation: 1, seq: ++seq, store: store({ keyReset: true }) }) })
-    expect(row().querySelector('.memory-store [role="note"]')?.textContent).toBe('Saved indexes were reset because the key store no longer opened the key.')
+    expect(row().querySelector('.memory-store [role="note"]')?.textContent).toBe('Saved indexes were reset because their key could no longer be read.')
     await act(async () => { mounted.indexMemory.update({ usedBytes: 32 * MB, globalBytes: 512 * MB, generation: 1, seq: ++seq, store: store() }) })
     expect(row().querySelector('.memory-store [role="note"]')).toBeNull()
   })

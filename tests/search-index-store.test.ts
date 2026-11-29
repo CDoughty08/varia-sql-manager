@@ -122,7 +122,10 @@ describe('the saved search index key (search-index-key.json)', () => {
       const old = keyOf(await new SearchIndexKeyStore(path, testCipher()).key())
       await damage(path, testCipher())
       const damaged = await readFile(path)
-      const key = keyOf(await new SearchIndexKeyStore(path, testCipher()).key())
+      const made = await new SearchIndexKeyStore(path, testCipher()).key()
+      // Whether it did not parse or did not open, the key it held is gone: the reset is reported either way.
+      expect(made, what).toMatchObject({ kind: 'key', reset: true })
+      const key = keyOf(made)
       expect(key.equals(old), what).toBe(false)
       const names = (await readdir(directory)).sort()
       const kept = names.filter(name => name.startsWith(searchIndexKeyFile + '.invalid-'))
@@ -134,7 +137,7 @@ describe('the saved search index key (search-index-key.json)', () => {
       expect(holdsKey(await written(directory), key), what).toBe(false)
     }
   })
-  it('says the saved indexes were reset, for the run, when the key store no longer opened the stored key', async () => {
+  it('says the saved indexes were reset, for the run, when the key store no longer opened the stored key or the file did not parse', async () => {
     const directory = await folder(), path = join(directory, searchIndexKeyFile)
     const first = await new SearchIndexKeyStore(path, testCipher()).key()
     expect(first).not.toHaveProperty('reset')

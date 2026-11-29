@@ -215,19 +215,25 @@ internal static class IndexStoreChecks
             check(File.GetUnixFileMode(folder.Path) == (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute), "the store's folder is the user's alone");
         store.Dispose();
 
-        // K4: main made a new key because the key store no longer opened the old one. The store's status (the Memory panel) and
+        // K4: main made a new key because the old one could no longer be read. The store's status (the Memory panel) and
         // every index's status (the index line) say the saved indexes were reset, while the store is encrypted.
         using (var service = new ObjectSearchService(new FreshnessChecks.ProfileHost()))
         {
             var plain = service.Store.Configure(new("encrypted", folder.Path, 2048, key));
             var changes = service.Store.Changes;
             var reset = service.Store.Configure(new("encrypted", folder.Path, 2048, key, KeyReset: true));
-            var id = Guid.NewGuid().ToString();
+            // A connection with no index yet, one holding a SQL Server index, and one holding a BigQuery index: each status branch.
+            var (id, sql, bigQuery) = (Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), Guid.NewGuid().ToString());
+            service.Held(sql).Put(new DatabaseIndex("Sales", ObjectTable.Of([new IndexedObject("table", "dbo", "Orders", "")]), 0, 0, 0));
+            service.TrackBigQuery(bigQuery);
+            bool?[] Resets() => [service.IndexStatus(new(id)).Status.KeyReset, service.IndexStatus(new(id), bigQuery: true).Status.KeyReset,
+                service.IndexStatus(new(sql)).Status.KeyReset, service.IndexStatus(new(bigQuery), bigQuery: true).Status.KeyReset];
             check(plain.KeyReset is null && reset.KeyReset == true && service.Store.Status?.KeyReset == true && service.Store.Changes > changes
-                && service.IndexStatus(new(id)).Status.KeyReset == true && service.IndexStatus(new(id), bigQuery: true).Status.KeyReset == true,
-                "a key reset shows in the store's status, moves the memory report, and shows in every index's status");
+                && service.IndexStatus(new(sql)).Status.State == "ready" && service.IndexStatus(new(bigQuery), bigQuery: true).Status.Provider == Providers.BigQuery
+                && Resets().All(value => value == true),
+                "a key reset shows in the store's status, moves the memory report, and shows in every index's status, held or not, on either engine");
             service.Store.Configure(new("disabled", folder.Path, 2048));
-            check(service.Store.Status?.KeyReset is null && service.IndexStatus(new(id)).Status.KeyReset is null, "and says nothing once the store no longer saves under that key");
+            check(service.Store.Status?.KeyReset is null && Resets().All(value => value is null), "and says nothing once the store no longer saves under that key");
         }
 
         // A folder that is not a directory of its own: nothing is saved there, and nothing in it is deleted.

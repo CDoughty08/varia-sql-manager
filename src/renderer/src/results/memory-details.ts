@@ -166,11 +166,11 @@ export interface IndexStoreLine {
    *  bytes, since what is saved is usually a small part of the limit. */
   readonly usage?: string
   readonly state: string
-  /** The saved indexes were reset this run because the key store no longer opened their key. */
+  /** The saved indexes were reset this run because their key could no longer be read (the key store no longer opened it, or its file did not parse). */
   readonly reset?: string
 }
 /** Why the saved indexes started over, in the index line and the Memory panel. */
-export const indexKeyResetText = 'Saved indexes were reset because the key store no longer opened the key'
+export const indexKeyResetText = 'Saved indexes were reset because their key could no longer be read'
 const storeStates: Readonly<Record<IndexStoreMode, Pick<IndexStoreLine, 'icon' | 'state'>>> = {
   encrypted: { icon: 'lock', state: 'Encrypted' },
   clearText: { icon: 'unlock', state: 'Not encrypted (your choice in Options)' },

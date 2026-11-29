@@ -56,6 +56,9 @@ internal static class SearchReloadLiveChecks
             var scope = service.Search.ScopeOf(connectionId, ((IObjectSearchHost)service).Profile(connectionId))!;
             byte[] FileBytes() => service.Search.Store.Find(scope, IndexUnitKind.Database, database) is { } unit ? File.ReadAllBytes(Path.Combine(storeFolder, unit.Name)) : [];
 
+            service.Search.Forget(connectionId);
+            await service.Search.Store.Idle();
+            var usedAtStart = service.Search.Budget.Used;
             var first = await Session();
             var savedUnit = service.Search.Store.Find(scope, IndexUnitKind.Database, database);
             check(first.Status.State == "ready" && savedUnit is not null && SqlSync.From(savedUnit.Sync) is { Definitions: true, Children: true } && !outcomes.ContainsKey(database),
@@ -226,6 +229,12 @@ internal static class SearchReloadLiveChecks
             // K20: no reload above took credit from a read that was never held, or from a predecessor dropped unpinned.
             check(service.Search.Budget.CreditForced == forcedAtStart, "the reloads, re-reads and whole reads above force no credit past the limit ("
                 + (service.Search.Budget.CreditForced - forcedAtStart) + " bytes)");
+            // And each reload's adopted charge was spent, given back or let go exactly once: forgetting the connection leaves the
+            // budget where it stood before the first session.
+            service.Search.Forget(connectionId);
+            await service.Search.Store.Idle();
+            check(service.Search.Budget.Used == usedAtStart, "the reloads above leave nothing charged once the connection is forgotten ("
+                + (service.Search.Budget.Used - usedAtStart) + " bytes)");
 
             // How long the fingerprint takes on each database the login can open, the largest (by objects) last.
             var timings = new List<(string Database, long Objects, double Ms)>();

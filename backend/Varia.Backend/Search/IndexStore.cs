@@ -156,7 +156,7 @@ internal sealed class IndexStore : IDisposable
 
     private bool keyReset;
 
-    /// <summary>The saved indexes were reset this run: main made a new key because the key store no longer opened the old one, so
+    /// <summary>The saved indexes were reset this run: main made a new key because the old one could no longer be read, so
     /// what was saved under it no longer opens (the sweep removes it). The index line and the Memory panel say so.</summary>
     public bool KeyReset { get { lock (gate) return keyReset && open is { Mode: IndexStoreMode.Encrypted }; } }
 

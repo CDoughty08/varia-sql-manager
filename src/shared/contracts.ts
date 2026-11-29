@@ -477,9 +477,8 @@ export interface IndexMemoryDetail {
  *  unencrypted by the user's choice where the system has no key store, turned off in Options, off because there is no key
  *  store, or unavailable because its folder cannot be used. */
 export type IndexStoreMode = 'encrypted' | 'clearText' | 'disabled' | 'noKeyStore' | 'unavailable'
-/** The saved index as the Memory panel shows it: the files its folder holds, their bytes, and the disk limit. Never a
- *  path, a key or a name. */
-/** keyReset: the saved indexes were reset this run, because the key store no longer opened their key. */
+/** The saved index as the Memory panel shows it: the files its folder holds, their bytes, and the disk limit, and keyReset
+ *  when the saved indexes were reset this run because their key could no longer be read. Never a path, a key or a name. */
 export interface IndexStoreStatus { mode: IndexStoreMode; files: number; bytes: number; limitBytes: number; keyReset?: true }
 /** explorer.indexStore.clear: the files deleted, their bytes, and the files that could not be deleted. */
 export interface IndexStoreCleared { files: number; bytes: number; kept: number }

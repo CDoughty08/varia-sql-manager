@@ -317,15 +317,32 @@ internal static class FreshnessChecks
         source.FailObjects = null;
         check(search.StaleOf(id).ToList() is [("proj-b", "ds1")] && search.StaleProjectsOf(id).Count == 0 && search.DueOf(id).Count == 0 && after.Stale == 1,
             "a dataset whose read failed after its project's mark spread to it stays marked, not due as well: one may have changed");
-        // The spread recorded the dataset's try: it is asked again a threshold after it, not before.
+        // The spread records each dataset's try itself. A build stopped after it has listed one project marked whole, and before it
+        // reads anything, has spread that project's mark to its datasets: the try it recorded starts the threshold again, so a
+        // search half a threshold on does not ask ds1 again (its failed read's try alone would by then), and one a threshold on does.
         long? Mark() => search.IndexStatus(new(id), bigQuery: true).Status.StaleMark;
+        clock.Now += ObjectSearchService.BigQueryCheckAfter / 2;
+        search.MarkProjectStale(id, "proj-b");
+        search.MarkProjectStale(id, Billing);
+        var listed = new List<string>();
+        using (var stop = new CancellationTokenSource())
+        {
+            source.OnDatasets = (project, _) => { lock (listed) { listed.Add(project); if (listed.Count == 2) stop.Cancel(); } return Task.CompletedTask; };
+            try { await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Stale: true), source, stop.Token); }
+            catch (OperationCanceledException) { }
+            catch (RequestException error) when (error.Code == "CANCELLED") { }
+            source.OnDatasets = null;
+        }
+        var first = listed.FirstOrDefault();
         var spread = Mark();
-        clock.Now += ObjectSearchService.BigQueryCheckAfter - TimeSpan.FromSeconds(30);
-        Hits(search, id, "t1");
+        void Ds1() => Find(search, id, "t1", project: "proj-b", dataset: "ds1", bigQuery: true);
+        clock.Now += ObjectSearchService.BigQueryCheckAfter / 2 + TimeSpan.FromMinutes(1);
+        Ds1();
         var early = Mark();
-        clock.Now += TimeSpan.FromMinutes(1);
-        Hits(search, id, "t1");
-        check(early == spread && Mark() > spread, "the dataset the spread mark's read failed on is asked again a threshold after that try, not before");
+        clock.Now += ObjectSearchService.BigQueryCheckAfter / 2;
+        Ds1();
+        check(first == "proj-b" && search.StaleProjectsOf(id).ToList() is [Billing] && early == spread && Mark() > spread,
+            "a dataset a project's mark spread to, by a build stopped before reading it, is asked again a threshold after the spread, not before");
     }
 
     /// <summary>K3: a BigQuery DDL mark whose read failed is asked again once the threshold has passed since it was tried, as SQL

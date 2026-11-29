@@ -605,15 +605,18 @@ internal static class BigQueryReloadChecks
             search.TableRead(id, Billing, "sales", "orders", new Google.Apis.Bigquery.v2.Data.Table { Type = "TABLE", Description = "Orders, as read by Properties." });
             return Task.CompletedTask;
         });
-        check(applied is (true, true) && search.Budget.CreditForced == 0, "a properties read applied to a dataset dropped as it was pinned forces nothing, and unpins it");
+        // The read it would replace is gone: the properties read is not applied to anything, so it settles no credit.
+        check(applied is (true, true) && index.Get(Sales) is null && search.Budget.CreditForced == 0, "a properties read on a dataset dropped as it was pinned is not applied, and unpins it");
         await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Scope: new(Billing, "sales")), source, CancellationToken.None);
         // A table created since, which the editor asks about before any listing has seen it.
         source.Projects[Billing]["sales"].Add(new Item("TABLE", "returns", 1_700_000_000_000));
         var hydrated = await DropOnPin(() => search.HydrateBigQueryAsync(new LanguageHydrateArgs(id, [new LanguageHydrateTarget(Billing, "sales", "returns", "table")]), source, CancellationToken.None));
-        check(hydrated is (true, true) && search.Budget.CreditForced == 0, "a hydrate merged into a dataset dropped as it was pinned forces nothing, and unpins it");
+        // The merge it would make is abandoned with the read it would replace; the retry merges into nothing and is charged anew.
+        check(hydrated is (true, true) && search.Budget.CreditForced == 0, "a hydrate whose dataset was dropped as it was pinned starts over, and unpins it");
         search.Forget(id);
         await search.Store.Idle();
-        check(search.Budget.CreditForced == 0, "and closing the connection forces nothing either");
+        // Every share held back for a rebuild, spent or not, went back: nothing is still charged once the connection is gone.
+        check(search.Budget.CreditForced == 0 && search.Budget.Used == 0, "and closing the connection forces nothing and leaves nothing charged");
     }
 
     private static async Task Budget(Action<bool, string> check)
