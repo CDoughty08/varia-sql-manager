@@ -200,6 +200,7 @@ let windowActive = true
 // The user's last click or key press in the window: the page may run Paste only just after one.
 let userActivation = new UserActivation()
 let mainFocusSeq = 0
+let mainZSeq = 0
 // The page's popped-out panels, each in its own window (popout-windows.ts). While one is open, the main page keeps its
 // timers and frames running when its own window is minimized or hidden: the popouts' content runs in it.
 const popouts = new PopoutWindows<BrowserWindow>({
@@ -841,17 +842,20 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
     window.on('focus', () => activate(true))
     window.on('blur', () => activate(false))
   }
-  window.on('focus', () => { mainFocusSeq = nextActivationSequence() })
+  window.on('focus', () => { if (mainWindow !== window) return; mainFocusSeq = nextActivationSequence(); mainZSeq = mainFocusSeq })
   // The page may open only its own popout and dialog windows: same-origin about:blank children with Varia's names, on a display.
   contents.setWindowOpenHandler(details => popouts.open(details, { ...appearance.windowChrome(), show: process.env.VARIA_SMOKE_TEST !== '1' }))
   contents.on('did-create-window', (child, details) => popouts.adopt(child, details.frameName))
   // With popouts open the page's own visibility stays visible (no background throttling): main tells it instead.
   const sendHidden = () => { if (!window.isDestroyed()) contents.send('varia:window-hidden', window.isMinimized() || !window.isVisible()) }
   window.on('minimize', sendHidden); window.on('restore', sendHidden); window.on('hide', sendHidden); window.on('show', sendHidden)
+  window.on('restore', () => { if (mainWindow !== window) return; mainZSeq = nextActivationSequence() })
+  window.on('show', () => { if (mainWindow !== window) return; mainZSeq = nextActivationSequence() })
   // Chromium's own zoom (Ctrl+wheel, a pinch) in the main window reaches the popouts too.
   contents.on('zoom-changed', () => setImmediate(() => { if (!contents.isDestroyed()) popouts.zoom(contents.getZoomLevel()) }))
   contents.on('will-navigate', event => event.preventDefault())
   mainFocusSeq = 0
+  mainZSeq = nextActivationSequence()
   const activation = userActivation = new UserActivation()
   contents.on('input-event', (_event, input) => activation.note(input.type))
   installPermissionHandlers(contents.session, () => mainWindow?.webContents)
@@ -1810,6 +1814,25 @@ app.whenReady().then(async () => {
     const name = z.string().refine(anyPopoutWindowName, 'Invalid popout window name.').parse(value)
     const previous = activeWindow()?.window ?? mainWindow
     popouts.raise(name, () => { if (previous && !previous.isDestroyed() && !previous.isFocused()) previous.focus() })
+  })
+  // Read-only geometry of visible Varia windows in top-to-bottom MRU z-order, plus Wayland/mixed-DPI metadata for cross-window drag & drop.
+  handle('varia:window-rects', () => {
+    const displays = screen.getAllDisplays()
+    const mixedDpi = displays.length > 1 && new Set(displays.map(display => display.scaleFactor)).size > 1
+    const wayland = onWayland(process.platform, { ozonePlatform: app.commandLine.getSwitchValue('ozone-platform'), ozonePlatformHint: app.commandLine.getSwitchValue('ozone-platform-hint') }, process.env)
+    let cursor: { x: number; y: number } | undefined
+    if (!wayland) {
+      try { const pt = screen.getCursorScreenPoint(); cursor = { x: pt.x, y: pt.y } } catch {}
+    }
+    return {
+      windows: popouts.windowRects(
+        mainWindow && !mainWindow.isDestroyed() ? { window: mainWindow, zSeq: mainZSeq } : undefined,
+        { includeHidden: process.env.VARIA_SMOKE_TEST === '1' }
+      ),
+      wayland,
+      mixedDpi,
+      ...cursor ? { cursor } : {}
+    }
   })
   handle('varia:confirm-close', async value => {
     const name = z.string().min(1).max(512).parse(value)

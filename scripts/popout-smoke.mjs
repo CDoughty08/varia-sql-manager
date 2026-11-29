@@ -6,9 +6,9 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { shapes } from '../tests/fixtures/backend/shapes.mjs'
 import {
-  backendReady, banner, closeDocumentButton, connectDialogWindow, dockPopoutBack, dockQueryPopoutBack, documentTab, editorGroups, editorGroupSash, editorStatus,
+  backendReady, banner, closeDocumentButton, connectDialogWindow, dockPopoutBack, dockQueryPopoutBack, documentTab, editorAreaRoot, editorGroups, editorGroupSash, editorStatus,
   expectEditorShown, explorerSearchBox, explorerTree, gridCell, movePane, newQueryInGroupButton, openMenus, outputView, pane, paneTab, part, planCanvas, planViewer,
-  popoutTab, popoutTabs, queryStatus, quickInput, resultGrid, submitConnect, toolbarButton
+  popoutTab, popoutTabs, queryPopoutDragHandle, queryStatus, quickInput, resultGrid, submitConnect, toolbarButton
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
 
@@ -400,6 +400,198 @@ try {
   await expect(documentTab(page, 'SQLQuery2.sql')).toHaveCount(0)
   await expect.poll(() => page.locator('.monaco-editor .view-lines').first().innerText().then(text => text.replaceAll(nbsp, ' ').trim())).toBe('-- varia-fake: sets=W1*5')
   console.log('Popout checks: OS query popout (menu out, secure no-preload, Monaco chord, F5 without focus steal, Go To Line, Dockview split/resize/sash, and dock back) works.')
+
+  // 5c. Cross-window drag & drop: tear-off onto empty desktop, non-EditorArea cancel (over Main Object Explorer),
+  // live 9-cell compass across OS windows into a Main split, empty Main EditorArea drop preview, and HTML5 header handle dock-back.
+  const openQueryPopout = async action => {
+    const opened = application.waitForEvent('window', { timeout: 30000 })
+    opened.catch(() => {})
+    await action()
+    const win = await opened.catch(async error => {
+      const banners = await banner(page).allTextContents().catch(reason => String(reason))
+      const screens = await application.evaluate(({ BrowserWindow, screen }) => ({ windows: BrowserWindow.getAllWindows().map(window => window.getBounds()), workAreas: screen.getAllDisplays().map(display => display.workArea) })).catch(reason => String(reason))
+      console.error('No OS query popout window opened via drag:', JSON.stringify({ banners, screens }))
+      throw error
+    })
+    win.setDefaultTimeout(30000)
+    win.on('pageerror', error => failures.push(error.message))
+    return win
+  }
+  const readWindowRects = () => page.evaluate(async () => {
+    const res = await window.varia.windowRects()
+    if (!res.ok) throw new Error(res.error)
+    return res.value.windows
+  })
+  const mapTargetToSourceClient = async (sourceName, targetName, targetClientX, targetClientY) => {
+    const rects = await readWindowRects()
+    const src = rects.find(item => item.name === sourceName)
+    const dst = rects.find(item => item.name === targetName)
+    if (!src || !dst) throw new Error(`Missing window rect for ${sourceName} or ${targetName}: ${JSON.stringify(rects)}`)
+    const dipX = dst.contentBounds.x + targetClientX * dst.zoomFactor
+    const dipY = dst.contentBounds.y + targetClientY * dst.zoomFactor
+    return [(dipX - src.contentBounds.x) / src.zoomFactor, (dipY - src.contentBounds.y) / src.zoomFactor]
+  }
+  const placeSideBySide = async () => {
+    await application.evaluate(({ BrowserWindow, screen }) => {
+      const all = BrowserWindow.getAllWindows()
+      const pop = all.find(win => win.webContents.getURL() === 'about:blank')
+      const main = all.find(win => win !== pop)
+      const area = screen.getPrimaryDisplay().workArea
+      if (main.isMaximized()) main.unmaximize()
+      if (area.width >= 940) {
+        const mainW = Math.max(460, Math.min(620, Math.floor((area.width - 20) / 2)))
+        main.setMinimumSize(460, 460)
+        main.setBounds({ x: area.x, y: area.y, width: mainW, height: Math.min(620, area.height - 40) })
+        const actualMain = main.getBounds()
+        const popW = Math.min(520, Math.max(430, area.x + area.width - (actualMain.x + actualMain.width + 10)))
+        if (pop) pop.setBounds({ x: actualMain.x + actualMain.width + 10, y: area.y, width: popW, height: Math.min(520, area.height - 40) })
+      } else {
+        const mainH = Math.max(300, Math.floor((area.height - 20) / 2))
+        main.setMinimumSize(460, 300)
+        main.setBounds({ x: area.x, y: area.y, width: Math.min(640, area.width - 20), height: mainH })
+        const actualMain = main.getBounds()
+        if (pop) pop.setBounds({ x: area.x, y: actualMain.y + actualMain.height + 10, width: Math.min(520, area.width - 20), height: Math.max(280, area.y + area.height - (actualMain.y + actualMain.height + 10)) })
+      }
+    })
+    await expect.poll(async () => {
+      const rects = await readWindowRects()
+      const mainRect = rects.find(item => item.name === 'main')
+      const popRect = rects.find(item => item.name.startsWith('varia-editor-'))
+      if (!mainRect || !popRect) return false
+      const separatedX = popRect.bounds.x >= mainRect.bounds.x + mainRect.bounds.width
+      const separatedY = popRect.bounds.y >= mainRect.bounds.y + mainRect.bounds.height
+      return separatedX || separatedY
+    }).toBe(true)
+  }
+
+  // Tear-off drag from Main onto empty desktop opens a real OS query popout window.
+  await newQueryInGroupButton(editorGroups(page).first()).click()
+  await expect(documentTab(page, 'SQLQuery3.sql')).toBeVisible()
+  const mainTargetW = await application.evaluate(({ BrowserWindow, screen }) => {
+    const area = screen.getPrimaryDisplay().workArea
+    const main = BrowserWindow.getAllWindows().find(win => win.webContents.getURL() !== 'about:blank')
+    if (main.isMaximized()) main.unmaximize()
+    const targetW = Math.max(460, Math.min(620, Math.floor((area.width - 20) / 2)))
+    main.setMinimumSize(460, 460)
+    main.setBounds({ x: area.x, y: area.y, width: targetW, height: Math.min(620, area.height - 40) })
+    return targetW
+  })
+  await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(mainTargetW + 10)
+  const tornOff = await openQueryPopout(async () => {
+    const tab = await documentTab(page, 'SQLQuery3.sql').boundingBox()
+    const mainWidth = await page.evaluate(() => window.innerWidth)
+    await page.mouse.move(tab.x + 20, tab.y + tab.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(tab.x + 21, tab.y + tab.height / 2)
+    await page.mouse.move(mainWidth + 80, tab.y + 60, { steps: 6 })
+    await page.mouse.up()
+  })
+  await expect(documentTab(tornOff, 'SQLQuery3.sql')).toBeVisible()
+  expect(await tornOff.evaluate(() => typeof window.varia)).toBe('undefined')
+  expect(await windowCount()).toBe(2)
+
+  // Place Main and tornOff side-by-side in DIPs.
+  await placeSideBySide()
+  const tornRect = (await readWindowRects()).find(item => item.name.startsWith('varia-editor-'))
+  expect(tornRect).toBeTruthy()
+
+  // Case 3: releasing over Main's non-EditorArea region (Object Explorer) cancels cleanly even from a 2-tab popout
+  // (where falling through to tearOff WOULD have spawned a 3rd OS window).
+  await newQueryInGroupButton(editorGroups(tornOff).first()).click()
+  await expect(documentTab(tornOff, 'SQLQuery4.sql')).toBeVisible()
+  const explorerBox = await pane(page, 'explorer').boundingBox()
+  const [exInPop, eyInPop] = await mapTargetToSourceClient(tornRect.name, 'main', ...center(explorerBox))
+  const popTabBox = await documentTab(tornOff, 'SQLQuery4.sql').boundingBox()
+  await tornOff.mouse.move(popTabBox.x + 20, popTabBox.y + popTabBox.height / 2)
+  await tornOff.mouse.down()
+  await tornOff.mouse.move(popTabBox.x + 21, popTabBox.y + popTabBox.height / 2)
+  await tornOff.mouse.move(exInPop, eyInPop, { steps: 6 })
+  await tornOff.mouse.up()
+  await tornOff.waitForTimeout(220)
+  await expect(documentTab(tornOff, 'SQLQuery4.sql')).toBeVisible()
+  await expect(documentTab(page, 'SQLQuery4.sql')).toHaveCount(0)
+  expect(await windowCount()).toBe(2)
+  await closeDocumentButton(tornOff, 'SQLQuery4.sql').click()
+  await expect(documentTab(tornOff, 'SQLQuery4.sql')).toHaveCount(0)
+
+  // Case 1: dragging from tornOff over Main's EditorArea lights up Main's 9-cell compass LIVE, and dropping on right cell splits Main.
+  const mainGroupBox = await editorGroups(page).first().boundingBox()
+  const [edInPop, edYInPop] = await mapTargetToSourceClient(tornRect.name, 'main', ...center(mainGroupBox))
+  const popTab2 = await documentTab(tornOff, 'SQLQuery3.sql').boundingBox()
+  await tornOff.mouse.move(popTab2.x + 20, popTab2.y + popTab2.height / 2)
+  await tornOff.mouse.down()
+  await tornOff.mouse.move(popTab2.x + 21, popTab2.y + popTab2.height / 2)
+  await tornOff.mouse.move(edInPop, edYInPop, { steps: 6 })
+  await expect(page.locator(part.dockingGuides)).toBeVisible()
+  const mainRightCell = await page.locator(part.dockingGuides).locator('[data-guide-position="right"][data-guide-scope="panel"]').boundingBox()
+  const [rcInPop, rcYInPop] = await mapTargetToSourceClient(tornRect.name, 'main', ...center(mainRightCell))
+  await tornOff.mouse.move(rcInPop, rcYInPop, { steps: 3 })
+  await expect(page.locator(part.activeDockingGuideCell)).toHaveAttribute('data-guide-position', 'right')
+  await tornOff.mouse.up()
+  await expect.poll(windowCount).toBe(1)
+  await expect(editorGroups(page)).toHaveCount(2)
+  await expect(documentTab(page, 'SQLQuery3.sql')).toBeVisible()
+  await expect(page.locator(part.dockingGuides)).toBeHidden()
+  await closeDocumentButton(page, 'SQLQuery3.sql').click()
+  await expect(editorGroups(page)).toHaveCount(1)
+
+  // Empty Main EditorArea external drop preview + docking back from popout.
+  const emptyPop = await openQueryPopout(async () => {
+    const tab = await documentTab(page, 'SQLQuery1.sql').boundingBox()
+    const mainWidth = await page.evaluate(() => window.innerWidth)
+    await page.mouse.move(tab.x + 20, tab.y + tab.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(tab.x + 21, tab.y + tab.height / 2)
+    await page.mouse.move(mainWidth + 80, tab.y + 60, { steps: 6 })
+    await page.mouse.up()
+  })
+  await expect(documentTab(emptyPop, 'SQLQuery1.sql')).toBeVisible()
+  await expect(page.getByText('All open queries are in separate windows')).toBeVisible()
+  await placeSideBySide()
+  const emptyPopRect = (await readWindowRects()).find(item => item.name.startsWith('varia-editor-'))
+  const emptyMainBox = await editorAreaRoot(page).boundingBox()
+  const [emInPop, emYInPop] = await mapTargetToSourceClient(emptyPopRect.name, 'main', ...center(emptyMainBox))
+  const emptyTabBox = await documentTab(emptyPop, 'SQLQuery1.sql').boundingBox()
+  await emptyPop.mouse.move(emptyTabBox.x + 20, emptyTabBox.y + emptyTabBox.height / 2)
+  await emptyPop.mouse.down()
+  await emptyPop.mouse.move(emptyTabBox.x + 21, emptyTabBox.y + emptyTabBox.height / 2)
+  await emptyPop.mouse.move(emInPop, emYInPop, { steps: 6 })
+  await expect(page.locator(part.dockingGuides)).toBeVisible()
+  await expect(page.locator(part.dockingPreview)).toBeVisible()
+  await emptyPop.mouse.up()
+  await expect.poll(windowCount).toBe(1)
+  await expect(editorGroups(page)).toHaveCount(1)
+  await expect(documentTab(page, 'SQLQuery1.sql')).toBeVisible()
+  await expect(page.locator(part.dockingGuides)).toBeHidden()
+
+  // HTML5 header drag handle (Wayland fallback) docks an OS query popout back into Main Window.
+  const waylandPop = await openQueryPopout(async () => {
+    await documentTab(page, 'SQLQuery1.sql').click({ button: 'right' })
+    await expect(openMenus(page)).toBeVisible()
+    await openMenus(page).getByRole('menuitem', { name: 'Move into New Window', exact: true }).click()
+  })
+  await expect(queryPopoutDragHandle(waylandPop)).toBeVisible()
+  const popWinId = await queryPopoutDragHandle(waylandPop).getAttribute('data-query-popout-drag-handle')
+  await queryPopoutDragHandle(waylandPop).dispatchEvent('dragstart', { dataTransfer: await waylandPop.evaluateHandle(() => new DataTransfer()) })
+  const mainAreaCenter = center(await editorAreaRoot(page).boundingBox())
+  await page.evaluate(({ winId, x, y }) => {
+    const transfer = new DataTransfer()
+    transfer.setData('application/x-varia-document', winId)
+    const target = document.elementFromPoint(x, y)
+    for (const type of ['dragenter', 'dragover']) target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: transfer }))
+  }, { winId: popWinId, x: mainAreaCenter[0], y: mainAreaCenter[1] })
+  await expect(page.locator(part.dockingPreview)).toBeVisible()
+  await page.evaluate(({ winId, x, y }) => {
+    const transfer = new DataTransfer()
+    transfer.setData('application/x-varia-document', winId)
+    const target = document.elementFromPoint(x, y)
+    target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: transfer }))
+  }, { winId: popWinId, x: mainAreaCenter[0], y: mainAreaCenter[1] })
+  await expect.poll(windowCount).toBe(1)
+  await expect(documentTab(page, 'SQLQuery1.sql')).toBeVisible()
+  await expect(page.locator(part.dockingGuides)).toBeHidden()
+  await expect.poll(() => page.locator('.monaco-editor .view-lines').first().innerText().then(text => text.replaceAll(nbsp, ' ').trim())).toBe('-- varia-fake: sets=W1*5')
+  console.log('Popout checks: cross-window query drag & drop (tear-off, non-EditorArea cancel, live split compass, empty Main preview, and Wayland header handle) works.')
 
   // 6. A popout survives a restart: the layout keeps its window, and the next launch opens it again.
   await popsOut(() => movePane(page, 'explorer', 'window'))

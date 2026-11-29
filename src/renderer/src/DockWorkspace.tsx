@@ -290,7 +290,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
     removeFromWindow(id)
     reveal(id)
     const api = apiRef.current, panel = api?.getPanel(id)
-    if (!drop || !api || !panel) return
+    if (!drop || (!drop.group && drop.position === 'center') || !api || !panel) return
     try {
       if (drop.group) { if (drop.group !== panel.group || drop.position !== 'center') panel.api.moveTo({ group: drop.group, position: drop.position }) }
       else {

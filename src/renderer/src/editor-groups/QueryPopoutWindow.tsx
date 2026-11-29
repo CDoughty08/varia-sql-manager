@@ -7,6 +7,7 @@ import EnvironmentTag from '../EnvironmentTag'
 import QueryStatusBar from '../QueryStatusBar'
 import EditorStatus from '../EditorStatus'
 import Icon from '../Icon'
+import { documentDrag } from '../popouts/drag'
 import { EditorAreaPane, type EditorAreaController, type QueryPopoutRecord } from './EditorArea'
 
 const emptyTab: QueryTab = { id: '', name: '', dirty: false, savedVersionId: null, database: 'master' }
@@ -21,12 +22,13 @@ export default function QueryPopoutWindow({ record, controller }: {
   readonly controller: EditorAreaController
 }) {
   const workbench = useWorkbench()
-  const { documents, queries, connections: connectionService, targets, editorGroups, backend } = workbench
+  const { documents, queries, connections: connectionService, targets, editorGroups, backend, gestures } = workbench
   const { documents: tabs } = useServiceSnapshot(documents)
   const queryState = useServiceSnapshot(queries)
   const connections = useServiceSnapshot(connectionService)
   const rememberedTargets = useServiceSnapshot(targets)
   const { state: backendState } = useServiceSnapshot(backend)
+  useServiceSnapshot(gestures)
   const activeTabId = useServiceSelector(editorGroups, snapshot => {
     const owned = snapshot.groups.filter(group => group.windowId === record.id)
     const activeGroup = owned.find(group => group.id === snapshot.activeGroup) ?? owned.find(group => group.activeInWindow) ?? owned[0]
@@ -58,7 +60,11 @@ export default function QueryPopoutWindow({ record, controller }: {
 
   return <div className="popout-window query-popout-window" data-query-popout-window={record.id}>
     <div className="popout-header query-popout-header" onPointerDown={activateOnPrimaryPress} onFocus={activateWindow}>
-      <span className="query-popout-title" title={activeTab?.name ?? 'Query editor'}>
+      <span className="query-popout-title" draggable data-query-popout-drag-handle={record.id}
+        title={`Drag onto another window to dock; ${gestures.phrase('popout.returnToMain')} to move back into main window`}
+        onDoubleClick={event => { if (gestures.matches('popout.returnToMain', event)) controller.moveWindowToMain(record.id) }}
+        onDragStart={event => documentDrag.start(record.id, event.dataTransfer)}
+        onDragEnd={() => { documentDrag.end(); controller.clearExternalDragGuides() }}>
         {activeTab ? `${activeTab.dirty ? '● ' : ''}${activeTab.name}` : 'Query editor'}
       </span>
       <button type="button" className="icon-button popout-dock" aria-label="Move window back into main window" title="Move window back into main window"
