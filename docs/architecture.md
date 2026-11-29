@@ -654,6 +654,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   the next `stale` build (`MarkStale`). Its only jobs are the opt-in billed bulk path (`BigQueryBulk.cs`,
   `BigQueryService.Bulk.cs`): a full build's `bulk` locations exist only after `bigquery.indexEstimate` and the renderer's
   cost prompts, and the rows must fill the same entries pass 2 would (`BigQueryIndexChecks.Bulk`).
+  `ObjectTable.Builder.Build` lays every table out by tier ([Index layout](object-search.md#index-layout)): the Names
+  entries first and the texts in their tiers' ranges, so whatever a reader keeps by entry or text id before `Build` follows
+  `BuiltAt` and `BuiltText` (BigQuery's facts, descriptions and shards do), a text both lower tiers name takes a pool
+  reference for each slot, and `IndexTiers.Problem` is the check. Each provider's kinds stay within 64 (`IndexTiers.MaskBits`).
   `IndexFile` (`IndexFileContainer` for the header, encryption and chunks, `IndexFileUnit` for the content; their doc
   comments are the layout) saves one unit of the index (a `DatabaseIndex`, or the shared resource set) to a versioned file
   and loads it back; only the `IndexStore` calls it. Its rules: a file is untrusted, so every length is

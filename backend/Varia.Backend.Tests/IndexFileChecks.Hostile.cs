@@ -91,13 +91,14 @@ internal static partial class IndexFileChecks
         public ObjectEntry[] Entries = [];
         public List<(int At, long Value)> Dates = [];
         public ObjectDetails.Parts? Details;
-        public List<(int At, BigQueryObjectFacts Fact)>? Facts;
+        /// <summary>BigQuery's facts: a slot for each Names entry, naming texts by their places in <see cref="Texts"/>.</summary>
+        public BigQueryFactSlot[]? Facts;
         public List<(int At, string Text)> Descriptions = [];
         public List<(int At, BigQueryShardsDto Group)> Shards = [];
         public byte[] Extra = [];
         public int? DetailEntries;
-        /// <summary>Bits added to every fact's flags.</summary>
-        public ushort FactFlags;
+        /// <summary>The number of fact slots stated, where a case states another than the slots'.</summary>
+        public int? FactCount;
         /// <summary>The number of dates stated, where a case states another than the dates'.</summary>
         public int? DateCount;
         /// <summary>Leaves out the padding after a long definition's frame.</summary>
@@ -120,7 +121,7 @@ internal static partial class IndexFileChecks
             };
             if (unit.Facts is { } facts)
             {
-                raw.Facts = [.. facts.Objects.OrderBy(pair => pair.Key).Select(pair => (pair.Key, pair.Value))];
+                raw.Facts = facts.Slots.ToArray();
                 raw.Descriptions = [.. facts.Descriptions.OrderBy(pair => pair.Key).Select(pair => (pair.Key, pair.Value))];
                 raw.Shards = [.. facts.ShardGroups.OrderBy(pair => pair.Key).Select(pair => (pair.Key, pair.Value))];
             }
@@ -141,6 +142,8 @@ internal static partial class IndexFileChecks
             (Texts, Tags) = ([.. order.Select(id => Texts[id])], [.. order.Select(id => Tags[id])]);
             for (var at = 0; at < Entries.Length; at++) (Entries[at].Name, Entries[at].Schema, Entries[at].Definition) = (Placed(Entries[at].Name), Placed(Entries[at].Schema), Placed(Entries[at].Definition));
             for (var type = 0; Details is not null && type < Details.TypeName.Length; type++) (Details.TypeName[type], Details.TypeSchema[type]) = (Placed(Details.TypeName[type]), Placed(Details.TypeSchema[type]));
+            for (var at = 0; Facts is not null && at < Facts.Length; at++)
+                (Facts[at].Partitioning, Facts[at].Clustering, Facts[at].Signature) = (Placed(Facts[at].Partitioning), Placed(Facts[at].Clustering), Placed(Facts[at].Signature));
         }
 
         private static ObjectDetails.Parts Copy(ObjectDetails.Parts parts) => new([.. parts.TypeName], [.. parts.TypeSchema], [.. parts.TypeId], [.. parts.TypeSystem], [.. parts.TypeFlags],
@@ -158,20 +161,28 @@ internal static partial class IndexFileChecks
                 if (use == 1 && uses[id] != 0 && (uses[id] & 1) == 0) uses[id] |= 16;
                 uses[id] |= (byte)use;
             }
-            var typed = 0;
-            for (var at = 0; at < Entries.Length; at++)
+            // A read names an object's texts (its name and schema, its facts', its definition and type), then its columns' in turn.
+            void Visit(int at)
             {
                 var entry = Entries[at];
                 var detail = Detail(entry);
                 Use(entry.Name, detail ? 2 : 1);
                 Use(entry.Schema, detail ? 2 : 1);
+                if (Facts is not null && at < Facts.Length && Facts[at].Has(BigQueryFactFlags.Present))
+                    foreach (var id in new[] { Facts[at].Partitioning, Facts[at].Clustering, Facts[at].Signature }) Use(id, 1);
                 Use(entry.Definition, detail ? 8 : 4);
-                for (; Details is not null && typed < Details.TypedAt.Length && Details.TypedAt[typed] <= at; typed++)
-                    if (Details.TypedType[typed] < Details.TypeName.Length)
-                    {
-                        Use(Details.TypeName[Details.TypedType[typed]], 2);
-                        Use(Details.TypeSchema[Details.TypedType[typed]], 2);
-                    }
+                if (Details is not null && Array.IndexOf(Details.TypedAt, at) is var typed and >= 0 && Details.TypedType[typed] < Details.TypeName.Length)
+                {
+                    Use(Details.TypeName[Details.TypedType[typed]], 2);
+                    Use(Details.TypeSchema[Details.TypedType[typed]], 2);
+                }
+            }
+            for (var at = 0; at < Entries.Length; at++)
+            {
+                if (Detail(Entries[at])) continue;
+                Visit(at);
+                for (var child = 0; child < Entries.Length; child++)
+                    if (Detail(Entries[child]) && Entries[child].Owner == at) Visit(child);
             }
             if (Details is not null)
                 for (var type = 0; type < Details.TypeName.Length; type++)
@@ -183,7 +194,7 @@ internal static partial class IndexFileChecks
         }
 
         public long Whole => Entries.Length * IndexMemory.RecordBytes + Texts.Count * IndexMemory.SlotBytes + (Details is null ? 0 : ObjectDetails.FromParts(Details).Bytes)
-            + (Facts ?? []).Sum(item => BigQueryFacts.ObjectBytes + Chars(item.Fact.Signature) + Chars(item.Fact.Partitioning) + Chars(item.Fact.Clustering) + Chars(item.Fact.Description))
+            + (Facts is null ? 0 : BigQueryFacts.Bytes(Facts.Length))
             + Descriptions.Sum(item => BigQueryFacts.DescriptionBytes + Chars(item.Text)) + Shards.Sum(item => BigQueryFacts.ShardBytes + Chars(item.Group.Prefix) + Chars(item.Group.First) + Chars(item.Group.Last));
 
         private static long Chars(string? value) => value is null ? 0 : IndexMemory.StringBytes(value.Length);
@@ -266,21 +277,19 @@ internal static partial class IndexFileChecks
             }
             if (Facts is not null)
             {
-                writer.Write(Facts.Count);
-                foreach (var (at, fact) in Facts)
+                writer.Write(FactCount ?? Facts.Length);
+                foreach (var fact in Facts)
                 {
-                    writer.Write(at);
+                    writer.Write((byte)fact.Flags);
                     writer.Write(fact.Created);
-                    writer.Write((ushort)((fact.Detailed ? 1 : 0) | (fact.Whole ? 2 : 0) | (fact.ColumnsCut ? 4 : 0) | (fact.Rows is not null ? 8 : 0) | (fact.Bytes is not null ? 16 : 0)
-                        | (fact.Listed is not null ? 32 : 0) | (fact.Partitioning is not null ? 64 : 0) | (fact.Clustering is not null ? 128 : 0) | (fact.Signature is not null ? 256 : 0)
-                        | (fact.Stale ? 512 : 0) | (fact.TextLeftOut ? 1024 : 0) | (fact.Description is not null ? 2048 : 0) | FactFlags));
-                    if (fact.Rows is { } rows) writer.Write(rows);
-                    if (fact.Bytes is { } bytes) writer.Write(bytes);
-                    if (fact.Listed is { } listed) writer.Write(listed);
-                    if (fact.Partitioning is { } partitioning) Text(partitioning);
-                    if (fact.Clustering is { } clustering) Text(clustering);
-                    if (fact.Signature is { } signature) Text(signature);
-                    if (fact.Description is { } description) Text(description);
+                    writer.Write(fact.Rows);
+                    writer.Write(fact.Bytes);
+                    writer.Write(fact.Listed);
+                    writer.Write(fact.Digest);
+                    writer.Write(fact.DetailFetch);
+                    writer.Write(fact.Partitioning);
+                    writer.Write(fact.Clustering);
+                    writer.Write(fact.Signature);
                 }
                 writer.Write(Descriptions.Count);
                 foreach (var (at, text) in Descriptions)
@@ -561,6 +570,14 @@ internal static partial class IndexFileChecks
                 Refused("fewer detail children than there are", raw => raw.DetailEntries = 0);
                 Refused("more detail children than entries", raw => raw.DetailEntries = raw.Entries.Length + 1);
                 Refused("a negative number of detail children", raw => raw.DetailEntries = -1);
+                // The Names entries come first (IndexTiers): the last detail child made a Names entry is one among the children.
+                if (passed) Refused("a Names entry among the detail children", raw =>
+                {
+                    var last = Array.FindLastIndex(raw.Entries, entry => (entry.Flags & ObjectTable.ChildFlag) != 0);
+                    raw.Entries[last].Flags &= unchecked((byte)~ObjectTable.ChildFlag);
+                    raw.Entries[last].Owner = -1;
+                    raw.DetailEntries = raw.Entries.Count(entry => (entry.Flags & ObjectTable.ChildFlag) != 0);
+                });
                 if (packedText >= 0)
                 {
                     Refused("a long definition as a name", raw => raw.Entries[top].Name = packedText);
@@ -641,20 +658,31 @@ internal static partial class IndexFileChecks
                 if (unit.Facts is not null)
                 {
                     Refused("a child that is no column", raw => { var shape = raw.Entries[child].Shape; raw.Shapes[shape] = ("bqField", raw.Shapes[shape].Folder, raw.Shapes[shape].Subtype); });
-                    Refused("facts of no entry", raw => raw.Facts![^1] = (raw.Entries.Length, raw.Facts[^1].Fact));
-                    Refused("facts out of order", raw => (raw.Facts![0], raw.Facts[1]) = (raw.Facts[1], raw.Facts[0]));
-                    Refused("facts given twice", raw => raw.Facts![1] = (raw.Facts[0].At, raw.Facts[1].Fact));
-                    Refused("a column's facts", raw => raw.Facts![0] = (child, raw.Facts[0].Fact));
-                    Refused("a description of no column", raw => raw.Descriptions[0] = (top, raw.Descriptions[0].Text));
+                    // A slot per Names entry, an object's holding its facts, its texts strings among the file's.
+                    static int Object(Raw raw) => Array.FindIndex(raw.Facts!, slot => slot.Has(BigQueryFactFlags.Present));
+                    static int Named(Raw raw) => Array.FindIndex(raw.Facts!, slot => slot.Has(BigQueryFactFlags.Present) && (slot.Signature >= 0 || slot.Partitioning >= 0));
+                    static ref BigQueryFactSlot Slot(Raw raw) => ref raw.Facts![Object(raw)];
+                    Refused("fewer fact slots than Names entries", raw => raw.FactCount = raw.Facts!.Length - 1);
+                    Refused("more fact slots than Names entries", raw => raw.FactCount = raw.Facts!.Length + 1);
+                    Refused("a slot of no object that holds a value", raw => raw.Facts![Array.FindIndex(raw.Facts, slot => !slot.Has(BigQueryFactFlags.Present))].Created = 5);
+                    Refused("a slot of no object that names a text", raw => raw.Facts![Array.FindIndex(raw.Facts, slot => !slot.Has(BigQueryFactFlags.Present))].Signature = 0);
+                    Refused("a fact count below none", raw => Slot(raw).Rows = -2);
+                    Refused("a fact naming no text", raw => Slot(raw).Signature = raw.Texts.Count);
+                    Refused("a fact naming below none", raw => Slot(raw).Clustering = -2);
+                    if (packedText >= 0) Refused("a fact naming a long definition", raw => Slot(raw).Signature = packedText);
+                    Refused("a description of neither a column nor an object", raw => raw.Descriptions[0] = (top, raw.Descriptions[0].Text));
                     Refused("a description of no entry", raw => raw.Descriptions[^1] = (-1, raw.Descriptions[^1].Text));
                     Refused("a shard group of a column", raw => raw.Shards[0] = (child, raw.Shards[0].Group));
-                    Refused("a fact with unknown flags", raw => raw.FactFlags = 0x1000);
-                    Refused("a whole fact whose text was left out", raw => raw.Facts![0] = (raw.Facts[0].At, raw.Facts[0].Fact with { Detailed = true, Whole = true, TextLeftOut = true }));
-                    Refused("a fact left out with no details read", raw => raw.Facts![0] = (raw.Facts[0].At, raw.Facts[0].Fact with { Detailed = false, Whole = false, TextLeftOut = true }));
-                    Refused("a whole fact carried from another generation", raw => raw.Facts![0] = (raw.Facts[0].At, raw.Facts[0].Fact with { Detailed = true, Whole = true, Stale = true }));
+                    Refused("a whole fact whose text was left out", raw => Slot(raw).Flags |= BigQueryFactFlags.Detailed | BigQueryFactFlags.Whole | BigQueryFactFlags.TextLeftOut);
+                    Refused("a fact left out with no details read", raw => Slot(raw).Flags = Slot(raw).Flags & ~(BigQueryFactFlags.Detailed | BigQueryFactFlags.Whole) | BigQueryFactFlags.TextLeftOut);
+                    Refused("a whole fact carried from another generation", raw => Slot(raw).Flags |= BigQueryFactFlags.Detailed | BigQueryFactFlags.Whole | BigQueryFactFlags.Stale);
                     Refused("a shard group of fewer than none", raw => raw.Shards[0] = (raw.Shards[0].At, raw.Shards[0].Group with { Count = -1 }));
-                    Refused("a fact longer than the format allows", raw => raw.Facts![0] = (raw.Facts[0].At, raw.Facts[0].Fact with { Signature = new string('s', IndexFileLimits.FactChars + 1) }), IndexFileProblem.Limits);
-                    Refused("a fact description longer than the format allows", raw => raw.Facts![0] = (raw.Facts[0].At, raw.Facts[0].Fact with { Description = new string('d', IndexFileLimits.FactChars + 1) }), IndexFileProblem.Limits);
+                    Refused("a fact longer than the format allows", raw =>
+                    {
+                        var slot = raw.Facts![Named(raw)];
+                        raw.Texts[slot.Signature >= 0 ? slot.Signature : slot.Partitioning] = new string('s', IndexFileLimits.FactChars + 1);
+                    }, IndexFileProblem.Limits);
+                    Refused("a description longer than the format allows", raw => raw.Descriptions[0] = (raw.Descriptions[0].At, new string('d', IndexFileLimits.FactChars + 1)), IndexFileProblem.Limits);
                 }
                 // A BigQuery read holds no text that nothing names.
                 if (kind == IndexUnitKind.Dataset) Refused("a text nothing names", raw => raw.Texts.Add("unnamed"));

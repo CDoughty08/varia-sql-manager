@@ -361,7 +361,7 @@ internal static partial class IndexFileChecks
         if (table.Details is { } details)
             text.Append("details|").Append(details.Types).Append('|').Append(details.TypedCount).Append('|').Append(details.KeyCount).Append('|').Append(details.KeyColumns).Append('|').Append(details.Bytes)
                 .Append('|').Append(string.Join(",", details.ForeignKeys().Select(key => key.At + ">" + key.Referenced))).Append('\n');
-        if (facts is not null) text.Append("facts|").Append(facts.Count).Append('\n');
+        if (facts is not null) text.Append("facts|").Append(facts.Objects).Append('\n');
         return text.ToString();
     }
 
@@ -515,7 +515,7 @@ internal static partial class IndexFileChecks
                 if (name == "a BigQuery dataset")
                 {
                     var ordersAt = Enumerable.Range(0, loaded.Value.Table.Count).Single(at => loaded.Value.Table.Name(at) == "orders");
-                    check(loaded.Value.Facts?.Of(ordersAt)?.Description == "Orders placed online."
+                    check(loaded.Value.Facts?.Description(ordersAt) == "Orders placed online."
                         && BigQueryEntries.Known(loaded.Value, true)[("bqTable", "orders")].Detail.Description == "Orders placed online.",
                         $"a BigQuery dataset round-trips table descriptions through IndexFile and BigQueryEntries.Known ({mode})");
                 }
@@ -977,8 +977,13 @@ internal static partial class IndexFileChecks
                 if (live is not null)
                 {
                     fitted++;
-                    if (loaded.Value is not { } back || back.Bytes != live.Bytes || back.NameBytes != live.NameBytes || loadWorld.Budget.Used - held > liveWorld.Budget.Used - liveHeld)
-                        failures.Add($"{extra} ({aboveDetails} above the details' floor): {loaded.Problem}, {loaded.Value?.Bytes}/{loaded.Value?.NameBytes} against {live.Bytes}/{live.NameBytes}, {loadWorld.Budget.Used - held} taken against {liveWorld.Budget.Used - liveHeld}");
+                    // The load checks a text as if the details came before every name, so it keeps whatever the read keeps; near
+                    // the floor it may keep a text the read left out because names listed before it had taken the room. Such a
+                    // text (pooled already) costs its slot and nothing else.
+                    var kept = loaded.Value is { } got ? live.LeftOut - got.LeftOut : 0;
+                    var slots = kept * IndexMemory.SlotBytes;
+                    if (loaded.Value is not { } back || kept < 0 || back.Bytes != live.Bytes + slots || back.NameBytes != live.NameBytes || loadWorld.Budget.Used - held > liveWorld.Budget.Used - liveHeld + slots)
+                        failures.Add($"{extra} ({aboveDetails} above the details' floor): {loaded.Problem}, {loaded.Value?.Bytes}/{loaded.Value?.NameBytes} against {live.Bytes}/{live.NameBytes}, {loadWorld.Budget.Used - held} taken against {liveWorld.Budget.Used - liveHeld}, left out {loaded.Value?.LeftOut} against {live.LeftOut}");
                     liveWorld.Connection.Abandon(live);
                 }
                 else refused++;
@@ -995,8 +1000,8 @@ internal static partial class IndexFileChecks
         }
 
         // BigQuery: below the details' floor, where a discovered project's dataset has no room for columns or text, the load
-        // without columns still holds the names, every view and routine text left out, as the read without columns does (of a
-        // dataset with no signatures or layout, which are details too: one with them is refused, as its read is).
+        // without columns still holds the names, every view and routine text left out, as the read without columns does; with
+        // the signatures and layout too, which are the names' facts (a table's description is the columns' tier, and goes).
         foreach (var layout in new[] { false, true })
         {
             var entries = layout ? DatasetEntries() : DatasetEntries().Select(entry => entry.Detail is null ? entry : entry with { Detail = entry.Detail with { Signature = null, Partitioning = null, Clustering = null, Description = null } }).ToList();
@@ -1016,17 +1021,12 @@ internal static partial class IndexFileChecks
             var bare = Load(world, file, IndexUnitKind.Dataset, Sealed, children: false, discovered: true);
             var live = new BigQueryReader(liveWorld.Limits, liveWorld.Pool, null, liveWorld.Limits.BigQueryNamesFloorBytes, liveWorld.Limits.BigQueryDetailsFloor(true, false))
                 .Read("varia-alpha", "sales", entries, false, true);
-            if (layout)
-            {
-                check(whole.Problem == IndexFileProblem.Budget && bare.Problem == IndexFileProblem.Budget && live is null && world.Budget.Used == held,
-                    $"a dataset with signatures or layout has no room below the details' floor, with or without its columns, as its read without columns has none: {whole.Problem}, {bare.Problem}");
-                source.Connection.Abandon(unit);
-                continue;
-            }
             check(live is not null && whole.Problem == IndexFileProblem.Budget && bare.Value is { ChildrenLeftOut: true, Modules: 0 } kept && kept.LeftOut == unit.Modules + unit.LeftOut && live.LeftOut == unit.Modules + unit.LeftOut
                 && (kept.Modules, kept.Cut, kept.LeftOut) == (live.Modules, live.Cut, live.LeftOut) && kept.Table.Rows().SequenceEqual(live.Table.Rows())
+                && Enumerable.Range(0, live.Facts!.Length).All(at => kept.Facts!.Of(at) == live.Facts.Of(at) && kept.Facts.Description(at) is null && live.Facts.Description(at) is null)
+                && (!layout || kept.Facts!.Entries().Any(at => kept.Facts.Of(at) is { Signature: not null }) && kept.Facts.Entries().Any(at => kept.Facts.Of(at) is { Partitioning: not null }))
                 && world.Budget.Free >= world.Limits.BigQueryNamesFloorBytes && world.Budget.Used - held == kept.Bytes + kept.Pooled.Sum(StringPool.Cost),
-                $"a dataset loaded without its columns below the details' floor keeps its names and leaves its definitions out, as the read without columns does: {whole.Problem}, {bare.Problem}, "
+                $"a dataset loaded without its columns below the details' floor keeps its names (layout {layout}) and leaves its definitions out, as the read without columns does: {whole.Problem}, {bare.Problem}, "
                 + $"{bare.Value?.Modules}/{bare.Value?.Cut}/{bare.Value?.LeftOut} against {live?.Modules}/{live?.Cut}/{live?.LeftOut} (of {unit.Modules}), rows {(bare.Value is { } shown && live is not null ? shown.Table.Rows().SequenceEqual(live.Table.Rows()) : false)}, {world.Budget.Free} free, {world.Budget.Used - held} held of {(bare.Value is { } charged ? charged.Bytes + charged.Pooled.Sum(StringPool.Cost) : 0)}");
             if (bare.Value is not null) world.Connection.Abandon(bare.Value);
             if (live is not null) liveWorld.Connection.Abandon(live);
