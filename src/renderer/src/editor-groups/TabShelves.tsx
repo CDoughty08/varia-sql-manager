@@ -34,7 +34,7 @@ export interface ShelfState {
 
 /**
  * Two shelves over the group's original native tab elements. Keeping their parent and Dockview's wrapped-tab hit
- * testing preserves roving focus, dragging between rows and groups, splitting, and floating.
+ * testing preserves roving focus, dragging between rows and groups, and splitting.
  */
 export class TabShelfLayout {
   readonly list: HTMLElement

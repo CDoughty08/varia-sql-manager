@@ -96,10 +96,10 @@ describe('theme tokens in the renderer', () => {
     const untinted = new Set(declarations.filter(({ property, value }) => property === 'background-color' && value === 'transparent').flatMap(({ selector }) => selector.split(',').map(part => part.trim().replace(/\s+/g, ' '))))
     expect(liveTones.filter(tone => !untinted.has(`.rg-row.tone-${tone} .rg-c.is-null`))).toEqual([])
   })
-  it('overrides every Dockview theme color on the shell, where floating groups inherit it', () => {
+  it('overrides every Dockview theme color on the shell', () => {
     const dockview = readFileSync('node_modules/dockview-react/dist/styles/dockview.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
     const colorValue = (value: string) => !value.startsWith('var(') && (hexLiteral.test(value) || colorFunction.test(value) || (value.toLowerCase().match(/[a-z-]+/g) ?? []).some(word => namedColors.has(word) || word === 'transparent'))
-    // Tab-group chips are unused, and the floating title bar derives from the variables below.
+    // Tab-group chips and unused floating-titlebar variables are excluded.
     const excluded = (name: string) => name.startsWith('--dv-tab-group-color-') || name.startsWith('--dv-floating-titlebar-')
     const themed = new Set([...dockview.matchAll(/(?:^|\})\s*\.dockview-theme-(?:dark|light)\s*\{([^{}]*)\}/g)].flatMap(([, body]) => [...body.matchAll(/(--dv-[a-z0-9-]+)\s*:\s*([^;]+);/g)])
       .filter(([, name, value]) => !excluded(name) && colorValue(value.trim())).map(([, name]) => name))
@@ -108,9 +108,9 @@ describe('theme tokens in the renderer', () => {
     const overridden = new Set(shell.map(({ property }) => property))
     expect([...themed].filter(name => !overridden.has(name))).toEqual([])
     for (const { property, value } of shell) expect(variablesIn(value).length, `${property}: ${value}`).toBeGreaterThan(0)
-    // Only sizes stay on the workbench element; colors there would not reach floating groups.
+    // Only sizes stay on the workbench element.
     const workbench = declarations.filter(({ selector }) => selector === '.dock-workbench')
-    expect(workbench.map(({ property }) => property).sort()).toEqual(['--dv-floating-titlebar-height', '--dv-paneview-header-height', '--dv-tab-font-size', '--dv-tabs-and-actions-container-height'])
+    expect(workbench.map(({ property }) => property).sort()).toEqual(['--dv-paneview-header-height', '--dv-tab-font-size', '--dv-tabs-and-actions-container-height'])
   })
   it('matches the font stacks in fonts.ts and puts the Windows 11 fonts first, then the Windows 10 ones', () => {
     const root = new Map(declarations.filter(({ selector }) => selector === ':root').map(({ property, value }) => [property, value]))

@@ -262,7 +262,7 @@ const viewNames: Record<OutputPaneId, string> = { results: 'Results', messages: 
 
 /**
  * One output panel for the active query: Results (stacked grids, and the Messages strip under them), Messages, or
- * Execution plan (the run's showplan sets). Each docks, floats and tabs on its own. Its toolbar's tabs are the output
+ * Execution plan (the run's showplan sets). Each docks, pops out and tabs on its own. Its toolbar's tabs are the output
  * panels in its group (Results once a set exists, Execution plan once the run returned a plan), and choosing one shows it
  * as the group's dock tab would. The views follow the ARIA tabs pattern: one Tab stop, arrow keys, Home and End move
  * between them and show the one they reach. The first output panel showing (Results, else Messages, else Execution plan)

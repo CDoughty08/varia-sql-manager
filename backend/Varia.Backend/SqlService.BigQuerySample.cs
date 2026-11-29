@@ -102,6 +102,12 @@ internal sealed partial class SqlService
     /// <summary>What a rerun of a job that ran in a session cannot carry over, in Messages.</summary>
     internal const string RerunOutsideSession = "The statement ran again outside the tab's session: session settings such as @@dataset_id, temp tables and the changes of a transaction that was open do not carry over, so its rows may differ.";
 
+    /// <summary>What a rerun of a script child whose parent script declared variables cannot carry over, in Messages.</summary>
+    internal const string RerunWithoutDeclareVariables = "The statement ran again without its script's DECLARE variables; re-run the query tab if it referenced them.";
+
+    /// <summary>Hint appended when rerunning a script child from a DECLARE script fails with an unrecognized variable name.</summary>
+    internal const string RerunDeclareVariableHint = "This result came from a script with DECLARE variables, so its SELECT cannot run again alone. Re-run the query tab instead.";
+
     /// <summary>Why a sample was not made: the store had no room for its set.</summary>
     internal const string SampleRoom = "There is not enough result memory for this sample. Close other results, or ask for fewer rows.";
 

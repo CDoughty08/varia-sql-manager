@@ -38,9 +38,6 @@ export interface ShellHost {
   /** Closes a panel as its × button does: its content and state are kept for when it is shown again. */
   closePane(pane: PaneId): void
   paneLocation(pane: PaneId): PaneLocation
-  floatPane(pane: PaneId): void
-  /** Returns a floating panel to where it was docked. */
-  dockPane(pane: PaneId): void
   /** Docks a panel at a side of the query editor (of Object Explorer, for the editor itself), as the old Move list did. */
   dockPaneAt(pane: PaneId, side: DockSide): void
   /** Moves a panel into another panel's group, as a tab beside it. */
@@ -203,9 +200,7 @@ export function shellContribution({ commands, documents, files, quickInput, conn
     }),
     commands.register('connection.removeFromExplorer', remove),
     commands.register('connection.removeLost', remove),
-    commands.register('pane.float', { when: args => located(args, 'grid'), run: onPane(pane => host.floatPane(pane)) }),
-    commands.register('pane.dock', { when: args => located(args, 'floating'), run: onPane(pane => host.dockPane(pane)) }),
-    commands.register('pane.moveToNewWindow', { when: args => { const pane = paneOf(args); return !!pane && canPopOut(pane) && (located(args, 'grid') || located(args, 'floating')) }, run: onPane(pane => host.movePaneToWindow(pane)) }),
+    commands.register('pane.moveToNewWindow', { when: args => { const pane = paneOf(args); return !!pane && canPopOut(pane) && located(args, 'grid') }, run: onPane(pane => host.movePaneToWindow(pane)) }),
     commands.register('pane.moveToMainWindow', { when: args => located(args, 'window'), run: onPane(pane => host.movePaneToMainWindow(pane)) }),
     commands.register('pane.close', { when: args => !!paneOf(args) && !located(args, 'closed'), run: onPane(pane => host.closePane(pane)) }),
     commands.register('pane.dockLeft', dockAt('left')),

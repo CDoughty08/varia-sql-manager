@@ -34,6 +34,12 @@ export function domFocusAdapter(documents: Pick<DocumentService, 'getSnapshot' |
   }
 }
 
+/** A DOM node of any of the workbench's windows: a popout's nodes are not the main window's `Node`s. */
+export function isNode(value: unknown): value is Node {
+  if (typeof Node !== 'undefined' && value instanceof Node) return true
+  return !!value && typeof value === 'object' && typeof (value as Node).nodeType === 'number' && typeof (value as Node).contains === 'function'
+}
+
 /** An HTML element of any of the workbench's windows: a popout's elements are not the main window's `HTMLElement`s. */
 export function isElement(value: unknown): value is HTMLElement {
   if (typeof HTMLElement !== 'undefined' && value instanceof HTMLElement) return true

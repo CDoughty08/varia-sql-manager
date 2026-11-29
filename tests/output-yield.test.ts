@@ -66,7 +66,7 @@ describe('output yield', () => {
     expect(results(api).api.height).toBe(260)
   })
 
-  it('keeps output panels the user moved, floated or showed', () => {
+  it('keeps output panels the user moved, popped out or showed', () => {
     const api = workbench()
     // Tabbed with the editor: no group of output panels only.
     const tabbed = workbench()
@@ -74,10 +74,10 @@ describe('output yield', () => {
     tabbed.getPanel('messages')!.api.moveTo({ group: tabbed.getPanel('editor')!.group })
     tabbed.getPanel('plan')!.api.moveTo({ group: tabbed.getPanel('editor')!.group })
     expect(yieldingGroup(tabbed, column(tabbed))).toBeUndefined()
-    // Floating.
-    const floating = workbench()
-    floating.addFloatingGroup(floating.getPanel('results')!.group)
-    expect(yieldingGroup(floating, column(floating))).toBeUndefined()
+    // Popped out (no longer in the main grid).
+    const popped = workbench()
+    for (const id of ['results', 'messages', 'plan']) popped.getPanel(id)!.api.close()
+    expect(yieldingGroup(popped, column(popped))).toBeUndefined()
     // Docked right of the editor, not below it.
     const beside: Measure = element => element === api.getPanel('editor')!.group.element ? { left: 278, right: 900, top: 0, bottom: 800 } : { left: 900, right: 1200, top: 0, bottom: 800 }
     expect(yieldingGroup(api, beside)).toBeUndefined()
@@ -104,9 +104,9 @@ describe('output yield', () => {
   })
 
   it('shows a hidden group again when an output panel moves into it, or a docked group comes or goes', () => {
-    // A floating Messages panel tabbed with Results (Tab with Results) while the output is hidden.
+    // A Messages panel moved into Object Explorer's group, then tabbed back with Results while the output is hidden.
     const api = workbench(), yielding = new OutputYield(column(api))
-    api.addFloatingGroup(api.getPanel('messages')!)
+    api.getPanel('messages')!.api.moveTo({ group: api.getPanel('explorer')!.group })
     const group = yielding.yieldSpace(api)!
     expect(yielding.check(api)).toBe(false)
     api.getPanel('messages')!.api.moveTo({ group })
@@ -114,9 +114,10 @@ describe('output yield', () => {
     expect(group.api.isVisible).toBe(true)
     // A panel docked at the bottom while the output is hidden adds a docked group.
     const other = workbench(), second = new OutputYield(column(other))
-    other.addFloatingGroup(other.getPanel('plan')!)
+    other.getPanel('plan')!.api.moveTo({ group: other.getPanel('explorer')!.group })
     second.yieldSpace(other)
-    other.getPanel('plan')!.group.api.moveTo({ position: 'bottom' })
+    const bottom = other.addGroup({ direction: 'below' })
+    other.getPanel('plan')!.api.moveTo({ group: bottom })
     expect(second.check(other)).toBe(true)
     expect(results(other).api.isVisible).toBe(true)
   })

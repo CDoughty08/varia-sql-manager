@@ -84,7 +84,7 @@ export function ExplorerToolbar({ tools, ariaLabel = 'Object Explorer toolbar', 
 
 /**
  * Object Explorer's ⋯ button: keeps the header on one row while retaining Disconnect, Remove, Stop, Filter, Group by
- * Schema, Refresh, Collapse All, and the panel docking menu (Dock Left…, Float, Move into New Window, Close).
+ * Schema, Refresh, Collapse All, and the panel docking menu (Dock Left…, Move into New Window, Close).
  */
 function ExplorerMenuButton() {
   const { explorer, menus, panes } = useWorkbench()
@@ -93,7 +93,7 @@ function ExplorerMenuButton() {
     const selected = explorer.getSnapshot().selected
     const selectedServer = explorer.menuNode(selected)?.connectionId
     const node = selectedServer === undefined ? undefined : explorer.menuNode(explorer.rootIds.find(id => explorer.node(id)?.connectionId === selectedServer))
-    return { kind: 'explorerTools', pane: 'explorer', floating: panes.location('explorer') === 'floating', popout: panes.location('explorer') === 'window', ...(node ? { node } : {}) }
+    return { kind: 'explorerTools', pane: 'explorer', popout: panes.location('explorer') === 'window', ...(node ? { node } : {}) }
   })
   const ref = useCallback((element: HTMLButtonElement | null) => { button.current = element; register(element) }, [register])
   const menuFor = useServiceSnapshot(menus.menuFor)

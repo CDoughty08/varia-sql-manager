@@ -53,7 +53,7 @@ async function resolveAll(platform: Platform): Promise<(readonly ResolvedMenuIte
 
 /**
  * Every context menu for each kind of target, resolved in the same states: the editor, a saved and an unsaved query's
- * tab, a docked and a floating panel's tab, text fields that are editable, read-only, a password, or empty, every
+ * tab, a docked and a popped-out panel's tab, text fields that are editable, read-only, a password, or empty, every
  * kind of Object Explorer node (on server-a, which connects in the second state, and server-l, lost with a backend
  * restart before the first state), and Query Output's views of a query that ran before (on server-r, gone since): its grid
  * with and without selected cells, and Messages with and without selected text.
@@ -74,7 +74,7 @@ async function resolveContexts(platform: Platform): Promise<{ labels: string[]; 
   const output = (view: OutputView, place: number, selectedText = ''): MenuTarget => ({ kind: 'output', tabId: ran.id, view, ...(view === 'grid' ? { entry: entries[place] } : {}), selectedText, ...(view === 'grid' ? { resultKind: 'rows' } : {}), element: { textContent: 'Completed.' } as HTMLElement })
   const unsaved = fixture.documents.create('SQLQuery1.sql', 'SELECT 1', 'master')
   const saved = fixture.documents.create('saved.sql', 'SELECT 2', 'master', undefined, false, { id: '6f0c9a77-0d3b-4c39-9a2e-36c4a1f5e6a1', name: 'saved.sql', path: '/queries/saved.sql', encoding: 'utf8', readOnly: false })
-  vi.mocked(fixture.host.paneLocation).mockImplementation(pane => pane === 'results' ? 'floating' : 'grid')
+  vi.mocked(fixture.host.paneLocation).mockImplementation(pane => pane === 'plan' ? 'window' : 'grid')
   // Server-l's connection was lost with an earlier backend generation.
   fixture.connections.add(connectionInfo('server-l', 0), connectionOptions)
   let ids = 0
@@ -91,8 +91,8 @@ async function resolveContexts(platform: Platform): Promise<{ labels: string[]; 
   const field = (facts: Partial<InputTarget>): MenuTarget => ({ kind: 'input', element: {} as HTMLElement, readOnly: false, secret: false, hasSelection: true, empty: false, canUndo: true, canRedo: false, ...facts })
   const targets: [string, MenuTarget][] = [
     ['the query editor', { kind: 'editor', tabId: saved.id }], ['a saved query\'s tab', { kind: 'documentTab', tabId: saved.id }], ['an unsaved query\'s tab', { kind: 'documentTab', tabId: unsaved.id }],
-    ['a docked panel\'s tab', { kind: 'dockTab', pane: 'explorer', floating: false, popout: false }], ['a floating panel\'s tab', { kind: 'dockTab', pane: 'results', floating: true, popout: false }],
-    ['a popped-out panel\'s tab', { kind: 'dockTab', pane: 'plan', floating: false, popout: true }],
+    ['a docked panel\'s tab', { kind: 'dockTab', pane: 'explorer', popout: false }],
+    ['a popped-out panel\'s tab', { kind: 'dockTab', pane: 'plan', popout: true }],
     ['a text field with selected text', field({})], ['a read-only text field', field({ readOnly: true })], ['a password field', field({ secret: true })],
     ['an empty text field', field({ empty: true, hasSelection: false, canUndo: false })],
     ['Object Explorer\'s empty area', { kind: 'explorer' }], ['a server', object(server, 'server-a.example')],

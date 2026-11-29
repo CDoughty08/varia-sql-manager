@@ -148,8 +148,7 @@ export type MenuTarget =
   | { readonly kind: 'editor'; readonly tabId: string }
   /** Without a node, the empty area below the servers. */
   | { readonly kind: 'explorer'; readonly node?: ExplorerMenuNode }
-  /** `floating` when the tab is in a floating editor group. */
-  | { readonly kind: 'documentTab'; readonly tabId: string; readonly floating?: boolean }
+  | { readonly kind: 'documentTab'; readonly tabId: string }
   /** A table designer's grid; its commands act on the designer's selected columns. */
   | { readonly kind: 'tableDesigner'; readonly tabId: string }
   /** An Integration Services Operations grid; its commands act on the selected operation. */
@@ -162,9 +161,9 @@ export type MenuTarget =
   | { readonly kind: 'jobActivity'; readonly tabId: string }
   | OutputTarget
   /** A panel's tab or ⋯ button; `popout` when the panel is in a window of its own. */
-  | { readonly kind: 'dockTab'; readonly pane: PaneId; readonly floating: boolean; readonly popout: boolean }
+  | { readonly kind: 'dockTab'; readonly pane: PaneId; readonly popout: boolean }
   /** Object Explorer's header ⋯ button: selected server actions, explorer tools, and panel docking actions. */
-  | { readonly kind: 'explorerTools'; readonly pane: 'explorer'; readonly floating: boolean; readonly popout: boolean; readonly node?: ExplorerMenuNode }
+  | { readonly kind: 'explorerTools'; readonly pane: 'explorer'; readonly popout: boolean; readonly node?: ExplorerMenuNode }
   | SearchHitTarget
   | InputTarget
   /** The results toolbar's ⋯ button (More results tools): its items act on the toolbar's query, as its buttons do. */
@@ -220,12 +219,9 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     outputLiveFilterable: target?.kind === 'output' && !!target.live?.filterable,
     outputLiveRows: target?.kind === 'output' ? target.live?.rows?.kind ?? '' : '',
     pane: target?.kind === 'dockTab' ? target.pane : '',
-    paneFloating: target?.kind === 'dockTab' && target.floating,
     panePopout: target?.kind === 'dockTab' && target.popout,
     explorerToolsLost: target?.kind === 'explorerTools' && !!target.node?.lost,
-    explorerToolsFloating: target?.kind === 'explorerTools' && target.floating,
     explorerToolsPopout: target?.kind === 'explorerTools' && target.popout,
-    documentTabFloating: target?.kind === 'documentTab' && !!target.floating,
     searchHitSchema: target?.kind === 'searchHit' && searchHitNames(target.hit.object).schema !== undefined,
     searchHitBigQuery: target?.kind === 'searchHit' && target.hit.object.project !== undefined
   }
