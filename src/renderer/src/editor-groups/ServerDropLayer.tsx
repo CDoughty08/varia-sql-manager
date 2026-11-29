@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import type { ProviderId } from '../../../shared/providers'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { isElement } from '../core/focus'
 import type { Disposable } from '../core/types'
 import { isBigQueryConnection } from '../services/connection-availability'
 import Icon from '../Icon'
@@ -12,14 +13,14 @@ import EnvironmentTag from '../EnvironmentTag'
 import { explorerTargetDragType, type DropHover, type DropLanding, type DropPlace, type DropRect, type DropVerdict, type ServerDrag, type ServerDropService } from './server-drop'
 
 /** Whether motion is reduced (the Options setting that follows the system, when it is on). */
-const reducedMotion = (): boolean => document.documentElement.classList.contains('varia-reduced-motion')
+const reducedMotion = (doc: Document = document): boolean => doc.documentElement.classList.contains('varia-reduced-motion')
 const rectOf = (element: Element): DropRect => { const box = element.getBoundingClientRect(); return { left: box.left, top: box.top, width: box.width, height: box.height } }
 const pointRect = (event: DragEvent): DropRect => ({ left: event.clientX - 40, top: event.clientY - 12, width: 80, height: 24 })
 
 interface Place { readonly place: DropPlace; readonly tabId?: string; readonly dialect?: ProviderId; readonly element: HTMLElement }
 /** The tab, strip, Cross-Engine dialect pane, or query editor under a drag event inside the editor area. */
 export function placeOf(root: HTMLElement, target: EventTarget | null): Place | undefined {
-  if (!(target instanceof Element) || !root.contains(target)) return undefined
+  if (!isElement(target) || !root.contains(target)) return undefined
   const tab = target.closest<HTMLElement>('.dv-tab')
   if (tab) {
     const tabId = tab.querySelector<HTMLElement>('[data-tab-id]')?.dataset.tabId
@@ -43,6 +44,8 @@ export interface ServerDropBindings {
   insertHeld(event: DragEvent): boolean
   /** Makes the group a strip belongs to the active one, so a new query opens there. */
   activateGroupOf(element: Element): void
+  /** Optional window/group-scoped wrapper when opening a new query onto a strip (routes into popout groups too). */
+  openInGroupOf?(element: Element, run: () => void): void
   reportError(error: unknown): void
 }
 /**
@@ -56,12 +59,16 @@ export function bindServerDrop(root: HTMLElement, service: ServerDropService, bi
     const at = placeOf(root, event.target)
     if (!at) return undefined
     const verdict: DropVerdict = at.place === 'strip' ? service.stripVerdict() : service.verdict(at.tabId, undefined, at.dialect)
-    return { place: at.place, tabId: at.tabId, ...at.dialect ? { dialect: at.dialect } : {}, verdict, insert: at.place === 'editor' && bindings.insertHeld(event), rect: rectOf(at.element), element: at.element }
+    return { place: at.place, tabId: at.tabId, ...at.dialect ? { dialect: at.dialect } : {}, verdict, insert: at.place === 'editor' && bindings.insertHeld(event), rect: rectOf(at.element), ownerDocument: root.ownerDocument, element: at.element }
+  }
+  const clearOwnHover = () => {
+    const active = service.getSnapshot().hover
+    if (!active?.ownerDocument || active.ownerDocument === root.ownerDocument) service.hover(undefined)
   }
   const over = (event: DragEvent) => {
     if (!carried(event)) return
     const at = resolve(event)
-    if (!at) { service.hover(undefined); return }
+    if (!at) { clearOwnHover(); return }
     const { element: _element, ...hover } = at
     service.hover(hover)
     if (at.insert) return
@@ -72,7 +79,7 @@ export function bindServerDrop(root: HTMLElement, service: ServerDropService, bi
   const leave = (event: DragEvent) => {
     if (!carried(event)) return
     const box = root.getBoundingClientRect()
-    if (event.clientX <= box.left || event.clientY <= box.top || event.clientX >= box.right || event.clientY >= box.bottom) service.hover(undefined)
+    if (event.clientX <= box.left || event.clientY <= box.top || event.clientX >= box.right || event.clientY >= box.bottom) clearOwnHover()
   }
   const drop = (event: DragEvent) => {
     const drag = carried(event)
@@ -82,8 +89,12 @@ export function bindServerDrop(root: HTMLElement, service: ServerDropService, bi
     event.stopPropagation()
     event.preventDefault()
     if (!at.verdict.accept) { service.end(); return }
-    if (at.place === 'strip') { bindings.activateGroupOf(at.element); service.openQuery(drag); return }
-    const plate = at.place === 'editor' ? document.querySelector('.server-drop-plate') : null
+    if (at.place === 'strip') {
+      if (bindings.openInGroupOf) bindings.openInGroupOf(at.element, () => service.openQuery(drag))
+      else { bindings.activateGroupOf(at.element); service.openQuery(drag) }
+      return
+    }
+    const plate = at.place === 'editor' ? root.ownerDocument.querySelector('.server-drop-plate') : null
     service.moveQuery(at.tabId!, plate ? rectOf(plate) : pointRect(event), drag, at.dialect).catch(bindings.reportError)
   }
   root.addEventListener('dragover', over, true)
@@ -192,7 +203,7 @@ function Landing({ landing, root, service }: { landing: DropLanding; root: HTMLE
   const tabOf = () => root.querySelector(`[data-tab-id="${CSS.escape(landing.tabId)}"]`)?.closest<HTMLElement>('.dv-tab') ?? undefined
   useLayoutEffect(() => {
     const element = chip.current, tab = tabOf()
-    if (!element || !tab || reducedMotion()) { if (element) element.hidden = true; return }
+    if (!element || !tab || reducedMotion(root.ownerDocument)) { if (element) element.hidden = true; return }
     const to = tab.getBoundingClientRect(), from = landing.from
     const dx = to.left + to.width / 2 - (from.left + from.width / 2), dy = to.top + to.height / 2 - (from.top + from.height / 2)
     // A slight arc: it rises faster than it moves across, shrinking as it goes, and fades as it reaches the tab.
@@ -207,7 +218,7 @@ function Landing({ landing, root, service }: { landing: DropLanding; root: HTMLE
   useEffect(() => {
     if (!landing.arrived) return
     const tab = tabOf()
-    if (!tab || reducedMotion()) { service.finishLanding(landing.seq); return }
+    if (!tab || reducedMotion(root.ownerDocument)) { service.finishLanding(landing.seq); return }
     tab.dataset.serverLanding = ''
     // The swap's last animation (the wash) ends the landing.
     const ended = (event: AnimationEvent) => { if (event.animationName === 'server-drop-wash') service.finishLanding(landing.seq) }
@@ -222,18 +233,23 @@ function Landing({ landing, root, service }: { landing: DropLanding; root: HTMLE
 export default function ServerDropLayer({ root }: { root: HTMLElement | null }) {
   const { serverDrop, documents } = useWorkbench()
   const { drag, hover, landing } = useServiceSnapshot(serverDrop)
-  useTabMarks(root, !!drag, drag ? hover : undefined)
-  if (!root) return null
-  const show = drag && hover && !hover.insert ? hover : undefined
-  const isMultiInsert = !!(hover?.insert && hover.tabId && documents.get(hover.tabId)?.multiMode)
+  const ownHover = hover && (!hover.ownerDocument || hover.ownerDocument === root?.ownerDocument) ? hover : undefined
+  const ownsLanding = !!(landing && root?.querySelector(`[data-tab-id="${CSS.escape(landing.tabId)}"]`))
+  useTabMarks(root, !!drag, drag ? ownHover : undefined)
+  useEffect(() => {
+    if (landing?.arrived && root?.ownerDocument === document && !documents.get(landing.tabId)) serverDrop.finishLanding(landing.seq)
+  }, [landing?.seq, landing?.arrived, landing?.tabId, root, documents, serverDrop])
+  if (!root || !root.ownerDocument.body) return null
+  const show = drag && ownHover && !ownHover.insert ? ownHover : undefined
+  const isMultiInsert = !!(ownHover?.insert && ownHover.tabId && documents.get(ownHover.tabId)?.multiMode)
   return createPortal(<>
     {show && show.place !== 'editor' && <div className="server-drop-anchor" style={{ left: Math.max(4, show.rect.left), top: show.rect.top + show.rect.height + 6 }}><DropCard hover={show} drag={drag!} mode="card" /></div>}
     {show && show.place === 'editor' && <div className="server-drop-overlay" data-refused={!show.verdict.accept || undefined} data-cross-dialect={show.dialect || undefined} style={{ left: show.rect.left, top: show.rect.top, width: show.rect.width, height: show.rect.height }}>
       <DropCard hover={show} drag={drag!} mode="plate" />
     </div>}
-    {drag && hover?.insert && <div className="server-drop-anchor server-drop-insert" style={{ left: hover.rect.left + hover.rect.width / 2, top: hover.rect.top + hover.rect.height - 48 }}>
+    {drag && ownHover?.insert && <div className="server-drop-anchor server-drop-insert" style={{ left: ownHover.rect.left + ownHover.rect.width / 2, top: ownHover.rect.top + ownHover.rect.height - 48 }}>
       <div className="server-drop-card" role="status" aria-label="Server drop">{isMultiInsert ? 'Insert the name at the caret · release the key to add this target instead' : 'Insert the name at the caret · release the key to move the query instead'}</div>
     </div>}
-    {landing && <Landing key={landing.seq} landing={landing} root={root} service={serverDrop} />}
-  </>, document.body)
+    {landing && ownsLanding && <Landing key={landing.seq} landing={landing} root={root} service={serverDrop} />}
+  </>, root.ownerDocument.body)
 }

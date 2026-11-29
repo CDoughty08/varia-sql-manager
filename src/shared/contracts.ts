@@ -1065,7 +1065,7 @@ export interface VariaApi {
   /** Which native menu items are disabled and checked; main validates the ids against its own catalogue. */
   setMenuState(state: MenuState): void
   /** Runs an Electron role (Cut, Zoom In, Reload, …) on the window, for custom menus and the palette. */
-  runRole(role: RendererRole, reloadPins?: ReloadPins): Promise<ApiResult<void>>
+  runRole(role: RendererRole, reloadPins?: ReloadPins, targetWindow?: string): Promise<ApiResult<void>>
   /** Replaces an in-flight Reload Window checkpoint from the outgoing page's synchronous unload handler. */
   refreshReloadPins(capture: () => ReloadPins | undefined): ApiResult<void>
   /** Main's choice of context menus: 'native' (macOS) shows them through `showContextMenu`. */

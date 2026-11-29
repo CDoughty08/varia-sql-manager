@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { domFocusAdapter, focusToReturn, isNode, returnFocusTo } from '../src/renderer/src/core/focus'
+import { domFocusAdapter, focusToReturn, focusWindowOf, isNode, returnFocusTo } from '../src/renderer/src/core/focus'
 import { focusWhenDrawn } from '../src/renderer/src/core/modal'
 import { windows } from '../src/renderer/src/core/windows'
 import { fakeDocument, FakeElement } from './fixtures/elements'
@@ -163,5 +163,41 @@ describe('cross-realm isNode', () => {
     expect(isNode({ nodeType: 1 })).toBe(false)
     const workbench = readFileSync(new URL('../src/renderer/src/core/workbench.ts', import.meta.url), 'utf8')
     expect(workbench).toMatch(/editorContains: target => \{\s+if \(!isNode\(target\)\) return false\s+const element = target\.nodeType === 1/)
+  })
+})
+
+describe('focusWindowOf', () => {
+  it('foregrounds an unfocused or non-active open window and skips active focused or closed ones', () => {
+    const calls: string[] = []
+    const makeView = (name: string, options: { focused?: boolean; closed?: boolean } = {}) => ({
+      closed: options.closed ?? false,
+      focus: () => { calls.push(name) },
+      document: { hasFocus: () => options.focused ?? false }
+    }) as unknown as Window
+    const main = makeView('main', { focused: true })
+    const popout = makeView('popout', { focused: false })
+    const closed = makeView('closed', { closed: true })
+    const registry = { active: () => main }
+
+    focusWindowOf({ ownerDocument: { defaultView: main } } as unknown as Node, registry)
+    expect(calls).toEqual([])
+
+    focusWindowOf({ ownerDocument: { defaultView: popout } } as unknown as Node, registry)
+    expect(calls).toEqual(['popout'])
+
+    focusWindowOf({ ownerDocument: { defaultView: closed } } as unknown as Node, registry)
+    expect(calls).toEqual(['popout'])
+
+    const unfocusedMain = makeView('unfocusedMain', { focused: false })
+    focusWindowOf({ ownerDocument: { defaultView: unfocusedMain } } as unknown as Node, { active: () => unfocusedMain })
+    expect(calls).toEqual(['popout', 'unfocusedMain'])
+
+    focusWindowOf(null, registry)
+    expect(calls).toEqual(['popout', 'unfocusedMain'])
+
+    // Document nodes (nodeType === 9, ownerDocument === null) resolve via defaultView.
+    const popDoc = { nodeType: 9, ownerDocument: null, defaultView: popout } as unknown as Document
+    focusWindowOf(popDoc, registry)
+    expect(calls).toEqual(['popout', 'unfocusedMain', 'popout'])
   })
 })

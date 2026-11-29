@@ -614,3 +614,52 @@ describe('custom documents', () => {
     expect(() => bare.documents.openCustom('tableDesigner', 'x', undefined, 'db')).toThrow('No tableDesigner provider')
   })
 })
+
+describe('cross-window transfer safety (detachDocument)', () => {
+  it('saves and detaches primary and secondary editors so old-window unmount does not overwrite saved view state', () => {
+    const { documents } = documentFixture()
+    const query = documents.openMultiQuery({
+      mode: 'cross',
+      targets: [
+        { targetId: 't-sql', provider: 'sqlserver', database: 'master', enabled: true },
+        { targetId: 't-bq', provider: 'bigquery', database: 'ds', enabled: true }
+      ],
+      sql: 'SELECT 1\nSELECT 2',
+      bigQuerySql: 'SELECT 3\nSELECT 4'
+    })
+    const primary = new TestEditor()
+    const secondary = new TestEditor()
+    const savedPrimary = { viewState: { firstPosition: { lineNumber: 2, column: 3 } } } as never
+    const savedSecondary = { viewState: { firstPosition: { lineNumber: 1, column: 5 } } } as never
+    documents.showIn(primary.asEditor(), query.id)
+    const bindSecondary = documents.bindSecondaryEditor(secondary.asEditor(), query.id)
+    primary.viewState = savedPrimary
+    secondary.viewState = savedSecondary
+
+    // Detach snapshots view states before the old window unmounts.
+    documents.detachDocument(query.id)
+    expect(primary.model).toBeNull()
+    expect(secondary.model).toBeNull()
+    // Simulate stale old-window editor state after detach, then unmount cleanup.
+    primary.viewState = { viewState: { firstPosition: { lineNumber: 1, column: 1 } } } as never
+    secondary.viewState = { viewState: { firstPosition: { lineNumber: 1, column: 1 } } } as never
+    documents.releaseEditor(primary.asEditor())
+    bindSecondary.dispose()
+
+    // Rebinding in the new OS window restores the pre-detach view states, not the stale post-detach ones.
+    const nextPrimary = new TestEditor()
+    const nextSecondary = new TestEditor()
+    documents.showIn(nextPrimary.asEditor(), query.id)
+    documents.bindSecondaryEditor(nextSecondary.asEditor(), query.id)
+    expect(nextPrimary.viewState).toBe(savedPrimary)
+    expect(nextSecondary.viewState).toBe(savedSecondary)
+
+    // A torn-down popout returning null or throwing on saveViewState/setModel never wipes the saved view state.
+    nextPrimary.viewState = null
+    nextPrimary.asEditor().setModel = () => { throw new Error('closed window') }
+    expect(() => documents.detachDocument(query.id)).not.toThrow()
+    const restoredPrimary = new TestEditor()
+    documents.showIn(restoredPrimary.asEditor(), query.id)
+    expect(restoredPrimary.viewState).toBe(savedPrimary)
+  })
+})

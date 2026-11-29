@@ -148,7 +148,8 @@ export type MenuTarget =
   | { readonly kind: 'editor'; readonly tabId: string }
   /** Without a node, the empty area below the servers. */
   | { readonly kind: 'explorer'; readonly node?: ExplorerMenuNode }
-  | { readonly kind: 'documentTab'; readonly tabId: string }
+  /** `popout` when the tab lives in a separate OS query window. */
+  | { readonly kind: 'documentTab'; readonly tabId: string; readonly popout?: boolean }
   /** A table designer's grid; its commands act on the designer's selected columns. */
   | { readonly kind: 'tableDesigner'; readonly tabId: string }
   /** An Integration Services Operations grid; its commands act on the selected operation. */
@@ -222,6 +223,7 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     panePopout: target?.kind === 'dockTab' && target.popout,
     explorerToolsLost: target?.kind === 'explorerTools' && !!target.node?.lost,
     explorerToolsPopout: target?.kind === 'explorerTools' && target.popout,
+    documentTabPopout: target?.kind === 'documentTab' && !!target.popout,
     searchHitSchema: target?.kind === 'searchHit' && searchHitNames(target.hit.object).schema !== undefined,
     searchHitBigQuery: target?.kind === 'searchHit' && target.hit.object.project !== undefined
   }
@@ -324,7 +326,10 @@ export interface MenuTargetOptions {
 const focusable = 'button, [tabindex], input, textarea, [contenteditable]'
 /** Parts of the query editor whose right-click shows no menu: scroll bars, the overview ruler, hovers, suggestions, and the find widget around its inputs. */
 const editorChrome = '.scrollbar, .decorationsOverviewRuler, .contentWidgets, .overflowingContentWidgets, .overlayWidgets'
-const documentCommandEnabled: CommandEnabled = command => typeof document === 'undefined' || document.queryCommandEnabled(command)
+const commandEnabledFor = (element: Element): CommandEnabled => command => {
+  const owner = element.ownerDocument
+  return owner ? owner.queryCommandEnabled(command) : (typeof document === 'undefined' || document.queryCommandEnabled(command))
+}
 const outputViews: ReadonlySet<string> = new Set<OutputView>(['grid', 'messages', 'live'])
 
 /** The text selected inside `element`, or '' when the selection is elsewhere or crosses its edge. */
@@ -393,7 +398,7 @@ export class MenuTargetService {
     return true
   }
   /** Reads a text field's facts again, once it has focus. */
-  refresh(target: MenuTarget): MenuTarget { return target.kind === 'input' ? inputTarget(target.element, this.options.commandEnabled ?? documentCommandEnabled) : target }
+  refresh(target: MenuTarget): MenuTarget { return target.kind === 'input' ? inputTarget(target.element, this.options.commandEnabled ?? commandEnabledFor(target.element)) : target }
 
   targetFor(element: Element | null): TargetHit | null | undefined {
     // A keyboard event's target can be the document itself, which has no menu.
@@ -402,7 +407,7 @@ export class MenuTargetService {
       if (element.closest('.quick-input')) return null
       const field = editableText(element)
       // Outlined while its menu is open: focus is in the menu, and Chromium hides an unfocused field's selection.
-      if (field) return { target: inputTarget(field, this.options.commandEnabled ?? documentCommandEnabled), element: field, focus: field, mark: field }
+      if (field) return { target: inputTarget(field, this.options.commandEnabled ?? commandEnabledFor(field)), element: field, focus: field, mark: field }
       for (let node: Element | null = element; node; node = node.parentElement) {
         const registration = this.providers.get(node)
         if (registration) return this.hit(registration, node, element)

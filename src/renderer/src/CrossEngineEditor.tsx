@@ -3,6 +3,7 @@ import type { editor } from 'monaco-editor'
 import { checkCrossEngineReadOnly, parseCrossEngineSql, type ReadOnlyViolation } from '../../shared/multi-query'
 import type { ProviderId } from '../../shared/providers'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
+import { observeResize, windowOf } from './core/windows'
 import { createQueryEditor, type QueryEditorInstance } from './editor/create-editor'
 import { AreaContext } from './editor-groups/EditorArea'
 import Icon from './Icon'
@@ -136,10 +137,8 @@ export default function CrossEngineEditor({ tabId, visible, primarySlotRef, onAc
       if (width > 0) setContainerWidth(width)
     }
     update()
-    if (typeof ResizeObserver !== 'function') return
-    const observer = new ResizeObserver(update)
-    observer.observe(node)
-    return () => observer.disconnect()
+    const resize = observeResize(node, update)
+    return () => resize.dispose()
   }, [])
 
   // Mount, bind, and dispose the secondary Monaco editor in Split mode.
@@ -266,7 +265,8 @@ export default function CrossEngineEditor({ tabId, visible, primarySlotRef, onAc
         : chips.querySelector<HTMLButtonElement>('.cross-engine-add-btn:not(:disabled)') ?? chips.querySelector<HTMLButtonElement>('.cross-engine-add-btn')
       next?.focus({ preventScroll: true })
     }
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restoreFocus)
+    const view = windowOf(chips)
+    if (typeof view.requestAnimationFrame === 'function') view.requestAnimationFrame(restoreFocus)
     else restoreFocus()
   }
 
@@ -343,9 +343,9 @@ export default function CrossEngineEditor({ tabId, visible, primarySlotRef, onAc
         type="button"
         className={items.length ? 'cross-engine-add-btn' : 'cross-engine-add-btn is-empty'}
         disabled={locked}
-        onClick={() => {
+        onClick={event => {
           onActivate?.()
-          requestMultiTargetPopover(tabId, dialect)
+          requestMultiTargetPopover(tabId, dialect, event.currentTarget.ownerDocument)
         }}>
         {items.length ? '+ Add / Change' : emptyLabel}
       </button>

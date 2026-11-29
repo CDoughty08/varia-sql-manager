@@ -404,7 +404,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       isLive: id => connections.isLive(id),
       setLanguage: (model, language) => switchModelLanguage(monaco, model, language),
       providerChanged: document => notifications.notify(providerSwitchToast(document)) })
-  const editorStatus = new EditorStatusService(callback => { frame(callback) }), inputMode = new InputModeService()
+  const editorStatus = new EditorStatusService(callback => frame(callback)), inputMode = new InputModeService()
   const sqlLanguage = new SqlLanguageService(monaco, api, documents, connections, backend)
   const sqlDiagnostics = new SqlDiagnosticsService(monaco, sqlLanguage, documents, connections,
     { enabled: () => settings.get('textEditor.sql.errorChecking'), subscribe: listener => settings.subscribe(listener) }, backend)
@@ -804,7 +804,16 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     modalContains: element => openModal()?.contains(element) ?? false, style: api.menuStyle, api })
   const keybindings = new KeybindingService({ platform, commands, context, modalOpen, menus,
     keyArgs: command => { const tabId = actsOnTab(command) ? editorGroups.focusedDocument() : undefined; return tabId ? { tabId } : undefined }, // Peek's editor waits for a chord's second key after Ctrl+K as a query's does (folding works there; the bridge's chords do not).
-    editorHasTextFocus: () => documents.activeEditors().some(editor => editor.hasTextFocus()) || (documents.boundEditor?.hasTextFocus() ?? false) || peekEditorHasTextFocus(windows.activeElement()),
+    editorHasTextFocus: () => {
+      const activeDoc = windows.activeDocument()
+      const sameWindow = (editor: { getContainerDomNode?(): HTMLElement }) => {
+        const containerDoc = editor.getContainerDomNode?.()?.ownerDocument
+        return !activeDoc || !containerDoc || containerDoc === activeDoc
+      }
+      return documents.activeEditors().some(editor => editor.hasTextFocus() && sameWindow(editor))
+        || (!!documents.boundEditor && documents.boundEditor.hasTextFocus() && sameWindow(documents.boundEditor))
+        || peekEditorHasTextFocus(windows.activeElement())
+    },
     editorContains: target => {
       if (!isNode(target)) return false
       const element = target.nodeType === 1 ? target as Element : target.parentElement

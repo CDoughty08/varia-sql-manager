@@ -39,7 +39,7 @@ describe('gesture rows', () => {
     const drop = rows.find(row => row.id === 'explorer.dropServerName')!
     expect([drop.label, drop.source, drop.changed, drop.options.map(option => option.label)]).toEqual(['Ctrl+Drag', 'default', false, ['Ctrl', 'Alt', 'Shift', 'Off']])
     const ret = gestureRows(draft(), 'darwin', '').find(row => row.id === 'popout.returnToMain')!
-    expect([ret.label, ret.options.map(option => option.label), ret.keyboard]).toEqual(['⌘ Double-click', ['⌘', '⌥', '⇧', 'None'], ['pane.moveToMainWindow']])
+    expect([ret.label, ret.options.map(option => option.label), ret.keyboard]).toEqual(['⌘ Double-click', ['⌘', '⌥', '⇧', 'None'], ['pane.moveToMainWindow', 'editor.moveToMainWindow']])
     const fit = rows.find(row => row.id === 'grid.fitColumn')!
     expect([fit.source, fit.options, fit.locked, fit.keyboard]).toEqual(['builtin', [], 'Double-clicking a column border fits it, as in SSMS; Fit Column in the grid menu also works from the keyboard.', ['output.fitColumn']])
     const rename = rows.find(row => row.id === 'documentTabs.rename')!

@@ -175,7 +175,7 @@ export const gestureCatalog = {
   'popout.returnToMain': {
     title: 'Move Back into Main Window', description: 'Docks a popout window\'s panel back into the main window.',
     kind: 'pointerCommand', scope: 'popouts', action: 'doubleClick', target: 'a popout tab', modifiers: ['ctrl'],
-    choices: [['ctrl'], ['alt'], ['shift'], []], darwin: { modifiers: ['meta'], choices: [['meta'], ['alt'], ['shift'], []] }, keyboard: ['pane.moveToMainWindow']
+    choices: [['ctrl'], ['alt'], ['shift'], []], darwin: { modifiers: ['meta'], choices: [['meta'], ['alt'], ['shift'], []] }, keyboard: ['pane.moveToMainWindow', 'editor.moveToMainWindow']
   },
   'resultTabs.scroll': {
     title: 'Scroll Result Tabs', description: 'Scrolls the row of result tabs sideways when the pane is too narrow to show them all, in the Tabs layout.',

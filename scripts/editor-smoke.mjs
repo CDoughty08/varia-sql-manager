@@ -845,7 +845,7 @@ try {
   await page.mouse.move(capGuide.x + capGuide.width / 2, capGuide.y + capGuide.height / 2, { steps: 3 })
   await expect(page.locator(part.activeDockingGuideCell)).toHaveAttribute('data-guide-position', 'right')
   await releaseTab()
-  await expect(page.getByText('The query editor shows at most 16 editor groups.', { exact: true })).toBeVisible()
+  await expect(page.getByText('The query editor shows at most 16 editor groups per window.', { exact: true })).toBeVisible()
   await expect(editorGroups(page)).toHaveCount(16)
   expect(failures).toEqual([])
   for (const tab of extra) {
