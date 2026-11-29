@@ -448,13 +448,13 @@
         },
         "widget.shadow": {
           "$ref": "#/definitions/value",
-          "description": "(VS Code) Shadow of dialogs, floating dock groups, and editor widgets. Default $shadow (Dark #00000085, Light #10182824).",
-          "markdownDescription": "(VS Code) Shadow of dialogs, floating dock groups, and editor widgets. Default `$shadow` (Dark `#00000085`, Light `#10182824`)."
+          "description": "(VS Code) Shadow of dialogs and editor widgets. Default $shadow (Dark #00000085, Light #10182824).",
+          "markdownDescription": "(VS Code) Shadow of dialogs and editor widgets. Default `$shadow` (Dark `#00000085`, Light `#10182824`)."
         },
         "widget.border": {
           "$ref": "#/definitions/value",
-          "description": "(VS Code) Border of floating dock groups and widgets. Default @editorWidget.border (Dark #3a404d, Light #d4d8df).",
-          "markdownDescription": "(VS Code) Border of floating dock groups and widgets. Default `@editorWidget.border` (Dark `#3a404d`, Light `#d4d8df`)."
+          "description": "(VS Code) Border of popovers and widgets. Default @editorWidget.border (Dark #3a404d, Light #d4d8df).",
+          "markdownDescription": "(VS Code) Border of popovers and widgets. Default `@editorWidget.border` (Dark `#3a404d`, Light `#d4d8df`)."
         },
         "textPreformat.foreground": {
           "$ref": "#/definitions/value",
@@ -863,8 +863,8 @@
         },
         "editorGroupHeader.tabsBackground": {
           "$ref": "#/definitions/value",
-          "description": "(VS Code) Tab strip of dock groups, including floating groups. Default $chrome (Dark #111317, Light #f7f8fa).",
-          "markdownDescription": "(VS Code) Tab strip of dock groups, including floating groups. Default `$chrome` (Dark `#111317`, Light `#f7f8fa`)."
+          "description": "(VS Code) Tab strip of dock groups. Default $chrome (Dark #111317, Light #f7f8fa).",
+          "markdownDescription": "(VS Code) Tab strip of dock groups. Default `$chrome` (Dark `#111317`, Light `#f7f8fa`)."
         },
         "tab.activeBackground": {
           "$ref": "#/definitions/value",

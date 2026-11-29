@@ -1,4 +1,4 @@
-// Generated from monaco-editor 0.57.0 by tests/monaco-keybindings.test.ts (tests/fixtures/monaco-runtime.ts). Do not edit.
+// Generated from monaco-editor 0.58.0 by tests/monaco-keybindings.test.ts (tests/fixtures/monaco-runtime.ts). Do not edit.
 // Regenerate after a Monaco upgrade or a change to start.tsx's Monaco imports: npx vitest run tests/monaco-keybindings.test.ts -u
 import type { Platform } from './keybindings'
 
@@ -17,7 +17,7 @@ export interface MonacoKeyRule {
   readonly keys: Readonly<Record<Platform, readonly (readonly string[])[]>>
 }
 
-export const monacoKeysVersion = '0.57.0'
+export const monacoKeysVersion = '0.58.0'
 
 /** The rule's `when` clause on `platform`, or undefined when it has none. */
 export function monacoRuleWhen(rule: MonacoKeyRule, platform: Platform): string | undefined {

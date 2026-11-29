@@ -157,6 +157,36 @@ describe('gesture choice text', () => {
     gestures.setModifiers(overrides)
     expect([gestures.matches('grid.addToSelection', { altKey: true }), gestures.matches('grid.addToSelection', { ctrlKey: true }), gestures.label('explorer.peekHover')]).toEqual([true, false, 'Off'])
   })
+  it('preserves legacy removed floating command bindings and gesture overrides verbatim in unknown with zero problems', () => {
+    const legacyBindings = [
+      { command: 'editor.float', key: 'ctrl+alt+f', scope: 'queryEditor' },
+      { command: 'editor.dock', key: 'mod+d', remove: true },
+      { command: 'pane.float', key: 'f8', platform: 'win32' },
+      { command: 'pane.dock', key: 'f9' }
+    ]
+    const raw = {
+      version: 1, scheme: 'default',
+      bindings: [{ command: 'file.new', key: 'mod+n' }, ...legacyBindings],
+      gestures: { 'dock.floatWhileDragging': 'alt', 'dock.dragFloatingTitleBar': 'shift', 'dock.toggleFloat': 'off', 'explorer.peekHover': 'shift' }
+    }
+    const read = readShortcutFile(raw, { gestures: gestureChoiceTexts })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.problems).toEqual([])
+    expect(read.file.bindings).toEqual([{ command: 'file.new', key: 'mod+n' }])
+    expect(read.file.gestures).toEqual({ 'explorer.peekHover': 'shift' })
+    expect(read.file.unknown).toEqual([
+      { gesture: 'dock.floatWhileDragging', choice: 'alt' },
+      { gesture: 'dock.dragFloatingTitleBar', choice: 'shift' },
+      { gesture: 'dock.toggleFloat', choice: 'off' },
+      ...legacyBindings
+    ])
+    // Idempotent on re-read and safe through gestureOverrides.
+    const reread = readShortcutFile(JSON.parse(JSON.stringify(read.file)), { gestures: gestureChoiceTexts })
+    expect(reread.ok && reread.problems).toEqual([])
+    expect(reread.ok && reread.file).toEqual(read.file)
+    expect(gestureOverrides({ 'dock.floatWhileDragging': 'alt', 'dock.dragFloatingTitleBar': 'shift', 'dock.toggleFloat': 'off' }, 'win32')).toEqual(new Map())
+  })
 })
 
 describe('shortcuts service reporting and pushes', () => {

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import ServerDropLayer, { bindServerDrop } from './ServerDropLayer'
-import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type FloatingGroupDragContext, type IDockviewHeaderActionsProps, type IDockviewPanel, type IDockviewPanelHeaderProps, type IDockviewPanelProps, type IWatermarkPanelProps, type SerializedDockview } from 'dockview-react'
+import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type IDockviewHeaderActionsProps, type IDockviewPanel, type IDockviewPanelHeaderProps, type IDockviewPanelProps, type IWatermarkPanelProps, type SerializedDockview } from 'dockview-react'
 import { captureEditorGroups, editorGroupLimits, restoreEditorGroups, type EditorGroupsLayout, type EditorTabRows } from '../../../shared/editor-groups'
 import { environmentPreset, environmentTag } from '../../../shared/environments'
 import { connectionPresets } from '../../../shared/theme/connection-colors'
@@ -10,11 +10,11 @@ import type { ThemeType } from '../../../shared/theme/types'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import type { Workbench } from '../core/workbench'
 import { focusWhenDrawn } from '../core/modal'
+import { nextFrame } from '../core/frame'
 import { useCommandEnabled, useKeybindingLabel } from '../core/useCommand'
 import { withKey } from '../query-context'
 import { documentInfo, documentKind, isCustomKind, isQueryDocument, isTextDocument, type QueryTab } from '../documents'
 import { DockingGuides } from '../docking-guides'
-import { plainShiftPress } from './shift-press'
 import TabShelves from './TabShelves'
 import { createQueryEditor, type QueryEditorInstance } from '../editor/create-editor'
 import EnvironmentTag from '../EnvironmentTag'
@@ -58,7 +58,7 @@ import { multiTargetTriggerSummary, resolveMultiTargets } from '../MultiTargetPo
  * The query editor panel's editor groups (docs/editor-groups.md): a Dockview of its own inside the workbench's editor
  * panel, one panel per open document. Each group has its own tab strip and one Monaco editor, which moves into whichever
  * text document the group shows; DocumentService keeps the documents and their models. Tabs drag along a strip, into
- * another group, onto a group's side to split it (the compass shows where); Float Editor floats one over the editor area.
+ * another group, or onto a group's side to split it (the compass shows where).
  */
 
 /** One editor group's Monaco editor and the element it lives in, which moves into the text document the group shows. */
@@ -79,9 +79,6 @@ const purplePresetColor = connectionPresets.find(preset => preset.name === 'purp
 
 const panelOptions = (id: string, title: string) => ({ id, contentComponent: 'document', tabComponent: 'document', title, renderer: 'onlyWhenVisible' as const })
 const addOptions = (id: string, title: string) => ({ id, component: 'document', tabComponent: 'document', title, renderer: 'onlyWhenVisible' as const })
-// As the workbench's floating panels: a floating group may hang past the editor area's edges, keeping its titlebar to grab.
-const floatingBounds = { minimumWidthWithinViewport: 120, minimumHeightWithinViewport: 60 }
-const keepTitlebar = ({ proposed }: FloatingGroupDragContext) => ({ top: Math.max(0, proposed.top), left: proposed.left })
 const areaThemes = {
   dark: { ...themeDark, name: 'varia-dark-groups', className: 'dockview-theme-dark varia-dock editor-groups' },
   light: { ...themeLight, name: 'varia-light-groups', className: 'dockview-theme-light varia-dock editor-groups' }
@@ -94,18 +91,13 @@ export function tabTooltip(tab: QueryTab): string {
 Last connected to ${tab.lastServer}` : ''}`
 }
 
-/** The groups in order, the grid's then the floating ones, from Dockview's layout. */
+/** The groups in order from Dockview's layout. */
 export function groupsOf(json: SerializedDockview): EditorGroupInfo[] {
   const groups: EditorGroupInfo[] = []
   type Node = SerializedDockview['grid']['root']
-  const leaf = (data: { id: string; views: string[]; activeView?: string }, floating: boolean) => { groups.push({ id: data.id, documents: [...data.views], ...data.activeView ? { active: data.activeView } : {}, floating }) }
-  const walk = (node: Node, floating: boolean) => { if (node.type === 'leaf') leaf(node.data as { id: string; views: string[]; activeView?: string }, floating); else (node.data as Node[]).forEach(child => walk(child, floating)) }
-  walk(json.grid.root, false)
-  for (const item of json.floatingGroups ?? []) {
-    const value = item as { data?: { id: string; views: string[]; activeView?: string }; grid?: SerializedDockview['grid'] }
-    if (value.data) leaf(value.data, true)
-    else if (value.grid) walk(value.grid.root, true)
-  }
+  const leaf = (data: { id: string; views: string[]; activeView?: string }) => { groups.push({ id: data.id, documents: [...data.views], ...data.activeView ? { active: data.activeView } : {} }) }
+  const walk = (node: Node) => { if (node.type === 'leaf') leaf(node.data as { id: string; views: string[]; activeView?: string }); else (node.data as Node[]).forEach(walk) }
+  walk(json.grid.root)
   return groups
 }
 
@@ -217,7 +209,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   // Selected in its group: the group shows it.
   const [selected, setSelected] = useState(api.isVisible)
   useEffect(() => { setSelected(api.isVisible); const visibility = api.onDidVisibilityChange(event => setSelected(event.isVisible)); return () => visibility.dispose() }, [api])
-  const menuTarget = useMenuTarget<HTMLDivElement>(() => workbench.documents.get(id) ? { kind: 'documentTab', tabId: id, floating: api.location.type === 'floating' } : null)
+  const menuTarget = useMenuTarget<HTMLDivElement>(() => workbench.documents.get(id) ? { kind: 'documentTab', tabId: id } : null)
   const ref = useCallback((node: HTMLDivElement | null) => { element.current = node; menuTarget(node) }, [menuTarget])
   // Dockview's tab element is the tab (role, name, selection, roving focus): F2 renames while it has focus, and screen
   // readers hear its environment.
@@ -326,7 +318,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
     </div>
     {/* Pinned tabs come first in their group (EditorAreaController.keepPinsFirst); focus stays on the tab as it moves. */}
     {isTextDocument(tab) && <button type="button" className="tab-pin" tabIndex={-1} aria-label={pin} title={pin} disabled={busy || workbench.documents.isFilling(id)}
-      onClick={() => { if (workbench.documents.setPinned(id, !tab.pinned)) requestAnimationFrame(() => document.querySelector<HTMLElement>(`.editor-groups .dv-tab [data-tab-id="${CSS.escape(id)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus()) }}>
+      onClick={() => { if (workbench.documents.setPinned(id, !tab.pinned)) focusWhenDrawn(nextFrame, () => document.querySelector<HTMLElement>(`.editor-groups .dv-tab [data-tab-id="${CSS.escape(id)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus(), { preserveUserInput: true }) }}>
       <Icon name={tab.pinned ? 'pinned' : 'pin'} />
     </button>}
     <button type="button" className="tab-close" tabIndex={-1} aria-label={`Close ${tab.name}`} title={running ? `Close ${tab.name} (its query is executing)` : `Close ${tab.name}`} disabled={busy}
@@ -359,17 +351,11 @@ function GroupActions({ group, containerApi }: IDockviewHeaderActionsProps) {
 }
 
 function EmptyEditor({ group }: IWatermarkPanelProps) {
-  const { commands, documents } = useWorkbench(), restored = useContext(RestoredContext)
-  const open = useServiceSelector(documents, snapshot => snapshot.documents.length > 0)
+  const { commands } = useWorkbench(), restored = useContext(RestoredContext)
   if (!restored) return null
   const newQuery = { label: 'New query', run: () => void commands.execute('file.new', undefined, 'toolbar') }
   // With no group there is no header: the editor panel's ⋯ menu stays at the top right; an empty group has its own.
-  // When every query floats (the grid's last tab dragged onto a floating group or released away from the guides, or a
-  // layout restored that way), the grid keeps an empty group (`keepGrid`), which says the queries float.
-  const state = open
-    ? <EmptyState className="workspace-empty" icon="file-code" title="All open queries float" detail="Dock one to bring it back here, or drag its tab into this area."
-      actions={[{ label: 'Dock query', run: () => void commands.execute('editor.dock', undefined, 'toolbar'), primary: true }, newQuery]} />
-    : <EmptyState className="workspace-empty" icon="file-code" title="No open queries" actions={[{ ...newQuery, primary: true }, { label: 'Open SQL file', run: () => void commands.execute('file.open', undefined, 'toolbar') }]} />
+  const state = <EmptyState className="workspace-empty" icon="file-code" title="No open queries" actions={[{ ...newQuery, primary: true }, { label: 'Open SQL file', run: () => void commands.execute('file.open', undefined, 'toolbar') }]} />
   return <div className="editor-empty">{!group && <div className="editor-group-actions"><PaneMenuButton pane="editor" /></div>}{state}</div>
 }
 
@@ -389,9 +375,8 @@ export default function EditorArea() {
   return <div className="editor-groups-root" ref={root}>
     <AreaContext.Provider value={area}><RestoredContext.Provider value={restored}>
       <DockviewReact className="editor-groups-dock" theme={areaThemes[themeType]} components={components} tabComponents={tabComponents} defaultTabComponent={DocumentTab}
-        disableTabsOverflowList scrollbars="native"
-        rightHeaderActionsComponent={GroupActions} watermarkComponent={EmptyEditor} defaultRenderer="onlyWhenVisible" floatingGroupBounds={floatingBounds}
-        transformFloatingGroupDrag={keepTitlebar} floatingGroupDragHandle="titlebar" dndStrategy="pointer" onReady={onReady} />
+        disableTabsOverflowList disableFloatingGroups scrollbars="native"
+        rightHeaderActionsComponent={GroupActions} watermarkComponent={EmptyEditor} defaultRenderer="onlyWhenVisible" dndStrategy="pointer" onReady={onReady} />
     </RestoredContext.Provider></AreaContext.Provider>
     <ServerDropLayer root={rootElement} />
   </div>
@@ -408,7 +393,7 @@ function nameGroupRegions(root: HTMLElement): { refresh(): void; dispose(): void
   }
   const refresh = () => root.querySelectorAll('.dv-groupview[role="region"]').forEach(name)
   refresh()
-  // Dockview labels a group as its shown tab changes. A group that arrives already labelled (a floating group, groups a
+  // Dockview labels a group as its shown tab changes. A group that arrives already labelled (groups a
   // restore rebuilds) is named by `refresh`, which the controller runs on every layout change: watching added nodes
   // would also watch every line Monaco draws.
   const observer = new MutationObserver(records => { for (const record of records) if (record.target instanceof Element) name(record.target) })
@@ -459,7 +444,7 @@ function chooseFocusedTabs(root: HTMLElement, choose: (id: string) => void): { d
 /**
  * Keeps the editor area's Dockview and DocumentService in step: a document opened anywhere gets a panel in the active
  * group, a closed one loses its panel, and the active document is the active group's shown panel. Dockview's changes
- * (a tab chosen, dragged, split or floated) go back as the active document and the documents' order, group by group.
+ * (a tab chosen, dragged or split) go back as the active document and the documents' order, group by group.
  */
 class EditorAreaController implements Area, EditorGroupHost {
   private api?: DockviewApi
@@ -476,7 +461,6 @@ class EditorAreaController implements Area, EditorGroupHost {
    */
   private focusInArea = true
   private regions?: { refresh(): void }
-  private keepingGrid = false
   private sortingPins = false
   private status?: { editor: QueryEditorInstance['instance']; binding: { dispose(): void } }
   constructor(private readonly workbench: Workbench) {}
@@ -494,11 +478,11 @@ class EditorAreaController implements Area, EditorGroupHost {
     }
     root.addEventListener('dblclick', newQuery)
     const { documents, editorGroups } = this.workbench
-    const guides = new DockingGuides(api, root, () => {}, error => this.workbench.commands.reportError(error instanceof Error ? error.message : 'The editor could not move.'), this.workbench.gestures)
+    const guides = new DockingGuides(api, root, error => this.workbench.commands.reportError(error instanceof Error ? error.message : 'The editor could not move.'))
     api.updateOptions({ dropPositionResolver: guides })
     this.disposables.push(guides, { dispose: () => root.removeEventListener('dblclick', newQuery) },
       api.onDidActivePanelChange(event => { if (!this.reconciling && event.panel && documents.getSnapshot().activeId !== event.panel.id) documents.activate(event.panel.id); this.followStatus() }),
-      api.onDidLayoutChange(() => { this.keepGrid(); this.keepPinsFirst(); this.publish() }),
+      api.onDidLayoutChange(() => { this.keepPinsFirst(); this.publish() }),
       api.onDidRemoveGroup(group => { this.dropEditor(group.id); if (!this.restoringLayout) editorGroups.forgetTabRows(group.id) }),
       // A group past the cap (a drop that would split once more) goes back: its documents join the active group.
       api.onDidAddGroup(group => { if (api.groups.length > editorGroupLimits.groups) queueMicrotask(() => this.mergeInto(group)) }),
@@ -508,10 +492,6 @@ class EditorAreaController implements Area, EditorGroupHost {
       this.regions = nameGroupRegions(root),
       followFocus(root, inside => { this.focusInArea = inside; if (!inside) documents.dropPendingFocus() }),
       chooseFocusedTabs(root, id => { if (documents.getSnapshot().activeId !== id) api.getPanel(id)?.api.setActive() }),
-      plainShiftPress(root, {
-        docked: element => api.groups.find(group => group.element.contains(element))?.api.location.type === 'grid',
-        choose: id => api.getPanel(id)?.api.setActive()
-      }),
       bindServerDrop(root, this.workbench.serverDrop, {
         insertHeld: event => this.workbench.gestures.matches('explorer.dropServerName', event),
         activateGroupOf: element => api.groups.find(group => group.element.contains(element))?.api.setActive(),
@@ -581,31 +561,6 @@ class EditorAreaController implements Area, EditorGroupHost {
   private guard(panel: IDockviewPanel): void {
     const id = panel.id
     Object.defineProperty(panel.api, 'close', { configurable: true, value: () => { void this.workbench.commands.execute('file.close', { tabId: id }, 'keybinding') } })
-  }
-  /**
-   * The grid keeps a group: when every document floats (its last tab dragged into a float or off the guides), an empty
-   * one stays behind the floating groups, whose watermark says they float; it goes once another grid group shows a
-   * document, or once no document is left (the area's own empty state). With no room under the cap for it, a floating
-   * group docks instead.
-   */
-  private keepGrid(): void {
-    const api = this.api
-    if (!api || this.disposed || this.keepingGrid) return
-    const grid = api.groups.filter(group => group.api.location.type === 'grid')
-    this.keepingGrid = true
-    try {
-      if (!api.groups.some(group => group.panels.length)) for (const group of grid) api.removeGroup(group)
-      else if (!grid.length) {
-        const active = api.activeGroup ?? api.groups[0]
-        if (api.groups.length >= editorGroupLimits.groups) {
-          active.api.moveTo({ position: 'right' })
-          this.workbench.commands.reportWarning(`The query editor shows at most ${editorGroupLimits.groups} editor groups.`)
-        } else {
-          api.addGroup({ direction: 'right' })
-          active.api.setActive()
-        }
-      } else if (grid.some(group => group.panels.length)) for (const group of grid) if (!group.panels.length) api.removeGroup(group)
-    } finally { this.keepingGrid = false }
   }
   /** The groups for EditorGroupService, and the documents' order to match them. */
   private publish(): void {
@@ -693,10 +648,10 @@ class EditorAreaController implements Area, EditorGroupHost {
   }
   private focusLater(): void {
     const target = document.activeElement
-    focusWhenDrawn(requestAnimationFrame, () => {
+    focusWhenDrawn(nextFrame, () => {
       const active = document.activeElement
       if (!active || active === document.body || active === target) this.workbench.documents.focusActive()
-    })
+    }, { preserveUserInput: true })
   }
   // EditorGroupHost: the moves commands ask for.
   move(id: string, to: EditorMove): void {
@@ -705,16 +660,9 @@ class EditorAreaController implements Area, EditorGroupHost {
     if ('group' in to) {
       const group = this.groupById(to.group)
       if (group) panel.api.moveTo({ group, position: 'center', ...to.index !== undefined ? { index: to.index } : {} })
-    } else if ('split' in to) {
+    } else {
       const group = this.groupById(to.beside)
       if (group) panel.api.moveTo({ group, position: to.split === 'down' ? 'bottom' : to.split === 'up' ? 'top' : to.split })
-    } else if ('float' in to) {
-      const box = this.api!.width, height = this.api!.height
-      api.addFloatingGroup(panel, { x: Math.max(0, Math.round(box / 2 - 260)), y: Math.max(0, Math.round(height / 2 - 180)), width: Math.min(520, box), height: Math.min(360, height) })
-    } else {
-      const grid = api.groups.find(group => group.api.location.type === 'grid' && group !== panel.group)
-      if (grid) panel.api.moveTo({ group: grid, position: 'center' })
-      else panel.group.api.moveTo({ position: 'right' })
     }
     // The moved document stays the one shown, in its new group, and keeps the keyboard, as VS Code's moves do.
     api.getPanel(id)?.api.setActive()

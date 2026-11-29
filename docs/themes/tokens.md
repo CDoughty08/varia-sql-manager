@@ -94,8 +94,8 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `infoForeground` | Varia | `$info` | `#8f9cff` | `#4453d0` | Information text. |
 | `focusBorder` | VS Code | `$focus` | `#8f9cff` | `#4453d0` | Focus ring around the focused control. |
 | `icon.foreground` | VS Code | `$icon` | `#a3a9b5` | `#4d5461` | Default glyph color. |
-| `widget.shadow` | VS Code | `$shadow` | `#00000085` | `#10182824` | Shadow of dialogs, floating dock groups, and editor widgets. |
-| `widget.border` | VS Code | `@editorWidget.border` | `#3a404d` | `#d4d8df` | Border of floating dock groups and widgets. |
+| `widget.shadow` | VS Code | `$shadow` | `#00000085` | `#10182824` | Shadow of dialogs and editor widgets. |
+| `widget.border` | VS Code | `@editorWidget.border` | `#3a404d` | `#d4d8df` | Border of popovers and widgets. |
 | `textPreformat.foreground` | VS Code | `$textSecondary` | `#bcc1cb` | `#3a404b` | Preformatted text in the editor. |
 | `sash.hoverBorder` | VS Code | `$focus` | `#8f9cff` | `#4453d0` | Dock splitter while it is hovered or dragged. |
 | `scrollbarSlider.background` | VS Code | `$textMuted/40` | `#9298a466` | `#5c637066` | Scrollbar thumb. |
@@ -197,7 +197,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 
 | Key | Source | Default | Varia Dark | Varia Light | Description |
 | --- | --- | --- | --- | --- | --- |
-| `editorGroupHeader.tabsBackground` | VS Code | `$chrome` | `#111317` | `#f7f8fa` | Tab strip of dock groups, including floating groups. |
+| `editorGroupHeader.tabsBackground` | VS Code | `$chrome` | `#111317` | `#f7f8fa` | Tab strip of dock groups. |
 | `tab.activeBackground` | VS Code | `$canvas` | `#16181d` | `#ffffff` | Visible tab of the focused dock group. |
 | `tab.inactiveBackground` | VS Code | `@editorGroupHeader.tabsBackground` | `#111317` | `#f7f8fa` | Hidden tabs of the focused dock group. |
 | `tab.unfocusedActiveBackground` | VS Code | `$canvas` | `#16181d` | `#ffffff` | Visible tab of an unfocused dock group. |

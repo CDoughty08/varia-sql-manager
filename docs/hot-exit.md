@@ -28,8 +28,9 @@ default. While off, pinned tabs still reopen, and a close asks about unsaved cha
 
 - Every text tab (queries, and XML, JSON and plan values opened from results) in strip order, with which are pinned
   (first in their group) and which is active.
-- The editor groups of the kept tabs (docs/editor-groups.md, *Persistence*): splits, sizes, floating groups, each group's
-  shown tab and requested pinned and unpinned stack heights. A single docked group is kept when its stack heights differ
+- The editor groups of the kept tabs (docs/editor-groups.md, *Persistence*): splits, sizes, each group's
+  shown tab and requested pinned and unpinned stack heights (legacy floating groups in a pre-upgrade session fold into the
+  grid on load). A single group is kept when its stack heights differ
   from the default one row.
 - Untitled or unsaved tabs keep their text and unsaved state. A file-backed query recovered after deleting all its text still needs saving. A clean tab with a file keeps only the path and rereads it
   (a missing file is named in a notice). An unsaved tab whose file is gone reopens with its text, without the file.

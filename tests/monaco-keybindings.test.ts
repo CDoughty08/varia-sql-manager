@@ -179,7 +179,7 @@ describe('Monaco keybinding drift', () => {
 })
 
 /**
- * Lane H (remapping Monaco's own keys) rests on these: Monaco 0.57's public `editor.addKeybindingRules` adds rules at
+ * Lane H (remapping Monaco's own keys) rests on these: Monaco 0.58's public `editor.addKeybindingRules` adds rules at
  * runtime, its Disposable takes exactly them away again, and a `-command` rule unbinds a default. Each check resolves
  * keys through Monaco's real StandaloneKeybindingService, as a key press in the editor would.
  */

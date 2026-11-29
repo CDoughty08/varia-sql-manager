@@ -34,7 +34,7 @@ export class GestureService extends SnapshotStore<number> {
   /**
    * Replaces the user's choices (null turns a modifier gesture off); ids left out return to their defaults. A locked
    * gesture, or a choice it does not offer on this platform, keeps its default. Takes the shortcuts file's `gestures`
-   * as stored (`{ "dock.floatWhileDragging": "alt" }`) or choices already read.
+   * as stored (`{ "explorer.peekHover": "alt" }`) or choices already read.
    */
   setModifiers(choices: ReadonlyMap<GestureId, GestureChoice> | Readonly<Record<string, string>>): void {
     const read = choices instanceof Map ? choices as ReadonlyMap<GestureId, GestureChoice> : gestureOverrides(choices as Readonly<Record<string, string>>, this.platform)
@@ -61,12 +61,8 @@ export class GestureService extends SnapshotStore<number> {
   phrase(id: GestureId): string { const modifiers = this.modifiers(id); return modifiers ? gesturePhrase(gestureDescriptor(id).action, modifiers, this.platform) : 'off' }
 }
 
-/**
- * A panel tab's tooltip, with the gestures' modifiers as they are now: `Drag to dock; Ctrl-drag to float; Ctrl-double-click
- * to toggle docking`. Float while dragging, turned off, drops out.
- */
-export const paneTabTitle = (gestures: GestureService): string =>
-  ['Drag to dock', gestures.modifiers('dock.floatWhileDragging') && `${gestures.phrase('dock.floatWhileDragging')} to float`, `${gestures.phrase('dock.toggleFloat')} to toggle docking`].filter(Boolean).join('; ')
+/** A panel tab's tooltip. */
+export const paneTabTitle = (): string => 'Drag to dock'
 /** A popout tab's tooltip, with Move Back into Main Window's gesture as it is now. */
 export const popoutTabTitle = (gestures: GestureService): string => `Drag onto the main window to dock it there; ${gestures.phrase('popout.returnToMain')} to move it back`
 

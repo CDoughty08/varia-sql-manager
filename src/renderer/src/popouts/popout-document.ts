@@ -12,7 +12,7 @@ export interface PopoutDocument {
 
 /** Root attributes the popout keeps for itself: its own window's focus. */
 const ownAttributes: ReadonlySet<string> = new Set(['data-window-focus'])
-const styleSelector = 'style, link[rel="stylesheet"]'
+const styleSelector = 'style:not([data-monaco-style]), link[rel="stylesheet"]'
 
 export function preparePopoutDocument(child: Window, main: Document, title: string): PopoutDocument {
   const doc = child.document

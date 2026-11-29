@@ -1,8 +1,12 @@
+// @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
+import { createDockview, type IContentRenderer } from 'dockview-react'
 import { LayoutStore } from '../src/main/layout-store'
 import { canPopOut, dockReference, emptyLayoutState, hidesHeader, layoutFile, outputIndex, paneIds, paneTitles, parseLayoutFile, parseLayoutState, parseWorkspaceLayout, withoutHeaderState, type PaneId, type WorkspaceLayout } from '../src/shared/layouts'
+
+const dockviewCleanups: (() => void)[] = []
 
 function fixture(): WorkspaceLayout {
   const legacyPanes = paneIds.filter(id => id !== 'statistics')
@@ -25,7 +29,11 @@ function legacy(output: Record<string, unknown> = { type: 'leaf', size: 280, dat
 }
 let directory: string
 beforeEach(async () => { await mkdir('artifacts', { recursive: true }); directory = await mkdtemp(join(resolve('artifacts'), 'layout-test-')) })
-afterEach(async () => { expect(directory.startsWith(resolve('artifacts') + sep)).toBe(true); await rm(directory, { recursive: true, force: true }) })
+afterEach(async () => {
+  dockviewCleanups.splice(0).forEach(cleanup => cleanup())
+  expect(directory.startsWith(resolve('artifacts') + sep)).toBe(true)
+  await rm(directory, { recursive: true, force: true })
+})
 
 describe('workspace layout validation', () => {
   it('restores the optional statistics pane and leaves older layouts without it valid', () => {
@@ -36,14 +44,12 @@ describe('workspace layout validation', () => {
     expect(parseLayoutFile(layoutFile(layout)).panels.statistics.title).toBe('Client Statistics')
     expect(canPopOut('statistics')).toBe(true)
   })
-  it('round trips geometry, tab groups, and floating panels', () => {
+  it('round trips geometry and tab groups', () => {
     const layout = fixture()
     const root = layout.grid.root.data as { type: string; data: { id: string; views: string[]; activeView: string } }[]
-    root.pop()
-    layout.floatingGroups = [{ data: { id: 'floating', views: ['plan'], activeView: 'plan' }, position: { left: -300, top: 20, width: 400, height: 260 } }]
+    const popped = root.pop()!
+    root[2].data.views.push(...popped.data.views)
     expect(parseLayoutFile(layoutFile(layout))).toEqual(layout)
-    layout.floatingGroups[0].position.height = 90
-    expect(parseWorkspaceLayout(layout).floatingGroups?.[0].position.height).toBe(90)
   })
   it('accepts the React tab renderer and omits undefined optional runtime fields', () => {
     const layout = fixture()
@@ -63,6 +69,14 @@ describe('workspace layout validation', () => {
     expect(parseWorkspaceLayout(hidden).panels.editor.maximumWidth).toBeUndefined()
     const empty = fixture(); empty.panels = {}; empty.grid.root.data = []; delete empty.activeGroup
     expect(parseLayoutFile(layoutFile(empty)).panels).toEqual({})
+    // Normal layouts without floatingGroups preserve omitted root.size and explicit zero sizes without rewriting them.
+    const untouched = parseWorkspaceLayout({
+      grid: { width: 1440, height: 800, orientation: 'HORIZONTAL', root: { type: 'branch', data: [{ type: 'leaf', size: 0, data: { id: 'g1', views: ['editor'], activeView: 'editor' } }] } },
+      panels: { editor: { id: 'editor', contentComponent: 'workbench', renderer: 'always' } },
+      activeGroup: 'g1'
+    })
+    expect(untouched.grid.root).not.toHaveProperty('size')
+    expect((untouched.grid.root as { data: { size?: number }[] }).data[0].size).toBe(0)
   })
   it('rejects inconsistent, duplicated, or unknown panels and dangling groups', () => {
     const missing = fixture(); delete (missing.panels as Partial<typeof missing.panels>).plan
@@ -163,21 +177,29 @@ describe('version 1 layouts', () => {
     delete (closed.panels as Partial<ReturnType<typeof legacy>['panels']>).output
     expect(Object.keys(parseLayoutFile({ kind: 'varia-workspace-layout', version: 1, layout: closed }).panels)).toEqual(['explorer', 'editor'])
   })
-  it('migrate floating groups, imported files, and preferences read by the store, which then writes version 3', async () => {
+  it('folds legacy floating groups in version 1 imported files and preferences read by the store, which then writes version 3 without floatingGroups', async () => {
     const floating = legacy({ type: 'leaf', size: 280, data: { id: '3', views: ['editor'], activeView: 'editor' } }) as Record<string, unknown>
     const branch = ((floating.grid as { root: { data: { data: unknown[] }[] } }).root.data[1])
     branch.data = [{ type: 'leaf', size: 520, data: { id: '2', views: ['editor'], activeView: 'editor' } }]
     floating.floatingGroups = [{ data: { id: '4', views: ['output'], activeView: 'output' }, position: { right: -200, bottom: 10, width: 500, height: 300 } }]
     const imported = parseLayoutFile({ kind: 'varia-workspace-layout', version: 1, layout: floating })
-    expect(imported.floatingGroups?.[0]).toEqual({ data: { id: '4', views: ['results', 'messages', 'plan'], activeView: 'results' }, position: { right: -200, bottom: 10, width: 500, height: 300 } })
+    expect(imported).not.toHaveProperty('floatingGroups')
+    const folded = (imported.grid.root as unknown as { data: { type: string; size?: number; data: Record<string, unknown> }[] }).data.find(item => item.data.id === '4')!
+    expect(folded.type).toBe('leaf')
+    expect(folded.data).toEqual({ id: '4', views: ['results', 'messages', 'plan'], activeView: 'results' })
+    expect(Number.isFinite(folded.size) && folded.size! > 0).toBe(true)
     expect(layoutFile(imported).version).toBe(3)
     const path = join(directory, 'preferences.json')
-    await writeFile(path, JSON.stringify({ version: 1, current: legacy(), saved: [] }))
+    await writeFile(path, JSON.stringify({ version: 1, current: floating, saved: [] }))
     const store = new LayoutStore(path), loaded = await store.load()
     expect(loaded.warning).toBeUndefined()
+    expect((await readdir(directory)).some(name => name.includes('.invalid-'))).toBe(false)
+    expect(loaded.state.current).not.toHaveProperty('floatingGroups')
     expect(Object.keys(loaded.state.current!.panels)).toEqual(['explorer', 'editor', 'results', 'messages', 'plan'])
     await store.save(loaded.state)
-    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ version: 3, current: { panels: { results: { id: 'results' } } } })
+    const persisted = JSON.parse(await readFile(path, 'utf8'))
+    expect(persisted).toMatchObject({ version: 3, current: { panels: { results: { id: 'results' } } } })
+    expect(persisted.current).not.toHaveProperty('floatingGroups')
   })
   it('reject version 2 panels in a version 1 layout, and quarantine a preferences file holding one', async () => {
     expect(() => parseLayoutState({ version: 1, current: fixture(), saved: [] })).toThrow('unknown panel')
@@ -203,35 +225,235 @@ describe('output panel order', () => {
 
 describe('dock headers', () => {
   it('hide only for a docked group with one panel or only output panels, unless panel tabs are shown', () => {
-    expect([hidesHeader({ location: 'grid', panels: ['editor'] }, false), hidesHeader({ location: 'grid', panels: ['editor', 'explorer'] }, false), hidesHeader({ location: 'floating', panels: ['editor'] }, false),
-      hidesHeader({ location: 'popout', panels: ['editor'] }, false), hidesHeader({ location: 'grid', panels: ['editor'] }, true)]).toEqual([true, false, false, false, false])
+    expect([hidesHeader({ location: 'grid', panels: ['editor'] }, false), hidesHeader({ location: 'grid', panels: ['editor', 'explorer'] }, false),
+      hidesHeader({ location: 'popout', panels: ['editor'] }, false), hidesHeader({ location: 'grid', panels: ['editor'] }, true)]).toEqual([true, false, false, false])
     // The output panels' toolbars tab between them, so their group needs no dock tabs; tabbed with another panel it does.
     expect([hidesHeader({ location: 'grid', panels: ['results', 'messages', 'plan'] }, false), hidesHeader({ location: 'grid', panels: ['messages', 'plan'] }, false),
-      hidesHeader({ location: 'grid', panels: ['results', 'explorer'] }, false), hidesHeader({ location: 'floating', panels: ['results', 'messages'] }, false),
-      hidesHeader({ location: 'grid', panels: ['results', 'messages', 'plan'] }, true), hidesHeader({ location: 'grid', panels: [] }, false)]).toEqual([true, true, false, false, false, false])
+      hidesHeader({ location: 'grid', panels: ['results', 'explorer'] }, false),
+      hidesHeader({ location: 'grid', panels: ['results', 'messages', 'plan'] }, true), hidesHeader({ location: 'grid', panels: [] }, false)]).toEqual([true, true, false, false, false])
   })
-  it('dock a panel beside a docked panel, never inside a floating window, or at the grid\'s edge when none is docked', () => {
+  it('dock a panel beside a docked panel, never inside a popout window, or at the grid\'s edge when none is docked', () => {
     const at = (id: PaneId, panels: [string, string][]) => dockReference(id, panels.map(([panel, location]) => ({ id: panel, location })))?.id
     expect(at('results', [['explorer', 'grid'], ['editor', 'grid'], ['results', 'grid']])).toBe('editor')
     expect(at('editor', [['explorer', 'grid'], ['editor', 'grid'], ['results', 'grid']])).toBe('explorer')
-    // The preferred panel floats: another docked one stands in for it.
-    expect(at('editor', [['explorer', 'floating'], ['editor', 'grid'], ['results', 'grid']])).toBe('results')
-    expect(at('results', [['explorer', 'grid'], ['editor', 'floating'], ['results', 'grid']])).toBe('explorer')
-    expect(at('explorer', [['explorer', 'floating'], ['editor', 'popout'], ['results', 'grid']])).toBe('results')
-    expect(at('editor', [['explorer', 'floating'], ['editor', 'grid']])).toBeUndefined()
-    expect(at('editor', [['explorer', 'floating'], ['editor', 'floating'], ['results', 'floating']])).toBeUndefined()
+    // The preferred panel is popped out: another docked one stands in for it.
+    expect(at('editor', [['explorer', 'popout'], ['editor', 'grid'], ['results', 'grid']])).toBe('results')
+    expect(at('results', [['explorer', 'grid'], ['editor', 'popout'], ['results', 'grid']])).toBe('explorer')
+    expect(at('explorer', [['explorer', 'popout'], ['editor', 'popout'], ['results', 'grid']])).toBe('results')
+    expect(at('editor', [['explorer', 'popout'], ['editor', 'grid']])).toBeUndefined()
+    expect(at('editor', [['explorer', 'popout'], ['editor', 'popout'], ['results', 'popout']])).toBeUndefined()
   })
-  it('stay out of saved layouts, docked and floating, so loading one follows the rule rather than the save', () => {
+  it('stay out of saved layouts, so loading one follows the rule rather than the save', () => {
     const layout = fixture()
     const root = layout.grid.root.data as { type: string; data: { id: string; views: string[]; activeView: string; hideHeader?: boolean } }[]
     root[0].data.hideHeader = true
     root.pop()
-    layout.floatingGroups = [{ data: { id: 'floating', views: ['plan'], activeView: 'plan', hideHeader: false }, position: { left: 20, top: 20, width: 400, height: 260 } }]
-    const stripped = withoutHeaderState(parseWorkspaceLayout(layout))
+    const legacyLayout = { ...layout, floatingGroups: [{ data: { id: 'legacy', views: ['plan'], activeView: 'plan', hideHeader: false }, position: { left: 20, top: 20, width: 400, height: 260 } }] }
+    const stripped = withoutHeaderState(parseWorkspaceLayout(legacyLayout))
     expect(JSON.stringify(stripped)).not.toContain('hideHeader')
+    expect(stripped).not.toHaveProperty('floatingGroups')
     expect(parseWorkspaceLayout(stripped)).toEqual(stripped)
     // The input is not changed.
     expect(root[0].data.hideHeader).toBe(true)
+  })
+})
+
+describe('legacy floatingGroups migration', () => {
+  const pos = { left: 20, top: 20, width: 400, height: 260 }
+
+  it('folds a single data floating group into the grid, keeps activeGroup valid, omits floatingGroups, and is idempotent', () => {
+    const base = fixture()
+    const root = base.grid.root.data as { type: string; data: { id: string } }[]
+    root.pop()
+    const parsed = parseWorkspaceLayout({
+      ...base,
+      activeGroup: 'floating',
+      floatingGroups: [{ data: { id: 'floating', views: ['plan'], activeView: 'plan' }, position: { ...pos, left: -300 } }]
+    })
+    expect(parsed).not.toHaveProperty('floatingGroups')
+    expect(parsed.activeGroup).toBe('floating')
+    const folded = (parsed.grid.root as unknown as { data: { type: string; size?: number; data: Record<string, unknown> }[] }).data.find(item => item.data.id === 'floating')!
+    expect(folded.type).toBe('leaf')
+    expect(folded.data).toEqual({ id: 'floating', views: ['plan'], activeView: 'plan' })
+    expect(Number.isFinite(folded.size) && folded.size! > 0).toBe(true)
+    expect(parseWorkspaceLayout(parsed)).toEqual(parsed)
+  })
+
+  it('splices matching-orientation floating splits and nests opposite-orientation floating splits with grid-scaled size', () => {
+    const base = fixture()
+    const root = base.grid.root.data as { type: string; data: { id: string; views: string[] } }[]
+    // Keep only explorer, editor, results in grid; put messages + plan in floating splits.
+    root.splice(3)
+    const sameOrientation = parseWorkspaceLayout({
+      ...base,
+      floatingGroups: [{
+        grid: {
+          orientation: 'HORIZONTAL', width: 500, height: 300,
+          root: { type: 'branch', size: 500, data: [
+            { type: 'leaf', size: 250, data: { id: 'f1', views: ['messages'], activeView: 'messages' } },
+            { type: 'leaf', size: 250, data: { id: 'f2', views: ['plan'], activeView: 'plan' } }
+          ] }
+        },
+        position: pos
+      }]
+    })
+    expect(sameOrientation).not.toHaveProperty('floatingGroups')
+    expect((sameOrientation.grid.root as { data: { type: string; data: { id?: string } }[] }).data.map(item => item.data.id)).toEqual(['group-0', 'group-1', 'group-2', 'f1', 'f2'])
+
+    const oppositeOrientation = parseWorkspaceLayout({
+      ...base,
+      floatingGroups: [{
+        grid: {
+          orientation: 'VERTICAL', width: 500, height: 300,
+          root: { type: 'branch', size: 300, data: [
+            { type: 'leaf', size: 150, data: { id: 'f1', views: ['messages'], activeView: 'messages' } },
+            { type: 'leaf', size: 150, data: { id: 'f2', views: ['plan'], activeView: 'plan' } }
+          ] }
+        },
+        position: pos
+      }]
+    })
+    expect(oppositeOrientation).not.toHaveProperty('floatingGroups')
+    const nested = (oppositeOrientation.grid.root as { data: unknown[] }).data[3] as { type: string; size?: number; data: unknown[] }
+    expect(nested.type).toBe('branch')
+    expect(nested.size).toBe(240)
+    expect(nested.data).toHaveLength(2)
+  })
+
+  it('unwraps an all-floating opposite-orientation split grid, flips orientation, and skips empty floating grids', () => {
+    const emptyGrid = fixture()
+    emptyGrid.grid.root.data = []
+    const parsed = parseWorkspaceLayout({
+      ...emptyGrid,
+      activeGroup: 'f2',
+      floatingGroups: [
+        { grid: { orientation: 'VERTICAL', width: 500, height: 300, root: { type: 'branch', data: [] } }, position: pos },
+        {
+          grid: {
+            orientation: 'VERTICAL', width: 500, height: 300,
+            root: { type: 'branch', size: 300, data: [
+              { type: 'leaf', size: 150, data: { id: 'f1', views: ['explorer', 'editor'], activeView: 'editor' } },
+              { type: 'leaf', size: 150, data: { id: 'f2', views: ['results', 'messages', 'plan'], activeView: 'results' } }
+            ] }
+          },
+          position: pos
+        }
+      ]
+    })
+    expect(parsed.grid.orientation).toBe('VERTICAL')
+    expect(parsed.activeGroup).toBe('f2')
+    expect(parsed).not.toHaveProperty('floatingGroups')
+    expect((parsed.grid.root as { data: { type: string; data: { id: string } }[] }).data.map(node => [node.type, node.data.id])).toEqual([['leaf', 'f1'], ['leaf', 'f2']])
+
+    // 1-child opposite-orientation leaf unwraps without its orthogonal size; empty floatingGroups array is omitted.
+    const oneLeaf = parseWorkspaceLayout({
+      ...emptyGrid,
+      panels: { editor: emptyGrid.panels.editor },
+      activeGroup: 'f1',
+      floatingGroups: [{
+        grid: {
+          orientation: 'VERTICAL', width: 500, height: 300,
+          root: { type: 'branch', data: [{ type: 'leaf', size: 300, data: { id: 'f1', views: ['editor'], activeView: 'editor' } }] }
+        },
+        position: pos
+      }]
+    })
+    expect(oneLeaf.grid.root.data).toEqual([{ type: 'leaf', size: 1440, data: { id: 'f1', views: ['editor'], activeView: 'editor' } }])
+    expect(parseWorkspaceLayout({ ...fixture(), floatingGroups: [] })).not.toHaveProperty('floatingGroups')
+  })
+
+  it('loads migrated unsized opposite-orientation floatingGroups splits into real Dockview with finite sizes and valid round-trip', () => {
+    const mount = (migrated: WorkspaceLayout) => {
+      const element = document.createElement('div')
+      document.body.append(element)
+      const api = createDockview(element, {
+        disableFloatingGroups: true,
+        createComponent: (): IContentRenderer => ({ element: document.createElement('div'), init() {} })
+      })
+      dockviewCleanups.push(() => { api.dispose(); element.remove() })
+      api.fromJSON(migrated)
+      api.layout(1440, 800)
+      return api
+    }
+
+    const unsizedOpposite = parseWorkspaceLayout({
+      grid: {
+        width: 1440, height: 800, orientation: 'HORIZONTAL',
+        root: { type: 'branch', data: [{ type: 'leaf', size: 1340, data: { id: 'g0', views: ['editor'], activeView: 'editor' } }] }
+      },
+      panels: {
+        editor: { id: 'editor', contentComponent: 'workbench', renderer: 'always' },
+        results: { id: 'results', contentComponent: 'workbench', renderer: 'always' },
+        messages: { id: 'messages', contentComponent: 'workbench', renderer: 'always' }
+      },
+      activeGroup: 'f1',
+      floatingGroups: [{
+        grid: {
+          orientation: 'VERTICAL', width: 500, height: 400,
+          root: { type: 'branch', data: [
+            { type: 'leaf', data: { id: 'f1', views: ['results'], activeView: 'results' } },
+            { type: 'leaf', data: { id: 'f2', views: ['messages'], activeView: 'messages' } }
+          ] }
+        },
+        position: { left: 40, top: 40, width: 480, height: 320 }
+      }]
+    })
+    const api = mount(unsizedOpposite)
+    expect(api.groups.map(group => group.id)).toEqual(['g0', 'f1', 'f2'])
+    expect(api.activeGroup?.id).toBe('f1')
+    for (const group of api.groups) {
+      expect(Number.isFinite(group.api.width) && group.api.width > 0, `${group.id} width`).toBe(true)
+      expect(Number.isFinite(group.api.height) && group.api.height > 0, `${group.id} height`).toBe(true)
+    }
+    const roundTripped = parseWorkspaceLayout(JSON.parse(JSON.stringify(api.toJSON())))
+    expect(roundTripped).not.toHaveProperty('floatingGroups')
+    expect(roundTripped.activeGroup).toBe('f1')
+
+    // All-floating opposite-orientation split with stale root.size on input recomputes root.size for the flipped axis.
+    const flippedAllFloating = parseWorkspaceLayout({
+      grid: { width: 1440, height: 800, orientation: 'HORIZONTAL', root: { type: 'branch', size: 800, data: [] } },
+      panels: {
+        results: { id: 'results', contentComponent: 'workbench', renderer: 'always' },
+        messages: { id: 'messages', contentComponent: 'workbench', renderer: 'always' }
+      },
+      activeGroup: 'f2',
+      floatingGroups: [{
+        grid: {
+          orientation: 'VERTICAL', width: 500, height: 400,
+          root: { type: 'branch', data: [
+            { type: 'leaf', data: { id: 'f1', views: ['results'], activeView: 'results' } },
+            { type: 'leaf', data: { id: 'f2', views: ['messages'], activeView: 'messages' } }
+          ] }
+        },
+        position: { left: 40, top: 40, width: 480, height: 320 }
+      }]
+    })
+    expect(flippedAllFloating.grid.orientation).toBe('VERTICAL')
+    expect(flippedAllFloating.grid.root.size).toBe(1440)
+    const flippedApi = mount(flippedAllFloating)
+    for (const group of flippedApi.groups) {
+      expect(Number.isFinite(group.api.width) && group.api.width > 0, `${group.id} width`).toBe(true)
+      expect(Number.isFinite(group.api.height) && group.api.height > 0, `${group.id} height`).toBe(true)
+    }
+    expect(parseWorkspaceLayout(JSON.parse(JSON.stringify(flippedApi.toJSON()))).activeGroup).toBe('f2')
+  })
+
+  it.each([2, 3] as const)('loads version %i preferences with legacy floatingGroups without quarantine and saves without floatingGroups', async version => {
+    const base = fixture()
+    const root = base.grid.root.data as { type: string }[]
+    root.pop()
+    const legacyCurrent = { ...base, activeGroup: 'floating', floatingGroups: [{ data: { id: 'floating', views: ['plan'], activeView: 'plan' }, position: pos }] }
+    const path = join(directory, 'preferences.json')
+    await writeFile(path, JSON.stringify({ version, current: legacyCurrent, saved: [] }))
+    const store = new LayoutStore(path), loaded = await store.load()
+    expect(loaded.warning).toBeUndefined()
+    expect((await readdir(directory)).some(name => name.includes('.invalid-'))).toBe(false)
+    expect(loaded.state.version).toBe(3)
+    expect(loaded.state.current).not.toHaveProperty('floatingGroups')
+    expect(loaded.state.current?.activeGroup).toBe('floating')
+    await store.save(loaded.state)
+    const saved = JSON.parse(await readFile(path, 'utf8'))
+    expect(saved.current).not.toHaveProperty('floatingGroups')
   })
 })
 

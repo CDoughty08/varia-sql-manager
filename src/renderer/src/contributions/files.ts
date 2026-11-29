@@ -2,6 +2,8 @@ import type { CommandId } from '../../../shared/commands/catalog'
 import type { ApiResult, RecentFile, VariaApi } from '../../../shared/contracts'
 import { shortenPath } from '../../../shared/files/recent'
 import { browserTimers, type Timers } from '../core/timers'
+import { nextFrame } from '../core/frame'
+import { focusWhenDrawn } from '../core/modal'
 import type { CommandArgs, Disposable, ExternalStore } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import type { FileService } from '../services/files'
@@ -11,8 +13,6 @@ const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error
 
 /** The text each SSMS query-shortcut command opens (Alt+F1, Ctrl+1 and Ctrl+2 in SSMS). */
 export const procedureQueries = { 'query.newSpHelp': 'EXEC sp_help;', 'query.newSpWho': 'EXEC sp_who;', 'query.newSpLock': 'EXEC sp_lock;' } as const satisfies Partial<Record<CommandId, string>>
-
-const frame = (callback: () => void) => { if (typeof requestAnimationFrame === 'function') requestAnimationFrame(callback); else callback() }
 
 /**
  * File commands act on the tab a toolbar button or query tab menu names (`tabId`), otherwise on the active query. New
@@ -50,7 +50,7 @@ export function filesContribution({ files, commands, documents, context, explore
     if (!target) { files.newFile(undefined, undefined, sql); return }
     files.newFile(target.connectionId, target.database ?? connections.get(target.connectionId)?.database, sql)
     // Focus stays in the tree otherwise; SSMS puts it in the new query window.
-    frame(() => documents.boundEditor?.focus())
+    focusWhenDrawn(nextFrame, () => documents.boundEditor?.focus(), { preserveUserInput: true })
   }
   const listed = (id: string) => !!recentFiles?.getSnapshot().some(file => file.id === id)
   /** Open Recent File… from the palette: the list, newest first, filtered by name or path. */

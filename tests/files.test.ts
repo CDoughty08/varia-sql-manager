@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import type { ApiResult, OpenedFiles, OpenSqlFile, VariaApi } from '../src/shared/contracts'
 import { FileService } from '../src/renderer/src/services/files'
 import type { QueryService } from '../src/renderer/src/services/queries'
@@ -76,7 +77,7 @@ describe('file commands', () => {
     const { documents, commands, groups, explorer } = fixture()
     const shown = documents.create('group.sql', 'SELECT 1', 'Orders', 'server-b')
     documents.create('elsewhere.sql', '', 'master', 'server-a')
-    groups.groups = [{ id: 'g2', active: shown.id, documents: [shown.id], floating: false }]
+    groups.groups = [{ id: 'g2', active: shown.id, documents: [shown.id] }]
     explorer.panel = 'explorer'
     explorer.target = { connectionId: 'server-a', database: 'WrongDatabase' }
     await commands.run('file.new', { editorGroup: 'g2' })
@@ -89,7 +90,7 @@ describe('file commands', () => {
     const { documents, commands, groups, explorer, model } = fixture()
     const shown = documents.create('group.sql', 'SELECT 1', 'Orders', 'server-b')
     documents.create('elsewhere.sql', '', 'master', 'server-a')
-    groups.groups = [{ id: 'g2', active: shown.id, documents: [shown.id], floating: false }]
+    groups.groups = [{ id: 'g2', active: shown.id, documents: [shown.id] }]
     // An editor group's +: that group's shown query.
     await commands.run('query.newSpWho', { editorGroup: 'g2' })
     expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'Orders', dirty: false })
@@ -1071,6 +1072,17 @@ describe('window focus checks', () => {
     expect(files.checkExternalChanges).toHaveBeenCalledTimes(1)
     watch.dispose()
     expect(listeners.size).toBe(0)
+    // A pending timer when disposed does not fire later.
+    const watch2 = watchExternalChanges(target as unknown as Window, files, () => true, timers)
+    focus()
+    watch2.dispose()
+    advance(500)
+    expect(files.checkExternalChanges).toHaveBeenCalledTimes(1)
+  })
+
+  it('wires registerMonacoWindow and watchExternalChanges into workbench attachWindow before reducedMotion', () => {
+    const workbench = readFileSync('src/renderer/src/core/workbench.ts', 'utf8')
+    expect(workbench).toMatch(/attachWindow: target => \{\s+const attached = \[[^\]]*registerMonacoWindow\(target\)[^\]]*watchExternalChanges\(target, files, \(\) => settings\.get\('environment\.documents\.detectExternalChanges'\)\)[^\]]*reducedMotion\.watch\(target\)\]/)
   })
 })
 
