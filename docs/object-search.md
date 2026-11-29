@@ -484,10 +484,24 @@ and BigQuery's background re-read is scheduled by the backend.
 
 - **DDL from Varia (SQL Server).** A query tab's script that may change objects (a word such as `CREATE`, `ALTER`,
   `DROP`, `EXEC`, `GRANT`, `RENAME`, `COMMIT` or a system procedure, or `SELECT ... INTO` a table, outside strings,
-  quoted names and comments; a script over a million characters counts) marks the database it started in, and the one
-  it ended in, once it has run. Object actions and Table Designer mark their object's database; an action on a database
-  marks it and the server's own objects. A mark is free: nothing is read until the index is next used. A script that
-  only reads or writes rows marks nothing.
+  quoted names and comments) marks, once it has run, each database current when it ran DDL (where it started, then each
+  `USE`'s; a `USE` alone marks nothing), each database a three-part name in such a statement names (`OtherDb.dbo.T`,
+  `OtherDb..T`; never a four-part linked-server name), and each a procedure call names (`OtherDb.dbo.sp_rename`, the
+  extended-property procedures, and `OtherDb.sys.sp_executesql`, whose text runs there whatever it says). Database DDL
+  (`CREATE`, `ALTER`, `DROP`, `RESTORE DATABASE`) marks the database it names and the
+  server's own objects, so the next check lists the databases again (`sp_rename` with `'DATABASE'` and `sp_renamedb` mark the server's own objects, and the list finds the new name); one whose database is not in the text
+  (`RESTORE DATABASE @name`, `sp_attach_db`) marks every database. DDL of the server's own objects (logins, server roles
+  and audits, endpoints, credentials, server triggers) and the procedures for linked servers, logins and Agent mark the
+  server's own objects and Agent's. Bracketed and quoted names are names (`[My.Db].dbo.T` names `My.Db`, `[a]]b]` is
+  `a]b`), and a name the index holds or listed only in another case is matched without case (both, if two differ only
+  by case). A procedure named first in a batch runs as `EXEC` would, and counts as a call.
+  Where the scan may not follow the session (after `IF`, `ELSE`, `WHILE`, `GOTO`, `RETURN`, a block or `SET NOEXEC` (or `PARSEONLY`, `FMTONLY`, `SHOWPLAN_*`), and in a
+  later batch than a `USE`, since a `USE` that fails ends only its own batch), DDL marks every database the script has
+  been in; a loop or a repeated batch (`GO 2`) marks them all once anything changed. Only a line's own `GO` separates
+  batches. The database the session ended in is marked too when the scan did not follow it there, and a script over a
+  million characters marks where it started and ended and the server's own objects. Object actions and Table Designer mark their object's database; an
+  action on a database marks it and the server's own objects. A mark is free: nothing is read until the index is next
+  used. A script that only reads or writes rows marks nothing.
 - **Check on use.** A search that uses a unit last checked more than 15 minutes ago (SQL Server) or an hour ago
   (BigQuery) marks it due. The search answers from what is held, and the window asks one check for each new mark (a
   query's result, a search's status and a build's status name the newest), so marks set while no window searched are
@@ -518,8 +532,8 @@ and BigQuery's background re-read is scheduled by the backend.
   runs, and stops when the connection closes. A dataset whose objects changed is held and saved again; an object gone
   marks its dataset due.
 - **What is missed until a check.** DDL run outside Varia (another tool, a job, a deployment) is seen at the next due
-  search (one of every database, for the server's own objects and Agent's) or Refresh; DDL in a Varia script that names another database (`OtherDb.dbo.Object`) than the ones it started
-  and ended in likewise. On BigQuery an in-place change is seen at the next background pass over its dataset, or when its
+  search (one of every database, for the server's own objects and Agent's) or Refresh; so is DDL a Varia script runs
+  where its scan cannot see it (inside dynamic SQL's text, or a procedure that changes another database). On BigQuery an in-place change is seen at the next background pass over its dataset, or when its
   details are read. What the fingerprint misses ([Reloading a SQL Server index](#reloading-a-sql-server-index)) is seen
   only by Rebuild Search Index.
 - **Where it shows.** The index line, in the Search Objects tab and in Object Explorer's band, ends with how fresh the

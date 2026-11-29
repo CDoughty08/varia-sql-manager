@@ -129,7 +129,8 @@ internal static class SearchFreshnessLiveChecks
             // A database created from a query tab: its mark is master's, and the check lists the new database and reads it whole.
             var created = database + "_new";
             var made2 = await sql("CREATE DATABASE " + Bracket(created) + ";", "master");
-            check(made2.Error is null, "the freshness checks create a second database: " + made2.Error);
+            check(made2.Error is null && service.Search.SqlStaleOf(connectionId).Contains(ObjectSearchService.ServerScope),
+                "the freshness checks create a second database, which marks the server's own objects so the check lists again: " + made2.Error);
             try
             {
                 await sql("CREATE TABLE dbo." + marker + "_elsewhere (id int);", created);
@@ -137,6 +138,34 @@ internal static class SearchFreshnessLiveChecks
                 var answered = await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString(), Stale: true), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(90));
                 check(answered.Status is { Checking: null, State: "ready" } && service.Search.Search(new(connectionId, Guid.NewGuid().ToString(), marker + "_elsewhere", In: "names", Database: created), CancellationToken.None).Hits.Count == 1,
                     "a check after a database is created reads the new one whole and answers (" + watch.ElapsedMilliseconds + " ms, " + answered.Status.State + ")");
+
+                // DDL in another database from this tab: by a three-part name, and after an intermediate USE spelled in another case.
+                int Found(string text) => service.Search.Search(new(connectionId, Guid.NewGuid().ToString(), text, In: "names", Database: created), CancellationToken.None).Hits.Count;
+                var cross = await sql("CREATE TABLE " + Bracket(created) + ".dbo." + marker + "_cross (id int);", database);
+                check(cross.Error is null && service.Search.SqlStaleOf(connectionId).Contains(created), "DDL that names another database by three parts marks it: " + cross.Error);
+                await Check();
+                check(Found(marker + "_cross") == 1 && !service.Search.SqlStaleOf(connectionId).Contains(database), "the next check reads the other database's new table, and spends the start database's mark");
+                // Spelled in another case only where the server's names compare without case (its collation), as most do.
+                var collation = await sql("SELECT CONVERT(nvarchar(128), SERVERPROPERTY('Collation'));", "master");
+                check(collation.Error is null && collation.Sets is [[[string, ..], ..], ..], "the freshness checks read the server's collation: " + collation.Error);
+                var insensitive = collation.Sets is [[[string name, ..], ..], ..] && name.Contains("_CI", StringComparison.OrdinalIgnoreCase);
+                var spelled = insensitive ? created.ToUpperInvariant() : created;
+                check(!insensitive || spelled != created, "the scratch name has letters a case change alters");
+                var used = await sql("USE " + Bracket(spelled) + "; CREATE TABLE dbo." + marker + "_used (id int); USE " + Bracket(database) + ";", database);
+                var stale = service.Search.SqlStaleOf(connectionId);
+                check(used.Error is null && stale.Contains(created) && !stale.Contains(database),
+                    "DDL after an intermediate USE marks that database by its listed name, matched without case, and not the one the script began and ended in: " + used.Error);
+                await Check();
+                check(Found(marker + "_used") == 1, "the next check reads the table created after the USE");
+                await Check(insensitive ? database.ToUpperInvariant() : database);
+                check(outcomes.GetValueOrDefault(database) == "kept", "Refresh of a database spelled in another case checks the listed database (" + outcomes.GetValueOrDefault(database) + ")");
+
+                // A RESTORE whose database is a variable (not run here): which database it changed is not in the text, so all are marked.
+                var restore = await sql("DECLARE @d sysname = N'" + created.Replace("'", "''") + "'; IF 1 = 0 RESTORE DATABASE @d FROM DISK = N'nul';", database);
+                var everywhere = service.Search.SqlStaleOf(connectionId);
+                check(restore.Error is null && everywhere.Contains(database) && everywhere.Contains(created) && everywhere.Contains(ObjectSearchService.ServerScope),
+                    "RESTORE DATABASE @name from a query tab marks every database and the server's own objects: " + restore.Error);
+                await Check();
             }
             finally
             {

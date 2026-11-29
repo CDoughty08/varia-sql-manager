@@ -21,6 +21,7 @@ internal static class FreshnessChecks
     public static async Task RunAsync(Action<bool, string> check)
     {
         Scripts(check);
+        ScriptMarks(check);
         SqlMarks(check);
         Skips(check);
         SqlDue(check);
@@ -91,6 +92,114 @@ internal static class FreshnessChecks
         check(TsqlChanges.MayChangeObjects(new string(' ', TsqlChanges.MostChars + 1)), "a script too long to scan is taken to change objects");
     }
 
+    /// <summary>Where a script's changes are marked (<see cref="TsqlChanges.Marks"/>): "(server)" is the server's own objects.</summary>
+    private static void ScriptMarks(Action<bool, string> check)
+    {
+        static string Of(ScriptMarks? marks) => marks is null ? "none"
+            : string.Join(",", marks.Databases.Select(mark => mark ?? "(server)").Concat(marks.Everywhere ? ["*"] : []).Order(StringComparer.Ordinal));
+        void Expect(string sql, string expected, string name, string? started = "Sales", string? ended = "Sales")
+        {
+            var got = Of(TsqlChanges.Marks(sql, started, ended));
+            var want = expected == "none" ? "none" : string.Join(",", expected.Split('|').Order(StringComparer.Ordinal));
+            check(got == want, "a script's marks: " + name + " (" + got + ")");
+        }
+        Expect("USE Ops; SELECT 1;", "none", "a USE alone marks nothing", ended: "Ops");
+        Expect("CREATE TABLE t (id int)", "Sales", "DDL marks the database it ran in");
+        Expect("USE Ops; CREATE TABLE t (id int); USE Sales;", "Ops", "DDL after an intermediate USE marks that database, not the start or end one");
+        Expect("USE Ops; CREATE TABLE t (id int)", "Ops", "DDL after a USE marks the database the script ended in", ended: "Ops");
+        Expect("USE Ops; CREATE TABLE t (id int)", "Ops|Sales", "a session that ended elsewhere than the scan followed it (a batch stopped before the USE ran) marks where it ended too");
+        Expect("CREATE TABLE Ops.dbo.t (id int)", "Ops|Sales", "a three-part name in DDL marks its database");
+        Expect("DROP TABLE Ops..t", "Ops|Sales", "OtherDb..Obj names a database");
+        Expect("CREATE TABLE ops . dbo . t (id int)", "Sales|ops", "a three-part name with spaces round its dots, spelled as the script spells it");
+        Expect("SELECT * FROM Ops.dbo.t; DROP TABLE x", "Sales", "a three-part name in a statement that only reads marks nothing");
+        Expect("DROP TABLE Lnk.Ops.dbo.t", "Sales", "a four-part name's parts are a linked server's, never a database here");
+        Expect("SELECT * INTO Ops.dbo.copy FROM t", "Ops|Sales", "SELECT INTO a three-part table marks its database");
+        Expect("INSERT INTO Ops.dbo.t VALUES (1)", "none", "INSERT INTO a three-part table changes rows only");
+        Expect("EXEC Ops.dbo.sp_rename 'a', 'b'", "Ops|Sales", "a procedure call in another database marks it");
+        Expect("Ops.dbo.sp_rename 'a', 'b'", "Ops|Sales", "a bare procedure call in another database marks it");
+        Expect("EXEC @rc = Ops.dbo.p", "Ops|Sales", "a procedure call with a return status marks its database");
+        Expect("EXEC Ops.sys.sp_addextendedproperty N'x', N'y'", "Ops|Sales", "an extended property set in another database marks it");
+        Expect("USE Ops; EXEC sp_updateextendedproperty N'x', N'y'; EXEC sp_dropextendedproperty N'x'", "Ops", "an extended-property procedure after a USE marks that database", ended: "Ops");
+        Expect("EXEC Ops.sys.sp_executesql N'SELECT 1'", "Ops|Sales", "dynamic SQL in another database marks it whatever its text");
+        Expect("EXEC Ops..sp_executesql N'SELECT 1'", "Ops|Sales", "OtherDb..sp_executesql likewise");
+        Expect("CREATE DATABASE NewDb", "(server)|NewDb|Sales", "CREATE DATABASE marks the database and the server's own objects (so the check lists again)");
+        Expect("DROP DATABASE IF EXISTS Ops, [Old.Db]", "(server)|Old.Db|Ops|Sales", "DROP DATABASE marks each database it names");
+        Expect("ALTER DATABASE CURRENT SET RECOVERY SIMPLE", "(server)|Sales", "ALTER DATABASE CURRENT marks the current database");
+        Expect("ALTER DATABASE Ops MODIFY NAME = Ops2", "(server)|Ops|Sales", "ALTER DATABASE marks the database and the server's own objects");
+        Expect("RESTORE DATABASE Ops FROM DISK = N'x.bak'", "(server)|Ops|Sales", "RESTORE DATABASE marks the database restored");
+        Expect("CREATE DATABASE SCOPED CREDENTIAL c WITH IDENTITY = 'x'", "Sales", "a database-scoped object is the current database's, not database DDL");
+        Expect("CREATE LOGIN app WITH PASSWORD = 'x'", "(server)|Sales", "a login is the server's own object");
+        Expect("ALTER SERVER ROLE sysadmin ADD MEMBER app", "(server)|Sales", "a server role is the server's own object");
+        Expect("CREATE ENDPOINT e STATE = STARTED AS TCP (LISTENER_PORT = 4022) FOR SERVICE_BROKER (AUTHENTICATION = WINDOWS)", "(server)|Sales", "an endpoint is the server's own object");
+        Expect("CREATE TRIGGER tr ON ALL SERVER FOR LOGON AS SELECT 1", "(server)|Sales", "a server trigger is the server's own object");
+        Expect("DISABLE TRIGGER tr ON ALL SERVER", "(server)|Sales", "disabling a server trigger marks the server's own objects");
+        Expect("EXEC sp_addlinkedserver N'Lnk'", "(server)|Sales", "a linked server is the server's own object");
+        Expect("EXEC msdb.dbo.sp_add_job @job_name = N'j'", "(server)|Sales|msdb", "an Agent procedure marks Agent (read with the server's own objects)");
+        Expect("CREATE TABLE [My.Db].dbo.t (id int)", "My.Db|Sales", "a dot inside brackets is part of the name");
+        Expect("CREATE TABLE [a]]b].dbo.t (id int)", "Sales|a]b", "]] inside brackets is one ]");
+        Expect("CREATE TABLE \"q\"\"x\".dbo.t (id int)", "Sales|q\"x", "\"\" inside quotes is one \"");
+        Expect("USE [My.Db]; CREATE TABLE t (id int)", "My.Db", "USE of a bracketed name with a dot", ended: "My.Db");
+        Expect("/* USE Ops; CREATE TABLE Ops.dbo.t */ CREATE TABLE t (id int)", "Sales", "a commented-out USE and name are not read");
+        Expect("SELECT 'USE Ops; Ops.dbo.t'; CREATE TABLE t (id int)", "Sales", "a USE and a name in a string are not read");
+        Expect("-- CREATE TABLE Ops.dbo.t\nSELECT 1", "none", "a commented-out DDL marks nothing");
+        Expect("SELECT 1 OPTION (USE HINT ('DISABLE_OPTIMIZED_NESTED_LOOP')); CREATE TABLE t (id int)", "Sales", "USE HINT is a query hint, not a USE");
+        Expect("DROP TABLE t; SELECT * FROM Ops.dbo.x", "Sales", "a semicolon ends the statement that changes objects");
+        Expect("CREATE TABLE t (id int)\nGO\nSELECT * FROM Ops.dbo.x", "Sales", "GO ends it too");
+        Expect("CREATE TABLE t (id int)", "Sales", "a script that began somewhere unknown marks where it ended", started: null);
+        Expect("EXEC sp_rename N'Ops', N'Ops2', N'DATABASE'", "(server)|Sales", "sp_rename of a database marks the server's own objects");
+        Expect("EXEC sp_rename @objname = N'dbo.t', @newname = N'u', @objtype = 'OBJECT'", "Sales", "sp_rename of an object does not");
+        Expect("SELECT 1DROP TABLE t", "Sales", "a keyword right after a number is still read");
+        Expect("SELECT 0x1F, 1.5e+3, 2. FROM t", "none", "numbers, binary and exponents are not words");
+        Expect("EXEC [sp_addlinkedserver] N'Lnk'", "(server)|Sales", "a bracketed bare server procedure marks the server's own objects");
+        Expect("DROP DATABASE Audit", "(server)|Audit|Sales", "a database named Audit is a database");
+        Expect("CREATE DATABASE AUDIT SPECIFICATION s FOR SERVER AUDIT a", "Sales", "DATABASE AUDIT SPECIFICATION is the current database's object");
+        Expect("CREATE DATABASE ENCRYPTION KEY WITH ALGORITHM = AES_256 ENCRYPTION BY SERVER CERTIFICATE c", "Sales", "DATABASE ENCRYPTION KEY likewise");
+        Expect("ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = 1", "Sales", "DATABASE SCOPED CONFIGURATION likewise");
+        Expect("DECLARE @db sysname = N'Ops'; RESTORE DATABASE @db FROM DISK = N'x.bak' WITH REPLACE", "(server)|*|Sales", "RESTORE DATABASE @name marks every database");
+        Expect("EXEC sp_attach_db N'Ops', N'x.mdf'", "(server)|*|Sales", "attaching a database marks every database (it may be listed under that name already)");
+        Expect("RESTORE LOG Ops FROM DISK = N'x.trn'", "(server)|Ops|Sales", "RESTORE LOG marks the database");
+        Expect("DBCC CLONEDATABASE (Sales, Sales_c)", "(server)|Sales", "DBCC CLONEDATABASE marks the server's own objects");
+        Expect("SELECT 1 OPTION (USE PLAN N'<x/>'); CREATE TABLE t (id int)", "Sales", "USE PLAN is a query hint, not a USE");
+        Expect("CREATE CREDENTIAL c WITH IDENTITY = 'x'", "(server)|Sales", "a credential is the server's own object");
+        Expect("CREATE SERVER AUDIT a TO APPLICATION_LOG", "(server)|Sales", "a server audit is the server's own object");
+        Expect("USE OPS; CREATE TABLE t (id int)", "OPS", "an end database spelled otherwise than the USE is the same database", ended: "Ops");
+        Expect("USE Ops\nGO\nCREATE TABLE t (id int)\nGO\nUSE Sales", "Ops|Sales", "DDL in a batch after the USE's marks where the script was before it too (a failed USE ends only its batch)");
+        Expect("DROP TABLE go, Ops.dbo.t", "Ops|Sales", "a table named go mid-line is no batch separator");
+        Expect("CREATE TABLE t (id int)\n  go 2 -- twice\nSELECT * FROM Ops.dbo.x", "Sales", "GO with a count and a comment on its own line is one");
+        Expect("IF DB_ID('A') IS NOT NULL USE A ELSE USE B\nCREATE TABLE dbo.t (i int)\nGO\nUSE C\nCREATE TABLE dbo.u (i int)", "A|B|C|Sales",
+            "DDL after a USE control flow chose marks each database it may have chosen, and where the script was before", ended: "C");
+        Expect("IF @x = 1 USE Ops;\nCREATE TABLE dbo.t (id int);\nUSE Reports", "Ops|Sales", "a USE an IF may skip leaves where the script was a candidate", ended: "Reports");
+        Expect("IF DB_ID('A') IS NOT NULL USE A ELSE USE B\nGO\nCREATE TABLE dbo.t (i int)\nGO\nUSE Sales", "A|B|Sales", "a USE control flow chose outlasts GO");
+        Expect("BEGIN TRAN; USE Ops; CREATE TABLE t (id int)", "Ops", "BEGIN TRAN is no control flow", ended: "Ops");
+        Expect("BEGIN TRANSACTION; BEGIN DISTRIBUTED TRANSACTION; USE Ops; CREATE TABLE t (id int)", "Ops", "BEGIN TRANSACTION and BEGIN DISTRIBUTED TRANSACTION neither", ended: "Ops");
+        Expect("BEGIN TRY SELECT 1/0; USE Ops END TRY BEGIN CATCH END CATCH; CREATE TABLE t (id int); USE Ops", "Ops|Sales", "a TRY block that may skip a USE is control flow", ended: "Ops");
+        Expect("BEGIN USE Ops END; CREATE TABLE t (id int); USE Ops", "Ops|Sales", "a plain BEGIN block is control flow", ended: "Ops");
+        Expect("SET NOEXEC ON; USE Ops; SET NOEXEC OFF; CREATE TABLE t (id int); USE Ops", "Ops|Sales", "a USE under SET NOEXEC may not run", ended: "Ops");
+        Expect("SET PARSEONLY ON; USE Ops; SET PARSEONLY OFF; CREATE TABLE t (id int); USE Ops", "Ops|Sales", "SET PARSEONLY too", ended: "Ops");
+        Expect("SET NOCOUNT ON; USE Ops; CREATE TABLE t (id int)", "Ops", "another SET option is no control flow", ended: "Ops");
+        Expect("SELECT 1\nGO /* deploy\n*/ Ops.dbo.usp_deploy", "Ops|Sales", "GO with a block comment running on to a later line still ends the batch");
+        Expect("CREATE TABLE dbo.t (x int)\nUSE Ops\nGO 2 /* again\n*/ SELECT 1", "Sales|Ops", "GO 2 with a block comment running on still repeats", ended: "Ops");
+        Expect("GOTO deploy; USE Ops; deploy: CREATE TABLE dbo.t (id int); USE Ops", "Ops|Sales", "GOTO is control flow that may skip a USE", ended: "Ops");
+        Expect("USE Ops\nGO\nUSE Reports\nGO\nCREATE TABLE t (id int)\nGO\nUSE Archive", "Ops|Reports|Sales", "two USEs in separate batches that may both have failed keep where the script began", ended: "Archive");
+        Expect("USE\nGO\nCREATE TABLE t (a int)\nGO\nUSE Ops", "Sales", "a USE with no name before a GO line leaves the GO a separator", ended: "Ops");
+        Expect("CREATE TABLE dbo.t (x int)\nUSE B\nGO 2", "B|Sales", "a repeated batch's USE after DDL is where its next pass runs it", ended: "B");
+        Expect("CREATE TABLE dbo.t (x int)\nGO 1\nUSE Ops\nSELECT 1", "Sales", "GO 1 runs its batch once", ended: "Ops");
+        Expect("WHILE @i < 2 BEGIN CREATE TABLE t (i int); USE B; SET @i += 1 END", "B|Sales", "a loop's USE after DDL likewise", ended: "B");
+        Expect("USE A\nGO\nIF DB_NAME() = N'x' USE B\nCREATE TABLE t (i int)\nGO\nUSE Reports", "A|B|Sales", "a USE IF may skip after an earlier batch's USE keeps every database the script was in", ended: "Reports");
+        Expect("RETURN; USE Ops; CREATE TABLE t (id int)", "Ops|Sales", "RETURN is control flow that may skip a USE", ended: "Ops");
+        Expect("DROP DATABASE\nGO\nCREATE TABLE t (a int)\nGO\nUSE Ops", "(server)|Sales", "a DATABASE with no name before a GO line marks no database GO, and leaves the GO a separator", ended: "Ops");
+        Expect("[sp_addlinkedserver] N'Lnk'","(server)|Sales", "a bracketed server procedure first in a batch marks the server's own objects");
+        Expect("CREATE CRYPTOGRAPHIC PROVIDER p FROM FILE = 'x.dll'", "(server)|Sales", "a cryptographic provider is the server's own object");
+        Expect("ALTER AVAILABILITY GROUP ag ADD DATABASE Ops", "(server)|Sales", "an availability group is the server's own object");
+        Expect("DROP TRIGGER tr ON ALL SERVER", "(server)|Sales", "dropping a server trigger marks the server's own objects");
+        Expect("PRINT 'start'\nGO /* deploy */\nOps.dbo.usp_deploy", "Ops|Sales", "GO beside a block comment separates batches");
+        Expect("PRINT 'x' /* a\n b */ GO\nOps.dbo.usp_deploy", "Ops|Sales", "GO after a block comment that ends on its line separates batches");
+        Expect("Ops.dbo.usp_deploy @x = 1", "Ops|Sales", "a procedure named first in a batch runs as EXEC would, and marks its database");
+        Expect("SELECT 1\nGO\n[usp_deploy]", "Sales", "a bracketed procedure first in a later batch likewise");
+        Expect("CREATE TABLE t (id int); USE Ops", "Ops", "DDL in a script that began somewhere unknown marks where it ended", started: null, ended: "Ops");
+        Expect(new string(' ', TsqlChanges.MostChars + 1), "(server)|Ops|Sales", "a script too long to scan marks where it began and ended, and the server's own objects", ended: "Ops");
+    }
+
     // ---- SQL Server stale marks ----
 
     private static void SqlMarks(Action<bool, string> check)
@@ -112,6 +221,40 @@ internal static class FreshnessChecks
         search.MarkSqlStale(id, "Sales");
         check(search.SqlStaleOf(id).Count == 2 && search.IndexStatus(new(id)).Status is { Stale: 1 } again && again.StaleMark == before + 3,
             "DDL again in a marked database moves its mark on (a check that began before it does not spend it), counted once");
+
+        using var cased = new ObjectSearchService(new ProfileHost());
+        var other = Guid.NewGuid().ToString();
+        cased.Held(other).Put(Read("Sales"));
+        cased.MarkSqlStale(other, "SALES");
+        check(cased.SqlStaleOf(other) is ["Sales"], "a name an exact match misses is matched without case, and the held name is marked");
+        cased.Held(other).Put(Read("ops"));
+        cased.Held(other).Put(Read("Ops"));
+        cased.MarkSqlStaleIn(other, ["Ops"]);
+        check(cased.SqlStaleOf(other).Order(StringComparer.Ordinal).SequenceEqual(["Ops", "Sales"]), "an exact match marks only that name");
+        cased.MarkSqlStaleIn(other, ["OPS", "Nowhere"]);
+        check(cased.SqlStaleOf(other).Order(StringComparer.Ordinal).SequenceEqual(["Ops", "Sales", "ops"]),
+            "a name matched without case marks both names that differ only by case (a case-sensitive server), and one that matches none keeps no mark");
+        using var partners = new ObjectSearchService(new ProfileHost());
+        var fourth = Guid.NewGuid().ToString();
+        partners.Held(fourth).Put(Read("ops"));
+        partners.Held(fourth).Put(Read("Ops"));
+        partners.MarkSqlStaleIn(fourth, ["OPS"]);
+        check(partners.SqlStaleOf(fourth).Order(StringComparer.Ordinal).SequenceEqual(["Ops", "ops"]), "both case partners are marked when neither was before");
+
+        using var listedOnly = new ObjectSearchService(new ProfileHost());
+        var third = Guid.NewGuid().ToString();
+        listedOnly.Held(third).Put(Read("Sales"));
+        listedOnly.CompleteSimulatedListing(third, ["Sales", "Archive"]);
+        listedOnly.MarkSqlStale(third, "ARCHIVE");
+        check(listedOnly.SqlStaleOf(third) is ["Archive"], "a database listed but not held is matched without case too");
+        listedOnly.MarkSqlStaleIn(third, [], everywhere: true);
+        check(listedOnly.SqlStaleOf(third).Order(StringComparer.Ordinal).SequenceEqual([ObjectSearchService.ServerScope, "Archive", "Sales"]),
+            "a script that changed a database it does not name readably marks every database held or listed, and the server's own objects");
+
+        string[] names = ["Sales", "ops", "Ops", "New"];
+        check(ObjectSearchService.CheckList(names, ["SALES", "OPS", "Gone"], name => name == "New").SequenceEqual(["Sales", "ops", "Ops", "New"])
+            && ObjectSearchService.CheckList(names, ["Ops"], _ => false).SequenceEqual(["Ops"]),
+            "a check reads a target the list names only in another case as each name it matches, an exact target as itself, and each new database");
     }
 
     private static void Skips(Action<bool, string> check)
