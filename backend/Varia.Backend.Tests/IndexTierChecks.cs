@@ -36,6 +36,21 @@ internal static class IndexTierChecks
             check(IndexTiers.Problem(table) is null && table.TextsTiered && table.NamesCount == table.Count - details && (children ? details > 0 : details == 0)
                 && table.NameTextCount <= table.ChildTextEnd && table.ChildTextEnd <= table.Texts.Count && world.Pool.Stats.References == Slots(table),
                 $"a SQL Server read (children {children}, definitions {definitions}) lays its Names entries first and its texts in their tiers' ranges, each slot holding a reference: {IndexTiers.Problem(table)}, {table.NamesCount} of {table.Count} names, {world.Pool.Stats.References} references for {Slots(table)} slots");
+            if (children && definitions)
+            {
+                // Pinned apart from the classifiers Build and Problem share: a schema is a name, a system type's name only a
+                // column's type (Children), a long definition only Definitions'.
+                int Id(Func<object?, bool> match) => Enumerable.Range(0, table.Texts.Count).Single(id => match(table.Texts[id]));
+                var (schema, type, packed) = (Id(text => text is "dbo"), Id(text => text is "nvarchar"), Enumerable.Range(0, table.Texts.Count).First(id => table.Texts[id] is PackedText));
+                check(schema < table.NameTextCount && type >= table.NameTextCount && type < table.ChildTextEnd && packed >= table.ChildTextEnd,
+                    $"a SQL Server read holds a schema among the names, a type's name in the Children range and a long definition in the Definitions range: {schema}, {type}, {packed} of {table.NameTextCount}/{table.ChildTextEnd}/{table.Texts.Count}");
+                // And the check refuses a table whose detail child comes before a Names entry.
+                var entries = table.Entries.ToArray();
+                var first = Array.FindIndex(entries, entry => IndexTiers.IsDetail(entry, table.Shapes));
+                (entries[0], entries[first]) = (entries[first], entries[0]);
+                check(IndexTiers.Problem(ObjectTable.FromParts(entries, [.. table.Texts], [.. table.Shapes], null, null)) is { } refused && refused.Contains("among the detail children", StringComparison.Ordinal),
+                    "the layout check refuses a table with a Names entry among its detail children");
+            }
             world.Connection.Abandon(unit);
             check(world.Empty, $"and a SQL Server read (children {children}, definitions {definitions}) gives every reference back");
         }
@@ -79,6 +94,10 @@ internal static class IndexTierChecks
         }
         check(wrong.Count == 0 && moved == 0 && facts.Of(0) is null && facts.Entries().Count() == entries.Count && facts.ShardGroups.Count == entries.Count(entry => entry.Shards is not null),
             $"a BigQuery read's facts, descriptions and shards follow the entries the built table gives them: {string.Join(", ", wrong)}, {moved} objects out of listing order, {facts.Entries().Count()} with facts, {facts.ShardGroups.Count} shard groups");
+
+        // A column's type text is the Children tier's, apart from the classifiers that laid it out.
+        var int64 = Enumerable.Range(0, table.Texts.Count).Single(id => table.Texts[id] is "INTEGER" or "INT64");
+        check(int64 >= table.NameTextCount && int64 < table.ChildTextEnd, $"a BigQuery read holds a column type's text in the Children range: {int64} of {table.NameTextCount}/{table.ChildTextEnd}");
 
         // The facts' texts are names: in the Names range, pooled, and one copy held however many objects (or datasets) share them.
         var factIds = facts.TextIds().Where(id => id >= 0).ToList();
@@ -189,7 +208,9 @@ internal static class IndexTierChecks
         var fact = new BigQueryObjectFacts(1700000000000, true, 12, 4096, "DAY", "a, b", "(x INT64)", Whole: false, ColumnsCut: true, Listed: 1700000000123, Stale: true, TextLeftOut: true,
             Unconfirmed: true, PutBack: true, Digest: 0xFEEDFACECAFEBEEF, DetailFetch: 1700000009999);
         var slot = BigQueryFactSlot.Of(fact, 1, 2, 3);
-        check(slot.Has(BigQueryFactFlags.Present | BigQueryFactFlags.Unconfirmed) && slot.Has(BigQueryFactFlags.PutBack) && !slot.Has(BigQueryFactFlags.Whole)
+        var plain = BigQueryFactSlot.Of(fact with { Whole = true, ColumnsCut = false, Stale = false, TextLeftOut = false, Unconfirmed = false, PutBack = false, Detailed = false }, -1, -1, -1);
+        check(slot.Flags == (BigQueryFactFlags.Present | BigQueryFactFlags.Detailed | BigQueryFactFlags.ColumnsCut | BigQueryFactFlags.Stale | BigQueryFactFlags.TextLeftOut | BigQueryFactFlags.Unconfirmed | BigQueryFactFlags.PutBack)
+            && plain.Flags == (BigQueryFactFlags.Present | BigQueryFactFlags.Whole)
             && (slot.Partitioning, slot.Clustering, slot.Signature, slot.Digest, slot.DetailFetch) == (1, 2, 3, 0xFEEDFACECAFEBEEF, 1700000009999)
             && BigQueryFactSlot.Of(fact with { Rows = null, Bytes = -5, Listed = null }, -1, -1, -1) is { Rows: -1, Bytes: -1, Listed: -1 },
             "a fact slot keeps every flag, the digest and the detail fetch time, and holds a missing count as none");
