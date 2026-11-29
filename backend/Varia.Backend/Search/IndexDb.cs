@@ -214,6 +214,7 @@ internal sealed class IndexDb : IDisposable
 
         SqliteConnection? writer = null;
         var readers = new List<Reader[]>();
+        var partial = new List<SqliteConnection>();
         var attached = false;
         IndexDb? made = null;
         // Read before the open writes its own frames.
@@ -245,6 +246,8 @@ internal sealed class IndexDb : IDisposable
                 for (var at = 0; at < set.Length; at++)
                 {
                     var connection = Connect(path);
+                    // Closed by the catch below if anything after this fails, pool finished or not.
+                    partial.Add(connection);
                     Pragmas(connection, IndexDbSql.ReaderCacheSize);
                     Exec(connection, IndexDbSql.QueryOnly);
                     set[at] = new Reader(connection, pool);
@@ -273,7 +276,7 @@ internal sealed class IndexDb : IDisposable
             // its failure can't give the counter up, then fail it.
             if (attached) counter.Detach(made!.reservation);
             made?.AbandonQueued();
-            foreach (var set in readers) foreach (var reader in set) Close(reader.Connection);
+            foreach (var connection in partial) Close(connection);
             if (writer is not null) Close(writer);
             // A file this open made holds nothing: leave none behind (a WAL that fails as an error, not as another answer).
             if (created) IndexDbFiles.DeleteFamily(folder, number);
@@ -851,6 +854,8 @@ internal sealed class IndexDb : IDisposable
             {
                 // Something is stuck past the limit: keep the lock, which the OS releases at exit; the next open recovers.
                 counter.Detach(reservation);
+                // A Clear can't delete a file still open, but its marker needs no connection closed: the next open starts above.
+                if (DeleteOnClose) IndexDbFiles.CreateEmpty(System.IO.Path.Combine(Folder, IndexDbFiles.Database(Number + 1) + "-journal"));
                 return released = false;
             }
             // 4. Every connection closes with SQLite's checkpoint on close off, so a full -wal never holds up the close.

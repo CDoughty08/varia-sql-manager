@@ -36,6 +36,8 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
     private IndexDbHostState state;
     private TaskCompletionSource<IndexDb?> opened = New();
     private bool shutDown;
+    // What the first shutdown reported (true: the lock was let go), and whether the last open's cleanup let go of its lock.
+    private bool shutdownReleased = true, cleanupReleased = true;
     /// <summary>The lock an open is in flight for, and a configure that came in meanwhile.</summary>
     private IndexDbLock? opening;
     private ManualResetEventSlim? openDone;
@@ -177,6 +179,7 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
             if (stopped) next = null;
         }
         if (stopped && released) heldLock.Dispose();
+        Volatile.Write(ref cleanupReleased, released);
         done.Set();
         if (next is { } again) return Configure(again.Folder, again.Options);
         return State;
@@ -244,7 +247,7 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
         ManualResetEventSlim? inFlight;
         lock (gate)
         {
-            if (shutDown) return true;
+            if (shutDown) return shutdownReleased;
             shutDown = true;
             open = db;
             heldLock = storeLock;
@@ -253,10 +256,10 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
             state = IndexDbHostState.Off;
             opened.TrySetResult(null);
         }
-        if (open is not null) return open.Shutdown();
+        if (open is not null) return shutdownReleased = open.Shutdown();
         // An open in flight still uses the lock: it closes what it opened and lets go itself (OpenHeld). Wait for that at
         // most the shutdown limit; past it the lock is kept, as a slow close keeps it.
-        if (inFlight is not null) return inFlight.Wait(IndexDb.ShutdownLimit);
+        if (inFlight is not null) return shutdownReleased = inFlight.Wait(IndexDb.ShutdownLimit) && Volatile.Read(ref cleanupReleased);
         heldLock?.Dispose();
         return true;
     }

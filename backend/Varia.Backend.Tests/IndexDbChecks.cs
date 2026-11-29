@@ -692,7 +692,8 @@ internal static class IndexDbChecks
             var before = db.Checkpoints;
             await db.WriteAsync(IndexDbWork.Blocks, writer => { writer.Wrote(5L << 20); writer.Wrote(5L << 20); return true; });
             var ran = Until(() => db.Checkpoints > before);
-            await ScalarAsync(db, "SELECT 1");
+            // A barrier that runs after every queued checkpoint (vacuum is last in the queue).
+            await db.WriteAsync(IndexDbWork.Vacuum, _ => true);
             check(ran && db.Checkpoints == before + 1, "checkpoints are coalesced: one queued however far past 1,000 pages the writes go (" + (db.Checkpoints - before) + ")");
             var walWhileReading = new FileInfo(wal).Length;
             hold.Set();
@@ -730,10 +731,13 @@ internal static class IndexDbChecks
                     writer.Wrote(5L << 20);
                     return true;
                 }));
-                var tried = Until(() => store.TruncateTries >= 2);
+                var first = Until(() => store.TruncateTries >= 1);
+                var gap = Stopwatch.StartNew();
+                var tried = first && Until(() => store.TruncateTries >= 2);
+                var spaced = gap.Elapsed >= IndexDb.TruncateBackoff - TimeSpan.FromMilliseconds(50);
                 var tries = store.TruncateTries;
                 Exec(outside, "COMMIT");
-                check(tried && tries <= 10 && store.Truncates == 0 && Until(() => store.Truncates >= 1), "an idle TRUNCATE a reader blocks backs off (" + tries + " tries) and runs once the reader lets go");
+                check(tried && spaced && tries <= 10 && store.Truncates == 0 && Until(() => store.Truncates >= 1), "an idle TRUNCATE a reader blocks backs off (" + tries + " tries) and runs once the reader lets go");
             }
             finally { store.Shutdown(); }
         }
@@ -942,11 +946,13 @@ internal static class IndexDbChecks
             var running = new ManualResetEventSlim();
             var stuck = db.WriteAsync(IndexDbWork.Swap, _ => { running.Set(); hold.Wait(TimeSpan.FromSeconds(30)); return true; });
             running.Wait(TimeSpan.FromSeconds(10));
+            // With a Clear pending, which a stuck close can't carry out: its marker still goes down.
+            db.DeleteOnClose = true;
             var watch = Stopwatch.StartNew();
             var released = db.Shutdown(TimeSpan.FromMilliseconds(400));
             var elapsed = watch.Elapsed;
             using var next = new IndexDbLock(folder.Path);
-            check(!released && storeLock.Held && !next.TryAcquire() && elapsed < TimeSpan.FromSeconds(3), "a shutdown that can't finish within its bound keeps the lock rather than let another backend open a file still in use (" + elapsed.TotalMilliseconds + " ms)");
+            check(!released && storeLock.Held && !next.TryAcquire() && elapsed < TimeSpan.FromSeconds(3) && File.Exists(folder.File(IndexDbFiles.Database(db.Number + 1) + "-journal")), "a shutdown that can't finish within its bound keeps the lock rather than let another backend open a file still in use, and leaves a pending Clear's marker (" + elapsed.TotalMilliseconds + " ms)");
             hold.Set();
             await stuck;
             storeLock.Release();
