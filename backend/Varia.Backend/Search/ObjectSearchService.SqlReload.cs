@@ -110,6 +110,18 @@ internal sealed partial class ObjectSearchService
     /// and a whole read's before and after it) runs through it, so the live checks can swap it for one that fails or waits.</summary>
     internal Func<SqlRender, bool, string> ReloadFingerprint { get; set; } = ObjectSearchSql.Fingerprint;
 
+    /// <summary>The smoke runs' capture hook (docs/testing.md, Smoke hooks): with the backend's test hooks on, this variable set to 1
+    /// swaps the fingerprint for one that always fails, so while the saved index is on (only a saving store takes fingerprints) every
+    /// database a build reads is held "not verified".</summary>
+    internal const string FailingFingerprintVariable = "VARIA_TEST_FINGERPRINT_FAILS";
+
+    /// <summary>The fingerprint <see cref="FailingFingerprintVariable"/> swaps in, or null where the hook is off: only a backend
+    /// started with its test hooks honours it.</summary>
+    internal static Func<SqlRender, bool, string>? TestFingerprint(bool hooks, string? value) => hooks && value == "1" ? (_, _) => FailingFingerprint : null;
+
+    /// <summary>Fails at once with divide by zero, as the live checks' failing fingerprint does.</summary>
+    internal const string FailingFingerprint = "SELECT 1/0;";
+
     /// <summary>The longest a reload's fingerprint (and, after a read, its post-read check with it) may take before the database
     /// is read whole instead (or the read held unverified).</summary>
     internal TimeSpan FingerprintBudget { get; set; } = TimeSpan.FromSeconds(15);
