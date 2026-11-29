@@ -178,8 +178,9 @@ internal static class SearchPrivilegeLiveChecks
             await Run("DENY VIEW DEFINITION TO r_mid;", "deny VIEW DEFINITION database-wide");
             await Session(low);
             shown = await Shown();
-            check(Outcome(database) == "permissions" && Mismatch(low, shown) is "" && !unverified.ContainsKey(database),
-                "a database-wide DENY VIEW DEFINITION is a permissions change, and the index holds what the login still sees ("
+            check(Outcome(database) == "permissions" && Mismatch(low, shown) is "" && !unverified.ContainsKey(database) && !Fixture.Any(item => shown.Contains(item.Name))
+                && !Names(low, "Orders").Concat(Names(low, "amount")).Any(hit => hit.Contains(":lo.", StringComparison.Ordinal)),
+                "a database-wide DENY VIEW DEFINITION is a permissions change that hides every fixture object, readable tables and their columns included, from sys.objects and the index (" + string.Join(", ", Names(low, "Orders").Concat(Names(low, "amount")).Where(hit => hit.Contains(":lo.", StringComparison.Ordinal))) + "; "
                 + Outcome(database) + "; " + shown.Count(name => Fixture.Any(item => item.Name == name)) + " fixture objects shown; " + Mismatch(low, shown) + ")");
             await Run("REVOKE VIEW DEFINITION FROM r_mid;", "revoke the deny");
             await Session(low);
@@ -210,7 +211,12 @@ internal static class SearchPrivilegeLiveChecks
                 try { Directory.Delete(storeRoot, recursive: true); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
                 SqlConnection.ClearAllPools();
+                // Dropped even when a step above threw, so a failed cleanup leaves no database or login for the 6-hour sweep.
+                await DropAsync();
             }
+        }
+        async Task DropAsync()
+        {
             await sql("IF DB_ID(" + Quote(database) + ") IS NOT NULL BEGIN ALTER DATABASE " + Bracket(database) + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE " + Bracket(database) + "; END", "master");
             if (loginMade) await sql("IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = " + Quote(login) + ") DROP LOGIN " + Bracket(login) + ";", "master");
         }

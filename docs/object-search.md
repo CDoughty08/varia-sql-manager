@@ -494,8 +494,8 @@ database's catalog can run:
   certificate, asymmetric or symmetric key or other named object, or a database DDL trigger read without definitions; server permissions of a contained database user or on Azure SQL Database, which
   are not hashed; and a change whose hashes collide (each row's hash is the first 8 bytes of its SHA-256). Since a check
   uses the same fingerprint, each is seen only when the database is read whole: Rebuild Search Index, which signs in
-  again first. Checked live on SQL
-  Server 2025 only; the SQL is written for 2016 and later.
+  again first. Checked live on SQL Server 2017 to 2025 ([testing.md](testing.md#version-matrix)) and by hand on 2016
+  before a release.
 
 | Limit | Value |
 |---|---|

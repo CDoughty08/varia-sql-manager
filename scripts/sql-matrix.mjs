@@ -195,7 +195,8 @@ async function windows(options, argv) {
   const env = { ...process.env }
   for (const name of ['VARIA_TEST_SQL_SERVER', 'VARIA_TEST_SQL_USER', 'VARIA_TEST_SQL_PASSWORD']) delete env[name]
   const forward = argv.filter((arg, index) => !['--committed', '--distro'].includes(arg) && argv[index - 1] !== '--distro')
-  const cloneLock = await acquire('exclusive', { label: 'sql-matrix clone', env, dir: join(process.env.VARIA_LOCK_DIR || defaultDir(), 'wsl-clone') })
+  // Each hold gets its own environment: acquire marks the one it is given as holding, and a second acquire on it would not wait.
+  const cloneLock = await acquire('exclusive', { label: 'sql-matrix clone', env: { ...env }, dir: join(process.env.VARIA_LOCK_DIR || defaultDir(), 'wsl-clone') })
   try {
     const { sha, label } = snapshot(options.committed)
     const commonDir = resolve(root, git(['rev-parse', '--git-common-dir'])).replace(/\\/g, '/')
@@ -216,8 +217,12 @@ async function main() {
   try {
     if (process.platform === 'win32') return await windows(options, argv)
     if (options.inWsl) return await linux(options)
-    const lock = await acquire('shared', { label: 'sql-matrix' })
-    try { return await linux(options) } finally { lock.release() }
+    // Every run uses the same container names and ports, so runs on one machine go one at a time, beside other shared holds.
+    const own = await acquire('exclusive', { label: 'sql-matrix containers', env: { ...process.env }, dir: join(process.env.VARIA_LOCK_DIR || defaultDir(), 'sql-matrix') })
+    try {
+      const lock = await acquire('shared', { label: 'sql-matrix', env: { ...process.env } })
+      try { return await linux(options) } finally { lock.release() }
+    } finally { own.release() }
   } catch (error) {
     console.error(`[sql-matrix] ${error instanceof Error ? error.message : String(error)}`)
     return 1

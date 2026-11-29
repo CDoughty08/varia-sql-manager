@@ -52,4 +52,12 @@ describe('sql-matrix', () => {
     expect(source).not.toMatch(/console\.(log|error)\([^)]*(secret|PASSWORD)/)
     expect(source).not.toMatch(/'-P'/)
   })
+
+  it('gives every lock hold its own environment, since acquire marks the one it gets as held and a second hold on it never waits', () => {
+    const source = readFileSync('scripts/sql-matrix.mjs', 'utf8')
+    const holds = source.split('\n').filter(line => line.includes('await acquire('))
+    expect(holds.length).toBe(4)
+    // Only the Windows shared hold takes an environment as it is: the one passed to WSL, which the clone hold never marked.
+    expect(holds.filter(line => !/env: \{ \.\.\.(env|process\.env) \}/.test(line))).toEqual([expect.stringContaining("acquire('shared', { label: 'sql-matrix', env })")])
+  })
 })

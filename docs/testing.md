@@ -129,8 +129,9 @@ npm run test:live:matrix -- --all
   the last Release build.
 - On Linux or macOS it needs Docker or Podman (`VARIA_CONTAINER_ENGINE` picks one). On Windows it runs itself inside WSL:
   it snapshots the worktree into the clone as `npm run test:smoke:wsl` does (`fetch` only, no `npm ci` or
-  `build:smoke`, so a later `--no-build` smoke run has the older build), then runs there under the machine lock's shared
-  tier. Podman runs rootless in WSL (`sudo apt-get install -y podman`); the WSL toolchain comes from
+  `build:smoke`; its Release build of the backend is newer than `out/`, so run the next WSL smoke run without
+  `--no-build`), then runs there under the machine lock's shared tier. Runs queue on the clone's lock, as do Linux runs on
+  a lock of their own, since every run uses the same container names and ports. Podman runs rootless in WSL (`sudo apt-get install -y podman`); the WSL toolchain comes from
   `npm run test:smoke:wsl -- --setup`.
 - It is not part of CI (docs/ci.md says why). Run it for a change to SQL the backend runs, or to what a version's catalog
   views decide, and before a release ([release-notes.md](release-notes.md#cutting-a-release)).
