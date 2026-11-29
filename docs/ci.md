@@ -212,6 +212,10 @@ Considered and rejected (do not re-propose without new numbers):
 - **Folding bench-linux into Check ubuntu.** `services:` cannot be conditional on a matrix that includes Windows and
   macOS, and the fold saves at most 1 runner-min.
 - **Path-filtering the live or smoke jobs.** A safe filter (anything under `src/`) skipped 0 of 40 recent PRs.
+- **SQL Server 2017 and 2019 in the live job.** CI already runs every live suite on 2022, the low-privilege index checks
+  included. Each further version is another job and SQL container on every push (setup plus about 23 s for the container,
+  then the suites), past the 12-job budget, for SQL that changes in few PRs. They run locally through
+  `npm run test:live:matrix` ([testing.md](testing.md#version-matrix)) for such changes and before a release.
 
 ## Rules for keeping CI lean
 

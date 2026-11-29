@@ -1,0 +1,55 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import { containerOf, defaultSuites, defaultVersions, images, parseArgs, password, portOf, runArgs, testArgs, testEnv } from '../scripts/sql-matrix.mjs'
+
+// CI's live job runs SQL Server 2022 only; scripts/sql-matrix.mjs runs the live suites on 2017, 2019 and 2022 containers
+// (docs/testing.md, Version matrix), with a password made for the run that no argument or output carries.
+describe('sql-matrix', () => {
+  it('reads versions, suites and flags, and refuses what it does not know', () => {
+    expect(parseArgs([])).toMatchObject({ versions: ['2017', '2019', '2022'], suites: ['Query', 'Explorer'], all: false, build: true, keep: false, serial: false })
+    expect(parseArgs(['--versions', '2017,2017', '--suite', 'Explorer,Login', '--no-build', '--keep', '--serial'])).toMatchObject({ versions: ['2017'], suites: ['Explorer', 'Login'], build: false, keep: true, serial: true })
+    expect(parseArgs(['--all', '--distro', 'Ubuntu-26.04', '--committed'])).toMatchObject({ all: true, distro: 'Ubuntu-26.04', committed: true })
+    expect(() => parseArgs(['--versions', '2016'])).toThrow(/No image for SQL Server 2016/)
+    expect(() => parseArgs(['--all', '--suite', 'Query'])).toThrow(/not both/)
+    expect(() => parseArgs(['--suite', 'a;rm -rf ~'])).toThrow(/Not a suite/)
+    expect(() => parseArgs(['--suite'])).toThrow(/needs a value/)
+    expect(() => parseArgs(['--bogus'])).toThrow(/Unknown option/)
+  })
+
+  it('takes 2017, 2019 and 2022 by default, each on its own image and loopback port', () => {
+    expect(defaultVersions).toEqual(['2017', '2019', '2022'])
+    expect(defaultSuites).toEqual(['Query', 'Explorer'])
+    for (const version of Object.keys(images)) expect(images[version as keyof typeof images]).toBe(`mcr.microsoft.com/mssql/server:${version}-latest`)
+    expect(Object.keys(images).map(portOf)).toEqual([14317, 14319, 14322, 14325])
+    expect(containerOf('2019')).toBe('varia-matrix-2019')
+  })
+
+  it('never puts the password in an argument: the engine and the checks read it from the environment', () => {
+    const secret = password()
+    expect(secret).toMatch(/^[A-Za-z0-9!]{32}$/)
+    expect(secret).toMatch(/[A-Z]/)
+    expect(secret).toMatch(/[a-z]/)
+    expect(secret).toMatch(/\d/)
+    expect(secret).toMatch(/!/)
+    expect(password()).not.toBe(secret)
+    const args = runArgs('2017')
+    expect(args).not.toContain(secret)
+    expect(args).toEqual(expect.arrayContaining(['-e', 'MSSQL_SA_PASSWORD', '-p', '127.0.0.1:14317:1433', 'mcr.microsoft.com/mssql/server:2017-latest']))
+    expect(args.some(arg => arg.startsWith('MSSQL_SA_PASSWORD='))).toBe(false)
+    expect(testEnv({ VARIA_TEST_SQL_SERVER: 'lpc:.', OTHER: 'kept' }, '2022', secret)).toEqual({
+      OTHER: 'kept', VARIA_TEST_SQL_SERVER: '127.0.0.1,14322', VARIA_TEST_SQL_USER: 'sa', VARIA_TEST_SQL_PASSWORD: secret, VARIA_TEST_SQL_SCRATCH: '1', VARIA_TEST_SQL_AGENT: '1'
+    })
+  })
+
+  it('runs the named suites, or every live suite as one group', () => {
+    expect(testArgs(parseArgs([]))).toEqual(['--live-suite', 'Query,Explorer'])
+    expect(testArgs(parseArgs(['--all']))).toEqual(['--live-group', '1/1'])
+  })
+
+  it('is wired as npm run test:live:matrix and prints no password', () => {
+    expect(JSON.parse(readFileSync('package.json', 'utf8')).scripts['test:live:matrix']).toBe('node scripts/sql-matrix.mjs')
+    const source = readFileSync('scripts/sql-matrix.mjs', 'utf8')
+    expect(source).not.toMatch(/console\.(log|error)\([^)]*(secret|PASSWORD)/)
+    expect(source).not.toMatch(/'-P'/)
+  })
+})

@@ -32,7 +32,10 @@ describe('smoke-wsl', () => {
   it('keeps the Linux half runnable: LF endings and every phase the runner calls', () => {
     const shell = readFileSync('scripts/smoke-wsl.sh', 'utf8')
     expect(shell).not.toContain('\r')
-    for (const phase of ['setup', 'prepare', 'suites']) expect(shell).toMatch(new RegExp(`^  ${phase}\\) ${phase} "\\$@" ;;$`, 'm'))
+    for (const phase of ['setup', 'fetch', 'prepare', 'suites']) expect(shell).toMatch(new RegExp(`^  ${phase}\\) ${phase} "\\$@" ;;$`, 'm'))
+    // scripts/sql-matrix.mjs fetches without building, then runs itself in the clone.
+    expect(shell).toMatch(/^ {2}exec\) exec_in_clone "\$@" ;;$/m)
+    expect(shell).toMatch(/^prepare\(\) \{\n {2}fetch "\$@"$/m)
     expect(shell).toContain("xvfb-run -a -s '-screen 0 1600x1000x24'")
   })
 })

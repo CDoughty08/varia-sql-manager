@@ -80,6 +80,7 @@ internal static class ExplorerLiveChecks
             await SearchReloadLiveChecks.RunAsync(check, service, info.Id, (text, database) => Sql(text, database), only);
             await SearchFreshnessLiveChecks.RunAsync(check, service, info.Id, (text, database) => Sql(text, database), only, live);
             await SearchHardeningLiveChecks.RunAsync(check, service, info.Id, (text, database) => Sql(text, database), only, live, json);
+            await SearchPrivilegeLiveChecks.RunAsync(check, service, info.Id, (text, database) => Sql(text, database), only, live, json);
             return;
         }
 
@@ -378,6 +379,7 @@ internal static class ExplorerLiveChecks
         await SearchReloadLiveChecks.RunAsync(check, service, client.ConnectionId, sql, scratch.Name);
         await SearchFreshnessLiveChecks.RunAsync(check, service, client.ConnectionId, sql, scratch.Name, live);
         await SearchHardeningLiveChecks.RunAsync(check, service, client.ConnectionId, sql, scratch.Name, live, json);
+        await SearchPrivilegeLiveChecks.RunAsync(check, service, client.ConnectionId, sql, scratch.Name, live, json);
         await PeekLiveChecks.ScratchAsync(check, service, client.ConnectionId, scratch.Name, scratch.Major, sql, json, scratch.CreateMemoryOptimizedAsync, scratch.DropMemoryOptimizedAsync,
             scratch.OwnLogin);
         var major = scratch.Major;

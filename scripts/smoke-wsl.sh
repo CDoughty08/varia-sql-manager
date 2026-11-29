@@ -2,8 +2,10 @@
 # The Linux half of scripts/smoke-wsl.mjs, which runs it through wsl.exe one phase at a time. Not meant to be run by hand.
 #
 #   setup                           installs Node 24 and the .NET SDK from global.json under $VARIA_WSL_HOME
-#   prepare <git-dir> <sha> <ref>   syncs the clone to <sha>, runs npm ci when package-lock.json changed, npm run build:smoke
+#   fetch <git-dir> <sha> <ref>     syncs the clone to <sha> (scripts/sql-matrix.mjs, which needs no npm ci or build:smoke)
+#   prepare <git-dir> <sha> <ref>   fetch, then npm ci when package-lock.json changed, then npm run build:smoke
 #   suites <script>...              runs each suite under xvfb-run, all of them even after one fails
+#   exec <command> [args...]        runs a command in the clone with the toolchain on PATH (scripts/sql-matrix.mjs)
 #
 # The clone ($VARIA_WSL_CLONE) lives on the Linux filesystem: node_modules, Electron and the backend build must be
 # Linux-native, and /mnt/c is far slower. Nothing here prints environment values.
@@ -49,7 +51,7 @@ setup() {
   dpkg -s libgssapi-krb5-2 > /dev/null 2>&1 || say 'libgssapi-krb5-2 is missing (the backend needs it): run  sudo apt-get install -y libgssapi-krb5-2'
 }
 
-prepare() {
+fetch() {
   local git_dir sha="$2" ref="$3"
   git_dir="$(wslpath -u "$1")"
   missing_toolchain && fail 'The WSL toolchain is missing: run  npm run test:smoke:wsl -- --setup  first.'
@@ -65,6 +67,10 @@ prepare() {
   git -C "$clone" checkout -q --force --detach "$sha"
   # Untracked files the snapshot does not have; ignored build output (node_modules, bin/obj, out/) stays for speed.
   git -C "$clone" clean -q -fd
+}
+
+prepare() {
+  fetch "$@"
   cd "$clone"
   local hash stamp=node_modules/.varia-smoke-wsl-lock
   hash="$(sha256sum package-lock.json | cut -d' ' -f1)"
@@ -100,11 +106,20 @@ suites() {
   say "Passed on Linux: $*"
 }
 
+exec_in_clone() {
+  missing_toolchain && fail 'The WSL toolchain is missing: run  npm run test:smoke:wsl -- --setup  first.'
+  [[ -d "$clone/.git" ]] || fail "No clone in $clone: fetch first."
+  cd "$clone"
+  exec "$@"
+}
+
 phase="${1:-}"
 shift || true
 case "$phase" in
   setup) setup "$@" ;;
+  fetch) fetch "$@" ;;
   prepare) prepare "$@" ;;
+  exec) exec_in_clone "$@" ;;
   suites) suites "$@" ;;
   *) fail "Unknown phase '$phase'." ;;
 esac
