@@ -2692,7 +2692,7 @@ try {
     }
 
     // The capture hook (docs/testing.md, Smoke hooks): a backend started with VARIA_TEST_FINGERPRINT_FAILS=1, which it honours only
-    // with its test hooks, fails every database's fingerprint, so a real build holds each database it reads as not verified. The
+    // with its test hooks, fails every database's fingerprint, so with the saved index on a real build holds each database it reads as not verified. The
     // Search Objects tab's index line says how many, and Object Explorer's band, which hides a healthy index's line, shows it.
     await application.close()
     application = undefined

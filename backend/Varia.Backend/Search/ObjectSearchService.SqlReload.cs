@@ -29,7 +29,8 @@ internal sealed partial class ObjectSearchService
     internal Func<SqlRender, string> ReloadFingerprint { get; set; } = ObjectSearchSql.Fingerprint;
 
     /// <summary>The smoke runs' capture hook (docs/testing.md, Smoke hooks): with the backend's test hooks on, this variable set to 1
-    /// swaps the fingerprint for one that always fails, so every database a build reads is held "not verified".</summary>
+    /// swaps the fingerprint for one that always fails, so while the saved index is on (only a saving store takes fingerprints) every
+    /// database a build reads is held "not verified".</summary>
     internal const string FailingFingerprintVariable = "VARIA_TEST_FINGERPRINT_FAILS";
 
     /// <summary>The fingerprint <see cref="FailingFingerprintVariable"/> swaps in, or null where the hook is off: only a backend

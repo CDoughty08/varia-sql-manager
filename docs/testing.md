@@ -242,9 +242,10 @@ npm run test:smoke:wsl -- --all
     `window.__variaServerFiles`, `window.__variaRestore`, `window.__variaFailures` and `window.__variaMotion.refresh()`
     (re-reads the reduced-motion preference; the fixture calls it after each `emulateMedia`);
   - and passes the backend `VARIA_BACKEND_TEST_HOOKS` (synthetic results), `VARIA_RESULT_BUDGET_BYTES` and
-    `VARIA_TEST_FINGERPRINT_FAILS=1`, a capture hook that makes every object index fingerprint fail, so a real build holds
-    each database it reads as not verified (the explorer suite's live slice screenshots that index line). The backend honours
-    the last two only with `VARIA_BACKEND_TEST_HOOKS=1`.
+    `VARIA_TEST_FINGERPRINT_FAILS` when a suite sets them. `VARIA_TEST_FINGERPRINT_FAILS=1` is a capture hook that makes every
+    object index fingerprint fail, so while the saved index is on (only a saving store takes fingerprints) a real build holds
+    each database it reads as not verified; only the explorer suite's live slice sets it, for one launch, and screenshots the
+    line. The backend honours the last two only with `VARIA_BACKEND_TEST_HOOKS=1`.
 - **Smoke fixture.** Suites import `electron` and `expect` from `scripts/fixtures/smoke.mjs`: assertions wait 15 s on
   Windows (its runners can take seconds to write a file), and closing the app logs main's file operations of 500 ms or
   more. `boundedClose` and the shard watchdog (docs/ci.md) keep one hang from running its shard to the job's timeout.

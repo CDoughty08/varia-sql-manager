@@ -26,7 +26,7 @@ export const suiteSeconds = {
     'scripts/connections-smoke.mjs': 59, 'scripts/theme-smoke.mjs': 9, 'scripts/palette-smoke.mjs': 13,
     'scripts/backend-smoke.mjs': 45, 'scripts/live-smoke.mjs': 25, 'scripts/chart-smoke.mjs': 26,
     'scripts/live-grid-smoke.mjs': 21, 'scripts/activity-monitor-smoke.mjs': 60, 'scripts/menus-smoke.mjs': 74,
-    'scripts/explorer-smoke.mjs': 72, 'scripts/scripting-smoke.mjs': 21, 'scripts/object-actions-smoke.mjs': 49,
+    'scripts/explorer-smoke.mjs': 89, 'scripts/scripting-smoke.mjs': 21, 'scripts/object-actions-smoke.mjs': 49,
     'scripts/results-smoke.mjs': 120, 'scripts/grouped-results-smoke.mjs': 9, 'scripts/multi-server-query-smoke.mjs': 6, 'scripts/bigquery-results-smoke.mjs': 9, 'scripts/bigquery-explorer-smoke.mjs': 7, 'scripts/estimated-plans-smoke.mjs': 20, 'scripts/options-resize-smoke.mjs': 7, 'scripts/options-smoke.mjs': 16,
     'scripts/files-smoke.mjs': 16, 'scripts/hot-exit-smoke.mjs': 26, 'scripts/editor-smoke.mjs': 42, 'scripts/language-services-smoke.mjs': 14, 'scripts/language-diagnostics-smoke.mjs': 9,
     'scripts/table-designer-smoke.mjs': 5, 'scripts/document-frame-smoke.mjs': 11, 'scripts/ssis-smoke.mjs': 8,
