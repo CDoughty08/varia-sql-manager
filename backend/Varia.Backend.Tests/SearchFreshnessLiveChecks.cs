@@ -178,11 +178,13 @@ internal static class SearchFreshnessLiveChecks
             // build verifies them again.
             service.Search.ReloadFingerprint = ObjectSearchService.TestFingerprint(hooks: true, "1") ?? ObjectSearchSql.Fingerprint;
             var failing = await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString()), CancellationToken.None);
-            check(ObjectSearchService.TestFingerprint(hooks: true, "1") is not null && failing.Status is { State: "ready", Unverified: { } unverified, Indexed: > 0 } && unverified == failing.Status.Indexed,
+            check(ObjectSearchService.TestFingerprint(hooks: true, "1") is not null && failing.Status is { State: "ready", Unverified: { } unverified, Indexed: > 0 } && unverified == failing.Status.Indexed
+                && service.Search.IndexOf(connectionId)?.Get(database) is { Sync.IsEmpty: true },
                 "the capture hook's failing fingerprint leaves every database a build reads not verified (" + failing.Status.Unverified + " of " + failing.Status.Indexed + ")");
             service.Search.ReloadFingerprint = ObjectSearchSql.Fingerprint;
-            var verified = await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString()), CancellationToken.None);
-            check(verified.Status is { State: "ready", Unverified: null }, "with the fingerprint back, the next build verifies every database (" + verified.Status.Unverified + ")");
+            // Only this suite's database is asked of: DDL other sessions run elsewhere on the server meanwhile leaves theirs unverified.
+            await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString()), CancellationToken.None);
+            check(service.Search.IndexOf(connectionId)?.Get(database) is { Sync.IsEmpty: false }, "with the fingerprint back, the next build verifies the database again");
         }
         finally
         {
