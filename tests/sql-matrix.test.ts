@@ -57,7 +57,13 @@ describe('sql-matrix', () => {
     const source = readFileSync('scripts/sql-matrix.mjs', 'utf8')
     const holds = source.split('\n').filter(line => line.includes('await acquire('))
     expect(holds.length).toBe(4)
-    // Only the Windows shared hold takes an environment as it is: the one passed to WSL, which the clone hold never marked.
-    expect(holds.filter(line => !/env: \{ \.\.\.(env|process\.env) \}/.test(line))).toEqual([expect.stringContaining("acquire('shared', { label: 'sql-matrix', env })")])
+    // Only two holds take an environment as it is: the Windows shared hold (the one passed to WSL, which the clone hold never
+    // marked) and the containers hold, on a copy without the Windows run's mark, so a run from Windows still waits on it in WSL.
+    expect(holds.filter(line => !/env: \{ \.\.\.(env|process\.env) \}/.test(line))).toEqual([
+      expect.stringContaining("acquire('shared', { label: 'sql-matrix', env })"),
+      expect.stringContaining("acquire('exclusive', { label: 'sql-matrix containers', env, dir:")
+    ])
+    expect(source).toMatch(/const env = \{ \.\.\.process\.env \}\n\s+delete env\.VARIA_LOCK_HELD\n\s+const own = await acquire\('exclusive', \{ label: 'sql-matrix containers', env,/)
+    expect(source).toMatch(/try \{\n\s+if \(options\.inWsl\) return await linux\(options\)/)
   })
 })

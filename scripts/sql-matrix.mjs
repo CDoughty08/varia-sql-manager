@@ -216,10 +216,14 @@ async function main() {
   }
   try {
     if (process.platform === 'win32') return await windows(options, argv)
-    if (options.inWsl) return await linux(options)
-    // Every run uses the same container names and ports, so runs on one machine go one at a time, beside other shared holds.
-    const own = await acquire('exclusive', { label: 'sql-matrix containers', env: { ...process.env }, dir: join(process.env.VARIA_LOCK_DIR || defaultDir(), 'sql-matrix') })
+    // Every run uses the same container names and ports, so runs on one machine (or WSL distro) go one at a time, whether
+    // started there or from Windows. A run from Windows arrives marked as holding the Windows lock, which this lock of the
+    // Linux side's own must not take for its own: it waits on it with that mark taken off.
+    const env = { ...process.env }
+    delete env.VARIA_LOCK_HELD
+    const own = await acquire('exclusive', { label: 'sql-matrix containers', env, dir: join(process.env.VARIA_LOCK_DIR || defaultDir(), 'sql-matrix') })
     try {
+      if (options.inWsl) return await linux(options)
       const lock = await acquire('shared', { label: 'sql-matrix', env: { ...process.env } })
       try { return await linux(options) } finally { lock.release() }
     } finally { own.release() }

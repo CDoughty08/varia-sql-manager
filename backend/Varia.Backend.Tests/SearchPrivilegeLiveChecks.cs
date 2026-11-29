@@ -166,12 +166,12 @@ internal static class SearchPrivilegeLiveChecks
             await Run("ALTER ROLE r_reader DROP MEMBER r_mid;", "break the nested role chain");
             await Session(low);
             shown = await Shown();
-            check(Outcome(database) == "permissions" && !shown.Contains("lo.Orders") && Mismatch(low, shown) is "" && Saved(lowScope, database) is not null,
+            check(Outcome(database) == "permissions" && !shown.Contains("lo.Orders") && Mismatch(low, shown) is "" && Saved(lowScope, database) is not null && !unverified.ContainsKey(database) && Names(low, marker).Count == 0,
                 "breaking the nested role chain is a permissions change, read whole without the tables it no longer reads (" + Outcome(database) + "; " + Mismatch(low, shown) + ")");
             await Run("ALTER ROLE r_reader ADD MEMBER r_mid;", "restore the nested role chain");
             await Session(low);
             shown = await Shown();
-            check(Outcome(database) == "permissions" && shown.Contains("lo.Orders") && Mismatch(low, shown) is "",
+            check(Outcome(database) == "permissions" && shown.Contains("lo.Orders") && Mismatch(low, shown) is "" && !unverified.ContainsKey(database) && Names(low, marker + "_view").Count == 0 && Names(low, marker + "_proc").Count == 0,
                 "restoring it is another, read whole with the tables back (" + Outcome(database) + "; " + Mismatch(low, shown) + ")");
 
             // DENY VIEW DEFINITION on the whole database hides even the tables the login may read.
@@ -184,7 +184,8 @@ internal static class SearchPrivilegeLiveChecks
                 + Outcome(database) + "; " + shown.Count(name => Fixture.Any(item => item.Name == name)) + " fixture objects shown; " + Mismatch(low, shown) + ")");
             await Run("REVOKE VIEW DEFINITION FROM r_mid;", "revoke the deny");
             await Session(low);
-            check(Outcome(database) == "permissions" && Names(low, "Orders").Contains("table:lo.Orders"), "revoking the deny is read whole again (" + Outcome(database) + ")");
+            check(Outcome(database) == "permissions" && Names(low, "Orders").Contains("table:lo.Orders") && !unverified.ContainsKey(database) && Names(low, marker + "_view").Count == 0 && Names(low, marker + "_proc").Count == 0,
+                "revoking the deny is read whole again, verified, still without definitions (" + Outcome(database) + ")");
 
             // VIEW DEFINITION granted on the view (an explicit refresh, as Object Explorer's Refresh sends): its text becomes searchable.
             await Run("GRANT VIEW DEFINITION ON OBJECT::lo.v_orders TO r_mid;", "grant VIEW DEFINITION on the view");
