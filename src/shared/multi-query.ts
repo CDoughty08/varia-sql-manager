@@ -2471,14 +2471,15 @@ function isScalarFuncSubqueryOpen(
   const prev2 = openIdx > 1 ? tokens[openIdx - 2] : undefined
   if (!prev2) return false
   const p2Kind = prev2.token.kind
-  if (prev!.token.kind === 'word' && p2Kind !== 'dot' && tsqlNonFunctionKeywords.has(prev!.upper)) return false
+  if (prev!.token.kind === 'word' && p2Kind !== 'dot' && p2Kind !== 'scope' && tsqlNonFunctionKeywords.has(prev!.upper)) return false
   if (allowAfterTop) return true
-  if (p2Kind === 'dot') {
-    // Walk back across qualified identifier chain (`ident . ident` / `ident .. ident`); reject `FROM|JOIN|APPLY` and comma-joined `FROM` tables.
+  if (p2Kind === 'dot' || p2Kind === 'scope') {
+    // Walk back across qualified identifier chain (`ident . ident` / `ident .. ident` / `ident :: ident`); reject `FROM|JOIN|APPLY` and comma-joined `FROM` tables.
     let head = openIdx - 1
-    while (head > 0 && tokens[head - 1]?.token.kind === 'dot') {
+    while (head > 0 && (tokens[head - 1]?.token.kind === 'dot' || tokens[head - 1]?.token.kind === 'scope')) {
+      const sepKind = tokens[head - 1]!.token.kind
       head--
-      if (head > 0 && tokens[head - 1]?.token.kind === 'dot') head--
+      if (sepKind === 'dot' && head > 0 && tokens[head - 1]?.token.kind === 'dot') head--
       if (head > 0 && isIdentToken(tokens[head - 1])) head--
       else break
     }
@@ -2650,12 +2651,11 @@ const tsqlParameterizedTypes = new Set([
   'CHAR', 'CHARACTER', 'VARCHAR', 'NCHAR', 'NVARCHAR',
   'BINARY', 'VARBINARY',
   'DECIMAL', 'DEC', 'NUMERIC', 'FLOAT',
-  'TIME', 'DATETIME2', 'DATETIMEOFFSET',
-  'VECTOR'
+  'TIME', 'DATETIME2', 'DATETIMEOFFSET'
 ])
 
 const tsqlAnsiVaryingBaseTypes = new Set([
-  'CHAR', 'CHARACTER', 'NCHAR', 'VARCHAR', 'NVARCHAR', 'BINARY'
+  'CHAR', 'CHARACTER', 'NCHAR', 'BINARY'
 ])
 
 const tsqlNiladicOperandKeywords = new Set([
@@ -2685,13 +2685,22 @@ function isTSqlTypeNumber(tok: TSqlSigToken | undefined): boolean {
   return tok !== undefined && tok.token.kind === 'number' && /^[0-9]+$/.test(tok.text)
 }
 
-function isTSqlExprOperandTerminator(prev: TSqlSigToken | undefined, prevWord: string, prev2Word: string): boolean {
+function isTSqlExprOperandTerminator(
+  prev: TSqlSigToken | undefined,
+  prev2: TSqlSigToken | undefined,
+  prevWord: string,
+  prev2Word: string,
+  isSingleParen: boolean
+): boolean {
   if (!prev) return false
   const k = prev.token.kind
-  if (k === 'number' || k === 'string' || k === 'variable' || k === 'close' || k === 'bracketed' || k === 'quoted') {
+  if (k === 'number' || k === 'string' || k === 'variable' || k === 'close' || (k === 'operator' && prev.text === '}')) {
     return true
   }
-  if (k === 'word') {
+  if (isSingleParen && isIdentToken(prev) && prev2?.token.kind === 'dot') {
+    return true
+  }
+  if (k === 'word' && prev2?.token.kind !== 'dot' && prev2?.token.kind !== 'scope') {
     if (prevWord === 'END' || tsqlNiladicOperandKeywords.has(prevWord)) return true
     if (prev2Word === 'COLLATE') return true
   }
@@ -2713,7 +2722,7 @@ function parseTSqlDeclareType(stmt: readonly TSqlSigToken[], pos: number): Parse
   }
 
   let next = pos
-  let builtinKind: 'none' | 'param' | 'xml' = 'none'
+  let builtinKind: 'none' | 'param' | 'vector' | 'xml' = 'none'
 
   if (tok.token.kind === 'word' && tok.upper === 'DOUBLE'
     && stmt[pos + 1]?.token.kind === 'word' && stmt[pos + 1]!.upper === 'PRECISION') {
@@ -2721,7 +2730,7 @@ function parseTSqlDeclareType(stmt: readonly TSqlSigToken[], pos: number): Parse
     builtinKind = 'none'
   } else if (tok.token.kind === 'word' && tok.upper === 'NATIONAL'
     && stmt[pos + 1]?.token.kind === 'word'
-    && (tsqlAnsiVaryingBaseTypes.has(stmt[pos + 1]!.upper) || stmt[pos + 1]!.upper === 'TEXT')) {
+    && (stmt[pos + 1]!.upper === 'CHAR' || stmt[pos + 1]!.upper === 'CHARACTER' || stmt[pos + 1]!.upper === 'TEXT')) {
     const base = stmt[pos + 1]!.upper
     next = pos + 2
     if (base === 'TEXT') {
@@ -2745,7 +2754,11 @@ function parseTSqlDeclareType(stmt: readonly TSqlSigToken[], pos: number): Parse
     const nameUpper = unwrapTSqlIdentUpper(nameTok)
     next = pos + 3
     if (schemaUpper === 'SYS') {
-      if (tsqlParameterizedTypes.has(nameUpper)) builtinKind = 'param'
+      if (nameUpper === 'TABLE' || nameUpper === 'CURSOR') {
+        return { ok: false, token: nameTok!, keyword: nameUpper, message: `DECLARE ... ${nameUpper} is not allowed in Cross-Engine read-only mode.` }
+      }
+      if (nameUpper === 'VECTOR') builtinKind = 'vector'
+      else if (tsqlParameterizedTypes.has(nameUpper)) builtinKind = 'param'
       else if (nameUpper === 'XML') builtinKind = 'xml'
     }
   } else {
@@ -2754,11 +2767,16 @@ function parseTSqlDeclareType(stmt: readonly TSqlSigToken[], pos: number): Parse
       return { ok: false, token: tok, keyword: kw, message: `Invalid data type '${tok.text}' in DECLARE statement.` }
     }
     const nameUpper = unwrapTSqlIdentUpper(tok)
+    if (nameUpper === 'TABLE' || nameUpper === 'CURSOR') {
+      return { ok: false, token: tok, keyword: nameUpper, message: `DECLARE ... ${nameUpper} is not allowed in Cross-Engine read-only mode.` }
+    }
     next = pos + 1
     if (tok.token.kind === 'word' && tsqlAnsiVaryingBaseTypes.has(tok.upper)
       && stmt[next]?.token.kind === 'word' && stmt[next]!.upper === 'VARYING') {
       next++
       builtinKind = 'param'
+    } else if (nameUpper === 'VECTOR') {
+      builtinKind = 'vector'
     } else if (tsqlParameterizedTypes.has(nameUpper)) {
       builtinKind = 'param'
     } else if (nameUpper === 'XML') {
@@ -2767,7 +2785,19 @@ function parseTSqlDeclareType(stmt: readonly TSqlSigToken[], pos: number): Parse
   }
 
   // Restricted optional (...) parameter list; never consume (...) for non-parameterized built-ins or UDTs.
-  if (builtinKind === 'param' && stmt[next]?.token.kind === 'open') {
+  if (builtinKind === 'vector' && stmt[next]?.token.kind === 'open') {
+    const t1 = stmt[next + 1]
+    const t2 = stmt[next + 2]
+    const t3 = stmt[next + 3]
+    const t4 = stmt[next + 4]
+    if (isTSqlTypeNumber(t1) && t2?.token.kind === 'close') {
+      next += 3
+    } else if (isTSqlTypeNumber(t1) && t2?.token.kind === 'comma'
+      && t3?.token.kind === 'word' && (t3.upper === 'FLOAT32' || t3.upper === 'FLOAT16')
+      && t4?.token.kind === 'close') {
+      next += 5
+    }
+  } else if (builtinKind === 'param' && stmt[next]?.token.kind === 'open') {
     const t1 = stmt[next + 1]
     const t2 = stmt[next + 2]
     if (t1?.token.kind === 'word' && t1.upper === 'MAX' && t2?.token.kind === 'close') {
@@ -2890,10 +2920,12 @@ function checkTSqlReadOnly(sql: string): ReadOnlyViolation[] {
             if (cur.token.kind === 'comma') {
               return { stop: 'comma', nextIdx: i }
             }
-            if (cur.token.kind === 'open' && i > startIdx && isTSqlExprOperandTerminator(prev, prevWord, prev2Word)) {
+            if (cur.token.kind === 'open' && i > startIdx) {
               let peek = i + 1
               while (peek < stmt.length && stmt[peek]!.token.kind === 'open') peek++
+              const isSingleParen = peek === i + 1
               if (stmt[peek]?.token.kind === 'word' && stmt[peek]!.upper === 'SELECT'
+                && isTSqlExprOperandTerminator(prev, prev2, prevWord, prev2Word, isSingleParen)
                 && !isScalarFuncSubqueryOpen(stmt, i, peek, getStmtMatchingClose, false, false)) {
                 return { stop: 'statement', nextIdx: i }
               }

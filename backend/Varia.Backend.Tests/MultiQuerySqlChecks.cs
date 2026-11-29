@@ -24,8 +24,8 @@ internal static class MultiQuerySqlChecks
 
     /// <summary>Live SQL Server multi-query checks against VARIA_TEST_SQL_SERVER using only ephemeral session-local
     /// temp objects: parallel fire-and-forget + autoCombine + results.combine, sequential stop-on-first-error,
-    /// duplicate-physical-server self-deadlock pre-flight guard, and coordinated transaction commit &amp; rollback with
-    /// rolledBackPreview.</summary>
+    /// duplicate-physical-server self-deadlock pre-flight guard, coordinated transaction commit &amp; rollback with
+    /// rolledBackPreview, and crossEngineReadOnly scalar DECLARE execution and rejection.</summary>
     public static async Task RunLiveAsync(Action<bool, string> check, SqlService service, ConnectionInfo primary,
         Func<string, ConnectOptions> live, JsonSerializerOptions json)
     {
@@ -122,7 +122,7 @@ internal static class MultiQuerySqlChecks
                     var roQuota = new MultiQueryQuota(10, SqlService.MaxSummaryDescriptorBytes);
                     MultiTargetContext MakeRoCtx(string key, string sql) => new(
                         Guid.NewGuid().ToString(), roSessionId, "crossEngineReadOnly", false,
-                        t1, Providers.SqlServer, sql, 1, 1, 100, 10, 15, false, false, null, null, null, null,
+                        t1 with { TargetKey = key }, Providers.SqlServer, sql, 1, 1, 100, 10, 15, false, false, null, null, null, null,
                         roQuota, () => false, roBudget, roMessages, roEvents, ReadOnlyValidated: false);
 
                     var roOk = await roRunner.ExecutePhase1Async(MakeRoCtx("ro-ok",
@@ -304,8 +304,15 @@ internal static class MultiQuerySqlChecks
             ("ANSI NATIONAL CHARACTER VARYING", "DECLARE @s NATIONAL CHARACTER VARYING(100) = N'abc'; SELECT @s;"),
             ("schema-qualified UDT", "DECLARE @id dbo.OrderId = 42; SELECT @id;"),
             ("bracketed schema-qualified UDT", "DECLARE @id [dbo].[OrderId] = 42; SELECT @id;"),
+            ("bracketed UDT name", "DECLARE @id dbo.[OrderId] = 42; SELECT @id;"),
+            ("non-sys bracketed CURSOR/TABLE UDTs", "DECLARE @c dbo.[CURSOR], @t dbo.[TABLE]; SELECT @c, @t;"),
             ("XML(CONTENT ...) schema collection", "DECLARE @doc XML(CONTENT [dbo].[MySchema]); SELECT @doc;"),
             ("VECTOR(1536)", "DECLARE @v VECTOR(1536); SELECT @v;"),
+            ("VECTOR(1536, float32)", "DECLARE @v VECTOR(1536, float32); SELECT @v;"),
+            ("VECTOR(1536, float16)", "DECLARE @v VECTOR(1536, float16); SELECT @v;"),
+            ("ODBC date literal + parenthesized SELECT", "DECLARE @x DATE = {d '2026-01-01'}\n(SELECT @x)"),
+            ("ODBC fn literal + parenthesized SELECT", "DECLARE @x INT = {fn ABS(-1)}\n(SELECT @x)"),
+            ("UDT property + parenthesized SELECT", "DECLARE @u dbo.MyUdt, @x INT = @u.Prop\n(SELECT @x)"),
             ("subquery initializer with INNER MERGE JOIN", "DECLARE @m INT = (SELECT TOP 1 a.Id FROM dbo.A a INNER MERGE JOIN dbo.B b ON a.Id = b.Id); SELECT @m;"),
             ("subquery initializer with OFFSET FETCH NEXT", "DECLARE @f INT = (SELECT a.Id FROM dbo.A a ORDER BY a.Id OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY); SELECT @f;"),
             ("subquery initializer with CASE END", "DECLARE @c INT = (SELECT CASE WHEN 1 = 1 THEN 10 ELSE 20 END); SELECT @c;"),
@@ -378,7 +385,21 @@ internal static class MultiQuerySqlChecks
             ("multi-var double-at variable", "DECLARE @a INT = 1, @@b INT = 2; SELECT @a;", "DECLARE"),
             ("missing semicolon before WITH (uninitialized)", "DECLARE @x INT\nWITH cte AS (SELECT 1 AS v) SELECT * FROM cte", "SYNTAX"),
             ("missing semicolon before WITH (initialized)", "DECLARE @x INT = 1\nWITH cte AS (SELECT @x AS v) SELECT * FROM cte", "SYNTAX"),
-            ("missing semicolon before WITH after SELECT", "SELECT 1\nWITH cte AS (SELECT 1 AS v) SELECT * FROM cte", "SYNTAX")
+            ("missing semicolon before WITH after SELECT", "SELECT 1\nWITH cte AS (SELECT 1 AS v) SELECT * FROM cte", "SYNTAX"),
+            ("bracketed CURSOR type", "DECLARE @x [CURSOR]; SELECT 1;", "CURSOR"),
+            ("quoted CURSOR type", "DECLARE @x \"CURSOR\"; SELECT 1;", "CURSOR"),
+            ("sys.[CURSOR] type", "DECLARE @x sys.[CURSOR]; SELECT 1;", "CURSOR"),
+            ("[sys].[CURSOR] type", "DECLARE @x [sys].[CURSOR]; SELECT 1;", "CURSOR"),
+            ("bracketed TABLE type", "DECLARE @x [TABLE]; SELECT 1;", "DECLARE TABLE"),
+            ("quoted TABLE type", "DECLARE @x \"TABLE\"; SELECT 1;", "DECLARE TABLE"),
+            ("sys.[TABLE] type", "DECLARE @x sys.[TABLE]; SELECT 1;", "DECLARE TABLE"),
+            ("[sys].[TABLE] type", "DECLARE @x [sys].[TABLE]; SELECT 1;", "DECLARE TABLE"),
+            ("invalid NATIONAL VARCHAR", "DECLARE @s NATIONAL VARCHAR(10); SELECT @s;", "SYNTAX"),
+            ("invalid NATIONAL NVARCHAR", "DECLARE @s NATIONAL NVARCHAR(10); SELECT @s;", "SYNTAX"),
+            ("invalid NATIONAL NCHAR", "DECLARE @s NATIONAL NCHAR(10); SELECT @s;", "SYNTAX"),
+            ("invalid NATIONAL BINARY", "DECLARE @s NATIONAL BINARY(10); SELECT @s;", "SYNTAX"),
+            ("invalid VARCHAR VARYING", "DECLARE @s VARCHAR VARYING(10); SELECT @s;", "SYNTAX"),
+            ("invalid NVARCHAR VARYING", "DECLARE @s NVARCHAR VARYING(10); SELECT @s;", "SYNTAX")
         })
         {
             var violations = await validator.ValidateTSqlAsync(sql, 1, CancellationToken.None);

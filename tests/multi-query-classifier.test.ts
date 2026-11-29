@@ -1792,18 +1792,32 @@ describe('checkCrossEngineReadOnly & hasExecutableSql', () => {
       'DECLARE @x INT = ABS((SELECT 1))\nSELECT @x',
       'DECLARE @x INT = [ABS]((SELECT 1))\nSELECT @x',
       'DECLARE @x INT = dbo.[MyFunc]((SELECT 1))\nSELECT @x',
+      'DECLARE @g GEOGRAPHY = geography::[Point]((SELECT 1.0), 2.0, 4326); SELECT @g;',
+      'DECLARE @x INT = [dbo].[MyFunc]\n((SELECT 1))\nSELECT @x',
+      "DECLARE @x DATE = {d '2026-01-01'}\n(SELECT @x)",
+      "DECLARE @t TIME = {t '12:00:00'}\n(SELECT @t)",
+      "DECLARE @ts DATETIME = {ts '2026-01-01 12:00:00'}\n(SELECT @ts)",
+      "DECLARE @g UNIQUEIDENTIFIER = {guid '00000000-0000-0000-0000-000000000000'}\n(SELECT @g)",
+      'DECLARE @x INT = {fn ABS(-1)}\n(SELECT @x)',
+      'DECLARE @u dbo.MyUdt, @x INT = @u.Prop\n(SELECT @x)',
+      'DECLARE @u dbo.MyUdt, @x INT = @u.[Prop]\n(SELECT @x)',
+      'DECLARE @u dbo.MyUdt, @x INT = @u."Prop"\n(SELECT @x)',
       // ANSI multi-word types, quoted/sys-qualified built-ins, schema-qualified UDTs, XML, VECTOR
       'DECLARE @d DOUBLE PRECISION = 1.5; SELECT @d;',
       "DECLARE @s NATIONAL CHARACTER VARYING(100) = N'abc'; SELECT @s;",
-      "DECLARE @c NATIONAL CHAR(10) = N'hi', @cv CHAR VARYING(20) = 'hi', @bv BINARY VARYING(16) = 0x01; SELECT @c, @cv, @bv;",
+      "DECLARE @c NATIONAL CHAR(10) = N'hi', @cv CHAR VARYING(20) = 'hi', @ncv NCHAR VARYING(20) = N'hi', @bv BINARY VARYING(16) = 0x01; SELECT @c, @cv, @ncv, @bv;",
       "DECLARE @a [VARCHAR](10) = 'x', @b sys.VARCHAR(MAX) = 'y', @c [sys].[nvarchar](50) = N'z', @d \"DECIMAL\"(10, 2) = 1.25; SELECT @a, @b, @c, @d;",
       "DECLARE @t TIME(3), @dt2 DATETIME2(7), @dto DATETIMEOFFSET(7), @f FLOAT(24), @dec DEC(10, 2), @num NUMERIC(18, 0), @bin BINARY(8), @vb VARBINARY(MAX), @nc NCHAR(4); SELECT @t, @dt2, @dto, @f, @dec, @num, @bin, @vb, @nc;",
-      'DECLARE @u1 dbo.OrderId, @u2 [dbo].[OrderId] = 1; SELECT @u1, @u2;',
+      'DECLARE @u1 dbo.OrderId, @u2 [dbo].[OrderId] = 1, @u3 dbo.[OrderId] = 2; SELECT @u1, @u2, @u3;',
+      'DECLARE @u1 dbo.[CURSOR], @u2 dbo.[TABLE]; SELECT @u1, @u2;',
       'DECLARE @u dbo.OrderId\n(SELECT @u)',
       'DECLARE @x1 XML(CONTENT [dbo].[MySchema]), @x2 XML(DOCUMENT dbo.MySchema), @x3 XML(MySchema), @x4 sys.XML(dbo.MySchema); SELECT @x1, @x2, @x3, @x4;',
       'DECLARE @x XML\n(SELECT @x)',
       'DECLARE @s VARCHAR\n(SELECT @s)',
       'DECLARE @v VECTOR(1536); SELECT @v;',
+      'DECLARE @v VECTOR(1536, float32); SELECT @v;',
+      'DECLARE @v VECTOR(1536, float16); SELECT @v;',
+      'DECLARE @v1 sys.VECTOR(1536, float32), @v2 [sys].[VECTOR](1536, float16); SELECT @v1, @v2;',
       // Subquery initializers preserving MERGE JOIN hint, OFFSET ... FETCH NEXT, CASE ... END, and FROM next value FOR JSON
       'DECLARE @x INT = (SELECT TOP 1 a.id FROM dbo.A a INNER MERGE JOIN dbo.B b ON a.id = b.id ORDER BY a.id OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY); SELECT @x;',
       'DECLARE @x INT = CASE WHEN EXISTS(SELECT 1 FROM dbo.T) THEN (SELECT 1) ELSE 0 END; SELECT @x;',
@@ -1909,10 +1923,55 @@ describe('checkCrossEngineReadOnly & hasExecutableSql', () => {
       'SELECT (DECLARE @x INT = 1)',
       'DECLARE @x SELECT\nSELECT 1',
       'SELECT * FROM dbo.T ORDER BY id OFFSET 0 ROWS\nDECLARE @x INT = 1\nFETCH NEXT 10 ROWS ONLY',
-      'SELECT * FROM dbo.T\nDECLARE @x INT = NEXT VALUE FOR JSON\nSELECT @x'
+      'SELECT * FROM dbo.T\nDECLARE @x INT = NEXT VALUE FOR JSON\nSELECT @x',
+      // Bracketed/quoted static method (::) and multiline function calls with subquery arguments
+      'DECLARE @g GEOGRAPHY = geography::[Point]((SELECT 1.0), 2.0, 4326), @c CURSOR; SELECT @g;',
+      'DECLARE @g GEOGRAPHY = geography::[Point]((SELECT 1.0), 2.0, 4326);',
+      "DECLARE @h HIERARCHYID = hierarchyid::[Parse]((SELECT '/1/')), @c CURSOR; SELECT @h;",
+      'DECLARE @x INT = [dbo].[MyFunc]\n((SELECT 1)), @c CURSOR;',
+      'DECLARE @x INT = [dbo].[MyFunc]\n((SELECT 1));',
+      // Quoted/bracketed & sys-qualified CURSOR and TABLE types
+      'DECLARE @x [CURSOR]; SELECT 1;',
+      'DECLARE @x "CURSOR"; SELECT 1;',
+      'DECLARE @x sys.[CURSOR]; SELECT 1;',
+      'DECLARE @x [sys].[CURSOR]; SELECT 1;',
+      'DECLARE @x [TABLE]; SELECT 1;',
+      'DECLARE @x "TABLE"; SELECT 1;',
+      'DECLARE @x sys.[TABLE]; SELECT 1;',
+      'DECLARE @x [sys].[TABLE]; SELECT 1;',
+      // Invalid VECTOR base type and invalid ANSI NATIONAL / VARYING combinations
+      'DECLARE @v VECTOR(1536, float64); SELECT @v;',
+      'DECLARE @s VARCHAR(10, float32); SELECT @s;',
+      'DECLARE @s NATIONAL VARCHAR(10); SELECT @s;',
+      'DECLARE @s NATIONAL NVARCHAR(10); SELECT @s;',
+      'DECLARE @s NATIONAL NCHAR(10); SELECT @s;',
+      'DECLARE @s NATIONAL BINARY(10); SELECT @s;',
+      'DECLARE @s VARCHAR VARYING(10); SELECT @s;',
+      'DECLARE @s NVARCHAR VARYING(10); SELECT @s;'
     ]
     for (const q of blockedQueries) {
       expect(checkCrossEngineReadOnly(q, 'sqlserver').length, q).toBeGreaterThan(0)
+    }
+
+    // Verify exact violation keywords for bracketed/quoted/sys CURSOR & TABLE and ::/multiline CURSOR bypasses
+    for (const q of [
+      'DECLARE @g GEOGRAPHY = geography::[Point]((SELECT 1.0), 2.0, 4326), @c CURSOR; SELECT @g;',
+      "DECLARE @h HIERARCHYID = hierarchyid::[Parse]((SELECT '/1/')), @c CURSOR; SELECT @h;",
+      'DECLARE @x INT = [dbo].[MyFunc]\n((SELECT 1)), @c CURSOR;',
+      'DECLARE @x [CURSOR]; SELECT 1;',
+      'DECLARE @x "CURSOR"; SELECT 1;',
+      'DECLARE @x sys.[CURSOR]; SELECT 1;',
+      'DECLARE @x [sys].[CURSOR]; SELECT 1;'
+    ]) {
+      expect(checkCrossEngineReadOnly(q, 'sqlserver').some(v => v.keyword === 'CURSOR'), q).toBe(true)
+    }
+    for (const q of [
+      'DECLARE @x [TABLE]; SELECT 1;',
+      'DECLARE @x "TABLE"; SELECT 1;',
+      'DECLARE @x sys.[TABLE]; SELECT 1;',
+      'DECLARE @x [sys].[TABLE]; SELECT 1;'
+    ]) {
+      expect(checkCrossEngineReadOnly(q, 'sqlserver').some(v => v.keyword === 'TABLE'), q).toBe(true)
     }
   })
 })

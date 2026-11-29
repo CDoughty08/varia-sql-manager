@@ -183,6 +183,13 @@ internal sealed class ReadOnlySqlValidator : IReadOnlySqlValidator
                                     line, col, endLine, endCol, "CURSOR",
                                     $"Line {line.ToString(CultureInfo.InvariantCulture)}: DECLARE ... CURSOR is not allowed in cross-engine read-only mode."));
                             }
+                            else if (element.DataType is SqlDataTypeReference { SqlDataTypeOption: SqlDataTypeOption.Table })
+                            {
+                                var (line, col, endLine, endCol) = SpanOf(element, firstLine);
+                                violations.Add(new ReadOnlySqlViolation(
+                                    line, col, endLine, endCol, "DECLARE TABLE",
+                                    $"Line {line.ToString(CultureInfo.InvariantCulture)}: Table variable declarations (DECLARE ... TABLE) are not allowed in cross-engine read-only mode."));
+                            }
                         }
 
                         var visitor = new SubtreeVisitor(firstLine, violations);
