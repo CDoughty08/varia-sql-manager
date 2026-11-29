@@ -1611,4 +1611,137 @@ describe('checkCrossEngineReadOnly & hasExecutableSql', () => {
       expect(classifyStatements(q, 'sqlserver').statements.map(s => [s.category, s.keyword]), q).toEqual([['select', 'SELECT'], ['dml', 'RECEIVE']])
     }
   })
+
+  it('allows valid Cross-Engine BigQuery DECLARE* + SELECT scripts across all GoogleSQL types and DEFAULT expressions', () => {
+    const allowedQueries = [
+      // Single & multiple DECLAREs + SELECT / WITH / parenthesized SELECT / WITH ... (SELECT)
+      'DECLARE target_store INT64 DEFAULT 10;\nDECLARE since_date DATE DEFAULT DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY);\nSELECT order_id FROM `sales_prod.orders` WHERE store_nbr = target_store AND order_date >= since_date;',
+      'DECLARE x INT64 DEFAULT 1;\nWITH cte AS (SELECT x AS v) SELECT * FROM cte',
+      'DECLARE x INT64 DEFAULT 1;\n(SELECT x)',
+      'DECLARE x INT64 DEFAULT 1;\nWITH cte AS (SELECT x AS v) (SELECT * FROM cte);',
+      'DECLARE x INT64 DEFAULT 1;\nWITH RECURSIVE r AS (SELECT x AS n UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT * FROM r;',
+      // Multi-var, type-inferred, nullable, BOOLEAN alias
+      'DECLARE a, b INT64 DEFAULT 10;\nSELECT a, b;',
+      'DECLARE a, b DEFAULT 1;\nSELECT a, b;',
+      'DECLARE x INT64;\nSELECT x;',
+      'DECLARE flag BOOLEAN DEFAULT TRUE;\nSELECT flag;',
+      // All GoogleSQL scalar, parameterized, collated, and container types
+      'DECLARE a BOOL;\nDECLARE b INT;\nDECLARE c SMALLINT;\nDECLARE d INTEGER;\nDECLARE e BIGINT;\nDECLARE f TINYINT;\nDECLARE g BYTEINT;\nDECLARE h FLOAT64;\nSELECT a, b, c, d, e, f, g, h;',
+      "DECLARE s1 STRING(50);\nDECLARE s2 STRING COLLATE 'und:ci';\nDECLARE s3 STRING(50) COLLATE 'und:ci';\nDECLARE b1 BYTES(16);\nSELECT s1, s2, s3, b1;",
+      'DECLARE n1 NUMERIC(10, 0);\nDECLARE n2 NUMERIC(10, 2);\nDECLARE n3 DECIMAL(5);\nDECLARE bn1 BIGNUMERIC(38, 0);\nDECLARE bn2 BIGNUMERIC(38, 9);\nDECLARE bn3 BIGDECIMAL;\nSELECT n1, n2, n3, bn1, bn2, bn3;',
+      'DECLARE d DATE;\nDECLARE dt DATETIME;\nDECLARE t TIME;\nDECLARE ts TIMESTAMP;\nDECLARE iv INTERVAL;\nDECLARE g GEOGRAPHY;\nDECLARE j JSON;\nSELECT d, dt, t, ts, iv, g, j;',
+      "DECLARE r RANGE<DATE>;\nDECLARE a1 ARRAY<INT64>;\nDECLARE a2 ARRAY<STRING COLLATE 'und:ci'>;\nSELECT r, a1, a2;",
+      'DECLARE s0 STRUCT<>;\nDECLARE s1 STRUCT<a INT64, b STRUCT<c STRING>>;\nDECLARE s2 STRUCT<INT64, STRING>;\nSELECT s0, s1, s2;',
+      "DECLARE s3 STRUCT<STRING COLLATE 'und:ci'>;\nDECLARE s4 STRUCT<update INT64, delete STRING, `default` BOOL>;\nDECLARE a3 ARRAY<STRUCT<a INT64>>;\nSELECT s3, s4, a3;",
+      // Rich DEFAULT expressions
+      "DECLARE n INT64 DEFAULT -1;\nDECLARE f FLOAT64 DEFAULT 1e5;\nDECLARE s STRING DEFAULT '';\nDECLARE b BYTES DEFAULT b'abc';\nSELECT n, f, s, b;",
+      "DECLARE num NUMERIC DEFAULT NUMERIC '1.23';\nDECLARE dt DATE DEFAULT DATE '2026-01-01';\nDECLARE iv INTERVAL DEFAULT INTERVAL 7 DAY;\nDECLARE j JSON DEFAULT JSON '{\"a\":1}';\nSELECT num, dt, iv, j;",
+      "DECLARE rg RANGE<DATE> DEFAULT RANGE(DATE '2026-01-01', DATE '2026-01-31');\nDECLARE arr ARRAY<INT64> DEFAULT ARRAY<INT64>[1, 2];\nSELECT rg, arr;",
+      'DECLARE cmp BOOL DEFAULT 1 < 2 AND 3 > 1 AND 1 <> 2;\nDECLARE cond INT64 DEFAULT IF(TRUE, 1, 2);\nSELECT cmp, cond;',
+      "DECLARE begin INT64 DEFAULT 1;\nDECLARE return INT64 DEFAULT 2;\nDECLARE drop INT64 DEFAULT 3;\nDECLARE res INT64 DEFAULT CASE WHEN begin > 0 THEN return ELSE drop END;\nSELECT res;",
+      "DECLARE begin STRING DEFAULT 'a';\nDECLARE matched BOOL DEFAULT 'x' LIKE begin ESCAPE begin;\nSELECT matched;",
+      'DECLARE max_id INT64 DEFAULT (SELECT MAX(id) FROM ds.t);\nDECLARE cte_val INT64 DEFAULT (WITH cte AS (SELECT 1 AS v) SELECT v FROM cte);\nDECLARE ids ARRAY<INT64> DEFAULT ARRAY(SELECT id FROM ds.t);\nSELECT max_id, cte_val, ids;',
+      // Non-reserved / backticked variable names, struct field access, and comments/strings containing `; DELETE`
+      "DECLARE `default` INT64 DEFAULT 1;\nDECLARE s STRUCT<set INT64, create INT64, delete INT64> DEFAULT STRUCT(1 AS set, 2 AS create, 3 AS delete);\nDECLARE f INT64 DEFAULT s.set + s.create + s.delete;\nSELECT `default`, f;",
+      "DECLARE note STRING DEFAULT '; DELETE FROM ds.t';\nDECLARE raw_note STRING DEFAULT r'''; DELETE FROM ds.t''';\n-- ; DELETE FROM ds.t\n/* ; DROP TABLE ds.t */\nSELECT note, raw_note;"
+    ]
+    for (const q of allowedQueries) {
+      expect(checkCrossEngineReadOnly(q, 'bigquery'), q).toEqual([])
+    }
+  })
+
+  it('rejects malformed, smuggled, empty-statement, and strictly invalid BigQuery DECLARE / lexing inputs', () => {
+    // DECLARE-only scripts
+    const declOnly = checkCrossEngineReadOnly('DECLARE x INT64 DEFAULT 1;', 'bigquery')
+    expect(declOnly).toHaveLength(1)
+    expect(declOnly[0]!.message).toBe('Cross-Engine BigQuery requires a SELECT or WITH statement after DECLARE.')
+    expect(checkCrossEngineReadOnly('DECLARE x INT64 DEFAULT 1;\nDECLARE y INT64 DEFAULT 2;', 'bigquery')[0]?.message).toBe('Cross-Engine BigQuery requires a SELECT or WITH statement after DECLARE.')
+
+    // Wrong statement order / multiple SELECTs + updated violation copy
+    const selectThenDeclare = checkCrossEngineReadOnly('SELECT 1;\nDECLARE x INT64 DEFAULT 1;', 'bigquery')
+    expect(selectThenDeclare).toHaveLength(1)
+    expect(selectThenDeclare[0]).toMatchObject({ line: 2, keyword: 'MULTI_STATEMENT' })
+    expect(selectThenDeclare[0]!.message).toContain('DECLARE')
+
+    const declTwoSelects = checkCrossEngineReadOnly('DECLARE x INT64 DEFAULT 1;\nSELECT x;\nSELECT 2;', 'bigquery')
+    expect(declTwoSelects).toHaveLength(1)
+    expect(declTwoSelects[0]).toMatchObject({ line: 3, keyword: 'MULTI_STATEMENT' })
+
+    const deleteOnly = checkCrossEngineReadOnly('DELETE FROM ds.t', 'bigquery')
+    expect(deleteOnly).toHaveLength(1)
+    expect(deleteOnly[0]!.message).toContain('DECLARE')
+
+    // Empty statements & extra semicolons
+    const emptyStmtCases = [
+      ';',
+      ';;',
+      '; SELECT 1;',
+      'SELECT 1;;',
+      'DECLARE x INT64 DEFAULT 1;; SELECT x;',
+      'DECLARE x INT64 DEFAULT 1; SELECT x;;'
+    ]
+    for (const q of emptyStmtCases) {
+      expect(checkCrossEngineReadOnly(q, 'bigquery').length, q).toBeGreaterThan(0)
+    }
+
+    // Malformed / smuggled DECLARE statements
+    const deepNestedArray = `${'ARRAY<'.repeat(17)}INT64${'>'.repeat(17)}`
+    const malformedDeclares = [
+      'DECLARE x; SELECT 1',
+      'DECLARE x INT64 DEFAULT; SELECT 1',
+      'DECLARE x INT64 < 1 AND 2 > 0; SELECT 1',
+      'DECLARE x DELETE; SELECT 1',
+      'DECLARE x INT64 DELETE FROM t; SELECT 1',
+      'DECLARE x INT64 DEFAULT 1 DELETE FROM t; SELECT 1',
+      "DECLARE x INT64 DEFAULT (1) EXECUTE IMMEDIATE 'x'; SELECT 1",
+      'DECLARE x INT64 DEFAULT 1 CALL ds.p(); SELECT 1',
+      'DECLARE x INT64 DEFAULT SET y = 1; SELECT 1',
+      'DECLARE x INT64 DEFAULT CREATE TABLE t (a INT64); SELECT 1',
+      'DECLARE x INT64 DEFAULT MERGE t USING s ON TRUE; SELECT 1',
+      'DECLARE x INT64 DEFAULT IF TRUE THEN 1 END IF; SELECT 1',
+      'DECLARE x INT64 DEFAULT DELETE FROM t; SELECT 1',
+      'DECLARE x INT64 DEFAULT INSERT INTO t VALUES (1); SELECT 1',
+      'DECLARE x INT64 DEFAULT DROP TABLE t; SELECT 1',
+      'DECLARE x INT64 DEFAULT ALTER TABLE t ADD COLUMN a INT64; SELECT 1',
+      'DECLARE x INT64 DEFAULT TRUNCATE TABLE t; SELECT 1',
+      'DECLARE x INT64 DEFAULT LOAD DATA INTO t; SELECT 1',
+      "DECLARE x INT64 DEFAULT EXPORT DATA OPTIONS(uri='gs://b/*') AS SELECT 1; SELECT 1",
+      'DECLARE x INT64 DEFAULT BEGIN TRANSACTION; SELECT 1',
+      '(DECLARE x INT64 DEFAULT 1); SELECT x',
+      'lbl: DECLARE x INT64 DEFAULT 1; SELECT x',
+      'DECLARE lbl: INT64 DEFAULT 1; SELECT 1',
+      'DECLARE @x INT64 DEFAULT 1; SELECT 1',
+      'DECLARE @@x INT64 DEFAULT 1; SELECT 1',
+      'DECLARE DEFAULT INT64 DEFAULT 1; SELECT 1',
+      'DECLARE x STRING(0); SELECT x',
+      'DECLARE x NUMERIC(0, 0); SELECT x',
+      "DECLARE x BYTES(16) COLLATE 'und:ci'; SELECT x",
+      `DECLARE x ${deepNestedArray}; SELECT x`
+    ]
+    for (const q of malformedDeclares) {
+      expect(checkCrossEngineReadOnly(q, 'bigquery').length, q).toBeGreaterThan(0)
+    }
+
+    // Strict lexing & delimiter stack
+    const strictLexCases = [
+      '/* unclosed',
+      'SELECT 1 /* unclosed',
+      "SELECT 'unclosed",
+      'SELECT `unclosed',
+      "SELECT '''unclosed",
+      "SELECT '\\\n'; DELETE FROM t",
+      "DECLARE x STRING DEFAULT '\\\n'; DELETE FROM t; SELECT x",
+      'SELECT ([1)]',
+      'SELECT (1',
+      'SELECT 1]',
+      'SELECT [1',
+      'SELECT (1; DELETE FROM t)',
+      'SELECT [1; 2]',
+      'SELECT\u30001',
+      'DECLARE\u3000x INT64 DEFAULT 1; SELECT x;'
+    ]
+    for (const q of strictLexCases) {
+      expect(checkCrossEngineReadOnly(q, 'bigquery').length, q).toBeGreaterThan(0)
+    }
+  })
 })

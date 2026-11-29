@@ -209,6 +209,11 @@ export interface MultiExecuteDeps {
   readonly notify: (message: string, severity?: 'info' | 'warning' | 'error') => void
   /** Persists "Don't warn me about incomplete estimates again" when checked in a cost prompt. */
   readonly disableIncompleteWarning?: () => Promise<void>
+  /** Per-tab incomplete-estimate warning memory keyed by sorted BigQuery target signature (`connectionId:generation:dataset`). */
+  readonly incompleteWarnings?: {
+    has(tabId: string, signature: string): boolean
+    mark(tabId: string, signature: string): void
+  }
 }
 
 export type MultiExecuteOutcome =
@@ -339,6 +344,13 @@ function liveBigQueryCap(connection: LiveConnection, settings: MultiExecuteDeps[
   return ownCap ?? gibibytes(settings.get('queryExecution.bigQuery.maximumBytesBilled'))
 }
 
+function bigQueryTargetSignature(targets: readonly ResolvedTarget[]): string {
+  return targets
+    .map(target => `${target.connection.id}:${target.connection.generation}:${target.item.dataset ?? ''}`)
+    .sort()
+    .join('|')
+}
+
 /** Re-verifies abort state, busy/running state, unchanged multiMode, unchanged SQL revision, and exact live enabled target set before dispatch. */
 function validateBeforeDispatch(
   tabId: string,
@@ -442,11 +454,12 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
       const afterDryRun = validateBeforeDispatch(tabId, 'same', [only], deps, { signal, expectedProvider: provider, capturedRevision })
       if (!afterDryRun.ok) return afterDryRun.outcome
       if (estimate) {
+        const signature = bigQueryTargetSignature([only])
         const thresholdBytes = () => gibibytes(deps.optOut.threshold(only.connection) ?? deps.settings.get('queryExecution.bigQuery.costThreshold')) ?? 0
         const currentPrompt = () => costPrompt(estimate, {
           askAboveThreshold: deps.settings.get('queryExecution.bigQuery.costPrompt') && deps.optOut.asks(only.connection),
           thresholdBytes: thresholdBytes(),
-          warnIncomplete: isIncompleteWarningEnabled(deps.settings)
+          warnIncomplete: isIncompleteWarningEnabled(deps.settings) && !(deps.incompleteWarnings?.has(tabId, signature) ?? false)
         })
         const isStillValid = () => validateBeforeDispatch(tabId, 'same', [only], deps, { signal, expectedProvider: provider, capturedRevision, silent: true }).ok
         let prompt = currentPrompt()
@@ -485,6 +498,9 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
             continue
           }
           if (!answer.run) return { status: 'cancelled' }
+          if (kind === 'incomplete' && isStillValid()) {
+            deps.incompleteWarnings?.mark(tabId, signature)
+          }
           prompt = undefined
           break
         }
@@ -617,8 +633,9 @@ async function executeCrossEngine(tabId: string, deps: MultiExecuteDeps, signal?
   const afterDryRun = validateBeforeDispatch(tabId, 'cross', plannedTargets, deps, { signal, capturedRevision })
   if (!afterDryRun.ok) return afterDryRun.outcome
 
+  const bqSignature = bigQueryTargetSignature(bqTargets)
   const buildFlagged = () => {
-    const warnIncompleteNow = isIncompleteWarningEnabled(deps.settings)
+    const warnIncompleteNow = isIncompleteWarningEnabled(deps.settings) && !(deps.incompleteWarnings?.has(tabId, bqSignature) ?? false)
     const globalCostPrompt = deps.settings.get('queryExecution.bigQuery.costPrompt')
     const globalThresholdGiB = deps.settings.get('queryExecution.bigQuery.costThreshold')
     const list: { readonly target: ResolvedTarget; readonly entry: MultiProjectCostEntry }[] = []
@@ -695,6 +712,9 @@ async function executeCrossEngine(tabId: string, deps: MultiExecuteDeps, signal?
       continue
     }
     if (!answer.run) return { status: 'cancelled' }
+    if (snapshotFlagged.some(item => item.entry.prompt.kind === 'incomplete') && isCrossStillValid()) {
+      deps.incompleteWarnings?.mark(tabId, bqSignature)
+    }
     flagged = []
     break
   }
