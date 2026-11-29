@@ -63,16 +63,15 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   elsewhere first (`dropPendingFocus`). A group editor moving into another panel takes the keyboard only when it had it,
   or when focus fell to the page from the editor area (menus, palette and dialogs aside). Focus in Object Explorer or a
   toast stays.
-- **Limit.** At most 16 groups (`editorGroupLimits`); a drop that would make a 17th puts its documents back in the active
-  group, with a warning.
+- **Limit.** At most 16 groups per window, 16 OS query popout windows, and 64 total groups across all windows (`editorGroupLimits`); a drop or split past the cap puts its documents back in the active group, with a warning.
 
 ## Moving documents
 
 Drag a tab along a strip to reorder, onto another strip to move, onto the docking compass (the workspace's SSMS-style
-guides over the group under the pointer) to tab into that group or split it. In-window floating is disabled: Shift+click
-acts as a plain click, a Shift-drag is an ordinary drag, and drags stay inside the window (releasing away from the
-guides leaves the tab in its group). While a workspace panel is dragged, the editor area ignores the pointer so the
-workspace's guides answer.
+guides over the group under the pointer) to tab into that group or split it, or past the window's edge to tear a text tab
+into a new OS query window. Dragging a text tab over another Varia window lights up that window's live docking compass
+(docs/popout-windows.md). In-window Dockview floating is disabled: Shift+click acts as a plain click, and a Shift-drag is
+an ordinary drag. While a workspace panel is dragged, the editor area ignores the pointer so the workspace's guides answer.
 
 Commands (`src/shared/commands/catalog.ts`; Ctrl+1–9 pick query tabs as a browser's do, Go to Query 1 to 8 and Go to
 Last Query, or results while focus is in the results pane):
@@ -83,9 +82,11 @@ Last Query, or results while focus is in the results pane):
 | Split Editor Down | Ctrl+K Ctrl+\ | Cmd+K Cmd+\ | Window menu, tab menu |
 | Move Editor into Next Group | Ctrl+Alt+Right | Ctrl+Cmd+Right | tab menu |
 | Move Editor into Previous Group | Ctrl+Alt+Left | Ctrl+Cmd+Left | tab menu |
+| Move Editor into New Window | | | tab menu (**Move into New Window**), palette |
+| Move Editor Back into Main Window | | | tab menu (**Move Back into Main Window**), palette |
 | Focus Next Editor Group | Ctrl+K Ctrl+Right | Cmd+K Cmd+Right | palette |
 | Focus Previous Editor Group | Ctrl+K Ctrl+Left | Cmd+K Cmd+Left | palette |
-| Join All Editor Groups | | | Window menu |
+| Join All Editor Groups | | | Window menu, palette (scoped to active window) |
 
 - Move Left and Move Right (Ctrl+Shift+PageUp/PageDown) move a tab within its strip. Move Editor into Next Group past the
   last group opens a new group on the right. Split Editor needs another tab in the group; the palette's greyed row says
@@ -117,17 +118,33 @@ Last Query, or results while focus is in the results pane):
 
 ## Popouts
 
-- Documents do not pop out into OS windows: Monaco binds its DOM, focus, IME, clipboard and workers to the window that
-  created it (docs/popout-windows.md, *Limits*). The tab menu has no Move to New Window, and dragging a tab out of the
-  window leaves it in its group.
+- **OS query popout windows.** Text documents (SQL queries, Multi-Server and Cross-Engine SELECT tabs, and XML/JSON/plan
+  values) can open in independent OS windows via **Move Editor into New Window** (tab menu **Move into New Window**) or
+  tear-off drag past a window edge (docs/popout-windows.md); **Move Editor into Next/Previous Group** moves tabs across
+  already-open groups and windows, **Move Editor Back into Main Window** (tab menu **Move Back into Main Window**)
+  returns a single tab, and the popout header's **Move window back into main window** button docks the entire window.
+  Each OS query window hosts a full Dockview editor area with window-qualified group IDs (`main:<id>` / `<windowId>:<id>`),
+  independent splits, `TabShelves`, per-window **Join All Editor Groups**, and its own status bar.
+- **Custom documents stay in Main.** Table Designer, properties, monitors, SQL Server Agent documents, Object Search,
+  Help, and Release Notes cannot pop out and skip popout groups during **Move Editor into Next/Previous Group**.
+- **Closing.** Closing the last tab in a split group prefers a sibling split group in the same window (`EditorGroupService.successor`);
+  closing the last tab in an OS query window closes that window. Closing an OS query window via `×` / `Alt+F4` docks all
+  of its tabs back into the main window without prompting.
 
 ## Persistence
 
-- Hot exit (docs/hot-exit.md) keeps the groups with the documents it keeps, as a compact tree naming each document by its
-  place in the kept list (`EditorGroupsLayout`, `src/shared/editor-groups.ts`), since document ids do not outlive the
-  process. Main validates it (`editorGroupsLayoutSchema`: limits, documents unique across groups, active documents inside
-  their groups) and remaps places as tabs are dropped or files are gone. Emptied groups go; a split left with one child
-  gives way to it.
+- Hot exit (docs/hot-exit.md) keeps the groups — both in the main window and in open OS query popout windows — with the
+  documents it keeps, as a compact tree naming each document by its place in the kept list (`EditorGroupsLayout` and its
+  optional `windows: EditorPopoutWindow[]`, `src/shared/editor-groups.ts`), since document ids do not outlive the process.
+  Main validates it (`editorGroupsLayoutSchema`: per-window/total group, node, depth and window limits, unique
+  case-insensitive window UUIDs, integer screen DIP bounds, documents unique across main and all windows, active documents
+  inside their groups, and empty main `root` allowed only when `windows` is non-empty) and remaps places as tabs are
+  dropped or files are gone. Emptied groups and emptied popout windows go; a split left with one child gives way to it.
+- On restore (`restoreEditorLayout`), each saved OS query window reopens with its full split tree, `tabRows` and screen
+  DIP bounds (converted for the current zoom); if main refuses a window (for example, after a monitor is unplugged), its
+  documents dock directly back into the main window so zero tabs are lost. During quit, `prepareClose()` freezes open
+  popout split trees so OS teardown preserves them in `session.json`, and `closeCancelled()` docks back any popout that
+  closed during an aborted quit.
 - Each group's requested pinned and unpinned stack heights are saved, including a single group with nondefault heights. A
   wider group or fewer tabs may use fewer rows without discarding the preference. An ordinary single group is not kept:
   document order already describes it.
