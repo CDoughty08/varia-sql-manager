@@ -358,7 +358,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     }
 
     /// <summary>The service as the backend process runs it. Test hooks, and the budget override VARIA_RESULT_BUDGET_BYTES,
-    /// apply only with VARIA_BACKEND_TEST_HOOKS=1; main passes those variables only to unpackaged smoke runs.</summary>
+    /// and the failing fingerprint VARIA_TEST_FINGERPRINT_FAILS, apply only with VARIA_BACKEND_TEST_HOOKS=1; main passes those
+    /// variables only to unpackaged smoke runs.</summary>
     public static SqlService FromEnvironment(Func<object, bool>? publish)
     {
         var hooks = Environment.GetEnvironmentVariable("VARIA_BACKEND_TEST_HOOKS") == "1";
@@ -366,7 +367,10 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // The user's limit, in MiB, as main read it from the settings when it started this process.
         var limit = ResultStore.LimitFromEnvironment(Environment.GetEnvironmentVariable("VARIA_RESULT_MEMORY_MIB"));
         // The product packs hidden results (ResultPacker), which turns the store's packing on request.
-        return new SqlService(ResultStore.FromSystem(budget, limit), hooks, publish, packHidden: true, bigQuery: BigQueryEnvironment.FromEnvironment());
+        var service = new SqlService(ResultStore.FromSystem(budget, limit), hooks, publish, packHidden: true, bigQuery: BigQueryEnvironment.FromEnvironment());
+        if (ObjectSearchService.TestFingerprint(hooks, Environment.GetEnvironmentVariable(ObjectSearchService.FailingFingerprintVariable)) is { } failing)
+            service.search.ReloadFingerprint = failing;
+        return service;
     }
 
     public IReadOnlyList<string> Methods { get; }

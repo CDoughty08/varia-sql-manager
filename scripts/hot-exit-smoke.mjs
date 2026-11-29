@@ -9,7 +9,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
-import { activeDocumentName, activeGroupEditorText, backendReady, connectDialogWindow, documentTab, documentTabs, editorGroups, editorGroupTabs, editorTextbox, gridCell, menubar, outputStatus, pinDocumentButton, queryStatus, quickInputBox, quickInputRows, resultGrid, selectOpenDocument, submitConnect, tabNameBox, tabShelfRows, toolbarButton, unsavedMark } from './fixtures/ui.mjs'
+import { activeDocumentName, activeGroupEditorText, backendReady, connectDialogWindow, dockQueryPopoutBack, documentTab, documentTabs, editorGroups, editorGroupTabs, editorTextbox, gridCell, menubar, outputStatus, pinDocumentButton, queryStatus, quickInputBox, quickInputRows, resultGrid, selectOpenDocument, submitConnect, tabNameBox, tabShelfRows, toolbarButton, unsavedMark } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'hot-exit-profile-'))
@@ -26,7 +26,7 @@ const failures = []
 const watchdog = setTimeout(() => { console.error(`Hot exit suite exceeded its time limit while ${phase}.`); application?.process()?.kill(); process.exit(1) }, 180_000)
 
 /** Launches on the suite's profile, with main's message boxes recorded (and answered Cancel) and its Save dialog cancelled. */
-async function launch(args, holdPath) {
+async function launch(args, holdPath, waitForEditor = !holdPath) {
   phase = 'launching the workbench'
   application = await electron.launch({ args: ['.', ...args], env, chromiumSandbox })
   // Crash recovery can replace the BrowserWindow. Electron owns unload dialogs in every replacement too.
@@ -70,7 +70,7 @@ async function launch(args, holdPath) {
   page = await application.firstWindow()
   phase = 'waiting for the launched workbench'
   await expect(backendReady(page, 'fake')).toBeVisible({ timeout: 30000 })
-  if (!holdPath) await expect(page.locator('.monaco-editor[role=code]').first()).toBeVisible({ timeout: 30000 })
+  if (waitForEditor) await expect(page.locator('.monaco-editor[role=code]').first()).toBeVisible({ timeout: 30000 })
 }
 async function quit(reason) {
   phase = reason
@@ -297,6 +297,109 @@ try {
   if (await tabShelfRows(editorGroups(page).first()) === '1') await tabMenuItem('Welcome', 'Increase Tab Stack Height')
   await expect.poll(() => tabShelfRows(editorGroups(page).first())).toBe('2')
   console.log('Hot exit checks: multi-split editor groups and legacy floating groups survive or fold on relaunch, and joining them leaves one group.')
+
+  // OS query popout windows (full Dockview split trees + bounds) survive Quit + relaunch, Reload Window,
+  // off-screen monitor-unplug fallback into Main Window, and all-popped-out restarts (0 groups in Main).
+  const openQueryPopout = async trigger => {
+    const opened = application.waitForEvent('window', { timeout: 30000 })
+    opened.catch(() => {})
+    await trigger()
+    const win = await opened
+    await expect(win.locator('[data-query-popout] .monaco-editor[role=code]').first()).toBeVisible({ timeout: 30000 })
+    return win
+  }
+  const popoutTabNames = win => documentTabs(win).getByRole('tab').evaluateAll(tabs => tabs.map(tab => tab.getAttribute('aria-label')))
+  const queryPopout = await openQueryPopout(() => tabMenuItem('Month end', 'Move into New Window'))
+  // Move SQLQuery4.sql into the popout via Move to Next Group and split it inside the popout.
+  await selectOpenDocument(page, 'SQLQuery4.sql')
+  await page.keyboard.press('Control+Alt+ArrowRight')
+  await expect(documentTab(queryPopout, 'SQLQuery4.sql')).toBeVisible()
+  await documentTab(queryPopout, 'SQLQuery4.sql').focus()
+  await queryPopout.keyboard.press('Control+\\')
+  await expect(editorGroups(queryPopout)).toHaveCount(2)
+  // Move the OS query popout window so pollPopouts() / windowBounds() records its new position (async-safe on Xvfb/X11).
+  const beforeScreen = await queryPopout.evaluate(() => ({ x: window.screenX, y: window.screenY }))
+  await application.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL() === 'about:blank')
+    const [x, y] = win.getPosition()
+    win.setPosition(x + 24, y + 18)
+  })
+  await expect.poll(
+    () => queryPopout.evaluate(prev => Math.abs(window.screenX - prev.x) >= 12 || Math.abs(window.screenY - prev.y) >= 12, beforeScreen),
+    { timeout: 10000 }
+  ).toBe(true)
+  const movedPos = await queryPopout.evaluate(() => ({ x: window.screenX, y: window.screenY }))
+  await quit('keeping OS query popout split tree')
+  const popoutSession = JSON.parse(await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
+  expect(popoutSession.groups.windows).toHaveLength(1)
+  expect(popoutSession.groups.windows[0].root.children).toHaveLength(2)
+  expect(Math.abs(popoutSession.groups.windows[0].bounds.x - movedPos.x)).toBeLessThanOrEqual(4)
+  expect(Math.abs(popoutSession.groups.windows[0].bounds.y - movedPos.y)).toBeLessThanOrEqual(4)
+
+  await launch([])
+  await expect.poll(() => application.windows().length, { timeout: 30000 }).toBe(2)
+  const restoredPopout = application.windows().find(other => other !== page)
+  await expect(editorGroups(restoredPopout)).toHaveCount(2, { timeout: 30000 })
+  expect((await popoutTabNames(restoredPopout)).sort()).toEqual(['Month end', 'SQLQuery4.sql'])
+  expect((await tabNames()).sort()).toEqual(['Orders report', 'Totals', 'Welcome'])
+  await expect(page.getByText('The editor groups could not be restored', { exact: false })).toHaveCount(0)
+
+  // Reload Window also preserves the open OS query popout window and its internal split groups.
+  await application.evaluate(() => { globalThis.variaHotExit.reloadAnswer = 0 })
+  const popoutReloaded = page.waitForEvent('domcontentloaded')
+  const reopenedPopout = application.waitForEvent('window', { timeout: 30000 })
+  reopenedPopout.catch(() => {})
+  await page.keyboard.press('F1')
+  await quickInputBox(page).fill('>Reload Window')
+  await expect(quickInputRows(page).filter({ hasText: 'Reload Window' })).toBeVisible()
+  await quickInputBox(page).press('Enter')
+  await popoutReloaded
+  await expect.poll(() => restoredPopout.isClosed(), { timeout: 30000 }).toBe(true)
+  const reloadedPopout = await reopenedPopout
+  expect(reloadedPopout).not.toBe(restoredPopout)
+  await expect(editorGroups(reloadedPopout)).toHaveCount(2, { timeout: 30000 })
+  expect((await popoutTabNames(reloadedPopout)).sort()).toEqual(['Month end', 'SQLQuery4.sql'])
+  expect((await tabNames()).sort()).toEqual(['Orders report', 'Totals', 'Welcome'])
+  await application.evaluate(() => { globalThis.variaHotExit.reloadAnswer = 1; globalThis.variaHotExit.prompts.length = 0 })
+
+  // Off-screen monitor-unplug fallback: a persisted OS query window outside all displays docks its tabs into Main Window.
+  await quit('preparing off-screen OS query popout fallback')
+  const offScreenPath = join(profile, 'WorkbenchSession', 'session.json')
+  const offScreenSession = JSON.parse(await readFile(offScreenPath, 'utf8'))
+  offScreenSession.groups.windows[0].bounds = { x: -30000, y: -30000, width: 760, height: 560 }
+  await writeFile(offScreenPath, JSON.stringify(offScreenSession))
+  await launch([])
+  await expect.poll(() => (tabNames().then(names => names.sort()))).toEqual(['Month end', 'Orders report', 'SQLQuery4.sql', 'Totals', 'Welcome'])
+  expect(application.windows()).toHaveLength(1)
+  await expect(page.getByText('The editor groups could not be restored', { exact: false })).toHaveCount(0)
+
+  // All-popped-out restart: moving all tabs into an OS query window leaves 0 groups in Main and restores cleanly.
+  const allPoppedOut = await openQueryPopout(() => tabMenuItem('Totals', 'Move into New Window'))
+  for (const name of ['Welcome', 'Orders report', 'Month end', 'SQLQuery4.sql']) {
+    await selectOpenDocument(page, name)
+    await page.keyboard.press('Control+Alt+ArrowRight')
+    await expect(documentTab(allPoppedOut, name)).toBeVisible()
+  }
+  await expect(page.getByText('All open queries are in separate windows')).toBeVisible()
+  expect((await popoutTabNames(allPoppedOut)).sort()).toEqual(['Month end', 'Orders report', 'SQLQuery4.sql', 'Totals', 'Welcome'])
+  await quit('keeping all-popped-out layout')
+  const allPoppedJson = JSON.parse(await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
+  expect(allPoppedJson.groups.root.children).toEqual([])
+  expect(allPoppedJson.groups.windows).toHaveLength(1)
+  await launch([], undefined, false)
+  await expect.poll(() => application.windows().length, { timeout: 30000 }).toBe(2)
+  const restoredAllPopped = application.windows().find(other => other !== page)
+  await expect(restoredAllPopped.locator('[data-query-popout] .monaco-editor[role=code]').first()).toBeVisible({ timeout: 30000 })
+  await expect(page.getByText('All open queries are in separate windows')).toBeVisible()
+  expect((await popoutTabNames(restoredAllPopped)).sort()).toEqual(['Month end', 'Orders report', 'SQLQuery4.sql', 'Totals', 'Welcome'])
+  await expect(page.getByText('The editor groups could not be restored', { exact: false })).toHaveCount(0)
+  await dockQueryPopoutBack(restoredAllPopped)
+  await expect.poll(() => application.windows().length, { timeout: 30000 }).toBe(1)
+  await expect(page.locator('.monaco-editor[role=code]').first()).toBeVisible({ timeout: 30000 })
+  await expect.poll(() => tabNames().then(names => names.sort())).toEqual(['Month end', 'Orders report', 'SQLQuery4.sql', 'Totals', 'Welcome'])
+  await resizeContent(application, page, 1024, 960)
+  console.log('Hot exit checks: OS query popout split trees, bounds, Reload Window, off-screen fallback, and all-popped-out restart all work.')
+
   // A canceled reload leaves the page intact. With startup restore On, an accepted reload reopens all eligible tabs.
   await selectOpenDocument(page, 'Orders report')
   await pinDocumentButton(page, 'Orders report').click()

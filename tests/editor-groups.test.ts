@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDockview, type IContentRenderer, type SerializedDockview } from 'dockview-react'
-import { captureEditorGroups, editorGroupLimits, editorGroupsLayoutSchema, layoutViews, parseWindowGroupId, remapEditorGroups, restoreEditorGroups, windowGroupId, type EditorGroupsLayout } from '../src/shared/editor-groups'
+import { captureEditorGroups, editorGroupLimits, editorGroupsLayoutSchema, layoutViews, parseWindowGroupId, remapEditorGroups, restoreEditorGroups, restoreEditorLayout, windowGroupId, type EditorGroupsLayout, type EditorPopoutWindow } from '../src/shared/editor-groups'
 import { EditorGroupService, type EditorGroupHost, type EditorGroupSnapshot } from '../src/renderer/src/services/editor-groups'
 
 const cleanups: (() => void)[] = []
@@ -253,6 +253,196 @@ describe('the kept editor groups layout', () => {
     restoredRows.mockClear()
     restoreEditorGroups(captured, place => place === 1 ? undefined : ['x', 'y', 'z'][place], id => ({ id }), restoredRows)
     expect(restoredRows.mock.calls).toEqual([['g1', preferences['old-grid']], ['g2', preferences['old-split']]])
+  })
+
+  it('validates multi-window OS query popout layouts and rejects duplicates, cap breaches, and invalid bounds', () => {
+    const winA = '11111111-1111-4111-8111-111111111111'
+    const winB = '22222222-2222-4222-8222-222222222222'
+    const bounds = { x: 120, y: 80, width: 760, height: 560 }
+    const popWin = (id: string, root: EditorGroupsLayout['root'], extra: Partial<EditorPopoutWindow> = {}): EditorPopoutWindow => ({
+      id, root, orientation: 'HORIZONTAL', width: 760, height: 560, bounds, ...extra
+    })
+    // Valid multi-window layout with Main + 2 OS query windows (one nested split, one with tabRows).
+    const valid = layout(split(leaf([0], 0)), {
+      windows: [
+        popWin(winA, split({ ...leaf([1, 2], 2), tabRows: { pinned: 2, unpinned: 3 } }, leaf([3], 3)), { activeGroup: 1 }),
+        popWin(winB, split(leaf([4], 4)), { activeGroup: 0 })
+      ],
+      activeGroup: 2
+    })
+    expect(editorGroupsLayoutSchema.safeParse(valid).success).toBe(true)
+    expect(layoutViews(valid)).toEqual([0, 1, 2, 3, 4])
+
+    // All-popped-out layout (empty Main root) is valid when windows is non-empty, rejected when empty.
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(), { windows: [popWin(winA, split(leaf([0], 0)))], activeGroup: 0 })).success).toBe(true)
+    expect(editorGroupsLayoutSchema.safeParse(layout(split())).success).toBe(false)
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(), { windows: [] })).success).toBe(false)
+
+    // Duplicate window IDs (including case-variant hex UUIDs), non-UUID ID, leaf root, empty window root, bad per-window/global activeGroup.
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [popWin(winA, split(leaf([1]))), popWin(winA, split(leaf([2])))] })).success).toBe(false)
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [popWin('11111111-1111-4111-8111-11111111111a', split(leaf([1]))), popWin('11111111-1111-4111-8111-11111111111A', split(leaf([2])))] })).success).toBe(false)
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [popWin('not-a-uuid', split(leaf([1])))] })).success).toBe(false)
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [popWin(winA, leaf([1]))] })).success).toBe(false)
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [popWin(winA, split())] })).success).toBe(false)
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [popWin(winA, split(leaf([1]), split()))] })).success).toBe(false)
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [popWin(winA, split(leaf([1])), { activeGroup: 1 })] })).success).toBe(false)
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [popWin(winA, split(leaf([1])), { activeGroup: -1 })] })).success).toBe(false)
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [popWin(winA, split(leaf([1])))], activeGroup: 2 })).success).toBe(false)
+    // Mixing legacy floating groups (even empty floating: []) and OS query windows is rejected, as is an empty windows array.
+    const legacyFloating = [{ root: leaf([1]), position: { left: 10, top: 10, width: 300, height: 200 } }]
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { floating: legacyFloating, windows: [popWin(winA, split(leaf([2])))] })).success).toBe(false)
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { floating: [], windows: [popWin(winA, split(leaf([2])))] })).success).toBe(false)
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [] })).success).toBe(false)
+    // Strict extra fields on EditorPopoutWindow and EditorPopoutBounds are rejected.
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [{ ...popWin(winA, split(leaf([1]))), extra: 1 } as never] })).success).toBe(false)
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [popWin(winA, split(leaf([1])), { bounds: { ...bounds, extra: 1 } as never })] })).success).toBe(false)
+
+    // Duplicate document places across Main + window and across two windows.
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [popWin(winA, split(leaf([0])))] })).success).toBe(false)
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [popWin(winA, split(leaf([1]))), popWin(winB, split(leaf([1])))] })).success).toBe(false)
+
+    // Bounds limits (integers only; minWidth 420, minHeight 280, maxSize 16000, coordinate +/-32000).
+    for (const badBounds of [
+      { ...bounds, width: 419 },
+      { ...bounds, height: 279 },
+      { ...bounds, width: 16_001 },
+      { ...bounds, height: 16_001 },
+      { ...bounds, x: 32_001 },
+      { ...bounds, x: -32_001 },
+      { ...bounds, y: 32_001 },
+      { ...bounds, y: -32_001 },
+      { ...bounds, x: 100.5 },
+      { ...bounds, y: 80.25 },
+      { ...bounds, width: 760.5 },
+      { ...bounds, height: Number.NaN }
+    ]) {
+      expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [popWin(winA, split(leaf([1])), { bounds: badBounds })] })).success).toBe(false)
+    }
+
+    // Per-window > 16 groups rejected; exact 16 windows allowed and > 16 windows rejected; depth > 8 rejected.
+    const seventeenInOne = popWin(winA, split(...Array.from({ length: 17 }, (_, i) => leaf([i + 1]))))
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [seventeenInOne] })).success).toBe(false)
+    const sixteenWindows = Array.from({ length: 16 }, (_, i) => popWin(`00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, split(leaf([i]))))
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(), { windows: sixteenWindows, activeGroup: 15 })).success).toBe(true)
+    const seventeenWindows = [...sixteenWindows, popWin('00000000-0000-4000-8000-000000000016', split(leaf([16])))]
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(), { windows: seventeenWindows })).success).toBe(false)
+    let deep: EditorGroupsLayout['root'] = leaf([1])
+    for (let d = 0; d < editorGroupLimits.depth + 1; d++) deep = split(deep)
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: [popWin(winA, deep)] })).success).toBe(false)
+    // Total nodes > 128 across Main + windows (even with <= 64 leaves and depth <= 8) is rejected.
+    const chain = (view: number) => split(split(split(split(split(split(leaf([view])))))))
+    const overNodeBudget = Array.from({ length: 16 }, (_, w) =>
+      popWin(`00000000-0000-4000-8000-${String(w).padStart(12, '0')}`, split(chain(w * 2), chain(w * 2 + 1)))
+    )
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(), { windows: overNodeBudget })).success).toBe(false)
+
+    // 4 windows x 16 groups = 64 total groups is allowed (with empty Main), and 1 Main + 63 window groups = 64 is allowed; 65 is rejected.
+    const fourFullWindows = Array.from({ length: 4 }, (_, w) =>
+      popWin(`00000000-0000-4000-8000-${String(w).padStart(12, '0')}`, split(...Array.from({ length: 16 }, (_, g) => leaf([w * 16 + g]))))
+    )
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(), { windows: fourFullWindows, activeGroup: 63 })).success).toBe(true)
+    const sixtyThreeWindowGroups = [
+      ...fourFullWindows.slice(0, 3),
+      popWin('00000000-0000-4000-8000-000000000003', split(...Array.from({ length: 15 }, (_, g) => leaf([48 + g]))))
+    ]
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([63])), { windows: sixtyThreeWindowGroups, activeGroup: 63 })).success).toBe(true)
+    expect(editorGroupsLayoutSchema.safeParse(layout(split(leaf([0])), { windows: fourFullWindows })).success).toBe(false)
+  })
+
+  it('remaps and restores multi-window split trees, per-window tabRows, orientation unwraps, and all-popped-out layouts', () => {
+    const winA = '11111111-1111-4111-8111-111111111111'
+    const winB = '22222222-2222-4222-8222-222222222222'
+    const boundsA = { x: 100, y: 60, width: 760, height: 560 }
+    const boundsB = { x: 900, y: 80, width: 640, height: 480 }
+    const multi: EditorGroupsLayout = {
+      root: split(leaf([0], 0)),
+      orientation: 'HORIZONTAL',
+      width: 800,
+      height: 600,
+      windows: [
+        {
+          id: winA,
+          root: split(leaf([1], 1), split({ ...leaf([2], 2), tabRows: { pinned: 2, unpinned: 3 } }, leaf([3], 3))),
+          orientation: 'HORIZONTAL',
+          width: 760,
+          height: 560,
+          activeGroup: 2,
+          bounds: boundsA
+        },
+        {
+          id: winB,
+          root: split(leaf([4], 4)),
+          orientation: 'HORIZONTAL',
+          width: 640,
+          height: 480,
+          activeGroup: 0,
+          bounds: boundsB
+        }
+      ],
+      activeGroup: 3
+    }
+
+    // Dropping doc 1 unwraps winA's nested split and flips its orientation HORIZONTAL -> VERTICAL; dropping doc 4 drops winB.
+    const remapped = remapEditorGroups(multi, place => place === 1 || place === 4 ? undefined : place)!
+    expect(remapped.windows).toHaveLength(1)
+    expect(remapped.windows![0]).toMatchObject({
+      id: winA,
+      orientation: 'VERTICAL',
+      activeGroup: 1,
+      bounds: boundsA
+    })
+    expect(remapped.activeGroup).toBe(2)
+
+    // restoreEditorLayout restores Main + winA + winB into real Dockview instances with finite positive sizes & per-window tabRows.
+    const names = ['main-q', 'a1', 'a2', 'a3', 'b1']
+    const rows = vi.fn()
+    const panel = (id: string) => ({ id, contentComponent: 'document', tabComponent: 'document', title: id, renderer: 'onlyWhenVisible' as const })
+    const restored = restoreEditorLayout(multi, place => names[place], panel, rows)!
+    expect(restored.main).toBeDefined()
+    expect(restored.windows).toHaveLength(2)
+    expect(restored.activeWindowId).toBe(winA)
+    expect(restored.activeDocumentId).toBe('a3')
+    expect(restored.windows[0].bounds).toEqual(boundsA)
+    expect(restored.windows[0].documents).toEqual(['a1', 'a2', 'a3'])
+    expect(restored.windows[0].active).toBe('a3')
+    expect(rows).toHaveBeenCalledWith(winA, 'g2', { pinned: 2, unpinned: 3 })
+    const winApi = mountDockview(restored.windows[0].json, 760, 560)
+    expect(winApi.groups).toHaveLength(3)
+    for (const group of winApi.groups) {
+      expect(Number.isFinite(group.api.width) && group.api.width > 0).toBe(true)
+      expect(Number.isFinite(group.api.height) && group.api.height > 0).toBe(true)
+    }
+
+    // All-popped-out restore (dropping Main's sole doc 0) yields main: undefined while keeping both OS query windows.
+    const allPopped = restoreEditorLayout(multi, place => place === 0 ? undefined : names[place], panel)!
+    expect(allPopped.main).toBeUndefined()
+    expect(allPopped.windows).toHaveLength(2)
+    expect(allPopped.activeWindowId).toBe(winA)
+    expect(allPopped.activeDocumentId).toBe('a3')
+    expect(restoreEditorGroups({ ...multi, root: split(), activeGroup: 0 }, place => names[place], panel)).toBeUndefined()
+    expect(remapEditorGroups(multi, () => undefined)).toBeUndefined()
+
+    // Dropping Main's active group (global activeGroup = 0) when winA has activeGroup = 2 aligns global activeGroup with winA.activeGroup.
+    const mainActiveMulti: EditorGroupsLayout = { ...multi, activeGroup: 0 }
+    const droppedMain = restoreEditorLayout(mainActiveMulti, place => place === 0 ? undefined : names[place], panel)!
+    expect(droppedMain.activeWindowId).toBe(winA)
+    expect(droppedMain.activeDocumentId).toBe('a3')
+    expect(droppedMain.windows[0].active).toBe('a3')
+    expect(droppedMain.windows[0].json.activeGroup).toBe('g3')
+
+    // Dropping all popout documents while Main survives omits `windows` completely (no empty array) and re-passes schema validation.
+    const mainOnly = remapEditorGroups(multi, place => place === 0 ? 0 : undefined)!
+    expect(mainOnly.windows).toBeUndefined()
+    expect(editorGroupsLayoutSchema.safeParse(mainOnly).success).toBe(true)
+
+    // captureEditorGroups sanitizes invalid grid dimensions, node sizes, and orientation.
+    const dirtyJson = {
+      grid: { orientation: 'BOGUS', width: -50, height: 99_999, root: { type: 'branch', size: Number.NaN, data: [{ type: 'leaf', size: -10, data: { id: 'g1', views: ['a'], activeView: 'a' } }] } },
+      panels: {}, activeGroup: 'g1'
+    } as unknown as SerializedDockview
+    const sanitized = captureEditorGroups(dirtyJson, id => id === 'a' ? 0 : undefined)!
+    expect(sanitized).toMatchObject({ orientation: 'HORIZONTAL', width: 0, height: 32_000 })
+    expect(editorGroupsLayoutSchema.safeParse(sanitized).success).toBe(true)
   })
 })
 
@@ -555,5 +745,42 @@ describe('the editor group service', () => {
     expect(groups.pendingTargetGroup()).toBeUndefined()
     expect(() => groups.withTargetGroup('win-1:2', () => { throw new Error('boom') })).toThrow('boom')
     expect(groups.pendingTargetGroup()).toBeUndefined()
+  })
+
+  it('captures layouts with OS query windows even when Main has 0 or 1 groups and forwards close-flow hooks', () => {
+    const { groups, host } = service()
+    const prepareClose = vi.fn(), closeCancelled = vi.fn()
+    const popoutWin: EditorPopoutWindow = {
+      id: '11111111-1111-4111-8111-111111111111',
+      root: split(leaf([0], 0)),
+      orientation: 'HORIZONTAL',
+      width: 760,
+      height: 560,
+      activeGroup: 0,
+      bounds: { x: 100, y: 80, width: 760, height: 560 }
+    }
+    const allPoppedLayout: EditorGroupsLayout = layout(split(), { windows: [popoutWin], activeGroup: 0 })
+    const extendedHost: EditorGroupHost = { ...host, capture: vi.fn(() => allPoppedLayout), prepareClose, closeCancelled }
+
+    // Safe no-ops while detached.
+    groups.prepareClose()
+    groups.closeCancelled()
+    expect(prepareClose).not.toHaveBeenCalled()
+    expect(closeCancelled).not.toHaveBeenCalled()
+
+    groups.attach(extendedHost)
+    // Even with Main empty (0 groups in root) and default tabRows, capture() preserves the layout because windows is non-empty.
+    expect(groups.capture(id => id === 'a' ? 0 : undefined)).toEqual(allPoppedLayout)
+    // 1 default Main group + non-empty windows also preserves the layout; 1 default Main group without windows returns undefined.
+    const oneMainOneWin: EditorGroupsLayout = layout(split(leaf([0], 0)), { windows: [{ ...popoutWin, root: split(leaf([1], 1)) }], activeGroup: 0 })
+    vi.mocked(extendedHost.capture).mockReturnValueOnce(oneMainOneWin)
+    expect(groups.capture(id => id === 'a' ? 0 : id === 'b' ? 1 : undefined)).toEqual(oneMainOneWin)
+    vi.mocked(extendedHost.capture).mockReturnValueOnce(layout(split(leaf([0], 0))))
+    expect(groups.capture(id => id === 'a' ? 0 : undefined)).toBeUndefined()
+
+    groups.prepareClose()
+    groups.closeCancelled()
+    expect(prepareClose).toHaveBeenCalledTimes(1)
+    expect(closeCancelled).toHaveBeenCalledTimes(1)
   })
 })

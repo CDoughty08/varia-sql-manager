@@ -120,6 +120,7 @@ await import(${JSON.stringify(core)})`
     expect(spec.match(/withoutTestHooks\(o\.env\)/g)).toHaveLength(2)
     expect(spec).toContain('delete copy.VARIA_BACKEND_TEST_HOOKS')
     expect(spec).toContain('delete copy.VARIA_RESULT_BUDGET_BYTES')
+    expect(spec).toContain('delete copy.VARIA_TEST_FINGERPRINT_FAILS')
   })
   it('checks the backend answers that have a result schema before the renderer sees them', () => {
     const main = readFileSync(join('src', 'main', 'index.ts'), 'utf8')

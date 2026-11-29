@@ -31,6 +31,8 @@ static class OfflineSuites
 
     // Measured seconds per suite on CI (PR #729, 2026-11-24; suites under 0.3 s count as 0.1 s). Refresh when a suite moves
     // by more than a few seconds. Heavy CPU-bound suites carry their contended CI times so no two land on the same lane.
+    // IndexFile (about 40 s on CI) stays at 8: weighed as measured it starts beside SearchNarrowing, Text and View, and on the
+    // 3-CPU macOS runner its budget sweep then took over 3 minutes; queued behind them it takes about 22 s.
     public static readonly Dictionary<string, double> Weights = new()
     {
         ["SearchNarrowing"] = 85.0, ["BigQueryExecution.Residence"] = 73.0, ["ParallelResult"] = 72.0, ["FusedWhole.Diffs"] = 64.0,

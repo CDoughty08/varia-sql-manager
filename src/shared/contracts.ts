@@ -1311,6 +1311,8 @@ export interface VariaApi {
   /** Brings one of the page's popout windows (by the `varia-popout-<uuid>` or `varia-editor-<uuid>` name it opened it with) to the top, restored, without
    *  activating it, so keyboard focus stays in the main window. */
   raisePopout(name: string): Promise<ApiResult<void>>
+  /** Programmatically closes one of the page's popout windows (panel or query editor), bypassing `holdClose` during close prompts. */
+  closePopout?(name: string): Promise<ApiResult<void>>
   /** Geometry of visible Varia OS windows in screen DIPs, in top-to-bottom MRU z-order, for cross-window drag & drop. */
   windowRects(): Promise<ApiResult<WindowRectsSnapshot>>
   /** Current page zoom factor (e.g. 1.0 at 100 %, 1.2 at +1 zoom level), read synchronously from Electron's webFrame. */

@@ -640,6 +640,11 @@ describe('smoke-test backends', () => {
     expect(backendSpawnSpec({ ...base, packaged: true, locale: 'ja-JP' }).env).toEqual({ ...runtime, VARIA_LOCALE: 'ja-JP' })
     expect(backendSpawnSpec({ ...base, smokeTest: true, locale: 'tr-TR' }).env).toEqual({ ...runtime, VARIA_BACKEND_TEST_HOOKS: '1', VARIA_LOCALE: 'tr-TR' })
     expect(backendSpawnSpec(base).env).toEqual(runtime)
+    // The capture hook that fails the index fingerprint reaches only a smoke run's backend, as the other test hooks do.
+    const failing = { ...base, env: { ...base.env, VARIA_TEST_FINGERPRINT_FAILS: '1' } }
+    expect(backendSpawnSpec({ ...failing, locale: 'de-DE' }).env).toEqual({ ...runtime, VARIA_LOCALE: 'de-DE' })
+    expect(backendSpawnSpec({ ...failing, packaged: true, smokeTest: true, locale: 'de-DE' }).env).toEqual({ ...runtime, VARIA_LOCALE: 'de-DE' })
+    expect(backendSpawnSpec({ ...failing, smokeTest: true, locale: 'de-DE' }).env).toEqual({ ...runtime, VARIA_BACKEND_TEST_HOOKS: '1', VARIA_TEST_FINGERPRINT_FAILS: '1', VARIA_LOCALE: 'de-DE' })
     // Without an explicit environment the backend still inherits main's, plus the locale.
     const inherited = backendSpawnSpec({ ...base, env: undefined, locale: 'en-GB' }).env!
     expect(inherited.VARIA_LOCALE).toBe('en-GB')

@@ -245,6 +245,15 @@ describe('idle waits', () => {
     expect(source).toContain('if (/^VARIA_TEST_(SQL|ENTRA|SSIS)/.test(name)) delete copy[name]')
     expect(source).toMatch(/spawn\(file, argv, \{ env: offlineEnv\(\)/)
   })
+  // Five copies on three CPUs took up to 400 s each, past the old 300 s default, and IndexFile contended five ways ran past the
+  // checks' own 3 minute suite watchdog: both read as hangs that were only slowness.
+  it('give stressed copies a deadline and suite watchdog that slowness alone does not reach', () => {
+    const source = readFileSync('scripts/offline-stress.mjs', 'utf8')
+    const deadline = Number(/option\('--deadline', (\d+)\)/.exec(source)?.[1])
+    expect(deadline).toBeGreaterThanOrEqual(1500)
+    expect(source).toContain(`[--deadline ${deadline}]`)
+    expect(source).toContain('VARIA_TEST_OFFLINE_SUITE_MS: env.VARIA_TEST_OFFLINE_SUITE_MS ?? String(Math.round(deadline / 2))')
+  })
   // An app that exits before the exit listener is attached leaves nothing referenced: Node ended with 13 (an unsettled
   // top-level await) and skipped the suite's cleanup.
   it('check whether a process already exited before waiting for its exit', () => {

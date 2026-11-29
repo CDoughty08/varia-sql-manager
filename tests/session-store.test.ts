@@ -522,6 +522,148 @@ describe('the hot exit session store', () => {
     }))
     expect(await new SessionStore(v3Folder).take(true)).toBeUndefined()
   })
+
+  it('round-trips multi-window OS query popout split trees, all-popped-out layouts, and prunes emptied popout windows on dropped files', async () => {
+    const winA = randomUUID(), winB = randomUUID()
+    const crossDoc = {
+      ...tabs.documents[0],
+      multiMode: 'cross' as const,
+      crossView: 'split' as const,
+      multiTargets: [{ provider: 'sqlserver' as const, database: 'Sales', enabled: true }]
+    }
+    const groups = {
+      root: { type: 'branch' as const, children: [{ type: 'leaf' as const, views: [0], active: 0 }] },
+      orientation: 'HORIZONTAL' as const,
+      width: 800,
+      height: 600,
+      windows: [
+        {
+          id: winA,
+          root: {
+            type: 'branch' as const,
+            children: [
+              { type: 'leaf' as const, views: [1], active: 1, tabRows: { pinned: 2, unpinned: 3 } },
+              { type: 'leaf' as const, views: [2], active: 2 }
+            ]
+          },
+          orientation: 'HORIZONTAL' as const,
+          width: 780,
+          height: 540,
+          activeGroup: 1,
+          bounds: { x: 140, y: 90, width: 780, height: 540 }
+        },
+        {
+          id: winB,
+          root: { type: 'branch' as const, children: [{ type: 'leaf' as const, views: [3], active: 3 }] },
+          orientation: 'HORIZONTAL' as const,
+          width: 640,
+          height: 480,
+          activeGroup: 0,
+          bounds: { x: 960, y: 120, width: 640, height: 480 }
+        }
+      ],
+      activeGroup: 2
+    }
+    const session: SessionInput = {
+      activeIndex: 2,
+      documents: [tabs.documents[0], tabs.documents[1], crossDoc, tabs.documents[3]],
+      groups
+    }
+    const store = new SessionStore(folder)
+    await store.write(session, 1)
+    const restored = await store.take(true)
+    expect(restored?.version).toBe(4)
+    expect(restored?.groups).toEqual(groups)
+
+    // All-popped-out layout (Main root has 0 groups, all tabs in OS query window) round-trips cleanly.
+    const allPoppedGroups = {
+      root: { type: 'branch' as const, children: [] },
+      orientation: 'HORIZONTAL' as const,
+      width: 800,
+      height: 600,
+      windows: [{
+        id: winA,
+        root: { type: 'branch' as const, children: [{ type: 'leaf' as const, views: [0], active: 0 }] },
+        orientation: 'HORIZONTAL' as const,
+        width: 760,
+        height: 560,
+        activeGroup: 0,
+        bounds: { x: 120, y: 80, width: 760, height: 560 }
+      }],
+      activeGroup: 0
+    }
+    await store.write({ activeIndex: 0, documents: [tabs.documents[0]], groups: allPoppedGroups }, 2)
+    expect((await new SessionStore(folder).take(true))?.groups).toEqual(allPoppedGroups)
+
+    // Dropping an unpinned file whose path is gone removes its emptied popout window and remaps surviving windows cleanly.
+    const withGoneFile: SessionInput = {
+      activeIndex: 2,
+      documents: [
+        tabs.documents[0],
+        { name: 'gone.sql', kind: 'sql', eol: 'lf', dirty: false },
+        tabs.documents[1]
+      ],
+      groups: {
+        root: { type: 'branch' as const, children: [{ type: 'leaf' as const, views: [0], active: 0 }] },
+        orientation: 'HORIZONTAL' as const,
+        width: 800,
+        height: 600,
+        windows: [
+          {
+            id: winA,
+            root: { type: 'branch' as const, children: [{ type: 'leaf' as const, views: [1], active: 1 }] },
+            orientation: 'HORIZONTAL' as const,
+            width: 760,
+            height: 560,
+            activeGroup: 0,
+            bounds: { x: 100, y: 80, width: 760, height: 560 }
+          },
+          {
+            id: winB,
+            root: { type: 'branch' as const, children: [{ type: 'leaf' as const, views: [2], active: 2 }] },
+            orientation: 'HORIZONTAL' as const,
+            width: 640,
+            height: 480,
+            activeGroup: 0,
+            bounds: { x: 200, y: 100, width: 640, height: 480 }
+          }
+        ],
+        activeGroup: 2
+      }
+    }
+    await store.write(withGoneFile, 3)
+    const pruned = await new SessionStore(folder).take(true)
+    expect(pruned?.documents.map(doc => doc.name)).toEqual(['SQLQuery2.sql', 'Month end'])
+    expect(pruned?.groups?.windows).toHaveLength(1)
+    expect(pruned?.groups?.windows?.[0].id).toBe(winB)
+    expect(pruned?.groups?.windows?.[0].root).toEqual({ type: 'branch', children: [{ type: 'leaf', views: [1], active: 1 }] })
+    expect(pruned?.groups?.activeGroup).toBe(1)
+
+    // encodeReloadSession keeps recoveryIds and groups.windows aligned when a preceding unpinned file is dropped.
+    const reload = encodeReloadSession(withGoneFile, ['rec-0', 'rec-1', 'rec-2'])
+    expect(reload.record.documents.map(doc => doc.name)).toEqual(['SQLQuery2.sql', 'Month end'])
+    expect(reload.recoveryIds).toEqual(['rec-0', 'rec-2'])
+    expect(reload.record.groups?.windows).toHaveLength(1)
+    expect(reload.record.groups?.windows?.[0].id).toBe(winB)
+
+    // sessionWriteSchema rejects a groups.windows leaf naming an out-of-range document index, and corrupt session.json quarantines.
+    expect(sessionWriteSchema.safeParse({
+      activeIndex: 0,
+      documents: [tabs.documents[0]],
+      groups: {
+        ...allPoppedGroups,
+        windows: [{ ...allPoppedGroups.windows[0], root: { type: 'branch', children: [{ type: 'leaf', views: [1] }] } }]
+      }
+    }).success).toBe(false)
+    const corruptFolder = join(directory, 'SessionCorruptWin')
+    await mkdir(corruptFolder, { recursive: true })
+    await writeFile(join(corruptFolder, 'session.json'), JSON.stringify({
+      version: 4, savedAt: '2026-11-04T09:00:00.000Z', activeIndex: 0, documents: [tabs.documents[0]],
+      groups: { ...allPoppedGroups, windows: [{ ...allPoppedGroups.windows[0], bounds: { x: 100.5, y: 80, width: 760, height: 560 } }] }
+    }))
+    expect(await new SessionStore(corruptFolder).take(true)).toBeUndefined()
+    expect((await readdir(corruptFolder)).some(name => name.startsWith('session.json.invalid-'))).toBe(true)
+  })
 })
 
 describe('tab names', () => {

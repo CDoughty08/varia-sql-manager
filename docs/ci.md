@@ -180,6 +180,8 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
 - `VARIA_TEST_SLOW_MS=<ms>` prints each offline or live .NET check reached later than that after the previous one
   (offline suites then run in one lane).
 - `offline-stress.mjs` strips the SQL and Entra variables, so its copies never run live suites against a shared server.
+  Each copy has 1,500 s (`--deadline`; five copies on three CPUs took up to 400 s each, measured 2026-11-29), and its suite
+  watchdog waits half of that: contended five ways, IndexFile's 40 s took over the CI watchdog's 3 minutes.
 - Tests pin package.yml's packaged checks against ref or event conditions, bench-desktop.yml's steps and timeouts, the
   check's wide and build layouts, ci.yml's stated job count, and the fixtures that start the Release backend.
 
@@ -194,6 +196,11 @@ in CLAUDE.md, which the owner decides.
 2. **Split `ScriptingLiveChecks` (145 s) in Live group 1** (M). It is 66% of Live group 1; splitting it lets all three
    live groups drop under 200 s.
 3. **Split the Host offline suite** (S). It remains a lane floor on small runners (its `Thread.Sleep(1200)` and budget waits).
+4. **Harden the timing checks `offline-stress.mjs` still fails** (S each). About half its copies fail on four checks, so
+   until these are fixed a stress run counts only failures outside them: TsqlDiagnostic's bound on 20 ScriptDom +
+   IndexLookup passes (`TsqlDiagnosticChecks.cs`), BigQueryIndex's "Wave 2 indexes ready starred project before slow
+   sibling finishes listing", IndexDb's "an idle TRUNCATE a reader blocks backs off", and, on Windows, BigQueryReload's
+   `Rewritten` hook meeting a `.vidx` file still open (`BigQueryReloadChecks.cs`, IOException).
 
 Considered and rejected (do not re-propose without new numbers):
 
