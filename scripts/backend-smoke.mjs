@@ -204,7 +204,7 @@ try {
   // 8. Live: a real session is lost with its backend, nothing is re-run, and Reconnect opens a new session.
   if (process.env.VARIA_TEST_SQL_SERVER) {
     step = 'live session loss'
-    let { window: liveWin, dialog } = await connectDialog()
+    const { window: liveWin, dialog } = await connectDialog()
     await fillLogin(dialog, process.env.VARIA_TEST_SQL_SERVER, liveUser, process.env.VARIA_TEST_SQL_PASSWORD)
     await submitConnect(liveWin, dialog, { timeout: 30000 })
     await typeSql("CREATE TABLE #varia_session_marker (id int); SELECT OBJECT_ID('tempdb..#varia_session_marker') AS marker;")
@@ -223,16 +223,16 @@ try {
     await expect(banner()).toContainText('1 connection was lost and 1 running query was stopped; nothing was re-run.')
     await expect(lostServerRows(page)).toContainText('(Disconnected · Backend restarted)')
     await lostServerRows(page).getByRole('button', { name: /^Reconnect/ }).click()
-    ;({ window: liveWin, dialog } = await connectDialogWindow(app))
-    await expect(dialog.getByLabel('Server Name', { exact: true })).toHaveValue(process.env.VARIA_TEST_SQL_SERVER)
-    // Windows Authentication has no Password field; SQL Server Authentication's starts empty.
+    // Windows Authentication reconnects directly. This SQL login's password was used once.
     if (liveUser) {
+      const { window: reconnectWin, dialog } = await connectDialogWindow(app)
+      await expect(dialog.getByLabel('Server Name', { exact: true })).toHaveValue(process.env.VARIA_TEST_SQL_SERVER)
       await expect(dialog.getByLabel('Password', { exact: true })).toHaveValue('')
       await dialog.getByLabel('Password', { exact: true }).fill(process.env.VARIA_TEST_SQL_PASSWORD)
-    } else await expect(dialog.getByLabel('Password', { exact: true })).toHaveCount(0)
-    await clickToClose(dialog.getByRole('button', { name: liveUser ? 'Update Credentials and Reconnect' : 'Connect', exact: true }))
-    await dialogClosed(liveWin, 'Connect', { timeout: 30000 })
-    await expect(lostServerRows(page)).toHaveCount(0)
+      await clickToClose(dialog.getByRole('button', { name: 'Update Credentials and Reconnect', exact: true }))
+      await dialogClosed(reconnectWin, 'Connect', { timeout: 30000 })
+    }
+    await expect(lostServerRows(page)).toHaveCount(0, { timeout: 30000 })
     // SPIDs can be reused, so the old session's temporary table shows whether the session is new.
     await typeSql("SELECT OBJECT_ID('tempdb..#varia_session_marker') AS marker;")
     await execute().click()

@@ -3400,8 +3400,6 @@ try {
   await queryTabs().nth(1).click()
   await expect(backendReady(page, 'fake')).toBeVisible({ timeout: 30000 })
   await lostServerRows(page).getByRole('button', { name: /^Reconnect/ }).click()
-  const { window: reconnectWin, dialog: connect } = await connectDialogWindow(application)
-  await submitConnect(reconnectWin, connect)
   await expect(server().locator('option:checked')).toHaveText(resultsServerLabel)
   await expect(server().locator('option:checked')).not.toBeDisabled()
   // Reconnect deliberately reveals and focuses Explorer on its next frame; wait for that before focusing the editor.
