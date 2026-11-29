@@ -320,7 +320,8 @@ index](#reloading-a-sql-server-index)).
   leaves of an unfinished one is deleted when the store next opens. The whole index is saved, definitions included,
   compressed. One backend writes the store at a time, under `SearchIndex/store.lock`.
 - **Platforms.** The store's SQLite engine ships with Varia. On Linux it needs glibc 2.34 or later: on older systems
-  (RHEL and AlmaLinux 8, Debian 11, Ubuntu 20.04) the engine does not load, nothing is saved, and the index line says so.
+  (RHEL and AlmaLinux 8, Debian 11, Ubuntu 20.04) the engine does not load, nothing is saved, and the Memory panel's
+  Saved on disk line says so (Where it shows, below).
 - **Encryption.** Every block and every unit's header is AES-256-GCM under keys derived from a 32-byte key that Varia makes on first use and keeps only in the operating
   system's key store form: the key's ciphertext (DPAPI on Windows, the Keychain on macOS, the Secret Service or KWallet
   on Linux) in `search-index-key.json` beside the saved passwords. Only the main process reads it and hands it to the
@@ -390,13 +391,18 @@ index](#reloading-a-sql-server-index)).
   never saved.
 - **Files in the folder.** Only `index-<n>.db` with its `-wal` and `-shm`, `store.lock`, and `damaged-index.db` (below)
   are the store's; each is checked to be a regular file, never a link, before it is opened or deleted, and nothing else
-  in the folder is touched. The store opens the highest `n`. Development builds' `.vidx` files are deleted once.
+  in the folder is touched, except development builds' files: their `.vidx` units, the `.vidx.<hex>.tmp` files their
+  saves wrote first, and the `RF<hex>.TMP` files those saves could leave, each a regular file, are deleted once, when the
+  store first opens in a session. The store opens the highest `n`.
 - **Two Varias on one profile.** Only one backend holds the store. Another (a second Varia, or a restarted backend
   while its predecessor still closes) waits up to 15 seconds and otherwise runs without saving, trying again every 30
-  seconds; the index line says the saved index is paused meanwhile.
-- **Damage.** A store file that fails its checks at open, or a block that fails authentication while it is read, is
-  moved aside as `damaged-index.db` (replacing an earlier one) and a new store is made; the indexes in memory stay and
-  are saved again. A second damaged file in one session leaves saving off until Varia restarts.
+  seconds; the Memory panel's Saved on disk line says the saved index is paused meanwhile.
+- **Damage.** A store file that fails its checks at open, or that the database engine reports as damaged while it is
+  used, is moved aside as `damaged-index.db` (replacing an earlier one) and a new store is made; the indexes in memory
+  stay and are saved again. A block that fails authentication while it is read drops only its unit's saved copy, which
+  that unit's next build saves again. A second damaged file in one session leaves saving off until Varia restarts:
+  neither a Clear nor a change in Options turns it back on, and Varia keeps the folder's lock until it exits. A Clear,
+  a key reset, a change between encrypted and unencrypted and turning saving off each delete `damaged-index.db` too.
 - **Turning it off.** **Save index between sessions** (`objectExplorer.search.saveIndex`, on by default) off stops
   saving and deletes the store file, and any store files left behind are deleted again at the next start and when Varia
   exits. All three settings apply at once, without a restart.
@@ -494,9 +500,7 @@ database's catalog can run:
 
 | Limit | Value |
 |---|---|
-| Disk space (past it, least recently used files go first) | 2,048 MiB by default, 64 to 262,144 MiB (`objectExplorer.search.diskLimitMiB`) |
-| Days an unused file is kept | 30 |
-| Age at which a leftover temporary file is deleted | 1 hour |
+| Disk space (a save that would pass it is refused) | 2,048 MiB by default, 64 to 262,144 MiB (`objectExplorer.search.diskLimitMiB`) |
 | One file | 4 GiB |
 
 ## Freshness

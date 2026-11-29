@@ -83,7 +83,7 @@ export const objectExplorerSettings = [
     key: 'objectExplorer.search.diskLimitMiB', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Saved index disk limit',
     type: 'integer', min: objectSearchLimits.store.diskMiB.min, max: objectSearchLimits.store.diskMiB.max, default: objectSearchLimits.store.diskMiB.default, unit: 'MiB', varia: true,
     enabledBy: 'objectExplorer.search.saveIndex', keywords: ['search', 'index', 'save', 'disk', 'limit', 'space', 'cache'],
-    description: 'The most disk space the saved Search Objects indexes take. Past it, the indexes used least recently are deleted first; one not used for 30 days is deleted whatever the space. Lowering the limit deletes down to it at once.'
+    description: 'The most disk space the saved Search Objects indexes take. A part that would take it past the limit is not saved: it stays in memory, and a later build saves it once there is room. Lowering the limit deletes nothing already saved; Clear Saved Search Indexes frees the space.'
   },
   {
     key: 'objectExplorer.search.saveUnencrypted', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Save index unencrypted when there is no key store', type: 'boolean', default: false, varia: true,

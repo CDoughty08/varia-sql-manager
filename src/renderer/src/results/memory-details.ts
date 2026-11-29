@@ -162,7 +162,7 @@ export function resultTargets(
 export interface IndexStoreLine {
   readonly mode: IndexStoreMode
   readonly icon: 'lock' | 'unlock' | 'circle-slash' | 'warning'
-  /** "1,204 files · 312 MB / 2,048 MB", only while the store saves: each figure in its own unit, as the status bar shows
+  /** "1,204 units · 312 MB / 2,048 MB", only while the store saves: each figure in its own unit, as the status bar shows
    *  bytes, since what is saved is usually a small part of the limit. */
   readonly usage?: string
   readonly state: string
@@ -184,7 +184,7 @@ const storeStates: Readonly<Record<IndexStoreMode, Pick<IndexStoreLine, 'icon' |
 export function indexStoreLine(store: IndexStoreStatus): IndexStoreLine {
   const saves = store.mode === 'encrypted' || store.mode === 'clearText'
   const bytes = (value: number) => value <= 0 ? '0 MB' : formatBytes(value)
-  return { mode: store.mode, ...storeStates[store.mode], ...saves ? { usage: `${plural(store.files, 'file', 'files')} · ${bytes(store.bytes)} / ${bytes(store.limitBytes)}` } : {},
+  return { mode: store.mode, ...storeStates[store.mode], ...saves ? { usage: `${plural(store.files, 'unit', 'units')} · ${bytes(store.bytes)} / ${bytes(store.limitBytes)}` } : {},
     ...store.keyReset && store.mode === 'encrypted' ? { reset: indexKeyResetText + '.' } : {} }
 }
 

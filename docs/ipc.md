@@ -2863,8 +2863,8 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
   saved index's store (`IndexStore`: sections encoded, sealed, written in block batches and swapped in, WAL committed)
   and loads it back whole into an empty pool, encrypted and in clear text (`node.indexFile.*`): the times, the
   unit's stored bytes against the memory it holds, and reading one unit's sealed header row. It then saves 5,000 small
-  BigQuery datasets (`node.indexStore.savesPerSecond`) and lists their scope as a start does
-  (`node.indexStore.startupMs`).
+  SQL Server database units one after another (`node.indexStore.savesPerSecond`) and lists their scope as a start does
+  (`node.indexStore.startupMs`), which a BigQuery project's datasets take the same way.
   Its `--find-bench` mode (`FindBench.cs`) times Find's culture matcher over 400,000 fictional multilingual cells in a
   Latin1_General_CI_AS column on one thread, with and without the pre-check (`node.find.*`). A quarter of its cells hold
   characters the fold does not vouch for (Thai, Hindi, ligatures, voiced half-width kana), so its ratio (about 1.9) sits

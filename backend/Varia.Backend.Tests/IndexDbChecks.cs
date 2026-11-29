@@ -913,9 +913,24 @@ internal static class IndexDbChecks
             check(state == IndexDbHostState.Open && host.Db is { Number: 1 } db && Units(db) == 0 && File.Exists(folder.File(IndexDbFiles.Damaged)) && host.ReplacedDamaged
                 && !File.Exists(folder.File("index-0.db")),
                 "a damaged file is moved aside as the damaged copy and the next number opens");
+            // A Clear, a key reset or a mode change deletes the damaged copy with the file: no old text outlives them.
+            File.WriteAllBytes(folder.File(IndexDbFiles.Damaged + "-wal"), [1, 2, 3]);
+            var cleared = host.Replace(new IndexDbOptions(), IndexDbClose.Delete);
+            check(cleared == IndexDbHostState.Open && host.Db is { Number: 2 } && !folder.Files.Any(name => name.StartsWith(IndexDbFiles.Damaged, StringComparison.Ordinal)),
+                "a replace that deletes the file deletes the damaged copy and its sidecars too");
             var second = host.Replace(new IndexDbOptions(), IndexDbClose.MoveAside);
-            check(second == IndexDbHostState.Damaged && host.Db is null && File.Exists(folder.File(IndexDbFiles.Damaged)), "a second damaged file in a session gives the store up, store-less");
-            check(host.Replace(new IndexDbOptions(), IndexDbClose.Delete) == IndexDbHostState.Damaged && host.Db is null, "and a later replace has nothing open to replace");
+            using var other = new IndexDbLock(folder.Path);
+            check(second == IndexDbHostState.Damaged && host.Db is null && host.Terminal && File.Exists(folder.File(IndexDbFiles.Damaged)) && !other.TryAcquire(),
+                "a second damaged file in a session gives the store up, store-less, and the backend keeps the lock");
+            var reconfigured = host.Configure(folder.Path, new IndexDbOptions { Mode = IndexDb.ClearTextMode });
+            var retried = await host.WaitAsync();
+            check(reconfigured == IndexDbHostState.Damaged && retried is null && host.Db is null && !folder.Files.Any(name => name.StartsWith("index-", StringComparison.Ordinal))
+                && File.Exists(folder.File(IndexDbFiles.Damaged)) && !other.TryAcquire(),
+                "a configure after that opens no file, and the lock stays held");
+            check(host.Replace(new IndexDbOptions(), IndexDbClose.Delete) == IndexDbHostState.Damaged && host.Db is null && !File.Exists(folder.File(IndexDbFiles.Damaged))
+                && !folder.Files.Any(name => name.StartsWith("index-", StringComparison.Ordinal)) && !other.TryAcquire(),
+                "a Clear after that deletes the damaged copy, makes no new file and keeps the lock");
+            check(host.BeginShutdown() && other.TryAcquire(), "the lock goes only at shutdown");
         }
         // A damaged file met at open is moved aside once; the next number opens.
         using (var folder = new Folder())
@@ -925,8 +940,88 @@ internal static class IndexDbChecks
             check(host.State == IndexDbHostState.Open && host.Db is { Number: 1 } && File.Exists(folder.File(IndexDbFiles.Damaged)) && host.ReplacedDamaged,
                 "a damaged file met at open is moved aside and the store starts over at the next number");
             var again = host.Replace(new IndexDbOptions(), IndexDbClose.MoveAside);
-            check(again == IndexDbHostState.Damaged && host.Db is null, "and the session's second damaged file gives the store up");
+            check(again == IndexDbHostState.Damaged && host.Db is null && host.Lock?.Held == true, "and the session's second damaged file gives the store up, keeping the lock");
         }
+        // A store id or key check that is not a blob of its size (a flipped serial type, a crafted file) is damage, replaced once,
+        // rather than an open that fails the same way at every configure.
+        foreach (var (what, change) in new[] { ("a key check stored as text", "UPDATE meta SET key_check = 'not a blob'"), ("a short store id", "UPDATE meta SET store_id = x'0102'") })
+            using (var folder = new Folder())
+            {
+                var keyed = new IndexDbOptions { Mode = IndexDb.EncryptedMode, KeyCheckFor = id => [.. id] };
+                using (var host = await Hosted(folder, keyed)) await InsertUnitAsync(host.Db!, 1, 1, 10);
+                using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = folder.File("index-0.db"), Pooling = false }.ToString()))
+                {
+                    connection.Open();
+                    using var command = connection.CreateCommand();
+                    command.CommandText = change;
+                    command.ExecuteNonQuery();
+                }
+                using var lockForOpen = new IndexDbLock(folder.Path);
+                lockForOpen.TryAcquire();
+                var direct = IndexDb.Open(folder.Path, lockForOpen, new IndexCounter(), keyed);
+                direct.Db?.Shutdown();
+                lockForOpen.Release();
+                using var reopened = await Hosted(folder, keyed);
+                check(direct.Problem == IndexDbOpenProblem.Damaged && reopened.Db is { Number: 1 } db && Units(db) == 0 && File.Exists(folder.File(IndexDbFiles.Damaged)),
+                    "a meta row with " + what + " is damage: the file is moved aside and the next number opens");
+            }
+        // Under no key store, a native library that did not load can't read the file's mode: the file is kept, encrypted or not.
+        foreach (var mode in new[] { IndexDb.EncryptedMode, IndexDb.ClearTextMode })
+            using (var folder = new Folder())
+            {
+                using (var host = await Hosted(folder, new IndexDbOptions { Mode = mode, KeyCheckFor = id => [.. id] })) await InsertUnitAsync(host.Db!, 1, 1, 10);
+                using var heldLock = new IndexDbLock(folder.Path);
+                heldLock.TryAcquire();
+                var noNative = IndexDb.Cleanup(folder.Path, heldLock, IndexDbPurpose.DeleteClearText, nativeReady: false);
+                var keptWithout = File.Exists(folder.File("index-0.db"));
+                var withNative = IndexDb.Cleanup(folder.Path, heldLock, IndexDbPurpose.DeleteClearText, nativeReady: true);
+                check(noNative.Problem == IndexDbOpenProblem.None && keptWithout && withNative.Problem == IndexDbOpenProblem.None
+                    && File.Exists(folder.File("index-0.db")) == (mode == IndexDb.EncryptedMode),
+                    "under no key store with no native library the " + (mode == IndexDb.EncryptedMode ? "encrypted" : "clear-text") + " file is kept; with one, only a clear-text file goes");
+            }
+        // A configure that came in while a replacement was reopening is applied once that open settles: the file opened under
+        // the old options is replaced under the new ones (a new key or mode), never kept under stale options.
+        foreach (var savingOff in new[] { false, true })
+            using (var folder = new Folder())
+            {
+                var encrypted = new IndexDbOptions { Mode = IndexDb.EncryptedMode, KeyCheckFor = id => [.. id] };
+                using var host = await Hosted(folder, encrypted);
+                var inOpen = new ManualResetEventSlim();
+                var proceed = new ManualResetEventSlim();
+                var opens = 0;
+                host.WalAnswer = journal =>
+                {
+                    if (Interlocked.Increment(ref opens) == 1)
+                    {
+                        inOpen.Set();
+                        proceed.Wait(TimeSpan.FromSeconds(30));
+                    }
+                    return journal;
+                };
+                var replacing = Task.Run(() => host.Replace(encrypted, IndexDbClose.MoveAside));
+                var reached = inOpen.Wait(TimeSpan.FromSeconds(20));
+                var wanted = savingOff ? new IndexDbOptions { Purpose = IndexDbPurpose.DeleteAll } : new IndexDbOptions { Mode = IndexDb.ClearTextMode, KeyCheckFor = id => [.. id, 1] };
+                var during = host.Configure(folder.Path, wanted);
+                proceed.Set();
+                var after = await replacing.WaitAsync(TimeSpan.FromSeconds(20));
+                if (savingOff)
+                {
+                    using var other = new IndexDbLock(folder.Path);
+                    check(reached && during == IndexDbHostState.Waiting && after == IndexDbHostState.Off && host.Db is null
+                        && !folder.Files.Any(name => name.StartsWith("index-", StringComparison.Ordinal) || name.StartsWith(IndexDbFiles.Damaged, StringComparison.Ordinal)) && other.TryAcquire(),
+                        "saving turned off while a replacement reopens deletes the file it opened and the damaged copy, and lets go of the lock");
+                }
+                else
+                {
+                    var mode = host.Db is { } db ? db.Read(IndexDbPool.Interactive, slice =>
+                    {
+                        using var command = slice.Command("SELECT mode FROM meta");
+                        return (long)command.ExecuteScalar()!;
+                    }) : -1;
+                    check(reached && during == IndexDbHostState.Waiting && after == IndexDbHostState.Open && mode == IndexDb.ClearTextMode,
+                        "a mode or key change while a replacement reopens is applied to the file that opens: " + mode);
+                }
+            }
         // A file of another mode (or key) starts over at the next number, whose open deletes it.
         using (var folder = new Folder())
         {

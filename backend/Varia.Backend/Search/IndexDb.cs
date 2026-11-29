@@ -97,7 +97,9 @@ internal enum IndexDbPurpose
     /// <summary>Saving is off: every store file, its sidecars and the damaged copy are deleted, and nothing is opened.</summary>
     DeleteAll,
     /// <summary>No key store: a clear-text file is deleted with its sidecars and the damaged copy; an encrypted one is left as it is.</summary>
-    DeleteClearText
+    DeleteClearText,
+    /// <summary>The folder can't be used now: nothing is opened or deleted, and the lock is let go (the file opens again once it can).</summary>
+    Release
 }
 
 /// <summary>What <see cref="IndexDb.Open"/> made of the folder.</summary>
@@ -217,7 +219,7 @@ internal sealed class IndexDb : IDisposable
     /// </summary>
     public static IndexDbOpenResult Open(string folder, IndexDbLock storeLock, IndexCounter counter, IndexDbOptions options, Func<string, string>? walAnswer = null)
     {
-        if (options.Purpose != IndexDbPurpose.Open) return Cleanup(folder, storeLock, options.Purpose);
+        if (options.Purpose != IndexDbPurpose.Open) return Cleanup(folder, storeLock, options.Purpose, IndexDbNative.Ready);
         if (!storeLock.Held) return new(null, IndexDbOpenProblem.NotHolder, -1, false);
         if (!IndexDbNative.Ready) return new(null, IndexDbOpenProblem.Unavailable, -1, false);
         if (PageSizeText(options.PageSize) is not { } pageSizeText) throw new ArgumentOutOfRangeException(nameof(options), "page size");
@@ -263,7 +265,15 @@ internal sealed class IndexDb : IDisposable
             using (var row = read.ExecuteReader())
             {
                 if (!row.Read() || row.GetInt64(0) != IndexDbSql.SchemaVersion) { Close(writer); writer = null; return new(null, IndexDbOpenProblem.Incompatible, number, created); }
-                storeId = (byte[])row.GetValue(1);
+                // A store id or key check that is not a blob of its size (a flipped type, a crafted file) is damage: the file is
+                // moved aside once and replaced, rather than failing every open the same way.
+                if (row.GetValue(1) is not byte[] { Length: StoreIdBytes } id || options.KeyCheckFor is not null && row.GetValue(3) is not byte[])
+                {
+                    Close(writer);
+                    writer = null;
+                    return new(null, IndexDbOpenProblem.Damaged, number, created);
+                }
+                storeId = id;
                 // Another key or mode: the file is left as it was, and the store starts over in a new one.
                 if (options.KeyCheckFor is { } keyCheckFor && (row.GetInt64(2) != options.Mode || !CryptographicOperations.FixedTimeEquals((byte[])row.GetValue(3), keyCheckFor(storeId))))
                 {
@@ -322,16 +332,20 @@ internal sealed class IndexDb : IDisposable
     /// A store-less mode's cleanup under the lock (the caller holds it), opening nothing: saving off deletes every store file, its
     /// sidecars and the damaged copy; no key store deletes the highest file only when its <c>meta</c> says clear text (with
     /// every lower one, the damaged copy and the sidecars), and leaves an encrypted one, which may open again once the key
-    /// store is back. Each file is link-checked; what can't be deleted is left to the next start or <c>Dispose</c>.
+    /// store is back. A native library that did not load (<paramref name="nativeReady"/> false) can't read <c>meta</c>, so under no
+    /// key store the file is kept then too. Each file is link-checked; what can't be deleted is left to the next start or
+    /// <c>Dispose</c>. <see cref="IndexDbPurpose.Release"/> touches nothing.
     /// </summary>
-    private static IndexDbOpenResult Cleanup(string folder, IndexDbLock storeLock, IndexDbPurpose purpose)
+    internal static IndexDbOpenResult Cleanup(string folder, IndexDbLock storeLock, IndexDbPurpose purpose, bool nativeReady)
     {
         if (!storeLock.Held) return new(null, IndexDbOpenProblem.NotHolder, -1, false);
+        if (purpose == IndexDbPurpose.Release) return new(null, IndexDbOpenProblem.None, -1, false);
         try
         {
             if (!IndexStore.RealFolder(folder)) return new(null, IndexDbOpenProblem.Refused, -1, false);
             var survey = IndexDbFiles.Scan(folder);
-            if (purpose == IndexDbPurpose.DeleteClearText && survey.HighestHasDatabase && IndexDbNative.Ready && !ClearTextFile(folder, survey.Highest))
+            // A file not known to be clear text is kept: an encrypted store must never go for a read that failed or could not run.
+            if (purpose == IndexDbPurpose.DeleteClearText && survey.HighestHasDatabase && (!nativeReady || !ClearTextFile(folder, survey.Highest)))
                 return new(null, IndexDbOpenProblem.None, survey.Highest, false);
             IndexDbFiles.DeleteBelow(folder, int.MaxValue);
             IndexDbFiles.DeleteDamaged(folder);
@@ -960,6 +974,8 @@ internal sealed class IndexDb : IDisposable
                 counter.Detach(reservation);
                 // A Clear can't delete a file still open, but its marker needs no connection closed: the next open starts above.
                 if (DeleteOnClose) IndexDbFiles.CreateEmpty(System.IO.Path.Combine(Folder, IndexDbFiles.Database(Number + 1) + "-journal"));
+                // Nothing has the damaged copy open: it goes even when this file can't.
+                if (DeleteOnClose && !MoveAsideOnClose) DeleteDamagedCopy();
                 return released = false;
             }
             // 4. Every connection closes with SQLite's checkpoint on close off, so a full -wal never holds up the close.
@@ -969,6 +985,8 @@ internal sealed class IndexDb : IDisposable
             // Lower numbers DeleteBelow could not remove go too, or one would be the highest left and reopen as the store. If
             // anything stays, an empty sidecar past this number makes the next open start a new file above them all.
             if (DeleteOnClose && MoveAsideOnClose) IndexDbFiles.MoveDamaged(Folder, Number);
+            // A Clear, a key reset or a mode change: no old text outlives it, the damaged copy's included.
+            else if (DeleteOnClose) DeleteDamagedCopy();
             if (DeleteOnClose && DeleteForClear() > 0)
                 IndexDbFiles.CreateEmpty(System.IO.Path.Combine(Folder, IndexDbFiles.Database(Number + 1) + "-journal"));
             if (keepLock) return released = true;
@@ -980,6 +998,12 @@ internal sealed class IndexDb : IDisposable
     }
 
     private static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
+
+    private void DeleteDamagedCopy()
+    {
+        try { IndexDbFiles.DeleteDamaged(Folder); }
+        catch (Exception error) when (IndexDbFiles.IsIo(error)) { }
+    }
 
     // A folder that can't be listed counts as a delete that failed: the marker still goes down and the lock is still let go.
     private int DeleteForClear()

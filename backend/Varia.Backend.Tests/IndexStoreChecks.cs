@@ -11,7 +11,8 @@ namespace Varia.Backend.Tests;
 /// The saved Search Objects index on its SQLite store (docs/object-search.md, Saved index) in a temporary folder: keys and
 /// sealing, the unit coordinator's rules, configuration, what a build on the fakes saves, loads and must not, generations and
 /// their deferred deletes, the disk limit and the names bound, DDL marks, damage, the modes (encrypted, clear text, no key
-/// store, off), Clear, the held-elsewhere and damaged statuses, the orphan pass, development builds' files, the use batches,
+/// store, off), Clear, the held-elsewhere and damaged statuses (a file damaged mid-session, and the store given up after a second),
+/// a folder lost at configure, a deferred delete the disk refuses, the orphan pass, development builds' files, the use batches,
 /// and the K18 points that carry over from the file code. No check sleeps: each waits for the store's own idle signal.
 /// </summary>
 internal static class IndexStoreChecks
@@ -38,6 +39,10 @@ internal static class IndexStoreChecks
         await Limits(check);
         await Marks(check);
         await Damage(check);
+        await DamagedMidSession(check);
+        await HeldReads(check);
+        await DeleteFailure(check);
+        await FolderLost(check);
         await Modes(check);
         await Clear(check);
         await Opening(check);
@@ -339,6 +344,9 @@ internal static class IndexStoreChecks
         var second2 = second.Db.WaitAsync();
         await second2;
         check(second.Status is { Mode: "heldElsewhere" }, "past the wait it is still held elsewhere, and store-less");
+        first.EngineForChecks = false;
+        check(first.Status is { Mode: "noEngine", Files: 0, Bytes: 0 }, "a saving mode whose SQLite native library did not load says noEngine, with nothing counted");
+        first.EngineForChecks = null;
         first.Dispose();
         second.Dispose();
     }
@@ -552,6 +560,26 @@ internal static class IndexStoreChecks
         check(later.Find(scope, IndexUnitKind.Dataset, "proj2", "ds") is null && later.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is not null,
             "a mark made before the store was configured is written when it opens");
         later.Dispose();
+
+        // A whole project's mark still queued at shutdown (the writer busy) is written by the closing store, dataset by dataset.
+        using (var closing = await Open(folder))
+        {
+            DatabaseIndex Begun(string project, string dataset)
+            {
+                var seen = closing.StaleSeq;
+                var read = IndexFileChecks.Dataset(world, entries);
+                return new DatabaseIndex(project, read.Table, read.Bytes, read.Modules, read.Cut) { Dataset = dataset, Facts = read.Facts, StaleSeen = seen };
+            }
+            using var held = new Held(closing);
+            closing.Save(scope, IndexUnitKind.Dataset, Begun("proj3", "busy"));
+            held.WaitEntered();
+            closing.MarkStale(scope, "proj", null);
+            closing.BeginShutdown();
+            held.Release();
+        }
+        using (var reopened = await Open(folder))
+            check(reopened.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is null && folder.Hints >= 3,
+                "a whole project's mark still queued at shutdown is written before the store closes, so the next session loads none of its datasets");
         world.Connection.Dispose();
     }
 
@@ -615,10 +643,11 @@ internal static class IndexStoreChecks
             await store.Idle();
             check(store.Saves && folder.Units == 1 && store.Find(Scope(), IndexUnitKind.Database, Database) is not null, "the key store back, the same key opens the kept file again");
             // Another key: the file does not open under it (its key check differs), and the store starts over.
+            File.WriteAllBytes(folder.File(IndexDbFiles.Damaged), [1, 2, 3]);
             store.Configure(Args(folder, key: OtherKey));
             await store.Idle();
-            check(folder.Databases.SequenceEqual(["index-2.db"]) && folder.Units == 0 && store.Find(Scope(), IndexUnitKind.Database, Database) is null,
-                "a new key starts the store over in the next file, and the old file is deleted");
+            check(folder.Databases.SequenceEqual(["index-2.db"]) && folder.Units == 0 && store.Find(Scope(), IndexUnitKind.Database, Database) is null && !File.Exists(folder.File(IndexDbFiles.Damaged)),
+                "a new key starts the store over in the next file, and the old file and the damaged copy are deleted");
             world.Connection.Dispose();
         }
         // A clear-text file under no key store is deleted.
@@ -654,14 +683,149 @@ internal static class IndexStoreChecks
         await store.Idle();
         var reannounced = 0;
         store.Opened = () => Interlocked.Increment(ref reannounced);
+        File.WriteAllBytes(folder.File(IndexDbFiles.Damaged), [1, 2, 3]);
+        File.WriteAllBytes(folder.File(IndexDbFiles.Damaged + "-wal"), [1, 2, 3]);
         var cleared = await store.ClearAsync();
         await store.Idle();
         check(cleared is { Files: 1, Kept: 0 } && cleared.Bytes > 0 && folder.Databases.SequenceEqual(["index-1.db"]) && folder.Units == 0 && store.Status is { Files: 0, Bytes: 0 } && reannounced == 0
-            && world.Connection.Get(Database) is not null,
-            "Clear deletes the file and makes the next one, keeps what is in memory, and announces nothing again");
+            && world.Connection.Get(Database) is not null && !folder.Files.Any(name => name.StartsWith(IndexDbFiles.Damaged, StringComparison.Ordinal)),
+            "Clear deletes the file and the damaged copy and makes the next one, keeps what is in memory, and announces nothing again");
         world.Connection.Put(await Read(store, world, credit: world.Connection.Get(Database)));
         await store.Idle();
         check(folder.Units == 1, "the next build saves again");
+        world.Connection.Dispose();
+    }
+
+    // ---- Damage mid-session, a store given up ----
+
+    private static bool Until(Func<bool> condition, int milliseconds = 20_000) => SpinWait.SpinUntil(condition, milliseconds);
+
+    /// <summary>The open store's writer meets SQLite damage, as a statement answering SQLITE_CORRUPT does.</summary>
+    private static async Task Corrupt(IndexDb db)
+    {
+        try { await db.WriteAsync<bool>(IndexDbWork.Swap, _ => throw new IndexDbException(IndexDbFailure.Damaged, "damaged for the check")); }
+        catch (IndexDbException) { }
+    }
+
+    private static async Task DamagedMidSession(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var world = Connected(store);
+        world.Connection.Put(await Read(store, world));
+        await store.Idle();
+        var reannounced = 0;
+        store.Opened = () => Interlocked.Increment(ref reannounced);
+        await Corrupt(store.Db.Db!);
+        var replaced = Until(() => store.Db.Db is { Number: 1 } && Volatile.Read(ref reannounced) == 1);
+        await store.Idle();
+        check(replaced && File.Exists(folder.File(IndexDbFiles.Damaged)) && folder.Databases.SequenceEqual(["index-1.db"]) && store.Counts.Damaged == 1
+            && store.Status is { Mode: "encrypted", Files: 0, Bytes: 0 } && store.Saves,
+            "a file damaged mid-session ends the epoch, is moved aside as the damaged copy, the next number opens, and the held reads are announced again");
+        world.Connection.Put(await Read(store, world, credit: world.Connection.Get(Database)));
+        await store.Idle();
+        check(folder.Units == 1, "and the store saves into the new file");
+        // A second damaged file gives the store up for the backend's life.
+        await Corrupt(store.Db.Db!);
+        var gaveUp = Until(() => store.Status is { Mode: "damaged" });
+        using var other = new IndexDbLock(folder.Path);
+        check(gaveUp && store.Db.Db is null && !store.Saves && store.Counts.Damaged == 2 && folder.Databases.Length == 0 && File.Exists(folder.File(IndexDbFiles.Damaged)) && !other.TryAcquire(),
+            "a second damaged file gives the store up: the status says damaged, nothing saves, and the backend keeps the lock");
+        // Neither a Clear nor a configure revives it: the Clear deletes the damaged copy and makes no new file.
+        await store.ClearAsync();
+        await store.Idle();
+        var clearedCopy = !File.Exists(folder.File(IndexDbFiles.Damaged));
+        store.Configure(Args(folder, key: OtherKey));
+        await store.Idle();
+        store.Configure(Args(folder, "clearText"));
+        await store.Idle();
+        world.Connection.Put(await Read(store, world, credit: world.Connection.Get(Database)));
+        await store.Idle();
+        check(clearedCopy && store.Status is { Mode: "damaged" } && !store.Saves && folder.Databases.Length == 0 && !other.TryAcquire(),
+            "after that a Clear deletes the damaged copy and makes no file, a configure (a new key, a mode change) opens nothing, and the lock stays held");
+        world.Connection.Dispose();
+        store.Dispose();
+        check(other.TryAcquire(), "the lock goes only when the backend lets go");
+    }
+
+    // ---- What the store holds of a queued save ----
+
+    private static async Task HeldReads(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var world = new World();
+        DatabaseIndex replacing;
+        // A save that replaced a queued deletion is taken from the deletions queue; the store lets go of its read either way.
+        using (var held = new Held(store))
+        {
+            store.Save(Scope(), IndexUnitKind.Database, Numbered(store, await IndexFileChecks.Database(world, name: "Writing")));
+            held.WaitEntered();
+            store.Drop(Scope(), IndexUnitKind.Database, Database, null);
+            replacing = Numbered(store, await IndexFileChecks.Database(world));
+            store.Save(Scope(), IndexUnitKind.Database, replacing);
+            held.Release();
+            await store.Idle();
+        }
+        check(store.QueuedReads == 0 && store.Find(Scope(), IndexUnitKind.Database, Database)?.Header.Objects == replacing.Table.Count,
+            "a save that replaced a queued deletion is written, and the store holds its read no longer");
+        // A release of that read later (the index dropped it) never withdraws a newer save of the unit.
+        using (var held = new Held(store))
+        {
+            store.Save(Scope(), IndexUnitKind.Database, Numbered(store, await IndexFileChecks.Database(world, name: "Writing", extraTables: 1)));
+            held.WaitEntered();
+            var newer = Numbered(store, await IndexFileChecks.Database(world, extraTables: 2));
+            store.Save(Scope(), IndexUnitKind.Database, newer);
+            store.Released(replacing);
+            held.Release();
+            await store.Idle();
+            check(store.QueuedReads == 0 && store.Find(Scope(), IndexUnitKind.Database, Database)?.Header.Objects == newer.Table.Count,
+                "and releasing the older read later leaves the newer save queued, which is written");
+        }
+    }
+
+    // ---- A deferred delete the disk refuses ----
+
+    private static async Task DeleteFailure(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using (var store = await Open(folder))
+        {
+            var world = Connected(store);
+            world.Connection.Put(await Read(store, world));
+            await store.Idle();
+            store.Deleting = () => throw new IndexDbException(IndexDbFailure.Full, "full for the check");
+            world.Connection.Put(await Read(store, world, credit: world.Connection.Get(Database), extraTables: 1));
+            await store.Idle();
+            store.Deleting = null;
+            check(store.Counts.Failed == 1 && store.Admission.PendingDelete == 0 && folder.Units == 1 && folder.Scalar("SELECT COUNT(DISTINCT generation) FROM parts") == 2,
+                "a deferred delete the disk refuses is a failure that stops counting against the disk limit, its blocks left in place");
+            world.Connection.Dispose();
+        }
+        using (var reopened = await Open(folder))
+            check(folder.Scalar("SELECT COUNT(DISTINCT generation) FROM parts") == 1 && reopened.Find(Scope(), IndexUnitKind.Database, Database) is not null,
+                "and the next open's orphan pass deletes them");
+    }
+
+    // ---- A folder lost at configure ----
+
+    private static async Task FolderLost(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var world = Connected(store);
+        world.Connection.Put(await Read(store, world));
+        await store.Idle();
+        store.FolderFails = true;
+        var lost = store.Configure(Args(folder));
+        using (var other = new IndexDbLock(folder.Path))
+            check(lost.Mode == "unavailable" && !store.Saves && store.Db.Db is null && other.TryAcquire() && folder.Databases.SequenceEqual(["index-0.db"]) && folder.Units == 1,
+                "a folder that can't be used at configure closes the store keeping its file, and lets go of the lock");
+        store.FolderFails = false;
+        store.Configure(Args(folder));
+        await store.Idle();
+        check(store.Saves && folder.Databases.SequenceEqual(["index-0.db"]) && folder.Units == 1 && store.Find(Scope(), IndexUnitKind.Database, Database) is not null,
+            "the folder back, the same key opens the same file again with what it held, rather than deleting it");
         world.Connection.Dispose();
     }
 
@@ -685,12 +849,23 @@ internal static class IndexStoreChecks
             command.CommandText = "INSERT INTO parts (unit, generation, section, block_no, block) VALUES (x'01', 1, 4, 0, x'00'); INSERT INTO unit_names (unit, generation, block) VALUES (x'01', 1, x'00')";
             command.ExecuteNonQuery();
         }
-        var legacy = folder.File(new string('a', 32) + "-" + new string('b', 32) + ".vidx");
-        File.WriteAllBytes(legacy, new byte[100]);
+        var unitName = new string('a', 32) + "-" + new string('b', 32) + ".vidx";
+        string[] legacy = [folder.File(unitName), folder.File(unitName + "." + new string('c', 16) + ".tmp"), folder.File("RF1a2B3c.TMP"), folder.File("rf00.tmp")];
+        // Near misses and other files stay: a short id, a temporary file of another length, an RF name past 16 digits, another name.
+        string[] kept = [folder.File(new string('a', 31) + "-" + new string('b', 32) + ".vidx"), folder.File(unitName + ".ccc.tmp"),
+            folder.File("RF" + new string('0', 17) + ".TMP"), folder.File("notes.txt")];
+        foreach (var path in legacy.Concat(kept)) File.WriteAllBytes(path, new byte[100]);
+        // A link named like a development build's file is never followed nor deleted (where the system lets the check make one).
+        var target = Path.Combine(folder.Root, "target.bin");
+        File.WriteAllBytes(target, [1, 2, 3]);
+        string? link = folder.File(new string('c', 32) + "-" + new string('d', 32) + ".vidx");
+        try { File.CreateSymbolicLink(link, target); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or PlatformNotSupportedException) { link = null; }
         var blocks = folder.Blocks;
         using (var store = await Open(folder))
-            check(folder.Blocks == blocks - 2 && store.Find(Scope(), IndexUnitKind.Database, Database) is not null && !File.Exists(legacy) && store.Counts.Sweeps == 1,
-                "the orphan pass at open deletes blocks of generations no row holds, the current ones stay, and development builds' files go");
+            check(folder.Blocks == blocks - 2 && store.Find(Scope(), IndexUnitKind.Database, Database) is not null && legacy.All(path => !File.Exists(path)) && kept.All(File.Exists)
+                && (link is null || new FileInfo(link).LinkTarget is not null) && File.Exists(target) && store.Counts.Sweeps == 1,
+                "the orphan pass at open deletes blocks of generations no row holds, the current ones stay, and development builds' files go (.vidx units, their temporary files, RF*.TMP), while near misses, other files and links stay");
     }
 
     // ---- The use batches ----
@@ -752,6 +927,19 @@ internal static class IndexStoreChecks
         var reserved = again.Budget.Used;
         using (IndexStore.Holding(listed)) { }
         check(listed.Count == 1 && reserved > 0 && again.Budget.Used == 0, "startup reserves its names in the budget, and gives what no load took back");
+        // A blob column holding another storage class (a flipped serial type, a crafted file: the tables are not STRICT) is a
+        // damaged row, never an exception that keeps the reservation.
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = folder.File(folder.Databases.Single()), Pooling = false, DefaultTimeout = 10 }.ToString()))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE units SET salt = CAST(salt AS TEXT) WHERE generation IS NOT NULL";
+            command.ExecuteNonQuery();
+        }
+        var mistyped = store.List(Scope(), out var unreadable);
+        await store.Idle();
+        check(mistyped.Count == 0 && unreadable == 1 && again.Budget.Used == 0 && folder.Hints == 1,
+            "a row whose blob holds another type is counted unreadable and becomes a hint row, and startup's names reservation all goes back");
         world.Connection.Dispose();
     }
 

@@ -480,10 +480,12 @@ export interface IndexMemoryDetail {
  *  store, unavailable because its folder cannot be used, paused while another Varia process holds the store, off for the
  *  session after a second damaged file, or off because the store's SQLite engine could not load on this system. */
 export type IndexStoreMode = 'encrypted' | 'clearText' | 'disabled' | 'noKeyStore' | 'unavailable' | 'heldElsewhere' | 'damaged' | 'noEngine'
-/** The saved index as the Memory panel shows it: the files its folder holds, their bytes, and the disk limit, and keyReset
+/** The saved index as the Memory panel shows it: the units it holds (files, a name kept from the file-per-unit store), their
+ *  bytes, and the disk limit, and keyReset
  *  when the saved indexes were reset this run because their key could no longer be read. Never a path, a key or a name. */
 export interface IndexStoreStatus { mode: IndexStoreMode; files: number; bytes: number; limitBytes: number; keyReset?: true }
-/** explorer.indexStore.clear: the files deleted, their bytes, and the files that could not be deleted. */
+/** explorer.indexStore.clear: the units the cleared store held, their bytes, and kept (always 0: a file that can't be deleted
+ *  goes at the next open). */
 export interface IndexStoreCleared { files: number; bytes: number; kept: number }
 /** Rows read so far for one result set of a running script, and why it stopped storing them once it has. */
 export interface ResultProgress { resultId: number; rowsRead: number; rowsStored: number; rowsAvailable: number; bytesStored: number; truncated?: TruncationReason }
