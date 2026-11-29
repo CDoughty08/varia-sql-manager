@@ -115,7 +115,7 @@ internal static partial class IndexDbFiles
         return failed;
     }
 
-    /// <summary>Deletes a database and its sidecars, each link-checked first; how many it could not delete.</summary>
+    /// <summary>Deletes a database and its sidecars, each link-checked first; how many it could not delete. Stops at a database it can't delete.</summary>
     public static int DeleteFamily(string folder, int number, Action<string>? delete = null)
     {
         var failed = 0;
@@ -128,7 +128,12 @@ internal static partial class IndexDbFiles
                 // A link is removed as a link, never followed: File.Delete on a link deletes the link itself.
                 (delete ?? File.Delete)(path);
             }
-            catch (Exception error) when (IsIo(error)) { failed++; }
+            catch (Exception error) when (IsIo(error))
+            {
+                failed++;
+                // A database that stays keeps its -wal: its committed frames are part of it, and the next open recovers them.
+                if (name == Database(number)) return failed;
+            }
         }
         return failed;
     }

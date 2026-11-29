@@ -43,20 +43,20 @@ internal sealed class IndexCounter
     public async Task<(bool Ok, long Number)> NextGenerationAsync(CancellationToken token = default)
     {
         var number = Next();
-        lock (gate) if (givenUp) return (false, number);
-        while (number > Interlocked.Read(ref committed))
+        while (true)
         {
             Task<bool>? pending;
+            // The give-up and the ceiling are read together, so a give-up's detach can't pass as no store.
             lock (gate)
             {
                 if (givenUp) return (false, number);
+                if (number <= Interlocked.Read(ref committed)) return (true, number);
                 pending = Reserve();
             }
             // Detached meanwhile: no store, nothing to wait for.
             if (pending is null) return (true, number);
             if (!await pending.WaitAsync(token).ConfigureAwait(false)) return (false, number);
         }
-        return (true, number);
     }
 
     /// <summary>
@@ -111,17 +111,20 @@ internal sealed class IndexCounter
             if (reserving is not null) return reserving;
             var ceiling = Math.Max(Interlocked.Read(ref committed), Interlocked.Read(ref value)) + Range;
             var run = reserve;
-            reserving = Task.Run(async () =>
+            Task<bool>? task = null;
+            task = Task.Run(async () =>
             {
                 var ok = await run(ceiling).ConfigureAwait(false);
                 lock (gate)
                 {
-                    reserving = null;
+                    // A store attached since has its own reservation in flight.
+                    if (ReferenceEquals(reserving, task)) reserving = null;
                     if (ok && reserve == run && ceiling > Interlocked.Read(ref committed)) Interlocked.Exchange(ref committed, ceiling);
                     else if (!ok && reserve == run) givenUp = true;
                 }
                 return ok;
             });
+            reserving = task;
             return reserving;
         }
     }

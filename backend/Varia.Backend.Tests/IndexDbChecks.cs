@@ -464,13 +464,14 @@ internal static class IndexDbChecks
             await db.WriteAsync(IndexDbWork.Swap, writer => { SQLitePCL.raw.sqlite3_busy_timeout(writer.Connection.Handle!, 10); return true; });
             var watch = Stopwatch.StartNew();
             IndexDbException? busy = null;
-            try { await db.WriteAsync(IndexDbWork.Swap, writer => writer.Transaction(() => { InsertUnit(writer.Connection, 41, 2, 1); return true; })).WaitAsync(TimeSpan.FromSeconds(60)); }
+            var bodyRan = false;
+            try { await db.WriteAsync(IndexDbWork.Swap, writer => writer.Transaction(() => { bodyRan = true; InsertUnit(writer.Connection, 41, 2, 1); return true; })).WaitAsync(TimeSpan.FromSeconds(60)); }
             catch (IndexDbException error) { busy = error; }
             Exec(outside, "ROLLBACK");
             outside.Dispose();
             await db.WriteAsync(IndexDbWork.Swap, writer => { SQLitePCL.raw.sqlite3_busy_timeout(writer.Connection.Handle!, 5000); return true; });
-            check(busy?.Failure == IndexDbFailure.Busy && await ScalarAsync(db, "SELECT COUNT(*) FROM units WHERE generation = 2") == 0,
-                "SQLITE_BUSY past " + IndexDb.BusyRetries + " retries fails the write as a value, with nothing written (" + watch.ElapsedMilliseconds + " ms)");
+            check(busy?.Failure == IndexDbFailure.Busy && !bodyRan && await ScalarAsync(db, "SELECT COUNT(*) FROM units WHERE generation = 2") == 0,
+                "SQLITE_BUSY past " + IndexDb.BusyRetries + " retries fails the write as a value at BEGIN IMMEDIATE, before its body runs, with nothing written (" + watch.ElapsedMilliseconds + " ms)");
 
             // A failure inside the body rolls the whole transaction back.
             try { await db.WriteAsync(IndexDbWork.Swap, writer => writer.Transaction<bool>(() => { InsertUnit(writer.Connection, 42, 3, 1); InsertUnit(writer.Connection, 42, 3, 1); return true; })); }
@@ -644,10 +645,31 @@ internal static class IndexDbChecks
             hold.Set();
             await slice;
             check(Until(() => db.Truncates >= 1) && Until(() => new FileInfo(wal).Length == 0), "once the store is idle the writer runs wal_checkpoint(TRUNCATE), which resets the -wal file (" + walWhileReading + " bytes before)");
+            var beforeVacuum = db.Checkpoints;
             await db.WriteAsync(IndexDbWork.Vacuum, writer => { writer.VacuumPages(1_200); return true; });
-            check(Until(() => db.Checkpoints >= 2), "an incremental_vacuum step's pages count toward the next checkpoint too");
+            check(Until(() => db.Checkpoints > beforeVacuum), "an incremental_vacuum step's pages count toward the next checkpoint too");
         }
         finally { db.Shutdown(); }
+
+        // A -wal an earlier session left (each close leaves it) is checkpointed and reset soon after the next open, however
+        // little either session writes.
+        using (var small = new Folder())
+        {
+            var (_, first) = OpenIn(small);
+            var before = Must(first);
+            await InsertUnitAsync(before, 1, generation: 1, namesBytes: 1);
+            before.Shutdown();
+            var leftWal = small.File(IndexDbFiles.Database(before.Number) + "-wal");
+            var left = new FileInfo(leftWal).Length;
+            var (_, second) = OpenIn(small);
+            var after = Must(second);
+            try
+            {
+                check(left > 0 && Until(() => after.Truncates >= 1) && Until(() => new FileInfo(leftWal).Length == 0),
+                    "a -wal left by an earlier session is reset by the idle TRUNCATE after the next open (" + left + " bytes left)");
+            }
+            finally { after.Shutdown(); }
+        }
     }
 
     // ---- Damage at open ----
@@ -827,6 +849,31 @@ internal static class IndexDbChecks
             await busy;
             check(released && skipped?.Failure == IndexDbFailure.Closed && folder.Files.SequenceEqual([IndexDbLock.FileName]),
                 "a pending Clear skips the queued marks and deletes the database, -wal and -shm after every connection closed, and the lock file stays: " + string.Join(",", folder.Files));
+        }
+
+        // A Clear whose database can't be deleted (another program has it open without delete sharing, which only Windows
+        // enforces): its -wal stays with it, and the next open starts a new file above it instead of reopening the cleared store.
+        if (OperatingSystem.IsWindows())
+        {
+            using var folder = new Folder();
+            var (_, result) = OpenIn(folder);
+            var db = Must(result);
+            await InsertUnitAsync(db, 5, generation: 1, namesBytes: 1);
+            var name = IndexDbFiles.Database(db.Number);
+            bool released;
+            using (new FileStream(folder.File(name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                db.DeleteOnClose = true;
+                released = db.Shutdown();
+            }
+            var left = folder.Files.ToList();
+            using var next = new IndexDbLock(folder.Path);
+            next.TryAcquire();
+            var reopened = IndexDb.Open(folder.Path, next, new IndexCounter(), new IndexDbOptions());
+            reopened.Db?.Shutdown();
+            check(released && left.Contains(name) && left.Contains(name + "-wal") && left.Contains(IndexDbFiles.Database(db.Number + 1) + "-journal")
+                && reopened.Created && reopened.Number > db.Number + 1 && !File.Exists(folder.File(name)),
+                "a Clear that can't delete its database keeps its -wal, and the next open makes a new file above it and removes it: " + string.Join(",", left) + " -> " + reopened.Number);
         }
     }
 

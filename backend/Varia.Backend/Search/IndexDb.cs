@@ -203,6 +203,8 @@ internal sealed class IndexDb : IDisposable
         var readers = new List<Reader[]>();
         var attached = false;
         IndexDb? made = null;
+        // Read before the open writes its own frames.
+        var walLeft = !created && new FileInfo(path + "-wal") is { Exists: true, Length: > 0 };
         try
         {
             writer = Connect(path);
@@ -244,17 +246,24 @@ internal sealed class IndexDb : IDisposable
             attached = true;
             Transaction(writer, () => { ReserveCommand(writer, ceiling); return true; }, closingCheck: null);
             counter.Committed(ceiling);
+            // Every close leaves its -wal (checkpoint on close off), and sessions that each write less than 1,000 pages would
+            // never checkpoint it: one left behind makes both checkpoints due, so the idle TRUNCATE resets it soon after open.
+            if (walLeft) db.pagesSinceCheckpoint = db.pagesSinceTruncate = CheckpointPages;
             db.writerThread.Start();
-            IndexDbFiles.DeleteBelow(folder, number);
+            // Leftovers are retried at the next open; a folder error here must not close a writer that already runs.
+            try { IndexDbFiles.DeleteBelow(folder, number); } catch (Exception error) when (IndexDbFiles.IsIo(error)) { }
             return new(db, IndexDbOpenProblem.None, number, created);
         }
         catch (Exception error) when (error is SqliteException or IndexDbException || IndexDbFiles.IsIo(error) || error is InvalidOperationException)
         {
-            // Numbers past the first ceiling may have queued a reservation on the writer that never started: fail it.
-            made?.AbandonQueued();
+            // Numbers past the first ceiling may have queued a reservation on the writer that never started: detach first, so
+            // its failure can't give the counter up, then fail it.
             if (attached) counter.Detach(made!.reservation);
+            made?.AbandonQueued();
             foreach (var set in readers) foreach (var reader in set) Close(reader.Connection);
             if (writer is not null) Close(writer);
+            // A file this open made holds nothing: leave none behind (a WAL that fails as an error, not as another answer).
+            if (created) IndexDbFiles.DeleteFamily(folder, number);
             var failure = error is IndexDbException known ? known.Failure : error is SqliteException sqlite ? Classify(sqlite) : IndexDbFailure.Io;
             return new(null, failure == IndexDbFailure.Damaged ? IndexDbOpenProblem.Damaged : IndexDbOpenProblem.Unavailable, number, created);
         }
@@ -607,7 +616,8 @@ internal sealed class IndexDb : IDisposable
 
     private void ReportDamage()
     {
-        if (Interlocked.Exchange(ref damaged, 1) == 0) Damaged?.Invoke();
+        // Off this thread: it is inside a slice or a writer item, and a handler that closes the store would wait on itself.
+        if (Interlocked.Exchange(ref damaged, 1) == 0 && Damaged is { } report) ThreadPool.QueueUserWorkItem(_ => report());
     }
 
     private async Task<bool> ReserveAsync(long ceiling)
@@ -624,7 +634,9 @@ internal sealed class IndexDb : IDisposable
             catch (IndexDbException) { break; }
         }
         // A store closing refuses the item; that is not a failed reservation, so the store isn't given up for it.
-        if (closing) return false;
+        bool stopped;
+        lock (writeGate) stopped = stopping;
+        if (closing || stopped) return false;
         GiveUp();
         return false;
     }
@@ -800,7 +812,10 @@ internal sealed class IndexDb : IDisposable
             CloseAll();
             counter.Detach(reservation);
             // 5. Only now, since Windows refuses the delete while any connection has the file open.
-            if (DeleteOnClose) IndexDbFiles.DeleteFamily(Folder, Number);
+            // Lower numbers DeleteBelow could not remove go too, or one would be the highest left and reopen as the store. If
+            // anything stays, an empty sidecar past this number makes the next open start a new file above them all.
+            if (DeleteOnClose && IndexDbFiles.DeleteBelow(Folder, Number + 1) > 0)
+                IndexDbFiles.CreateEmpty(System.IO.Path.Combine(Folder, IndexDbFiles.Database(Number + 1) + "-journal"));
             if (Left() < TimeSpan.Zero) return released = false;
             // 6. The lock last.
             storeLock.Release();

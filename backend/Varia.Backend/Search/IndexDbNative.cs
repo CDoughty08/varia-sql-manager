@@ -26,7 +26,8 @@ internal static class IndexDbNative
             var text = SQLitePCL.raw.sqlite3_libversion().utf8_to_string();
             return text is { Length: > 0 and <= 64 } ? text : null;
         }
-        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or TypeInitializationException or InvalidOperationException or NotSupportedException)
+        // Any failure to load is a store-less backend, never a health error: the Lazy would cache an exception that escaped.
+        catch (Exception error) when (error is not OutOfMemoryException)
         {
             return null;
         }

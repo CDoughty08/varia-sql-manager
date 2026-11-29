@@ -694,7 +694,9 @@ setting stay, and so does the 30-day rule, now by the later of last use and last
     - it closes every connection with SQLite's checkpoint on close turned off (`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`),
       so a full `-wal` never holds up the close; the next open recovers from it;
     - only then does a pending Clear delete `index-<n>.db`, `-wal` and `-shm`, since Windows refuses the delete while
-      any connection has the file open; it makes no next file, which the next open does;
+      any connection has the file open, with any lower number left; it makes no next file, which the next open does. A
+      database it can't delete keeps its `-wal`, and an empty `index-<n+1>.db-journal` then makes the next open start a
+      new file above it rather than reopen the cleared store;
     - it releases the lock.
 
     The whole sequence is idempotent (`SqlService.Dispose` calls `BeginShutdown` again) and bounded by 1 s, commits
@@ -737,7 +739,7 @@ setting stay, and so does the 30-day rule, now by the later of last use and last
   transactions write (blocks and rows, counted in C# with no native call, converted to pages with a margin for
   B-tree pages, plus each `incremental_vacuum` step's page count, which the step bounds; T-1a confirms the hook's
   absence) and queues one passive checkpoint, coalesced, once that passes 1,000 pages since the last,
-  SQLite's own default, and the idle `TRUNCATE` below resets the file; a check covers a build queuing checkpoints, and `Pooling=False` in the connection string, since
+  SQLite's own default, and the idle `TRUNCATE` below resets the file; a `-wal` an earlier session left (every close leaves it) makes both due at open, so sessions that each write little never let it grow; a check covers a build queuing checkpoints, and `Pooling=False` in the connection string, since
   the store owns its fixed connections and a pooled one would keep the file open after `Dispose` (and block deleting
   it on Windows). Every connection pins `cache_size` and `mmap_size = 0` (What the limit covers). `page_size` and
   `auto_vacuum` are set on a new file before `journal_mode=WAL` and before the first table: `page_size` can't change

@@ -144,11 +144,14 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
                     IndexDbOpenProblem.Refused => IndexDbHostState.Refused,
                     _ => IndexDbHostState.Unavailable
                 }, null);
-            if (!moved) next = null;
+            // A same-folder configure that came in during a failed open tries again; after a good open it has nothing to do.
+            if (stopped || (!moved && result.Db is not null)) next = null;
         }
         // Outside the gate: a shutdown can take up to its limit. It releases the lock last (or keeps it past the limit).
         var released = true;
-        if (closeDb is not null) released = closeDb.Shutdown();
+        if (closeDb is not null && !(released = closeDb.Shutdown()))
+            // Past its limit the closed store keeps its lock (its writer may still run): the next configure must not let go of it.
+            lock (gate) if (ReferenceEquals(storeLock, heldLock)) storeLock = null;
         // The store is not this backend's to use: let go, so the next configure (or another process) tries again.
         else if (openedDb is null) heldLock.Release();
         if (stopped && released) heldLock.Dispose();
