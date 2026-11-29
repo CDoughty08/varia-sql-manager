@@ -220,7 +220,7 @@ internal static class GoogleSqlScanner
                 if (!ValidateDeclareStatement(sql, statements[i], out var errLine, out var errMsg))
                     return new(false, true, errLine, errMsg);
             }
-            return new(false, true, LineOf(sql, statements[^1][0].Start),
+            return new(false, true, LineOf(sql, statements[0][0].Start),
                 "Cross-Engine BigQuery requires a SELECT or WITH statement after DECLARE.");
         }
 
@@ -614,25 +614,17 @@ internal static class GoogleSqlScanner
         return false;
     }
 
-    static bool IsNonNegativeInt(string sql, StrictToken tok)
-    {
-        if (tok.Kind != StrictKind.Number || tok.Length == 0) return false;
-        for (var i = 0; i < tok.Length; i++)
-        {
-            if (!char.IsAsciiDigit(sql[tok.Start + i])) return false;
-        }
-        return true;
-    }
+    const long MaxSafeTypeParamInt = 9_007_199_254_740_991L;
 
-    static bool IsPositiveInt(string sql, StrictToken tok)
-    {
-        if (!IsNonNegativeInt(sql, tok)) return false;
-        for (var i = 0; i < tok.Length; i++)
-        {
-            if (sql[tok.Start + i] != '0') return true;
-        }
-        return false;
-    }
+    static bool IsNonNegativeInt(string sql, StrictToken tok) =>
+        tok.Kind == StrictKind.Number && tok.Length > 0
+        && long.TryParse(sql.AsSpan(tok.Start, tok.Length), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var value)
+        && value >= 0 && value <= MaxSafeTypeParamInt;
+
+    static bool IsPositiveInt(string sql, StrictToken tok) =>
+        tok.Kind == StrictKind.Number && tok.Length > 0
+        && long.TryParse(sql.AsSpan(tok.Start, tok.Length), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var value)
+        && value >= 1 && value <= MaxSafeTypeParamInt;
 
     static bool TryTokenizeStrict(string sql, out List<StrictToken> tokens, out int errorLine, out string errorMessage)
     {
@@ -956,7 +948,7 @@ internal static class GoogleSqlScanner
         token.Kind == StrictKind.Other && token.Length == 1 && sql[token.Start] == c;
 
     static bool IsStrictQualifiedWord(string sql, List<StrictToken> tokens, int idx) =>
-        idx > 0 && (IsStrictChar(sql, tokens[idx - 1], '.') || IsStrictChar(sql, tokens[idx - 1], '@'));
+        idx > 0 && IsStrictChar(sql, tokens[idx - 1], '.');
 
     static readonly HashSet<string> ScriptStarterWords = new(StringComparer.OrdinalIgnoreCase)
     {

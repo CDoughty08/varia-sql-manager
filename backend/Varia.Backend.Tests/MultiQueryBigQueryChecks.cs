@@ -240,6 +240,10 @@ internal static class MultiQueryBigQueryChecks
             ("DECLARE x INT64 DEFAULT CREATE TABLE t (a INT64); SELECT 1", "CREATE inside DEFAULT expr"),
             ("DECLARE x INT64 DEFAULT MERGE t USING s ON TRUE WHEN MATCHED THEN DELETE; SELECT 1", "MERGE inside DEFAULT expr"),
             ("DECLARE x INT64 DEFAULT DELETE FROM t; SELECT 1", "DELETE FROM directly after DEFAULT"),
+            ("DECLARE x INT64 DEFAULT @ SET y = 1; SELECT 1;", "standalone @ followed by SET in DEFAULT expr"),
+            ("DECLARE x INT64 DEFAULT @ DELETE FROM t; SELECT 1;", "standalone @ followed by DELETE FROM in DEFAULT expr"),
+            ("DECLARE x INT64 DEFAULT @ CREATE TABLE t(a INT64); SELECT 1;", "standalone @ followed by CREATE TABLE in DEFAULT expr"),
+            ("DECLARE x STRING(99999999999999999999); SELECT 1;", "overflowing type length above JS safe integer"),
             ("(DECLARE x INT64 DEFAULT 1); SELECT x", "parenthesized DECLARE"),
             ("lbl: DECLARE x INT64 DEFAULT 1; SELECT x", "labeled DECLARE"),
             ("DECLARE @x INT64 DEFAULT 1; SELECT 1", "parameter name in DECLARE"),
@@ -263,6 +267,11 @@ internal static class MultiQueryBigQueryChecks
             var res = GoogleSqlScanner.InspectReadOnlySelect(sql);
             check(!res.Allowed, $"InspectReadOnlySelect rejects {label}: got Allowed=true for `{sql}`");
         }
+
+        // Multi-DECLARE-only reports the line of the first DECLARE (parity with TS checkBigQueryReadOnly).
+        var multiDeclOnly = GoogleSqlScanner.InspectReadOnlySelect("DECLARE x INT64 DEFAULT 1;\nDECLARE y INT64 DEFAULT 2;");
+        check(!multiDeclOnly.Allowed && multiDeclOnly.HasDeclarePrefix && multiDeclOnly.Line == 1,
+            $"Multi-DECLARE-only reports first DECLARE line=1: {multiDeclOnly}");
     }
 
     static async Task DryRunAndLocationChecksAsync(Action<bool, string> check, JsonObject key)
