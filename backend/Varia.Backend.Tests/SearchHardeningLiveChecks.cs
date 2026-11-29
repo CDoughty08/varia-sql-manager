@@ -216,7 +216,10 @@ internal static class SearchHardeningLiveChecks
             await Session(low);
             check(Names(low, marker + "_longer").Count == 0 && Saved(lowScope, database) is not null, "a login without VIEW DEFINITION does not see the schema's procedures");
             await Run("ALTER ROLE r_inner ADD MEMBER r_outer;", "nest the role");
+            var refreshClears = service.SearchPoolClears;
             var granted = await Refresh(low);
+            check(service.SearchPoolClears == refreshClears + 1, "an explicit refresh clears the index's pools once, its check's permissions change no more ("
+                + (service.SearchPoolClears - refreshClears) + ")");
             check(checks.GetValueOrDefault(database) == "permissions" && Names(low, marker + "_longer") is ["procedure:hd.usp_text"] && Saved(lowScope, database) is not null,
                 "an explicit refresh sees a nested role granted as a permissions change, and reads the database whole with what the login now sees ("
                 + checks.GetValueOrDefault(database) + "; " + string.Join(",", granted.Skipped.Select(skip => skip.Code)) + ")");

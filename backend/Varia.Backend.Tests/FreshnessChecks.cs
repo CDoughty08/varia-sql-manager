@@ -222,7 +222,13 @@ internal static class FreshnessChecks
         public ServerProfile Profile(string connectionId) => new(17, null, edition, null, false, true, true, 16);
         public Microsoft.Data.SqlClient.SqlConnection Connection(string connectionId, string? database) => new();
         public Task OpenAsync(Microsoft.Data.SqlClient.SqlConnection connection, CancellationToken token) => throw new InvalidOperationException("No server in the offline checks.");
-        public void ClearSearchPools(string connectionId, string? database) => Cleared.Add(database ?? "*");
+        public object? Gate { get; init; }
+        public int Unlocked;
+        public void ClearSearchPools(string connectionId, string? database)
+        {
+            if (Gate is not null && !Monitor.IsEntered(Gate)) Interlocked.Increment(ref Unlocked);
+            lock (Cleared) Cleared.Add(database ?? "*");
+        }
     }
 
     /// <summary>An explicit refresh (a database's, or the whole connection's) clears the index's pools before it reads, so its
@@ -275,24 +281,30 @@ internal static class FreshnessChecks
         // A permissions change clears a server's shared pool once per build or check, and only once its clear has returned; a
         // database's own pool (Azure SQL Database) each time, and a clear outside any build always.
         var once = new ClearingHost(3);
-        object? cleared = null;
-        object build = new(), next = new();
-        var gate = new object();
-        foreach (var database in new string?[] { null, null, null }) ObjectSearchService.ClearOnce(once, id, gate, ref cleared, build, database);
+        var cleared = new ObjectSearchService.PoolClears();
+        object build = new(), next = new(), perDatabase = new(), refreshed = new();
+        foreach (var database in new string?[] { null, null, null }) ObjectSearchService.ClearOnce(once, id, cleared, build, database);
         var shared = once.Cleared.Count;
-        ObjectSearchService.ClearOnce(once, id, gate, ref cleared, next, null);
+        ObjectSearchService.ClearOnce(once, id, cleared, next, null);
         var again = once.Cleared.Count;
-        foreach (var database in new[] { "A", "B", "A" }) ObjectSearchService.ClearOnce(once, id, gate, ref cleared, next, database);
-        ObjectSearchService.ClearOnce(once, id, gate, ref cleared, null, null);
-        ObjectSearchService.ClearOnce(once, id, gate, ref cleared, null, null);
+        foreach (var database in new[] { "A", "B", "A" }) ObjectSearchService.ClearOnce(once, id, cleared, perDatabase, database);
+        ObjectSearchService.ClearOnce(once, id, cleared, null, null);
+        ObjectSearchService.ClearOnce(once, id, cleared, null, null);
+        // What a build or refresh cleared itself is not cleared again: every pool, or (Azure SQL Database) the refreshed database's.
+        cleared.Cleared(refreshed, "C");
+        foreach (var database in new[] { "C", "D" }) ObjectSearchService.ClearOnce(once, id, cleared, refreshed, database);
+        cleared.Cleared(next, null);
+        foreach (var database in new string?[] { "A", null }) ObjectSearchService.ClearOnce(once, id, cleared, next, database);
         // Databases that find the change at the same moment still clear the shared pool once.
-        var racing = new ClearingHost(3);
-        object? raced = null;
+        // Each clear runs under the pool record's lock (what makes racing databases clear once).
+        var raced = new ObjectSearchService.PoolClears();
+        var racing = new ClearingHost(3) { Gate = raced };
         var racer = new object();
-        await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(() => ObjectSearchService.ClearOnce(racing, id, gate, ref raced, racer, null))));
-        check(racing.Cleared is ["*"], "databases that find a permissions change at once clear the shared pool once (" + racing.Cleared.Count + ")");
-        check(shared == 1 && again == 2 && once.Cleared is ["*", "*", "A", "B", "A", "*", "*"] && ReferenceEquals(cleared, next),
-            "a permissions change clears a server's index pools once per build or check, a database's own pool each time, and any clear outside a build ("
+        await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(() => ObjectSearchService.ClearOnce(racing, id, raced, racer, null))));
+        check(racing.Cleared is ["*"] && racing.Unlocked == 0, "databases that find a permissions change at once clear the shared pool once, under its lock ("
+            + racing.Cleared.Count + ", " + racing.Unlocked + " unlocked)");
+        check(shared == 1 && again == 2 && once.Cleared is ["*", "*", "A", "B", "*", "*", "D"],
+            "a permissions change clears each of a server's index pools once per build or check, not one the build or refresh cleared itself, and any clear outside a build ("
             + string.Join(",", once.Cleared) + ")");
         // The real filter: only the index's own program name, exactly, and with a database only that database's pool. A connection
         // whose own program name already ends in the index's suffix keeps its base and query pools.

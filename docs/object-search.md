@@ -476,7 +476,8 @@ database's catalog can run:
   minutes old: a group change is seen within about two checks, about 30 minutes, and Refresh, Ctrl+Shift+R and Rebuild
   Search Index sign in again first, so they see it at once (a database a running full build has already read is seen at its next check). Both
   wait for the client's own sign-in to know the change: a renewed Kerberos ticket or Windows logon, or a new Entra token.
-  A permissions change clears the server's pools once per build or check (on Azure SQL Database, each database's own).
+  A full build signs in again before it reads; a check that finds a permissions change clears the server's pools once
+  (on Azure SQL Database, that database's own).
 - **What the fingerprint misses.** A rolled-back change that keeps every count and length the post-read check compares
   (a whole read compares counts only), or one to what it does not count: a schema, principal, type, assembly,
   certificate, asymmetric or symmetric key or other named object, or a database DDL trigger read without definitions; server permissions of a contained database user or on Azure SQL Database, which

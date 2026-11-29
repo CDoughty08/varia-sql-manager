@@ -1338,8 +1338,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         var builder = new SqlConnectionStringBuilder(connectionString) { Pooling = true, CommandTimeout = 30 };
         if (!reconnect) builder.ConnectRetryCount = 0;
         builder.ApplicationName = Program(builder.ApplicationName, suffix);
-        // A pooled session keeps the Windows or Entra groups it signed in with (roles and grants are read again as it enters another
-        // database, so not on Azure SQL Database or in its own): the index's are closed when they come back to the pool past 15 minutes, so a group change reaches its reads
+        // A pooled session keeps the Windows or Entra groups it signed in with (its roles are read again as it enters another
+        // database, so not on Azure SQL Database, in master or in a contained user's own; grants are read as they are): the index's are closed when they come back to the pool past 15 minutes, so a group change reaches its reads
         // soon after, or at once on an explicit refresh.
         if (suffix == SearchPool) builder.LoadBalanceTimeout = SearchPoolLifetimeSeconds;
         // Server scope (no database) keeps the connection's own database, which a contained user signs in to, until an action

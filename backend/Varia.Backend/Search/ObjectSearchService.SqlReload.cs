@@ -27,32 +27,63 @@ internal sealed partial class ObjectSearchService
         Interlocked.Read(ref reloadUnverifiable), Interlocked.Read(ref reloadMode), Interlocked.Read(ref reloadIdentity), Interlocked.Read(ref reloadFailed),
         Interlocked.Read(ref reloadRefused), Interlocked.Read(ref reloadWhole), Interlocked.Read(ref reloadPermissions));
 
-    /// <summary>Clears the connection's index pools for a permissions change, so the whole read that follows signs in again. On a
-    /// server's shared pool, once per build or check: a change of the login's server permissions answers "permissions" for every
-    /// database. On Azure SQL Database each database's own pool.</summary>
+    /// <summary>Clears the connection's index pools for a permissions change, so the whole read that follows signs in again: once
+    /// per build or check for the server's shared pool (a change of the login's server permissions answers "permissions" for every
+    /// database), or for an Azure SQL Database database's own, and not where the build or refresh already cleared it.</summary>
     private void ClearForPermissions(State state, string? database)
     {
         object? build;
         lock (state.Gate) build = state.Build;
-        ClearOnce(host, state.Connection, state.ClearGate, ref state.PermissionsCleared, build, database);
+        ClearOnce(host, state.Connection, state.PoolClears, build, database);
     }
 
-    /// <summary>Clears <paramref name="connectionId"/>'s index pools unless <paramref name="build"/> already cleared its shared pool
-    /// (<paramref name="cleared"/> names the build that last did); a database's own pool, or a clear outside any build, always. The
-    /// shared pool's clear runs under <paramref name="gate"/>, so databases that find the change at once clear it once, and each
-    /// waits for that clear before it reads, on sessions opened after it.</summary>
-    internal static void ClearOnce(IObjectSearchHost host, string connectionId, object gate, ref object? cleared, object? build, string? database)
+    /// <summary>The index pools a build or check has cleared, so a permissions change it finds clears each at most once.</summary>
+    internal sealed class PoolClears
     {
-        if (database is not null || build is null)
+        private object? build;
+        private bool all;
+        private readonly HashSet<string> databases = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Records that <paramref name="by"/> cleared <paramref name="database"/>'s pool (every pool when null).</summary>
+        public void Cleared(object by, string? database)
+        {
+            lock (this)
+            {
+                Own(by);
+                if (database is null) all = true;
+                else databases.Add(database);
+            }
+        }
+
+        /// <summary>Under the lock: whether <paramref name="by"/> has cleared <paramref name="database"/>'s pool.</summary>
+        internal bool Has(object by, string? database) => ReferenceEquals(build, by) && (all || database is not null && databases.Contains(database));
+
+        internal void Own(object by)
+        {
+            if (ReferenceEquals(build, by)) return;
+            build = by;
+            all = false;
+            databases.Clear();
+        }
+    }
+
+    /// <summary>Clears <paramref name="connectionId"/>'s index pool (<paramref name="database"/>'s own, or the shared one when
+    /// null) unless <paramref name="build"/> already cleared it, or every pool; a clear outside any build always. The clear runs
+    /// under <paramref name="clears"/>' lock, so databases that find the change at once clear it once, and each waits for that
+    /// clear before it reads, on sessions opened after it.</summary>
+    internal static void ClearOnce(IObjectSearchHost host, string connectionId, PoolClears clears, object? build, string? database)
+    {
+        if (build is null)
         {
             host.ClearSearchPools(connectionId, database);
             return;
         }
-        lock (gate)
+        lock (clears)
         {
-            if (ReferenceEquals(cleared, build)) return;
-            host.ClearSearchPools(connectionId, null);
-            cleared = build;
+            if (clears.Has(build, database)) return;
+            host.ClearSearchPools(connectionId, database);
+            clears.Own(build);
+            clears.Cleared(build, database);
         }
     }
 
@@ -97,8 +128,10 @@ internal sealed partial class ObjectSearchService
     /// the database's budget when null).</summary>
     internal TimeSpan? SelectiveBudget { get; set; }
 
-    /// <summary>A reload's answer when it held the database (or found it too large): the skip to report, or null.</summary>
-    private sealed record Reloaded(ObjectIndexSkip? Skip);
+    /// <summary>A reload's answer when it held the database (or found it too large): the skip to report, or null. With
+    /// <see cref="Reopen"/> it held nothing: the login's permissions changed, the pools are cleared, and the whole read that
+    /// follows opens a session that signs in again.</summary>
+    private sealed record Reloaded(ObjectIndexSkip? Skip, bool Reopen = false);
 
     /// <summary>
     /// Holds the saved read of <paramref name="database"/> when its fingerprint (<see cref="ObjectSearchSql.Fingerprint"/>) still
@@ -119,8 +152,14 @@ internal sealed partial class ObjectSearchService
         if (fingerprint is not { } now) return Count(ref reloadFailed, database, "failed");
         var compared = now.Compare(saved, definitions, children);
         if (compared == "identity") return Count(ref reloadIdentity, database, "identity");
-        // The login sees other objects now (a role, a grant, a group): read whole, on the sessions the build signed in again.
-        if (compared == "permissions") return Count(ref reloadPermissions, database, "permissions");
+        // The login sees other objects now (a role, a grant, a group): read whole on a session that signs in again. A full build
+        // cleared the pools as it began; a check (a database it does not hold) clears them now, once.
+        if (compared == "permissions")
+        {
+            ClearForPermissions(state, perDatabase ? database : null);
+            Count(ref reloadPermissions, database, "permissions");
+            return new(null, Reopen: true);
+        }
         if (compared == "whole") return Count(ref reloadWhole, database, "whole");
         var unchanged = compared == "unchanged";
         var load = Store.Load(unit, state.Index, Limits, pool, children: children, token: token);

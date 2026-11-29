@@ -310,11 +310,11 @@ internal sealed partial class ObjectSearchService : IDisposable
         state.Connection = args.ConnectionId;
         state.InMaster = profile.ServerScopeInMaster;
         if (args.Stale == true) return await CheckSqlAsync(args, state, profile, token, progress);
-        // A full build (on connect, Rebuild Search Index, Refresh on the server) reads on sessions that sign in again, so it sees
-        // the login's Windows or Entra groups, and on Azure SQL Database its roles, as they are now.
-        host.ClearSearchPools(args.ConnectionId, null);
         using var source = CancellationTokenSource.CreateLinkedTokenSource(token);
         var entry = running.Register(args.RequestId, args.ConnectionId, source);
+        // A full build (on connect, Rebuild Search Index) reads on sessions that sign in again, so it sees the login's Windows or
+        // Entra groups, and on Azure SQL Database its roles, as they are now. After the registry took it: a refused build clears nothing.
+        host.ClearSearchPools(args.ConnectionId, null);
         var definitions = args.Definitions ?? true;
         var finishedBuild = false;
         long seen;
@@ -324,7 +324,7 @@ internal sealed partial class ObjectSearchService : IDisposable
             try { state.Build?.Cancel(); } catch (ObjectDisposedException) { }
             state.Build = source;
             // Its clear above stands for a permissions change its reads find: they read on sessions opened since.
-            state.PermissionsCleared = source;
+            state.PoolClears.Cleared(source, null);
             state.Building = true;
             state.Checking = false;
             state.ListedDone = false;
@@ -796,7 +796,14 @@ internal sealed partial class ObjectSearchService : IDisposable
             // in only once its fingerprint says it still may, or once what changed has been read again.
             // A read again without children (WithFallbackAsync) follows a reload that already answered for the database.
             if (held is null && children && await ReloadAsync(connection, state, database, render, definitions, perDatabase, children, budgetSource.Token, token) is { } reloaded)
-                return reloaded.Skip;
+            {
+                if (!reloaded.Reopen) return reloaded.Skip;
+                // The login's permissions changed and its pools were cleared (by this build or check, or now): the whole read signs
+                // in again, with the token as it is now.
+                await connection.DisposeAsync();
+                connection = host.Connection(connectionId, perDatabase ? database : null);
+                await host.OpenAsync(connection, budgetSource.Token);
+            }
             // The fingerprint is taken before the batch, and again after it (HoldVerifiedAsync), only where a file would keep it; one
             // that fails leaves the read as it was, with nothing to compare next time.
             // A reload or fingerprint stopped at its deadline can leave its session closed: the next statement opens another.
