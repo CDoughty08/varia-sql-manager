@@ -112,6 +112,15 @@ internal static class SearchPrivilegeLiveChecks
                 while (await reader.ReadAsync()) shown.Add(reader.GetString(0));
                 return shown;
             }
+            // A table and the objects it parents (keys, constraints, triggers), as the login sees them: what a selective re-read of it takes.
+            async Task<int> Family(string table)
+            {
+                await using var connection = new SqlConnection(new SqlConnectionStringBuilder(ConnectionSettings.Build(lowOptions).ConnectionString) { Pooling = false }.ConnectionString);
+                await connection.OpenAsync();
+                await using var command = new SqlCommand("SELECT COUNT(*) FROM sys.objects WHERE object_id = OBJECT_ID(@t) OR parent_object_id = OBJECT_ID(@t);", connection);
+                command.Parameters.AddWithValue("@t", table);
+                return Convert.ToInt32(await command.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture);
+            }
             string Mismatch(string id, HashSet<string> shown) => string.Join(", ", Fixture
                 .Where(item => shown.Contains(item.Name) != Names(id, item.Name.Split('.')[1]).Contains(item.Hit))
                 .Select(item => item.Name + (shown.Contains(item.Name) ? " shown, not indexed" : " indexed, not shown")));
@@ -155,12 +164,13 @@ internal static class SearchPrivilegeLiveChecks
             check(Outcome(database) == "unchanged", "procedures the login cannot see, altered and added, leave its read unchanged (" + Outcome(database) + ")");
             await Run("ALTER TABLE lo.Orders ADD " + marker + "_col int;", "add a column to a readable table");
             await Session(low);
-            check(Reread() >= 1 && Names(low, marker + "_col") is [var column] && column == "column:lo.Orders." + marker + "_col" && !unverified.ContainsKey(database) && Saved(lowScope, database) is not null,
-                "a column added to a readable table is read again selectively, verified and saved (" + Outcome(database) + ")");
+            var family = await Family("lo.Orders");
+            check(Reread() == family && family >= 4 && Names(low, marker + "_col") is [var column] && column == "column:lo.Orders." + marker + "_col" && !unverified.ContainsKey(database) && Saved(lowScope, database) is not null,
+                "a column added to a readable table is read again selectively, it and the objects it parents only, verified and saved (" + Outcome(database) + ", " + family + " objects)");
             await Run("ALTER VIEW lo.v_orders AS SELECT id, N'" + marker + "_view2' AS m FROM lo.Orders;", "alter the view");
             await Session(low);
-            check(Reread() >= 1 && Names(low, marker + "_view").Count == 0 && Names(low, "v_orders") is ["view:lo.v_orders"],
-                "an altered view is read again, its new definition still not indexed for the login (" + Outcome(database) + "; " + string.Join(", ", Names(low, marker + "_view")) + "; "
+            check(Reread() == 1 && Names(low, marker + "_view").Count == 0 && Names(low, "v_orders") is ["view:lo.v_orders"],
+                "an altered view is read again on its own, its new definition still not indexed for the login (" + Outcome(database) + "; " + string.Join(", ", Names(low, marker + "_view")) + "; "
                 + string.Join(", ", Names(low, "v_orders")) + ")");
 
             // The role chain broken in the middle: a permissions change, read whole, and the tables are gone with it; then restored.

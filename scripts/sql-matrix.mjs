@@ -131,14 +131,17 @@ export async function poll({ signsIn, running, stop, timeoutMs, wait = sleep, no
   return stop.stopped ? 'stopped' : 'timeout'
 }
 
+/** How long one probe may take: a wedged exec counts as not signed in, so the wait's deadline and stop flag still apply. */
+const probeMs = 30_000
+
 /** Waits until sqlcmd inside the container signs in (the 2017 image has only the older tools). */
 async function ready(tool, version, env, stop, timeoutMs = 300_000) {
   const name = containerOf(version)
   const signsIn = () => ['/opt/mssql-tools18/bin/sqlcmd', '/opt/mssql-tools/bin/sqlcmd'].some(sqlcmd =>
     spawnSync(tool, ['exec', '-e', 'SQLCMDPASSWORD', name, sqlcmd, '-C', '-S', 'localhost', '-U', 'sa', '-Q', 'SET NOCOUNT ON; SELECT 1;', '-b', '-o', '/dev/null'],
-      { stdio: 'ignore', env: { ...env, SQLCMDPASSWORD: env.MSSQL_SA_PASSWORD } }).status === 0)
+      { stdio: 'ignore', env: { ...env, SQLCMDPASSWORD: env.MSSQL_SA_PASSWORD }, timeout: probeMs, killSignal: 'SIGKILL' }).status === 0)
   const running = () => {
-    const state = spawnSync(tool, ['inspect', '-f', '{{.State.Running}}', name], { encoding: 'utf8' }).stdout?.trim()
+    const state = spawnSync(tool, ['inspect', '-f', '{{.State.Running}}', name], { encoding: 'utf8', timeout: probeMs, killSignal: 'SIGKILL' }).stdout?.trim()
     return state === 'false' ? false : null
   }
   const outcome = await poll({ signsIn, running, stop, timeoutMs })
