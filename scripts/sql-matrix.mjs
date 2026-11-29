@@ -88,6 +88,12 @@ export function runArgs(version) {
     '-e', 'MSSQL_MEMORY_LIMIT_MB=3072', '-p', `127.0.0.1:${portOf(version)}:1433`, images[version]]
 }
 
+/** How to remove kept containers from where the run was started: inside WSL when it came from Windows. */
+export function keptHint(tool, options) {
+  const remove = `${tool} rm -f ${options.versions.map(containerOf).join(' ')}`
+  return options.inWsl ? `wsl ${process.env.WSL_DISTRO_NAME ? `-d ${process.env.WSL_DISTRO_NAME} ` : ''}-e ${remove}` : remove
+}
+
 /** The checks' arguments after `--`: the named suites, or every live suite as one group. */
 export function testArgs(options) {
   return options.all ? ['--live-group', '1/1'] : ['--live-suite', options.suites.join(',')]
@@ -176,6 +182,8 @@ async function linux(options) {
   const onSignal = () => { if (!options.keep && !removed) remove(); process.exit(130) }
   process.once('SIGINT', onSignal)
   process.once('SIGTERM', onSignal)
+  // A closed terminal, or wsl.exe gone on Windows, hangs the run up: the containers go then too.
+  process.once('SIGHUP', onSignal)
   try {
     for (const version of options.versions) {
       say(`Starting SQL Server ${version} (${images[version]}) on 127.0.0.1:${portOf(version)} with ${tool}`)
@@ -196,7 +204,7 @@ async function linux(options) {
     say('Summary: ' + results.map(result => `SQL Server ${result.version} ${result.code ? `FAILED (exit ${result.code})` : 'passed'} in ${result.seconds} s`).join(', '))
     return results.some(result => result.code) ? 1 : 0
   } finally {
-    if (options.keep) say(`Kept ${options.versions.map(containerOf).join(', ')}; this run's sa password is gone with it, so remove them with: ${tool} rm -f ${options.versions.map(containerOf).join(' ')}`)
+    if (options.keep) say(`Kept ${options.versions.map(containerOf).join(', ')}; this run's sa password is gone with it, so remove them with: ${keptHint(tool, options)}`)
     else { remove(); removed = true }
   }
 }

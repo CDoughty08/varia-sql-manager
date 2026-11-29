@@ -109,9 +109,13 @@ npm run test:smoke:wsl -- --all
 
 ## Version matrix
 
-CI's live job runs every live suite on SQL Server 2022 only, and a developer's server is usually one version.
-`npm run test:live:matrix` (`scripts/sql-matrix.mjs`) runs live suites against SQL Server 2017, 2019 and 2022 containers,
-one per version, side by side:
+CI's live job runs every live suite on SQL Server 2022 only, and a developer's server is usually one version. Two runs
+reach the other versions:
+
+- `sql-matrix.yml` (GitHub Actions, run by hand: docs/ci.md) runs every .NET check, offline and live, on SQL Server 2017,
+  2019, 2022 and 2025 runners, one job per version. It spends runner minutes and needs a pushed branch.
+- `npm run test:live:matrix` (`scripts/sql-matrix.mjs`) runs chosen live suites on this machine against SQL Server 2017,
+  2019 and 2022 containers, one per version, side by side, from a worktree with uncommitted changes too:
 
 ```bash
 npm run test:live:matrix

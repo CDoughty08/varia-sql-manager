@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { containerOf, defaultSuites, defaultVersions, images, parseArgs, password, poll, portOf, runArgs, testArgs, testEnv } from '../scripts/sql-matrix.mjs'
+import { containerOf, defaultSuites, defaultVersions, images, keptHint, parseArgs, password, poll, portOf, runArgs, testArgs, testEnv } from '../scripts/sql-matrix.mjs'
 
 // CI's live job runs SQL Server 2022 only; scripts/sql-matrix.mjs runs the live suites on 2017, 2019 and 2022 containers
 // (docs/testing.md, Version matrix), with a password made for the run that no argument or output carries.
@@ -39,6 +39,19 @@ describe('sql-matrix', () => {
     expect(testEnv({ VARIA_TEST_SQL_SERVER: 'lpc:.', OTHER: 'kept' }, '2022', secret)).toEqual({
       OTHER: 'kept', VARIA_TEST_SQL_SERVER: '127.0.0.1,14322', VARIA_TEST_SQL_USER: 'sa', VARIA_TEST_SQL_PASSWORD: secret, VARIA_TEST_SQL_SCRATCH: '1', VARIA_TEST_SQL_AGENT: '1'
     })
+  })
+
+  it('says how to remove kept containers from where the run started, inside WSL for a run from Windows', () => {
+    expect(keptHint('podman', parseArgs(['--versions', '2017,2019']))).toBe('podman rm -f varia-matrix-2017 varia-matrix-2019')
+    const distro = process.env.WSL_DISTRO_NAME
+    process.env.WSL_DISTRO_NAME = 'Ubuntu-26.04'
+    try { expect(keptHint('podman', parseArgs(['--versions', '2022', '--in-wsl']))).toBe('wsl -d Ubuntu-26.04 -e podman rm -f varia-matrix-2022') }
+    finally { if (distro === undefined) delete process.env.WSL_DISTRO_NAME; else process.env.WSL_DISTRO_NAME = distro }
+  })
+
+  it('removes the containers on a hang-up too, as on an interrupt or a stop', () => {
+    const source = readFileSync('scripts/sql-matrix.mjs', 'utf8')
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) expect(source).toContain(`process.once('${signal}', onSignal)`)
   })
 
   it('runs the named suites, or every live suite as one group', () => {

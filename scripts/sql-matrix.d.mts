@@ -10,3 +10,4 @@ export function runArgs(version: string): string[]
 export function testArgs(options: SqlMatrixOptions): string[]
 export function testEnv(base: Record<string, string | undefined>, version: string, secret: string): Record<string, string | undefined>
 export function poll(options: { signsIn: () => boolean, running: () => boolean | null, stop: { stopped: boolean }, timeoutMs: number, wait?: (ms: number) => Promise<void>, now?: () => number }): Promise<'up' | 'exited' | 'timeout' | 'stopped'>
+export function keptHint(tool: string, options: SqlMatrixOptions): string
