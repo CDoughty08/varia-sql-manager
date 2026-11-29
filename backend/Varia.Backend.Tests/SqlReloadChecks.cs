@@ -108,7 +108,7 @@ internal static class SqlReloadChecks
         check(SqlListing.From(bytes, 2) is null && SqlListing.From(duplicate, 3) is null && SqlListing.From(version, 3) is null && SqlListing.From(bytes.AsSpan(0, bytes.Length - 1), 3) is null
             && SqlListing.From([], 3) is null, "a listing naming an entry past its table, repeating an id, of another version or cut short is refused");
         check(SqlListing.BytesFor(SqlListing.MostRows) <= IndexFileLimits.ExtraBytes && SqlListing.BytesFor(SqlListing.MostRows + 1) > IndexFileLimits.ExtraBytes && SqlListing.MostRows > 1_000_000,
-            "a listing holds as many rows as a file's extra bytes fit (" + SqlListing.MostRows + "), and a listing read stops there");
+            "a listing holds as many rows as a file's extra bytes fit (" + SqlListing.MostRows + ")");
     }
 
     private static Dictionary<int, SqlListingRow> Saved(params SqlListingRow[] rows) => rows.ToDictionary(row => row.Id);
@@ -156,8 +156,9 @@ internal static class SqlReloadChecks
             "the fingerprint sums SHA-256 row hashes, and the listing and batch hash each object once");
         check(server.Contains("d.containment", StringComparison.Ordinal) && server.Contains("COALESCE(o.principal_id, s.principal_id)", StringComparison.Ordinal)
             && server.Contains("N'microsoft_database_tools_support'", StringComparison.Ordinal) && server.Contains("sc.principal_id", StringComparison.Ordinal)
-            && server.Contains("sys.user_token", StringComparison.Ordinal) && server.Contains("fn_my_permissions(NULL, N'DATABASE')", StringComparison.Ordinal),
-            "the fingerprint covers containment, ownership and schema owners, the diagram-support property and the login's token and permissions");
+            && server.Contains("sys.user_token", StringComparison.Ordinal) && server.Contains("fn_my_permissions(NULL, N'DATABASE')", StringComparison.Ordinal)
+            && server.Contains("sys.database_permissions", StringComparison.Ordinal),
+            "the fingerprint covers containment, ownership and schema owners, the diagram-support property and the login's token, grants and permissions");
         check(server.Contains("fn_my_permissions(NULL, N'SERVER')", StringComparison.Ordinal) && !own.Contains("N'SERVER'", StringComparison.Ordinal),
             "the server's permissions are hashed only where the server's scope is read in master (a contained user's or Azure SQL Database's has none)");
         check(!whole.Contains("definition IS NOT NULL", StringComparison.Ordinal) && !ObjectSearchSql.Verify(render, true, true, false, false).Contains("definition IS NOT NULL", StringComparison.Ordinal),
@@ -165,7 +166,8 @@ internal static class SqlReloadChecks
         var counts = ObjectSearchSql.Verify(render, true, true, only: false, lengths: false);
         var lengths = ObjectSearchSql.Verify(render, true, true, only: true, lengths: true);
         check(!counts.Contains("DATALENGTH", StringComparison.Ordinal) && !counts.Contains("@ids", StringComparison.Ordinal) && lengths.Contains("DATALENGTH", StringComparison.Ordinal)
-            && lengths.Contains("OPENJSON(@ids)", StringComparison.Ordinal) && !ObjectSearchService.WholeLengths,
+            && lengths.Contains("OPENJSON(@ids)", StringComparison.Ordinal) && !ObjectSearchService.WholeLengths
+            && ObjectSearchService.SumsLengths("[1]") && !ObjectSearchService.SumsLengths(null),
             "a whole read's post-read check counts rows only (lengths past the 1 s bar on 300k objects); a selective one sums lengths too, over its ids");
         check(ObjectSearchSql.Related(render).Contains("sys.foreign_keys", StringComparison.Ordinal) && ObjectSearchSql.Related(render).Contains("history_table_id", StringComparison.Ordinal)
             && !ObjectSearchSql.Related(new SqlRender(12)).Contains("history_table_id", StringComparison.Ordinal),

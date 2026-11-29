@@ -34,17 +34,26 @@ internal sealed partial class ObjectSearchService
     {
         object? build;
         lock (state.Gate) build = state.Build;
-        ClearOnce(host, state.Connection, ref state.PermissionsCleared, build, database);
+        ClearOnce(host, state.Connection, state.ClearGate, ref state.PermissionsCleared, build, database);
     }
 
     /// <summary>Clears <paramref name="connectionId"/>'s index pools unless <paramref name="build"/> already cleared its shared pool
     /// (<paramref name="cleared"/> names the build that last did); a database's own pool, or a clear outside any build, always. The
-    /// build is marked only once its clear has returned, so a database that sees the mark reads on sessions opened after it.</summary>
-    internal static void ClearOnce(IObjectSearchHost host, string connectionId, ref object? cleared, object? build, string? database)
+    /// shared pool's clear runs under <paramref name="gate"/>, so databases that find the change at once clear it once, and each
+    /// waits for that clear before it reads, on sessions opened after it.</summary>
+    internal static void ClearOnce(IObjectSearchHost host, string connectionId, object gate, ref object? cleared, object? build, string? database)
     {
-        if (database is null && build is not null && ReferenceEquals(Volatile.Read(ref cleared), build)) return;
-        host.ClearSearchPools(connectionId, database);
-        if (database is null && build is not null) Volatile.Write(ref cleared, build);
+        if (database is not null || build is null)
+        {
+            host.ClearSearchPools(connectionId, database);
+            return;
+        }
+        lock (gate)
+        {
+            if (ReferenceEquals(cleared, build)) return;
+            host.ClearSearchPools(connectionId, null);
+            cleared = build;
+        }
     }
 
     /// <summary>Ctrl+Shift+R on a SQL Server query: with nothing built yet, builds the connection's index; otherwise checks
@@ -55,7 +64,7 @@ internal sealed partial class ObjectSearchService
         var status = IndexStatus(new ObjectIndexStatusArgs(connectionId)).Status;
         if (status.State == "none" && status.Databases == 0)
         {
-            host.ClearSearchPools(connectionId, null);
+            // A full build signs in again itself.
             await IndexAsync(new ObjectIndexArgs(connectionId, Guid.NewGuid().ToString("D")), token);
         }
         else if (named && database is not null)
@@ -76,19 +85,20 @@ internal sealed partial class ObjectSearchService
 
     /// <summary>
     /// Whether a whole read's post-read check sums its texts' lengths as well as counting its rows. Measured on the
-    /// 300k-object database (docs/object-search.md, Cost of the checks): the counts add about 1.0 s and the lengths about 7 s more,
+    /// 300k-object database (docs/object-search.md, Cost of the checks): the counts take about 1.0 s and counts with lengths 7.5 s,
     /// past the 1-second bar the check is held to, so whole reads verify counts only. A selective re-read sums its lengths (about 0.1 s for 1,000 ids).
     /// </summary>
     internal const bool WholeLengths = false;
+
+    /// <summary>Whether a post-read check over <paramref name="ids"/> (a selective re-read's; null for a whole read) sums lengths.</summary>
+    internal static bool SumsLengths(string? ids) => ids is not null || WholeLengths;
 
     /// <summary>The longest a reload's listing and selective read may take before the database is read whole instead (a third of
     /// the database's budget when null).</summary>
     internal TimeSpan? SelectiveBudget { get; set; }
 
-    /// <summary>A reload's answer when it held the database (or found it too large): the skip to report, or null. With
-    /// <see cref="Reopen"/> it held nothing: the login's permissions changed, its pools were cleared, and the whole read that follows
-    /// opens a connection of the new token's age.</summary>
-    private sealed record Reloaded(ObjectIndexSkip? Skip, bool Reopen = false);
+    /// <summary>A reload's answer when it held the database (or found it too large): the skip to report, or null.</summary>
+    private sealed record Reloaded(ObjectIndexSkip? Skip);
 
     /// <summary>
     /// Holds the saved read of <paramref name="database"/> when its fingerprint (<see cref="ObjectSearchSql.Fingerprint"/>) still
@@ -109,13 +119,8 @@ internal sealed partial class ObjectSearchService
         if (fingerprint is not { } now) return Count(ref reloadFailed, database, "failed");
         var compared = now.Compare(saved, definitions, children);
         if (compared == "identity") return Count(ref reloadIdentity, database, "identity");
-        // The login sees other objects now (a role, a grant, a group): read whole on a session that signs in again.
-        if (compared == "permissions")
-        {
-            ClearForPermissions(state, perDatabase ? database : null);
-            Count(ref reloadPermissions, database, "permissions");
-            return new(null, Reopen: true);
-        }
+        // The login sees other objects now (a role, a grant, a group): read whole, on the sessions the build signed in again.
+        if (compared == "permissions") return Count(ref reloadPermissions, database, "permissions");
         if (compared == "whole") return Count(ref reloadWhole, database, "whole");
         var unchanged = compared == "unchanged";
         var load = Store.Load(unit, state.Index, Limits, pool, children: children, token: token);
@@ -304,7 +309,7 @@ internal sealed partial class ObjectSearchService
     {
         SqlFingerprint? after = null;
         SqlReadCounts? committed = null;
-        var mode = new VerifyMode(definitions, children, ids, ids is not null || WholeLengths);
+        var mode = new VerifyMode(definitions, children, ids, SumsLengths(ids));
         try
         {
             if (before is not null)

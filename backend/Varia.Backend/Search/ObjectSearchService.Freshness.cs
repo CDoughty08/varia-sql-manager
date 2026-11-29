@@ -31,6 +31,8 @@ internal sealed partial class ObjectSearchService
         /// <summary>The build or check (its <see cref="Build"/> source) that last cleared the pools for a permissions change: one change
         /// of the login's server permissions answers "permissions" for every database, and the pools are cleared once for them all.</summary>
         public object? PermissionsCleared;
+        /// <summary>Held while the shared pool is cleared for a permissions change (<see cref="ClearOnce"/>).</summary>
+        public readonly object ClearGate = new();
         /// <summary>SQL Server databases DDL from one of Varia's query tabs, object actions or Table Designer may have changed, by name
         /// (<see cref="ServerScope"/> for the server's own objects), each with its mark (under Gate): the next check reads them.</summary>
         public readonly Dictionary<string, long> SqlStale = new(StringComparer.Ordinal);
@@ -223,6 +225,8 @@ internal sealed partial class ObjectSearchService
             state.Build = source;
             state.Building = true;
             state.Checking = true;
+            // The explicit refresh's clear above stands for this check's: a permissions change it finds reads on sessions opened since.
+            if (args.CheckAll == true || args.Database is not null && !perDatabase) state.PermissionsCleared = source;
         }
         bool Current() => ReferenceEquals(state.Build, source);
         // The check's answer: its status once it has ended, so the status it answers is not still building or checking.

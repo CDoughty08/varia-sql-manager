@@ -251,6 +251,10 @@ internal static class FreshnessChecks
         // A refresh that finds nothing to check (or a full build running) still clears, so the build that reads next signs in again.
         var early = await Cleared(3, new(id, Guid.NewGuid().ToString(), Stale: true, Database: "Sales"), held: false);
         check(early is ["*"], "a refresh that answers early still clears the index's pools (" + string.Join(",", early) + ")");
+        // A full build (Rebuild Search Index) signs in again too, on Azure SQL Database every database's pool.
+        var rebuild = await Cleared(3, new(id, Guid.NewGuid().ToString()));
+        var cloudRebuild = await Cleared(5, new(id, Guid.NewGuid().ToString()));
+        check(rebuild is ["*"] && cloudRebuild is ["*"], "a full build clears the index's pools before it reads (" + string.Join(",", rebuild) + "; " + string.Join(",", cloudRebuild) + ")");
         // Ctrl+Shift+R: with nothing built yet it builds the index, else checks the query's database (or every one), each on
         // sessions that sign in again.
         async Task<List<string>> Language(bool built, string? database, bool named)
@@ -273,13 +277,20 @@ internal static class FreshnessChecks
         var once = new ClearingHost(3);
         object? cleared = null;
         object build = new(), next = new();
-        foreach (var database in new string?[] { null, null, null }) ObjectSearchService.ClearOnce(once, id, ref cleared, build, database);
+        var gate = new object();
+        foreach (var database in new string?[] { null, null, null }) ObjectSearchService.ClearOnce(once, id, gate, ref cleared, build, database);
         var shared = once.Cleared.Count;
-        ObjectSearchService.ClearOnce(once, id, ref cleared, next, null);
+        ObjectSearchService.ClearOnce(once, id, gate, ref cleared, next, null);
         var again = once.Cleared.Count;
-        foreach (var database in new[] { "A", "B", "A" }) ObjectSearchService.ClearOnce(once, id, ref cleared, next, database);
-        ObjectSearchService.ClearOnce(once, id, ref cleared, null, null);
-        ObjectSearchService.ClearOnce(once, id, ref cleared, null, null);
+        foreach (var database in new[] { "A", "B", "A" }) ObjectSearchService.ClearOnce(once, id, gate, ref cleared, next, database);
+        ObjectSearchService.ClearOnce(once, id, gate, ref cleared, null, null);
+        ObjectSearchService.ClearOnce(once, id, gate, ref cleared, null, null);
+        // Databases that find the change at the same moment still clear the shared pool once.
+        var racing = new ClearingHost(3);
+        object? raced = null;
+        var racer = new object();
+        await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(() => ObjectSearchService.ClearOnce(racing, id, gate, ref raced, racer, null))));
+        check(racing.Cleared is ["*"], "databases that find a permissions change at once clear the shared pool once (" + racing.Cleared.Count + ")");
         check(shared == 1 && again == 2 && once.Cleared is ["*", "*", "A", "B", "A", "*", "*"] && ReferenceEquals(cleared, next),
             "a permissions change clears a server's index pools once per build or check, a database's own pool each time, and any clear outside a build ("
             + string.Join(",", once.Cleared) + ")");

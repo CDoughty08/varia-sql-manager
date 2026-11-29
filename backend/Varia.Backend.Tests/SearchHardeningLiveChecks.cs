@@ -27,11 +27,6 @@ internal static class SearchHardeningLiveChecks
             var run = await sql(text, database);
             check(run.Error is null, "the hardening checks " + name + ": " + run.Error);
         }
-        var made = await sql("CREATE DATABASE " + Bracket(database) + ";", "master");
-        check(made.Error is null, "the hardening checks create their database: " + made.Error);
-        // Marked as the sweep wants it, so a crashed run's database is dropped by the next run's sweep.
-        var marked = await sql("EXEC sys.sp_addextendedproperty @name = N'" + ScratchDatabase.JobMarker + "', @value = 1;", database);
-        check(marked.Error is null, "the hardening checks mark their database as scratch: " + marked.Error);
         var storeRoot = Directory.CreateTempSubdirectory("varia-index-harden-live-").FullName;
         var storeFolder = Path.Combine(storeRoot, IndexStoreLimits.FolderName);
         var outcomes = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);
@@ -39,8 +34,13 @@ internal static class SearchHardeningLiveChecks
         var unverified = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);
         string? low = null;
         async Task<T> Call<T>(string method, object args) => (T)await service.DispatchAsync(method, JsonSerializer.SerializeToElement(args, json), json);
+        var made = await sql("CREATE DATABASE " + Bracket(database) + ";", "master");
+        check(made.Error is null, "the hardening checks create their database: " + made.Error);
         try
         {
+            // Marked as the sweep wants it, so a crashed run's database is dropped by the next run's sweep.
+            var marked = await sql("EXEC sys.sp_addextendedproperty @name = N'" + ScratchDatabase.JobMarker + "', @value = 1;", database);
+            check(marked.Error is null, "the hardening checks mark their database as scratch: " + marked.Error);
             var major = int.Parse((await sql("SELECT CONVERT(int, SERVERPROPERTY('ProductMajorVersion'));", "master")).Scalar ?? "0", System.Globalization.CultureInfo.InvariantCulture);
             await Run("CREATE SCHEMA hd;", "create their schema");
             await Run("CREATE SCHEMA hd2;", "create a second schema");
@@ -198,6 +198,9 @@ internal static class SearchHardeningLiveChecks
             check(Reread() == versioned && Names(connectionId, "Prices_History").Count > 0,
                 "a current table read again brings its history table (" + outcomes.GetValueOrDefault(database) + ", " + versioned + " objects)");
 
+            await using (var pooled = ((IObjectSearchHost)service).Connection(connectionId, null))
+                check(new SqlConnectionStringBuilder(pooled.ConnectionString).LoadBalanceTimeout == 900, "the index's pooled sessions are closed when they come back past 15 minutes");
+
             // Permissions: a low-privilege login granted a nested role, then losing it (a SQL login, so only where the server takes them).
             var integratedOnly = await sql("SELECT CONVERT(int, SERVERPROPERTY('IsIntegratedSecurityOnly'));", "master");
             if (integratedOnly.Scalar == "0") await PermissionSteps();
@@ -210,8 +213,6 @@ internal static class SearchHardeningLiveChecks
                 + " GRANT VIEW DEFINITION ON SCHEMA::hd TO r_inner;", "create a user in nested roles");
             low = (await Call<ConnectionInfo>("connections.connect", live("master") with { Authentication = "sql", Username = login, Password = password })).Id;
             var lowScope = service.Search.ScopeOf(low, ((IObjectSearchHost)service).Profile(low))!;
-            await using (var pooled = ((IObjectSearchHost)service).Connection(low, null))
-                check(new SqlConnectionStringBuilder(pooled.ConnectionString).LoadBalanceTimeout == 900, "the index's pooled sessions are closed when they come back past 15 minutes");
             await Session(low);
             check(Names(low, marker + "_longer").Count == 0 && Saved(lowScope, database) is not null, "a login without VIEW DEFINITION does not see the schema's procedures");
             await Run("ALTER ROLE r_inner ADD MEMBER r_outer;", "nest the role");
@@ -225,7 +226,9 @@ internal static class SearchHardeningLiveChecks
             var permissions = service.Search.SqlReloads.Permissions;
             var clears = service.SearchPoolClears;
             await Session(low);
-            check(service.SearchPoolClears == clears + 1, "a reload that finds the permissions changed clears the index's pools once (" + (service.SearchPoolClears - clears) + ")");
+            check(service.SearchPoolClears == clears + 1,
+                "a session's build clears the index's pools once before it reads, and a reload that finds the permissions changed clears no more ("
+                + (service.SearchPoolClears - clears) + ")");
             check(service.Search.SqlReloads.Permissions > permissions && outcomes.GetValueOrDefault(database) == "permissions" && Names(low, marker + "_longer").Count == 0,
                 "a session after the role was taken away reads the database whole, without what it no longer sees (" + outcomes.GetValueOrDefault(database) + ")");
             await Session(low);
@@ -241,6 +244,15 @@ internal static class SearchHardeningLiveChecks
             check(checks.GetValueOrDefault(database) == "permissions" && Names(low, marker + "_longer") is ["procedure:hd.usp_text"] && service.SearchPoolClears == clears + 1,
                 "a marked database's check that finds the login's permissions changed clears the index's pools once and reads it whole, with what the login now sees ("
                 + checks.GetValueOrDefault(database) + ", " + (service.SearchPoolClears - clears) + " clears)");
+            // A grant to the user itself (no role changes): the permissions digest's grants change, read whole both ways.
+            await Run("GRANT VIEW DEFINITION ON SCHEMA::hd2 TO " + Bracket(login) + ";", "grant the user a schema directly");
+            await Session(low);
+            var direct = outcomes.GetValueOrDefault(database);
+            var shown = Names(low, "usp_b");
+            await Run("REVOKE VIEW DEFINITION ON SCHEMA::hd2 FROM " + Bracket(login) + ";", "revoke the direct grant");
+            await Session(low);
+            check(direct == "permissions" && shown is ["procedure:hd2.usp_b"] && outcomes.GetValueOrDefault(database) == "permissions" && Names(low, "usp_b").Count == 0,
+                "a grant made to the user directly, and its revoke, are each read whole at the next session (" + direct + ", " + outcomes.GetValueOrDefault(database) + ")");
             }
 
             // Containment is the database's identity (it fixes the catalog collation).

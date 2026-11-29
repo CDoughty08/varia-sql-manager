@@ -1265,13 +1265,15 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             && (database is null || string.Equals(builder.InitialCatalog, database, StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>Clears the connection's object index pools: an explicit refresh, or a fingerprint whose permissions changed, then
-    /// reads on sessions that sign in again, with the login's token as it is now. Busy sessions are discarded when they return. With
-    /// <paramref name="database"/> (Azure SQL Database's pools, one per database) only that database's.</summary>
     private long searchPoolClears;
     /// <summary>How many times the index's pools of a connected server were cleared (the live checks read it).</summary>
     internal long SearchPoolClears => Interlocked.Read(ref searchPoolClears);
 
+    /// <summary>Clears the connection's object index pools: a full build, an explicit refresh, or a fingerprint whose permissions
+    /// changed, then reads on sessions that sign in again, with the login's token as it is now. Busy sessions are discarded when they
+    /// return. With <paramref name="database"/> (Azure SQL Database's pools, one per database) only that database's. SqlClient pools
+    /// by connection string, so another connection of this backend with the same settings (the same login) shares the pool and
+    /// signs in again too.</summary>
     void IObjectSearchHost.ClearSearchPools(string connectionId, string? database)
     {
         if (!pools.TryGetValue(connectionId, out var used) || !connections.TryGetValue(connectionId, out var text)) return;

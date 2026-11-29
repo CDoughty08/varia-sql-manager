@@ -469,19 +469,20 @@ database's catalog can run:
   (read or loaded this session) is checked the same way, from the read held in memory, when DDL marks it or a search
   finds it due ([Freshness](#freshness)). The server's own objects and SQL Server Agent's jobs are each one cheap read,
   so they are always read from the server.
-- **Token age.** A role, grant or owner changed outside Varia is seen at the database's next check where the read enters
-  the database from another (on SQL Server and Managed Instance, every database but master and a contained user's own),
-  which reads the login's roles as they are; on Azure SQL Database, in master and in a contained user's own database it
-  is seen as a group change is. The Windows or Microsoft Entra groups a session signed in with are fixed for its life, so the index's pooled sessions are closed when they come back to the pool more than 15
-  minutes old: a group change is seen within about two checks, about 30 minutes, and Refresh and Ctrl+Shift+R sign in
-  again first, so they see it at once (a database a running full build has already read is seen at its next check). Both
+- **Token age.** A grant or an owner changed outside Varia is seen at the database's next check. A role membership
+  change is seen at the next check where the read enters the database from another (on SQL Server and Managed Instance,
+  every database but master and a contained user's own), which reads the login's roles as they are; on Azure SQL
+  Database, in master and in a contained user's own database it is seen as a group change is. The Windows or Microsoft Entra groups a session signed in with are fixed for its life, so the index's pooled sessions are closed when they come back to the pool more than 15
+  minutes old: a group change is seen within about two checks, about 30 minutes, and Refresh, Ctrl+Shift+R and Rebuild
+  Search Index sign in again first, so they see it at once (a database a running full build has already read is seen at its next check). Both
   wait for the client's own sign-in to know the change: a renewed Kerberos ticket or Windows logon, or a new Entra token.
-  A permissions change clears the server's pools once for every database it touches.
+  A permissions change clears the server's pools once per build or check (on Azure SQL Database, each database's own).
 - **What the fingerprint misses.** A rolled-back change that keeps every count and length the post-read check compares
-  (a whole read compares counts only), or one to what it does not count: a schema, principal, type, assembly, key or
-  other named object, or a database DDL trigger read without definitions; server permissions of a contained database user or on Azure SQL Database, which
+  (a whole read compares counts only), or one to what it does not count: a schema, principal, type, assembly,
+  certificate, asymmetric or symmetric key or other named object, or a database DDL trigger read without definitions; server permissions of a contained database user or on Azure SQL Database, which
   are not hashed; and a change whose hashes collide (each row's hash is the first 8 bytes of its SHA-256). Since a check
-  uses the same fingerprint, each is seen only when the database is read whole: Rebuild Search Index. Checked live on SQL
+  uses the same fingerprint, each is seen only when the database is read whole: Rebuild Search Index, which signs in
+  again first. Checked live on SQL
   Server 2025 only; the SQL is written for 2016 and later.
 
 | Limit | Value |
@@ -502,11 +503,12 @@ each against the 15-second fingerprint budget:
 | Fingerprint | 1.3 s |
 | Listing | 0.8 s |
 | Post-read counts of a whole read | 1.0 s (1.6 s with the fingerprint after the read) |
+| Post-read counts and lengths of a whole read | 7.5 s |
 | Post-read counts and lengths of a selective re-read of 1,000 objects | 0.1 s |
 | Shared system objects' fingerprint | 16 ms |
 
-Summing the lengths of a whole read's texts would add about 7 s (reading each off-row definition's first page), past the
-1-second bar the check is held to, so a whole read compares counts only. Counting definitions does not test them for NULL:
+Summing the lengths of a whole read's texts too would add about 6.5 s (reading each off-row definition's first page), past
+the 1-second bar the check is held to, so a whole read compares counts only. Counting definitions does not test them for NULL:
 testing a definition reads it, so the batch and the check both count every module row, and the reader skips NULL ones.
 
 ## Freshness
@@ -533,7 +535,7 @@ and BigQuery's background re-read is scheduled by the backend.
   and only objects new, created again or changed get their details read; a dataset DDL marked is read whole.
 - **Refresh.** On SQL Server, Object Explorer's Refresh checks its node's database whatever its age, and Refresh on the
   server node checks the server, Agent and every database. Each signs in again first (on Azure SQL Database, only to the
-  refreshed database), so a role just granted is seen. Rebuild Search Index reads everything whole. BigQuery's
+  refreshed database), so a role just granted is seen. Rebuild Search Index signs in again and reads everything whole. BigQuery's
   Refresh re-reads its project or dataset ([BigQuery](#bigquery)).
 - **Failures are values.** A fingerprint that fails, is denied or takes too long keeps the held read searchable and its
   mark. That mark is not asked again at once: the database is checked at its next mark, Refresh, or the first search
