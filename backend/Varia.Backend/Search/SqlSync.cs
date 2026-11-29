@@ -9,7 +9,7 @@ namespace Varia.Backend.Search;
 /// (<see cref="ObjectSearchSql.Fingerprint"/>) taken before the read whose content the file holds, and how that read was made.
 /// A later fingerprint whose identity differs means another database (re-created, restored over, another server's of the same
 /// name, or its containment changed, which fixes its catalog collation): read whole. One whose login permissions differ means the
-/// login now sees other objects (K8): read whole. One whose identity matches but whose digest differs means something changed:
+/// login now sees other objects: read whole. One whose identity matches but whose digest differs means something changed:
 /// compare the listings (<see cref="SqlListing"/>) and read only what changed, unless the read left parts out (children for memory,
 /// or definitions below the names' reserve), which is read whole. Equal means the saved read still stands. Empty or unparseable
 /// bytes (a file saved before fingerprints, or by another version) say nothing: read whole.
@@ -19,7 +19,7 @@ namespace Varia.Backend.Search;
 internal readonly record struct SqlSync(bool Definitions, bool Children, int DatabaseId, long Created, Guid Broker, int Collation, byte[] Digest, byte Containment = 0, byte[]? Permissions = null,
     bool PartsLeftOut = false)
 {
-    /// <summary>2: K6–K12's hashes, identity, permissions and post-read check (version 1's files are read whole once).</summary>
+    /// <summary>2: the hardened hashes, identity, permissions and post-read check (version 1's files are read whole once).</summary>
     public const byte Version = 2;
     /// <summary>What <see cref="ObjectSearchSql.Batch"/> read when <see cref="Version"/> was last set (the first hex digits of its
     /// SHA-256, pinned by a check): a change to what the batch indexes must raise the version too, or an unchanged fingerprint
@@ -34,7 +34,7 @@ internal readonly record struct SqlSync(bool Definitions, bool Children, int Dat
     public bool SameDatabase(SqlSync other) => DatabaseId == other.DatabaseId && Created == other.Created && Broker == other.Broker && Collation == other.Collation
         && Containment == other.Containment;
 
-    /// <summary>Whether the login's permissions in the database are as they were in <paramref name="other"/> (K8).</summary>
+    /// <summary>Whether the login's permissions in the database are as they were in <paramref name="other"/>.</summary>
     public bool SamePermissions(SqlSync other) => PermissionBytes.AsSpan().SequenceEqual(other.PermissionBytes);
 
     /// <summary>Whether <paramref name="other"/> is the same database with the same objects and permissions, as far as the fingerprint tells.</summary>
@@ -65,7 +65,7 @@ internal readonly record struct SqlSync(bool Definitions, bool Children, int Dat
     }
 }
 
-/// <summary>The summed hashes of a set of rows (K7): how many, and the sums of each row's 8-byte hash's high and low 32 bits,
+/// <summary>The summed hashes of a set of rows: how many, and the sums of each row's 8-byte hash's high and low 32 bits,
 /// each half as a non-negative number, so the sums are exact below 2^31 rows and no two rows cancel out.</summary>
 internal readonly record struct SqlHashSum(long Count, long High, long Low)
 {
@@ -74,7 +74,7 @@ internal readonly record struct SqlHashSum(long Count, long High, long Low)
 }
 
 /// <summary>
-/// What K11's post-read check compares (<see cref="ObjectSearchSql.Verify"/>): the raw rows of each counted result set of the
+/// What the post-read check compares (<see cref="ObjectSearchSql.Verify"/>): the raw rows of each counted result set of the
 /// batch, before any of its reader's filtering, and the capped byte lengths of its texts (<see cref="ObjectSearchSql.Length"/>).
 /// <see cref="DatabaseReader"/> counts what its batch streamed; the check reads the committed counts in the same order.
 /// </summary>
@@ -122,7 +122,7 @@ internal sealed class SqlReadCounts
 
 /// <summary>A fingerprint row as read (<see cref="ObjectSearchSql.Fingerprint"/>): the database's identity, its compatibility
 /// level, a digest of every count, latest date and summed hash after them but the permissions', the indexed objects' summed
-/// hashes (K11 compares a read's own with them), and a digest of the login's permissions (K8).</summary>
+/// hashes (the post-read check compares a read's own with them), and a digest of the login's permissions.</summary>
 internal readonly record struct SqlFingerprint(int DatabaseId, long Created, Guid Broker, int Collation, int Compatibility, byte Containment, byte[] Digest, SqlHashSum Objects, byte[] Permissions)
 {
     /// <summary>The aggregate columns after the identity and the compatibility level, the permissions' three last.</summary>
@@ -138,7 +138,7 @@ internal readonly record struct SqlFingerprint(int DatabaseId, long Created, Gui
     public SqlSync Verified(bool definitions, bool children, int leftOut) => Sync(definitions, children, partsLeftOut: !children || leftOut > 0);
 
     /// <summary>What this fingerprint says of a saved read, before anything is loaded: "identity" (another database under the name),
-    /// "permissions" (the login sees other objects, K8), "unchanged", "whole" (changed, and no selective re-read can serve it: the
+    /// "permissions" (the login sees other objects), "unchanged", "whole" (changed, and no selective re-read can serve it: the
     /// version lacks OPENJSON, or the read left parts out and verified only what it read), or "changed" (a selective re-read may).</summary>
     public string Compare(SqlSync saved, bool definitions, bool children)
     {
@@ -207,7 +207,7 @@ internal readonly record struct SqlListingRow(int Id, int Parent, long Modified,
 /// </summary>
 internal static class SqlListing
 {
-    /// <summary>2: each row's 8-byte <see cref="ObjectSearchSql.ObjectHash"/> (K7).</summary>
+    /// <summary>2: each row's 8-byte <see cref="ObjectSearchSql.ObjectHash"/>.</summary>
     public const byte Version = 2;
     public const int RowBytes = 28;
     /// <summary>The most rows a listing holds (a file's extra bytes are bounded too, <see cref="IndexFileLimits.ExtraBytes"/>).</summary>
@@ -291,6 +291,21 @@ internal sealed record SqlReloadPlan(HashSet<int> Units, HashSet<int> Reread, Ha
         return new(units, Children(units, current), seen, changed);
     }
 
+    /// <summary>The index of the row with <paramref name="id"/> in a listing in id order, or a negative number when it has none.</summary>
+    private static int BinarySearch(IReadOnlyList<SqlListingRow> rows, int id)
+    {
+        int low = 0, high = rows.Count - 1;
+        while (low <= high)
+        {
+            var middle = low + (high - low) / 2;
+            var at = rows[middle].Id;
+            if (at == id) return middle;
+            if (at < id) low = middle + 1;
+            else high = middle - 1;
+        }
+        return -1;
+    }
+
     /// <summary>The units with every child the listing gives them now.</summary>
     private static HashSet<int> Children(HashSet<int> units, IReadOnlyList<SqlListingRow> current)
     {
@@ -301,7 +316,7 @@ internal sealed record SqlReloadPlan(HashSet<int> Units, HashSet<int> Reread, Ha
     }
 
     /// <summary>
-    /// The plan with the objects whose visibility follows one it reads again (K10): <paramref name="related"/>, what the server
+    /// The plan with the objects whose visibility follows one it reads again: <paramref name="related"/>, what the server
     /// reports (<see cref="ObjectSearchSql.Related"/>: the tables whose foreign keys reference a re-read table, the history tables
     /// of re-read current tables), and the saved history tables that <paramref name="table"/> shows below a re-read table, which the
     /// server no longer reports once a table's history was dropped or swapped. Each joins the units, and <see cref="Reread"/> is
@@ -309,15 +324,26 @@ internal sealed record SqlReloadPlan(HashSet<int> Units, HashSet<int> Reread, Ha
     /// </summary>
     public SqlReloadPlan Widen(IEnumerable<int> related, IReadOnlyDictionary<int, SqlListingRow> saved, ObjectTable table, IReadOnlyList<SqlListingRow> current)
     {
-        var parents = new Dictionary<int, int>(current.Count);
-        foreach (var row in current) parents[row.Id] = row.Parent;
         var units = new HashSet<int>(Units);
-        foreach (var id in related) units.Add(parents.TryGetValue(id, out var parent) && parent != 0 ? parent : id);
-        var ids = new Dictionary<int, int>(saved.Count);
+        // The related ids' parents, found by binary search: the listing is in id order, so nothing the size of the database is built.
+        foreach (var id in related)
+        {
+            var at = BinarySearch(current, id);
+            units.Add(at >= 0 && current[at].Parent != 0 ? current[at].Parent : id);
+        }
+        // Saved history tables shown below a re-read table: an entry's id only for the entries some saved row is shown below.
+        List<(int Id, int Via)>? shown = null;
         foreach (var (id, row) in saved)
-            if (row.Entry >= 0 && row.Entry < table.Count) ids[row.Entry] = id;
-        foreach (var (id, row) in saved)
-            if (row.Entry >= 0 && row.Entry < table.Count && table.Via(row.Entry) is var via and >= 0 && ids.TryGetValue(via, out var shownBelow) && Reread.Contains(shownBelow)) units.Add(id);
+            if (row.Entry >= 0 && row.Entry < table.Count && table.Via(row.Entry) is var via and >= 0) (shown ??= []).Add((id, via));
+        if (shown is not null)
+        {
+            var below = new Dictionary<int, int>(shown.Count);
+            foreach (var (_, via) in shown) below[via] = 0;
+            foreach (var (id, row) in saved)
+                if (row.Entry >= 0 && below.ContainsKey(row.Entry)) below[row.Entry] = id;
+            foreach (var (id, via) in shown)
+                if (below.TryGetValue(via, out var shownBelow) && shownBelow != 0 && Reread.Contains(shownBelow)) units.Add(id);
+        }
         return units.Count == Units.Count ? this : this with { Units = units, Reread = Children(units, current) };
     }
 }

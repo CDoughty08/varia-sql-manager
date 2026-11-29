@@ -436,18 +436,28 @@ database's catalog can run:
   (read or loaded this session) is checked the same way, from the read held in memory, when DDL marks it or a search
   finds it due ([Freshness](#freshness)). The server's own objects and SQL Server Agent's jobs are each one cheap read,
   so they are always read from the server.
-- **Token age.** A session's token is fixed when it signs in, so the index's pooled sessions live at most 15 minutes. A
-  role or group membership changed outside Varia is seen within two checks, up to about 30 minutes; Refresh, and
-  Ctrl+Shift+R, sign in again first, so they see it at once.
+- **Token age.** A session's token is fixed when it signs in, so the index's pooled sessions are closed when they come
+  back to the pool more than 15 minutes old. A role or group membership changed outside Varia is seen within about two
+  checks, about 30 minutes; Refresh and Ctrl+Shift+R sign in again first, so they see it at once (a database a running
+  full build has already read is seen at its next check). A change seen in the server's permissions clears the pools once
+  for every database it touches.
 - **What the fingerprint misses.** A rolled-back change that keeps every count and length the post-read check compares
   (a whole read compares counts only); server permissions of a contained database user or on Azure SQL Database, which
   are not hashed; and a change whose hashes collide (each row's hash is the first 8 bytes of its SHA-256). Since a check
   uses the same fingerprint, each is seen only when the database is read whole: Rebuild Search Index. Checked live on SQL
   Server 2025 only; the SQL is written for 2016 and later.
 
+| Limit | Value |
+|---|---|
+| Disk space (past it, least recently used files go first) | 2,048 MiB by default, 64 to 262,144 MiB (`objectExplorer.search.diskLimitMiB`) |
+| Days an unused file is kept | 30 |
+| Age at which a leftover temporary file is deleted | 1 hour |
+| One file | 4 GiB |
+
 ### Cost of the checks
 
-Measured on a database of 300,000 indexed objects (210,000 modules, 1.2 GB of definitions) on SQL Server 2025, warm,
+Measured with `dotnet run --project backend/Varia.Backend.Tests -c Release -- --index-verify-bench <server>
+<database> [runs]` on a database of 300,000 indexed objects (210,000 modules, 1.2 GB of definitions) on SQL Server 2025, warm,
 each against the 15-second fingerprint budget:
 
 | Statement | Time |
@@ -461,13 +471,6 @@ each against the 15-second fingerprint budget:
 Summing the lengths of a whole read's texts would add about 7 s (reading each off-row definition's first page), past the
 1-second bar the check is held to, so a whole read compares counts only. Counting definitions does not test them for NULL:
 testing a definition reads it, so the batch and the check both count every module row, and the reader skips NULL ones.
-
-| Limit | Value |
-|---|---|
-| Disk space (past it, least recently used files go first) | 2,048 MiB by default, 64 to 262,144 MiB (`objectExplorer.search.diskLimitMiB`) |
-| Days an unused file is kept | 30 |
-| Age at which a leftover temporary file is deleted | 1 hour |
-| One file | 4 GiB |
 
 ## Freshness
 

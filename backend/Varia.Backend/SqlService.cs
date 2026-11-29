@@ -1251,27 +1251,30 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// catalog (contained-database users), and is cleared with the connection's other pools on disconnect.</summary>
     SqlConnection IExplorerHost.Connection(string connectionId, string? database) => PoolConnection(connectionId, database, ExplorerPool);
     private const string ExplorerPool = " - Object Explorer", ScriptingPool = " - Scripting", SearchPool = " - Object Search";
-    /// <summary>The object index's pooled sessions' lifetime (Load Balance Timeout, K8).</summary>
+    /// <summary>The object index's pooled sessions' lifetime (Load Balance Timeout): a session that comes back to the pool older is
+    /// closed rather than kept.</summary>
     internal const int SearchPoolLifetimeSeconds = 900;
 
-    /// <summary>Clears the connection's object index pools (K8): an explicit refresh, or a fingerprint whose permissions changed, then
-    /// reads on sessions that sign in again, with the login's token as it is now. Busy sessions are discarded when they return. With
-    /// <paramref name="database"/> (Azure SQL Database's pools, one per database) only that database's.</summary>
-    /// <summary>Whether <paramref name="pooled"/> is the object index's pool (its program-name suffix), in <paramref name="database"/>
-    /// when one is given: the pools <see cref="IObjectSearchHost.ClearSearchPools"/> clears, and no other.</summary>
-    internal static bool IsSearchPool(string pooled, string? database)
+    /// <summary>Whether <paramref name="pooled"/> is the object index's pool for a connection whose own program name is
+    /// <paramref name="application"/> (that name with the index's suffix, exactly), in <paramref name="database"/> when one is given:
+    /// the pools <see cref="IObjectSearchHost.ClearSearchPools"/> clears, and no other.</summary>
+    internal static bool IsSearchPool(string pooled, string application, string? database)
     {
         var builder = new SqlConnectionStringBuilder(pooled);
-        return builder.ApplicationName.EndsWith(SearchPool, StringComparison.Ordinal)
+        return string.Equals(builder.ApplicationName, Program(application, SearchPool), StringComparison.Ordinal)
             && (database is null || string.Equals(builder.InitialCatalog, database, StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>Clears the connection's object index pools: an explicit refresh, or a fingerprint whose permissions changed, then
+    /// reads on sessions that sign in again, with the login's token as it is now. Busy sessions are discarded when they return. With
+    /// <paramref name="database"/> (Azure SQL Database's pools, one per database) only that database's.</summary>
     void IObjectSearchHost.ClearSearchPools(string connectionId, string? database)
     {
-        if (!pools.TryGetValue(connectionId, out var used)) return;
+        if (!pools.TryGetValue(connectionId, out var used) || !connections.TryGetValue(connectionId, out var text)) return;
+        var application = new SqlConnectionStringBuilder(text).ApplicationName;
         foreach (var pooled in used.Keys)
         {
-            if (!IsSearchPool(pooled, database)) continue;
+            if (!IsSearchPool(pooled, application, database)) continue;
             using var connection = new SqlConnection(pooled);
             if (entraPools.TryGetValue(connectionId, out var authentication)) authentication.Configure(connection);
             SqlConnection.ClearPool(connection);
@@ -1328,8 +1331,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         var builder = new SqlConnectionStringBuilder(connectionString) { Pooling = true, CommandTimeout = 30 };
         if (!reconnect) builder.ConnectRetryCount = 0;
         builder.ApplicationName = Program(builder.ApplicationName, suffix);
-        // The index's sessions live at most 15 minutes (K8): a pooled session keeps the security token it signed in with, so a
-        // group or role membership change reaches the index's reads within that, or at once on an explicit refresh (ClearSearchPools).
+        // A pooled session keeps the security token it signed in with: the index's are closed when they come back to the pool past
+        // 15 minutes, so a group or role membership change reaches its reads soon after, or at once on an explicit refresh.
         if (suffix == SearchPool) builder.LoadBalanceTimeout = SearchPoolLifetimeSeconds;
         // Server scope (no database) keeps the connection's own database, which a contained user signs in to, until an action
         // freed that database (critic A5).

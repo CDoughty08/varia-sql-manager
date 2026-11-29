@@ -7,7 +7,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>Run by hand with <see cref="Argument"/>, a server and a database (docs/object-search.md, Cost of the checks): the
-/// object index's fingerprint (before and after K6–K8's hashes), its listing (K7's HASHBYTES), and K11's post-read check with
+/// object index's fingerprint (with its hardened hashes), its listing (HASHBYTES once per row), and the post-read check with
 /// and without its DATALENGTH sums, whole and for a selective re-read, each run as the index runs it (in the database, under
 /// READ COMMITTED). Prints each statement's first and median time; reads only catalog views; measures only.</summary>
 internal static class IndexVerifyBench
@@ -31,15 +31,15 @@ internal static class IndexVerifyBench
         var committed = ObjectSearchSql.Prologue + ObjectSearchSql.Committed;
         var cases = new (string Name, string Sql, string? Ids)[]
         {
-            ("fingerprint (K6-K8: 8-byte hashes, owners, property, permissions)", committed + ObjectSearchSql.Fingerprint(render, serverScope: true), null),
+            ("fingerprint (8-byte hashes, owners, property, permissions)", committed + ObjectSearchSql.Fingerprint(render, serverScope: true), null),
             ("verify whole, counts", committed + ObjectSearchSql.Verify(render, true, true, only: false, lengths: false), null),
             ("verify whole, counts and lengths", committed + ObjectSearchSql.Verify(render, true, true, only: false, lengths: true), null),
             ("fingerprint + verify whole, counts", committed + ObjectSearchSql.Fingerprint(render, serverScope: true) + ObjectSearchSql.Verify(render, true, true, only: false, lengths: false), null),
             ("fingerprint + verify whole, counts and lengths", committed + ObjectSearchSql.Fingerprint(render, serverScope: true) + ObjectSearchSql.Verify(render, true, true, only: false, lengths: true), null),
             ("verify 100 ids, counts and lengths", committed + ObjectSearchSql.Verify(render, true, true, only: true, lengths: true), Ids(100)),
             ("verify 1000 ids, counts and lengths", committed + ObjectSearchSql.Verify(render, true, true, only: true, lengths: true), Ids(1000)),
-            ("listing (K7: HASHBYTES once per row)", ObjectSearchSql.Prologue + ObjectSearchSql.Listing, null),
-            ("resource fingerprint (K6: summed hashes)", ObjectSearchSql.Prologue + ObjectSearchSql.ResourceFingerprint, null),
+            ("listing (HASHBYTES once per row)", ObjectSearchSql.Prologue + ObjectSearchSql.Listing, null),
+            ("resource fingerprint (summed hashes)", ObjectSearchSql.Prologue + ObjectSearchSql.ResourceFingerprint, null),
         };
         Console.WriteLine("Index verify bench: " + database + ", " + runs + " runs each (first, then median of all)");
         foreach (var (name, sql, list) in cases)

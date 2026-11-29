@@ -68,7 +68,7 @@ internal static class SearchChecks
             && ObjectSearchSql.ResourceObjects(true).Contains("sys.all_sql_modules AS m WHERE m.object_id < 0", StringComparison.Ordinal) && !ObjectSearchSql.ResourceObjects(false).Contains("sql_modules", StringComparison.Ordinal),
             "the resource database's objects and definitions are read apart, by their negative ids");
         check(ObjectSearchSql.ResourceFingerprint.Contains("o.object_id < 0", StringComparison.Ordinal) && ObjectSearchSql.ResourceFingerprint.Contains("HASHBYTES('SHA2_256'", StringComparison.Ordinal) && !ObjectSearchSql.ResourceFingerprint.Contains("CHECKSUM", StringComparison.Ordinal),
-            "the resource fingerprint covers exactly the objects the shared set holds, by summed SHA-256 row hashes (K6)");
+            "the resource fingerprint covers exactly the objects the shared set holds, by summed SHA-256 row hashes");
     }
 
     // A generous match timeout: it fires only on a stall, and a starved CI runner can deschedule a match for a second.

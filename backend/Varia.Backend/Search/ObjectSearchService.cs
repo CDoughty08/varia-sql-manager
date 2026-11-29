@@ -21,7 +21,7 @@ internal interface IObjectSearchHost
     /// <summary>The database the connection signed in to, which names a contained database user's account beside its SID; null
     /// when unknown (nothing of such a user's index is then saved).</summary>
     string? HomeDatabase(string connectionId) => null;
-    /// <summary>Clears the connection's index pools, so the next reads sign in again with the login's token as it is now (K8): every
+    /// <summary>Clears the connection's index pools, so the next reads sign in again with the login's token as it is now: every
     /// one, or with <paramref name="database"/> only those in that database (Azure SQL Database's, one per database).</summary>
     void ClearSearchPools(string connectionId, string? database) { }
 }
@@ -992,7 +992,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                 command.CommandText = ObjectSearchSql.Prologue + ObjectSearchSql.ResourceFingerprint;
                 await using var rows = await command.ExecuteReaderAsync(budgetSource.Token);
                 await rows.ReadAsync(budgetSource.Token);
-                // The summed SHA-256 halves (K6) fold into the key's checksum, so the key (and the files it names) keeps its shape.
+                // The summed SHA-256 halves fold into the key's checksum, so the key (and the files it names) keeps its shape.
                 var folded = SqlFingerprint.DigestOf([rows.IsDBNull(2) ? null : rows.GetInt64(2), rows.IsDBNull(3) ? null : rows.GetInt64(3)]);
                 key = new(profile.ProductVersion ?? profile.Major.ToString(CultureInfo.InvariantCulture), profile.EngineEdition, rows.GetInt64(0),
                     rows.IsDBNull(1) ? null : rows.GetDateTime(1), System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(folded), definitions);
@@ -1123,11 +1123,11 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
     public int Listed { get; private set; }
 
     /// <summary>The raw rows each counted result set streamed and its texts' capped lengths, before any of the read's own filtering
-    /// (K11: the post-read check compares them with the committed ones).</summary>
+    /// (the post-read check compares them with the committed ones).</summary>
     public SqlReadCounts Counts { get; } = new();
 
     /// <summary>The summed hashes of the listing the last <see cref="Partial"/> built (the batch's rows and the kept ones, by distinct
-    /// id), or null where it built none: K11 compares them with the committed objects' (<see cref="SqlFingerprint.Objects"/>).</summary>
+    /// id), or null where it built none: the post-read check compares them with the committed objects' (<see cref="SqlFingerprint.Objects"/>).</summary>
     public SqlHashSum? ObjectSums { get; private set; }
 
     /// <summary>What a selective re-read carries over from the saved read it replaces: each kept entry where it went, the saved
@@ -1391,7 +1391,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
                 byId[id] = Add(new("databaseTrigger", "databaseTriggers", null, Intern(reader.GetString(1)), Modified: reader.GetDateTime(2), System: reader.GetBoolean(3)));
             }
             await reader.NextResultAsync(token);
-            // A batch of today's shape returns each text's length before it (K11).
+            // A batch of today's shape returns each text's length before it.
             var guideLength = definitions && reader.FieldCount > 3;
             while (await reader.ReadAsync(token))
             {
@@ -1571,7 +1571,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             var id = reader.GetInt32(0);
             var name = reader.GetString(1);
             var typed = ReadTyped(reader, parameter: false);
-            // Read before any row is skipped, so the sum never depends on the read's own filtering (K11).
+            // Read before any row is skipped, so the sum never depends on the read's own filtering.
             if (expression == 13) Counts.ColumnBytes += Length(reader, 12);
             if (id != last) { last = id; parent = byId.TryGetValue(id, out var at) && !objects.Removed(at) ? at : -1; }
             if (parent < 0 || name.Length == 0) continue;

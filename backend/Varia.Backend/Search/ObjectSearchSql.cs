@@ -146,7 +146,7 @@ internal static class ObjectSearchSql
             "dc.object_id, " + Length("dc.definition") + ", dc.definition") + " ORDER BY object_id;\n" : "")
         + CaseSensitive;
 
-    // Each of the batch's counted result sets' FROM and WHERE (K11), shared by the batch and the post-read check (Verify), so the
+    // Each of the batch's counted result sets' FROM and WHERE, shared by the batch and the post-read check (Verify), so the
     // check counts exactly the rows the batch streams.
 
     /// <summary>The plan guides' FROM.</summary>
@@ -179,7 +179,7 @@ internal static class ObjectSearchSql
         + " UNION ALL SELECT " + defaults + " FROM sys.default_constraints AS dc"
         + (only ? " WHERE dc.parent_object_id IN " + Only + " OR dc.parent_object_id IN " + TableTypeIds : "");
 
-    /// <summary>The most bytes one text's length counts for (K11): the reader's default cap of 1,000,000 characters
+    /// <summary>The most bytes one text's length counts for: the reader's default cap of 1,000,000 characters
     /// (<see cref="ObjectIndexLimits.DefinitionChars"/>), in UTF-16 bytes.</summary>
     internal const int LengthCap = 2_000_000;
 
@@ -192,7 +192,7 @@ internal static class ObjectSearchSql
     }
 
     /// <summary>
-    /// The post-read check (K11), one row run after the fingerprint that follows a read, under READ COMMITTED: the committed rows of
+    /// The post-read check, one row run after the fingerprint that follows a read, under READ COMMITTED: the committed rows of
     /// each result set the batch of the same mode streams (<see cref="Batch"/> with <paramref name="definitions"/>,
     /// <paramref name="children"/> and <paramref name="only"/>), with exactly its FROM and WHERE, and with <paramref name="lengths"/>
     /// the capped byte lengths of its texts. In <see cref="SqlReadCounts"/>' order: plan guides (and their texts' bytes), then with
@@ -228,7 +228,7 @@ internal static class ObjectSearchSql
     }
 
     /// <summary>
-    /// What a selective re-read adds to the ids it names (@ids, K10): the tables whose foreign keys reference one of them (the batch
+    /// What a selective re-read adds to the ids it names (@ids): the tables whose foreign keys reference one of them (the batch
     /// reads a key's columns by its parent, so a key whose referenced table was hidden when it was read names it only once its own
     /// table is read again), and from band 13 the history tables of the named current tables (the batch shows a history table
     /// below its current table through history_table_id, so a history table follows its table's visibility).
@@ -238,7 +238,7 @@ internal static class ObjectSearchSql
         + (r.Band >= 13 ? " UNION SELECT t.history_table_id FROM sys.tables AS t WHERE t.history_table_id IS NOT NULL AND t.object_id IN " + Only : "") + ";\n";
 
     /// <summary>The database's other named objects (<see cref="Batch"/>'s third result set, without its terminator): code, schema,
-    /// name, modify date, whether it is a system one, and a schema's owner (NULL on every other row, K8).</summary>
+    /// name, modify date, whether it is a system one, and a schema's owner (NULL on every other row).</summary>
     internal static string NamedObjects(SqlRender r) =>
         "SELECT 'US', CONVERT(sysname, NULL), dp.name, dp.modify_date, CONVERT(bit, CASE WHEN dp.principal_id BETWEEN 2 AND 4 THEN 1 ELSE 0 END), CONVERT(int, NULL) FROM sys.database_principals AS dp"
         + " WHERE dp.type IN ('S', 'U', 'G', 'E', 'X', 'C', 'K')"
@@ -265,9 +265,9 @@ internal static class ObjectSearchSql
         + " WHERE x.xml_collection_id > 1";
 
     /// <summary>
-    /// Each indexed sys.objects row's own 8-byte hash (K7), the same in the fingerprint (summed as two 32-bit halves), the listing
+    /// Each indexed sys.objects row's own 8-byte hash, the same in the fingerprint (summed as two 32-bit halves), the listing
     /// and the last column of <see cref="Batch"/>'s first result set: over its id, parent, date, name, schema, type, owner (its own,
-    /// or its schema's: ALTER AUTHORIZATION, K8), whether the database tools support property hides it (K9), and its statistics'
+    /// or its schema's: ALTER AUTHORIZATION), whether the database tools support property hides it, and its statistics'
     /// summed hashes (CREATE STATISTICS leaves the table's date as it was), so a rename, a schema transfer, a type change, a new
     /// owner, a property or a statistic created, renamed or dropped changes it even where the date stays. Over
     /// <see cref="ObjectHashJoins"/>, with sys.schemas as s.
@@ -285,11 +285,11 @@ internal static class ObjectSearchSql
     /// <summary>
     /// What tells whether a saved database still stands for the one the login sees now (<see cref="SqlSync"/>), one row: the
     /// database's identity (its id, when it was created or restored, its Service Broker GUID, a checksum of its collation, which
-    /// decides how names compare, and its containment, which fixes a contained database's catalog collation, K12), its
+    /// decides how names compare, and its containment, which fixes a contained database's catalog collation), its
     /// compatibility level (a selective re-read needs 130 for OPENJSON), then counts, latest dates and summed hashes of everything
     /// a database's batch reads: the indexed sys.objects rows (<see cref="ObjectHash"/>, which folds in their statistics), the other
     /// named objects (with a schema's owner), the user-defined types, the database DDL triggers and the plan guides; and last the
-    /// login's permissions in the database (K8): its user token (user, public, groups and every nested role), the permissions
+    /// login's permissions in the database: its user token (user, public, groups and every nested role), the permissions
     /// granted to those principals, its effective database permissions, and with <paramref name="serverScope"/> its server ones.
     /// Only what the login may see is counted. No row where sys.databases does not show the database to the login. Each row is
     /// hashed on its own (SHA-256) and its first 8 bytes summed as two 32-bit halves in bigint (exact below 2^31 rows): an exclusive
@@ -315,7 +315,7 @@ internal static class ObjectSearchSql
         + " CROSS APPLY (SELECT " + Sha("u.k", "u.a", "u.b", "u.c") + ") AS h (v)) AS pm (n, h, l)"
         + " WHERE d.database_id = DB_ID();\n";
 
-    /// <summary>The login's permissions in the database as rows of four texts (K8): its user token's principals (sys.user_token,
+    /// <summary>The login's permissions in the database as rows of four texts: its user token's principals (sys.user_token,
     /// readable with public alone, so a low-privilege login's nested roles are seen), the sys.database_permissions rows granted or
     /// denied to them, its effective database permissions, and with <paramref name="serverScope"/> its effective server ones
     /// (not on Azure SQL Database, nor for a contained user). No INSERT: a constant UNION ALL.</summary>
@@ -372,7 +372,7 @@ internal static class ObjectSearchSql
 
     /// <summary>What identifies the resource database's objects as the login sees them (negative ids, in every database): how many,
     /// the latest change, and a checksum of their ids, names, types, schemas and dates. With the server's version and edition it
-    /// keys the shared set (<see cref="ResourceCatalog"/>; the summed hashes of each row, K6, folded into its 32-bit checksum), so a server whose set differs never reuses another's, even where its
+    /// keys the shared set (<see cref="ResourceCatalog"/>; the summed hashes of each row, folded into its 32-bit checksum), so a server whose set differs never reuses another's, even where its
     /// version string is the same (Azure SQL Database keeps one across deployments).</summary>
     public const string ResourceFingerprint = "SELECT COUNT_BIG(*), MAX(o.modify_date), SUM(CONVERT(bigint, SUBSTRING(h.v, 1, 4))), SUM(CONVERT(bigint, SUBSTRING(h.v, 5, 4)))"
         + " FROM sys.all_objects AS o CROSS APPLY (SELECT HASHBYTES('SHA2_256', CONCAT(o.object_id, N'|', o.name, N'|', o.type, N'|', o.schema_id, N'|', CONVERT(nvarchar(30), o.modify_date, 121)))) AS h (v)"
@@ -445,12 +445,12 @@ internal static class ObjectSearchSql
         if (Batch(max, true).Contains("@ids", StringComparison.Ordinal)) problems.Add("the whole batch names @ids");
         if (Verify(max, true, true, false, true).Contains("@ids", StringComparison.Ordinal)) problems.Add("the whole read's check names @ids");
         if (!Batch(max, true).Contains("st.auto_created = 0", StringComparison.Ordinal)) problems.Add("the batch indexes auto-created statistics");
-        // K11: the check counts with exactly the batch's FROM and WHERE, so no filter of either makes them differ.
+        // The check counts with exactly the batch's FROM and WHERE, so no filter of either makes them differ.
         foreach (var only in new[] { false, true })
             foreach (var from in new[] { ColumnsFrom(max, true, only), IndexesFrom(only), ParametersFrom(only), IndexColumnsFrom(only), ForeignKeyColumnsFrom(only), PlanGuidesFrom })
                 if (!Batch(max, true, true, only).Contains(from, StringComparison.Ordinal) || !Verify(max, true, true, only, true).Contains(from + ")", StringComparison.Ordinal))
                     problems.Add("the check and the batch differ on" + from);
-        // K8: the server's own permissions are read only where the session has a server scope.
+        // The server's own permissions are read only where the session has a server scope.
         if (Fingerprint(max, serverScope: false).Contains("N'SERVER'", StringComparison.Ordinal)) problems.Add("the database-scope fingerprint reads server permissions");
         return problems;
     }

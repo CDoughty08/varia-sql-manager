@@ -24,10 +24,13 @@ internal sealed partial class ObjectSearchService
 
     private sealed partial class State
     {
-        /// <summary>The connection's id, which its index pools are cleared by (K8), and whether its server's own objects are read in
+        /// <summary>The connection's id, which its index pools are cleared by, and whether its server's own objects are read in
         /// master, where the fingerprint hashes the login's server permissions too (set by every build and check).</summary>
         public string Connection = "";
         public bool InMaster;
+        /// <summary>The build or check (its <see cref="Build"/> source) that last cleared the pools for a permissions change: one change
+        /// of the login's server permissions answers "permissions" for every database, and the pools are cleared once for them all.</summary>
+        public object? PermissionsCleared;
         /// <summary>SQL Server databases DDL from one of Varia's query tabs, object actions or Table Designer may have changed, by name
         /// (<see cref="ServerScope"/> for the server's own objects), each with its mark (under Gate): the next check reads them.</summary>
         public readonly Dictionary<string, long> SqlStale = new(StringComparer.Ordinal);
@@ -196,9 +199,10 @@ internal sealed partial class ObjectSearchService
             running.Unregister(args.RequestId, entry);
             return new(Status(state), watch.ElapsedMilliseconds);
         }
-        // An explicit refresh (a database's, or every one's) reads on sessions that sign in again (K8), so a membership change the
-        // pooled sessions' tokens predate is seen at once, by this check or by the full build it finds running. On Azure SQL Database
-        // (a pool per database) a database's refresh clears only its own. Outside the gate: clearing waits on the pool, not the index.
+        // An explicit refresh (a database's, or every one's) reads on sessions that sign in again, so a membership change the pooled
+        // sessions' tokens predate is seen at once; a full build it finds running reads on new sessions only the databases it has not
+        // reached, and one it read before is seen at its next check. On Azure SQL Database (a pool per database) a database's refresh
+        // clears only its own. Outside the gate: clearing waits on the pool, not the index.
         if (args.Database is { } refreshed) host.ClearSearchPools(args.ConnectionId, perDatabase ? refreshed : null);
         else if (args.CheckAll == true) host.ClearSearchPools(args.ConnectionId, null);
         lock (state.Gate)
@@ -371,10 +375,10 @@ internal sealed partial class ObjectSearchService
         if (fingerprint is not { } now) return "whole";
         var compared = now.Compare(saved, definitions, children);
         if (compared is "identity" or "whole") return "whole";
-        // The login sees other objects now (K8): its pools are cleared, so the whole read that follows signs in again.
+        // The login sees other objects now: its pools are cleared, so the whole read that follows signs in again.
         if (compared == "permissions")
         {
-            host.ClearSearchPools(state.Connection, perDatabase ? database : null);
+            ClearForPermissions(state, perDatabase ? database : null);
             return "permissions";
         }
         if (compared == "unchanged")

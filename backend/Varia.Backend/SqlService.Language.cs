@@ -53,9 +53,8 @@ internal sealed partial class SqlService
         {
             if (status.State == "none" && status.Databases == 0)
             {
-                // A refresh signs in again (K8), as the checks below do.
-                ((Search.IObjectSearchHost)this).ClearSearchPools(connectionId, null);
-                await search.IndexAsync(new ObjectIndexArgs(connectionId, Guid.NewGuid().ToString("D")), token);
+                // A refresh signs in again, as the checks below do.
+                await search.IndexSignedInAgainAsync(new ObjectIndexArgs(connectionId, Guid.NewGuid().ToString("D")), token);
                 return true;
             }
             if (!string.IsNullOrEmpty(database) && ExplorerRefs.Ident(database))

@@ -5,8 +5,7 @@ using Varia.Backend.Search;
 
 namespace Varia.Backend.Tests;
 
-/// <summary>Live checks of the hardened fingerprint (scratch only; docs/object-search.md, Saved index; K6-K12 of
-/// docs/index-tiering-plan.md): whole reads of a database with heaps, graph, ledger and temporal tables, Query Store, an encrypted
+/// <summary>Live checks of the hardened fingerprint (scratch only; docs/object-search.md, Saved index): whole reads of a database with heaps, graph, ledger and temporal tables, Query Store, an encrypted
 /// module, a plan guide and a DDL trigger, and of master and msdb, are saved verified; DDL a read saw and that was then rolled back
 /// leaves the read unverified, whole or selective; ownership, schema owners and the diagram-support property are changes; a
 /// re-read widens to referencing and history tables; a nested role granted and revoked to a low-privilege login reads the database
@@ -92,7 +91,7 @@ internal static class SearchHardeningLiveChecks
             }
             int Reread() => outcomes.GetValueOrDefault(database)?.Split(':') is ["reread", var ids, _] ? int.Parse(ids, System.Globalization.CultureInfo.InvariantCulture) : -1;
 
-            // K11: whole reads verified on every shape the batch reads, and on master and msdb.
+            // Whole reads verified on every shape the batch reads, and on master and msdb.
             await Session(connectionId);
             check(!unverified.ContainsKey(database) && !unverified.ContainsKey("master") && !unverified.ContainsKey("msdb")
                 && Saved(scope, database) is { PartsLeftOut: false } && Saved(scope, "master") is not null && Saved(scope, "msdb") is not null,
@@ -104,15 +103,15 @@ internal static class SearchHardeningLiveChecks
             var resource = service.Search.IndexOf(connectionId)?.Resource?.Key;
             await Session(connectionId);
             check(resource is not null && service.Search.IndexOf(connectionId)?.Resource?.Key == resource,
-                "the shared system objects' key (their summed hashes, K6) is the same from one session to the next");
+                "the shared system objects' key (their summed hashes) is the same from one session to the next");
 
-            // K11 selective: a long text re-read is verified with its length.
+            // Selective: a long text re-read is verified with its length.
             await Run("ALTER PROCEDURE hd.usp_text AS SELECT N'" + marker + "_longer', N'" + new string('y', 9000) + "' AS v;", "alter the long procedure");
             await Session(connectionId);
             check(Reread() == 1 && !unverified.ContainsKey(database) && Saved(scope, database) is not null && Names(connectionId, marker + "_longer") is ["procedure:hd.usp_text"],
                 "a selective re-read of an off-row definition passes its check, lengths summed (" + outcomes.GetValueOrDefault(database) + ")");
 
-            // K11: DDL a read saw, then rolled back before its check, leaves the read unverified, selective or whole.
+            // DDL a read saw, then rolled back before its check, leaves the read unverified, selective or whole.
             SqlConnection? open = null;
             void Uncommitted(string text)
             {
@@ -171,7 +170,7 @@ internal static class SearchHardeningLiveChecks
             await Session(connectionId);
             check(outcomes.GetValueOrDefault(database) == "unchanged", "and is read whole and saved verified after it (" + outcomes.GetValueOrDefault(database) + ")");
 
-            // K8 ownership, K9 the diagram-support property: each a change to the object, read again with its children.
+            // Ownership and the diagram-support property: each a change to the object, read again with its children.
             await Run("ALTER AUTHORIZATION ON OBJECT::hd.usp_a TO hd_owner;", "change a procedure's owner");
             await Session(connectionId);
             check(Reread() == 1, "a procedure whose owner changed is read again (" + outcomes.GetValueOrDefault(database) + ")");
@@ -184,7 +183,7 @@ internal static class SearchHardeningLiveChecks
             var heap = await Objects("hd.Heap");
             check(Reread() == heap && heap >= 3, "a table given the diagram-support property is read again with its children (" + outcomes.GetValueOrDefault(database) + ", " + heap + " objects)");
 
-            // K10: a re-read table brings the tables whose foreign keys reference it, and a current table its history table.
+            // A re-read table brings the tables whose foreign keys reference it, and a current table its history table.
             await Run("ALTER TABLE hd.Parent ADD x int;", "alter a referenced table");
             await Session(connectionId);
             var keyed = await Objects("hd.Parent, hd.Child");
@@ -195,7 +194,7 @@ internal static class SearchHardeningLiveChecks
             check(Reread() == versioned && Names(connectionId, "Prices_History").Count > 0,
                 "a current table read again brings its history table (" + outcomes.GetValueOrDefault(database) + ", " + versioned + " objects)");
 
-            // K8 permissions: a low-privilege login granted a nested role, then losing it.
+            // Permissions: a low-privilege login granted a nested role, then losing it.
             var created = await sql("CREATE LOGIN " + Bracket(login) + " WITH PASSWORD = " + Quote(password) + ", CHECK_POLICY = OFF;", "master");
             check(created.Error is null, "the hardening checks create a login: " + created.Error);
             await Run("CREATE USER " + Bracket(login) + " FOR LOGIN " + Bracket(login) + "; CREATE ROLE r_inner; CREATE ROLE r_outer; ALTER ROLE r_outer ADD MEMBER " + Bracket(login) + ";"
@@ -220,14 +219,25 @@ internal static class SearchHardeningLiveChecks
                 "a session whose token lost the role reads the database whole, without what it no longer sees (" + outcomes.GetValueOrDefault(database) + ")");
             await Session(low);
             check(outcomes.GetValueOrDefault(database) == "unchanged", "and is then held from its file (" + outcomes.GetValueOrDefault(database) + ")");
+            // A check of what was marked stale (no explicit refresh, so nothing is cleared first) runs on a pooled session whose token
+            // lacks the role granted since: the permissions digest changes, so the check clears the pools and reads on a new session.
+            await Run("ALTER ROLE r_inner ADD MEMBER r_outer;", "nest the role again");
+            checks.Clear();
+            service.Search.MarkSqlStale(low, database);
+            await service.Search.IndexAsync(new(low, Guid.NewGuid().ToString(), Stale: true), CancellationToken.None);
+            await service.Search.Store.Idle();
+            check(checks.GetValueOrDefault(database) == "permissions" && Names(low, marker + "_longer") is ["procedure:hd.usp_text"],
+                "a marked database's check that finds the login's permissions changed signs in again and reads what the login now sees ("
+                + checks.GetValueOrDefault(database) + ")");
 
-            // K12: containment is the database's identity (it fixes the catalog collation).
+            // Containment is the database's identity (it fixes the catalog collation).
             var contained = await sql("SELECT CONVERT(int, value_in_use) FROM sys.configurations WHERE name = N'contained database authentication';", "master");
             if (contained.Scalar == "1")
             {
                 SqlConnection.ClearAllPools();
-                await sql("ALTER DATABASE " + Bracket(database) + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE; ALTER DATABASE " + Bracket(database) + " SET CONTAINMENT = PARTIAL;"
+                var partial = await sql("ALTER DATABASE " + Bracket(database) + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE; ALTER DATABASE " + Bracket(database) + " SET CONTAINMENT = PARTIAL;"
                     + " ALTER DATABASE " + Bracket(database) + " SET MULTI_USER;", "master");
+                check(partial.Error is null, "the hardening checks make the database partially contained: " + partial.Error);
                 await Session(connectionId);
                 check(outcomes.GetValueOrDefault(database) == "identity", "a database made partially contained is another database: read whole (" + outcomes.GetValueOrDefault(database) + ")");
             }

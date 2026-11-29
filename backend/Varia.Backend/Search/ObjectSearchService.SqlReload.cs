@@ -10,7 +10,7 @@ namespace Varia.Backend.Search;
 /// instead: a file with no fingerprint this version reads, saved in another mode (definitions or children), another database's
 /// (identity), a fingerprint, listing or selective read that failed, timed out or was denied, a file that did not load (or was
 /// rewritten meanwhile), too much changed (or the database cannot take OPENJSON, or the saved read left parts out) for a selective
-/// read to pay, or the login's permissions changed (K8).</summary>
+/// read to pay, or the login's permissions changed.</summary>
 internal readonly record struct SqlReloadCounts(long Unchanged, long Reread, long RereadIds, long Unverifiable, long Mode, long Identity, long Failed, long Refused, long Whole, long Permissions);
 
 internal sealed partial class ObjectSearchService
@@ -27,6 +27,28 @@ internal sealed partial class ObjectSearchService
         Interlocked.Read(ref reloadUnverifiable), Interlocked.Read(ref reloadMode), Interlocked.Read(ref reloadIdentity), Interlocked.Read(ref reloadFailed),
         Interlocked.Read(ref reloadRefused), Interlocked.Read(ref reloadWhole), Interlocked.Read(ref reloadPermissions));
 
+    /// <summary>Clears the connection's index pools for a permissions change, so the whole read that follows signs in again. On a
+    /// server's shared pool, once per build or check: a change of the login's server permissions answers "permissions" for every
+    /// database. On Azure SQL Database each database's own pool.</summary>
+    private void ClearForPermissions(State state, string? database)
+    {
+        if (database is null)
+        {
+            object? build;
+            lock (state.Gate) build = state.Build;
+            if (build is not null && ReferenceEquals(Interlocked.Exchange(ref state.PermissionsCleared, build), build)) return;
+        }
+        host.ClearSearchPools(state.Connection, database);
+    }
+
+    /// <summary>Clears the connection's index pools, then builds its index: a refresh with nothing built yet (Ctrl+Shift+R's first
+    /// build) signs in again, as a refresh's check does.</summary>
+    internal Task<ObjectIndexResult> IndexSignedInAgainAsync(ObjectIndexArgs args, CancellationToken token)
+    {
+        host.ClearSearchPools(args.ConnectionId, null);
+        return IndexAsync(args, token);
+    }
+
     /// <summary>The fingerprint a reload compares, by render and whether the session has a server scope (the live checks swap it for
     /// one that fails or waits); a whole read's batch always starts with <see cref="ObjectSearchSql.Fingerprint"/> itself.</summary>
     internal Func<SqlRender, bool, string> ReloadFingerprint { get; set; } = ObjectSearchSql.Fingerprint;
@@ -36,9 +58,9 @@ internal sealed partial class ObjectSearchService
     internal TimeSpan FingerprintBudget { get; set; } = TimeSpan.FromSeconds(15);
 
     /// <summary>
-    /// Whether a whole read's post-read check sums its texts' lengths as well as counting its rows (K11). Measured on the
+    /// Whether a whole read's post-read check sums its texts' lengths as well as counting its rows. Measured on the
     /// 300k-object database (docs/object-search.md, Cost of the checks): the counts add about 1.0 s and the lengths about 7 s more,
-    /// past the plan's 1 s bar, so whole reads verify counts only. A selective re-read sums its lengths (about 0.1 s for 1,000 ids).
+    /// past the 1-second bar the check is held to, so whole reads verify counts only. A selective re-read sums its lengths (about 0.1 s for 1,000 ids).
     /// </summary>
     internal const bool WholeLengths = false;
 
@@ -73,7 +95,7 @@ internal sealed partial class ObjectSearchService
         // The login sees other objects now (a role, a grant, a group): read whole on a connection whose token is that new.
         if (compared == "permissions")
         {
-            host.ClearSearchPools(state.Connection, perDatabase ? database : null);
+            ClearForPermissions(state, perDatabase ? database : null);
             Count(ref reloadPermissions, database, "permissions");
             return new(null, Reopen: true);
         }
@@ -175,7 +197,7 @@ internal sealed partial class ObjectSearchService
     /// <summary>A selective re-read's ids as the JSON array its batch, related query and post-read check name (@ids).</summary>
     private static string Ids(IEnumerable<int> ids) => "[" + string.Join(",", ids.Order().Select(id => id.ToString(CultureInfo.InvariantCulture))) + "]";
 
-    /// <summary>The plan with what follows the visibility of what it reads again (K10, <see cref="SqlReloadPlan.Widen"/>): the server's
+    /// <summary>The plan with what follows the visibility of what it reads again (<see cref="SqlReloadPlan.Widen"/>): the server's
     /// related ids (<see cref="ObjectSearchSql.Related"/>) and the saved read's own history links.</summary>
     private static async Task<SqlReloadPlan> WidenAsync(SqlConnection connection, string database, SqlRender render, bool perDatabase, SqlReloadPlan plan,
         IReadOnlyDictionary<int, SqlListingRow> saved, ObjectTable table, IReadOnlyList<SqlListingRow> rows, CancellationToken token)
@@ -207,7 +229,7 @@ internal sealed partial class ObjectSearchService
     /// differed or failed; "objects": its objects' summed hashes are not the committed ones; "counts": its rows or lengths are not).</summary>
     internal Action<string, string>? VerifyOutcome { get; set; }
 
-    /// <summary>What a post-read check compares (K11): the read's mode, a selective re-read's ids (null for a whole read), and
+    /// <summary>What a post-read check compares: the read's mode, a selective re-read's ids (null for a whole read), and
     /// whether it sums lengths.</summary>
     private readonly record struct VerifyMode(bool Definitions, bool Children, string? Ids, bool Lengths);
 
@@ -252,7 +274,7 @@ internal sealed partial class ObjectSearchService
     internal Func<string, Task>? BeforeRead { get; set; }
 
     /// <summary>Holds <paramref name="read"/> with the fingerprint taken before it (and its listing) only where one taken after it
-    /// is the same and the post-read check matches (K11): the summed hashes of the objects the read holds (kept and read again) are
+    /// is the same and the post-read check matches: the summed hashes of the objects the read holds (kept and read again) are
     /// the committed ones, and so are the raw rows (and, on a selective re-read or with <see cref="WholeLengths"/>, the texts'
     /// lengths) its batch streamed. A change that landed meanwhile, committed or still open (the read sees uncommitted DDL; the
     /// fingerprint waits on it), or one it saw that was then rolled back, leaves the read held with nothing to compare, so the next

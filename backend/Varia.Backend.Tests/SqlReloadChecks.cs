@@ -49,7 +49,7 @@ internal static class SqlReloadChecks
         version[0] = SqlSync.Version + 1;
         var flags = (byte[])bytes.Clone();
         flags[1] |= 8;
-        // Version 1's 34 bytes (K6-K12 changed what the fingerprint hashes): read whole once.
+        // Version 1's 34 bytes (the hardened fingerprint hashes more): read whole once.
         var first = new byte[34];
         first[0] = 1;
         first[1] = 3;
@@ -61,10 +61,10 @@ internal static class SqlReloadChecks
         check(!sample.SameDatabase(sample with { DatabaseId = 8 }) && !sample.SameDatabase(sample with { Created = sample.Created + 1 })
             && !sample.SameDatabase(sample with { Broker = Guid.Empty }) && !sample.SameDatabase(sample with { Collation = 1235 }),
             "a database re-created or restored over (another id, creation time or broker GUID) or with another collation is another database");
-        check(!sample.SameDatabase(sample with { Containment = 0 }), "a database whose containment changed (its catalog collation with it) is another database (K12)");
+        check(!sample.SameDatabase(sample with { Containment = 0 }), "a database whose containment changed (its catalog collation with it) is another database");
         var granted = sample with { Permissions = [.. sample.Permissions!.Select(value => (byte)(value ^ 1))] };
         check(sample.SameDatabase(granted) && !sample.SamePermissions(granted) && !sample.Unchanged(granted) && (sample with { Permissions = null }).SamePermissions(sample with { Permissions = new byte[SqlSync.DigestBytes] }),
-            "the login's permissions changing is the same database but not unchanged (K8)");
+            "the login's permissions changing is the same database but not unchanged");
         // The fingerprint's verdict on a saved read, as a reload and a check both take it.
         var print = new SqlFingerprint(sample.DatabaseId, sample.Created, sample.Broker, sample.Collation, 150, sample.Containment, sample.Digest, new SqlHashSum(1, 2, 3), sample.Permissions!);
         var changed = print with { Digest = other.Digest };
@@ -151,11 +151,11 @@ internal static class SqlReloadChecks
         var own = ObjectSearchSql.Fingerprint(render, serverScope: false);
         check(!server.Contains("CHECKSUM_AGG", StringComparison.Ordinal) && !server.Contains("BINARY_CHECKSUM", StringComparison.Ordinal) && server.Contains("HASHBYTES('SHA2_256'", StringComparison.Ordinal)
             && !ObjectSearchSql.Listing.Contains("CHECKSUM", StringComparison.Ordinal) && ObjectSearchSql.Listing.Split(") AS oh (v)").Length == 2 && whole.Split(") AS oh (v)").Length == 2,
-            "the fingerprint sums SHA-256 row hashes (K6), and the listing and batch hash each object once (K7)");
+            "the fingerprint sums SHA-256 row hashes, and the listing and batch hash each object once");
         check(server.Contains("d.containment", StringComparison.Ordinal) && server.Contains("COALESCE(o.principal_id, s.principal_id)", StringComparison.Ordinal)
             && server.Contains("N'microsoft_database_tools_support'", StringComparison.Ordinal) && server.Contains("sc.principal_id", StringComparison.Ordinal)
             && server.Contains("sys.user_token", StringComparison.Ordinal) && server.Contains("fn_my_permissions(NULL, N'DATABASE')", StringComparison.Ordinal),
-            "the fingerprint covers containment (K12), ownership and schema owners (K8), the diagram-support property (K9) and the login's token and permissions (K8)");
+            "the fingerprint covers containment, ownership and schema owners, the diagram-support property and the login's token and permissions");
         check(server.Contains("fn_my_permissions(NULL, N'SERVER')", StringComparison.Ordinal) && !own.Contains("N'SERVER'", StringComparison.Ordinal),
             "the server's permissions are hashed only where the server's scope is read in master (a contained user's or Azure SQL Database's has none)");
         check(!whole.Contains("definition IS NOT NULL", StringComparison.Ordinal) && !ObjectSearchSql.Verify(render, true, true, false, false).Contains("definition IS NOT NULL", StringComparison.Ordinal),
@@ -164,10 +164,10 @@ internal static class SqlReloadChecks
         var lengths = ObjectSearchSql.Verify(render, true, true, only: true, lengths: true);
         check(!counts.Contains("DATALENGTH", StringComparison.Ordinal) && !counts.Contains("@ids", StringComparison.Ordinal) && lengths.Contains("DATALENGTH", StringComparison.Ordinal)
             && lengths.Contains("OPENJSON(@ids)", StringComparison.Ordinal) && !ObjectSearchService.WholeLengths,
-            "a whole read's post-read check counts rows only (lengths past the 1 s bar on 300k objects); a selective one sums lengths too, over its ids (K11)");
+            "a whole read's post-read check counts rows only (lengths past the 1 s bar on 300k objects); a selective one sums lengths too, over its ids");
         check(ObjectSearchSql.Related(render).Contains("sys.foreign_keys", StringComparison.Ordinal) && ObjectSearchSql.Related(render).Contains("history_table_id", StringComparison.Ordinal)
             && !ObjectSearchSql.Related(new SqlRender(12)).Contains("history_table_id", StringComparison.Ordinal),
-            "the related query reads referencing tables everywhere and history tables where the version has them (K10)");
+            "the related query reads referencing tables everywhere and history tables where the version has them");
         var shape = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(whole)))[..16];
         check(shape == SqlSync.BatchShape, "what the batch reads is the shape the sync version was set for (raise SqlSync.Version and pin " + shape + ")");
     }
@@ -264,7 +264,7 @@ internal static class SqlReloadChecks
             Rows([("id", typeof(int)), ("column", typeof(int)), ("referenced", typeof(int)), ("other", typeof(int))],
                 model.ForeignKeys.Where(key => only is null || only.Contains(parents.GetValueOrDefault(key.Key))).OrderBy(key => key.Key)
                     .Select(key => new object?[] { key.Key, key.Column, key.Referenced, key.Other })),
-            // Every module's row, a NULL definition's too (an encrypted module): the batch no longer filters them (K11).
+            // Every module's row, a NULL definition's too (an encrypted module): the batch no longer filters them.
             Rows([("id", typeof(int)), ("bytes", typeof(long)), ("text", typeof(string))],
                 model.Objects.Where(item => (item.Definition is not null || item.Type is "P" or "V" or "FN" or "TR") && (only is null || only.Contains(item.Id) || item.Parent != 0 && (only.Contains(item.Parent) || item.Parent == TableType)))
                     .OrderBy(item => item.Id).Select(item => new object?[] { item.Id, Length(item.Definition), item.Definition })),
@@ -273,7 +273,7 @@ internal static class SqlReloadChecks
         return sets;
     }
 
-    /// <summary>What K11's post-read check would read for the fake batch's sets: their raw row counts and texts' lengths.</summary>
+    /// <summary>What the post-read check would read for the fake batch's sets: their raw row counts and texts' lengths.</summary>
     private static SqlReadCounts Committed(List<DataTable> sets)
     {
         long Bytes(DataTable set, string column) => set.Rows.Cast<DataRow>().Sum(row => row[column] is long value ? value : 0);
@@ -285,7 +285,7 @@ internal static class SqlReloadChecks
         };
     }
 
-    /// <summary>The summed hashes of a model's objects, as the fingerprint's ob aggregate sums them (K7, K11).</summary>
+    /// <summary>The summed hashes of a model's objects, as the fingerprint's ob aggregate sums them.</summary>
     private static SqlHashSum Sums(Model model)
     {
         var sums = new SqlHashSum(0, 0, 0);
@@ -382,7 +382,7 @@ internal static class SqlReloadChecks
         var startSets = Sets(start);
         check(first.Counts.Matches(Committed(startSets), true, true, lengths: true) && first.Counts.DefinitionBytes > 0 && first.Counts.Definitions == startSets[13].Rows.Count
             && first.ObjectSums == Sums(start),
-            "a whole read counts every row its batch streamed and its texts' lengths (a NULL definition's row too), and sums its objects' hashes as the fingerprint does (K11): "
+            "a whole read counts every row its batch streamed and its texts' lengths (a NULL definition's row too), and sums its objects' hashes as the fingerprint does: "
             + first.Counts + " against " + Committed(startSets));
         var lost = Committed(startSets);
         lost.Columns--;
@@ -406,12 +406,12 @@ internal static class SqlReloadChecks
         var plan = SqlReloadPlan.Of(listing, changed.Listing());
         check(plan.Units.SetEquals([10, 12, 44, 45, 46, 80]) && plan.Reread.SetEquals([10, 5, 30, 31, 35, 12, 44, 45, 46, 80, 81]),
             "the diff reads again the altered view, the renamed, new and dropped objects, and each altered table with its children: " + string.Join(",", plan.Reread.Order()));
-        // K10: the server reports the table whose foreign key references a re-read table (Lines, 70, references Orders, 10) and the
+        // The server reports the table whose foreign key references a re-read table (Lines, 70, references Orders, 10) and the
         // history table of a re-read current table (Prices_History, 11, of Prices, 12); the saved read's own Via finds the latter too.
         var widened = plan.Widen([70], listing, saved.Table, changed.Listing());
         check(widened.Units.IsSupersetOf(plan.Units) && widened.Units.Contains(70) && widened.Units.Contains(11) && widened.Reread.Contains(71) && !widened.Keeps(70) && !widened.Keeps(11)
             && plan.Widen([], listing, saved.Table, changed.Listing()).Units.Contains(11) && plan.Widen([71], listing, saved.Table, changed.Listing()).Units.Contains(70),
-            "a re-read widens to the tables whose foreign keys reference what it reads, and to the history tables shown below it, each with its children (K10): " + string.Join(",", widened.Reread.Order()));
+            "a re-read widens to the tables whose foreign keys reference what it reads, and to the history tables shown below it, each with its children: " + string.Join(",", widened.Reread.Order()));
         plan = widened;
         var merge = new DatabaseReader("Sales", world.Limits, world.Pool, saved);
         var seeded = merge.Seed(saved, listing, plan.Keeps);
@@ -422,7 +422,7 @@ internal static class SqlReloadChecks
         check(merged is not null && ListingContent(merged, merge.Listing) == ListingContent(expected, whole.Listing),
             "and its listing is the whole read's, entry for entry");
         check(merge.ObjectSums == Sums(changed) && whole.ObjectSums == Sums(changed) && merge.Counts.Matches(Committed(changedSets), true, true, lengths: true),
-            "a selective re-read's summed hashes (kept and read again) are the changed database's, and its counts are its own batch's (K11)");
+            "a selective re-read's summed hashes (kept and read again) are the changed database's, and its counts are its own batch's");
         check(merge.ObjectSums != Sums(start), "an object changed since the saved read moves the summed hashes");
         var batchRows = changed.Objects.Count(item => plan.Reread.Contains(item.Id) || item.Parent == TableType);
         check(merge.Listed == batchRows && batchRows < changed.Objects.Count,
@@ -477,7 +477,7 @@ internal static class SqlReloadChecks
         return Content(merged) == Content(expected) ? null : Diff(Content(merged), Content(expected));
     }
 
-    /// <summary>K10's history cases: a history table that becomes visible below a kept current table, and one that versioning was
+    /// <summary>The history cases: a history table that becomes visible below a kept current table, and one that versioning was
     /// turned off for (the server no longer reports it, so only the saved read's Via finds it).</summary>
     private static async Task HistoryCases(Action<bool, string> check)
     {
@@ -488,7 +488,7 @@ internal static class SqlReloadChecks
         appears.Objects.Add(new(11, "Prices_History", "U", Modified: Later, Variant: 6, Current: 12));
         appears.Columns.Add((11, "rate", 1, 56));
         var shown = await MergeDiff(plain, appears, []);
-        check(shown is null, "a history table that appears below a kept current table is linked below it as a whole read links it (K10)\n" + shown);
+        check(shown is null, "a history table that appears below a kept current table is linked below it as a whole read links it\n" + shown);
 
         var start = Start();
         var off = start.Clone();
@@ -498,7 +498,7 @@ internal static class SqlReloadChecks
         var unlinked = await MergeDiff(start, off, []);
         var unwidened = await MergeDiff(start, off, [], widen: false);
         check(unlinked is null && unwidened is not null,
-            "a history table whose versioning was turned off is read again through the saved Via, as a whole read shows it; without widening it would stay below its old table (K10)\n" + unlinked);
+            "a history table whose versioning was turned off is read again through the saved Via, as a whole read shows it; without widening it would stay below its old table\n" + unlinked);
     }
 
     private static bool ReleaseRead(IndexFileChecks.World world, DatabaseIndex read)

@@ -225,7 +225,7 @@ internal static class FreshnessChecks
         public void ClearSearchPools(string connectionId, string? database) => Cleared.Add(database ?? "*");
     }
 
-    /// <summary>K8: an explicit refresh (a database's, or the whole connection's) clears the index's pools before it reads, so its
+    /// <summary>An explicit refresh (a database's, or the whole connection's) clears the index's pools before it reads, so its
     /// sessions sign in again with the login's token as it is now; a check of what was marked stale alone does not.</summary>
     private static async Task Refreshes(Action<bool, string> check)
     {
@@ -251,12 +251,24 @@ internal static class FreshnessChecks
         // A refresh that finds nothing to check (or a full build running) still clears, so the build that reads next signs in again.
         var early = await Cleared(3, new(id, Guid.NewGuid().ToString(), Stale: true, Database: "Sales"), held: false);
         check(early is ["*"], "a refresh that answers early still clears the index's pools (" + string.Join(",", early) + ")");
-        // The real filter: only the index's own program name, and with a database only that database's pool.
-        string Pooled(string suffix, string database) => "Data Source=s;Initial Catalog=" + database + ";Application Name=" + Varia.Backend.Activity.ActivityCatalog.ProgramName("Varia SQL Manager", suffix);
-        var search = SqlService.OwnSuffixes.Single(suffix => SqlService.IsSearchPool(Pooled(suffix, "Sales"), null));
-        check(search == " - Object Search" && SqlService.IsSearchPool(Pooled(search, "Sales"), "sales") && !SqlService.IsSearchPool(Pooled(search, "Sales"), "Other")
-            && SqlService.OwnSuffixes.Where(suffix => suffix != search).All(suffix => !SqlService.IsSearchPool(Pooled(suffix, "Sales"), "Sales")),
-            "a refresh clears only the index's own pools: no Object Explorer, Scripting or other pool, and on Azure SQL Database only the refreshed database's");
+        // Ctrl+Shift+R with nothing built yet builds the index on sessions that sign in again.
+        var host = new ClearingHost(3);
+        using (var first = new ObjectSearchService(host))
+        {
+            try { await first.IndexSignedInAgainAsync(new(id, Guid.NewGuid().ToString()), CancellationToken.None); }
+            catch (InvalidOperationException) { }
+        }
+        check(host.Cleared is ["*"], "a refresh's first build clears the index's pools before it reads (" + string.Join(",", host.Cleared) + ")");
+        // The real filter: only the index's own program name, exactly, and with a database only that database's pool. A connection
+        // whose own program name already ends in the index's suffix keeps its base and query pools.
+        string Pooled(string application, string suffix, string database) => "Data Source=s;Initial Catalog=" + database + ";Application Name=" + Varia.Backend.Activity.ActivityCatalog.ProgramName(application, suffix);
+        const string app = "Varia SQL Manager";
+        var search = SqlService.OwnSuffixes.Single(suffix => SqlService.IsSearchPool(Pooled(app, suffix, "Sales"), app, null));
+        const string named = "Reports - Object Search";
+        check(search == " - Object Search" && SqlService.IsSearchPool(Pooled(app, search, "Sales"), app, "sales") && !SqlService.IsSearchPool(Pooled(app, search, "Sales"), app, "Other")
+            && SqlService.OwnSuffixes.Where(suffix => suffix != search).All(suffix => !SqlService.IsSearchPool(Pooled(app, suffix, "Sales"), app, "Sales"))
+            && !SqlService.IsSearchPool("Data Source=s;Initial Catalog=Sales;Application Name=" + named, named, null) && SqlService.IsSearchPool(Pooled(named, search, "Sales"), named, null),
+            "a refresh clears only the index's own pools: no Object Explorer, Scripting, base or query pool (even one whose program name ends as the index's does), and on Azure SQL Database only the refreshed database's");
     }
 
     private static async Task Registered(Action<bool, string> check)
