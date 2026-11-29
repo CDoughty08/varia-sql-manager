@@ -479,7 +479,8 @@ export interface IndexMemoryDetail {
 export type IndexStoreMode = 'encrypted' | 'clearText' | 'disabled' | 'noKeyStore' | 'unavailable'
 /** The saved index as the Memory panel shows it: the files its folder holds, their bytes, and the disk limit. Never a
  *  path, a key or a name. */
-export interface IndexStoreStatus { mode: IndexStoreMode; files: number; bytes: number; limitBytes: number }
+/** keyReset: the saved indexes were reset this run, because the key store no longer opened their key. */
+export interface IndexStoreStatus { mode: IndexStoreMode; files: number; bytes: number; limitBytes: number; keyReset?: true }
 /** explorer.indexStore.clear: the files deleted, their bytes, and the files that could not be deleted. */
 export interface IndexStoreCleared { files: number; bytes: number; kept: number }
 /** Rows read so far for one result set of a running script, and why it stopped storing them once it has. */
@@ -943,7 +944,7 @@ export interface ResultMemoryMethods {
  *  in clear text) and its disk limit; the request is sensitive. `explorer.indexStore.clear` deletes every saved file
  *  (Clear Saved Search Indexes). */
 export interface IndexStoreMethods {
-  'explorer.indexStore.configure': { params: { mode: Exclude<IndexStoreMode, 'unavailable'>; folder: string; limitMiB: number; key?: string }; result: IndexStoreStatus }
+  'explorer.indexStore.configure': { params: { mode: Exclude<IndexStoreMode, 'unavailable'>; folder: string; limitMiB: number; key?: string; keyReset?: true }; result: IndexStoreStatus }
   'explorer.indexStore.clear': { params: Record<string, never>; result: IndexStoreCleared }
 }
 /** BigQuery's pre-connect methods as main sends them: the renderer's parameters with the credential material main read. */

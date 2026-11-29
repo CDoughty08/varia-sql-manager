@@ -1164,7 +1164,10 @@ internal static class IndexFileUnit
         // shared set's is its records and details, which the catalog works out again.
         var charge = header.MemoryBytes;
         if (resource ? charge != count * IndexMemory.RecordBytes + detailBytes : charge < whole || charge - whole > whole + ChargeSlack) throw Corrupt();
-        if (children && !resource) account.Rest(charge - whole);
+        // The bytes kept beside the unit (a SQL Server read's listing, Extra) are held whatever the load keeps, so they are charged
+        // either way, once: what the read charged beyond its content holds them (DatabaseReader charges its listing), and a load
+        // without children, which leaves the rest out, charges them alone.
+        if (!resource) account.Rest(children ? charge - whole : extraBytes);
 
         var table = ObjectTable.FromParts(entries, held.ToArray(), shapeList, dates, parts is null ? null : ObjectDetails.FromParts(parts));
         return new(name, datasetName, table, dataset ? new BigQueryFacts(objects!, descriptions!, shards!) : null, modules, cut, leftOut, Has(ChildrenLeftOutFlag) || !children,

@@ -272,6 +272,8 @@ export interface ObjectIndexStatus {
   readonly stale?: number
   /** Units that cannot be checked yet: a SQL Server read with no fingerprint, a BigQuery dataset loaded and not yet listed. */
   readonly unverified?: number
+  /** The saved indexes were reset this run: the key store no longer opened their key (docs/object-search.md, Saved index). */
+  readonly keyReset?: true
 }
 export interface ObjectIndexResult { readonly status: ObjectIndexStatus; readonly elapsedMs: number }
 /** explorer.indexStatus: what a connection's index holds now, without building or searching. */

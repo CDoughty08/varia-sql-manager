@@ -29,7 +29,7 @@ class Unanswered extends Error {}
 /** What the saved Search Objects index is protected with: the data key; that the system has no key store (`none`, only
  *  for a reason that lasts: no keyring, no backend); or that the key store did not answer or refused for now
  *  (`unanswered`: locked, a prompt nobody answered, a failed write), which says nothing either way. */
-export type SearchIndexKey = { kind: 'key'; key: Buffer } | { kind: 'none'; reason: 'no-keyring' | 'unknown-backend' } | { kind: 'unanswered' }
+export type SearchIndexKey = { kind: 'key'; key: Buffer; reset?: true } | { kind: 'none'; reason: 'no-keyring' | 'unknown-backend' } | { kind: 'unanswered' }
 
 /**
  * The key the saved Search Objects index is encrypted under (docs/object-search.md, Saved index): 32 random bytes made
@@ -50,6 +50,8 @@ export class SearchIndexKeyStore {
   private work: Promise<unknown> = Promise.resolve()
   private held: Buffer | undefined
   private heldNames: Buffer | undefined
+  /** The key was made this run because the key store no longer opened the stored one: the saved indexes were reset. */
+  private reset = false
   private readonly timeoutMs: number
   constructor(private readonly path: string, private readonly cipher: SecretCipher, options: { timeoutMs?: number } = {}) {
     this.timeoutMs = options.timeoutMs ?? 10_000
@@ -64,7 +66,7 @@ export class SearchIndexKeyStore {
   /** The data key: made, encrypted and written on first use, then read back and held for the process. */
   key(): Promise<SearchIndexKey> {
     return this.serial(async () => {
-      if (this.held) return { kind: 'key', key: this.held }
+      if (this.held) return this.answer(this.held)
       const state = await this.storage()
       // 'unavailable' is a keyring configured but not reachable yet, or a check that timed out: it may answer later.
       if (!state.available) return state.reason === 'no-keyring' || state.reason === 'unknown-backend' ? { kind: 'none', reason: state.reason } : { kind: 'unanswered' }
@@ -76,7 +78,7 @@ export class SearchIndexKeyStore {
         if (opened?.key) {
           // The key store rotated its own key: the same data key is stored again under the new one.
           if (opened.reEncrypt) await this.write({ ...file, key: await this.seal(opened.key) }).catch(() => {})
-          return { kind: 'key', key: this.held = opened.key }
+          return this.answer(this.held = opened.key)
         }
         const key = randomBytes(searchIndexKeyBytes)
         // Sealed first: a key store that refuses now (a declined Keychain prompt) leaves the file as it is.
@@ -84,7 +86,9 @@ export class SearchIndexKeyStore {
         // A ciphertext that no longer opens is kept aside, never overwritten.
         if (file.key) await quarantine(this.path)
         await this.write({ version: 1, key: sealed, ...file.key ? {} : file.names ? { names: file.names } : {} })
-        return { kind: 'key', key: this.held = key }
+        // What was saved under the old key no longer opens: the backend says so for the run (IndexStoreConfig's keyReset).
+        if (file.key) this.reset = true
+        return this.answer(this.held = key)
       } catch {
         // The key store or the file refused: nothing was overwritten, and it is asked again later.
         return { kind: 'unanswered' }
@@ -105,6 +109,10 @@ export class SearchIndexKeyStore {
         return this.heldNames = names
       } catch { return undefined }
     })
+  }
+
+  private answer(key: Buffer): SearchIndexKey {
+    return { kind: 'key', key, ...this.reset ? { reset: true as const } : {} }
   }
 
   private serial<T>(run: () => Promise<T>): Promise<T> {

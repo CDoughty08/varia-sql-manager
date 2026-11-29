@@ -98,6 +98,13 @@ internal sealed partial class ObjectSearchService
             if (kept is { } read) Holding(state.Index, children)(read);
             kept = null;
         }
+        // The loaded read is never held: until the reader takes its charge over, giving it up gives its charge back; after, only
+        // its references go, since the reader's own charge (spent, or given back by the reader) is what it was.
+        void DropLoaded()
+        {
+            if (reader is null) state.Index.Abandon(loaded);
+            else state.Index.Disown(loaded);
+        }
         // The listing and selective read have a deadline of their own: past it the database is read whole, within its budget.
         using var selective = CancellationTokenSource.CreateLinkedTokenSource(token);
         selective.CancelAfter(SelectiveBudget ?? Limits.DatabaseBudget / 3);
@@ -110,10 +117,12 @@ internal sealed partial class ObjectSearchService
                 state.Index.Abandon(loaded);
                 return Count(ref reloadWhole, database, "whole");
             }
-            reader = new DatabaseReader(database, Limits, pool, loaded);
+            // No credit from a read that was never held: its charge becomes the reader's own, which the copies below spend first.
+            reader = new DatabaseReader(database, Limits, pool);
+            reader.Adopt(loaded.Bytes - loaded.Credited);
             if (!reader.Seed(loaded, listing, plan.Keeps))
             {
-                state.Index.Abandon(loaded);
+                DropLoaded();
                 return new(new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."));
             }
             await using var command = connection.CreateCommand();
@@ -123,13 +132,14 @@ internal sealed partial class ObjectSearchService
             var merged = await ReadBatchAsync(command, rows => reader.ReadAsync(rows, definitions, selective.Token, children), read => kept = read, selective.Token);
             if (merged is null)
             {
-                state.Index.Abandon(loaded);
+                DropLoaded();
                 return new(new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."));
             }
             kept = null;
             // Verified against the fingerprint taken before the listing (now), as a whole read is against its own.
             await HoldVerifiedAsync(connection, database, render, perDatabase, now, merged, reader.Listing, definitions, children, Holding(state.Index, children), stop);
-            state.Index.Abandon(loaded);
+            reader.ReleaseAdopted();
+            DropLoaded();
             Interlocked.Increment(ref reloadReread);
             Interlocked.Add(ref reloadRereadIds, plan.Reread.Count);
             ReloadOutcome?.Invoke(database, "reread:" + plan.Reread.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + reader.Listed.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -139,14 +149,14 @@ internal sealed partial class ObjectSearchService
         {
             HoldKept();
             reader?.Abandon();
-            state.Index.Abandon(loaded);
+            DropLoaded();
             return Count(ref reloadFailed, database, "failed");
         }
         catch
         {
             HoldKept();
             reader?.Abandon();
-            state.Index.Abandon(loaded);
+            DropLoaded();
             throw;
         }
     }
@@ -207,6 +217,8 @@ internal sealed partial class ObjectSearchService
             var same = before is { } was && after is { } now && now.Sync(definitions, children).Unchanged(was.Sync(definitions, children));
             read.Sync = same ? before!.Value.Sync(definitions, children).ToBytes() : default(ReadOnlyMemory<byte>);
             read.Extra = same && listing is not null ? listing : default(ReadOnlyMemory<byte>);
+            // The listing was charged with the read (DatabaseReader.KeptListing): one left out gives its charge back.
+            if (!same && listing is not null) read.GiveBack(listing.Length, budget);
             if (!same && before is not null) Interlocked.Increment(ref reloadUnverified);
             put(read);
         }

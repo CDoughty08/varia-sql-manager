@@ -73,6 +73,29 @@ internal static class SearchFreshnessLiveChecks
             await Check();
             check(outcomes.GetValueOrDefault(database) == "reread" && Names(marker + "_late").Count == 1, "the check after it reads the change (" + outcomes.GetValueOrDefault(database) + ")");
 
+            // K20: a listing that drops a rebuild's predecessor the moment it is pinned (the database's read, at a check, at the
+            // re-read it asks and at a full build's read) leaves its share held back for the rebuild: nothing is forced past the
+            // limit, every pin is given back, and the read that follows holds the change.
+            var index = service.Search.Held(connectionId);
+            var pinnedReads = new List<DatabaseIndex>();
+            index.Pinned = read =>
+            {
+                if (read is null || read.Key != database) return;
+                pinnedReads.Add(read);
+                index.KeepWhere(other => !ReferenceEquals(other, read), gone: false);
+            };
+            var forcedBefore = service.Search.Budget.CreditForced;
+            try
+            {
+                await Run("CREATE TABLE dbo." + marker + "_pinned (id int);", "create a table");
+                await Check();
+                await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString()), CancellationToken.None);
+            }
+            finally { index.Pinned = null; }
+            check(pinnedReads.Count >= 2 && pinnedReads.All(read => read.Pins == 0) && service.Search.Budget.CreditForced == forcedBefore && Names(marker + "_pinned").Count == 1,
+                "a check and a full build whose database read a listing dropped as it was pinned force nothing, give every pin back, and hold the change ("
+                + pinnedReads.Count + " pinned, " + (service.Search.Budget.CreditForced - forcedBefore) + " bytes forced)");
+
             // DDL still open in another session: the check's fingerprint waits on it, gives up within its budget, and keeps the read and
             // the mark (as a deployment's open transaction would).
             await using (var open = new SqlConnection(new SqlConnectionStringBuilder(ConnectionSettings.Build(live(database)).ConnectionString) { Pooling = false }.ConnectionString))

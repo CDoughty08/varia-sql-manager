@@ -33,10 +33,12 @@ internal sealed record IdentityArgs;
 /// of at most 2,048 characters whose last part is SearchIndex). Key is 32 bytes in base64 (44 characters), given exactly when
 /// the mode is encrypted (the files' key) or clearText (a value that only names files). LimitMiB is the disk limit, 64 to
 /// 262,144. The request is sensitive: its frame is zeroed once written.</summary>
-internal sealed record IndexStoreConfigureArgs(string Mode, string Folder, int? LimitMiB, string? Key = null);
+/// <summary>KeyReset: main made a new key because the key store no longer opened the old one (encrypted only).</summary>
+internal sealed record IndexStoreConfigureArgs(string Mode, string Folder, int? LimitMiB, string? Key = null, bool? KeyReset = null);
 /// <summary>The saved index as the Memory panel shows it: Mode is encrypted, clearText, disabled, noKeyStore or unavailable
 /// (the folder cannot be used); Files and Bytes are what the store's folder holds of its own; LimitBytes is the disk limit.</summary>
-internal sealed record IndexStoreStatus(string Mode, int Files, long Bytes, long LimitBytes);
+internal sealed record IndexStoreStatus(string Mode, int Files, long Bytes, long LimitBytes,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? KeyReset = null);
 /// <summary>explorer.indexStore.clear takes no parameters; reading them into this record refuses unknown members.</summary>
 internal sealed record IndexStoreClearArgs;
 /// <summary>explorer.indexStore.clear: the files deleted, their bytes, and the files that could not be deleted.</summary>
@@ -538,7 +540,7 @@ internal sealed record ObjectIndexSkip(string Database, string Code, string Mess
 internal sealed record ObjectIndexStatus(string State, int Databases, int Indexed, int Objects, int Modules, int Cut, List<ObjectIndexSkip> Skipped, bool Definitions, string? BuiltAt = null,
     string? Provider = null, string? Phase = null, List<string>? NamesOnly = null, BigQueryBulkStatus? Bulk = null, int? Projects = null, long? StaleMark = null, bool? Stopped = null,
     int? LeftOut = null, int? LeftOutIn = null, string? SavedAt = null, string? ReadAt = null, bool? Saved = null, string? CheckedAt = null, bool? Checking = null,
-    int? Stale = null, int? Unverified = null);
+    int? Stale = null, int? Unverified = null, bool? KeyReset = null);
 internal sealed record ObjectIndexResult(ObjectIndexStatus Status, long ElapsedMs);
 /// <summary>explorer.indexStatus: what a connection's index holds now, without building or searching.</summary>
 internal sealed record ObjectIndexStatusArgs(string ConnectionId);

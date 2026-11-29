@@ -42,16 +42,77 @@ internal sealed class DatabaseIndex(string database, ObjectTable table, long byt
     public BigQueryFacts? Facts { get; init; }
     public ObjectTable Table { get; } = table;
     /// <summary>The memory its records hold (<see cref="IndexMemory"/>), charged against the index's budget until the database is
-    /// replaced or dropped. Its names and definitions are the pool's (<see cref="Pooled"/>).</summary>
-    public long Bytes { get; } = bytes;
+    /// replaced or dropped. Its names and definitions are the pool's (<see cref="Pooled"/>). Lowered only before it is held, by
+    /// <see cref="GiveBack"/>.</summary>
+    public long Bytes { get; private set; } = bytes;
     /// <summary>The distinct texts it holds a <see cref="StringPool"/> reference to, given back with it: a read's table's texts.</summary>
     public object[] Pooled { get; } = pooled ? [.. table.Texts.OfType<object>()] : [];
     /// <summary>The part of <see cref="Bytes"/> the read took from the share of the index it replaces (<see cref="CreditFrom"/>)
     /// rather than from the budget: the swap moves that share over instead of giving it back.</summary>
-    public long Credited { get; } = credited;
+    public long Credited { get; private set; } = credited;
     /// <summary>Let go once the read is held (or dropped), so a held read does not keep every read before it alive.</summary>
     public DatabaseIndex? CreditFrom { get; private set; } = creditFrom;
     internal void Credit() => CreditFrom = null;
+
+    /// <summary>Gives back <paramref name="bytes"/> of its charge before it is held (a listing its builder charged and then left
+    /// out, <see cref="Extra"/>): from what it took of the budget first, then from its credit, so <see cref="Credited"/> never
+    /// passes <see cref="Bytes"/> and the share it replaces still covers what it was lent.</summary>
+    internal void GiveBack(long bytes, IndexBudget budget)
+    {
+        bytes = Math.Clamp(bytes, 0, Bytes);
+        var own = Math.Min(bytes, Bytes - Credited);
+        Credited -= bytes - own;
+        Bytes -= bytes;
+        budget.Release(own);
+    }
+
+    private int pins;
+    private long heldBack;
+
+    /// <summary>How many rebuilds hold it as their predecessor (<see cref="ConnectionIndex.GetAndPin"/>), whose credit it is.</summary>
+    internal int Pins { get { lock (gate) return pins; } }
+
+    /// <summary>Pinned while a rebuild reads with its share as credit (under the connection index's gate, while it is held).</summary>
+    internal void Pin()
+    {
+        lock (gate) pins++;
+    }
+
+    /// <summary>One rebuild is done with it: once none pins it, the share a drop held back is answered, for the caller to give back.</summary>
+    internal long Unpin()
+    {
+        lock (gate)
+        {
+            if (pins > 0) pins--;
+            if (pins > 0) return 0;
+            var back = heldBack;
+            heldBack = 0;
+            return back;
+        }
+    }
+
+    /// <summary>Its index dropped it while a rebuild pins it: the share stays charged, as the rebuild's credit, until the rebuild is
+    /// held (and takes it over, <see cref="TakeHeldBack"/>) or ends (<see cref="Unpin"/>). False when nothing pins it.</summary>
+    internal bool HoldBack(long bytes)
+    {
+        lock (gate)
+        {
+            if (pins == 0) return false;
+            heldBack += bytes;
+            return true;
+        }
+    }
+
+    /// <summary>A rebuild credited from it is held: up to <paramref name="most"/> of what a drop held back becomes the rebuild's own charge.</summary>
+    internal long TakeHeldBack(long most)
+    {
+        lock (gate)
+        {
+            var take = Math.Clamp(most, 0, heldBack);
+            heldBack -= take;
+            return take;
+        }
+    }
     public int Modules { get; } = modules;
     /// <summary>Definitions cut at the per-module limit, or left out once the budget was spent.</summary>
     public int Cut { get; } = cut;
@@ -307,6 +368,20 @@ internal sealed class IndexBudget(long limit)
     /// <summary>Takes <paramref name="bytes"/> whatever the limit: memory already held that moves to a new owner, or the shared
     /// system objects, which every connection needs and holds once.</summary>
     public void Force(long bytes) => Interlocked.Add(ref used, bytes);
+
+    private long creditForced;
+
+    /// <summary>What rebuilds took whatever the limit because their credit's owner was dropped unpinned (two rebuilds credited from
+    /// one predecessor, or one that took its predecessor without <see cref="ConnectionIndex.GetAndPin"/>): the checks keep it 0.</summary>
+    public long CreditForced => Interlocked.Read(ref creditForced);
+
+    /// <summary><see cref="Force"/> for a rebuild's credit whose owner gave its share back (counted in <see cref="CreditForced"/>).</summary>
+    public void ForceCredit(long bytes)
+    {
+        if (bytes <= 0) return;
+        Interlocked.Add(ref creditForced, bytes);
+        Force(bytes);
+    }
     public void Release(long bytes) => Interlocked.Add(ref used, -bytes);
 }
 
@@ -375,8 +450,9 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
     }
 
     /// <summary>Gives back <paramref name="old"/>'s share, less what <paramref name="value"/>'s read took from it. When the read's
-    /// credit came from an index no longer held (a listing dropped it meanwhile, so its share went back), the new read takes it
-    /// from the budget instead.</summary>
+    /// credit came from an index no longer held (a listing dropped it meanwhile), the share that drop held back for the pin
+    /// (<see cref="GetAndPin"/>) becomes the new read's own; only credit with no share behind it (an unpinned predecessor) is
+    /// taken from the budget whatever the limit.</summary>
     private void Settle(DatabaseIndex? old, DatabaseIndex value)
     {
         // The new read already holds its own references, so texts both reads hold stay in the pool.
@@ -384,7 +460,7 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         value.Credit();
         if (old is not null && ReferenceEquals(old, from)) { Drop(old, old.Bytes - value.Credited); return; }
         if (old is not null) Drop(old, old.Bytes);
-        if (value.Credited > 0) budget.Force(value.Credited);
+        if (value.Credited > 0) budget.ForceCredit(value.Credited - (from?.TakeHeldBack(value.Credited) ?? 0));
     }
 
     private void Drop(DatabaseIndex value, long bytes)
@@ -392,10 +468,63 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         // A save still queued for it would keep alive memory the budget no longer counts.
         Sink?.Released(value);
         value.Credit();
-        budget.Release(bytes);
+        // A rebuild that pins it reads with its share as credit: the share stays charged until the rebuild is held or ends.
+        if (!value.HoldBack(bytes)) budget.Release(bytes);
         value.Dropped(budget);
         pool?.Release(value.Pooled);
     }
+
+    /// <summary>The read held under <paramref name="key"/>, pinned as a rebuild's predecessor in the same step (under the gate), or
+    /// null: a read already dropped is never pinned, so it gives no credit. The caller unpins it (<see cref="Unpin"/>) however the
+    /// rebuild ends; a drop meanwhile holds its share back for the rebuild (<see cref="DatabaseIndex.HoldBack"/>).</summary>
+    public DatabaseIndex? GetAndPin(string key)
+    {
+        lock (gate)
+        {
+            var held = databases.GetValueOrDefault(key);
+            held?.Pin();
+            Pinned?.Invoke(held);
+            return held;
+        }
+    }
+
+    /// <summary>The server's own objects, pinned as <see cref="GetAndPin"/> pins a database's read.</summary>
+    public DatabaseIndex? PinServer()
+    {
+        lock (gate)
+        {
+            server?.Pin();
+            Pinned?.Invoke(server);
+            return server;
+        }
+    }
+
+    /// <summary>Agent's objects, pinned as <see cref="GetAndPin"/> pins a database's read.</summary>
+    public DatabaseIndex? PinAgent()
+    {
+        lock (gate)
+        {
+            agent?.Pin();
+            Pinned?.Invoke(agent);
+            return agent;
+        }
+    }
+
+    /// <summary>A check's hook: called under the gate with each predecessor a rebuild pins (null when nothing was held).</summary>
+    internal Action<DatabaseIndex?>? Pinned { get; set; }
+
+    /// <summary>A rebuild is done with its predecessor (held, given up or failed): what a drop held back for it goes back once
+    /// no rebuild pins it.</summary>
+    public void Unpin(DatabaseIndex? value)
+    {
+        if (value is null) return;
+        var back = value.Unpin();
+        if (back > 0) budget.Release(back);
+    }
+
+    /// <summary>Releases a read that was never held and whose charge a reader took over (<see cref="DatabaseReader.Adopt"/>): its
+    /// references to pooled texts and its lookup arrays go, and none of its charge, which is the reader's now.</summary>
+    public void Disown(DatabaseIndex value) => Drop(value, 0);
 
     /// <summary>Holds <paramref name="value"/> (a reference already taken) in place of the set held before, whose reference goes back.</summary>
     public void PutResource(ResourceSet? value)

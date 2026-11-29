@@ -266,8 +266,11 @@ export const indexStoreConfigureSchema = z.object({
   mode: z.enum(['encrypted', 'clearText', 'disabled', 'noKeyStore']),
   folder: z.string().min(1).max(objectSearchLimits.store.folderChars).refine(value => !value.includes('\0'), 'The folder holds no NUL.'),
   limitMiB: z.number().int().min(objectSearchLimits.store.diskMiB.min).max(objectSearchLimits.store.diskMiB.max),
-  key: z.base64().length(objectSearchLimits.store.keyChars).refine(value => Buffer.from(value, 'base64').length === 32, 'The key is 32 bytes.').optional()
+  key: z.base64().length(objectSearchLimits.store.keyChars).refine(value => Buffer.from(value, 'base64').length === 32, 'The key is 32 bytes.').optional(),
+  /** Main made a new key because the key store no longer opened the old one: the saved indexes were reset. */
+  keyReset: z.literal(true).optional()
 }).strict().refine(value => (value.key !== undefined) === (value.mode === 'encrypted' || value.mode === 'clearText'), 'A key comes exactly with a mode that saves.')
+  .refine(value => value.keyReset === undefined || value.mode === 'encrypted', 'A key reset comes only with an encrypted store.')
 /** Whether the system has a key store, as main tells the page (varia:index-store-storage). */
 export const secretStorageStateSchema = z.object({ available: z.boolean(), reason: z.enum(['no-keyring', 'unknown-backend', 'unavailable']).optional() }).strict()
 /** explorer.indexStore.clear's answer as main hands it to the page: three counts, nothing else. */

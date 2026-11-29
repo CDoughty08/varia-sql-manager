@@ -33,6 +33,7 @@ internal static class BigQueryReloadChecks
         await Replaced(check);
         await Damaged(check);
         await Budget(check);
+        await Pinned(check);
     }
 
     // ---- The fake ----
@@ -52,6 +53,8 @@ internal static class BigQueryReloadChecks
         public readonly ConcurrentDictionary<string, int> TablesOf = new(StringComparer.Ordinal);
         public Func<string, CancellationToken, Task>? OnDatasets { get; set; }
         public Func<string, string, string, CancellationToken, Task>? OnTable { get; set; }
+        /// <summary>The error a dataset's listing throws, or null to list it (the checks fail a read whole with it).</summary>
+        public Func<string, string, Exception?>? FailObjects { get; set; }
 
         public void Reset()
         {
@@ -73,6 +76,7 @@ internal static class BigQueryReloadChecks
         public Task<BigQueryListing> ObjectsAsync(string connectionId, string project, string dataset, CancellationToken token)
         {
             Interlocked.Increment(ref objects);
+            if (FailObjects?.Invoke(project, dataset) is { } failure) throw failure;
             if (!Projects.TryGetValue(project, out var sets) || !sets.TryGetValue(dataset, out var items)) throw new RequestException("NOT_FOUND", "Not found.");
             var listed = items.Where(item => item.Kind is "TABLE" or "VIEW").Select(item => new TableList.TablesData
             {
@@ -568,6 +572,49 @@ internal static class BigQueryReloadChecks
     }
 
     // ---- What does not fit stays on disk ----
+
+    /// <summary>K20: each BigQuery rebuild site (a scoped refresh's Hold, a properties read's Apply, a hydrate's merge) pins the read
+    /// it replaces with its lookup. A listing that drops that read the moment it is pinned leaves its share held back as the
+    /// rebuild's credit: nothing is forced past the limit, and every pin is given back.</summary>
+    private static async Task Pinned(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var source = World();
+        using var search = Session(folder);
+        var id = Guid.NewGuid().ToString();
+        await Build(search, source, id);
+        var index = search.Held(id);
+        const string Sales = Billing + "sales";
+        async Task<(bool Fired, bool Unpinned)> DropOnPin(Func<Task> rebuild)
+        {
+            DatabaseIndex? dropped = null;
+            index.Pinned = read =>
+            {
+                if (read is null || read.Key != Sales || dropped is not null) return;
+                dropped = read;
+                index.KeepWhere(other => !ReferenceEquals(other, read), gone: false);
+            };
+            try { await rebuild(); }
+            finally { index.Pinned = null; }
+            return (dropped is not null, dropped is { Pins: 0 });
+        }
+        var refresh = await DropOnPin(() => search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Scope: new(Billing, "sales")), source, CancellationToken.None));
+        check(refresh is (true, true) && search.Budget.CreditForced == 0, "a scoped refresh whose dataset a listing dropped as it was pinned forces nothing, and unpins it");
+        var applied = await DropOnPin(() =>
+        {
+            search.TableRead(id, Billing, "sales", "orders", new Google.Apis.Bigquery.v2.Data.Table { Type = "TABLE", Description = "Orders, as read by Properties." });
+            return Task.CompletedTask;
+        });
+        check(applied is (true, true) && search.Budget.CreditForced == 0, "a properties read applied to a dataset dropped as it was pinned forces nothing, and unpins it");
+        await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Scope: new(Billing, "sales")), source, CancellationToken.None);
+        // A table created since, which the editor asks about before any listing has seen it.
+        source.Projects[Billing]["sales"].Add(new Item("TABLE", "returns", 1_700_000_000_000));
+        var hydrated = await DropOnPin(() => search.HydrateBigQueryAsync(new LanguageHydrateArgs(id, [new LanguageHydrateTarget(Billing, "sales", "returns", "table")]), source, CancellationToken.None));
+        check(hydrated is (true, true) && search.Budget.CreditForced == 0, "a hydrate merged into a dataset dropped as it was pinned forces nothing, and unpins it");
+        search.Forget(id);
+        await search.Store.Idle();
+        check(search.Budget.CreditForced == 0, "and closing the connection forces nothing either");
+    }
 
     private static async Task Budget(Action<bool, string> check)
     {

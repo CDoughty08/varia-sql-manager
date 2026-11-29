@@ -213,6 +213,11 @@ describe('the saved index in the Memory panel', () => {
     expect(indexStoreLine(store({ mode: 'noKeyStore' }))).toEqual({ mode: 'noKeyStore', icon: 'circle-slash', state: 'Off: this system has no key store' })
     expect(indexStoreLine(store({ mode: 'unavailable' }))).toEqual({ mode: 'unavailable', icon: 'warning', state: 'Unavailable: its folder cannot be used' })
   })
+  it('says the saved indexes were reset when the key store no longer opened the key, while the store is encrypted', () => {
+    expect(indexStoreLine(store({ keyReset: true }))).toEqual({ mode: 'encrypted', icon: 'lock', state: 'Encrypted', usage: '1,204 files · 312 MB / 2,048 MB',
+      reset: 'Saved indexes were reset because the key store no longer opened the key.' })
+    expect(indexStoreLine(store({ mode: 'disabled', keyReset: true }))).not.toHaveProperty('reset')
+  })
   it('follows the store an index event carries, publishes only when a figure changes, and forgets it with the backend', () => {
     const listeners = new Set<(memory: MemoryReport) => void>()
     const service = new MemoryUsageService({ onMemory: listener => { listeners.add(listener); return { dispose: () => listeners.delete(listener) } } }, 'index')

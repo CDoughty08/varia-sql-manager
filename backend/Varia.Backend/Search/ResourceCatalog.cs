@@ -179,8 +179,14 @@ internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = nu
         }
     }
 
+    /// <summary>Told of each set the catalog drops (its last reference given back), under the catalog's lock: the store withdraws
+    /// a save still queued for it (<see cref="IndexStore.ReleasedResource"/>), which would keep alive memory the budget no longer
+    /// counts.</summary>
+    public Action<ResourceSet>? Dropped { get; set; }
+
     private void Drop(ResourceSet set)
     {
+        Dropped?.Invoke(set);
         pool.Budget.Release(set.Bytes);
         pool.Release(set.Table.Texts);
     }
