@@ -135,7 +135,8 @@ internal static partial class IndexDbSql
     /// <summary>Whether the file has a <c>meta</c> table yet: its version is read before the schema runs on it.</summary>
     public const string MetaColumns = "PRAGMA table_info(meta)";
     public const string ReadSchemaVersion = "SELECT schema_version FROM meta WHERE id = 1";
-    public const string ReadMeta = "SELECT schema_version, store_id, mode, key_check, counter FROM meta WHERE id = 1";
+    /// <summary>The open's read of <c>meta</c>, with the bytes of its two blobs, so one longer than it can be is never loaded.</summary>
+    public const string ReadMeta = "SELECT schema_version, store_id, mode, key_check, counter, octet_length(store_id), octet_length(key_check) FROM meta WHERE id = 1";
     /// <summary>A store-less cleanup's question of the highest file (no key store): clear text or not.</summary>
     public const string ReadMode = "SELECT mode FROM meta WHERE id = 1";
 
@@ -169,11 +170,11 @@ internal static partial class IndexDbSql
     /// row, its use, and its Names block when that is one block (<c>LEFT JOIN</c>: a unit whose Names need several blocks has
     /// them in <c>parts</c> and no <c>unit_names</c> row). Repeats the partial index's condition as text. A save that commits
     /// between two batches moves its row in this order, so a listing reads again the rows of generations at or above
-    /// <c>@since</c> (<see cref="IndexStore.List(IndexStoreScope, out int, CancellationToken)"/>). Every blob comes with its <c>length()</c>.
+    /// <c>@since</c> (<see cref="IndexStore.List(IndexStoreScope, out int, CancellationToken)"/>). Every blob comes with its <c>octet_length()</c>.
     /// </summary>
     public const string ScopeBatch = """
         SELECT u.rowid, u.id, u.generation, u.salt, u.header, u.stored_bytes, u.names_bytes, u.listing_seq, u.applied, u.last_mark, u.dropped_at, s.used_at, n.block,
-            length(u.header), length(n.block), length(u.id), length(u.salt)
+            octet_length(u.header), octet_length(n.block), octet_length(u.id), octet_length(u.salt)
         FROM units AS u INDEXED BY units_scope
         LEFT JOIN unit_names AS n ON n.unit = u.id AND n.generation = u.generation
         LEFT JOIN unit_use AS s ON s.unit = u.id
@@ -183,8 +184,8 @@ internal static partial class IndexDbSql
         """;
     /// <summary>Startup's first step when they don't: the rows and their sealed headers alone, in the same batches.</summary>
     public const string ScopeHeaders = """
-        SELECT u.rowid, u.id, u.generation, u.salt, u.header, u.stored_bytes, u.names_bytes, u.listing_seq, u.applied, u.last_mark, u.dropped_at, s.used_at, length(u.header),
-            length(u.id), length(u.salt)
+        SELECT u.rowid, u.id, u.generation, u.salt, u.header, u.stored_bytes, u.names_bytes, u.listing_seq, u.applied, u.last_mark, u.dropped_at, s.used_at, octet_length(u.header),
+            octet_length(u.id), octet_length(u.salt)
         FROM units AS u INDEXED BY units_scope
         LEFT JOIN unit_use AS s ON s.unit = u.id
         WHERE u.scope_hmac = @scope AND u.generation IS NOT NULL AND (u.names_bytes, u.generation, u.rowid) > (@namesBytes, @generation, @rowid)
@@ -203,16 +204,16 @@ internal static partial class IndexDbSql
     /// <summary>A slot's seed (and a lookup by id): the row's clear columns and its sealed header.</summary>
     public const string SelectUnit = """
         SELECT u.generation, u.salt, u.header, u.stored_bytes, u.last_bytes, u.names_bytes, u.too_large, u.names_too_large, u.listing_seq, u.applied, u.last_mark, u.dropped_at, s.used_at,
-            length(u.header), length(u.salt)
+            octet_length(u.header), octet_length(u.salt)
         FROM units AS u LEFT JOIN unit_use AS s ON s.unit = u.id WHERE u.id = @id
         """;
-    /// <summary>A Names section of one block. Every blob a read loads is selected with its <c>length()</c>, which reads no content,
+    /// <summary>A Names section of one block. Every blob a read loads is selected with its bytes (<c>octet_length()</c>, which reads no content and, unlike <c>length()</c>, counts a text value past a NUL),
     /// so one longer than a legitimate seal is refused before it is loaded.</summary>
-    public const string SelectNamesBlock = "SELECT block, length(block) FROM unit_names WHERE unit = @unit AND generation = @generation";
+    public const string SelectNamesBlock = "SELECT block, octet_length(block) FROM unit_names WHERE unit = @unit AND generation = @generation";
     /// <summary>A section's blocks in <c>parts</c> from a block number on, a run at a time.</summary>
-    public const string SelectParts = "SELECT block_no, block, length(block) FROM parts WHERE unit = @unit AND generation = @generation AND section = @section AND block_no >= @from ORDER BY block_no LIMIT @count";
+    public const string SelectParts = "SELECT block_no, block, octet_length(block) FROM parts WHERE unit = @unit AND generation = @generation AND section = @section AND block_no >= @from ORDER BY block_no LIMIT @count";
     /// <summary>Children range 1's blocks from a block number on.</summary>
-    public const string SelectChildNames = "SELECT block_no, block, length(block) FROM unit_child_names WHERE unit = @unit AND generation = @generation AND block_no >= @from ORDER BY block_no LIMIT @count";
+    public const string SelectChildNames = "SELECT block_no, block, octet_length(block) FROM unit_child_names WHERE unit = @unit AND generation = @generation AND block_no >= @from ORDER BY block_no LIMIT @count";
 
     // ---- Writing a generation ----
     public const string InsertNamesBlock = "INSERT INTO unit_names (unit, generation, block) VALUES (@unit, @generation, @block)";
@@ -284,25 +285,25 @@ internal static partial class IndexDbSql
     /// (unit, generation). Only this backend writes, so such a block is exactly what a crash left.
     /// </summary>
     public const string OrphanParts = """
-        SELECT DISTINCT p.unit, p.generation, length(p.unit) FROM parts AS p
+        SELECT DISTINCT p.unit, p.generation, octet_length(p.unit) FROM parts AS p
         WHERE (p.unit, p.generation) > (@unit, @generation) AND p.generation < @below
             AND NOT EXISTS (SELECT 1 FROM units AS u WHERE u.id = p.unit AND u.generation = p.generation)
         ORDER BY p.unit, p.generation LIMIT 256
         """;
     public const string OrphanChildNames = """
-        SELECT DISTINCT p.unit, p.generation, length(p.unit) FROM unit_child_names AS p
+        SELECT DISTINCT p.unit, p.generation, octet_length(p.unit) FROM unit_child_names AS p
         WHERE (p.unit, p.generation) > (@unit, @generation) AND p.generation < @below
             AND NOT EXISTS (SELECT 1 FROM units AS u WHERE u.id = p.unit AND u.generation = p.generation)
         ORDER BY p.unit, p.generation LIMIT 256
         """;
     public const string OrphanNames = """
-        SELECT p.unit, p.generation, length(p.unit) FROM unit_names AS p
+        SELECT p.unit, p.generation, octet_length(p.unit) FROM unit_names AS p
         WHERE (p.unit, p.generation) > (@unit, @generation) AND p.generation < @below
             AND NOT EXISTS (SELECT 1 FROM units AS u WHERE u.id = p.unit AND u.generation = p.generation)
         ORDER BY p.unit, p.generation LIMIT 256
         """;
     public const string OrphanFilters = """
-        SELECT DISTINCT p.unit, p.generation, length(p.unit) FROM filters AS p
+        SELECT DISTINCT p.unit, p.generation, octet_length(p.unit) FROM filters AS p
         WHERE (p.unit, p.generation) > (@unit, @generation) AND p.generation < @below
             AND NOT EXISTS (SELECT 1 FROM units AS u WHERE u.id = p.unit AND u.generation = p.generation)
         ORDER BY p.unit, p.generation LIMIT 256
@@ -310,14 +311,14 @@ internal static partial class IndexDbSql
     /// <summary>Every row of the store with its header and scope, for a whole-store mark (more deletions were asked for while the
     /// store did not save than it remembers).</summary>
     public const string StoreRows = """
-        SELECT u.rowid, u.id, u.generation, u.salt, u.header, u.scope_hmac, length(u.header), length(u.id), length(u.salt), length(u.scope_hmac) FROM units AS u
+        SELECT u.rowid, u.id, u.generation, u.salt, u.header, u.scope_hmac, octet_length(u.header), octet_length(u.id), octet_length(u.salt), octet_length(u.scope_hmac) FROM units AS u
         WHERE u.rowid > @rowid ORDER BY u.rowid LIMIT 256
         """;
     /// <summary>A row's current generation (a mark handed to a closing store replaces whatever the row holds).</summary>
     public const string UnitGeneration = "SELECT generation FROM units WHERE id = @id";
     /// <summary>Every row of a scope, hint rows included, with its header (a whole-project mark reads which datasets are the project's).</summary>
     public const string ScopeRows = """
-        SELECT u.rowid, u.id, u.generation, u.salt, u.header, u.listing_seq, u.applied, u.last_mark, u.dropped_at, length(u.header), length(u.id), length(u.salt) FROM units AS u
+        SELECT u.rowid, u.id, u.generation, u.salt, u.header, u.listing_seq, u.applied, u.last_mark, u.dropped_at, octet_length(u.header), octet_length(u.id), octet_length(u.salt) FROM units AS u
         WHERE u.scope_hmac = @scope AND u.rowid > @rowid ORDER BY u.rowid LIMIT 256
         """;
 

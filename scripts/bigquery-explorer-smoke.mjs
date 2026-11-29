@@ -7,9 +7,10 @@
 // saved index before the dataset's listing answers and reads no object's details again (docs/object-search.md, Reloading a
 // BigQuery index). No assertion depends on absolute pixel sizes.
 import { electron, expect } from './fixtures/smoke.mjs'
-import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { startBigQueryRest } from './fixtures/bigquery-rest.mjs'
+import { databaseLook } from './fixtures/saved-index.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerRow } from './fixtures/explorer-tree.mjs'
 import { backendReady, connectDialogWindow, documentFrame, editorText, explorerSearchBox, explorerSearchHits, explorerSearchIndexLine, gridCell, objectSearchBox, objectSearchHits, objectSearchIndexLines, outputStatus, quickInput, resultGrid, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
@@ -117,16 +118,13 @@ try {
     await quickInput(page).getByRole('option', { name: /^Object Explorer: Search Objects…/ }).click()
     await expect(objectSearchBox(page)).toBeFocused()
   }
-  // The first build ends (the tab's index line stops saying Indexing), then its last save lands: the saved files stop changing.
+  // The first build ends (the tab's index line stops saying Indexing), then its last save lands: the store's database and its
+  // -wal stop changing.
   await searchObjects()
   await expect(objectSearchIndexLines(page).first()).not.toContainText('Indexing', { timeout: 30000 })
   const savedFolder = resolve(profile, 'SearchIndex')
-  const savedFiles = async () => {
-    const names = (await readdir(savedFolder).catch(() => [])).filter(name => name.endsWith('.vidx')).sort()
-    return (await Promise.all(names.map(async name => `${name}:${(await stat(resolve(savedFolder, name)).catch(() => undefined))?.mtimeMs}`))).join('|')
-  }
-  let lastFiles
-  await expect.poll(async () => { const now = await savedFiles(); const settled = now !== '' && now === lastFiles; lastFiles = now; return settled }, { timeout: 30000, intervals: [500] }).toBe(true)
+  let lastLook
+  await expect.poll(async () => { const now = await databaseLook(savedFolder); const settled = now !== '' && now === lastLook; lastLook = now; return settled }, { timeout: 30000, intervals: [500] }).toBe(true)
   fake.gets.length = 0
   const release = fake.hold()
   // Restart, past the prompt that the connection would close (connectProject answers Don't Save again).

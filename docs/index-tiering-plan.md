@@ -734,7 +734,7 @@ setting stay, and so does the 30-day rule, now by the later of last use and last
   Clear. The concurrency left is between connections and builds of one backend, which the unit coordinator
   (Generations) decides in memory.
 - **The file.** `index-<n>.db` (Clear, key reset and mode says how n moves), with its `-wal` and `-shm` files, in the
-  existing `SearchIndex` folder. The store uses the highest n and deletes every lower one when it opens. A new file takes 1 more than the highest
+  existing `SearchIndex` folder. Numbers start at 0 (`index-0.db`). The store uses the highest n and deletes every lower one when it opens. A new file takes 1 more than the highest
   n among `.db`, `-wal`, `-shm` and `-journal` files, so a `-wal` left behind when a delete was refused never sits
   beside a new database. On Unix the store creates `index-<n>.db` with mode 0600 before SQLite opens it, as today's
   files are (`IndexFile.cs:123`), since SQLite creates files under the umask and its `-wal` and `-shm` copy the
@@ -845,6 +845,8 @@ development builds already delete an incompatible store.
 is stored as blocks, one row each, so any section, range or block is read on its own.
 
 - **Names:** blocks of about 256 KiB of plain data, with the entries of names-tier objects and BigQuery's lean facts.
+  The encoder learns the block count only at the end (the summary carries none), so the store holds the first block back
+  and writes it to `unit_names` only if it is the only one; otherwise every Names block goes to `parts`.
 - **Listing:** blocks of about 1 MiB, the rows in object id order, as `SqlListing.ToBytes` writes them.
 - **Children range 1:** blocks of about 256 KiB. Each holds the child entries of a run of parents (name, shape, parent
   entry, and for a BigQuery column its type's text id) with a block-local string table, so a cold child-name scan
@@ -985,7 +987,13 @@ is stored as blocks, one row each, so any section, range or block is read on its
   - **A generation at or below a mark is marked.** Startup, adoption and part loads treat a generation whose listing
     number is at or below its slot's last mark as marked, even while the mark's hint row is still being retried:
     it drops to its stub and is read whole at the next check.
-  - **What the coordinator accepts**, with the turn held:
+  - **What the coordinator accepts.** Until fetch numbers and held-copy handles arrive, T-1b's whole-unit coordinator
+    (`IndexStore.Accept`) keeps a short form of the rules below: a number at or below the slot's last mark or
+    `droppedAt` is dropped; a number-0 read is saved insert-only where the unit has no row, mark or version; a save built
+    on the slot's current version with `applied` at or below its number is accepted; so is one numbered above both the
+    listing and `applied`; otherwise BigQuery accepts above the listing and SQL Server does not save (its copy stays
+    held). An accepted save raises the listing and `applied` and moves the version, and one the disk limit or the
+    names bound then refuses still moves the slot. The full rules, with the turn held:
     - a save whose number is at or below the last DDL mark is never saved, whatever kind it is (a read, a
       re-offer, an announce), since the mark came after its data was read; a mark also ends a held copy's re-offer
       eligibility until a new read. Marks
@@ -1067,7 +1075,9 @@ is stored as blocks, one row each, so any section, range or block is read on its
 - **Which saves take a new number.** A whole read and a re-listing take a new number when they start. Everything else
   carries the number of the listing it was built on: BigQuery's pass 2 carries its pass 1's, a changed-listing merge
   carries that listing's, a SQL selective re-read carries its fingerprint check's, and `Apply` and `language.hydrate`,
-  which list nothing, carry their predecessor's.
+  which list nothing, carry their predecessor's. Such a save is accepted through the built-on rule: pass 2's number is
+  no longer above the listing once pass 1 is saved, so it names pass 1's version cell (`BuiltOn`), which the writer
+  reads as it writes pass 2, when pass 1's save has set it; a SQL selective re-read is built on its held copy's version.
 - **What inserts a row.** Rows with a generation: a read's save; a pre-configure read, through `ON CONFLICT DO
   NOTHING`; and a fully hot unit announced to a new file after a Clear, a key reset, a mode change or the first
   damaged-file replacement, which the coordinator drops if the rebuild's newer save came first. Hint rows: a BigQuery
@@ -1097,7 +1107,9 @@ is stored as blocks, one row each, so any section, range or block is read on its
 - **Part loads name their generation.** A cold part loads only from the generation its names came from. If the slot
   has moved past it, the load adopts the newer generation (its names loaded, then the part), as Copies follow the
   store says; a mark marks the unit, and only a hint row, a missing row or a failed block applies the
-  deleted-cold-part rule. A save by another connection never costs a hover a server re-read.
+  deleted-cold-part rule. A save by another connection never costs a hover a server re-read. Until tiers (T-3a-2), a
+  whole-unit load checks the row's generation first: a unit saved again or deleted since it was listed answers as an I/O
+  miss, never as damage (no hint row), since its blocks may already be gone.
 
 **Startup.** A connect reads its scope's `units` rows, with `unit_use`, through the scope index, in three steps:
 

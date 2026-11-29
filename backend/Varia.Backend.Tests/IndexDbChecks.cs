@@ -948,8 +948,13 @@ internal static class IndexDbChecks
             check(again == IndexDbHostState.Damaged && host.Db is null && host.Lock?.Held == true, "and the session's second damaged file gives the store up, keeping the lock");
         }
         // A store id or key check that is not a blob of its size (a flipped serial type, a crafted file) is damage, replaced once,
-        // rather than an open that fails the same way at every configure.
-        foreach (var (what, change) in new[] { ("a key check stored as text", "UPDATE meta SET key_check = 'not a blob'"), ("a short store id", "UPDATE meta SET store_id = x'0102'") })
+        // rather than an open that fails the same way at every configure. One longer than it can be is never loaded (its bytes are
+        // read first, so a text value that starts with a NUL, which length() counts as empty, is no way past).
+        foreach (var (what, change) in new[]
+        {
+            ("a key check stored as text", "UPDATE meta SET key_check = 'not a blob'"), ("a short store id", "UPDATE meta SET store_id = x'0102'"),
+            ("a 64 MiB key check", "UPDATE meta SET key_check = zeroblob(67108864)"), ("a 64 MiB store id stored as text from a NUL", "UPDATE meta SET store_id = CAST(zeroblob(67108864) AS TEXT)")
+        })
             using (var folder = new Folder())
             {
                 var keyed = new IndexDbOptions { Mode = IndexDb.EncryptedMode, KeyCheckFor = id => [.. id] };
@@ -963,12 +968,14 @@ internal static class IndexDbChecks
                 }
                 using var lockForOpen = new IndexDbLock(folder.Path);
                 lockForOpen.TryAcquire();
+                var before = GC.GetTotalAllocatedBytes(precise: true);
                 var direct = IndexDb.Open(folder.Path, lockForOpen, new IndexCounter(), keyed);
+                var allocated = GC.GetTotalAllocatedBytes(precise: true) - before;
                 direct.Db?.Shutdown();
                 lockForOpen.Release();
                 using var reopened = await Hosted(folder, keyed);
-                check(direct.Problem == IndexDbOpenProblem.Damaged && reopened.Db is { Number: 1 } db && Units(db) == 0 && File.Exists(folder.File(IndexDbFiles.Damaged)),
-                    "a meta row with " + what + " is damage: the file is moved aside and the next number opens");
+                check(direct.Problem == IndexDbOpenProblem.Damaged && allocated < 16L * 1024 * 1024 && reopened.Db is { Number: 1 } db && Units(db) == 0 && File.Exists(folder.File(IndexDbFiles.Damaged)),
+                    "a meta row with " + what + " is damage, never loaded: the file is moved aside and the next number opens (" + direct.Problem + ", " + allocated / 1024 + " KiB)");
             }
         // Under no key store, a native library that did not load can't read the file's mode: the file is kept, encrypted or not.
         foreach (var mode in new[] { IndexDb.EncryptedMode, IndexDb.ClearTextMode })

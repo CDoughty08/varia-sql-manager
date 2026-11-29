@@ -1313,6 +1313,92 @@ internal static class IndexStoreChecks
         check(waiting.Mode == "heldElsewhere" && stillWaiting && await finding is { } found && found.Database == Database,
             "a lookup while another process still holds the lock waits for it and finds the saved unit once the store opens");
         late.Dispose();
+
+        // A lookup while the configure's own open is in flight (the host's state still Off until it settles, the restart's usual
+        // case once the predecessor has let go) waits for that open too.
+        using (var restarted = new IndexStore())
+        {
+            Task<SavedUnit?>? inOpen = null;
+            restarted.Db.WalAnswer = journal =>
+            {
+                inOpen ??= restarted.FindAsync(Scope(), IndexUnitKind.Database, Database, CancellationToken.None);
+                return journal;
+            };
+            restarted.Configure(Args(folder));
+            restarted.Db.WalAnswer = null;
+            check(inOpen is not null && await inOpen is { } inFlight && inFlight.Database == Database,
+                "a lookup made while the configure's own open is in flight waits for it and finds the saved unit");
+        }
+
+        // The lock retry's open whose callback is held until a Clear has replaced its file: the late callback leaves the store
+        // with the Clear's file, still saving, never with the closed one.
+        var holding = new IndexDbLock(folder.Path);
+        holding.TryAcquire();
+        using (var retried = new IndexStore())
+        {
+            retried.Db.Tune = storeLock => (storeLock.FirstBackoff, storeLock.MostBackoff) = (TimeSpan.FromMilliseconds(5), TimeSpan.FromMilliseconds(10));
+            var opened = retried.Db.Opened!;
+            using var entered = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            using var lateDone = new ManualResetEventSlim();
+            var first = 1;
+            retried.Db.Opened = db =>
+            {
+                if (Interlocked.Exchange(ref first, 0) == 0)
+                {
+                    opened(db);
+                    return;
+                }
+                entered.Set();
+                release.Wait();
+                opened(db);
+                lateDone.Set();
+            };
+            retried.Configure(Args(folder));
+            holding.Dispose();
+            var callback = entered.Wait(20_000);
+            await retried.ClearAsync();
+            release.Set();
+            check(callback && lateDone.Wait(20_000) && retried.Saves, "the retry's open held past a Clear's replacement leaves the store saving");
+            retried.Save(Scope(), IndexUnitKind.Database, Numbered(retried, await IndexFileChecks.Database(world, name: "AfterRetry")));
+            await retried.Idle();
+            check(retried.Saves && retried.Find(Scope(), IndexUnitKind.Database, "AfterRetry") is not null && folder.Databases.Length == 1,
+                $"a lock retry's late open callback after a Clear's replacement leaves the store saving into the Clear's file ({string.Join(' ', folder.Databases)})");
+        }
+
+        // The same late callback arriving after a new key ended the epoch, while its file is still the host's: it was opened under
+        // the old key, so the new epoch never takes it (and announces once, for the new key's file).
+        var announces = 0;
+        await HeldRetry(folder, async (keyed, release, lateDone) =>
+        {
+            keyed.Opened = () => Interlocked.Increment(ref announces);
+            var armed = 1;
+            keyed.Applying = replace =>
+            {
+                if (!replace || Interlocked.Exchange(ref armed, 0) == 0) return;
+                release.Set();
+                lateDone.Wait(20_000);
+            };
+            keyed.Configure(Args(folder, key: OtherKey));
+            keyed.Applying = null;
+            await keyed.Idle();
+            check(armed == 0 && announces == 1 && keyed.Saves, $"a lock retry's late open callback after a new key is never the new key's store: it announces once, for the new file ({announces})");
+        });
+
+        // The retry's open settling between a new key's look at the host and its configure: that store, made under the old key, is
+        // replaced in the same turn, so what is saved next is the new key's.
+        var raced = false;
+        await HeldRetry(folder, async (keyed, release, lateDone) =>
+        {
+            keyed.Configure(Args(folder, key: OtherKey));
+            release.Set();
+            raced = lateDone.Wait(20_000);
+            keyed.Save(Scope(), IndexUnitKind.Database, Numbered(keyed, await IndexFileChecks.Database(world, name: "AfterRace")));
+            await keyed.Idle();
+        }, releaseFirst: true);
+        using (var reopened = await Open(folder, key: OtherKey))
+            check(raced && reopened.Find(Scope(), IndexUnitKind.Database, "AfterRace") is not null,
+                "a lock retry's open that settles inside a new key's configure is replaced in its turn: the next save is the new key's and opens with it");
         // Past the lock's wait limit it answers store-less (null), never an exception.
         var keeper = new IndexDbLock(folder.Path);
         keeper.TryAcquire();
@@ -1323,6 +1409,58 @@ internal static class IndexStoreChecks
         var none = await held.FindAsync(Scope(), IndexUnitKind.Database, Database, CancellationToken.None);
         check(none is null && timed.Elapsed < TimeSpan.FromSeconds(10), "and past the lock's wait limit it answers store-less, without an exception");
         keeper.Dispose();
+    }
+
+    /// <summary>A store configured while another holder has the lock, whose lock retry's open callback is held until the body sets
+    /// its release (the second event is set once that callback has run). With <paramref name="releaseFirst"/> the lock is let go
+    /// only inside the body's next configuration, once it has looked at the host and seen no store, and that configuration goes on
+    /// once the retry's open has settled.</summary>
+    private static async Task HeldRetry(Folder folder, Func<IndexStore, ManualResetEventSlim, ManualResetEventSlim, Task> body, bool releaseFirst = false)
+    {
+        var holding = new IndexDbLock(folder.Path);
+        holding.TryAcquire();
+        using var store = new IndexStore();
+        store.Db.Tune = storeLock => (storeLock.FirstBackoff, storeLock.MostBackoff) = (TimeSpan.FromMilliseconds(5), TimeSpan.FromMilliseconds(10));
+        var opened = store.Db.Opened!;
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var lateDone = new ManualResetEventSlim();
+        var first = 1;
+        store.Db.Opened = db =>
+        {
+            if (Interlocked.Exchange(ref first, 0) == 0)
+            {
+                opened(db);
+                return;
+            }
+            entered.Set();
+            release.Wait();
+            opened(db);
+            lateDone.Set();
+        };
+        store.Configure(Args(folder));
+        if (releaseFirst)
+        {
+            var armed = 1;
+            store.Applying = replace =>
+            {
+                if (replace || Interlocked.Exchange(ref armed, 0) == 0) return;
+                holding.Dispose();
+                entered.Wait(20_000);
+            };
+        }
+        else
+        {
+            holding.Dispose();
+            entered.Wait(20_000);
+        }
+        try { await body(store, release, lateDone); }
+        finally
+        {
+            store.Applying = null;
+            release.Set();
+            holding.Dispose();
+        }
     }
 
     // ---- The slot table's bound ----
@@ -1427,6 +1565,36 @@ internal static class IndexStoreChecks
         check(Matches(listed, Count) && roomy.Budget.Used == 0,
             "a unit saved again between two batches is listed once under its new generation, whether its row moved past the cursor or before it");
 
+        // A swap that has committed but is not yet counted when the pass ends (its row moved before the cursor) is read again too.
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        {
+            var armed = 1;
+            store.Swapped = _ =>
+            {
+                if (Interlocked.Exchange(ref armed, 0) == 0) return;
+                entered.Set();
+                release.Wait();
+            };
+            store.Listed = batch =>
+            {
+                if (batch != 1) return;
+                store.Save(Scope(), IndexUnitKind.Database, Numbered(store, IndexFileChecks.Database(world, name: NameAt(Count - 1), extraTables: 1).GetAwaiter().GetResult()));
+                entered.Wait();
+            };
+            try { listed = store.List(Scope()); }
+            finally
+            {
+                store.Listed = null;
+                release.Set();
+                store.Swapped = null;
+            }
+            await store.Idle();
+            using (IndexStore.Holding(listed)) { }
+            check(Matches(listed, Count) && roomy.Budget.Used == 0,
+                "a unit whose swap committed during a pass but was not yet counted when the pass ended is still listed, under its new generation");
+        }
+
         // A load takes the inline block: nothing of it stays with the listed unit.
         listed = store.List(Scope());
         var loading = new World();
@@ -1468,6 +1636,53 @@ internal static class IndexStoreChecks
         await store.Idle();
         check(listing < 32L * MiB && unreadable == 2 && listed.Count == Count - 45 - 2 && finding < 16L * MiB && found is null,
             $"a salt longer than a seal's is damage, never loaded by startup or by a lookup ({listing / MiB} and {finding / MiB} MiB allocated)");
+
+        // A header stored as text from a NUL (which length() counts as empty) is bounded by its bytes: never loaded either.
+        List<(long RowId, string Name)> Live(int count)
+        {
+            var ids = folder.Query(connection =>
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = "SELECT rowid, id FROM units WHERE generation IS NOT NULL AND typeof(names_bytes) = 'integer' ORDER BY rowid LIMIT " + count;
+                using var row = command.ExecuteReader();
+                var rows = new List<(long, string)>();
+                while (row.Read()) rows.Add((row.GetInt64(0), Convert.ToHexStringLower((byte[])row.GetValue(1))));
+                return rows;
+            });
+            var names = store.List(Scope());
+            using (IndexStore.Holding(names)) { }
+            return [.. ids.Select(row => (row.Item1, names.Single(unit => unit.Name == row.Item2).Database))];
+        }
+        var texts = Live(3);
+        var listedBefore = store.List(Scope()).Count;
+        Exec(folder, "UPDATE units SET header = CAST(zeroblob(@length) AS TEXT) WHERE rowid IN (@a, @b)", ("@length", 64 * MiB), ("@a", texts[0].RowId), ("@b", texts[1].RowId));
+        before = GC.GetTotalAllocatedBytes(precise: true);
+        listed = store.List(Scope(), out unreadable);
+        listing = GC.GetTotalAllocatedBytes(precise: true) - before;
+        await store.Idle();
+        Exec(folder, "UPDATE units SET header = CAST(zeroblob(@length) AS TEXT) WHERE rowid = @rowid", ("@length", 64 * MiB), ("@rowid", texts[2].RowId));
+        before = GC.GetTotalAllocatedBytes(precise: true);
+        found = store.Find(Scope(), IndexUnitKind.Database, texts[2].Name);
+        finding = GC.GetTotalAllocatedBytes(precise: true) - before;
+        await store.Idle();
+        check(listing < 32L * MiB && unreadable == 2 && listed.Count == listedBefore - 2 && finding < 16L * MiB && found is null,
+            $"a header stored as text from a NUL past a seal's length is damage, never loaded by startup or by a lookup ({listing / MiB} and {finding / MiB} MiB allocated, {unreadable}, {listed.Count} of {listedBefore}, {found is null})");
+
+        // A negative clear names figure contradicts any header: startup counts the row unreadable (a figure below -1 included,
+        // which the keyset still reaches), and a lookup finds no unit.
+        var negative = Live(3);
+        var baseline = store.List(Scope()).Count;
+        Exec(folder, "UPDATE units SET names_bytes = -1 WHERE rowid = @rowid", ("@rowid", negative[0].RowId));
+        Exec(folder, "UPDATE units SET names_bytes = -5 WHERE rowid = @rowid", ("@rowid", negative[1].RowId));
+        var hints = folder.Hints;
+        var negativeListed = store.List(Scope(), out unreadable);
+        await store.Idle();
+        check(unreadable == 2 && negativeListed.Count == baseline - 2 && folder.Hints == hints + 2,
+            $"rows whose clear names figure is negative (-1, -5) are counted unreadable and become hint rows, never listed as units ({unreadable})");
+        Exec(folder, "UPDATE units SET names_bytes = -1 WHERE rowid = @rowid", ("@rowid", negative[2].RowId));
+        found = store.Find(Scope(), IndexUnitKind.Database, negative[2].Name);
+        await store.Idle();
+        check(found is null, "a lookup of a row whose clear names figure is negative finds no unit");
     }
 
     /// <summary>A unit's names share is never less than its inline block, whatever its clear figure says.</summary>

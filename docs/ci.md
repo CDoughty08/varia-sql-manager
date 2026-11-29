@@ -198,11 +198,10 @@ in CLAUDE.md, which the owner decides.
 2. **Split `ScriptingLiveChecks` (145 s) in Live group 1** (M). It is 66% of Live group 1; splitting it lets all three
    live groups drop under 200 s.
 3. **Split the Host offline suite** (S). It remains a lane floor on small runners (its `Thread.Sleep(1200)` and budget waits).
-4. **Harden the timing checks `offline-stress.mjs` still fails** (S each). About half its copies fail on four checks, so
+4. **Harden the timing checks `offline-stress.mjs` still fails** (S each). About half its copies fail on three checks, so
    until these are fixed a stress run counts only failures outside them: TsqlDiagnostic's bound on 20 ScriptDom +
    IndexLookup passes (`TsqlDiagnosticChecks.cs`), BigQueryIndex's "Wave 2 indexes ready starred project before slow
-   sibling finishes listing", IndexDb's "an idle TRUNCATE a reader blocks backs off", and, on Windows, BigQueryReload's
-   `Rewritten` hook meeting a `.vidx` file still open (`BigQueryReloadChecks.cs`, IOException).
+   sibling finishes listing", and IndexDb's "an idle TRUNCATE a reader blocks backs off".
 
 Considered and rejected (do not re-propose without new numbers):
 

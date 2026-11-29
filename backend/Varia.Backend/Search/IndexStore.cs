@@ -203,6 +203,8 @@ internal sealed class IndexStore : IDisposable
     /// <summary>Successful swaps, and the lowest generation a swap not yet committed can have (startup reads again what moved).</summary>
     private long swaps;
     private long? writingFrom;
+    /// <summary>A swap's transaction may have committed and not yet been counted in <see cref="swaps"/> (a listing then reads again).</summary>
+    private bool swapping;
     private string? currentName;
     private string? dropping;
     private DropProjectWork? runningDrop;
@@ -243,6 +245,8 @@ internal sealed class IndexStore : IDisposable
     internal IndexBudget? Budget { get; set; }
     /// <summary>A check's hook: called on the writing thread as a save is about to write, with the unit's name.</summary>
     internal Action<string>? Saving { get; set; }
+    /// <summary>A check's hook: called on the writing thread once a swap's transaction has committed, before it is counted.</summary>
+    internal Action<string>? Swapped { get; set; }
     /// <summary>A check's hook: called on the writing thread as a DDL mark is about to write, with the unit's name.</summary>
     internal Action<string>? Marking { get; set; }
     /// <summary>A check's lower disk limit, so a refusal is met without writing the least limit's 64 MiB.</summary>
@@ -255,6 +259,8 @@ internal sealed class IndexStore : IDisposable
     internal Action? Deleting { get; set; }
     /// <summary>A check's hook: called as a Clear's host call is about to begin (after the Clear left the gate).</summary>
     internal Action? Clearing { get; set; }
+    /// <summary>A check's hook: called in a configuration's host turn just before its host call, with whether it replaces the store.</summary>
+    internal Action<bool>? Applying { get; set; }
     /// <summary>A check's hook: called as a build or lookup begins to wait for the store (<see cref="WaitAsync"/>).</summary>
     internal Action? WaitingForStore { get; set; }
     /// <summary>A check's hook: called with each sealed block's length as it is handed to authentication.</summary>
@@ -470,8 +476,16 @@ internal sealed class IndexStore : IDisposable
             // No key store keeps an encrypted file, which opens again once the key store is back; anything else that ends a saving
             // epoch deletes the file: its freed pages may hold old content. A store given up opens nothing, and only deletes.
             var how = next.Mode == IndexStoreMode.NoKeyStore && before is { Mode: IndexStoreMode.Encrypted } ? IndexDbClose.Keep : IndexDbClose.Delete;
-            if (Db.Db is not null || Db.Terminal) Db.Replace(options, how);
-            else Db.Configure(next.Folder, options);
+            var replace = Db.Db is not null || Db.Terminal;
+            Applying?.Invoke(replace);
+            if (replace) Db.Replace(options, how);
+            else
+            {
+                Db.Configure(next.Folder, options);
+                // The lock retry's open can settle between the check above and the configure, which then leaves that store, made
+                // under the earlier options, as it is: it is replaced here, in the same turn, as it would have been above.
+                if (Db.Db is { } made && !OpenedFor(next, made)) Db.Replace(options, how);
+            }
         }
     }
 
@@ -482,6 +496,10 @@ internal sealed class IndexStore : IDisposable
         lock (gate)
         {
             if (disposed || open is not { Saves: true } at) return;
+            // An open the host has already replaced, or one made under an earlier configuration (the lock retry's callback runs
+            // outside the host turn, so a Clear or a new key can come between its open and this): never the epoch's. The host
+            // turn that replaces it runs this again with its own file.
+            if (!ReferenceEquals(Db.Db, db) || !OpenedFor(at, db)) return;
             // Another file under the same epoch (no path opens one so today): what the epoch did belongs to the other file, so
             // it ends, and the slots are seeded again from this one.
             if (epochDb is not null && !ReferenceEquals(epochDb, db))
@@ -500,6 +518,11 @@ internal sealed class IndexStore : IDisposable
         }
         if (announce) Opened?.Invoke();
     }
+
+    /// <summary>Whether <paramref name="db"/> opened under <paramref name="at"/>'s mode and key (its <c>meta</c> says so).
+    /// A store-less configuration has none.</summary>
+    private static bool OpenedFor(Open at, IndexDb db) =>
+        at.Keys is { } keys && db.Mode == (keys.Encrypted ? IndexDb.EncryptedMode : IndexDb.ClearTextMode) && CryptographicOperations.FixedTimeEquals(db.KeyCheck, keys.KeyCheck(db.StoreId));
 
     /// <summary>A damaged file mid-session: the epoch ends and the host moves the file aside and makes the next one (once a
     /// session; a second gives the store up). Hot copies stay as they are and nothing is rebuilt: the reopen announces them.</summary>
@@ -1152,7 +1175,7 @@ internal sealed class IndexStore : IDisposable
         }
         finally
         {
-            lock (gate) writingFrom = null;
+            lock (gate) (writingFrom, swapping) = (null, false);
         }
     }
 
@@ -1179,6 +1202,8 @@ internal sealed class IndexStore : IDisposable
         var stored = sink.Bytes + header.Length;
         var now = Clock().Ticks;
         long changed;
+        // From here until it is counted, the row may have moved already: a listing that ends meanwhile reads again.
+        lock (gate) swapping = true;
         try
         {
             changed = db.WriteAsync(IndexDbWork.Swap, writer =>
@@ -1228,10 +1253,12 @@ internal sealed class IndexStore : IDisposable
             Interlocked.Increment(ref skipped);
             return;
         }
+        Swapped?.Invoke(work.Name);
         lock (gate)
         {
             inFlightBytes = Math.Max(0, inFlightBytes - sink.Bytes);
             swaps++;
+            swapping = false;
             if (open?.Epoch != at.Epoch) return;
             if (slot.HasBlocks && expected is { } old) Defer(new Pending(work.UnitId, old, slot.StoredBytes));
             if (slot.Generation is null) files++;
@@ -1506,7 +1533,7 @@ internal sealed class IndexStore : IDisposable
             }, token);
             foreach (var (_, id, generation, salt, header, scope) in batch)
                 if (id is not null && generation is { } g && salt is not null && header is not null && scope is not null
-                    && Describe(at, db, scope, id, g, salt, header, 0, -1, 0, null) is { } unit) units.Add(unit);
+                    && Describe(at, db, scope, id, g, salt, header, 0, null, 0, null) is { } unit) units.Add(unit);
             if (batch.Count < 256) return units;
             after = batch[^1].RowId;
         }
@@ -1696,15 +1723,16 @@ internal sealed class IndexStore : IDisposable
     // ---- Reading what was saved ----
 
     /// <summary>A row as its sealed header says: null when the header fails authentication, is not this version's, contradicts the
-    /// row's clear names figure, or names another unit than its id.</summary>
-    private static SavedUnit? Describe(Open at, IndexDb db, byte[] scopeId, byte[] unitId, long generation, byte[] salt, byte[] sealedHeader, long stored, long namesBytes, long usedAt,
+    /// row's clear names figure (any figure the row has: a negative one always does), or names another unit than its id. A whole-store
+    /// or whole-project mark's read passes no figure (null).</summary>
+    private static SavedUnit? Describe(Open at, IndexDb db, byte[] scopeId, byte[] unitId, long generation, byte[] salt, byte[] sealedHeader, long stored, long? namesBytes, long usedAt,
         byte[]? names, NamesHold? hold = null)
     {
         if (salt.Length != IndexStoreKeys.SaltBytes) return null;
         var seal = at.Keys!.For(db.StoreId, unitId, generation, salt);
         if (seal.OpenHeader(sealedHeader) is not { } payload || ReadHeaderPayload(payload) is not { } read) return null;
         var (summary, sync) = read;
-        if (summary.NamesBytes > NamesBound || namesBytes >= 0 && Math.Min(summary.NamesBytes, NamesBound) != namesBytes) return null;
+        if (summary.NamesBytes > NamesBound || namesBytes is { } figure && Math.Min(summary.NamesBytes, NamesBound) != figure) return null;
         // The builder's own sync bytes are bounded on read as on save.
         if (!IndexStoreNames.TryReadSync(sync, out var database, out var dataset, out var own) || own.Length > IndexStoreLimits.SyncBytes) return null;
         if (summary.Kind != IndexUnitKind.Resource
@@ -1759,7 +1787,8 @@ internal sealed class IndexStore : IDisposable
             left = withNames ? sum : 0;
             void Pass(long since)
             {
-                var (namesBytes, generation, rowid) = (-1L, -1L, -1L);
+                // From below every integer, so a row with a negative figure is read (and found damaged), never passed over unseen.
+                var (namesBytes, generation, rowid) = (long.MinValue, long.MinValue, long.MinValue);
                 while (true)
                 {
                     token.ThrowIfCancellationRequested();
@@ -1854,7 +1883,8 @@ internal sealed class IndexStore : IDisposable
                 lock (gate) (floor, swapsBefore) = (Math.Min(Db.Counter.Value + 1, writingFrom ?? long.MaxValue), swaps);
                 Pass(since);
                 bool moved;
-                lock (gate) moved = swaps != swapsBefore;
+                // A swap committed and not yet counted moved its row too.
+                lock (gate) moved = swaps != swapsBefore || swapping;
                 if (!moved || pass == ListAgain) break;
                 since = floor;
             }
@@ -1888,12 +1918,14 @@ internal sealed class IndexStore : IDisposable
     /// <summary>A check's hook: called on the listing's thread after each batch, with the batch's number.</summary>
     internal Action<int>? Listed { get; set; }
 
-    /// <summary>A blob column, or null when it is NULL or holds another storage class (the tables are not STRICT).</summary>
-    private static byte[]? Blob(SqliteDataReader row, int column) => row.IsDBNull(column) ? null : row.GetValue(column) as byte[];
+    /// <summary>A blob column, or null when it is NULL or holds another storage class (the tables are not STRICT), which is never
+    /// loaded: its type is the value's storage class, read without its content.</summary>
+    private static byte[]? Blob(SqliteDataReader row, int column) => row.IsDBNull(column) || row.GetFieldType(column) != typeof(byte[]) ? null : (byte[])row.GetValue(column);
 
-    /// <summary>A blob column whose length (SQLite's <c>length()</c>, selected beside it, which reads no content) is at most
+    /// <summary>A blob column whose bytes (SQLite's <c>octet_length()</c>, selected beside it, which reads no content) are at most
     /// <paramref name="most"/>: a longer one is damage and is never loaded, so a damaged or crafted row can't make a read allocate
-    /// past what a legitimate seal holds.</summary>
+    /// past what a legitimate seal holds. Bytes, not <c>length()</c>'s characters, which a text value stops counting at its first
+    /// NUL.</summary>
     private static byte[]? Blob(SqliteDataReader row, int column, int lengthColumn, long most) =>
         row.IsDBNull(column) || row.IsDBNull(lengthColumn) || row.GetInt64(lengthColumn) > most ? null : Blob(row, column);
 
@@ -1930,7 +1962,8 @@ internal sealed class IndexStore : IDisposable
             if (disposed || open is not { Saves: true } || CurrentLocked() is not null) return;
             opened = epochOpened.Task;
         }
-        if (Db.State is not (IndexDbHostState.Waiting or IndexDbHostState.Replacing)) return;
+        // No pre-filter on the host's state: its own open in flight (a configure's, the state still Off until it settles) is waited
+        // for as a replacement is, and the host answers at once when nothing is pending.
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(Db.Lock?.WaitLimit ?? TimeSpan.FromSeconds(15));
         WaitingForStore?.Invoke();

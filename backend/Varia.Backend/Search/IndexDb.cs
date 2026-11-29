@@ -185,6 +185,12 @@ internal sealed class IndexDb : IDisposable
     public string Path => System.IO.Path.Combine(Folder, IndexDbFiles.Database(Number));
     public int PageSize { get; }
     public byte[] StoreId { get; }
+    /// <summary>The file's <c>meta.mode</c> and key check, as it opened: the store takes a database only for the mode and key it
+    /// was opened under (one opened for an earlier configuration is never another's).</summary>
+    public long Mode { get; private init; }
+    public byte[] KeyCheck { get; private init; } = [];
+    /// <summary>The longest key check <c>meta</c> may hold (the store's is a 32-byte HMAC): a longer one is damage, never loaded.</summary>
+    public const int KeyCheckMostBytes = 64;
     public bool Closing => closing;
     /// <summary>The store gave up for the session (a counter reservation failed its retries).</summary>
     public bool GivenUp { get { lock (writeGate) return givenUp; } }
@@ -260,22 +266,26 @@ internal sealed class IndexDb : IDisposable
             }
             Pragmas(writer, IndexDbSql.WriterCacheSize);
             Exec(writer, IndexDbSql.NoAutoCheckpoint);
-            byte[] storeId;
+            byte[] storeId, keyCheck;
+            long mode;
             using (var read = Command(writer, IndexDbSql.ReadMeta))
             using (var row = read.ExecuteReader())
             {
                 if (!row.Read() || row.GetInt64(0) != IndexDbSql.SchemaVersion) { Close(writer); writer = null; return new(null, IndexDbOpenProblem.Incompatible, number, created); }
                 // A store id or key check that is not a blob of its size (a flipped type, a crafted file) is damage: the file is
-                // moved aside once and replaced, rather than failing every open the same way.
-                if (row.GetValue(1) is not byte[] { Length: StoreIdBytes } id || options.KeyCheckFor is not null && row.GetValue(3) is not byte[])
+                // moved aside once and replaced, rather than failing every open the same way. Their bytes are read first, so one
+                // longer than it can be is never loaded.
+                var id = BoundedBlob(row, 1, 5, StoreIdBytes);
+                var check = BoundedBlob(row, 3, 6, KeyCheckMostBytes);
+                if (id is not { Length: StoreIdBytes } || options.KeyCheckFor is not null && check is null)
                 {
                     Close(writer);
                     writer = null;
                     return new(null, IndexDbOpenProblem.Damaged, number, created);
                 }
-                storeId = id;
+                (storeId, keyCheck, mode) = (id, check ?? [], row.GetInt64(2));
                 // Another key or mode: the file is left as it was, and the store starts over in a new one.
-                if (options.KeyCheckFor is { } keyCheckFor && (row.GetInt64(2) != options.Mode || !CryptographicOperations.FixedTimeEquals((byte[])row.GetValue(3), keyCheckFor(storeId))))
+                if (options.KeyCheckFor is { } keyCheckFor && (mode != options.Mode || !CryptographicOperations.FixedTimeEquals(keyCheck, keyCheckFor(storeId))))
                 {
                     Close(writer);
                     writer = null;
@@ -296,7 +306,7 @@ internal sealed class IndexDb : IDisposable
                 }
                 readers.Add(set);
             }
-            var db = made = new IndexDb(folder, number, storeLock, counter, writer, [.. readers], options.PageSize, storeId);
+            var db = made = new IndexDb(folder, number, storeLock, counter, writer, [.. readers], options.PageSize, storeId) { Mode = mode, KeyCheck = keyCheck };
             // The counter becomes the highest of the store's numbers and its own, and that range's ceiling is committed now,
             // so a file made after a Clear never starts below the numbers of units announced to it again.
             var floor = Scalar(writer, IndexDbSql.CounterFloor);
@@ -497,6 +507,11 @@ internal sealed class IndexDb : IDisposable
         using var command = Command(connection, text);
         command.ExecuteNonQuery();
     }
+
+    /// <summary>A blob column whose bytes (SQLite's <c>octet_length()</c>, selected beside it at <paramref name="bytesColumn"/>) are at
+    /// most <paramref name="most"/>, or null: NULL, longer, or another storage class (never loaded then).</summary>
+    private static byte[]? BoundedBlob(SqliteDataReader row, int column, int bytesColumn, long most) =>
+        row.IsDBNull(column) || row.IsDBNull(bytesColumn) || row.GetInt64(bytesColumn) > most || row.GetFieldType(column) != typeof(byte[]) ? null : (byte[])row.GetValue(column);
 
     private static long Scalar(SqliteConnection connection, string text)
     {
