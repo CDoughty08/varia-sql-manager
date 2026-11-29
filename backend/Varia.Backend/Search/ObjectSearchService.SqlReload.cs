@@ -294,7 +294,8 @@ internal sealed partial class ObjectSearchService
     /// is the same and the post-read check matches: the summed hashes of the objects the read holds (kept and read again) are
     /// the committed ones, and so are the raw rows (and, on a selective re-read or with <see cref="WholeLengths"/>, the texts'
     /// lengths) its batch streamed. A change that landed meanwhile, committed or still open (the read sees uncommitted DDL; the
-    /// fingerprint waits on it), or one it saw that was then rolled back, leaves the read held with nothing to compare, so the next
+    /// fingerprint waits on it), or one to the objects or counted rows it saw that was then rolled back (not to named objects, types
+    /// or DDL triggers read without definitions, which nothing counts), leaves the read held with nothing to compare, so the next
     /// build reads the database whole. Held whatever happens. <paramref name="stop"/> is the build's own stop, not the database's
     /// budget: a read already made is never turned into a timeout by the check after it, which has its own budget
     /// (<see cref="FingerprintBudget"/>).</summary>

@@ -107,6 +107,8 @@ internal static class SqlReloadChecks
         version[0] = 9;
         check(SqlListing.From(bytes, 2) is null && SqlListing.From(duplicate, 3) is null && SqlListing.From(version, 3) is null && SqlListing.From(bytes.AsSpan(0, bytes.Length - 1), 3) is null
             && SqlListing.From([], 3) is null, "a listing naming an entry past its table, repeating an id, of another version or cut short is refused");
+        check(SqlListing.BytesFor(SqlListing.MostRows) <= IndexFileLimits.ExtraBytes && SqlListing.BytesFor(SqlListing.MostRows + 1) > IndexFileLimits.ExtraBytes && SqlListing.MostRows > 1_000_000,
+            "a listing holds as many rows as a file's extra bytes fit (" + SqlListing.MostRows + "), and a listing read stops there");
     }
 
     private static Dictionary<int, SqlListingRow> Saved(params SqlListingRow[] rows) => rows.ToDictionary(row => row.Id);

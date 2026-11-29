@@ -210,8 +210,9 @@ internal static class SqlListing
     /// <summary>2: each row's 8-byte <see cref="ObjectSearchSql.ObjectHash"/>.</summary>
     public const byte Version = 2;
     public const int RowBytes = 28;
-    /// <summary>The most rows a listing holds (a file's extra bytes are bounded too, <see cref="IndexFileLimits.ExtraBytes"/>).</summary>
-    public const int MostRows = IndexFileLimits.Objects;
+    /// <summary>The most rows a listing holds: as many as a file's extra bytes (<see cref="IndexFileLimits.ExtraBytes"/>) fit, so a
+    /// listing read is never longer than one a file can save.</summary>
+    public const int MostRows = (IndexFileLimits.ExtraBytes - 5) / RowBytes < IndexFileLimits.Objects ? (IndexFileLimits.ExtraBytes - 5) / RowBytes : IndexFileLimits.Objects;
 
     public static long BytesFor(int rows) => 5 + (long)rows * RowBytes;
 

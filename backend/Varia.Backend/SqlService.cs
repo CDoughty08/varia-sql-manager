@@ -1268,10 +1268,15 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// <summary>Clears the connection's object index pools: an explicit refresh, or a fingerprint whose permissions changed, then
     /// reads on sessions that sign in again, with the login's token as it is now. Busy sessions are discarded when they return. With
     /// <paramref name="database"/> (Azure SQL Database's pools, one per database) only that database's.</summary>
+    private long searchPoolClears;
+    /// <summary>How many times the index's pools of a connected server were cleared (the live checks read it).</summary>
+    internal long SearchPoolClears => Interlocked.Read(ref searchPoolClears);
+
     void IObjectSearchHost.ClearSearchPools(string connectionId, string? database)
     {
         if (!pools.TryGetValue(connectionId, out var used) || !connections.TryGetValue(connectionId, out var text)) return;
         var application = new SqlConnectionStringBuilder(text).ApplicationName;
+        Interlocked.Increment(ref searchPoolClears);
         foreach (var pooled in used.Keys)
         {
             if (!IsSearchPool(pooled, application, database)) continue;
@@ -1331,8 +1336,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         var builder = new SqlConnectionStringBuilder(connectionString) { Pooling = true, CommandTimeout = 30 };
         if (!reconnect) builder.ConnectRetryCount = 0;
         builder.ApplicationName = Program(builder.ApplicationName, suffix);
-        // A pooled session keeps the Windows or Entra groups it signed in with (roles and grants are read again as it enters each
-        // database): the index's are closed when they come back to the pool past 15 minutes, so a group change reaches its reads
+        // A pooled session keeps the Windows or Entra groups it signed in with (roles and grants are read again as it enters another
+        // database, so not on Azure SQL Database or in its own): the index's are closed when they come back to the pool past 15 minutes, so a group change reaches its reads
         // soon after, or at once on an explicit refresh.
         if (suffix == SearchPool) builder.LoadBalanceTimeout = SearchPoolLifetimeSeconds;
         // Server scope (no database) keeps the connection's own database, which a contained user signs in to, until an action

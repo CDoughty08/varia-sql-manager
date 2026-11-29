@@ -29,6 +29,9 @@ internal static class SearchHardeningLiveChecks
         }
         var made = await sql("CREATE DATABASE " + Bracket(database) + ";", "master");
         check(made.Error is null, "the hardening checks create their database: " + made.Error);
+        // Marked as the sweep wants it, so a crashed run's database is dropped by the next run's sweep.
+        var marked = await sql("EXEC sys.sp_addextendedproperty @name = N'" + ScratchDatabase.JobMarker + "', @value = 1;", database);
+        check(marked.Error is null, "the hardening checks mark their database as scratch: " + marked.Error);
         var storeRoot = Directory.CreateTempSubdirectory("varia-index-harden-live-").FullName;
         var storeFolder = Path.Combine(storeRoot, IndexStoreLimits.FolderName);
         var outcomes = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);
@@ -46,7 +49,7 @@ internal static class SearchHardeningLiveChecks
             await Run("CREATE TABLE hd.Parent (id int CONSTRAINT pk_parent PRIMARY KEY); CREATE TABLE hd.Child (id int, pid int CONSTRAINT fk_child REFERENCES hd.Parent (id));", "create a foreign key");
             await Run("CREATE TABLE hd.Prices (id int CONSTRAINT pk_prices PRIMARY KEY, rate int, vf datetime2 GENERATED ALWAYS AS ROW START, vt datetime2 GENERATED ALWAYS AS ROW END,"
                 + " PERIOD FOR SYSTEM_TIME (vf, vt)) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = hd.Prices_History));", "create a temporal table");
-            await Run("CREATE TABLE hd.Person (id int) AS NODE; CREATE TABLE hd.Knows AS EDGE;", "create graph tables");
+            if (major >= 14) await Run("CREATE TABLE hd.Person (id int) AS NODE; CREATE TABLE hd.Knows AS EDGE;", "create graph tables");
             if (major >= 16) await Run("CREATE TABLE hd.Ledgered (id int CONSTRAINT pk_ledgered PRIMARY KEY, v int) WITH (SYSTEM_VERSIONING = ON, LEDGER = ON);", "create a ledger table");
             await Run("ALTER DATABASE CURRENT SET QUERY_STORE = ON;", "turn Query Store on");
             await Run("CREATE PROCEDURE hd.usp_a AS SELECT N'" + marker + "_a' AS v;", "create a procedure");
@@ -96,7 +99,7 @@ internal static class SearchHardeningLiveChecks
             await Session(connectionId);
             check(!unverified.ContainsKey(database) && !unverified.ContainsKey("master") && !unverified.ContainsKey("msdb")
                 && Saved(scope, database) is { PartsLeftOut: false } && Saved(scope, "master") is not null && Saved(scope, "msdb") is not null,
-                "whole reads of a database with heaps, graph" + (major >= 16 ? ", ledger" : "") + " and temporal tables, Query Store, an encrypted module, a plan guide and a DDL trigger,"
+                "whole reads of a database with heaps" + (major >= 14 ? ", graph" : "") + (major >= 16 ? ", ledger" : "") + " and temporal tables, Query Store, an encrypted module, a plan guide and a DDL trigger,"
                 + " and of master and msdb, pass the post-read check and are saved verified (" + string.Join(", ", unverified.Select(pair => (pair.Key == database ? "scratch" : pair.Key) + ": " + pair.Value)) + ")");
             await Session(connectionId);
             check(outcomes.GetValueOrDefault(database) == "unchanged" && outcomes.GetValueOrDefault("master") == "unchanged" && outcomes.GetValueOrDefault("msdb") == "unchanged",
@@ -195,7 +198,12 @@ internal static class SearchHardeningLiveChecks
             check(Reread() == versioned && Names(connectionId, "Prices_History").Count > 0,
                 "a current table read again brings its history table (" + outcomes.GetValueOrDefault(database) + ", " + versioned + " objects)");
 
-            // Permissions: a low-privilege login granted a nested role, then losing it.
+            // Permissions: a low-privilege login granted a nested role, then losing it (a SQL login, so only where the server takes them).
+            var integratedOnly = await sql("SELECT CONVERT(int, SERVERPROPERTY('IsIntegratedSecurityOnly'));", "master");
+            if (integratedOnly.Scalar == "0") await PermissionSteps();
+            else Console.WriteLine("SKIP the hardening checks' permission steps: this server takes Windows authentication only.");
+            async Task PermissionSteps()
+            {
             var created = await sql("CREATE LOGIN " + Bracket(login) + " WITH PASSWORD = " + Quote(password) + ", CHECK_POLICY = OFF;", "master");
             check(created.Error is null, "the hardening checks create a login: " + created.Error);
             await Run("CREATE USER " + Bracket(login) + " FOR LOGIN " + Bracket(login) + "; CREATE ROLE r_inner; CREATE ROLE r_outer; ALTER ROLE r_outer ADD MEMBER " + Bracket(login) + ";"
@@ -215,7 +223,9 @@ internal static class SearchHardeningLiveChecks
             // The next session's reload enters the database again, which reads the login's roles as they are: the permissions digest
             // (its user token) changes, so it reads the database whole.
             var permissions = service.Search.SqlReloads.Permissions;
+            var clears = service.SearchPoolClears;
             await Session(low);
+            check(service.SearchPoolClears == clears + 1, "a reload that finds the permissions changed clears the index's pools once (" + (service.SearchPoolClears - clears) + ")");
             check(service.Search.SqlReloads.Permissions > permissions && outcomes.GetValueOrDefault(database) == "permissions" && Names(low, marker + "_longer").Count == 0,
                 "a session after the role was taken away reads the database whole, without what it no longer sees (" + outcomes.GetValueOrDefault(database) + ")");
             await Session(low);
@@ -225,11 +235,13 @@ internal static class SearchHardeningLiveChecks
             await Run("ALTER ROLE r_inner ADD MEMBER r_outer;", "nest the role again");
             checks.Clear();
             service.Search.MarkSqlStale(low, database);
+            clears = service.SearchPoolClears;
             await service.Search.IndexAsync(new(low, Guid.NewGuid().ToString(), Stale: true), CancellationToken.None);
             await service.Search.Store.Idle();
-            check(checks.GetValueOrDefault(database) == "permissions" && Names(low, marker + "_longer") is ["procedure:hd.usp_text"],
-                "a marked database's check that finds the login's permissions changed reads it whole, with what the login now sees ("
-                + checks.GetValueOrDefault(database) + ")");
+            check(checks.GetValueOrDefault(database) == "permissions" && Names(low, marker + "_longer") is ["procedure:hd.usp_text"] && service.SearchPoolClears == clears + 1,
+                "a marked database's check that finds the login's permissions changed clears the index's pools once and reads it whole, with what the login now sees ("
+                + checks.GetValueOrDefault(database) + ", " + (service.SearchPoolClears - clears) + " clears)");
+            }
 
             // Containment is the database's identity (it fixes the catalog collation).
             var contained = await sql("SELECT CONVERT(int, value_in_use) FROM sys.configurations WHERE name = N'contained database authentication';", "master");
