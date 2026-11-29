@@ -1,5 +1,16 @@
 namespace Varia.Backend.Search;
 
+/// <summary>What <see cref="IndexDbHost.Replace"/> does with the old file once every connection has closed.</summary>
+internal enum IndexDbClose
+{
+    /// <summary>Deleted, with its sidecars (a Clear, a key reset, a mode change, saving off).</summary>
+    Delete,
+    /// <summary>Moved aside as the damaged copy.</summary>
+    MoveAside,
+    /// <summary>Left as it is (no key store: an encrypted file opens again once the key store is back).</summary>
+    Keep
+}
+
 internal enum IndexDbHostState
 {
     /// <summary>Not configured, or shut down.</summary>
@@ -13,6 +24,7 @@ internal enum IndexDbHostState
     Unavailable,
     /// <summary>A store file or the lock file is a link or not a regular file.</summary>
     Refused,
+    /// <summary>A second damaged file this session (the first is moved aside and replaced): store-less until a restart.</summary>
     Damaged,
     Incompatible,
     /// <summary>The store gave up for the session (a counter reservation failed its retries); only a backend restart revives it.</summary>
@@ -42,6 +54,8 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
     private IndexDbLock? opening;
     private ManualResetEventSlim? openDone;
     private (string Folder, IndexDbOptions Options)? pending;
+    private int damages;
+    private bool replacedDamaged;
 
     public IndexCounter Counter => counter;
     public IndexDb? Db { get { lock (gate) return db; } }
@@ -113,9 +127,13 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
             opening = heldLock;
             openDone = new ManualResetEventSlim();
         }
-        IndexDbOpenResult result;
-        try { result = IndexDb.Open(storeFolder, heldLock, counter, storeOptions, WalAnswer); }
-        catch (Exception error) when (error is not OutOfMemoryException) { result = new IndexDbOpenResult(null, IndexDbOpenProblem.Unavailable, 0, false); }
+        return Opening(heldLock, storeFolder, storeOptions);
+    }
+
+    // The open itself, with `opening` already set (by OpenHeld, or by Replace, which keeps it set from the old store's close on).
+    private IndexDbHostState Opening(IndexDbLock heldLock, string storeFolder, IndexDbOptions storeOptions)
+    {
+        var result = OpenReplacing(storeFolder, heldLock, storeOptions);
         IndexDb? openedDb = null, closeDb = null;
         (string Folder, IndexDbOptions Options)? next;
         bool stopped, moved;
@@ -146,6 +164,8 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
             else if (!stopped && !moved && result.Problem != IndexDbOpenProblem.NotHolder)
                 Settle(result.Problem switch
                 {
+                    // A store-less mode's cleanup, done: it lets go below, and the store stays off until a configure opens it.
+                    IndexDbOpenProblem.None => IndexDbHostState.Off,
                     IndexDbOpenProblem.Damaged => IndexDbHostState.Damaged,
                     IndexDbOpenProblem.Incompatible => IndexDbHostState.Incompatible,
                     IndexDbOpenProblem.Refused => IndexDbHostState.Refused,
@@ -184,6 +204,94 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
         if (next is { } again) return Configure(again.Folder, again.Options);
         return State;
     }
+
+    /// <summary>
+    /// One open, and the replacements it may need: a file made under another key or mode, or another schema version, starts over
+    /// in the next number (whose open deletes it); a damaged file is moved aside as the damaged copy and the next number made,
+    /// once a session: a second damaged file gives the store up (<see cref="IndexDbHostState.Damaged"/>, store-less).
+    /// </summary>
+    private IndexDbOpenResult OpenReplacing(string storeFolder, IndexDbLock heldLock, IndexDbOptions storeOptions)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            IndexDbOpenResult result;
+            try { result = IndexDb.Open(storeFolder, heldLock, counter, storeOptions, WalAnswer); }
+            catch (Exception error) when (error is not OutOfMemoryException) { result = new IndexDbOpenResult(null, IndexDbOpenProblem.Unavailable, 0, false); }
+            // A file this open made itself failing is the folder's problem, not a file's: no replacement would do better.
+            if (result.Db is not null || result.Number < 0 || result.Created || attempt >= 2) return result;
+            switch (result.Problem)
+            {
+                case IndexDbOpenProblem.Mismatch or IndexDbOpenProblem.Incompatible:
+                    break;
+                case IndexDbOpenProblem.Damaged:
+                    if (Interlocked.Increment(ref damages) > 1) return result;
+                    lock (gate) replacedDamaged = true;
+                    IndexDbFiles.MoveDamaged(storeFolder, result.Number);
+                    break;
+                default:
+                    return result;
+            }
+            storeOptions = storeOptions with { MinNumber = Math.Max(storeOptions.MinNumber, result.Number + 1) };
+        }
+    }
+
+    /// <summary>
+    /// Replaces the open store under the lock it keeps (a Clear, a key reset, a mode change, a damaged file, or a store-less mode
+    /// that closes it): the old store closes as a shutdown does, its file deleted, moved aside as the damaged copy, or kept, and
+    /// the host then opens with <paramref name="next"/> (a cleanup purpose opens nothing and lets go). A replaced file's successor
+    /// takes the next number. Waits at most the close's limit plus the open; a close past its limit gives the store up (its
+    /// writer may still run). The second damaged file of a session gives it up too. Returns the state after.
+    /// </summary>
+    public IndexDbHostState Replace(IndexDbOptions next, IndexDbClose how)
+    {
+        IndexDb old;
+        IndexDbLock heldLock;
+        string storeFolder;
+        lock (gate)
+        {
+            if (shutDown || db is null || storeLock is null || opening is not null)
+            {
+                // Nothing open to replace: the next open uses these options.
+                if (!shutDown) options = next;
+                return StateLocked();
+            }
+            old = db;
+            db = null;
+            heldLock = storeLock;
+            storeFolder = folder!;
+            opening = heldLock;
+            openDone = new ManualResetEventSlim();
+            if (how != IndexDbClose.Keep) next = next with { MinNumber = Math.Max(next.MinNumber, old.Number + 1) };
+            options = next;
+            state = IndexDbHostState.Waiting;
+            if (opened.Task.IsCompleted) opened = New();
+        }
+        old.DeleteOnClose = how != IndexDbClose.Keep;
+        old.MoveAsideOnClose = how == IndexDbClose.MoveAside;
+        var closed = old.Close();
+        var secondDamage = how == IndexDbClose.MoveAside && Interlocked.Increment(ref damages) > 1;
+        if (!closed || secondDamage)
+        {
+            if (closed) heldLock.Release();
+            ManualResetEventSlim done;
+            lock (gate)
+            {
+                done = openDone!;
+                opening = null;
+                openDone = null;
+                if (!closed && ReferenceEquals(storeLock, heldLock)) storeLock = null;
+                Settle(closed ? IndexDbHostState.Damaged : IndexDbHostState.GivenUp, null);
+            }
+            Volatile.Write(ref cleanupReleased, closed);
+            done.Set();
+            return State;
+        }
+        if (how == IndexDbClose.MoveAside) lock (gate) replacedDamaged = true;
+        return Opening(heldLock, storeFolder, next);
+    }
+
+    /// <summary>Whether a damaged file was moved aside and replaced this session (the status says so).</summary>
+    public bool ReplacedDamaged { get { lock (gate) return replacedDamaged; } }
 
     private IndexDbHostState Settle(IndexDbHostState next, IndexDb? value)
     {

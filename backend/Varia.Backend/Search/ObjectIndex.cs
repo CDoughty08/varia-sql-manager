@@ -163,6 +163,19 @@ internal sealed class DatabaseIndex(string database, ObjectTable table, long byt
     /// marks the dataset stale after it, from any connection of the principal, keeps the read from being saved. MaxValue: not
     /// checked.</summary>
     public long StaleSeen { get; set; } = long.MaxValue;
+    /// <summary>A SQL Server read's number as it began (<see cref="IndexStore.ReadNumber"/>): the store's coordinator compares
+    /// saves by it, the higher wins. 0: taken before the store was configured (or never numbered).</summary>
+    public long Number { get; set; }
+    /// <summary>The slot version of the saved copy this read was built on (a pass 2 on its pass 1, a merge on a loaded copy); -1: none.</summary>
+    public int BuiltOnVersion { get; set; } = -1;
+    /// <summary>The store slot's version this copy is (set when the store saves or loads it); -1: no saved copy.</summary>
+    public int Version { get => VersionCell.Value; set => VersionCell.Value = value; }
+    /// <summary><see cref="Version"/>'s cell, which a read built on this one shares as <see cref="BuiltOn"/>: the version is set
+    /// on the store's writer once this read's save is accepted, which may be after the read built on it was made.</summary>
+    public SavedVersion VersionCell { get; } = new();
+    /// <summary>The cell of the read this one was built on (a BigQuery pass 2 on its pass 1, a merge on the held copy): read when
+    /// the store writes this read's save, so it sees the version its base was saved as by then. Null: <see cref="BuiltOnVersion"/>.</summary>
+    public SavedVersion? BuiltOn { get; set; }
 
     /// <summary>What its lookup arrays (<see cref="TableLookup"/>) hold of the budget: 0 until the first lookup builds them.</summary>
     public long LookupBytes { get { lock (gate) return lookupBytes; } }
@@ -1076,4 +1089,11 @@ internal static class IndexSearch
         var highlightEnd = Math.Clamp(index + shown, highlightStart, to);
         return new(line, index - start + 1, preview, [highlightStart - from, highlightEnd - highlightStart], from > start, to < end, count, cut);
     }
+}
+
+/// <summary>A read's saved slot version, shared with the reads built on it (<see cref="DatabaseIndex.BuiltOn"/>); -1: none.</summary>
+internal sealed class SavedVersion
+{
+    private int value = -1;
+    public int Value { get => Volatile.Read(ref value); set => Volatile.Write(ref this.value, value); }
 }

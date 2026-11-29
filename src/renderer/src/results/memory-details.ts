@@ -176,7 +176,10 @@ const storeStates: Readonly<Record<IndexStoreMode, Pick<IndexStoreLine, 'icon' |
   clearText: { icon: 'unlock', state: 'Not encrypted (your choice in Options)' },
   disabled: { icon: 'circle-slash', state: 'Off in Options' },
   noKeyStore: { icon: 'circle-slash', state: 'Off: this system has no key store' },
-  unavailable: { icon: 'warning', state: 'Unavailable: its folder cannot be used' }
+  unavailable: { icon: 'warning', state: 'Unavailable: its folder cannot be used' },
+  heldElsewhere: { icon: 'warning', state: 'Paused: another Varia process is using it' },
+  damaged: { icon: 'warning', state: 'Off until restart: its file was damaged again' },
+  noEngine: { icon: 'circle-slash', state: 'Off: its database engine did not load on this system (Linux needs glibc 2.34 or later)' }
 }
 export function indexStoreLine(store: IndexStoreStatus): IndexStoreLine {
   const saves = store.mode === 'encrypted' || store.mode === 'clearText'

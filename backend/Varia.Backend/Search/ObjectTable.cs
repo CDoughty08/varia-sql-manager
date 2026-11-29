@@ -107,6 +107,17 @@ internal sealed class ObjectTable
         return new(entries, texts, shapes, dates, details, names, -1, -1);
     }
 
+    /// <summary>A table of parts <see cref="IndexUnitCodec"/> decoded and checked, whose texts are in their tiers' ranges
+    /// (<see cref="TextsTiered"/>): Names' in <c>[0, nameTexts)</c>, those only Children names in <c>[nameTexts, childTextEnd)</c>.</summary>
+    internal static ObjectTable FromParts(ObjectEntry[] entries, object?[] texts, ObjectShapes.Shape[] shapes, Dictionary<int, DateTime>? dates, ObjectDetails? details, int nameTexts,
+        int childTextEnd)
+    {
+        if (nameTexts < 0 || childTextEnd < nameTexts || childTextEnd > texts.Length) throw new ArgumentOutOfRangeException(nameof(nameTexts));
+        var names = 0;
+        while (names < entries.Length && !IndexTiers.IsDetail(entries[names], shapes)) names++;
+        return new(entries, texts, shapes, dates, details, names, nameTexts, childTextEnd);
+    }
+
     /// <summary>The type of the column, parameter or scalar function at <paramref name="at"/>, or null.</summary>
     public TypedDetail? Typed(int at) => details?.Typed(at, texts);
 

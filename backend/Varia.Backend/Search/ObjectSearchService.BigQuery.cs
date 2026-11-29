@@ -1697,6 +1697,8 @@ internal sealed partial class ObjectSearchService
                     {
                         built.SaveWhenHeld = !(state.Stale.TryGetValue((project, dataset), out var mark) && mark != saved.Seen) && !state.StaleProjects.ContainsKey(project);
                         built.StaleSeen = saved.StoreSeen;
+                        // Pass 2 on pass 1 (or pass 1 on a loaded copy): saved over it at the same number when nothing moved between.
+                        if (old is not null) built.BuiltOn = old.VersionCell;
                         // A read that fit only without columns has no details left to read: they would not fit either.
                         built.Sync = new BigQuerySync(saved.Cut, childrenLeftOut ? 0 : saved.Pending, saved.Failed, detailsLeftOut, saved.Listing).ToBytes();
                         state.Index.Put(built);

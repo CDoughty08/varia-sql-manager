@@ -274,6 +274,12 @@ Each unit's table (`ObjectTable`) is laid out by the tiers the saved index will 
   225 bytes on fake BigQuery projects with every name distinct; a date-sharded group adds its prefix and first and last
   shard names (about 490 bytes an object where every table is one). Half of the default 512 MiB limit holds about 1.5M
   SQL Server objects, 1.2M BigQuery objects, or 0.55M date-sharded groups.
+- The store's page size is 16 KiB, measured by `--index-page-size-bench` on Windows with Defender (a 1.67 GiB store of
+  1 MiB sealed blocks with one scope's 125 MiB of child names spread through it): 238 MiB/s written, the child-name
+  scan in 65 to 69 ms, whole-unit block reads at 1.5 GiB/s, and about 240 KiB of WAL for a 500-row `unit_use` batch.
+  4 KiB writes 30% and reads 30% slower; 32 KiB gains 3 to 7%.
+- What one large database read whole charges, measured by `--index-allowance-bench`: the 300,000-object bench
+  database with all 230,001 definitions charges at most 171.7 MiB at the default 512 MiB limit.
 
 ### Limits
 
@@ -306,17 +312,22 @@ index](#reloading-a-bigquery-index)); a SQL Server connection reads a saved data
 server says it is unchanged, or reads again only what changed ([Reloading a SQL Server
 index](#reloading-a-sql-server-index)).
 
-- **What a file is.** One unit of an index: a SQL Server database's read, a server's own objects, SQL Server Agent's
-  objects, a BigQuery dataset's read, or a shared set of system objects. Each is a file of its own
-  (`<32 hex>-<32 hex>.vidx`) in the `SearchIndex` folder of the Varia profile (the user-data directory), written to a
-  temporary file and renamed into place, so a crash or a stop leaves the earlier file or none. The whole index is
-  saved, definitions included, compressed.
-- **Encryption.** Files are AES-256-GCM under a 32-byte key that Varia makes on first use and keeps only in the operating
+- **What is saved.** Units of an index: a SQL Server database's read, a server's own objects, SQL Server Agent's
+  objects, a BigQuery dataset's read, or a shared set of system objects. Every unit is a row of one SQLite database,
+  `index-<n>.db` in the `SearchIndex` folder of the Varia profile (the user-data directory), with its sections (names,
+  the listing, children, definitions) in sealed blocks beside it. A save writes the unit's blocks under a new generation
+  and then makes it current in one statement, so a crash or a stop leaves the earlier generation or none; what a crash
+  leaves of an unfinished one is deleted when the store next opens. The whole index is saved, definitions included,
+  compressed. One backend writes the store at a time, under `SearchIndex/store.lock`.
+- **Platforms.** The store's SQLite engine ships with Varia. On Linux it needs glibc 2.34 or later: on older systems
+  (RHEL and AlmaLinux 8, Debian 11, Ubuntu 20.04) the engine does not load, nothing is saved, and the index line says so.
+- **Encryption.** Every block and every unit's header is AES-256-GCM under keys derived from a 32-byte key that Varia makes on first use and keeps only in the operating
   system's key store form: the key's ciphertext (DPAPI on Windows, the Keychain on macOS, the Secret Service or KWallet
   on Linux) in `search-index-key.json` beside the saved passwords. Only the main process reads it and hands it to the
-  backend in memory; the window never sees the key or the folder. If the key store is reset so the ciphertext no longer
-  opens, or the file no longer parses, that file is set aside, a new key is made, and the files written under the old key
-  are deleted by the sweep. The index line and the Memory panel then say, for the rest of the run, that the saved indexes
+  backend in memory; the window never sees the key or the folder. Each unit's every save takes a new random salt, and a
+  block's position (its unit, generation, section and number) is bound into its seal, so no block can be moved or cut
+  short unnoticed. If the key store is reset so the ciphertext no longer opens, or the file no longer parses, that file
+  is set aside, a new key is made, and the store written under the old key is deleted and started afresh. The index line and the Memory panel then say, for the rest of the run, that the saved indexes
   were reset because their key could no longer be read: a key store that refused to decrypt for a while looks the same,
   since the system does not say why. When the key store no longer opened it, the file set aside
   (`search-index-key.json.invalid-<id>.json`, beside it) can be restored by hand while Varia is closed: delete the new
@@ -330,10 +341,12 @@ index](#reloading-a-sql-server-index)).
   `settings.json` could not be read. **Save index unencrypted when there is no key
   store** opts in to saving in clear text there: the names of your servers' objects and the text of their procedures,
   functions and views are then readable by any program or person that can read your files. Passwords, connection
-  strings and tokens are never part of an index. Turning the option off again, or a key store coming back, deletes the
-  unencrypted files.
-- **Whose file it is.** A file's name and the identity inside it are keyed hashes, never a server's, database's,
-  project's, dataset's, login's or principal's name, so the folder's listing says nothing about your servers.
+  strings and tokens are never part of an index. Unencrypted blocks carry a SHA-256 against damage only. Turning the
+  option off again, or a key store coming back, deletes the unencrypted store; an encrypted store found while there is
+  no key store is kept, for when the key store is back.
+- **Whose unit it is.** A unit's row id and its scope are keyed hashes, never a server's, database's, project's,
+  dataset's, login's or principal's name, so the database's clear columns (how many units, their sizes, their block
+  counts, and when each was saved and used) say nothing about your servers.
   - SQL Server: the server as it names itself (`SERVERPROPERTY('ServerName')`) and the account that signed in (its
     SID, or an Entra account's tenant and object ids). Two connection profiles that reach one server as one login share
     its files; another login, whose view of the catalog is its own, never does. A contained database user, and any
@@ -348,20 +361,21 @@ index](#reloading-a-sql-server-index)).
 
   | Read | Saved |
   |---|---|
-  | A database, the server's objects or Agent's objects, read whole | Yes, replacing the unit's earlier file |
-  | A database kept without its children (`CHILDREN_LEFT_OUT`), or read with definitions off | Yes; the file's header says what it lacks, so it is never taken for a whole read |
+  | A database, the server's objects or Agent's objects, read whole | Yes, replacing the unit's earlier save |
+  | A database kept without its children (`CHILDREN_LEFT_OUT`), or read with definitions off | Yes; the unit's header says what it lacks, so it is never taken for a whole read |
   | A read with definitions left out for memory | Yes, with the count of what was left out |
-  | A read that failed part way (kept because nothing was held before) | No; an earlier file of the unit stays as it is |
-  | A database skipped (`TOO_LARGE`, `TIMEOUT`, an error) | Nothing new; an earlier file stays |
-  | A database the server no longer lists, while its index holds it | Its file is deleted (one not held this session goes by the sweep's age and limit rules) |
-  | A BigQuery dataset after its names are listed (pass 1) | Yes; the file says how many objects' details are still to read |
+  | A read that failed part way (kept because nothing was held before) | No; an earlier save of the unit stays as it is |
+  | A database skipped (`TOO_LARGE`, `TIMEOUT`, an error) | Nothing new; an earlier save stays |
+  | A database the server no longer lists, while its index holds it | Its saved unit is deleted (one not held this session stays saved) |
+  | A BigQuery dataset after its names are listed (pass 1) | Yes; its header says how many objects' details are still to read |
   | The same dataset once its details are read (pass 2) | Yes, in its place; it counts details that failed or were left out for memory, and whether the listing was cut. Each object's own facts say whether its details are whole |
-  | A dataset DDL marked stale | Its file is deleted at once, and saved again by the build that reads it afterwards. A read begun before the DDL is not saved by any connection of the principal, whichever of them ran it and whether or not it indexes the project; DDL that may have touched any dataset of a project does the same for all of them |
-  | A dataset its project no longer lists | Its file is deleted, whether the index holds it or its file was not loaded |
-  | A dataset a listing finds as its file was made, with nothing left to read | Nothing new; the file is marked used |
-  | A project that left what this connection indexes (no longer starred, or filtered) | Its files stay for the principal's other connections |
+  | A dataset DDL marked stale | Its saved unit is deleted at once, and saved again by the build that reads it afterwards. A read begun before the DDL is not saved by any connection of the principal, whichever of them ran it and whether or not it indexes the project; DDL that may have touched any dataset of a project does the same for all of them |
+  | A dataset its project no longer lists | Its saved unit is deleted, whether the index holds it or it was not loaded |
+  | A dataset a listing finds as it was saved, with nothing left to read | Nothing new; the unit is marked used |
+  | A project that left what this connection indexes (no longer starred, or filtered) | Its saved units stay for the principal's other connections |
 
-- **Saving never waits on anything else.** One background thread writes one file at a time at low priority. A unit read
+- **Saving never waits on anything else.** One writer thread writes the store, a unit's blocks in short batches at
+  low priority, so a search or a load never waits behind a large save. A unit read
   again while its save is queued is written once, as the newest read, and a newer read stops an older write of the same
   unit. A disconnect frees the index's memory at once: the write in progress finishes, and what was still queued is not
   written, since the queue never keeps alive what the index memory limit no longer counts (the next build saves it). A
@@ -371,27 +385,36 @@ index](#reloading-a-sql-server-index)).
   (a connection restored at startup may build before the app has told the backend where the saved index lives; saving
   turned on again; a new key) is saved then, without a rebuild.
 - **Bounds.** **Saved index disk limit** (`objectExplorer.search.diskLimitMiB`, 2,048 MiB by default, 64 to 262,144)
-  is the most the folder's index files take; past it the least recently used files are deleted first, and lowering the
-  limit deletes down to it at once. A file not used for 30 days (saved, or later loaded) is deleted whatever the space.
-- **The sweep** only deletes, when the store opens and again while it saves: temporary files a crash left (older than
-  an hour, so another Varia's save in progress is left alone), files unused for 30 days, files that do not open under
-  the current key or format version or whose content is not the unit their name says, then the least recently used
-  until the folder is under its limit. It touches only regular files directly in the `SearchIndex` folder that have
-  the store's own names: any other file there, a directory, a link, or an index file shorter than a file header is
-  neither opened nor deleted, and a file that cannot be deleted (another program holds it) is skipped. Two Varias sharing a
-  profile only ever replace whole files and delete, so neither damages the other's.
+  is the most the store's units take. A save that would pass it is refused: its unit stays whole in memory, and is
+  saved by a later build once there is room. A unit whose names alone would take more than half the largest limit is
+  never saved.
+- **Files in the folder.** Only `index-<n>.db` with its `-wal` and `-shm`, `store.lock`, and `damaged-index.db` (below)
+  are the store's; each is checked to be a regular file, never a link, before it is opened or deleted, and nothing else
+  in the folder is touched. The store opens the highest `n`. Development builds' `.vidx` files are deleted once.
+- **Two Varias on one profile.** Only one backend holds the store. Another (a second Varia, or a restarted backend
+  while its predecessor still closes) waits up to 15 seconds and otherwise runs without saving, trying again every 30
+  seconds; the index line says the saved index is paused meanwhile.
+- **Damage.** A store file that fails its checks at open, or a block that fails authentication while it is read, is
+  moved aside as `damaged-index.db` (replacing an earlier one) and a new store is made; the indexes in memory stay and
+  are saved again. A second damaged file in one session leaves saving off until Varia restarts.
 - **Turning it off.** **Save index between sessions** (`objectExplorer.search.saveIndex`, on by default) off stops
-  saving and deletes every saved index. All three settings apply at once, without a restart.
-- **Clear Saved Search Indexes** (the command palette) deletes every saved file and reports how many. The indexes in
-  memory stay, and their next builds save again. Before the backend has been told where the saved index lives (Varia is
-  waiting for its settings or for the key store), it says so and deletes nothing.
+  saving and deletes the store file, and any store files left behind are deleted again at the next start and when Varia
+  exits. All three settings apply at once, without a restart.
+- **Clear Saved Search Indexes** (the command palette) deletes the store file (rather than its rows, so freed pages keep
+  nothing) and starts an empty one under the next number, reporting how many units it held. The indexes in memory stay,
+  and their next builds save again. A file another program holds open (a scanner, a backup tool) is deleted at the next
+  open instead; the new store is made anyway. Before the backend has been told where the saved index lives (Varia is
+  waiting for its settings or for the key store), or while another Varia holds the store, it says so and deletes nothing.
+  A key reset and a change between encrypted and unencrypted start the store over the same way.
 - **Deletions while nothing is saved.** A database the server stops listing, or BigQuery DDL, while the store does not
-  save (just after start, while the key store has not answered, without a key store) is remembered, and its file
+  save (just after start, while the key store has not answered, without a key store) is remembered, and its unit
   deleted once the store saves again in that session.
-- **Where it shows.** The Memory panel's Search Indexer row has a **Saved on disk** line: the files and their size
-  against the limit, and Encrypted, Not encrypted (your choice in Options), Off in Options, Off: this system has no key
-  store, or Unavailable when the folder cannot be used ([status-bar-memory.md](status-bar-memory.md)), and below it that
-  the saved indexes were reset when a new key was made this run (Encryption, above).
+- **Where it shows.** The Memory panel's Search Indexer row has a **Saved on disk** line: the saved units and their
+  size against the limit, and Encrypted, Not encrypted (your choice in Options), Off in Options, Off: this system has no
+  key store, Unavailable when the folder cannot be used, Paused while another Varia process uses it, Off until restart
+  after a second damaged file, or Off when the database engine did not load (Platforms, above)
+  ([status-bar-memory.md](status-bar-memory.md)), and below it that the saved indexes were reset when a new key was made
+  this run (Encryption, above).
 
 ### Reloading a BigQuery index
 

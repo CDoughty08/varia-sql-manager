@@ -516,7 +516,7 @@ describe('the saved index\'s inputs and what the renderer may see', () => {
     const parsed = memoryEventSchema.parse(event)
     expect(memoryReport(parsed, 3)).toEqual({ feature: 'index', report: { usedBytes: 1, globalBytes: 512 * 1048576, seq: 1, generation: 3, store } })
     expect(memoryReport(memoryEventSchema.parse({ ...event, store: undefined }), 3).report).not.toHaveProperty('store')
-    for (const mode of ['encrypted', 'clearText', 'disabled', 'noKeyStore', 'unavailable']) expect(indexStoreStatusSchema.safeParse({ ...store, mode }).success).toBe(true)
+    for (const mode of ['encrypted', 'clearText', 'disabled', 'noKeyStore', 'unavailable', 'heldElsewhere', 'damaged', 'noEngine']) expect(indexStoreStatusSchema.safeParse({ ...store, mode }).success).toBe(true)
     expect(indexStoreStatusSchema.safeParse({ ...store, keyReset: true }).success).toBe(true)
     for (const keyReset of [false, 'yes']) expect(indexStoreStatusSchema.safeParse({ ...store, keyReset }).success).toBe(false)
     for (const extra of [{ folder: folderPath }, { key: valid.key }, { path: 'x' }, { name: 'Sales' }]) {

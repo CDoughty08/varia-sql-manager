@@ -62,12 +62,16 @@ only when a summary line stops being true.
     its ciphertext or the folder: the page learns only the store's mode and figures (`explorer.index.memory`'s `store`),
     whether a key store exists, and a clear's three counts, each through a strict schema. No usable key store (judged as
     for Remember password) means no key and nothing saved, unless `objectExplorer.search.saveUnencrypted` opts in to
-    clear text; a second value kept in clear (`names`) then only keys the hashes that name files. On disk there is one
-    file per unit (`IndexFile`, AES-256-GCM), named by HMACs of whose unit it is under a key derived from the data key,
-    never by a server's, database's, project's, dataset's, login's or principal's name. The store's sweep only deletes,
-    and only regular files directly in its own folder under its own names (`IndexStoreNames.IsUnit`, `IsTemporary`): a
-    link or reparse point is neither followed nor deleted, the folder itself must be a real directory, and a file that
-    cannot be deleted is skipped as a value. Nothing logs a name, a path or the key.
+    clear text; a second value kept in clear (`names`) then only keys the hashes that name units. On disk there is one
+    SQLite database (`index-<n>.db`, `IndexDb`) under `store.lock`, one row per unit with id and scope HMACs under a
+    key derived from the data key, never a server's, database's, project's, dataset's, login's or principal's name.
+    `IndexStoreKeys` derives the names, header, blocks, filters and key-check subkeys; every header and block is
+    AES-256-GCM under a per-generation salt's keys with a fixed-width nonce and associated data binding store, unit,
+    generation, section, block and length (clear text: a SHA-256 of the same). A key or mode that doesn't match `meta`
+    starts the store over in the next number. The store only opens, deletes or moves aside regular files directly in
+    its own folder under its own names (`IndexDbFiles`): a link or reparse point is neither followed nor deleted, the
+    folder itself must be a real directory, and a file that cannot be deleted is left to the next open as a value.
+    Nothing logs a name, a path or the key.
   - New Login's password lives only in `ObjectDialogService`'s secret slot (`setSecret`, never the snapshot), travels
     only in the sensitive `actions.execute`, reaches SQL only as one parameter in a constant batch, and is scrubbed from
     replies; Script writes `<password>`.
@@ -658,39 +662,45 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   entries first and the texts in their tiers' ranges, so whatever a reader keeps by entry or by name text id (an entry's, a type's, a fact's) before `Build`
   follows `BuiltAt` and `BuiltText` (BigQuery's facts, descriptions and shards do), a text both lower tiers name takes a pool
   reference for each slot, and `IndexTiers.Problem` is the check. Each provider's kinds stay within 64 (`IndexTiers.MaskBits`).
-  `IndexFile` (`IndexFileContainer` for the header, encryption and chunks, `IndexFileUnit` for the content; their doc
-  comments are the layout) saves one unit of the index (a `DatabaseIndex`, or the shared resource set) to a versioned file
-  and loads it back; only the `IndexStore` calls it. Its rules: a file is untrusted, so every length is
+  `IndexUnitCodec` (its doc comment is the layout; `IndexFileUnit`'s accounting and `IndexFileLimits` are shared with it)
+  encodes one unit of the index (a `DatabaseIndex`, or the shared resource set) into the store's sections and blocks
+  (Names, Listing, Children's two ranges, Definitions as stored `PackedText` frames) and decodes it back; only the
+  `IndexStore` calls it. Its rules: a stored block is untrusted, so every length is
   checked against `IndexFileLimits`, whatever a load keeps is charged to the budget before there is anywhere to keep it
   (what it does not charge is bounded by those limits alone), and every reference a search or a lookup follows is checked
   before a table exists (in clear text nothing else vouches for the content); a load takes texts from the `StringPool` and
   charges as the reader that made the unit charges (a new field must be charged the same way, BigQuery's under its
   floors; a BigQuery replacement holds the replaced share whole rather than in the read's two parts, since it charges by
   section rather than by entry, so it fits wherever the read fits); the writer refuses whatever the loader would; every
-  failure is an `IndexFileProblem` value with everything taken given back; a file's keys are its own (HKDF of the caller's key and a per-file salt), so no nonce repeats; it logs nothing. A layout
-  change bumps `IndexFileContainer.Version` and commits that version's files (`Fixtures/IndexFile`, written by the test
-  program's `--write-index-goldens`), which `IndexFileChecks` loads on every run.
-  The `IndexStore` (`IndexStore.cs`, `IndexStoreNames.cs`; the security boundary's bullet has the key, the folder and what
-  the sweep may delete) is that folder of files, configured only by main's `explorer.indexStore.configure`. Its rules:
+  failure is an `IndexFileProblem` value with everything taken given back; it logs nothing. `IndexFile` and its goldens
+  remain only for the helpers the codec's checks share, until T-3a-2 retires them.
+  The `IndexStore` (`IndexStore.cs`, `IndexStoreNames.cs`, `IndexStoreKeys.cs`, over `IndexDbHost`; the security
+  boundary's bullet has the key, the folder and what may be deleted) is that one database, configured only by main's
+  `explorer.indexStore.configure`. A save encodes, writes its blocks under a new generation from the counter in short
+  `Blocks` items, then swaps the row in one statement guarded by `generation IS @expected`, and deletes the old
+  generation's blocks later in batches; the in-memory epoch fences every item, so a Clear, key reset or mode change
+  (which replace the file) abandons writes in flight. One coordinator slot per unit decides what a save may replace
+  (its number against the slot's listing, `applied`, last mark and `droppedAt`; a refused save still moves the slot),
+  and a save past the disk limit is refused with a hint row. Its rules:
   a connection's index tells its `Sink` of every read it holds and of every unit its source no longer has, under the
   index's own gate, so the store hears of a unit's reads in order: a read reaches the index only through
   `ConnectionIndex.Put`, `PutServer`, `PutAgent` or `PutResource`, and a drop says whether the source lost the unit
-  (`Keep`, `KeepWhere(gone: true)`, which delete its file) or it only left what this connection indexes. Whose files a
+  (`Keep`, `KeepWhere(gone: true)`, which delete its row) or it only left what this connection indexes. Whose files a
   connection's are is its `IndexStoreScope`, made only from what the connection established about itself (the server's
   own name and the account's SID or Entra ids, with the connection's database where the catalog is one database's view;
   BigQuery's verified principal alone); a connection without one saves nothing. A read that failed part way, a read its
   builder marks (`SaveWhenHeld`: a BigQuery dataset DDL marked stale while it was being read) and a read the store itself
   loaded are not saved; a read without children or without definitions is saved as such in its header; DDL that marks a
-  BigQuery dataset stale deletes its file and, by the principal's own marks in the store (`IndexStore.MarkStale`,
+  BigQuery dataset stale replaces its row with a mark and, by the principal's own marks in the store (`IndexStore.MarkStale`,
   `DatabaseIndex.StaleSeen`), keeps every connection of the principal from saving a read begun before it. One thread
-  writes, one file at a time, below normal priority, one queue entry per unit, so a save never delays a build, a search or
+  writes, one unit at a time, below normal priority, one queue entry per unit, so a save never delays a build, a search or
   a disconnect (a shared set already saved is marked used by that thread too); a read its index drops, or a shared set its last
   connection releases (`IndexStore.ReleasedResource`), is withdrawn from the queue (`IndexStore.Released`), so the queue never holds memory the index budget has given back; a stop cancels the write, which
-  `IndexFile.Replace` makes all or nothing. When a configuration starts the store saving (the first one, a new key, saving
+  the swap makes all or nothing. When a configuration starts the store saving (the first one, a new key, saving
   turned on again), `IndexStore.Opened` has `ObjectSearchService.SaveHeld` announce what every index holds, so a read held
   before main configured the store is not lost until its next build. What a builder will later compare with its source goes in
   `DatabaseIndex.Sync` (BigQuery's `BigQuerySync`; SQL Server's `SqlSync`, its fingerprint, empty when none was taken), which a listing
-  of saved units reads from the headers alone. A BigQuery connection's first full build loads its principal's saved units
+  of saved units reads from the sealed header rows alone. A BigQuery connection's first full build loads its principal's saved units
   (`ObjectSearchService.LoadSaved`) before any call, each through `IndexStore.Load` (charged as a read, under BigQuery's
   floors) and held only while `IndexStore.Settled` and the connection's own marks say nothing made it stale (no queued
   save or deletion of it, no DDL mark since it was listed); its listings then compare with each unit's facts and the
@@ -707,8 +717,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   limited `IBigQueryIndexSource`, one at a time, paused while a build runs and stopped on `Forget`. A change to a held
   read goes through `ConnectionIndex.Put` like any read, so it is saved.
 - **The saved index's SQLite store** (`IndexDb`, `IndexDbSql`, `IndexDbLock`, `IndexDbHost`, `IndexCounter`; D16 and D18 of
-  docs/index-tiering-plan.md, which the file-per-unit `IndexStore` above moves onto in T-1b; nothing configures it
-  yet). Every statement is a constant of `IndexDbSql` with values only as `@name` parameters, checked by
+  docs/index-tiering-plan.md; the `IndexStore` above is its one caller). `IndexDbHost.Replace` closes the open file
+  under the lock it keeps and deletes it, moves it aside as `damaged-index.db` (once a session; a second damaged file
+  gives the store up), or keeps it, then opens the next number. Every statement is a constant of `IndexDbSql` with values only as `@name` parameters, checked by
   `IndexDbSql.Lint` (no literals, positional or `$`/`:` parameters, comments, `ATTACH`, extensions or several statements
   in one text); a query meant for the partial index `units_scope` repeats `generation IS NOT NULL` as text, and
   `IndexDbChecks` runs `EXPLAIN QUERY PLAN` on each. One backend writes it, under an exclusive OS lock on

@@ -488,7 +488,7 @@ internal sealed partial class ObjectSearchService
             var rows = await ListingAsync(connection, database, perDatabase, selective.Token);
             var plan = SqlReloadPlan.Of(listing, rows);
             if (!plan.Worth(rows.Count)) return "whole";
-            reader = new DatabaseReader(database, Limits, pool, held);
+            reader = new DatabaseReader(database, Limits, pool, held) { Number = Store.ReadNumber() };
             if (!reader.Seed(held, listing, plan.Keeps)) return "whole";
             await using var command = connection.CreateCommand();
             command.CommandTimeout = 0;

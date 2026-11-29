@@ -212,6 +212,10 @@ describe('the saved index in the Memory panel', () => {
     expect(indexStoreLine(store({ mode: 'disabled', files: 0, bytes: 0 }))).toEqual({ mode: 'disabled', icon: 'circle-slash', state: 'Off in Options' })
     expect(indexStoreLine(store({ mode: 'noKeyStore' }))).toEqual({ mode: 'noKeyStore', icon: 'circle-slash', state: 'Off: this system has no key store' })
     expect(indexStoreLine(store({ mode: 'unavailable' }))).toEqual({ mode: 'unavailable', icon: 'warning', state: 'Unavailable: its folder cannot be used' })
+    expect(indexStoreLine(store({ mode: 'heldElsewhere' }))).toEqual({ mode: 'heldElsewhere', icon: 'warning', state: 'Paused: another Varia process is using it' })
+    expect(indexStoreLine(store({ mode: 'damaged' }))).toEqual({ mode: 'damaged', icon: 'warning', state: 'Off until restart: its file was damaged again' })
+    // The store-less reason when the SQLite native did not load (Linux below the glibc floor).
+    expect(indexStoreLine(store({ mode: 'noEngine', files: 0, bytes: 0 }))).toEqual({ mode: 'noEngine', icon: 'circle-slash', state: 'Off: its database engine did not load on this system (Linux needs glibc 2.34 or later)' })
   })
   it('says the saved indexes were reset when their key could no longer be read, while the store is encrypted', () => {
     expect(indexStoreLine(store({ keyReset: true }))).toEqual({ mode: 'encrypted', icon: 'lock', state: 'Encrypted', usage: '1,204 files · 312 MB / 2,048 MB',

@@ -54,7 +54,8 @@ internal static class SearchReloadLiveChecks
             async Task<List<string>> Names(string text) =>
                 [.. service.Search.Search(new(connectionId, Guid.NewGuid().ToString(), text, false, false, false, "all", Database: database), CancellationToken.None).Hits.Select(hit => hit.Object.Kind + ":" + hit.Label)];
             var scope = service.Search.ScopeOf(connectionId, ((IObjectSearchHost)service).Profile(connectionId))!;
-            byte[] FileBytes() => service.Search.Store.Find(scope, IndexUnitKind.Database, database) is { } unit ? File.ReadAllBytes(Path.Combine(storeFolder, unit.Name)) : [];
+            // The unit's generation and sealed header: the same while it is not saved again.
+            byte[] FileBytes() => service.Search.Store.Find(scope, IndexUnitKind.Database, database) is { } unit ? IndexStoreFolder.Row(storeFolder, unit.Name) : [];
 
             service.Search.Forget(connectionId);
             await service.Search.Store.Idle();

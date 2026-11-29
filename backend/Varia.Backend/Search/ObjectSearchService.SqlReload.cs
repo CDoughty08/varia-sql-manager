@@ -108,6 +108,8 @@ internal sealed partial class ObjectSearchService
         // The listing and selective read have a deadline of their own: past it the database is read whole, within its budget.
         using var selective = CancellationTokenSource.CreateLinkedTokenSource(token);
         selective.CancelAfter(SelectiveBudget ?? Limits.DatabaseBudget / 3);
+        // The reload's number as its listing begins; it builds on the loaded copy, whose slot version it carries.
+        var number = Store.ReadNumber();
         try
         {
             var rows = await ListingAsync(connection, database, perDatabase, selective.Token);
@@ -118,7 +120,7 @@ internal sealed partial class ObjectSearchService
                 return Count(ref reloadWhole, database, "whole");
             }
             // No credit from a read that was never held: its charge becomes the reader's own, which the copies below spend first.
-            reader = new DatabaseReader(database, Limits, pool);
+            reader = new DatabaseReader(database, Limits, pool) { Number = number, BuiltOnVersion = loaded.Version };
             reader.Adopt(loaded.Bytes - loaded.Credited);
             if (!reader.Seed(loaded, listing, plan.Keeps))
             {

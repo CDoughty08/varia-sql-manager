@@ -26,6 +26,7 @@ internal static class IndexDbChecks
         await Readers(check);
         await Checkpoints(check);
         await Damage(check);
+        await Replacing(check);
         await Shutdown(check);
         await ServiceShutdown(check);
     }
@@ -174,8 +175,10 @@ internal static class IndexDbChecks
             var plans = new List<string>();
             foreach (var query in IndexDbSql.PartialIndexQueries)
                 plans.Add(await db.ReadAsync(IndexDbPool.Interactive, slice => Plan(slice.Command("EXPLAIN QUERY PLAN " + query))));
-            check(plans.Count > 0 && plans.All(plan => plan.Contains("USING COVERING INDEX units_scope", StringComparison.Ordinal)),
-                "each partial-index query's plan reads only the covering index units_scope: " + string.Join(" | ", plans));
+            // The size query reads the index alone; startup's batches search it in its own order and read each row for its header.
+            check(plans.Count == 3 && plans[0].Contains("USING COVERING INDEX units_scope", StringComparison.Ordinal)
+                && plans.Skip(1).All(plan => plan.StartsWith("SEARCH u USING INDEX units_scope (scope_hmac=? AND (names_bytes,generation)>(?,?))", StringComparison.Ordinal) && !plan.Contains("TEMP B-TREE", StringComparison.Ordinal)),
+                "each partial-index query's plan searches units_scope (the size query reads only it, the batches need no sort): " + string.Join(" | ", plans));
             // The check would catch a query that passes the condition as a parameter: SQLite then can't use the partial index.
             var parameterized = await db.ReadAsync(IndexDbPool.Interactive, slice =>
             {
@@ -864,6 +867,99 @@ internal static class IndexDbChecks
     }
 
     // ---- Shutdown ----
+
+    // ---- The host's replacements (T-1b: Clear, a key reset, a mode change, a damaged file) ----
+
+    private static long Units(IndexDb db) => db.Read(IndexDbPool.Interactive, slice =>
+    {
+        using var command = slice.Command("SELECT COUNT(*) FROM units");
+        return (long)command.ExecuteScalar()!;
+    });
+
+    private static async Task<IndexDbHost> Hosted(Folder folder, IndexDbOptions? options = null)
+    {
+        var host = new IndexDbHost(new IndexCounter());
+        host.Configure(folder.Path, options ?? new IndexDbOptions());
+        if (await host.WaitAsync().WaitAsync(TimeSpan.FromSeconds(20)) is null) throw new InvalidOperationException("open: " + host.State);
+        return host;
+    }
+
+    private static async Task Replacing(Action<bool, string> check)
+    {
+        // Delete: the old file goes with its sidecars, and the next number opens empty.
+        using (var folder = new Folder())
+        {
+            using var host = await Hosted(folder);
+            await InsertUnitAsync(host.Db!, 1, 1, 10);
+            var state = host.Replace(new IndexDbOptions(), IndexDbClose.Delete);
+            check(state == IndexDbHostState.Open && host.Db is { Number: 1 } db && Units(db) == 0 && !folder.Files.Any(name => name.StartsWith("index-0.db", StringComparison.Ordinal))
+                && host.Lock?.Held == true && !host.ReplacedDamaged,
+                "a replace that deletes closes the store under the lock it keeps, deletes its file and sidecars, and opens the next number empty");
+        }
+        // Keep: the same file opens again, as it was.
+        using (var folder = new Folder())
+        {
+            using var host = await Hosted(folder);
+            await InsertUnitAsync(host.Db!, 1, 1, 10);
+            var state = host.Replace(new IndexDbOptions(), IndexDbClose.Keep);
+            check(state == IndexDbHostState.Open && host.Db is { Number: 0 } db && Units(db) == 1, "a replace that keeps the file opens the same file again with what it held");
+        }
+        // Move aside: the file becomes the damaged copy and the next number opens; a second damaged file gives the store up.
+        using (var folder = new Folder())
+        {
+            using var host = await Hosted(folder);
+            await InsertUnitAsync(host.Db!, 1, 1, 10);
+            var state = host.Replace(new IndexDbOptions(), IndexDbClose.MoveAside);
+            check(state == IndexDbHostState.Open && host.Db is { Number: 1 } db && Units(db) == 0 && File.Exists(folder.File(IndexDbFiles.Damaged)) && host.ReplacedDamaged
+                && !File.Exists(folder.File("index-0.db")),
+                "a damaged file is moved aside as the damaged copy and the next number opens");
+            var second = host.Replace(new IndexDbOptions(), IndexDbClose.MoveAside);
+            check(second == IndexDbHostState.Damaged && host.Db is null && File.Exists(folder.File(IndexDbFiles.Damaged)), "a second damaged file in a session gives the store up, store-less");
+            check(host.Replace(new IndexDbOptions(), IndexDbClose.Delete) == IndexDbHostState.Damaged && host.Db is null, "and a later replace has nothing open to replace");
+        }
+        // A damaged file met at open is moved aside once; the next number opens.
+        using (var folder = new Folder())
+        {
+            File.WriteAllBytes(folder.File("index-0.db"), [.. Enumerable.Range(0, 8192).Select(at => (byte)(at * 7))]);
+            using var host = await Hosted(folder);
+            check(host.State == IndexDbHostState.Open && host.Db is { Number: 1 } && File.Exists(folder.File(IndexDbFiles.Damaged)) && host.ReplacedDamaged,
+                "a damaged file met at open is moved aside and the store starts over at the next number");
+            var again = host.Replace(new IndexDbOptions(), IndexDbClose.MoveAside);
+            check(again == IndexDbHostState.Damaged && host.Db is null, "and the session's second damaged file gives the store up");
+        }
+        // A file of another mode (or key) starts over at the next number, whose open deletes it.
+        using (var folder = new Folder())
+        {
+            using (var host = await Hosted(folder, new IndexDbOptions { Mode = IndexDb.ClearTextMode, KeyCheckFor = id => [.. id] }))
+                await InsertUnitAsync(host.Db!, 1, 1, 10);
+            using var other = await Hosted(folder, new IndexDbOptions { Mode = IndexDb.EncryptedMode, KeyCheckFor = id => [.. id] });
+            check(other.Db is { Number: 1 } db && Units(db) == 0 && !File.Exists(folder.File("index-0.db")) && !other.ReplacedDamaged,
+                "a file of another mode is not opened: the store starts over at the next number, and the old file goes");
+        }
+        // A file of another schema version starts over too.
+        using (var folder = new Folder())
+        {
+            using (var host = await Hosted(folder)) { }
+            using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = folder.File("index-0.db"), Pooling = false }.ToString()))
+            {
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = "UPDATE meta SET schema_version = schema_version + 50";
+                command.ExecuteNonQuery();
+            }
+            using var other = await Hosted(folder);
+            check(other.Db is { Number: 1 } && !File.Exists(folder.File("index-0.db")), "a file of another schema version starts over at the next number");
+        }
+        // A cleanup purpose closes the store and lets go: the host is off, with no store file left.
+        using (var folder = new Folder())
+        {
+            using var host = await Hosted(folder);
+            await InsertUnitAsync(host.Db!, 1, 1, 10);
+            var state = host.Replace(new IndexDbOptions { Purpose = IndexDbPurpose.DeleteAll }, IndexDbClose.Delete);
+            check(state == IndexDbHostState.Off && host.Db is null && !folder.Files.Any(name => name.StartsWith("index-", StringComparison.Ordinal)) && host.Lock?.Held != true,
+                "a replace into a store-less mode deletes the file, lets go of the lock and leaves the host off");
+        }
+    }
 
     private static async Task Shutdown(Action<bool, string> check)
     {

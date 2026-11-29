@@ -366,7 +366,7 @@ export const indexMemoryDetailSchema = z.object({
   lastBuildMs: count.optional(), lastSearchMs: count.optional()
 }).strict() satisfies z.ZodType<IndexMemoryDetail>
 export const indexStoreStatusSchema = z.object({
-  mode: z.enum(['encrypted', 'clearText', 'disabled', 'noKeyStore', 'unavailable']), files: count, bytes: count, limitBytes: count, keyReset: z.literal(true).optional()
+  mode: z.enum(['encrypted', 'clearText', 'disabled', 'noKeyStore', 'unavailable', 'heldElsewhere', 'damaged', 'noEngine']), files: count, bytes: count, limitBytes: count, keyReset: z.literal(true).optional()
 }).strict() satisfies z.ZodType<IndexStoreStatus>
 /** Global memory EVENTs (id 0). Each feature has its own sequence. Results shares its sequence with query summaries. Both
  *  carry what they hold (`detail`, the Memory panel's Nerd metrics). */
