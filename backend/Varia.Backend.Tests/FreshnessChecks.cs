@@ -159,7 +159,14 @@ internal static class FreshnessChecks
         Expect("CREATE SERVER AUDIT a TO APPLICATION_LOG", "(server)|Sales", "a server audit is the server's own object");
         Expect("USE OPS; CREATE TABLE t (id int)", "OPS", "an end database spelled otherwise than the USE is the same database", ended: "Ops");
         Expect("USE Ops\nGO\nCREATE TABLE t (id int)\nGO\nUSE Sales", "Ops|Sales", "DDL in a batch after the USE's marks where the script was before it too (a failed USE ends only its batch)");
-        Expect(new string(' ', TsqlChanges.MostChars + 1),"(server)|Ops|Sales", "a script too long to scan marks where it began and ended, and the server's own objects", ended: "Ops");
+        Expect("DROP TABLE go, Ops.dbo.t", "Ops|Sales", "a table named go mid-line is no batch separator");
+        Expect("CREATE TABLE t (id int)\n  go 2 -- twice\nSELECT * FROM Ops.dbo.x", "Sales", "GO with a count and a comment on its own line is one");
+        Expect("IF DB_ID('A') IS NOT NULL USE A ELSE USE B\nCREATE TABLE dbo.t (i int)\nGO\nUSE C\nCREATE TABLE dbo.u (i int)", "A|B|C",
+            "DDL after a USE control flow chose marks each database it may have chosen", ended: "C");
+        Expect("Ops.dbo.usp_deploy @x = 1", "Ops|Sales", "a procedure named first in a batch runs as EXEC would, and marks its database");
+        Expect("SELECT 1\nGO\n[usp_deploy]", "Sales", "a bracketed procedure first in a later batch likewise");
+        Expect("CREATE TABLE t (id int); USE Ops", "Ops", "DDL in a script that began somewhere unknown marks where it ended", started: null, ended: "Ops");
+        Expect(new string(' ', TsqlChanges.MostChars + 1), "(server)|Ops|Sales", "a script too long to scan marks where it began and ended, and the server's own objects", ended: "Ops");
     }
 
     // ---- SQL Server stale marks ----

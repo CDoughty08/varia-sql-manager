@@ -113,7 +113,7 @@ internal static class TsqlChanges
 
     /// <summary>One token: a word (its text), a quoted or bracketed identifier (its name, undoubled), a string (its text when short,
     /// for sp_rename's object type), a number, a dot, a semicolon or another character.</summary>
-    private readonly record struct Token(Kind Kind, string? Text = null, char Char = '\0')
+    private readonly record struct Token(Kind Kind, string? Text = null, char Char = '\0', bool Go = false)
     {
         public bool IsName => Kind is Kind.Word or Kind.Quoted;
         public bool Is(string word) => Kind == Kind.Word && string.Equals(Text, word, StringComparison.OrdinalIgnoreCase);
@@ -130,6 +130,11 @@ internal static class TsqlChanges
         private int batch, useBatch;
         private string? beforeUse;
         private bool switched;
+        // The databases USE switched to since the last change in this batch: a USE that control flow chose (IF … USE A ELSE USE B)
+        // may be any of them, so the next change marks them all.
+        private readonly List<string> usedSince = [];
+        // No token of the lexer's yet on this line (GO counts only as a line's first word).
+        private bool lineStart = true;
         public string? Current = started is { Length: > 0 } ? started : null;
         public IReadOnlyCollection<string> Databases => databases;
 
@@ -141,6 +146,8 @@ internal static class TsqlChanges
             var intoPending = false;
             // sp_rename in this statement: its 'DATABASE' object type renames a database, which is the server's.
             var renaming = false;
+            // No name read yet in this batch: a batch that begins with a procedure's name runs it (an implicit EXEC).
+            var batchStart = true;
             string? previous = null;
             while (true)
             {
@@ -158,9 +165,18 @@ internal static class TsqlChanges
                 var last = parts[^1];
                 var single = parts.Count == 1;
                 var word = single && token.Kind == Kind.Word ? token.Text! : null;
-                if (word is not null && word.Equals("GO", StringComparison.OrdinalIgnoreCase)) { batch++; changing = false; intoPending = false; renaming = false; previous = null; continue; }
+                if (token.Go && single)
+                {
+                    batch++;
+                    usedSince.Clear();
+                    changing = false; intoPending = false; renaming = false; batchStart = true; previous = null;
+                    continue;
+                }
                 if (word is not null && word.Equals("USE", StringComparison.OrdinalIgnoreCase) && Use()) { changing = false; intoPending = false; renaming = false; previous = null; continue; }
                 var change = false;
+                // Ops.dbo.usp_deploy, or [usp_deploy], first in a batch: SQL Server runs it as EXEC would.
+                if (batchStart && (!single || token.Kind == Kind.Quoted)) change = true;
+                batchStart = false;
                 if (intoPending)
                 {
                     // A quoted name after INTO is a permanent table; #temp and @variable are not.
@@ -224,6 +240,7 @@ internal static class TsqlChanges
                 switched = true;
                 useBatch = batch;
                 Current = text;
+                usedSince.Add(text);
             }
             return true;
         }
@@ -266,6 +283,8 @@ internal static class TsqlChanges
         {
             Changes = true;
             Add(Current);
+            foreach (var used in usedSince) Add(used);
+            usedSince.Clear();
             // The USE was in an earlier batch, which a failed USE ends alone: the DDL may have run where the script was before it.
             if (switched && useBatch < batch) Add(beforeUse);
         }
@@ -317,7 +336,12 @@ internal static class TsqlChanges
             while (at < n)
             {
                 var c = sql[at];
-                if (char.IsWhiteSpace(c)) { at++; continue; }
+                if (char.IsWhiteSpace(c))
+                {
+                    if (c == '\n') lineStart = true;
+                    at++;
+                    continue;
+                }
                 if (c == '-' && at + 1 < n && sql[at + 1] == '-')
                 {
                     while (at < n && sql[at] != '\n') at++;
@@ -334,6 +358,8 @@ internal static class TsqlChanges
                     }
                     continue;
                 }
+                var first = lineStart;
+                lineStart = false;
                 if (c is '\'' or '"' or '[')
                 {
                     var close = c == '[' ? ']' : c;
@@ -362,7 +388,7 @@ internal static class TsqlChanges
                 {
                     var start = at;
                     while (at < n && (char.IsLetterOrDigit(sql[at]) || sql[at] is '_' or '@' or '#' or '$')) at++;
-                    return new(Kind.Word, sql[start..at]);
+                    return new(Kind.Word, sql[start..at], Go: first && at - start == 2 && sql.AsSpan(start, 2).Equals("GO", StringComparison.OrdinalIgnoreCase) && GoLine(at));
                 }
                 if (char.IsAsciiDigit(c))
                 {
@@ -390,6 +416,18 @@ internal static class TsqlChanges
                 };
             }
             return new(Kind.End);
+        }
+
+        /// <summary>After a line's first word GO: the rest of the line is only a repeat count, spaces and a line comment, as the
+        /// script splitter reads a batch separator (not GO: as a label, nor GO beside other text).</summary>
+        private bool GoLine(int from)
+        {
+            var n = sql.Length;
+            var i = from;
+            while (i < n && sql[i] is ' ' or '\t') i++;
+            while (i < n && char.IsAsciiDigit(sql[i])) i++;
+            while (i < n && sql[i] is ' ' or '\t' or '\r') i++;
+            return i >= n || sql[i] == '\n' || sql[i] == '-' && i + 1 < n && sql[i + 1] == '-';
         }
     }
 }
