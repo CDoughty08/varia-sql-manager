@@ -1,5 +1,8 @@
 import type { RendererRole } from '../../../shared/commands/catalog'
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
+import { anyPopoutWindowName, dialogWindowKind } from '../../../shared/popouts'
+import { pendingFocusedWindow } from '../core/focus'
+import { windows } from '../core/windows'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { inputOf, type InputTarget } from '../menus/targets'
@@ -16,11 +19,45 @@ const field = (allowed: (input: InputTarget) => boolean) => (args?: CommandArgs)
  * path into the editor, so they run its own commands; Select All in Query Output selects only that view.
  */
 export function editContribution({ commands, documents, menuTargets }: Pick<Workbench, 'commands' | 'documents' | 'menuTargets'>, api: Pick<VariaApi, 'runRole'>): Disposable {
-  const role = (name: RendererRole) => async () => { unwrap(await api.runRole(name)) }
-  const inEditor = (action: string, fallback: RendererRole) => async () => {
-    const editor = documents.activeEditors?.().find(instance => instance.hasTextFocus()) ?? documents.boundEditor
-    if (editor?.hasTextFocus()) editor.trigger('menu', action, null)
-    else await role(fallback)()
+  const editorForArgs = (args?: CommandArgs) => {
+    if (args?.target?.kind !== 'editor') return undefined
+    return documents.editorOf?.(args.target.tabId) ?? documents.boundEditor
+  }
+  const targetWindowOf = (args?: CommandArgs): string | undefined => {
+    const input = inputOf(args)
+    const view = input?.element.ownerDocument?.defaultView
+      ?? editorForArgs(args)?.getContainerDomNode?.()?.ownerDocument?.defaultView
+      ?? pendingFocusedWindow()
+      ?? windows.active()
+    if (!view) return undefined
+    if (typeof window !== 'undefined' && view === window) return 'main'
+    return typeof view.name === 'string' && (anyPopoutWindowName(view.name) || !!dialogWindowKind(view.name)) ? view.name : undefined
+  }
+  const role = (name: RendererRole) => async (args?: CommandArgs) => {
+    const targetWindow = targetWindowOf(args)
+    unwrap(await (targetWindow ? api.runRole(name, undefined, targetWindow) : api.runRole(name)))
+  }
+  const inEditor = (action: string, fallback: RendererRole) => async (args?: CommandArgs) => {
+    if (inputOf(args)) { await role(fallback)(args); return }
+    const targeted = editorForArgs(args)
+    if (targeted) { targeted.focus(); targeted.trigger('menu', action, null); return }
+    const activeDoc = pendingFocusedWindow()?.document ?? windows.activeDocument()
+    const activeElement = activeDoc?.activeElement ?? null
+    const candidates = [...(documents.activeEditors?.() ?? []), ...(documents.boundEditor ? [documents.boundEditor] : [])]
+    const ownsTextInput = (instance: { hasTextFocus(): boolean; getContainerDomNode?(): HTMLElement }) => {
+      const container = instance.getContainerDomNode?.()
+      if (activeDoc && container?.ownerDocument && container.ownerDocument !== activeDoc) return false
+      if (instance.hasTextFocus()) return true
+      // When Main's menubar opened over a popout editor, OS blur cleared Monaco's FocusTracker while activeElement stayed on its edit input.
+      return !!container && !!activeElement && container.contains(activeElement)
+        && typeof (activeElement as Element).matches === 'function'
+        && (activeElement as Element).matches('.native-edit-context, .inputarea')
+    }
+    const editor = candidates.find(ownsTextInput)
+    if (editor) {
+      if (!editor.hasTextFocus()) editor.focus()
+      editor.trigger('menu', action, null)
+    } else await role(fallback)(args)
   }
   const registrations = [
     commands.register('edit.cut', { when: field(input => !input.readOnly && !input.secret && input.hasSelection), run: role('cut') }),
@@ -32,7 +69,7 @@ export function editContribution({ commands, documents, menuTargets }: Pick<Work
       run: async args => {
         const output = inputOf(args) ? undefined : focusedOutput(menuTargets)
         if (output) await commands.run('output.selectAll', { target: output })
-        else await inEditor('editor.action.selectAll', 'selectAll')()
+        else await inEditor('editor.action.selectAll', 'selectAll')(args)
       }
     })
   ]

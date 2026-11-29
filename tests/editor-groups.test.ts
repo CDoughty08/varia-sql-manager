@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDockview, type IContentRenderer, type SerializedDockview } from 'dockview-react'
-import { captureEditorGroups, editorGroupLimits, editorGroupsLayoutSchema, layoutViews, remapEditorGroups, restoreEditorGroups, type EditorGroupsLayout } from '../src/shared/editor-groups'
+import { captureEditorGroups, editorGroupLimits, editorGroupsLayoutSchema, layoutViews, parseWindowGroupId, remapEditorGroups, restoreEditorGroups, windowGroupId, type EditorGroupsLayout } from '../src/shared/editor-groups'
 import { EditorGroupService, type EditorGroupHost, type EditorGroupSnapshot } from '../src/renderer/src/services/editor-groups'
 
 const cleanups: (() => void)[] = []
@@ -440,5 +440,120 @@ describe('the editor group service', () => {
     attached.dispose()
     expect(groups.getSnapshot().groups).toEqual([])
     expect(groups.canSplit('a')).toBe(false)
+  })
+
+  it('qualifies group ids by window and handles multi-window popout operations and guards', () => {
+    expect(windowGroupId(undefined, '1')).toBe('main:1')
+    expect(windowGroupId('win-1', '2')).toBe('win-1:2')
+    expect(parseWindowGroupId('main:1')).toEqual({ localId: '1' })
+    expect(parseWindowGroupId('win-1:2')).toEqual({ windowId: 'win-1', localId: '2' })
+    expect(parseWindowGroupId(':2')).toEqual({ localId: '2' })
+    expect(parseWindowGroupId('bare')).toEqual({ localId: 'bare' })
+
+    const documents = { list: ['a', 'b', 'c', 'd', 'custom'] }
+    const kinds = new Map<string, string>([['a', 'sql'], ['b', 'sql'], ['c', 'sql'], ['d', 'sql'], ['custom', 'tableDesigner']])
+    const docs = {
+      getSnapshot: () => ({ documents: documents.list.map(id => ({ id, kind: kinds.get(id) ?? 'sql' })), activeId: 'a', busy: false }),
+      get: (id: string) => documents.list.includes(id) ? { id, kind: kinds.get(id) ?? 'sql' } : undefined,
+      move: vi.fn(),
+      subscribe: () => () => {}
+    }
+    const groups = new EditorGroupService(docs as never)
+    const host: EditorGroupHost = {
+      move: vi.fn(), focusGroup: vi.fn(), focusTab: vi.fn(), focusedDocument: () => 'a', join: vi.fn(), moveAllToMain: vi.fn(),
+      capture: () => undefined, restore: vi.fn()
+    }
+    groups.attach(host)
+    const multiWindow: EditorGroupSnapshot = {
+      groups: [
+        { id: 'main:1', documents: ['a', 'custom'], active: 'a' },
+        { id: 'win-1:1', windowId: 'win-1', documents: ['b'], active: 'b' },
+        { id: 'win-1:2', windowId: 'win-1', documents: ['c'], active: 'c' },
+        { id: 'win-2:1', windowId: 'win-2', documents: ['d'], active: 'd' }
+      ],
+      activeGroup: 'win-1:1'
+    }
+    groups.update(multiWindow)
+
+    expect(groups.windowOf('a')).toBeUndefined()
+    expect(groups.windowOf('b')).toBe('win-1')
+    expect(groups.isPoppedOut('a')).toBe(false)
+    expect(groups.isPoppedOut('b')).toBe(true)
+    expect(groups.windowCount()).toBe(2)
+    expect(groups.groupsInWindow('win-1').map(group => group.id)).toEqual(['win-1:1', 'win-1:2'])
+
+    // Text documents in Main or multi-tab popouts can pop out; custom documents and sole-tab popouts cannot.
+    expect(groups.canPopOut('a')).toBe(true)
+    expect(groups.canPopOut('custom')).toBe(false)
+    expect(groups.canPopOut('a', { wholeGroup: true })).toBe(false)
+    expect(groups.canPopOut('b')).toBe(true)
+    expect(groups.canPopOut('d')).toBe(false)
+
+    groups.popOut('a')
+    expect(host.move).toHaveBeenLastCalledWith('a', { popOut: true })
+    groups.moveToMainWindow('b')
+    expect(host.move).toHaveBeenLastCalledWith('b', { moveToMain: true })
+    groups.moveToWindow('a', 'win-1', { group: 'win-1:2', position: 'right' })
+    expect(host.move).toHaveBeenLastCalledWith('a', { moveToWindow: 'win-1', group: 'win-1:2', position: 'right' })
+    const callsBeforeCustom = (host.move as ReturnType<typeof vi.fn>).mock.calls.length
+    groups.moveToWindow('custom', 'win-1')
+    groups.moveToMainWindow('a')
+    expect((host.move as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBeforeCustom)
+    groups.moveAllToMainWindow()
+    expect(host.moveAllToMain).toHaveBeenCalledTimes(1)
+
+    // Custom documents never traverse into popout groups via Move to Next/Previous Group.
+    expect(groups.canMoveToGroup('custom', 1)).toBe(true) // splits right in Main (2 tabs in main:1)
+    groups.moveToGroup('custom', 1)
+    expect(host.move).toHaveBeenLastCalledWith('custom', { split: 'right', beside: 'main:1' })
+    // Text documents traverse across windows.
+    groups.moveToGroup('a', 1)
+    expect(host.move).toHaveBeenLastCalledWith('a', { group: 'win-1:1' })
+
+    // Join is scoped to the active window and passes that windowId to host.join.
+    expect(groups.canJoin()).toBe(true) // win-1 has 2 groups
+    groups.join()
+    expect(host.join).toHaveBeenLastCalledWith('win-1')
+    groups.update({ ...multiWindow, activeGroup: 'win-2:1' })
+    expect(groups.canJoin()).toBe(false) // win-2 has 1 group
+    groups.update({ ...multiWindow, activeGroup: 'main:1' })
+    expect(groups.canJoin()).toBe(false) // main has 1 group
+
+    // 64-total-group cap blocks splitting and net-new-group popOut even when per-window group count < 16.
+    const totalCapped = Array.from({ length: editorGroupLimits.maxTotalGroups }, (_, i) => ({
+      id: i === 0 ? 'main:1' : `w${Math.floor(i / 8)}:${i}`,
+      windowId: i === 0 ? undefined : `w${Math.floor(i / 8)}`,
+      documents: i === 0 ? ['a', 'b'] : [`d${i}`],
+      active: i === 0 ? 'a' : `d${i}`
+    }))
+    groups.update({ groups: totalCapped, activeGroup: 'main:1' })
+    expect(groups.canSplit('a')).toBe(false)
+    expect(groups.canPopOut('a')).toBe(false)
+    expect(groups.canPopOut('a', { wholeGroup: true })).toBe(true)
+
+    // Closing the sole tab of a split group in a popout prefers its sibling split in the same popout window.
+    groups.update(multiWindow)
+    expect(groups.successor('b')).toBe('c')
+    expect(groups.successor('c')).toBe('b')
+    // Closing the sole tab of a popout window returns undefined so DocumentsService falls back.
+    expect(groups.successor('d')).toBeUndefined()
+
+    // Per-window split cap: 16 groups in Main do not block splitting inside win-1.
+    const fullMainGroups = Array.from({ length: editorGroupLimits.groups }, (_, i) => ({ id: `main:${i + 1}`, documents: i === 0 ? ['a', 'custom'] : [`m${i}`], active: i === 0 ? 'a' : `m${i}` }))
+    groups.update({ groups: [...fullMainGroups, { id: 'win-1:1', windowId: 'win-1', documents: ['b', 'c'], active: 'b' }], activeGroup: 'win-1:1' })
+    expect(groups.canSplit('a')).toBe(false)
+    expect(groups.canSplit('b')).toBe(true)
+
+    // 16 popout windows hit the cap.
+    const maxedPopouts = Array.from({ length: editorGroupLimits.windows }, (_, i) => ({ id: `w${i}:1`, windowId: `w${i}`, documents: [`d${i}`], active: `d${i}` }))
+    groups.update({ groups: [{ id: 'main:1', documents: ['a'], active: 'a' }, ...maxedPopouts], activeGroup: 'main:1' })
+    expect(groups.canPopOut('a')).toBe(false)
+
+    // withTargetGroup scopes pendingTargetGroup and cleans up on throw.
+    expect(groups.pendingTargetGroup()).toBeUndefined()
+    expect(groups.withTargetGroup('win-1:2', () => groups.pendingTargetGroup())).toBe('win-1:2')
+    expect(groups.pendingTargetGroup()).toBeUndefined()
+    expect(() => groups.withTargetGroup('win-1:2', () => { throw new Error('boom') })).toThrow('boom')
+    expect(groups.pendingTargetGroup()).toBeUndefined()
   })
 })

@@ -6,8 +6,9 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { shapes } from '../tests/fixtures/backend/shapes.mjs'
 import {
-  backendReady, banner, connectDialogWindow, explorerSearchBox, explorerTree, gridCell, movePane, openMenus, outputView, pane, paneTab, part, planCanvas, planViewer,
-  dockPopoutBack, popoutTab, popoutTabs, quickInput, resultGrid, submitConnect, toolbarButton, expectEditorShown
+  backendReady, banner, closeDocumentButton, connectDialogWindow, dockPopoutBack, dockQueryPopoutBack, documentTab, editorGroups, editorGroupSash, editorStatus,
+  expectEditorShown, explorerSearchBox, explorerTree, gridCell, movePane, newQueryInGroupButton, openMenus, outputView, pane, paneTab, part, planCanvas, planViewer,
+  popoutTab, popoutTabs, queryStatus, quickInput, resultGrid, submitConnect, toolbarButton
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
 
@@ -260,96 +261,145 @@ try {
   await expect.poll(windowCount).toBe(1)
   console.log('Popout checks: closing a popout docks its panel back and takes its palette and context menu along, and Move Back docks the panel too.')
 
-  // 5b. Temporary PR 1 check: editable Monaco 0.58.0 (with 500 ms two-part chord + non-duplicated [data-monaco-style])
-  // and multi-group <DockviewReact disableFloatingGroups> inside an about:blank popout.
-  const mainHeadStyles = await page.evaluate(() => ({
-    monaco: document.head.querySelectorAll('style[data-monaco-style="1"]').length,
-    totalStyles: document.head.querySelectorAll('style').length
-  }))
-  expect(mainHeadStyles.monaco).toBeGreaterThan(0)
-  const openedTestPopout = application.waitForEvent('window', { timeout: 30000 })
-  openedTestPopout.catch(() => {})
-  const openedOk = await page.evaluate(() => window.__variaPopoutTest.open(''))
-  expect(openedOk).toBe(true)
-  const testPopout = await openedTestPopout.catch(async error => {
+  // 5b. OS query popout window: Move into New Window from the query tab menu, security boundary, Monaco 0.58.0 editing
+  // + 500 ms two-part chord + F5 execution updating Main Results without stealing focus + Go To Line in the popout
+  // + New Query in popout group + full Dockview Split Right / OS resize / sash drag + Move window back into main window.
+  const openedQueryPopout = application.waitForEvent('window', { timeout: 30000 })
+  openedQueryPopout.catch(() => {})
+  await documentTab(page, 'SQLQuery1.sql').click({ button: 'right' })
+  await expect(openMenus(page)).toBeVisible()
+  await openMenus(page).getByRole('menuitem', { name: 'Move into New Window', exact: true }).click()
+  const queryPopout = await openedQueryPopout.catch(async error => {
     const banners = await banner(page).allTextContents().catch(reason => String(reason))
     const screens = await application.evaluate(({ BrowserWindow, screen }) => ({ windows: BrowserWindow.getAllWindows().map(window => window.getBounds()), workAreas: screen.getAllDisplays().map(display => display.workArea) })).catch(reason => String(reason))
-    console.error('No temporary testMode popout window opened:', JSON.stringify({ banners, screens }))
+    console.error('No OS query popout window opened:', JSON.stringify({ banners, screens }))
     throw error
   })
-  testPopout.setDefaultTimeout(30000)
-  testPopout.on('pageerror', error => failures.push(error.message))
-  await expect(testPopout.locator('.monaco-editor[role="code"]')).toBeVisible()
-  // Security boundary: popout has no preload and no window.varia IPC bridge.
-  expect(await testPopout.evaluate(() => typeof window.varia)).toBe('undefined')
+  queryPopout.setDefaultTimeout(30000)
+  queryPopout.on('pageerror', error => failures.push(error.message))
+  await expect(documentTab(queryPopout, 'SQLQuery1.sql')).toBeVisible()
+  await expect(queryPopout.locator('.monaco-editor[role="code"]')).toBeVisible()
+  await expect(queryStatus(queryPopout)).toBeVisible()
+  await expect(editorStatus(queryPopout)).toBeVisible()
+  await expect(page.getByText('All open queries are in separate windows')).toBeVisible()
+  expect(await windowCount()).toBe(2)
+  // Security boundary: query popout has no preload and no window.varia IPC bridge.
+  expect(await queryPopout.evaluate(() => typeof window.varia)).toBe('undefined')
   // Monaco global stylesheets cloned via onDidRegisterWindow with zero duplicates from preparePopoutDocument.
-  await expect.poll(() => testPopout.evaluate(() => ({
-    monaco: document.head.querySelectorAll('style[data-monaco-style="1"]').length,
-    totalStyles: document.head.querySelectorAll('style').length,
-    sheetsLoaded: [...document.querySelectorAll('link[rel="stylesheet"]')].every(link => !!link.sheet && link.sheet.cssRules.length > 0)
-  }))).toEqual({ monaco: mainHeadStyles.monaco, totalStyles: mainHeadStyles.totalStyles, sheetsLoaded: true })
+  await expect.poll(async () => {
+    const main = await page.evaluate(() => ({
+      monaco: document.head.querySelectorAll('style[data-monaco-style="1"]').length,
+      totalStyles: document.head.querySelectorAll('style').length
+    }))
+    const pop = await queryPopout.evaluate(() => ({
+      monaco: document.head.querySelectorAll('style[data-monaco-style="1"]').length,
+      totalStyles: document.head.querySelectorAll('style').length,
+      sheetsLoaded: [...document.querySelectorAll('link[rel="stylesheet"]')].every(link => !!link.sheet && link.sheet.cssRules.length > 0)
+    }))
+    return main.monaco > 0 && pop.monaco === main.monaco && pop.totalStyles === main.totalStyles && pop.sheetsLoaded
+  }).toBe(true)
 
   // Editable Monaco 0.58.0 + two-part Ctrl+K -> 600 ms -> Ctrl+C chord across _documentHasFocus() timer.
   const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
   const nbsp = String.fromCharCode(160)
-  const popoutEditorText = () => testPopout.locator('.monaco-editor .view-lines').innerText().then(text => text.replaceAll(nbsp, ' ').trim())
-  await testPopout.bringToFront()
-  await testPopout.locator('.monaco-editor .view-lines').click()
-  await expect.poll(() => testPopout.evaluate(() => document.hasFocus())).toBe(true)
-  await testPopout.keyboard.type('SELECT 1')
-  await expect.poll(() => page.evaluate(() => window.__variaPopoutTest.state()?.editorValue)).toBe('SELECT 1')
-  await expect.poll(popoutEditorText).toBe('SELECT 1')
-  await testPopout.keyboard.press(`${mod}+A`)
-  await testPopout.keyboard.press(`${mod}+K`)
-  await testPopout.waitForTimeout(600)
-  await testPopout.keyboard.press(`${mod}+C`)
-  await expect.poll(() => page.evaluate(() => window.__variaPopoutTest.state()?.editorValue)).toBe('--SELECT 1')
-  await expect.poll(popoutEditorText).toBe('--SELECT 1')
+  const popoutEditorText = () => queryPopout.locator('.monaco-editor .view-lines').first().innerText().then(text => text.replaceAll(nbsp, ' ').trim())
+  await queryPopout.bringToFront()
+  await queryPopout.locator('.monaco-editor .view-lines').first().click()
+  await expect.poll(() => queryPopout.evaluate(() => document.hasFocus())).toBe(true)
+  await queryPopout.keyboard.press(`${mod}+A`)
+  await queryPopout.keyboard.insertText('-- varia-fake: sets=W1*5')
+  await expect.poll(popoutEditorText).toBe('-- varia-fake: sets=W1*5')
+  await queryPopout.keyboard.press(`${mod}+A`)
+  await queryPopout.keyboard.press(`${mod}+K`)
+  await queryPopout.waitForTimeout(600)
+  await queryPopout.keyboard.press(`${mod}+C`)
+  await expect.poll(popoutEditorText).toBe('---- varia-fake: sets=W1*5')
+  await queryPopout.keyboard.press(`${mod}+Z`)
+  await expect.poll(popoutEditorText).toBe('-- varia-fake: sets=W1*5')
 
-  // Multi-group <DockviewReact disableFloatingGroups>: split, OS window resize, and sash drag.
-  expect(await page.evaluate(() => window.__variaPopoutTest.split())).toBe(2)
-  await expect(testPopout.locator('.dv-dockview .dv-groupview')).toHaveCount(2)
-  const beforeResize = await page.evaluate(() => window.__variaPopoutTest.state())
-  expect(beforeResize.groupCount).toBe(2)
-  expect(beforeResize.groups.every(group => group.sameWindow)).toBe(true)
+  // F5 from the OS query popout runs the query and updates Main's Results grid without stealing focus from the popout.
+  await page.evaluate(() => {
+    globalThis.__mainFocusCount = 0
+    window.addEventListener('focus', () => { globalThis.__mainFocusCount++ })
+  })
+  await queryPopout.keyboard.press('F5')
+  await expect(gridCell(resultGrid(page), 4, 1)).toHaveText(w1(4)[1])
+  await expect(gridCell(resultGrid(page), 5, 1)).toHaveCount(0)
+  expect(await page.evaluate(() => globalThis.__mainFocusCount)).toBe(0)
+  await expect.poll(() => queryPopout.evaluate(() => document.hasFocus())).toBe(true)
+
+  // Go To Line (Ctrl+G on all platforms, including macOS) opens inside the OS query popout (not Main) and returns focus on Escape.
+  await queryPopout.keyboard.press('Control+G')
+  await expect(queryPopout.getByRole('dialog', { name: 'Go To Line', exact: true })).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Go To Line', exact: true })).toHaveCount(0)
+  await queryPopout.keyboard.press('Escape')
+  await expect(queryPopout.getByRole('dialog', { name: 'Go To Line', exact: true })).toHaveCount(0)
+
+  // Full Dockview inside the OS query popout: New Query in popout group, Split Right, OS resize, and sash drag.
+  await newQueryInGroupButton(editorGroups(queryPopout).first()).click()
+  await expect(documentTab(queryPopout, 'SQLQuery2.sql')).toBeVisible()
+  await documentTab(queryPopout, 'SQLQuery2.sql').click({ button: 'right' })
+  await expect(openMenus(queryPopout)).toBeVisible()
+  await openMenus(queryPopout).getByRole('menuitem', { name: 'Split Right', exact: true }).click()
+  await expect(editorGroups(queryPopout)).toHaveCount(2)
+
+  const groupRects = () => editorGroups(queryPopout).evaluateAll(els => els.map(el => {
+    const rect = el.getBoundingClientRect()
+    return { width: rect.width, height: rect.height }
+  }))
+  // Anchor inside the display workArea at a bounded size well below small Xvfb screens so growing by +120x+60 never clamps.
+  await application.evaluate(({ BrowserWindow, screen }) => {
+    const popout = BrowserWindow.getAllWindows().find(window => window.webContents.getURL() === 'about:blank')
+    const area = screen.getDisplayMatching(popout.getBounds()).workArea
+    popout.setBounds({ x: area.x + 20, y: area.y + 20, width: 680, height: 440 })
+  })
+  await expect.poll(async () => {
+    const dim = await queryPopout.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }))
+    const rects = await groupRects()
+    return dim.w >= 620 && dim.w <= 685 && dim.h >= 360 && dim.h <= 445
+      && rects.length === 2 && Math.abs(rects[0].width + rects[1].width - dim.w) <= 16
+  }).toBe(true)
+  const beforeResize = await groupRects()
+  expect(beforeResize).toHaveLength(2)
   await application.evaluate(({ BrowserWindow }) => {
     const popout = BrowserWindow.getAllWindows().find(window => window.webContents.getURL() === 'about:blank')
     const [width, height] = popout.getSize()
     popout.setSize(width + 120, height + 60)
   })
-  await expect.poll(() => page.evaluate(() => window.__variaPopoutTest.state())).toMatchObject({
-    groupCount: 2
-  })
   await expect.poll(async () => {
-    const current = await page.evaluate(() => window.__variaPopoutTest.state())
-    if (!current || current.groups.length !== 2) return false
-    const totalBefore = beforeResize.groups[0].width + beforeResize.groups[1].width
-    const totalAfter = current.groups[0].width + current.groups[1].width
-    return current.dockview.width > beforeResize.dockview.width
-      && current.dockview.height > beforeResize.dockview.height
-      && totalAfter > totalBefore
-      && current.groups.every((group, index) => group.width > 0 && group.height > beforeResize.groups[index].height)
+    const current = await groupRects()
+    if (current.length !== 2) return false
+    const totalBefore = beforeResize[0].width + beforeResize[1].width
+    const totalAfter = current[0].width + current[1].width
+    return totalAfter > totalBefore && current.every((group, index) => group.width > 0 && group.height > beforeResize[index].height)
   }).toBe(true)
 
-  const sash = testPopout.locator('.dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash:not(.dv-disabled)').first()
+  const sash = editorGroupSash(queryPopout, 'horizontal').first()
   await expect(sash).toBeVisible()
-  const beforeSash = await page.evaluate(() => window.__variaPopoutTest.state())
+  const beforeSash = await groupRects()
   const sashBox = await sash.boundingBox()
   const [sx, sy] = center(sashBox)
-  await testPopout.mouse.move(sx, sy)
-  await testPopout.mouse.down()
-  await testPopout.mouse.move(sx + 1, sy)
-  await testPopout.mouse.move(sx + 60, sy, { steps: 5 })
-  await testPopout.mouse.up()
+  await queryPopout.mouse.move(sx, sy)
+  await queryPopout.mouse.down()
+  await queryPopout.mouse.move(sx + 1, sy)
+  await queryPopout.mouse.move(sx + 60, sy, { steps: 5 })
+  await queryPopout.mouse.up()
   await expect.poll(async () => {
-    const afterSash = await page.evaluate(() => window.__variaPopoutTest.state())
-    return !!afterSash
-      && afterSash.groups[0].width > beforeSash.groups[0].width
-      && afterSash.groups[1].width < beforeSash.groups[1].width
+    const afterSash = await groupRects()
+    return afterSash.length === 2
+      && afterSash[0].width > beforeSash[0].width
+      && afterSash[1].width < beforeSash[1].width
   }).toBe(true)
-  await page.evaluate(() => window.__variaPopoutTest.close())
+
+  // Move window back into main window docks every tab back with text preserved.
+  await dockQueryPopoutBack(queryPopout)
   await expect.poll(windowCount).toBe(1)
-  console.log('Popout checks: editable Monaco 0.58.0 (500 ms chord + single stylesheet clones) and multi-group Dockview split/resize/sash work in an about:blank popout.')
+  await expect(documentTab(page, 'SQLQuery1.sql')).toBeVisible()
+  await expect(documentTab(page, 'SQLQuery2.sql')).toBeVisible()
+  await closeDocumentButton(page, 'SQLQuery2.sql').click()
+  await expect(documentTab(page, 'SQLQuery2.sql')).toHaveCount(0)
+  await expect.poll(() => page.locator('.monaco-editor .view-lines').first().innerText().then(text => text.replaceAll(nbsp, ' ').trim())).toBe('-- varia-fake: sets=W1*5')
+  console.log('Popout checks: OS query popout (menu out, secure no-preload, Monaco chord, F5 without focus steal, Go To Line, Dockview split/resize/sash, and dock back) works.')
 
   // 6. A popout survives a restart: the layout keeps its window, and the next launch opens it again.
   await popsOut(() => movePane(page, 'explorer', 'window'))
@@ -389,7 +439,6 @@ try {
 } finally {
   // After a failure the query is still unsaved: its prompt would hold the close open, so it is answered (Don't Save), and a
   // close that still hangs is cut short rather than waiting out CI's own limit.
-  await page?.evaluate(() => window.__variaPopoutTest?.close()).catch(() => {})
   await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) }).catch(() => {})
   const closed = await within(application.close().then(() => true, () => true), 20000, () => false)
   if (!closed) application.process()?.kill()

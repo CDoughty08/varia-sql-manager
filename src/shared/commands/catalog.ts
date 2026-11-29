@@ -851,6 +851,14 @@ export const commandCatalog = {
     title: 'Decrease Tab Stack Height', category: 'View', keywords: ['tab', 'rows', 'shelf', 'stack'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
     menus: [{ menu: 'documentTab.context', group: '4_stack', order: 2, mnemonic: 't' }]
   },
+  'editor.moveToNewWindow': {
+    title: 'Move Editor into New Window', category: 'View', icon: 'window', keywords: ['popout', 'window', 'undock', 'detach', 'tab', 'float'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
+    menus: [{ menu: 'documentTab.context', group: '5_groups', order: 5, title: 'Move into New Window', mnemonic: 'm' }]
+  },
+  'editor.moveToMainWindow': {
+    title: 'Move Editor Back into Main Window', category: 'View', keywords: ['popout', 'window', 'dock', 'return', 'tab'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
+    menus: [{ menu: 'documentTab.context', group: '5_groups', order: 6, title: 'Move Back into Main Window', mnemonic: 'k', when: 'documentTabPopout' }]
+  },
   // Edit › Advanced › Word Wrap, where SSMS has it.
   'editor.toggleWordWrap': {
     title: 'Toggle Word Wrap', category: 'View', icon: 'word-wrap', toggled: 'editorWordWrap', providers: both,

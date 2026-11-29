@@ -198,7 +198,7 @@ describe('context menu model', () => {
     // The editor menu's Connection submenu is Query › Connection.
     expect(contextCommandIds('editor.context')).toEqual(['edit.cut', 'edit.copy', 'edit.paste', 'query.execute', 'query.cancel', 'query.estimatePlan', 'query.estimateSessionPlan', 'workbench.showCommands', 'connection.connect', 'connection.environment', 'connection.reconnect',
       'query.changeConnection', 'query.disconnect', 'query.disconnectAll', 'edit.insertSnippet', 'edit.surroundWith', 'edit.goToDefinition', 'edit.peekDefinition', 'edit.openPeekTab', 'edit.toggleBrackets', 'edit.commasToFront', 'edit.commasToEnd'])
-    expect(contextCommandIds('documentTab.context')).toEqual(['file.save', 'file.saveAs', 'file.close', 'file.closeOthers', 'file.closeAll', 'file.reopenClosed', 'file.copyPath', 'file.revealInFolder', 'document.moveLeft', 'document.moveRight', 'document.rename', 'editor.splitRight', 'editor.splitDown', 'editor.moveToNextGroup', 'editor.moveToPreviousGroup', 'editor.increaseTabRows', 'editor.decreaseTabRows'])
+    expect(contextCommandIds('documentTab.context')).toEqual(['file.save', 'file.saveAs', 'file.close', 'file.closeOthers', 'file.closeAll', 'file.reopenClosed', 'file.copyPath', 'file.revealInFolder', 'document.moveLeft', 'document.moveRight', 'document.rename', 'editor.splitRight', 'editor.splitDown', 'editor.moveToNextGroup', 'editor.moveToPreviousGroup', 'editor.increaseTabRows', 'editor.decreaseTabRows', 'editor.moveToNewWindow', 'editor.moveToMainWindow'])
     expect(contextCommandIds('dockTab.context')).toEqual(['pane.dockLeft', 'pane.dockRight', 'pane.dockTop', 'pane.dockBottom', 'pane.tabWithExplorer', 'pane.tabWithEditor', 'pane.tabWithResults', 'pane.tabWithMessages', 'pane.tabWithPlan', 'pane.moveToNewWindow', 'pane.moveToMainWindow', 'pane.close', 'window.togglePanelTabs'])
     expect(contextCommandIds('input.context')).toEqual(['edit.undo', 'edit.redo', 'edit.cut', 'edit.copy', 'edit.paste', 'edit.delete', 'edit.selectAll'])
     // Ownership is static: avoid rewalking the whole menu graph for every command in every context menu.
@@ -406,8 +406,8 @@ describe('menu state', () => {
       'bigquery.jobDetails', 'bigquery.refreshJobs', 'bigquery.pauseJobs',
       // Focusing editor groups: keys in editor text and the palette.
       'editor.focusNextGroup', 'editor.focusPreviousGroup',
-      // Tab stack height: the query tab menu and palette equivalent of Control+wheel.
-      'editor.increaseTabRows', 'editor.decreaseTabRows',
+      // Tab stack height and OS query popout windows: the query tab menu and palette.
+      'editor.increaseTabRows', 'editor.decreaseTabRows', 'editor.moveToNewWindow', 'editor.moveToMainWindow',
       // The results toolbar's White space choices, also in the grid's menu.
       'output.showSpaces', 'output.showAllWhitespace',
       // Sorting a grid: its menu and its headers' sort buttons; Sort text by is the results toolbar's and the palette's.

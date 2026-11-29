@@ -17,8 +17,8 @@ import PopoutFrame, { type PopoutCommands } from './popouts/PopoutFrame'
 import { placeHost } from './popouts/place'
 import { PopoutMoves } from './popouts/moves'
 import { paneDrag } from './popouts/drag'
-import { watchModals, windows } from './core/windows'
-import { focusToReturn, returnFocusTo } from './core/focus'
+import { requestFrame } from './core/windows'
+import { focusToReturn, focusWindowOf, returnFocusTo } from './core/focus'
 import { OutputYield } from './output-yield'
 
 interface PaneHosts { hosts: Record<PaneId, HTMLElement>; parking: RefObject<HTMLDivElement | null> }
@@ -387,6 +387,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
     if (!panel.group.api.isVisible) panel.group.api.setVisible(true)
     if (api.hasMaximizedGroup()) api.exitMaximizedGroup()
     if (!panel.api.isActive) panel.api.setActive()
+    if (options?.focus || options?.raise) focusWindowOf(root.current)
     if (options?.focus) focusPane(id)
   }
   /** Moves focus into a pane unless it is already there: to its `data-pane-focus` element (the selected one first), else its first control. */
@@ -400,7 +401,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
       return host.contains(host.ownerDocument.activeElement)
     }
     // A panel that was closed mounts its content on a later frame.
-    if (!attempt()) requestAnimationFrame(() => { attempt() })
+    if (!attempt()) requestFrame(() => { attempt() })
   }
   /** Showing as `publishVisibility` means it: its tab selected in a visible group, not behind another maximized group. */
   function showing(api: DockviewApi, id: PaneId) {
@@ -561,10 +562,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
       places.keep(new Set(popoutsRef.current.map(record => record.id)))
       if (moved) changed()
     }, 1000)
-    // Dialogs over the main window (not dialog windows): one opened from a popout brings the main window to the front, or the popout would
-    // look frozen behind it while the dialog holds the keyboard.
-    const raise = watchModals(document, () => { if (windows.active() !== window) window.focus() })
-    return () => { clearInterval(poll); raise.dispose() }
+    return () => { clearInterval(poll) }
   }, [anyPopout])
   useEffect(() => { if (apiRef.current) syncHeaders(apiRef.current) }, [panelTabs])
   useEffect(() => {

@@ -12,12 +12,13 @@ export function parseLineNumber(text: string, lineCount: number): number | undef
 
 /** SSMS's Go To Line dialog while it is open: the query it is for, that query's line count, and the caret's line. */
 export interface GoToLineRequest { readonly tabId: string; readonly lineCount: number; readonly line: number }
-export interface EditorDialogsState { readonly goToLine?: GoToLineRequest }
+export interface EditorDialogsState { readonly goToLine?: GoToLineRequest; readonly goToLineSeq?: number }
 
 /** The query editor's own dialogs; App mounts each while its state is set. */
 export class EditorDialogs extends SnapshotStore<EditorDialogsState> {
+  private seq = 0
   constructor() { super({}) }
-  openGoToLine(request: GoToLineRequest): void { this.publish({ ...this.getSnapshot(), goToLine: request }) }
+  openGoToLine(request: GoToLineRequest): void { this.publish({ ...this.getSnapshot(), goToLine: request, goToLineSeq: ++this.seq }) }
   closeGoToLine(): void { if (this.getSnapshot().goToLine) this.publish({ ...this.getSnapshot(), goToLine: undefined }) }
   dispose(): void { this.clearListeners() }
 }

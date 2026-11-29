@@ -1,5 +1,8 @@
-import { useState, type KeyboardEvent } from 'react'
+import { useEffect, useState, type KeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { useWorkbench } from '../core/WorkbenchContext'
+import { focusWindowOf, isElement, returnFocusTo } from '../core/focus'
+import { windows } from '../core/windows'
 import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
 import { trapFocus } from '../trap-focus'
@@ -8,19 +11,35 @@ import { maxLineDigits, parseLineNumber, type GoToLineRequest } from './go-to-li
 /**
  * SSMS's Go To Line (Ctrl+G): a line number from 1 to the query's line count, starting at the caret's line. OK moves the
  * caret to the start of that line in the query it was opened for, if that query is still the active one; Cancel and
- * Escape leave it. Focus returns to the editor either way.
+ * Escape leave it. Focus returns to the editor either way. Portals into the active workbench window (Main or OS query
+ * popout) so Ctrl+G in a popped-out editor opens right inside that window.
  */
 export default function GoToLineDialog({ request }: { readonly request: GoToLineRequest }) {
   const { documents, editorDialogs } = useWorkbench()
   const [text, setText] = useState(String(request.line))
-  // Read while rendering, before the field takes focus: the editor's text area and active model.
-  const [returnFocus] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null)
+  const [targetDoc] = useState(() => documents.editorOf(request.tabId)?.getContainerDomNode?.()?.ownerDocument ?? windows.activeDocument() ?? document)
+  // Read while rendering, before the field takes focus: the focused element in the target window's document and active model.
+  const [returnFocus] = useState<HTMLElement | null>(() => {
+    const active = targetDoc.activeElement
+    return isElement(active) && active !== targetDoc.body ? active : null
+  })
   const [expectedModel] = useState(() => documents.activeModel(request.tabId))
   const line = parseLineNumber(text, request.lineCount)
+
+  useEffect(() => {
+    const view = targetDoc.defaultView
+    if (targetDoc !== document && (!targetDoc.body || !view || view.closed)) { editorDialogs.closeGoToLine(); return }
+    focusWindowOf(targetDoc)
+    if (!view || view === window) return
+    const dismiss = () => editorDialogs.closeGoToLine()
+    view.addEventListener('pagehide', dismiss)
+    return () => view.removeEventListener('pagehide', dismiss)
+  }, [targetDoc, editorDialogs])
+
   const close = () => {
     editorDialogs.closeGoToLine()
-    if (returnFocus?.isConnected) returnFocus.focus()
-    else documents.boundEditor?.focus()
+    if (returnFocus?.isConnected && returnFocus.ownerDocument === targetDoc && !targetDoc.defaultView?.closed) returnFocusTo(returnFocus)
+    else documents.focusActive()
   }
   const ok = () => {
     if (line === undefined) return
@@ -31,13 +50,14 @@ export default function GoToLineDialog({ request }: { readonly request: GoToLine
     const lineNumber = Math.min(line, model.getLineCount())
     editor.setPosition({ lineNumber, column: 1 })
     editor.revealLineInCenterIfOutsideViewport(lineNumber)
+    focusWindowOf(editor.getContainerDomNode?.())
     editor.focus()
   }
   const keyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     trapFocus(event)
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() }
   }
-  return <div className="modal-backdrop"><form className="connection-modal go-to-line-dialog" role="dialog" aria-modal="true" aria-labelledby="go-to-line-title" noValidate
+  const dialog = <div className="modal-backdrop"><form className="connection-modal go-to-line-dialog" role="dialog" aria-modal="true" aria-labelledby="go-to-line-title" noValidate
     onSubmit={event => { event.preventDefault(); ok() }} onKeyDown={keyDown}>
     <div className="connection-heading"><h2 id="go-to-line-title">Go To Line</h2><button type="button" className="icon-button" aria-label="Close Go To Line" onClick={close}><Icon name="close" /></button></div>
     <div className="connection-scroll">
@@ -52,4 +72,6 @@ export default function GoToLineDialog({ request }: { readonly request: GoToLine
       <button type="button" onClick={close}>Cancel</button>
     </>} />
   </form></div>
+  if (targetDoc !== document && (!targetDoc.body || targetDoc.defaultView?.closed)) return null
+  return targetDoc !== document && targetDoc.body ? createPortal(dialog, targetDoc.body) : dialog
 }

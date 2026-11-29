@@ -1,7 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import ServerDropLayer, { bindServerDrop } from './ServerDropLayer'
 import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type IDockviewHeaderActionsProps, type IDockviewPanel, type IDockviewPanelHeaderProps, type IDockviewPanelProps, type IWatermarkPanelProps, type SerializedDockview } from 'dockview-react'
-import { captureEditorGroups, editorGroupLimits, restoreEditorGroups, type EditorGroupsLayout, type EditorTabRows } from '../../../shared/editor-groups'
+import { captureEditorGroups, editorGroupLimits, parseWindowGroupId, remapEditorGroups, restoreEditorGroups, windowGroupId, type EditorFloatingGroup, type EditorGroupNode, type EditorGroupsLayout, type EditorTabRows } from '../../../shared/editor-groups'
+import { editorPopoutLimits } from '../../../shared/popouts'
 import { environmentPreset, environmentTag } from '../../../shared/environments'
 import { connectionPresets } from '../../../shared/theme/connection-colors'
 import { queryConnectionPresentation } from '../query-connection'
@@ -11,12 +13,17 @@ import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/Wo
 import type { Workbench } from '../core/workbench'
 import { focusWhenDrawn } from '../core/modal'
 import { nextFrame } from '../core/frame'
+import { focusWindowOf, isElement } from '../core/focus'
+import { observeResize, windowOf, windows } from '../core/windows'
 import { useCommandEnabled, useKeybindingLabel } from '../core/useCommand'
 import { withKey } from '../query-context'
 import { documentInfo, documentKind, isCustomKind, isQueryDocument, isTextDocument, type QueryTab } from '../documents'
 import { DockingGuides } from '../docking-guides'
 import TabShelves from './TabShelves'
 import { createQueryEditor, type QueryEditorInstance } from '../editor/create-editor'
+import { EditorStatusService } from '../services/editor-status'
+import { preparePopoutDocument, type PopoutDocument } from '../popouts/popout-document'
+import QueryPopoutWindow from './QueryPopoutWindow'
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
@@ -56,9 +63,9 @@ import { multiTargetTriggerSummary, resolveMultiTargets } from '../MultiTargetPo
 
 /**
  * The query editor panel's editor groups (docs/editor-groups.md): a Dockview of its own inside the workbench's editor
- * panel, one panel per open document. Each group has its own tab strip and one Monaco editor, which moves into whichever
- * text document the group shows; DocumentService keeps the documents and their models. Tabs drag along a strip, into
- * another group, or onto a group's side to split it (the compass shows where).
+ * panel and inside every OS query popout window, one panel per open document. Each group has its own tab strip and one
+ * Monaco editor, which moves into whichever text document the group shows; DocumentService keeps the documents and their
+ * models. Tabs drag along a strip, into another group, or onto a group's side to split it (the compass shows where).
  */
 
 /** One editor group's Monaco editor and the element it lives in, which moves into the text document the group shows. */
@@ -72,10 +79,43 @@ export interface Area {
   syncStatus(): void
 }
 export const AreaContext = createContext<Area | null>(null)
+export const PaneWindowContext = createContext<{ readonly windowId?: string; readonly status?: EditorStatusService }>({})
 const RestoredContext = createContext(false)
+
+/** An open OS query popout window holding a full Dockview `EditorAreaPane`. */
+export interface QueryPopoutRecord {
+  readonly id: string
+  readonly name: string
+  readonly window: Window
+  readonly root: HTMLElement
+  readonly status: EditorStatusService
+  bounds: { x: number; y: number; width: number; height: number }
+  /** Documents waiting for the popout's `<DockviewReact onReady>` to fire on the next React commit. */
+  pendingInit?: { readonly documents: readonly string[]; readonly active?: string }
+  title(value: string): void
+  dispose(): void
+}
+
+interface PaneRuntime {
+  readonly key: string
+  readonly windowId?: string
+  readonly api: DockviewApi
+  readonly root: HTMLElement
+  readonly parking: HTMLDivElement
+  readonly editors: Map<string, GroupEditor>
+  readonly disposables: { dispose(): void }[]
+  readonly regions: { refresh(): void; dispose(): void }
+  readonly localStatus?: EditorStatusService
+  localStatusBinding?: { editor: QueryEditorInstance['instance']; binding: { dispose(): void } }
+  focusInArea: boolean
+  sortingPins: boolean
+}
 
 const redPresetColor = connectionPresets.find(preset => preset.name === 'red')!.stored
 const purplePresetColor = connectionPresets.find(preset => preset.name === 'purple')!.stored
+const clampSize = (value: number, min: number) => Math.min(editorPopoutLimits.maxSize, Math.max(min, Math.round(Number.isFinite(value) ? value : min)))
+const clampCoordinate = (value: number) => Math.min(32_000, Math.max(-32_000, Math.round(Number.isFinite(value) ? value : 0)))
+const paneKey = (windowId: string | undefined) => windowId || 'main'
 
 const panelOptions = (id: string, title: string) => ({ id, contentComponent: 'document', tabComponent: 'document', title, renderer: 'onlyWhenVisible' as const })
 const addOptions = (id: string, title: string) => ({ id, component: 'document', tabComponent: 'document', title, renderer: 'onlyWhenVisible' as const })
@@ -91,11 +131,19 @@ export function tabTooltip(tab: QueryTab): string {
 Last connected to ${tab.lastServer}` : ''}`
 }
 
-/** The groups in order from Dockview's layout. */
-export function groupsOf(json: SerializedDockview): EditorGroupInfo[] {
+/** The groups in order from Dockview's layout, qualified by `windowId` (`main:<id>` or `<windowId>:<id>`). */
+export function groupsOf(json: SerializedDockview, windowId?: string): EditorGroupInfo[] {
   const groups: EditorGroupInfo[] = []
   type Node = SerializedDockview['grid']['root']
-  const leaf = (data: { id: string; views: string[]; activeView?: string }) => { groups.push({ id: data.id, documents: [...data.views], ...data.activeView ? { active: data.activeView } : {} }) }
+  const leaf = (data: { id: string; views: string[]; activeView?: string }) => {
+    groups.push({
+      id: windowGroupId(windowId, data.id),
+      documents: [...data.views],
+      ...data.activeView ? { active: data.activeView } : {},
+      ...windowId ? { windowId } : {},
+      ...json.activeGroup === data.id ? { activeInWindow: true } : {}
+    })
+  }
   const walk = (node: Node) => { if (node.type === 'leaf') leaf(node.data as { id: string; views: string[]; activeView?: string }); else (node.data as Node[]).forEach(walk) }
   walk(json.grid.root)
   return groups
@@ -104,6 +152,7 @@ export function groupsOf(json: SerializedDockview): EditorGroupInfo[] {
 /** Each panel's own document: a text document shows its group's editor; any other kind renders its own view. */
 function DocumentPanel({ api }: IDockviewPanelProps) {
   const area = useContext(AreaContext)!
+  const { windowId, status } = useContext(PaneWindowContext)
   const { documents, shellOptions } = useWorkbench()
   const kind = useServiceSelector(documents, snapshot => documentKind(snapshot.documents.find(document => document.id === api.id)))
   const multiMode = useServiceSelector(documents, snapshot => snapshot.documents.find(document => document.id === api.id)?.multiMode)
@@ -139,10 +188,13 @@ function DocumentPanel({ api }: IDockviewPanelProps) {
   // A text document keeps its (empty) slot while hidden, so the editor can move in the moment its tab is chosen.
   if (!custom) {
     const plan = kind === 'sqlplan', sql = kind === 'sql'
+    const activatePanel = () => {
+      if (!api.isActive) api.setActive()
+      if (documents.getSnapshot().activeId !== api.id) documents.activate(api.id)
+    }
     if (sql && multiMode === 'cross') {
-      const activatePanel = () => { if (!api.isActive) api.setActive() }
       return <div className="document-view">
-        {visible && !classicToolbar && <QueryBar tabId={api.id} onActivate={activatePanel} />}
+        {visible && (!classicToolbar || !!windowId) && <QueryBar tabId={api.id} status={status} onActivate={activatePanel} />}
         <CrossEngineEditor tabId={api.id} visible={visible} primarySlotRef={slot} onActivate={activatePanel} />
       </div>
     }
@@ -152,7 +204,7 @@ function DocumentPanel({ api }: IDockviewPanelProps) {
       {editor}
     </div>
     if (sql) return <div className="document-view">
-      {visible && !classicToolbar && <QueryBar tabId={api.id} onActivate={() => { if (!api.isActive) api.setActive() }} />}
+      {visible && (!classicToolbar || !!windowId) && <QueryBar tabId={api.id} status={status} onActivate={activatePanel} />}
       {editor}
     </div>
     return editor
@@ -190,6 +242,7 @@ function DocumentPanel({ api }: IDockviewPanelProps) {
 /** A document's tab: its kind, name, environment, read-only, running and unsaved marks, and Close; double-click renames it. */
 export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const workbench = useWorkbench(), id = api.id
+  const { windowId } = useContext(PaneWindowContext)
   const tab = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(document => document.id === id))
   const busy = useServiceSelector(workbench.documents, snapshot => snapshot.busy)
   const query = useServiceSelector(workbench.queries, snapshot => snapshot[id]), running = !!query?.running
@@ -209,7 +262,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   // Selected in its group: the group shows it.
   const [selected, setSelected] = useState(api.isVisible)
   useEffect(() => { setSelected(api.isVisible); const visibility = api.onDidVisibilityChange(event => setSelected(event.isVisible)); return () => visibility.dispose() }, [api])
-  const menuTarget = useMenuTarget<HTMLDivElement>(() => workbench.documents.get(id) ? { kind: 'documentTab', tabId: id } : null)
+  const menuTarget = useMenuTarget<HTMLDivElement>(() => workbench.documents.get(id) ? { kind: 'documentTab', tabId: id, ...windowId ? { popout: true } : {} } : null)
   const ref = useCallback((node: HTMLDivElement | null) => { element.current = node; menuTarget(node) }, [menuTarget])
   // Dockview's tab element is the tab (role, name, selection, roving focus): F2 renames while it has focus, and screen
   // readers hear its environment.
@@ -244,11 +297,12 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const sidText = tab && isQueryDocument(tab) ? String(spid ?? '') : undefined
   useLayoutEffect(() => {
     const host = element.current, boxes = [...host?.querySelectorAll<HTMLElement>('.tab-sid') ?? []]
-    if (!boxes.length) return
+    if (!host || !boxes.length) return
+    const owner = host.ownerDocument, view = windowOf(host)
     const snap = () => {
       for (const box of boxes) {
         if (!box.getClientRects().length) continue
-        const text = document.createRange(), style = getComputedStyle(box)
+        const text = owner.createRange(), style = view.getComputedStyle(box)
         text.selectNodeContents(box)
         const width = text.getBoundingClientRect().width
         if (width > 0) box.style.width = `${Math.ceil(width + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) - 0.01)}px`
@@ -256,18 +310,17 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
     }
     snap()
     let current = true
-    void document.fonts?.ready.then(() => { if (current) snap() })
+    void owner.fonts?.ready.then(() => { if (current) snap() })
     // Shelf layout can resize the slot after the strip's observer runs. Observe the tab's final width and padding.
-    const shown = typeof ResizeObserver === 'function' && host ? new ResizeObserver(snap) : undefined
-    if (host) shown?.observe(host)
-    return () => { current = false; shown?.disconnect() }
+    const shown = observeResize(host, snap)
+    return () => { current = false; shown.dispose() }
   }, [name, sidText, renaming])
   // The close button and the rename box take the pointer for themselves: Dockview would otherwise choose the tab, or
   // start dragging it, on the press.
   useEffect(() => {
     const node = element.current
     if (!node) return
-    const own = (event: PointerEvent) => { if (event.target instanceof Element && event.target.closest('.tab-close, .tab-pin, .tab-rename')) event.stopPropagation() }
+    const own = (event: PointerEvent) => { if (isElement(event.target) && event.target.closest('.tab-close, .tab-pin, .tab-rename')) event.stopPropagation() }
     node.addEventListener('pointerdown', own)
     return () => node.removeEventListener('pointerdown', own)
   }, [])
@@ -295,7 +348,11 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
     data-cross-engine={isCross || undefined}
     data-tab-accent={tabAccent ? '' : undefined}
     style={accentVariable(tabAccent)}
-    onDoubleClick={event => { if (workbench.gestures.matches('documentTabs.rename', event) && !(event.target as Element).closest('.tab-close, .tab-pin')) workbench.tabRename.start(id) }}>
+    onDoubleClick={event => {
+      if (isElement(event.target) && event.target.closest('.tab-close, .tab-pin')) return
+      if (windowId && workbench.gestures.matches('popout.returnToMain', event)) { workbench.editorGroups.moveToMainWindow(id); return }
+      if (workbench.gestures.matches('documentTabs.rename', event)) workbench.tabRename.start(id)
+    }}>
     <div className={renaming ? 'tab-select tab-renaming' : 'tab-select'}>
       <Icon name={tabIcon} className="tab-icon" label={tabIconLabel} />
       <div className="tab-content">
@@ -318,7 +375,11 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
     </div>
     {/* Pinned tabs come first in their group (EditorAreaController.keepPinsFirst); focus stays on the tab as it moves. */}
     {isTextDocument(tab) && <button type="button" className="tab-pin" tabIndex={-1} aria-label={pin} title={pin} disabled={busy || workbench.documents.isFilling(id)}
-      onClick={() => { if (workbench.documents.setPinned(id, !tab.pinned)) focusWhenDrawn(nextFrame, () => document.querySelector<HTMLElement>(`.editor-groups .dv-tab [data-tab-id="${CSS.escape(id)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus(), { preserveUserInput: true }) }}>
+      onClick={() => {
+        if (!workbench.documents.setPinned(id, !tab.pinned)) return
+        const owner = element.current?.ownerDocument ?? document
+        focusWhenDrawn(nextFrame, () => owner.querySelector<HTMLElement>(`.editor-groups .dv-tab [data-tab-id="${CSS.escape(id)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus(), { preserveUserInput: true })
+      }}>
       <Icon name={tab.pinned ? 'pinned' : 'pin'} />
     </button>}
     <button type="button" className="tab-close" tabIndex={-1} aria-label={`Close ${tab.name}`} title={running ? `Close ${tab.name} (its query is executing)` : `Close ${tab.name}`} disabled={busy}
@@ -329,12 +390,14 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
 /** The tab's connection color, for the server drop's swap (styles.css). */
 const accentVariable = (accent: string | undefined): Record<string, string> => accent ? { '--tab-accent': accent } : {}
 
-/** The editor panel's ⋯ menu, in the group whose header is at the editor area's top right. */
+/** The editor panel's ⋯ menu, in the group whose header is at the main editor area's top right. */
 function GroupActions({ group, containerApi }: IDockviewHeaderActionsProps) {
   const { commands } = useWorkbench()
+  const { windowId } = useContext(PaneWindowContext)
   const enabled = useCommandEnabled('file.new'), key = useKeybindingLabel('file.new')
   const [corner, setCorner] = useState(false)
   useEffect(() => {
+    if (windowId) { setCorner(false); return }
     const check = () => {
       const root = group.element.closest('.editor-groups-root')?.getBoundingClientRect(), box = group.element.getBoundingClientRect()
       setCorner(!!root && group.api.location.type === 'grid' && Math.abs(box.top - root.top) < 2 && Math.abs(box.right - root.right) < 2)
@@ -342,44 +405,114 @@ function GroupActions({ group, containerApi }: IDockviewHeaderActionsProps) {
     check()
     const layout = containerApi.onDidLayoutChange(check), location = group.api.onDidLocationChange(check)
     return () => { layout.dispose(); location.dispose() }
-  }, [group, containerApi])
-  return <><TabShelves group={group} /><div className="editor-group-actions">
+  }, [group, containerApi, windowId])
+  return <><TabShelves group={group} windowId={windowId} /><div className="editor-group-actions">
     <button type="button" className="icon-button editor-group-new-query" aria-label="New query in this group" title={withKey('New query', key)} disabled={!enabled}
-      onClick={() => { group.api.setActive(); void commands.execute('file.new', { editorGroup: group.id }, 'toolbar') }}><Icon name="add" /></button>
-    {corner && <PaneMenuButton pane="editor" />}
+      onClick={() => { group.api.setActive(); void commands.execute('file.new', { editorGroup: windowGroupId(windowId, group.id) }, 'toolbar') }}><Icon name="add" /></button>
+    {!windowId && corner && <PaneMenuButton pane="editor" />}
   </div></>
 }
 
 function EmptyEditor({ group }: IWatermarkPanelProps) {
-  const { commands } = useWorkbench(), restored = useContext(RestoredContext)
+  const { commands, documents, editorGroups } = useWorkbench(), restored = useContext(RestoredContext)
+  const { windowId } = useContext(PaneWindowContext)
+  const openCount = useServiceSelector(documents, snapshot => snapshot.documents.length)
   if (!restored) return null
   const newQuery = { label: 'New query', run: () => void commands.execute('file.new', undefined, 'toolbar') }
+  if (!windowId && openCount > 0) {
+    const state = <EmptyState className="workspace-empty" icon="window" title="All open queries are in separate windows"
+      actions={[{ label: 'Move all back into main window', primary: true, run: () => editorGroups.moveAllToMainWindow() }, newQuery]} />
+    return <div className="editor-empty">{!group && <div className="editor-group-actions"><PaneMenuButton pane="editor" /></div>}{state}</div>
+  }
   // With no group there is no header: the editor panel's ⋯ menu stays at the top right; an empty group has its own.
   const state = <EmptyState className="workspace-empty" icon="file-code" title="No open queries" actions={[{ ...newQuery, primary: true }, { label: 'Open SQL file', run: () => void commands.execute('file.open', undefined, 'toolbar') }]} />
-  return <div className="editor-empty">{!group && <div className="editor-group-actions"><PaneMenuButton pane="editor" /></div>}{state}</div>
+  return <div className="editor-empty">{!windowId && !group && <div className="editor-group-actions"><PaneMenuButton pane="editor" /></div>}{state}</div>
 }
 
 const components = { document: DocumentPanel }
 const tabComponents = { document: DocumentTab }
 
-/** The editor area. It stays mounted for the app's lifetime, as the single editor did, and owns its groups' editors. */
-export default function EditorArea() {
+/** Shared Dockview editor surface rendered inside Main Window (`windowId === undefined`) and every OS query window. */
+export function EditorAreaPane({ controller, windowId, localStatus }: {
+  readonly controller: EditorAreaController
+  readonly windowId?: string
+  readonly localStatus?: EditorStatusService
+}) {
   const workbench = useWorkbench()
   const themeType = useServiceSnapshot(workbench.theme).active.type
   const root = useRef<HTMLDivElement>(null)
+  const apiRef = useRef<DockviewApi | null>(null)
   const [restored, setRestored] = useState(false)
   const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null)
-  const [area] = useState(() => new EditorAreaController(workbench))
-  useEffect(() => () => area.dispose(), [area])
-  const onReady = useCallback((event: DockviewReadyEvent) => { area.ready(event.api, root.current!); setRestored(true); setRootElement(root.current) }, [area])
-  return <div className="editor-groups-root" ref={root}>
-    <AreaContext.Provider value={area}><RestoredContext.Provider value={restored}>
+  const [paneVersion, setPaneVersion] = useState(0)
+  const paneContext = useMemo(() => ({ windowId, status: localStatus }), [windowId, localStatus])
+  const paneArea = useMemo<Area>(() => ({
+    mount: (group, slot, id) => controller.mount(windowId, group, slot, id),
+    unmount: (group, slot) => controller.unmount(windowId, group, slot),
+    syncStatus: () => controller.syncStatus()
+  }), [controller, windowId, paneVersion])
+  // Handles React StrictMode remounts where dockview-react's useKeptInstance keeps apiRef alive without re-firing onReady.
+  useEffect(() => {
+    if (apiRef.current && root.current && !controller.hasPane(windowId)) {
+      controller.registerPane(windowId, apiRef.current, root.current, localStatus)
+      setPaneVersion(version => version + 1)
+    }
+    return () => controller.unregisterPane(windowId)
+  }, [controller, windowId, localStatus])
+  const onReady = useCallback((event: DockviewReadyEvent) => {
+    apiRef.current = event.api
+    controller.registerPane(windowId, event.api, root.current!, localStatus)
+    setRestored(true)
+    setRootElement(root.current)
+    setPaneVersion(version => version + 1)
+  }, [controller, windowId, localStatus])
+  const activatePane = useCallback((event: React.FocusEvent) => {
+    // Tab focus (right-click context menu, .tab-close, .tab-pin) is governed by Dockview primary press and chooseFocusedTabs.
+    if (isElement(event.target) && event.target.closest('.dv-tab, .tab-close, .tab-pin, .tab-rename')) return
+    controller.activateWindow(windowId, event.target)
+  }, [controller, windowId])
+  const activateOnPrimaryPress = useCallback((event: React.PointerEvent) => {
+    if (event.button !== 0) return
+    if (isElement(event.target) && event.target.closest('.tab-close, .tab-pin, .tab-rename')) return
+    controller.activateWindow(windowId, event.target)
+  }, [controller, windowId])
+  return <div className="editor-groups-root" ref={root} onPointerDown={activateOnPrimaryPress} onFocus={activatePane}>
+    <PaneWindowContext.Provider value={paneContext}><AreaContext.Provider value={paneArea}><RestoredContext.Provider value={restored}>
       <DockviewReact className="editor-groups-dock" theme={areaThemes[themeType]} components={components} tabComponents={tabComponents} defaultTabComponent={DocumentTab}
         disableTabsOverflowList disableFloatingGroups scrollbars="native"
         rightHeaderActionsComponent={GroupActions} watermarkComponent={EmptyEditor} defaultRenderer="onlyWhenVisible" dndStrategy="pointer" onReady={onReady} />
-    </RestoredContext.Provider></AreaContext.Provider>
+    </RestoredContext.Provider></AreaContext.Provider></PaneWindowContext.Provider>
     <ServerDropLayer root={rootElement} />
   </div>
+}
+
+/** The editor area. It stays mounted for the app's lifetime, owns Main + OS query windows, and portals each popout. */
+export default function EditorArea() {
+  const workbench = useWorkbench()
+  const [controller] = useState(() => new EditorAreaController(workbench))
+  const [popouts, setPopouts] = useState<readonly QueryPopoutRecord[]>([])
+  // Layout effect runs before child EditorAreaPane useEffect on StrictMode remount so attachLifecycle precedes registerPane.
+  useLayoutEffect(() => {
+    controller.attachLifecycle()
+    const unsubscribe = controller.subscribePopouts(setPopouts)
+    const unload = () => controller.setUnloading()
+    window.addEventListener('pagehide', unload)
+    return () => {
+      window.removeEventListener('pagehide', unload)
+      unsubscribe()
+      controller.dispose()
+    }
+  }, [controller])
+  const anyPopout = popouts.length > 0
+  useEffect(() => {
+    if (!anyPopout) return
+    const poll = setInterval(() => controller.pollPopouts(), 1000)
+    return () => clearInterval(poll)
+  }, [anyPopout, controller])
+  return <>
+    <EditorAreaPane controller={controller} />
+    {popouts.map(record => createPortal(<QueryPopoutWindow record={record} controller={controller} />, record.root, record.id))}
+  </>
 }
 
 /** Dockview names each group's region after its shown panel; an editor group showing a custom document would then be a
@@ -396,18 +529,20 @@ function nameGroupRegions(root: HTMLElement): { refresh(): void; dispose(): void
   // Dockview labels a group as its shown tab changes. A group that arrives already labelled (groups a
   // restore rebuilds) is named by `refresh`, which the controller runs on every layout change: watching added nodes
   // would also watch every line Monaco draws.
-  const observer = new MutationObserver(records => { for (const record of records) if (record.target instanceof Element) name(record.target) })
+  const Observer = windowOf(root).MutationObserver ?? MutationObserver
+  const observer = new Observer(records => { for (const record of records) if (isElement(record.target)) name(record.target) })
   observer.observe(root, { subtree: true, attributes: true, attributeFilter: ['aria-label', 'role'] })
   return { refresh, dispose: () => observer.disconnect() }
 }
 
 /** Menus, the palette and dialogs come and go over the editor area: focus there says nothing about where the user is. */
 const transientFocus = '.menu-layer, [role="dialog"], [role="alertdialog"]'
-/** Reports whether each element that takes focus (transient layers aside) is inside the editor area. */
+/** Reports whether each element that takes focus in `root`'s document (transient layers aside) is inside the editor area. */
 function followFocus(root: HTMLElement, report: (inside: boolean) => void): { dispose(): void } {
-  const focused = (event: FocusEvent) => { const target = event.target; if (target instanceof Element && !target.closest(transientFocus)) report(root.contains(target) || !!target.closest('.editor-overflow-widgets')) }
-  document.addEventListener('focusin', focused, true)
-  return { dispose: () => document.removeEventListener('focusin', focused, true) }
+  const doc = root.ownerDocument
+  const focused = (event: FocusEvent) => { const target = event.target; if (isElement(target) && !target.closest(transientFocus)) report(root.contains(target) || !!target.closest('.editor-overflow-widgets')) }
+  doc.addEventListener('focusin', focused, true)
+  return { dispose: () => doc.removeEventListener('focusin', focused, true) }
 }
 
 /**
@@ -422,8 +557,8 @@ function chooseFocusedTabs(root: HTMLElement, choose: (id: string) => void): { d
   const release = () => { pressed = false }
   const focused = (event: FocusEvent) => {
     const target = event.target
-    const from = event.relatedTarget instanceof Element ? event.relatedTarget.closest('.dv-tab') : null
-    const roving = !pressed && target instanceof HTMLElement && target.classList.contains('dv-tab') && !!from && from !== target && from.parentElement === target.parentElement
+    const from = isElement(event.relatedTarget) ? event.relatedTarget.closest('.dv-tab') : null
+    const roving = !pressed && isElement(target) && target.classList.contains('dv-tab') && !!from && from !== target && from.parentElement === target.parentElement
     const id = roving ? target.querySelector('[data-tab-id]')?.getAttribute('data-tab-id') : undefined
     if (id) choose(id)
   }
@@ -442,118 +577,323 @@ function chooseFocusedTabs(root: HTMLElement, choose: (id: string) => void): { d
 }
 
 /**
- * Keeps the editor area's Dockview and DocumentService in step: a document opened anywhere gets a panel in the active
- * group, a closed one loses its panel, and the active document is the active group's shown panel. Dockview's changes
- * (a tab chosen, dragged or split) go back as the active document and the documents' order, group by group.
+ * Coordinates the Main Window editor area and every open OS query popout window with `DocumentService` and
+ * `EditorGroupService`: document-to-window ownership, deterministic new-document routing, asynchronous popout
+ * mount handshakes, cross-window transfers with safe Monaco detachment, and per-window status tracking.
  */
-class EditorAreaController implements Area, EditorGroupHost {
-  private api?: DockviewApi
-  private root?: HTMLElement
-  private readonly editors = new Map<string, GroupEditor>()
-  private readonly parking = document.createElement('div')
-  private disposables: { dispose(): void }[] = []
+export class EditorAreaController implements EditorGroupHost {
+  private readonly panes = new Map<string, PaneRuntime>()
+  /** Document ID -> owning OS query popout window ID (absent means Main Window). */
+  private readonly owners = new Map<string, string>()
+  private popouts: QueryPopoutRecord[] = []
+  private readonly popoutListeners = new Set<(records: readonly QueryPopoutRecord[]) => void>()
+  private readonly workbenchDisposables: { dispose(): void }[] = []
   private reconciling = false
   private restoringLayout = false
+  private unloading = false
   private disposed = false
-  /**
-   * Whether the last element to take focus, menus, the palette and dialogs aside, was in the editor area. Focus on the
-   * body then means the area lost it (a hidden panel took its element), not that the user went elsewhere (a toast closed).
-   */
-  private focusInArea = true
-  private regions?: { refresh(): void }
-  private sortingPins = false
-  private status?: { editor: QueryEditorInstance['instance']; binding: { dispose(): void } }
+  private globalStatus?: { editor: QueryEditorInstance['instance']; binding: { dispose(): void } }
+
   constructor(private readonly workbench: Workbench) {}
 
-  ready(api: DockviewApi, root: HTMLElement): void {
-    this.api = api
-    this.root = root
+  /** Subscribes to workbench documents (re-entrant for React StrictMode remounts). */
+  attachLifecycle(): void {
+    this.disposed = false
+    this.unloading = false
+    if (this.workbenchDisposables.length) return
+    this.workbenchDisposables.push(
+      { dispose: this.workbench.documents.subscribe(() => this.reconcile()) },
+      this.workbench.documents.useTextFocus(id => this.focusText(id))
+    )
+  }
+
+  subscribePopouts(listener: (records: readonly QueryPopoutRecord[]) => void): () => void {
+    this.popoutListeners.add(listener)
+    listener([...this.popouts])
+    return () => { this.popoutListeners.delete(listener) }
+  }
+  private emitPopouts(): void {
+    const snapshot = [...this.popouts]
+    for (const listener of this.popoutListeners) listener(snapshot)
+  }
+  setUnloading(): void { this.unloading = true }
+
+  /** The owning window ID (`undefined` for Main Window). */
+  private ownerOf(docId: string): string | undefined { return this.owners.get(docId) }
+  private paneFor(windowId: string | undefined): PaneRuntime | undefined { return this.panes.get(paneKey(windowId)) }
+  hasPane(windowId: string | undefined): boolean { return this.panes.has(paneKey(windowId)) }
+  private popoutById(windowId: string | undefined): QueryPopoutRecord | undefined { return windowId ? this.popouts.find(record => record.id === windowId) : undefined }
+  private totalGroupCount(): number {
+    let total = 0
+    for (const pane of this.panes.values()) total += pane.api.groups.length
+    return total
+  }
+
+  /** Activates `windowId`'s clicked/focused group (or its active panel) in `DocumentService`. */
+  activateWindow(windowId: string | undefined, target?: EventTarget | null): void {
+    if (this.disposed || this.reconciling) return
+    const pane = this.paneFor(windowId)
+    if (pane && isElement(target)) {
+      const group = pane.api.groups.find(item => item.element.contains(target))
+      if (group && group !== pane.api.activeGroup && group.activePanel) group.api.setActive()
+    }
+    const activePanelId = pane?.api.activePanel?.id ?? this.popoutById(windowId)?.pendingInit?.active
+    if (!activePanelId) return
+    const changed = this.workbench.documents.getSnapshot().activeId !== activePanelId
+    if (changed) {
+      this.publish(activePanelId)
+      this.workbench.documents.activate(activePanelId)
+    }
+    this.followStatus()
+    if (changed) this.publish()
+  }
+
+  registerPane(windowId: string | undefined, api: DockviewApi, root: HTMLElement, localStatus?: EditorStatusService): void {
+    if (this.disposed || (windowId && !this.popoutById(windowId))) return
+    const key = paneKey(windowId)
+    this.unregisterPane(windowId)
+    const parking = root.ownerDocument.createElement('div')
+    const { documents, editorGroups } = this.workbench
     const newQuery = (event: MouseEvent) => {
       const target = event.target
-      if (!(target instanceof Element) || !target.closest('.dv-tabs-and-actions-container') || target.closest('.dv-tab, button, a, input, [role="menu"], [role="listbox"]') || !this.workbench.gestures.matches('documentTabs.newQuery', event)) return
+      if (!isElement(target) || !target.closest('.dv-tabs-and-actions-container') || target.closest('.dv-tab, button, a, input, [role="menu"], [role="listbox"]') || !this.workbench.gestures.matches('documentTabs.newQuery', event)) return
       const group = api.groups.find(group => group.element.contains(target))
       if (!group) return
       group.api.setActive()
-      void this.workbench.commands.execute('file.new', { editorGroup: group.id }, 'toolbar')
+      void this.workbench.commands.execute('file.new', { editorGroup: windowGroupId(windowId, group.id) }, 'toolbar')
     }
     root.addEventListener('dblclick', newQuery)
-    const { documents, editorGroups } = this.workbench
+    const view = root.ownerDocument.defaultView
+    // Popout windows hold only query editors, so Alt+Tabbing or clicking their OS title bar activates their active query.
+    // Main Window also hosts Results, Object Explorer and Menubar, so clicking Main must NOT switch activeId away from a popout.
+    const onWindowFocus = () => {
+      if (this.disposed || this.reconciling) return
+      if (windowId) this.activateWindow(windowId)
+    }
+    if (windowId) view?.addEventListener('focus', onWindowFocus)
     const guides = new DockingGuides(api, root, error => this.workbench.commands.reportError(error instanceof Error ? error.message : 'The editor could not move.'))
     api.updateOptions({ dropPositionResolver: guides })
-    this.disposables.push(guides, { dispose: () => root.removeEventListener('dblclick', newQuery) },
-      api.onDidActivePanelChange(event => { if (!this.reconciling && event.panel && documents.getSnapshot().activeId !== event.panel.id) documents.activate(event.panel.id); this.followStatus() }),
-      api.onDidLayoutChange(() => { this.keepPinsFirst(); this.publish() }),
-      api.onDidRemoveGroup(group => { this.dropEditor(group.id); if (!this.restoringLayout) editorGroups.forgetTabRows(group.id) }),
-      // A group past the cap (a drop that would split once more) goes back: its documents join the active group.
-      api.onDidAddGroup(group => { if (api.groups.length > editorGroupLimits.groups) queueMicrotask(() => this.mergeInto(group)) }),
-      { dispose: documents.subscribe(() => this.reconcile()) },
-      documents.useTextFocus(id => this.focusText(id)),
-      editorGroups.attach(this),
-      this.regions = nameGroupRegions(root),
-      followFocus(root, inside => { this.focusInArea = inside; if (!inside) documents.dropPendingFocus() }),
+    const regions = nameGroupRegions(root)
+    const pane: PaneRuntime = { key, windowId, api, root, parking, editors: new Map(), disposables: [], regions, localStatus, focusInArea: true, sortingPins: false }
+    pane.disposables.push(
+      guides,
+      regions,
+      { dispose: () => root.removeEventListener('dblclick', newQuery) },
+      { dispose: () => { if (windowId) view?.removeEventListener('focus', onWindowFocus) } },
+      api.onDidActivePanelChange(event => {
+        if (!this.reconciling && event.panel && documents.getSnapshot().activeId !== event.panel.id) {
+          this.publish(event.panel.id)
+          documents.activate(event.panel.id)
+        }
+        this.followStatus()
+        if (!this.reconciling) this.publish()
+      }),
+      api.onDidLayoutChange(() => { if (this.reconciling) return; this.keepPinsFirst(pane); this.publish() }),
+      api.onDidRemoveGroup(group => {
+        this.dropEditor(pane, group.id)
+        if (!this.restoringLayout) editorGroups.forgetTabRows(windowGroupId(windowId, group.id))
+      }),
+      // A group past the per-window or total cap (a drop that would split once more) goes back: its documents join the active group.
+      api.onDidAddGroup(group => {
+        if (api.groups.length > editorGroupLimits.groups || this.totalGroupCount() > editorGroupLimits.maxTotalGroups) {
+          queueMicrotask(() => this.mergeInto(pane, group))
+        }
+      }),
+      followFocus(root, inside => {
+        pane.focusInArea = inside
+        if (inside) for (const other of this.panes.values()) if (other !== pane) other.focusInArea = false
+        if (!inside) documents.dropPendingFocus()
+      }),
       chooseFocusedTabs(root, id => { if (documents.getSnapshot().activeId !== id) api.getPanel(id)?.api.setActive() }),
       bindServerDrop(root, this.workbench.serverDrop, {
         insertHeld: event => this.workbench.gestures.matches('explorer.dropServerName', event),
         activateGroupOf: element => api.groups.find(group => group.element.contains(element))?.api.setActive(),
+        openInGroupOf: (element, run) => {
+          const group = api.groups.find(item => item.element.contains(element))
+          if (!group) { run(); return }
+          group.api.setActive()
+          editorGroups.withTargetGroup(windowGroupId(windowId, group.id), run)
+          focusWindowOf(root)
+        },
         reportError: error => this.workbench.commands.reportError(error instanceof Error ? error.message : 'The query could not move to that server.')
-      }))
+      })
+    )
+    this.panes.set(key, pane)
+    // Attach to EditorGroupService only once Main Window's Dockview is mounted so queued hot-exit restores apply cleanly.
+    if (!windowId) pane.disposables.push(editorGroups.attach(this))
+    const record = this.popoutById(windowId)
+    if (record?.pendingInit) {
+      const init = record.pendingInit
+      record.pendingInit = undefined
+      const docs = documents.getSnapshot().documents
+      const byId = new Map(docs.map(doc => [doc.id, doc]))
+      this.reconciling = true
+      try {
+        for (const docId of init.documents) {
+          const doc = byId.get(docId)
+          if (!doc || this.ownerOf(docId) !== windowId || api.getPanel(docId)) continue
+          this.addToPane(pane, docId, doc.name, docId !== init.active)
+        }
+        if (init.active && api.getPanel(init.active)) api.getPanel(init.active)?.api.setActive()
+      } finally { this.reconciling = false }
+      this.keepPinsFirst(pane)
+    }
     this.reconcile()
     this.publish()
+    this.followStatus()
+    if (windowId) {
+      const activeId = documents.getSnapshot().activeId
+      if (activeId && this.ownerOf(activeId) === windowId) {
+        focusWindowOf(root)
+        this.focusLater(root.ownerDocument)
+      }
+    }
   }
 
-  /** Brings the panels in line with the documents: names, new and closed documents, and the active one. */
+  unregisterPane(windowId: string | undefined): void {
+    const key = paneKey(windowId)
+    const pane = this.panes.get(key)
+    if (!pane) return
+    this.panes.delete(key)
+    pane.disposables.forEach(item => item.dispose())
+    pane.disposables.length = 0
+    pane.localStatusBinding?.binding.dispose()
+    pane.localStatusBinding = undefined
+    for (const editor of pane.editors.values()) editor.dispose()
+    pane.editors.clear()
+  }
+
+  /** Chooses the owning window and optional local group for a newly created document (`reconcile()`). */
+  private routeNewDocument(doc: QueryTab): { readonly windowId?: string; readonly localGroupId?: string } {
+    if (isCustomKind(documentKind(doc))) return {}
+    const target = this.workbench.editorGroups.pendingTargetGroup()
+    if (target) {
+      const parsed = parseWindowGroupId(target)
+      if (!parsed.windowId || this.popoutById(parsed.windowId)) return parsed
+    }
+    const activeWin = windows.active()
+    const popout = activeWin ? this.popouts.find(record => record.window === activeWin && !record.window.closed) : undefined
+    return popout ? { windowId: popout.id } : {}
+  }
+
+  /** Brings every open pane's panels in line with `DocumentService`: new/closed documents, titles, and active tab. */
   private reconcile(): void {
-    const api = this.api
-    if (!api || this.disposed || this.reconciling) return
+    if (this.disposed || this.reconciling) return
+    const mainPane = this.paneFor(undefined)
+    if (!mainPane) return
     const { documents: list, activeId } = this.workbench.documents.getSnapshot()
     const open = new Set(list.map(document => document.id))
-    // A tab closed while it had focus (Delete) hands focus to the tab that shows next, so the keyboard stays in the strip.
-    const focusedTab = document.activeElement?.closest('.dv-tab')?.querySelector('[data-tab-id]')?.getAttribute('data-tab-id')
-    const tabFocusLeaves = !!focusedTab && !open.has(focusedTab)
+    const focused = this.focusedDocument()
+    const tabFocusLeaves = !!focused && !open.has(focused)
+    let customOpenedFromPopout = false
+
+    // Forget ownership for closed documents and assign ownership for brand-new documents.
+    for (const [docId, winId] of [...this.owners]) {
+      if (!open.has(docId) || !this.popoutById(winId)) this.owners.delete(docId)
+    }
+    const pendingGroupByDoc = new Map<string, string>()
+    for (const doc of list) {
+      const existingOwner = this.owners.get(doc.id)
+      if (existingOwner) continue
+      const inMain = !!mainPane.api.getPanel(doc.id)
+      if (inMain) continue
+      const route = this.routeNewDocument(doc)
+      if (route.windowId) {
+        this.owners.set(doc.id, route.windowId)
+        const rec = this.popoutById(route.windowId)
+        if (rec?.pendingInit && !rec.pendingInit.documents.includes(doc.id)) {
+          rec.pendingInit = { documents: [...rec.pendingInit.documents, doc.id], active: doc.id === activeId ? doc.id : rec.pendingInit.active }
+        }
+      } else if (isCustomKind(documentKind(doc)) && windows.active() !== window) {
+        customOpenedFromPopout = true
+      }
+      if (route.localGroupId) pendingGroupByDoc.set(doc.id, route.localGroupId)
+    }
+
+    // Reconcile panels in each mounted pane (main + mounted popouts).
     this.reconciling = true
     try {
-      for (const panel of [...api.panels]) if (!open.has(panel.id)) api.removePanel(panel)
-      for (const document of list) {
-        const panel = api.getPanel(document.id)
-        if (!panel) this.add(document.id, document.name, document.id !== activeId)
-        else if (panel.title !== document.name) panel.api.setTitle(document.name)
+      for (const pane of this.panes.values()) {
+        for (const panel of [...pane.api.panels]) {
+          const expectedOwner = this.ownerOf(panel.id)
+          if (!open.has(panel.id) || expectedOwner !== pane.windowId) pane.api.removePanel(panel)
+        }
+        for (const doc of list) {
+          if (this.ownerOf(doc.id) !== pane.windowId) continue
+          const panel = pane.api.getPanel(doc.id)
+          if (!panel) {
+            this.addToPane(pane, doc.id, doc.name, doc.id !== activeId, pendingGroupByDoc.get(doc.id))
+          } else if (panel.title !== doc.name) {
+            panel.api.setTitle(doc.name)
+          }
+        }
       }
     } finally { this.reconciling = false }
-    this.keepPinsFirst()
-    // The active document's panel becomes active: one chosen from a menu, Script As or Go to Query, and after a close the
-    // next tab in the closed one's group, which DocumentService already made active (`EditorGroupService.successor`).
-    if (activeId && api.activePanel?.id !== activeId) { this.reconciling = true; try { api.getPanel(activeId)?.api.setActive() } finally { this.reconciling = false } }
-    if (tabFocusLeaves && activeId) this.root?.querySelector(`[data-tab-id="${CSS.escape(activeId)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus()
+
+    // Prune closed docs from unmounted pendingInit and close any OS query popout whose last tab was closed.
+    const emptyPopouts: string[] = []
+    for (const record of [...this.popouts]) {
+      if (record.pendingInit) {
+        const remaining = record.pendingInit.documents.filter(id => open.has(id) && this.ownerOf(id) === record.id)
+        record.pendingInit = remaining.length
+          ? { documents: remaining, active: record.pendingInit.active && remaining.includes(record.pendingInit.active) ? record.pendingInit.active : remaining[0] }
+          : undefined
+      }
+      const hasOwned = list.some(doc => this.ownerOf(doc.id) === record.id)
+      if (!hasOwned) emptyPopouts.push(record.id)
+    }
+    for (const winId of emptyPopouts) this.closePopoutRecord(winId)
+
+    for (const pane of this.panes.values()) this.keepPinsFirst(pane)
+
+    // Activate `activeId` inside its owning pane so switching tabs from a menu/palette/command selects it there.
+    if (activeId) {
+      const ownerPane = this.paneFor(this.ownerOf(activeId))
+      if (ownerPane && ownerPane.api.activePanel?.id !== activeId) {
+        this.reconciling = true
+        try { ownerPane.api.getPanel(activeId)?.api.setActive() } finally { this.reconciling = false }
+      }
+      if (tabFocusLeaves && ownerPane) {
+        focusWindowOf(ownerPane.root)
+        ownerPane.root.querySelector(`[data-tab-id="${CSS.escape(activeId)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus()
+      } else if (emptyPopouts.length > 0 && ownerPane) {
+        focusWindowOf(ownerPane.root)
+        this.focusLater(ownerPane.root.ownerDocument)
+      }
+    }
+    if (customOpenedFromPopout) focusWindowOf(mainPane.root)
     this.followStatus()
     this.publish()
   }
-  private add(id: string, title: string, inactive: boolean): IDockviewPanel {
-    const api = this.api!, group = api.activeGroup
-    const panel = api.addPanel({ ...addOptions(id, title), ...group ? { position: { referenceGroup: group } } : {}, inactive })
+
+  private addToPane(pane: PaneRuntime, id: string, title: string, inactive: boolean, preferredGroupId?: string): IDockviewPanel {
+    const group = (preferredGroupId ? pane.api.groups.find(item => item.id === preferredGroupId) : undefined) ?? pane.api.activeGroup
+    const panel = pane.api.addPanel({ ...addOptions(id, title), ...group ? { position: { referenceGroup: group } } : {}, inactive })
     this.guard(panel)
     return panel
   }
+
   /**
    * Pinned tabs come first in each group, in their own order, as VS Code's do: a pin or unpin, a pinned tab opened or moved
    * into a group, and a drag past the pins all end with the pins first. Each group keeps the tab it shows, and the active
    * group stays the active one.
    */
-  private keepPinsFirst(): void {
-    const api = this.api
-    if (!api || this.disposed || this.sortingPins) return
+  private keepPinsFirst(pane: PaneRuntime): void {
+    if (this.disposed || pane.sortingPins) return
     const pinned = (panel: IDockviewPanel) => !!this.workbench.documents.get(panel.id)?.pinned
     const reconciling = this.reconciling
-    this.sortingPins = this.reconciling = true
+    pane.sortingPins = this.reconciling = true
     try {
-      for (const group of api.groups) {
+      for (const group of pane.api.groups) {
         const order = [...group.panels.filter(pinned), ...group.panels.filter(panel => !pinned(panel))]
         if (order.every((panel, index) => group.panels[index] === panel)) continue
         const shown = group.activePanel
         order.forEach((panel, index) => { if (group.panels[index] !== panel) panel.api.moveTo({ group, position: 'center', index, skipSetActive: true }) })
         if (shown && group.activePanel !== shown) group.model.openPanel(shown, { skipSetGroupActive: true })
       }
-    } finally { this.sortingPins = false; this.reconciling = reconciling }
+    } finally { pane.sortingPins = false; this.reconciling = reconciling }
   }
+
   /**
    * Dockview's own close goes through File › Close, which asks about unsaved changes. Its tab keys never reach it: Delete
    * and Backspace on a focused tab are File › Close's catalogue keys, which KeybindingService takes first.
@@ -562,31 +902,63 @@ class EditorAreaController implements Area, EditorGroupHost {
     const id = panel.id
     Object.defineProperty(panel.api, 'close', { configurable: true, value: () => { void this.workbench.commands.execute('file.close', { tabId: id }, 'keybinding') } })
   }
-  /** The groups for EditorGroupService, and the documents' order to match them. */
-  private publish(): void {
-    const api = this.api
-    if (!api || this.disposed) return
-    const groups = groupsOf(api.toJSON())
-    this.regions?.refresh()
-    // Each group's tab strip (Dockview's tablist) is named as the one strip was.
-    for (const strip of this.root?.querySelectorAll('.dv-tabs-container:not([aria-label])') ?? []) strip.setAttribute('aria-label', 'Query documents')
-    this.workbench.editorGroups.update({ groups, activeGroup: api.activeGroup?.id ?? '' })
+
+  /** The groups across Main Window and every OS query window in deterministic order for `EditorGroupService` & `DocumentService`. */
+  private publish(overrideActiveId?: string): void {
+    if (this.disposed) return
+    const mainPane = this.paneFor(undefined)
+    if (!mainPane) return
+    const groups: EditorGroupInfo[] = []
+    const refreshPane = (pane: PaneRuntime) => {
+      pane.regions.refresh()
+      for (const strip of pane.root.querySelectorAll('.dv-tabs-container:not([aria-label])')) strip.setAttribute('aria-label', 'Query documents')
+      return groupsOf(pane.api.toJSON(), pane.windowId)
+    }
+    groups.push(...refreshPane(mainPane))
+    for (const record of this.popouts) {
+      const pane = this.paneFor(record.id)
+      if (pane) {
+        groups.push(...refreshPane(pane))
+      } else if (record.pendingInit?.documents.length) {
+        groups.push({
+          id: windowGroupId(record.id, 'pending'),
+          documents: [...record.pendingInit.documents],
+          ...record.pendingInit.active ? { active: record.pendingInit.active } : {},
+          windowId: record.id
+        })
+      }
+    }
+    const activeDocId = overrideActiveId ?? this.workbench.documents.getSnapshot().activeId
+    const activeGroup = (activeDocId ? groups.find(group => group.documents.includes(activeDocId))?.id : undefined)
+      ?? (mainPane.api.activeGroup ? windowGroupId(undefined, mainPane.api.activeGroup.id) : groups[0]?.id ?? '')
+    this.workbench.editorGroups.update({ groups, activeGroup })
     this.workbench.documents.reorder(groups.flatMap(group => group.documents))
   }
-  /** The status bar's Ln and Col follow the active document's editor. */
+
+  /** The status bar's Ln and Col follow the active document's editor globally AND each popout's active editor locally. */
   private followStatus(): void {
-    const editor = this.workbench.documents.boundEditor
-    if (this.status?.editor === editor) return
-    this.status?.binding.dispose()
-    this.status = editor ? { editor, binding: this.workbench.editorStatus.bindEditor(editor) } : undefined
+    const globalEditor = this.workbench.documents.boundEditor
+    if (this.globalStatus?.editor !== globalEditor) {
+      this.globalStatus?.binding.dispose()
+      this.globalStatus = globalEditor ? { editor: globalEditor, binding: this.workbench.editorStatus.bindEditor(globalEditor) } : undefined
+    }
+    for (const pane of this.panes.values()) {
+      if (!pane.localStatus) continue
+      const activeId = pane.api.activePanel?.id ?? ''
+      const localEditor = activeId ? this.workbench.documents.editorOf(activeId) : undefined
+      if (pane.localStatusBinding?.editor === localEditor) continue
+      pane.localStatusBinding?.binding.dispose()
+      pane.localStatusBinding = localEditor ? { editor: localEditor, binding: pane.localStatus.bindEditor(localEditor) } : undefined
+    }
   }
   syncStatus(): void { this.followStatus() }
 
-  mount(group: string, slot: HTMLElement, id: string): void {
-    if (this.disposed) return
-    let editor = this.editors.get(group)
+  mount(windowId: string | undefined, group: string, slot: HTMLElement, id: string): void {
+    const pane = this.paneFor(windowId)
+    if (this.disposed || !pane) return
+    let editor = pane.editors.get(group)
     if (!editor) {
-      const element = document.createElement('div')
+      const element = slot.ownerDocument.createElement('div')
       element.className = 'editor-host'
       slot.append(element)
       const created = createQueryEditor(this.workbench, element)
@@ -594,137 +966,558 @@ class EditorAreaController implements Area, EditorGroupHost {
       // a change, and it reports a blur a task late: focus that left the editor (for a plan's canvas in another group)
       // and came back before then raised no new focus, leaving the plan active under the caret. Every focusin counts too.
       const activate = () => {
-        const shows = this.editors.get(group)?.shows
+        const shows = pane.editors.get(group)?.shows
         if (!shows) return
         this.workbench.documents.setActivePane(shows, 'primary')
-        if (this.workbench.documents.getSnapshot().activeId !== shows) this.api?.getPanel(shows)?.api.setActive()
+        if (!pane.api.getPanel(shows)?.api.isActive) pane.api.getPanel(shows)?.api.setActive()
+        if (this.workbench.documents.getSnapshot().activeId !== shows) this.workbench.documents.activate(shows)
         this.followStatus()
       }
       const focus = created.instance.onDidFocusEditorWidget(activate)
       element.addEventListener('focusin', activate)
-      editor = { element, editor: created, shows: '', dispose: () => { focus.dispose(); element.removeEventListener('focusin', activate); this.workbench.documents.releaseEditor(created.instance); created.dispose(); element.remove() } }
-      this.editors.set(group, editor)
+      editor = {
+        element,
+        editor: created,
+        shows: '',
+        dispose: () => {
+          focus.dispose()
+          element.removeEventListener('focusin', activate)
+          this.workbench.documents.releaseEditor(created.instance)
+          created.dispose()
+          element.remove()
+        }
+      }
+      pane.editors.set(group, editor)
     }
     // Another group's editor left in this slot (a restore rebuilds the groups around the same panels) goes.
-    for (const [other, value] of this.editors) if (other !== group && value.element.parentElement === slot) this.dropEditor(other)
+    for (const [other, value] of pane.editors) if (other !== group && value.element.parentElement === slot) this.dropEditor(pane, other)
     // Moving the editor's element blurs it: it keeps the keyboard when it had it, or when nothing has it now and the editor
     // area had it last (a menu or the palette closed onto the old panel, which a new document hid), as the single editor
     // kept it across tab switches.
-    const active = document.activeElement, keep = editor.editor.contains(active) || ((!active || active === document.body) && this.focusInArea)
+    const doc = pane.root.ownerDocument
+    const active = doc.activeElement
+    const keep = editor.editor.contains(active) || ((!active || active === doc.body) && pane.focusInArea && doc.hasFocus())
     if (editor.element.parentElement !== slot) slot.append(editor.element)
     editor.editor.setVisible(true)
     editor.shows = id
     this.workbench.documents.showIn(editor.editor.instance, id)
-    if (keep && this.workbench.documents.getSnapshot().activeId === id && !editor.editor.contains(document.activeElement)) this.workbench.documents.focusActive()
+    if (keep && this.workbench.documents.getSnapshot().activeId === id && !editor.editor.contains(doc.activeElement)) this.workbench.documents.focusActive()
     this.followStatus()
   }
-  unmount(group: string, slot: HTMLElement): void {
-    const editor = this.editors.get(group)
-    if (editor && editor.element.parentElement === slot) { editor.editor.setVisible(false); this.parking.append(editor.element) }
+
+  unmount(windowId: string | undefined, group: string, slot: HTMLElement): void {
+    const pane = this.paneFor(windowId)
+    const editor = pane?.editors.get(group)
+    if (pane && editor && editor.element.parentElement === slot) {
+      editor.editor.setVisible(false)
+      pane.parking.append(editor.element)
+    }
   }
-  private dropEditor(group: string): void {
-    const editor = this.editors.get(group)
+
+  private dropEditor(pane: PaneRuntime, group: string): void {
+    const editor = pane.editors.get(group)
     if (!editor) return
-    this.editors.delete(group)
-    if (this.status?.editor === editor.editor.instance) { this.status.binding.dispose(); this.status = undefined }
+    pane.editors.delete(group)
+    if (this.globalStatus?.editor === editor.editor.instance) { this.globalStatus.binding.dispose(); this.globalStatus = undefined }
+    if (pane.localStatusBinding?.editor === editor.editor.instance) { pane.localStatusBinding.binding.dispose(); pane.localStatusBinding = undefined }
     editor.dispose()
     this.followStatus()
   }
-  private mergeInto(group: DockviewGroupPanel): void {
-    const api = this.api, target = api?.groups.find(item => item !== group && item.api.location.type === 'grid')
-    if (!api || !target || !api.groups.includes(group)) return
+
+  private mergeInto(pane: PaneRuntime, group: DockviewGroupPanel): void {
+    if (this.disposed || this.paneFor(pane.windowId) !== pane) return
+    // Re-check caps in the microtask: an edge rearrangement at the exact cap transiently adds a group before deleting the emptied source.
+    if (pane.api.groups.length <= editorGroupLimits.groups && this.totalGroupCount() <= editorGroupLimits.maxTotalGroups) return
+    const target = pane.api.groups.find(item => item !== group && item.api.location.type === 'grid')
+    if (!target || !pane.api.groups.includes(group)) return
+    const exceededTotal = this.totalGroupCount() > editorGroupLimits.maxTotalGroups && pane.api.groups.length <= editorGroupLimits.groups
     for (const panel of [...group.panels]) panel.api.moveTo({ group: target, position: 'center' })
-    this.workbench.commands.reportWarning(`The query editor shows at most ${editorGroupLimits.groups} editor groups.`)
+    this.workbench.commands.reportWarning(exceededTotal
+      ? `The workbench shows at most ${editorGroupLimits.maxTotalGroups} editor groups across all windows.`
+      : `The query editor shows at most ${editorGroupLimits.groups} editor groups per window.`)
   }
 
-  private groupById(id: string): DockviewGroupPanel | undefined { return this.api?.groups.find(group => group.id === id) }
+  private activePane(): PaneRuntime | undefined {
+    const activeId = this.workbench.documents.getSnapshot().activeId
+    return (activeId ? this.paneFor(this.ownerOf(activeId)) : undefined) ?? this.paneFor(undefined)
+  }
+
   private focusText(id: string): boolean {
     const editor = this.workbench.documents.editorOf(id), element = editor?.getContainerDomNode()
     const graph = element?.closest('.document-view')?.querySelector<HTMLElement>('.plan-canvas')
-    if (graph?.checkVisibility()) { graph.focus(); return true }
+    if (graph?.checkVisibility()) { focusWindowOf(graph); graph.focus(); return true }
     if (!editor || !element?.checkVisibility()) return false
+    focusWindowOf(element)
     editor.focus()
     return true
   }
-  private focusLater(): void {
-    const target = document.activeElement
+
+  private focusLater(doc: Document = document): void {
+    const target = doc.activeElement
     focusWhenDrawn(nextFrame, () => {
-      const active = document.activeElement
-      if (!active || active === document.body || active === target) this.workbench.documents.focusActive()
+      const active = doc.activeElement
+      if (!active || active === doc.body || active === target) this.workbench.documents.focusActive()
     }, { preserveUserInput: true })
   }
+
+  /** Computes on-display CSS-pixel bounds for a new OS query popout window. */
+  private popoutBounds(sourcePane: PaneRuntime | undefined, at?: { readonly x: number; readonly y: number }): { x: number; y: number; width: number; height: number } {
+    const sourceWin = sourcePane?.root.ownerDocument.defaultView ?? window
+    const screen = sourceWin.screen as Screen & { availLeft?: number; availTop?: number }
+    const availLeft = screen.availLeft ?? 0, availTop = screen.availTop ?? 0
+    const availWidth = Math.max(editorPopoutLimits.minWidth, screen.availWidth || 1280)
+    const availHeight = Math.max(editorPopoutLimits.minHeight, screen.availHeight || 720)
+    const box = sourcePane?.root.getBoundingClientRect()
+    const rawWidth = box && box.width > 0 ? Math.min(box.width, Math.max(editorPopoutLimits.minWidth, availWidth - 120)) : 760
+    const rawHeight = box && box.height > 0 ? Math.min(box.height, Math.max(editorPopoutLimits.minHeight, availHeight - 120)) : 560
+    const width = clampSize(rawWidth, editorPopoutLimits.minWidth)
+    const height = clampSize(rawHeight, editorPopoutLimits.minHeight)
+    const desiredX = at ? at.x - 80 : sourceWin.screenX + (box ? Math.round(box.x) : 40) + 28
+    const desiredY = at ? at.y - 16 : sourceWin.screenY + (box ? Math.round(box.y) : 40) + 28
+    const maxX = availLeft + Math.max(0, availWidth - Math.min(width, editorPopoutLimits.grabWidth) - 24)
+    const maxY = availTop + Math.max(0, availHeight - editorPopoutLimits.grabHeight - 40)
+    const x = clampCoordinate(Math.max(availLeft, Math.min(desiredX, maxX)))
+    const y = clampCoordinate(Math.max(availTop, Math.min(desiredY, maxY)))
+    return { x, y, width, height }
+  }
+
+  private popOut(id: string, options: { readonly wholeGroup?: boolean; readonly at?: { readonly x: number; readonly y: number } }): void {
+    if (this.disposed || this.unloading) return
+    const doc = this.workbench.documents.get(id)
+    if (!doc || !isTextDocument(doc) || this.popouts.length >= editorPopoutLimits.maxWindows) return
+    const sourceWindowId = this.ownerOf(id)
+    const sourcePane = this.paneFor(sourceWindowId)
+    const sourcePanel = sourcePane?.api.getPanel(id)
+    const movingIds = options.wholeGroup && sourcePanel
+      ? sourcePanel.group.panels.map(panel => panel.id).filter(docId => isTextDocument(this.workbench.documents.get(docId)))
+      : [id]
+    if (!movingIds.length) return
+    if (sourceWindowId) {
+      const ownedCount = this.workbench.documents.getSnapshot().documents.filter(item => this.ownerOf(item.id) === sourceWindowId).length
+      if (ownedCount <= movingIds.length) return
+    }
+    const activeMoving = movingIds.includes(id) ? id : movingIds[0]
+    const bounds = this.popoutBounds(sourcePane, options.at)
+    const windowId = crypto.randomUUID()
+    const name = 'varia-editor-' + windowId
+    let child: Window | null = null
+    try { child = window.open('about:blank', name, `left=${bounds.x},top=${bounds.y},width=${bounds.width},height=${bounds.height}`) } catch { child = null }
+    let prepared: PopoutDocument | undefined, attached: { dispose(): void } | undefined
+    const status = new EditorStatusService(callback => nextFrame(callback))
+    const initialTitle = `${doc.dirty ? '* ' : ''}${doc.name} — Varia SQL Manager`
+    try {
+      if (!child) throw new Error('The window was refused.')
+      prepared = preparePopoutDocument(child, document, initialTitle)
+      prepared.root.dataset.pane = 'editor'
+      prepared.root.dataset.queryPopout = windowId
+      attached = this.workbench.attachWindow(child)
+    } catch {
+      status.dispose()
+      attached?.dispose()
+      prepared?.dispose()
+      if (child && !child.closed) child.close()
+      this.workbench.commands.reportWarning(`Could not open a new window for ${doc.name}. The query stays in its current window.`)
+      return
+    }
+    const target = child, frame = prepared, listeners = attached
+    const closed = () => this.popoutClosed(windowId)
+    target.addEventListener('pagehide', closed)
+    const record: QueryPopoutRecord = {
+      id: windowId,
+      name,
+      window: target,
+      root: frame.root,
+      status,
+      bounds,
+      pendingInit: { documents: movingIds, active: activeMoving },
+      title: frame.setTitle,
+      dispose: () => {
+        try { target.removeEventListener('pagehide', closed) } catch {}
+        status.dispose()
+        listeners.dispose()
+        frame.dispose()
+      }
+    }
+    // Detach every moving document BEFORE removing from the source Dockview so unmount cannot overwrite view states.
+    for (const docId of movingIds) this.workbench.documents.detachDocument(docId)
+    for (const docId of movingIds) this.owners.set(docId, windowId)
+    for (const docId of movingIds) this.removeFromSourceWindow(sourceWindowId, docId)
+    this.popouts.push(record)
+    this.emitPopouts()
+    this.publish(activeMoving)
+    this.workbench.documents.activate(activeMoving)
+    this.followStatus()
+  }
+
+  private moveToMain(id: string, drop?: { readonly group?: string; readonly position?: 'center' | 'left' | 'right' | 'top' | 'bottom'; readonly index?: number }): void {
+    const sourceWindowId = this.ownerOf(id)
+    const mainPane = this.paneFor(undefined)
+    if (!sourceWindowId || !mainPane) return
+    const doc = this.workbench.documents.get(id)
+    if (!doc) return
+    this.workbench.documents.detachDocument(id)
+    this.owners.delete(id)
+    this.removeFromSourceWindow(sourceWindowId, id)
+    this.reconciling = true
+    try {
+      const targetGroup = drop?.group ? mainPane.api.groups.find(g => g.id === parseWindowGroupId(drop.group!).localId) : undefined
+      let panel = mainPane.api.getPanel(id)
+      if (!panel) {
+        const position = targetGroup
+          ? { referenceGroup: targetGroup, direction: drop?.position === 'top' ? 'above' as const : drop?.position === 'bottom' ? 'below' as const : drop?.position === 'left' ? 'left' as const : drop?.position === 'right' ? 'right' as const : 'within' as const, ...drop?.index !== undefined ? { index: drop.index } : {} }
+          : mainPane.api.activeGroup ? { referenceGroup: mainPane.api.activeGroup, ...drop?.index !== undefined ? { index: drop.index } : {} } : undefined
+        panel = mainPane.api.addPanel({ ...addOptions(id, doc.name), ...position ? { position } : {} })
+        this.guard(panel)
+      }
+      panel.api.setActive()
+    } finally { this.reconciling = false }
+    this.closePopoutIfEmpty(sourceWindowId)
+    this.keepPinsFirst(mainPane)
+    this.publish(id)
+    this.workbench.documents.activate(id)
+    this.followStatus()
+    focusWindowOf(mainPane.root)
+    this.focusLater(mainPane.root.ownerDocument)
+  }
+
+  private moveToWindow(id: string, targetWindowId: string, drop?: { readonly group?: string; readonly position?: 'center' | 'left' | 'right' | 'top' | 'bottom'; readonly index?: number }): void {
+    const doc = this.workbench.documents.get(id)
+    const targetRecord = this.popoutById(targetWindowId)
+    if (!doc || !isTextDocument(doc) || !targetRecord) return
+    const sourceWindowId = this.ownerOf(id)
+    if (sourceWindowId === targetWindowId) {
+      const pane = this.paneFor(targetWindowId)
+      const panel = pane?.api.getPanel(id)
+      const localGroup = drop?.group ? pane?.api.groups.find(g => g.id === parseWindowGroupId(drop.group!).localId) : undefined
+      if (pane && panel && localGroup) {
+        panel.api.moveTo({ group: localGroup, position: drop?.position ?? 'center', ...drop?.index !== undefined ? { index: drop.index } : {} })
+        panel.api.setActive()
+        this.publish()
+        this.focusLater(pane.root.ownerDocument)
+      }
+      return
+    }
+    this.workbench.documents.detachDocument(id)
+    this.owners.set(id, targetWindowId)
+    this.removeFromSourceWindow(sourceWindowId, id)
+    const targetPane = this.paneFor(targetWindowId)
+    if (targetPane) {
+      this.reconciling = true
+      try {
+        const localGroup = drop?.group ? targetPane.api.groups.find(g => g.id === parseWindowGroupId(drop.group!).localId) : undefined
+        let panel = targetPane.api.getPanel(id)
+        if (!panel) {
+          const position = localGroup
+            ? { referenceGroup: localGroup, direction: drop?.position === 'top' ? 'above' as const : drop?.position === 'bottom' ? 'below' as const : drop?.position === 'left' ? 'left' as const : drop?.position === 'right' ? 'right' as const : 'within' as const, ...drop?.index !== undefined ? { index: drop.index } : {} }
+            : targetPane.api.activeGroup ? { referenceGroup: targetPane.api.activeGroup } : undefined
+          panel = targetPane.api.addPanel({ ...addOptions(id, doc.name), ...position ? { position } : {} })
+          this.guard(panel)
+        }
+        panel.api.setActive()
+      } finally { this.reconciling = false }
+      this.keepPinsFirst(targetPane)
+    } else if (targetRecord.pendingInit) {
+      targetRecord.pendingInit = { documents: [...targetRecord.pendingInit.documents.filter(item => item !== id), id], active: id }
+    }
+    if (sourceWindowId) this.closePopoutIfEmpty(sourceWindowId)
+    this.publish(id)
+    this.workbench.documents.activate(id)
+    this.followStatus()
+    if (targetPane) {
+      focusWindowOf(targetPane.root)
+      this.focusLater(targetPane.root.ownerDocument)
+    }
+  }
+
+  private removeFromSourceWindow(sourceWindowId: string | undefined, docId: string): void {
+    const sourcePane = this.paneFor(sourceWindowId)
+    if (sourcePane) {
+      this.reconciling = true
+      try {
+        const panel = sourcePane.api.getPanel(docId)
+        if (panel) sourcePane.api.removePanel(panel)
+      } finally { this.reconciling = false }
+    }
+    const sourceRecord = this.popoutById(sourceWindowId)
+    if (sourceRecord?.pendingInit) {
+      const remaining = sourceRecord.pendingInit.documents.filter(item => item !== docId)
+      sourceRecord.pendingInit = remaining.length
+        ? { documents: remaining, active: sourceRecord.pendingInit.active === docId ? remaining[0] : sourceRecord.pendingInit.active }
+        : undefined
+    }
+  }
+
+  private closePopoutIfEmpty(windowId: string): void {
+    const stillOwned = this.workbench.documents.getSnapshot().documents.some(doc => this.ownerOf(doc.id) === windowId)
+    if (!stillOwned) this.closePopoutRecord(windowId)
+  }
+
+  private closePopoutRecord(windowId: string, ownedIds?: readonly string[]): void {
+    const record = this.popoutById(windowId)
+    if (!record) return
+    const goToLine = this.workbench.editorDialogs.getSnapshot().goToLine
+    if (goToLine && (
+      ownedIds?.includes(goToLine.tabId)
+      || this.ownerOf(goToLine.tabId) === windowId
+      || (!record.window.closed && !!record.window.document?.querySelector?.('.go-to-line-dialog'))
+    )) {
+      this.workbench.editorDialogs.closeGoToLine()
+    }
+    this.unregisterPane(windowId)
+    this.popouts = this.popouts.filter(item => item !== record)
+    record.dispose()
+    if (!record.window.closed) try { record.window.close() } catch {}
+    this.emitPopouts()
+  }
+
+  /** Docks every document in OS query popout `windowId` back into Main Window and closes that popout. */
+  moveWindowToMain(windowId: string): void {
+    const record = this.popoutById(windowId)
+    const mainPane = this.paneFor(undefined)
+    if (!record || !mainPane) return
+    const pane = this.paneFor(windowId)
+    let ordered: string[] = []
+    if (pane) {
+      try { ordered = groupsOf(pane.api.toJSON(), windowId).flatMap(group => group.documents) }
+      catch { ordered = [] }
+    } else {
+      ordered = [...record.pendingInit?.documents ?? []]
+    }
+    for (const [docId, owner] of this.owners) {
+      if (owner === windowId && !ordered.includes(docId)) ordered.push(docId)
+    }
+    let activeInWindow: string | undefined
+    try { activeInWindow = pane?.api.activePanel?.id ?? record.pendingInit?.active ?? ordered[0] }
+    catch { activeInWindow = record.pendingInit?.active ?? ordered[0] }
+    for (const docId of ordered) {
+      try { this.workbench.documents.detachDocument(docId) } catch { /* Closing window may already be torn down. */ }
+    }
+    for (const docId of [...this.owners.keys()]) if (this.owners.get(docId) === windowId) this.owners.delete(docId)
+    this.closePopoutRecord(windowId, ordered)
+    // Add directly into Main Window so reconcile()/routeNewDocument() cannot route docking-back tabs into another popout.
+    this.reconciling = true
+    try {
+      for (const docId of ordered) {
+        const doc = this.workbench.documents.get(docId)
+        if (!doc || mainPane.api.getPanel(docId)) continue
+        this.addToPane(mainPane, docId, doc.name, docId !== activeInWindow)
+      }
+      if (activeInWindow && mainPane.api.getPanel(activeInWindow)) mainPane.api.getPanel(activeInWindow)?.api.setActive()
+    } finally { this.reconciling = false }
+    this.keepPinsFirst(mainPane)
+    const nextActive = activeInWindow && this.workbench.documents.get(activeInWindow) ? activeInWindow : undefined
+    this.publish(nextActive)
+    if (nextActive) this.workbench.documents.activate(nextActive)
+    this.followStatus()
+    focusWindowOf(mainPane.root)
+    this.focusLater(mainPane.root.ownerDocument)
+  }
+
+  moveAllToMain(): void {
+    const ids = this.popouts.map(record => record.id)
+    for (const id of ids) this.moveWindowToMain(id)
+  }
+
+  /** The user closed an OS query popout window via `×` / `Alt+F4`: dock all of its tabs back into Main Window. */
+  private popoutClosed(windowId: string): void {
+    if (this.unloading || this.disposed || !this.popoutById(windowId)) return
+    this.moveWindowToMain(windowId)
+  }
+
+  pollPopouts(): void {
+    if (this.disposed || this.unloading) return
+    for (const record of [...this.popouts]) {
+      if (record.window.closed) { this.popoutClosed(record.id); continue }
+      record.bounds = {
+        x: clampCoordinate(record.window.screenX),
+        y: clampCoordinate(record.window.screenY),
+        width: clampSize(record.window.innerWidth, editorPopoutLimits.minWidth),
+        height: clampSize(record.window.innerHeight, editorPopoutLimits.minHeight)
+      }
+    }
+  }
+
   // EditorGroupHost: the moves commands ask for.
   move(id: string, to: EditorMove): void {
-    const api = this.api, panel = api?.getPanel(id)
-    if (!api || !panel) return
+    if ('popOut' in to) { this.popOut(id, to); return }
+    if ('moveToMain' in to) { this.moveToMain(id, to); return }
+    if ('moveToWindow' in to) { this.moveToWindow(id, to.moveToWindow, to); return }
     if ('group' in to) {
-      const group = this.groupById(to.group)
-      if (group) panel.api.moveTo({ group, position: 'center', ...to.index !== undefined ? { index: to.index } : {} })
-    } else {
-      const group = this.groupById(to.beside)
-      if (group) panel.api.moveTo({ group, position: to.split === 'down' ? 'bottom' : to.split === 'up' ? 'top' : to.split })
+      const target = parseWindowGroupId(to.group)
+      const currentWindowId = this.ownerOf(id)
+      if (target.windowId !== currentWindowId) {
+        if (target.windowId) this.moveToWindow(id, target.windowId, { group: to.group, index: to.index })
+        else this.moveToMain(id, { group: to.group, index: to.index })
+        return
+      }
+      const pane = this.paneFor(currentWindowId)
+      const panel = pane?.api.getPanel(id), group = pane?.api.groups.find(item => item.id === target.localId)
+      if (!pane || !panel || !group) return
+      panel.api.moveTo({ group, position: 'center', ...to.index !== undefined ? { index: to.index } : {} })
+      pane.api.getPanel(id)?.api.setActive()
+      this.publish()
+      this.focusLater(pane.root.ownerDocument)
+      return
     }
+    const beside = parseWindowGroupId(to.beside)
+    const pane = this.paneFor(beside.windowId)
+    const panel = pane?.api.getPanel(id), group = pane?.api.groups.find(item => item.id === beside.localId)
+    if (!pane || !panel || !group) return
+    panel.api.moveTo({ group, position: to.split === 'down' ? 'bottom' : to.split === 'up' ? 'top' : to.split })
     // The moved document stays the one shown, in its new group, and keeps the keyboard, as VS Code's moves do.
-    api.getPanel(id)?.api.setActive()
+    pane.api.getPanel(id)?.api.setActive()
     this.publish()
-    this.focusLater()
+    this.focusLater(pane.root.ownerDocument)
   }
+
   focusGroup(groupId: string): void {
-    const group = this.groupById(groupId)
-    if (!group) return
+    const parsed = parseWindowGroupId(groupId)
+    const pane = this.paneFor(parsed.windowId)
+    const group = pane?.api.groups.find(item => item.id === parsed.localId)
+    if (!pane || !group) return
+    focusWindowOf(pane.root)
     group.api.setActive()
     const shown = group.activePanel
-    if (shown) { shown.api.setActive(); this.focusLater() }
+    if (shown) {
+      shown.api.setActive()
+      if (this.workbench.documents.getSnapshot().activeId !== shown.id) this.workbench.documents.activate(shown.id)
+      this.focusLater(pane.root.ownerDocument)
+    }
   }
-  join(): void {
-    const api = this.api
-    if (!api) return
-    const groups = groupsOf(api.toJSON()), first = this.groupById(groups[0]?.id ?? '')
-    if (!first) return
-    const active = api.activePanel?.id
-    for (const info of groups.slice(1)) for (const id of info.documents) api.getPanel(id)?.api.moveTo({ group: first, position: 'center' })
-    if (active) api.getPanel(active)?.api.setActive()
+
+  join(windowId?: string): void {
+    const pane = windowId !== undefined ? this.paneFor(windowId) : this.activePane()
+    if (!pane) return
+    const groups = groupsOf(pane.api.toJSON(), pane.windowId)
+    const first = pane.api.groups.find(item => item.id === parseWindowGroupId(groups[0]?.id ?? '').localId)
+    if (!first || groups.length < 2) return
+    const active = pane.api.activePanel?.id
+    this.reconciling = true
+    try {
+      for (const info of groups.slice(1)) for (const id of info.documents) pane.api.getPanel(id)?.api.moveTo({ group: first, position: 'center' })
+      if (active) pane.api.getPanel(active)?.api.setActive()
+    } finally { this.reconciling = false }
+    this.keepPinsFirst(pane)
     this.publish()
-    this.focusLater()
+    this.focusLater(pane.root.ownerDocument)
   }
+
   focusedDocument(): string | undefined {
-    const tab = document.activeElement?.closest('.dv-tab')
-    return tab && this.root?.contains(tab) ? tab.querySelector('[data-tab-id]')?.getAttribute('data-tab-id') ?? undefined : undefined
+    const tab = windows.activeElement()?.closest('.dv-tab')
+    if (!tab) return undefined
+    for (const pane of this.panes.values()) {
+      if (pane.root.contains(tab)) return tab.querySelector('[data-tab-id]')?.getAttribute('data-tab-id') ?? undefined
+    }
+    return undefined
   }
+
   focusTab(id: string): void {
-    this.root?.querySelector<HTMLElement>(`.dv-tab[data-tab-panel-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true })
+    const pane = this.paneFor(this.ownerOf(id))
+    if (!pane) return
+    focusWindowOf(pane.root)
+    pane.root.querySelector<HTMLElement>(`.dv-tab[data-tab-panel-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true })
   }
+
   capture(place: (id: string) => number | undefined): EditorGroupsLayout | undefined {
-    return this.api ? captureEditorGroups(this.api.toJSON(), place, group => this.workbench.editorGroups.getTabRows(group)) : undefined
+    const mainPane = this.paneFor(undefined)
+    if (!mainPane) return undefined
+    const mainLayout = captureEditorGroups(mainPane.api.toJSON(), place, group => this.workbench.editorGroups.getTabRows(windowGroupId(undefined, group)))
+    if (!this.popouts.length) return mainLayout
+    const extras: EditorFloatingGroup[] = []
+    for (const record of this.popouts) {
+      const position = { left: 0, top: 0, width: record.bounds.width, height: record.bounds.height }
+      const pane = this.paneFor(record.id)
+      let sub: EditorGroupsLayout | undefined
+      if (pane) {
+        try { sub = captureEditorGroups(pane.api.toJSON(), place, group => this.workbench.editorGroups.getTabRows(windowGroupId(record.id, group))) }
+        catch { sub = undefined }
+      }
+      if (sub) {
+        extras.push({ root: sub.root, orientation: sub.orientation, position })
+      } else {
+        const fallbackDocs = record.pendingInit?.documents.length
+          ? record.pendingInit.documents
+          : [...this.owners.entries()].filter(([, owner]) => owner === record.id).map(([docId]) => docId)
+        const views = fallbackDocs.map(place).filter((item): item is number => item !== undefined)
+        if (views.length) {
+          const active = record.pendingInit?.active === undefined ? undefined : place(record.pendingInit.active)
+          extras.push({ root: { type: 'leaf', views, ...active !== undefined && views.includes(active) ? { active } : {} }, position })
+        }
+      }
+    }
+    if (!extras.length) return mainLayout
+    const combined: EditorGroupsLayout = mainLayout
+      ? { ...mainLayout, floating: extras }
+      : { root: extras[0].root, orientation: extras[0].orientation ?? 'HORIZONTAL', width: 800, height: 600, floating: extras.slice(1) }
+    const merged = remapEditorGroups(combined, view => view)
+    if (!merged) return undefined
+    const activePlace = place(this.workbench.documents.getSnapshot().activeId)
+    return boundCapturedGroups(merged, activePlace)
   }
+
   restore(layout: EditorGroupsLayout, id: (place: number) => string | undefined): void {
-    const api = this.api
-    if (!api) return
+    const mainPane = this.paneFor(undefined)
+    if (!mainPane) return
     const names = new Map(this.workbench.documents.getSnapshot().documents.map(document => [document.id, document.name]))
     const rows = new Map<string, EditorTabRows>()
-    const json = restoreEditorGroups(layout, place => { const value = id(place); return value && names.has(value) ? value : undefined }, panelId => panelOptions(panelId, names.get(panelId) ?? ''), (group, value) => rows.set(group, value))
+    const json = restoreEditorGroups(layout, place => { const value = id(place); return value && names.has(value) ? value : undefined }, panelId => panelOptions(panelId, names.get(panelId) ?? ''), (group, value) => rows.set(windowGroupId(undefined, group), value))
     if (!json) return
+    for (const record of [...this.popouts]) this.closePopoutRecord(record.id)
+    this.owners.clear()
     this.workbench.editorGroups.restoreTabRows(rows)
     this.reconciling = true
     this.restoringLayout = true
     try {
       // Live panels are reused, so their editors' models and undo stay; documents the layout leaves out come back below.
-      api.fromJSON(json, { reuseExistingPanels: true })
-      for (const panel of api.panels) this.guard(panel)
+      mainPane.api.fromJSON(json, { reuseExistingPanels: true })
+      for (const panel of mainPane.api.panels) this.guard(panel)
     } catch (error) {
       this.workbench.commands.reportWarning('The editor groups could not be restored: ' + (error instanceof Error ? error.message : 'the layout was refused.'))
     } finally { this.restoringLayout = false; this.reconciling = false }
-    for (const group of [...this.editors.keys()]) if (!this.groupById(group)) this.dropEditor(group)
+    for (const group of [...mainPane.editors.keys()]) if (!mainPane.api.groups.some(item => item.id === group)) this.dropEditor(mainPane, group)
     this.reconcile()
   }
 
   dispose(): void {
     this.disposed = true
-    this.disposables.forEach(item => item.dispose())
-    this.disposables = []
-    this.status?.binding.dispose()
-    for (const editor of this.editors.values()) editor.dispose()
-    this.editors.clear()
-    this.api = undefined
+    this.unloading = true
+    for (const record of [...this.popouts]) this.closePopoutRecord(record.id)
+    for (const key of [...this.panes.keys()]) this.unregisterPane(key === 'main' ? undefined : key)
+    this.workbenchDisposables.forEach(item => item.dispose())
+    this.workbenchDisposables.length = 0
+    this.globalStatus?.binding.dispose()
+    this.globalStatus = undefined
+    this.popoutListeners.clear()
   }
+}
+
+/**
+ * Ensures a combined multi-window capture obeys `editorGroupLimits` (groups <= 16, depth <= 8, nodes <= 128) and points
+ * `activeGroup` at `activePlace` when present so hot exit and Reload Window always satisfy `editorGroupsLayoutSchema`.
+ */
+function boundCapturedGroups(layout: EditorGroupsLayout, activePlace: number | undefined): EditorGroupsLayout {
+  const leaves: Extract<EditorGroupNode, { type: 'leaf' }>[] = []
+  let nodeCount = 0, maxDepth = 0
+  const collect = (node: EditorGroupNode, depth: number) => {
+    nodeCount++
+    if (depth > maxDepth) maxDepth = depth
+    if (node.type === 'leaf') leaves.push(node)
+    else node.children.forEach(child => collect(child, depth + 1))
+  }
+  collect(layout.root, 0)
+  if (leaves.length <= editorGroupLimits.groups && maxDepth <= editorGroupLimits.depth && nodeCount <= editorGroupLimits.nodes) {
+    const activeGroup = activePlace === undefined ? layout.activeGroup : leaves.findIndex(leaf => leaf.views.includes(activePlace))
+    return activeGroup !== undefined && activeGroup >= 0 ? { ...layout, activeGroup } : layout
+  }
+  const all = leaves.length <= editorGroupLimits.groups
+    ? leaves.map(({ size: _size, ...leaf }) => leaf)
+    : (() => {
+        const kept = leaves.slice(0, editorGroupLimits.groups - 1).map(({ size: _size, ...leaf }) => leaf)
+        const foldedViews = leaves.slice(editorGroupLimits.groups - 1).flatMap(leaf => leaf.views)
+        const foldedActive = activePlace !== undefined && foldedViews.includes(activePlace) ? activePlace : leaves[editorGroupLimits.groups - 1]?.active ?? foldedViews[0]
+        const foldedLeaf: Extract<EditorGroupNode, { type: 'leaf' }> = { type: 'leaf', views: foldedViews, ...foldedActive !== undefined ? { active: foldedActive } : {} }
+        return [...kept, foldedLeaf]
+      })()
+  const activeGroup = activePlace === undefined ? 0 : Math.max(0, all.findIndex(leaf => leaf.views.includes(activePlace)))
+  return { root: { type: 'branch', children: all }, orientation: layout.orientation, width: layout.width, height: layout.height, activeGroup }
 }
