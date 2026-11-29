@@ -42,7 +42,7 @@ try {
   await expect(backendReady(page)).toHaveText('Ready', { timeout: 60000 })
   const health = await page.evaluate(() => window.varia.health())
   if (!health.ok) throw new Error(`Portable backend health failed at ${page.url()}: ${JSON.stringify(health)}`)
-  expect(health.value).toMatchObject({ protocolVersion: 2, smoVersion: expect.stringMatching(/^\d+\./) })
+  expect(health.value).toMatchObject({ protocolVersion: 2, smoVersion: expect.stringMatching(/^\d+\./), sqliteVersion: expect.stringMatching(/^3\.\d+\.\d+/) })
   await page.close()
   const exited = child.exitCode !== null || child.signalCode !== null || await Promise.race([new Promise(resolveExit => child.once('exit', () => resolveExit(true))), delay(30000, false, { ref: false })])
   if (!exited && child.exitCode === null) throw new Error('Portable launcher did not exit after closing the app.')

@@ -316,7 +316,14 @@ index](#reloading-a-sql-server-index)).
   system's key store form: the key's ciphertext (DPAPI on Windows, the Keychain on macOS, the Secret Service or KWallet
   on Linux) in `search-index-key.json` beside the saved passwords. Only the main process reads it and hands it to the
   backend in memory; the window never sees the key or the folder. If the key store is reset so the ciphertext no longer
-  opens, that file is set aside, a new key is made, and the files written under the old key are deleted by the sweep.
+  opens, or the file no longer parses, that file is set aside, a new key is made, and the files written under the old key
+  are deleted by the sweep. The index line and the Memory panel then say, for the rest of the run, that the saved indexes
+  were reset because their key could no longer be read: a key store that refused to decrypt for a while looks the same,
+  since the system does not say why. When the key store no longer opened it, the file set aside
+  (`search-index-key.json.invalid-<id>.json`, beside it) can be restored by hand while Varia is closed: delete the new
+  `search-index-key.json`, then rename the one set aside to that name. That brings back the key, for a key store that
+  opens it again, but not the indexes already deleted, which the next builds save again. A file set aside because it did
+  not parse cannot be restored: it would only be set aside again.
 - **No key store.** Where the system has none (Linux without GNOME Keyring or KWallet), nothing is saved, and Options
   says so beside the settings. A keyring that is there but not reachable yet (locked, or a prompt nobody has answered)
   is not taken for none: nothing is saved or deleted meanwhile, and Varia asks it again a little later. Nor does
@@ -384,7 +391,8 @@ index](#reloading-a-sql-server-index)).
   deleted once the store saves again in that session.
 - **Where it shows.** The Memory panel's Search Indexer row has a **Saved on disk** line: the files and their size
   against the limit, and Encrypted, Not encrypted (your choice in Options), Off in Options, Off: this system has no key
-  store, or Unavailable when the folder cannot be used ([status-bar-memory.md](status-bar-memory.md)).
+  store, or Unavailable when the folder cannot be used ([status-bar-memory.md](status-bar-memory.md)), and below it that
+  the saved indexes were reset when a new key was made this run (Encryption, above).
 
 ### Reloading a BigQuery index
 
@@ -520,10 +528,24 @@ and BigQuery's background re-read is scheduled by the backend.
 
 - **DDL from Varia (SQL Server).** A query tab's script that may change objects (a word such as `CREATE`, `ALTER`,
   `DROP`, `EXEC`, `GRANT`, `RENAME`, `COMMIT` or a system procedure, or `SELECT ... INTO` a table, outside strings,
-  quoted names and comments; a script over a million characters counts) marks the database it started in, and the one
-  it ended in, once it has run. Object actions and Table Designer mark their object's database; an action on a database
-  marks it and the server's own objects. A mark is free: nothing is read until the index is next used. A script that
-  only reads or writes rows marks nothing.
+  quoted names and comments) marks, once it has run, each database current when it ran DDL (where it started, then each
+  `USE`'s; a `USE` alone marks nothing), each database a three-part name in such a statement names (`OtherDb.dbo.T`,
+  `OtherDb..T`; never a four-part linked-server name), and each a procedure call names (`OtherDb.dbo.sp_rename`, the
+  extended-property procedures, and `OtherDb.sys.sp_executesql`, whose text runs there whatever it says). Database DDL
+  (`CREATE`, `ALTER`, `DROP`, `RESTORE DATABASE`) marks the database it names and the
+  server's own objects, so the next check lists the databases again (`sp_rename` with `'DATABASE'` and `sp_renamedb` mark the server's own objects, and the list finds the new name); one whose database is not in the text
+  (`RESTORE DATABASE @name`, `sp_attach_db`) marks every database. DDL of the server's own objects (logins, server roles
+  and audits, endpoints, credentials, server triggers) and the procedures for linked servers, logins and Agent mark the
+  server's own objects and Agent's. Bracketed and quoted names are names (`[My.Db].dbo.T` names `My.Db`, `[a]]b]` is
+  `a]b`), and a name the index holds or listed only in another case is matched without case (both, if two differ only
+  by case). A procedure named first in a batch runs as `EXEC` would, and counts as a call.
+  Where the scan may not follow the session (after `IF`, `ELSE`, `WHILE`, `GOTO`, `RETURN`, a block or `SET NOEXEC` (or `PARSEONLY`, `FMTONLY`, `SHOWPLAN_*`), and in a
+  later batch than a `USE`, since a `USE` that fails ends only its own batch), DDL marks every database the script has
+  been in; a loop or a repeated batch (`GO 2`) marks them all once anything changed. Only a line's own `GO` separates
+  batches. The database the session ended in is marked too when the scan did not follow it there, and a script over a
+  million characters marks where it started and ended and the server's own objects. Object actions and Table Designer mark their object's database; an
+  action on a database marks it and the server's own objects. A mark is free: nothing is read until the index is next
+  used. A script that only reads or writes rows marks nothing.
 - **Check on use.** A search that uses a unit last checked more than 15 minutes ago (SQL Server) or an hour ago
   (BigQuery) marks it due. The search answers from what is held, and the window asks one check for each new mark (a
   query's result, a search's status and a build's status name the newest), so marks set while no window searched are
@@ -555,16 +577,19 @@ and BigQuery's background re-read is scheduled by the backend.
   runs, and stops when the connection closes. A dataset whose objects changed is held and saved again; an object gone
   marks its dataset due.
 - **What is missed until a check.** DDL run outside Varia (another tool, a job, a deployment) is seen at the next due
-  search (one of every database, for the server's own objects and Agent's) or Refresh; DDL in a Varia script that names another database (`OtherDb.dbo.Object`) than the ones it started
-  and ended in likewise. On BigQuery an in-place change is seen at the next background pass over its dataset, or when its
+  search (one of every database, for the server's own objects and Agent's) or Refresh; so is DDL a Varia script runs
+  where its scan cannot see it (inside dynamic SQL's text, or a procedure that changes another database). On BigQuery an in-place change is seen at the next background pass over its dataset, or when its
   details are read. What the fingerprint misses ([Reloading a SQL Server index](#reloading-a-sql-server-index)) is seen
   only by Rebuild Search Index.
 - **Where it shows.** The index line, in the Search Objects tab and in Object Explorer's band, ends with how fresh the
   index is: "saved 2 h ago" or "read 5 min ago" (the oldest unit; saved when it came from the saved index), then
   "checked just now" (the unit checked longest ago), "checking", or "2 databases may have changed" (marked or due and not
-  yet checked; the server's own objects are checked with them but not counted), and "1 database not verified" (a SQL Server read with no fingerprint, while the saved index is on). The
+  yet checked; the server's own objects are checked with them but not counted; a BigQuery dataset counts once however it
+  is marked, and a project marked whole counts once for all its datasets), and "1 database not verified" (a SQL Server read with no fingerprint, while the saved index is on). The
   line's tooltip gives the times on your clock. Ages are worked out when the line is drawn. The band keeps the line in
-  view while checking, while something may have changed and while something is not verified.
+  view while checking, while something may have changed and while something is not verified, and, for the rest of the
+  run, once the saved indexes were reset (Encryption, under Saved index). An All servers search's line says that once,
+  after the servers.
 
 | Limit | Value |
 |---|---|
@@ -782,8 +807,9 @@ dropped the same way, from BigQuery's free metadata calls only: no job runs and 
   then marked the same way (it gives up after 10 failed reads in a row); text with no word of such a statement (for a re-attached run, the job's own text) is not
   followed. Every mark is free REST metadata, never a query. Marks carry a number: a query's result (`indexStale`), a search's
   index status and a build's status (`staleMark`) name the newest, and the renderer asks one stale-only build for each new
-  number, so a mark set after its tab closed is read at the next search, run or build; a dataset whose read failed keeps its
-  mark for the next rebuild without asking again. A stale-only build that failed, or was cancelled other than by Stop, is asked
+  number, so a mark set after its tab closed is read at the next search, run or build; a dataset (or a project marked whole)
+  whose read failed keeps its mark and is asked again by the first search an hour after the read was tried (once no build runs), as a SQL Server
+  database's is 15 minutes on, whether or not the index holds it yet (a dataset just created does not). A stale-only build that failed, or was cancelled other than by Stop, is asked
   again at the next hint; one you Stop waits for a newer mark. Marked datasets are re-read whole, or by a build already running
   when it reaches them. A dataset DDL names in a starred or discovered project is marked like any other, and one in a project the index does
   not read is not marked; only the whole-project mark (targets unknown) is the billing project's alone. A refresh

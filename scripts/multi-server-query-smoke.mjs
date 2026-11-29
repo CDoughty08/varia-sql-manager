@@ -76,7 +76,7 @@ try {
     ipcMain.handle('varia:request', async (_event, method, params, context) => {
       switch (method) {
         case 'system.health':
-          return ok({ protocolVersion: 2, runtime: 'stub', platform: process.platform, smoVersion: 'stub', sqlClientVersion: 'stub' })
+          return ok({ protocolVersion: 2, runtime: 'stub', platform: process.platform, smoVersion: 'stub', sqlClientVersion: 'stub', sqliteVersion: '3.0.0' })
         case 'connections.connect': {
           const key = params.provider === 'bigquery' ? params.project : params.server
           const m = meta[key]

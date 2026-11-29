@@ -79,6 +79,9 @@ async function smoke() {
   const health = await page.evaluate(() => window.varia.health())
   expect(health.ok && health.value.protocolVersion).toBe(2)
   expect(health.ok && health.value.smoVersion).toMatch(/^\d+\./)
+  // The packaged smoke runs without a key store, so it never opens the saved index: only this native call shows the RID's
+  // e_sqlite3 loads from the published layout (on Apple silicon, under its ad-hoc signature).
+  expect(health.ok && health.value.sqliteVersion).toMatch(/^3\.\d+\.\d+/)
   phase('checking language availability')
   const languageStatus = await page.evaluate(() => window.varia.languageStatus())
   expect(languageStatus.ok && languageStatus.value.providers.find(provider => provider.id === 'sqlserver')?.configured).toBe(true)

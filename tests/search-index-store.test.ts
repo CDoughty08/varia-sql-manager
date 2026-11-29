@@ -122,7 +122,10 @@ describe('the saved search index key (search-index-key.json)', () => {
       const old = keyOf(await new SearchIndexKeyStore(path, testCipher()).key())
       await damage(path, testCipher())
       const damaged = await readFile(path)
-      const key = keyOf(await new SearchIndexKeyStore(path, testCipher()).key())
+      const made = await new SearchIndexKeyStore(path, testCipher()).key()
+      // Whether it did not parse or did not open, the key it held is gone: the reset is reported either way.
+      expect(made, what).toMatchObject({ kind: 'key', reset: true })
+      const key = keyOf(made)
       expect(key.equals(old), what).toBe(false)
       const names = (await readdir(directory)).sort()
       const kept = names.filter(name => name.startsWith(searchIndexKeyFile + '.invalid-'))
@@ -133,6 +136,19 @@ describe('the saved search index key (search-index-key.json)', () => {
       expect(keyOf(await new SearchIndexKeyStore(path, testCipher()).key()).equals(key), what).toBe(true)
       expect(holdsKey(await written(directory), key), what).toBe(false)
     }
+  })
+  it('says the saved indexes were reset, for the run, when the key store no longer opened the stored key or the file did not parse', async () => {
+    const directory = await folder(), path = join(directory, searchIndexKeyFile)
+    const first = await new SearchIndexKeyStore(path, testCipher()).key()
+    expect(first).not.toHaveProperty('reset')
+    expect(await new SearchIndexKeyStore(path, testCipher()).key()).not.toHaveProperty('reset')
+    await writeFile(path, JSON.stringify({ version: 1, key: Buffer.from('not what this key store wrote').toString('base64') }))
+    const store = new SearchIndexKeyStore(path, testCipher())
+    const made = await store.key()
+    expect(made).toMatchObject({ kind: 'key', reset: true })
+    // The held key keeps saying so for the process; a later start, whose key opens, says nothing.
+    expect(await store.key()).toMatchObject({ kind: 'key', reset: true })
+    expect(await new SearchIndexKeyStore(path, testCipher()).key()).not.toHaveProperty('reset')
   })
   it('leaves the file alone when the key store refuses to seal a new key (a declined Keychain prompt)', async () => {
     const directory = await folder(), path = join(directory, searchIndexKeyFile)
@@ -260,6 +276,14 @@ describe('configuring the backend\'s saved index (explorer.indexStore.configure)
     await h.state(ready(2))
     expect(h.sent).toHaveLength(2)
     expect(h.sent[1]).toMatchObject({ mode: 'encrypted', generation: 2, key: dataKey.toString('base64') })
+  })
+  it('says the key was made anew because the key store no longer opened the old one (keyReset), only with an encrypted store', async () => {
+    const h = harness({ key: { kind: 'key', key: dataKey, reset: true } })
+    await h.state(ready(1))
+    expect(h.sent).toEqual([{ mode: 'encrypted', folder: join(resolve('profile'), 'SearchIndex'), limitMiB: 2048, key: dataKey.toString('base64'), keyReset: true, generation: 1 }])
+    await h.answer()
+    await h.set({ save: false })
+    expect(h.sent[1]).not.toHaveProperty('keyReset')
   })
   it('configures a backend that was already ready when it was made', async () => {
     const h = harness({ initial: ready(4) })
@@ -429,6 +453,11 @@ describe('the saved index\'s inputs and what the renderer may see', () => {
       expect(accepts({ mode, folder: folderPath, limitMiB: 2048, key: valid.key })).toBe(false)
     }
     expect(accepts({ ...valid, path: folderPath })).toBe(false)
+    // A key reset comes only as true, and only with an encrypted store.
+    expect(accepts({ ...valid, keyReset: true })).toBe(true)
+    for (const keyReset of [false, 'true', 1, null]) expect(accepts({ ...valid, keyReset }), String(keyReset)).toBe(false)
+    expect(accepts({ mode: 'clearText', folder: folderPath, limitMiB: 2048, key: namesKey.toString('base64'), keyReset: true })).toBe(false)
+    expect(accepts({ mode: 'disabled', folder: folderPath, limitMiB: 2048, keyReset: true })).toBe(false)
   })
   it('mirrors the backend\'s bounds (IndexStoreLimits)', () => {
     const limits = readFileSync(join('backend', 'Varia.Backend', 'Search', 'IndexStoreNames.cs'), 'utf8')
@@ -488,6 +517,8 @@ describe('the saved index\'s inputs and what the renderer may see', () => {
     expect(memoryReport(parsed, 3)).toEqual({ feature: 'index', report: { usedBytes: 1, globalBytes: 512 * 1048576, seq: 1, generation: 3, store } })
     expect(memoryReport(memoryEventSchema.parse({ ...event, store: undefined }), 3).report).not.toHaveProperty('store')
     for (const mode of ['encrypted', 'clearText', 'disabled', 'noKeyStore', 'unavailable']) expect(indexStoreStatusSchema.safeParse({ ...store, mode }).success).toBe(true)
+    expect(indexStoreStatusSchema.safeParse({ ...store, keyReset: true }).success).toBe(true)
+    for (const keyReset of [false, 'yes']) expect(indexStoreStatusSchema.safeParse({ ...store, keyReset }).success).toBe(false)
     for (const extra of [{ folder: folderPath }, { key: valid.key }, { path: 'x' }, { name: 'Sales' }]) {
       expect(indexStoreStatusSchema.safeParse({ ...store, ...extra }).success).toBe(false)
       expect(memoryEventSchema.safeParse({ ...event, store: { ...store, ...extra } }).success).toBe(false)

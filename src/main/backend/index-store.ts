@@ -111,7 +111,7 @@ export class IndexStoreConfig {
     else {
       const key = await this.deps.keys.key()
       if (key.kind === 'unanswered') return 'later'
-      if (key.kind === 'key') { this.retryMs = this.deps.retryMs ?? 30_000; params = { mode: 'encrypted', ...base, key: key.key.toString('base64') } }
+      if (key.kind === 'key') { this.retryMs = this.deps.retryMs ?? 30_000; params = { mode: 'encrypted', ...base, key: key.key.toString('base64'), ...key.reset ? { keyReset: true as const } : {} } }
       else {
         if (!clearText) params = { mode: 'noKeyStore', ...base }
         else {
