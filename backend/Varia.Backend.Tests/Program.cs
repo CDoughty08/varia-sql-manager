@@ -83,6 +83,14 @@ if (args is [FairnessBench.Argument, ..])
     return;
 }
 
+// The object index's fingerprint, listing and post-read check against a large database, run by hand (docs/object-search.md):
+// measures only, no checks.
+if (args is [IndexVerifyBench.Argument, ..])
+{
+    IndexVerifyBench.Run(args);
+    return;
+}
+
 // The result-work benchmark (pivot Distinct Count, Compare Results, distinct value lists), run by hand: measures only.
 if (args is [ResultWorkBench.Argument, ..])
 {

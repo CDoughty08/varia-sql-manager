@@ -225,11 +225,204 @@ internal static class ObjectSearchSql
     private static string RowHash(params string[] fields) =>
         "CONVERT(bigint, CONVERT(binary(4), HASHBYTES('SHA2_256', CONCAT(" + string.Join(", N'|', ", fields) + "))))";
 
+    // K6–K12's hardened texts (G-2), benched before the reads use them.
+
+    // Each of the batch's counted result sets' FROM and WHERE (K11), shared by the batch and the post-read check (Verify), so the
+    // check counts exactly the rows the batch streams.
+
+    /// <summary>The plan guides' FROM.</summary>
+    internal const string PlanGuidesFrom = " FROM sys.plan_guides AS g";
+
+    /// <summary>The columns result set's FROM and WHERE: the computed column join only where definitions are read.</summary>
+    internal static string ColumnsFrom(SqlRender r, bool definitions, bool only) =>
+        " FROM sys.columns AS c" + (definitions ? " LEFT JOIN sys.computed_columns AS cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id" : "")
+        + " WHERE " + ExplorerQueries.ColumnVisibility(r) + (only ? " AND (c.object_id IN " + Only + " OR c.object_id IN " + TableTypeIds + ")" : "");
+
+    internal static string IndexesFrom(bool only) => " FROM sys.indexes AS i WHERE i.type > 0 AND i.is_hypothetical = 0 AND i.name IS NOT NULL"
+        + (only ? " AND (i.object_id IN " + Only + " OR i.object_id IN " + TableTypeIds + ")" : "");
+
+    internal static string ParametersFrom(bool only) => " FROM sys.parameters AS p" + (only ? " WHERE p.object_id IN " + Only : "");
+
+    internal static string IndexColumnsFrom(bool only) => " FROM sys.index_columns AS ic WHERE NOT (ic.key_ordinal = 0 AND ic.is_included_column = 0 AND ic.partition_ordinal > 0)"
+        + (only ? " AND (ic.object_id IN " + Only + " OR ic.object_id IN " + TableTypeIds + ")" : "");
+
+    internal static string ForeignKeyColumnsFrom(bool only) => " FROM sys.foreign_key_columns AS fk" + (only ? " WHERE fk.parent_object_id IN " + Only : "");
+
+    /// <summary>The definitions result set's three branches with <paramref name="modules"/>, <paramref name="checks"/> and
+    /// <paramref name="defaults"/> as their select lists, without ORDER BY. No definition IS NOT NULL: testing a definition reads it
+    /// (about 6 s over sys.sql_modules on the 300k-object database, docs/object-search.md), so the batch streams the rows whose
+    /// definition the login may not see as NULL, which its reader skips, and the check counts them without touching a text.</summary>
+    internal static string DefinitionsUnion(bool only, string modules, string checks, string defaults) =>
+        "SELECT " + modules + " FROM sys.sql_modules AS m"
+        + (only ? " WHERE m.object_id IN " + Only + " OR m.object_id IN " + DdlTriggerIds : "")
+        + " UNION ALL SELECT " + checks + " FROM sys.check_constraints AS cc"
+        + (only ? " WHERE cc.parent_object_id IN " + Only + " OR cc.parent_object_id IN " + TableTypeIds : "")
+        + " UNION ALL SELECT " + defaults + " FROM sys.default_constraints AS dc"
+        + (only ? " WHERE dc.parent_object_id IN " + Only + " OR dc.parent_object_id IN " + TableTypeIds : "");
+
+    /// <summary>The most bytes one text's length counts for (K11): <see cref="DatabaseReader"/>'s 1,000,000-character cap.</summary>
+    internal const int LengthCap = 2_000_000;
+
+    /// <summary>A text's byte length, capped at <see cref="LengthCap"/>, as a bigint (NULL for NULL): the batch returns it just
+    /// before each text, so a reader with sequential access reads it without streaming a text it skips or cuts.</summary>
+    internal static string Length(string column) => "CONVERT(bigint, CASE WHEN DATALENGTH(" + column + ") > 2000000 THEN 2000000 ELSE DATALENGTH(" + column + ") END)";
+
+    /// <summary>
+    /// The post-read check (K11), one row run after the fingerprint that follows a read, under READ COMMITTED: the committed rows of
+    /// each result set the batch of the same mode streams (<see cref="Batch"/> with <paramref name="definitions"/>,
+    /// <paramref name="children"/> and <paramref name="only"/>), with exactly its FROM and WHERE, and with <paramref name="lengths"/>
+    /// the capped byte lengths of its texts. In <see cref="SqlReadCounts"/>' order: plan guides (and their texts' bytes), then with
+    /// children columns (and computed columns' bytes), indexes, parameters, index columns and foreign key columns, then with
+    /// definitions the definitions (and their bytes). Bytes only where definitions are read.
+    /// </summary>
+    public static string Verify(SqlRender r, bool definitions, bool children, bool only, bool lengths)
+    {
+        var bytes = definitions && lengths;
+        string Pair(string alias) => " AS " + alias + " (n" + (bytes ? ", b" : "") + ")";
+        var parts = new List<string> { "(SELECT COUNT_BIG(*)" + (bytes ? ", SUM(" + Length("g.query_text") + ")" : "") + PlanGuidesFrom + ")" + Pair("pg") };
+        var columns = new List<string> { "pg.n" };
+        if (bytes) columns.Add("pg.b");
+        if (children)
+        {
+            parts.Add("(SELECT COUNT_BIG(*)" + (bytes ? ", SUM(" + Length("cc.definition") + ")" : "") + ColumnsFrom(r, definitions, only) + ")" + Pair("co"));
+            columns.Add("co.n");
+            if (bytes) columns.Add("co.b");
+            parts.Add("(SELECT COUNT_BIG(*)" + IndexesFrom(only) + ") AS ix (n)");
+            parts.Add("(SELECT COUNT_BIG(*)" + ParametersFrom(only) + ") AS pa (n)");
+            parts.Add("(SELECT COUNT_BIG(*)" + IndexColumnsFrom(only) + ") AS ic (n)");
+            parts.Add("(SELECT COUNT_BIG(*)" + ForeignKeyColumnsFrom(only) + ") AS fk (n)");
+            columns.AddRange(["ix.n", "pa.n", "ic.n", "fk.n"]);
+        }
+        if (definitions)
+        {
+            var length = bytes ? new[] { Length("m.definition"), Length("cc.definition"), Length("dc.definition") } : ["CONVERT(bigint, NULL)", "CONVERT(bigint, NULL)", "CONVERT(bigint, NULL)"];
+            parts.Add("(SELECT COUNT_BIG(*)" + (bytes ? ", SUM(u.b)" : "") + " FROM (" + DefinitionsUnion(only, length[0], length[1], length[2]) + ") AS u (b))" + Pair("de"));
+            columns.Add("de.n");
+            if (bytes) columns.Add("de.b");
+        }
+        return "SELECT " + string.Join(", ", columns) + " FROM " + string.Join(" CROSS JOIN ", parts) + ";\n";
+    }
+
+    /// <summary>
+    /// What a selective re-read adds to the ids it names (@ids, K10): the tables whose foreign keys reference one of them (the batch
+    /// reads a key's columns by its parent, so a key whose referenced table was hidden when it was read names it only once its own
+    /// table is read again), and from band 13 the history tables of the named current tables (the batch shows a history table
+    /// below its current table through history_table_id, so a history table follows its table's visibility).
+    /// </summary>
+    public static string Related(SqlRender r) =>
+        "SELECT fk.parent_object_id FROM sys.foreign_keys AS fk WHERE fk.referenced_object_id IN " + Only
+        + (r.Band >= 13 ? " UNION SELECT t.history_table_id FROM sys.tables AS t WHERE t.history_table_id IS NOT NULL AND t.object_id IN " + Only : "") + ";\n";
+
+    /// <summary>As NamedObjects, with a sixth column: a schema's owner (NULL on every other row, K8).</summary>
+    internal static string OwnedNamedObjects(SqlRender r) =>
+        "SELECT 'US', CONVERT(sysname, NULL), dp.name, dp.modify_date, CONVERT(bit, CASE WHEN dp.principal_id BETWEEN 2 AND 4 THEN 1 ELSE 0 END), CONVERT(int, NULL) FROM sys.database_principals AS dp"
+        + " WHERE dp.type IN ('S', 'U', 'G', 'E', 'X', 'C', 'K')"
+        + " UNION ALL SELECT 'RL', NULL, dp.name, dp.modify_date, CONVERT(bit, CASE WHEN dp.is_fixed_role = 1 OR dp.principal_id = 0 THEN 1 ELSE 0 END), NULL FROM sys.database_principals AS dp WHERE dp.type = 'R'"
+        + " UNION ALL SELECT 'AR', NULL, dp.name, dp.modify_date, CONVERT(bit, 0), NULL FROM sys.database_principals AS dp WHERE dp.type = 'A'"
+        + " UNION ALL SELECT 'SC', NULL, sc.name, NULL, CONVERT(bit, CASE WHEN sc.schema_id BETWEEN 2 AND 4 OR sc.schema_id >= 16384 THEN 1 ELSE 0 END), sc.principal_id FROM sys.schemas AS sc"
+        + " UNION ALL SELECT 'AS', NULL, a.name, a.modify_date, CONVERT(bit, CASE WHEN a.is_user_defined = 1 THEN 0 ELSE 1 END), NULL FROM sys.assemblies AS a"
+        + " UNION ALL SELECT 'AK', NULL, k.name, NULL, CONVERT(bit, 0), NULL FROM sys.asymmetric_keys AS k"
+        + " UNION ALL SELECT 'CE', NULL, c.name, NULL, CONVERT(bit, 0), NULL FROM sys.certificates AS c"
+        + " UNION ALL SELECT 'SK', NULL, k.name, k.modify_date, CONVERT(bit, CASE WHEN k.symmetric_key_id = 101 THEN 1 ELSE 0 END), NULL FROM sys.symmetric_keys AS k"
+        + (r.Band >= 13
+            ? " UNION ALL SELECT 'CM', NULL, k.name, k.modify_date, CONVERT(bit, 0), NULL FROM sys.column_master_keys AS k"
+                + " UNION ALL SELECT 'CK', NULL, k.name, k.modify_date, CONVERT(bit, 0), NULL FROM sys.column_encryption_keys AS k"
+                + " UNION ALL SELECT 'DS', NULL, e.name, NULL, CONVERT(bit, 0), NULL FROM sys.external_data_sources AS e"
+                + " UNION ALL SELECT 'FF', NULL, f.name, NULL, CONVERT(bit, 0), NULL FROM sys.external_file_formats AS f"
+            : "")
+        + " UNION ALL SELECT 'DA', NULL, a.name, a.modify_date, CONVERT(bit, 0), NULL FROM sys.database_audit_specifications AS a"
+        + " UNION ALL SELECT 'FC', NULL, c.name, NULL, CONVERT(bit, 0), NULL FROM sys.fulltext_catalogs AS c"
+        + " UNION ALL SELECT 'FL', NULL, sl.name, sl.modify_date, CONVERT(bit, 0), NULL FROM sys.fulltext_stoplists AS sl"
+        + " UNION ALL SELECT 'PS', NULL, ps.name, NULL, CONVERT(bit, 0), NULL FROM sys.partition_schemes AS ps"
+        + " UNION ALL SELECT 'PF', NULL, pf.name, pf.modify_date, CONVERT(bit, 0), NULL FROM sys.partition_functions AS pf"
+        + " UNION ALL SELECT 'PL', NULL, sp.name, sp.modify_date, CONVERT(bit, 0), NULL FROM sys.registered_search_property_lists AS sp"
+        + " UNION ALL SELECT 'XS', xs.name, x.name, x.modify_date, CONVERT(bit, 0), NULL FROM sys.xml_schema_collections AS x JOIN sys.schemas AS xs ON xs.schema_id = x.schema_id"
+        + " WHERE x.xml_collection_id > 1";
+
+    /// <summary>
+    /// Each indexed sys.objects row's own 8-byte hash (K7), the same in the fingerprint (summed as two 32-bit halves), the listing
+    /// and the last column of <see cref="Batch"/>'s first result set: over its id, parent, date, name, schema, type, owner (its own,
+    /// or its schema's: ALTER AUTHORIZATION, K8), whether the database tools support property hides it (K9), and its statistics'
+    /// summed hashes (CREATE STATISTICS leaves the table's date as it was), so a rename, a schema transfer, a type change, a new
+    /// owner, a property or a statistic created, renamed or dropped changes it even where the date stays. Over
+    /// <see cref="ObjectHashJoins"/>, with sys.schemas as s.
+    /// </summary>
+    internal const string ObjectHash = "CONVERT(bigint, SUBSTRING(oh.v, 1, 8))";
+
+    /// <summary>What <see cref="ObjectHash"/> reads beside sys.objects (o) and sys.schemas (s): the property, the statistics'
+    /// hashes (sk) and the row's SHA-256 (oh), computed once per row through CROSS APPLY.</summary>
+    internal static readonly string ObjectHashJoins = " LEFT JOIN sys.extended_properties AS ep ON ep.class = 1 AND ep.major_id = o.object_id AND ep.minor_id = 0 AND ep.name = N'microsoft_database_tools_support'"
+        + " LEFT JOIN (SELECT sx.object_id, SUM(" + High("sh") + "), SUM(" + Low("sh") + ") FROM sys.stats AS sx CROSS APPLY (SELECT " + Sha("sx.stats_id", "sx.name") + ") AS sh (v)"
+        + " WHERE sx.auto_created = 0 GROUP BY sx.object_id) AS sk (object_id, h, l) ON sk.object_id = o.object_id"
+        + " CROSS APPLY (SELECT " + Sha("o.object_id", "o.parent_object_id", "CONVERT(nvarchar(30), o.modify_date, 121)", "o.name", "o.schema_id", "o.type",
+            "COALESCE(o.principal_id, s.principal_id)", "CASE WHEN ep.major_id IS NULL THEN 0 ELSE 1 END", "sk.h", "sk.l") + ") AS oh (v)";
+
+    /// <summary>
+    /// What tells whether a saved database still stands for the one the login sees now (<see cref="SqlSync"/>), one row: the
+    /// database's identity (its id, when it was created or restored, its Service Broker GUID, a checksum of its collation, which
+    /// decides how names compare, and its containment, which fixes a contained database's catalog collation, K12), its
+    /// compatibility level (a selective re-read needs 130 for OPENJSON), then counts, latest dates and summed hashes of everything
+    /// a database's batch reads: the indexed sys.objects rows (<see cref="ObjectHash"/>, which folds in their statistics), the other
+    /// named objects (with a schema's owner), the user-defined types, the database DDL triggers and the plan guides; and last the
+    /// login's permissions in the database (K8): its user token (user, public, groups and every nested role), the permissions
+    /// granted to those principals, its effective database permissions, and with <paramref name="serverScope"/> its server ones.
+    /// Only what the login may see is counted. No row where sys.databases does not show the database to the login. Each row is
+    /// hashed on its own (SHA-256) and its first 8 bytes summed as two 32-bit halves in bigint (exact below 2^31 rows): an exclusive
+    /// or (BINARY_CHECKSUM, CHECKSUM_AGG) would let two rows trading a value (two types swapping names) cancel out.
+    /// </summary>
+    public static string Fingerprint(SqlRender r, bool serverScope) =>
+        "SELECT d.database_id, d.create_date, d.service_broker_guid, CHECKSUM(d.collation_name), d.compatibility_level, d.containment,"
+        + " ob.n, ob.m, ob.h, ob.l, nm.n, nm.h, nm.l, ty.n, ty.h, ty.l, tr.n, tr.m, tr.h, tr.l, pg.n, pg.m, pg.h, pg.l, pm.n, pm.h, pm.l FROM sys.databases AS d"
+        + " CROSS JOIN (SELECT COUNT_BIG(*), MAX(o.modify_date), SUM(" + High("oh") + "), SUM(" + Low("oh") + ")"
+        + " FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id" + ObjectHashJoins + " WHERE o.type IN (" + ObjectTypes + ")) AS ob (n, m, h, l)"
+        + " CROSS JOIN (SELECT COUNT_BIG(*), " + Sums("h") + " FROM (" + OwnedNamedObjects(r) + ") AS u (k, s, n, d, f, o)"
+        + " CROSS APPLY (SELECT " + Sha("u.k", "u.s", "u.n", Date("u.d"), "u.f", "u.o") + ") AS h (v)) AS nm (n, h, l)"
+        // A type dropped and created again keeps its user_type_id: a table type's object id, and an alias type's base type and
+        // size, tell the new one apart (no table type is in sys.objects' aggregate).
+        + " CROSS JOIN (SELECT COUNT_BIG(*), " + Sums("h") + " FROM sys.types AS t LEFT JOIN sys.table_types AS tt ON tt.user_type_id = t.user_type_id"
+        + " CROSS APPLY (SELECT " + Sha("t.user_type_id", "t.name", "t.schema_id", "t.is_table_type", "t.is_assembly_type", "tt.type_table_object_id",
+            "t.system_type_id", "t.max_length", "t.precision", "t.scale") + ") AS h (v) WHERE t.is_user_defined = 1) AS ty (n, h, l)"
+        + " CROSS JOIN (SELECT COUNT_BIG(*), MAX(tr.modify_date), " + Sums("h") + " FROM sys.triggers AS tr"
+        + " CROSS APPLY (SELECT " + Sha("tr.object_id", "tr.name", Date("tr.modify_date"), "tr.is_ms_shipped") + ") AS h (v) WHERE tr.parent_class = 0) AS tr (n, m, h, l)"
+        + " CROSS JOIN (SELECT COUNT_BIG(*), MAX(g.modify_date), " + Sums("h") + " FROM sys.plan_guides AS g"
+        + " CROSS APPLY (SELECT " + Sha("g.plan_guide_id", "g.name", Date("g.modify_date")) + ") AS h (v)) AS pg (n, m, h, l)"
+        + " CROSS JOIN (SELECT COUNT_BIG(*), " + Sums("h") + " FROM (" + Permissions(serverScope) + ") AS u (k, a, b, c)"
+        + " CROSS APPLY (SELECT " + Sha("u.k", "u.a", "u.b", "u.c") + ") AS h (v)) AS pm (n, h, l)"
+        + " WHERE d.database_id = DB_ID();\n";
+
+    /// <summary>The login's permissions in the database as rows of four texts (K8): its user token's principals (sys.user_token,
+    /// readable with public alone, so a low-privilege login's nested roles are seen), the sys.database_permissions rows granted or
+    /// denied to them, its effective database permissions, and with <paramref name="serverScope"/> its effective server ones
+    /// (not on Azure SQL Database, nor for a contained user). No INSERT: a constant UNION ALL.</summary>
+    internal static string Permissions(bool serverScope) =>
+        "SELECT 'T', CONVERT(nvarchar(256), ut.principal_id), CONVERT(nvarchar(256), ut.sid, 1), CONVERT(nvarchar(256), ut.usage) FROM sys.user_token AS ut"
+        + " UNION ALL SELECT 'P', CONCAT(dp.class, N'|', dp.major_id, N'|', dp.minor_id), CONVERT(nvarchar(256), dp.grantee_principal_id), CONCAT(dp.type, N'|', dp.state)"
+        + " FROM sys.database_permissions AS dp WHERE dp.grantee_principal_id IN (SELECT ut.principal_id FROM sys.user_token AS ut)"
+        + " UNION ALL SELECT 'D', CONVERT(nvarchar(256), p.entity_name), CONVERT(nvarchar(256), p.subentity_name), CONVERT(nvarchar(256), p.permission_name) FROM sys.fn_my_permissions(NULL, N'DATABASE') AS p"
+        + (serverScope ? " UNION ALL SELECT 'S', CONVERT(nvarchar(256), p.entity_name), CONVERT(nvarchar(256), p.subentity_name), CONVERT(nvarchar(256), p.permission_name) FROM sys.fn_my_permissions(NULL, N'SERVER') AS p" : "");
+
+    /// <summary>SHA-256 over <paramref name="fields"/> joined by bars (text through CONCAT, so NULL is empty).</summary>
+    private static string Sha(params string[] fields) => "HASHBYTES('SHA2_256', CONCAT(" + string.Join(", N'|', ", fields) + "))";
+
+    /// <summary>The high and low 32 bits of the first 8 bytes of <paramref name="alias"/>.v, each a non-negative bigint.</summary>
+    private static string High(string alias) => "CONVERT(bigint, SUBSTRING(" + alias + ".v, 1, 4))";
+    private static string Low(string alias) => "CONVERT(bigint, SUBSTRING(" + alias + ".v, 5, 4))";
+    private static string Sums(string alias) => "SUM(" + High(alias) + "), SUM(" + Low(alias) + ")";
+
+    /// <summary>The listing with each row's <see cref="ObjectHash"/>.</summary>
+    public static readonly string HashedListing = "SELECT o.object_id, o.parent_object_id, o.modify_date, " + ObjectHash + " FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id"
+        + ObjectHashJoins + " WHERE o.type IN (" + ObjectTypes + ") ORDER BY o.object_id;\n";
+
+    /// <summary>The resource fingerprint with summed row hashes (K6).</summary>
+    public const string HashedResourceFingerprint = "SELECT COUNT_BIG(*), MAX(o.modify_date), SUM(CONVERT(bigint, SUBSTRING(h.v, 1, 4))), SUM(CONVERT(bigint, SUBSTRING(h.v, 5, 4)))"
+        + " FROM sys.all_objects AS o CROSS APPLY (SELECT HASHBYTES('SHA2_256', CONCAT(o.object_id, N'|', o.name, N'|', o.type, N'|', o.schema_id, N'|', CONVERT(nvarchar(30), o.modify_date, 121)))) AS h (v)"
+        + " WHERE o.object_id < 0;";
+
     /// <summary>A date as text in a form that no session language or date format changes (style 121).</summary>
     private static string Date(string column) => "CONVERT(nvarchar(30), " + column + ", 121)";
 
     /// <summary>The literals <see cref="RowHash"/> adds.</summary>
-    private static readonly IReadOnlySet<string> FingerprintLiterals = new HashSet<string>(StringComparer.Ordinal) { "'SHA2_256'", "N'|'" };
+    private static readonly IReadOnlySet<string> FingerprintLiterals = new HashSet<string>(StringComparer.Ordinal) { "'SHA2_256'", "N'|'", "N'DATABASE'", "N'SERVER'" };
 
     /// <summary>The indexed sys.objects rows as a selective re-read compares them with a saved database's (<see cref="SqlListing"/>):
     /// id, parent, date and <see cref="RowChecksum"/>, in id order.</summary>
@@ -308,6 +501,25 @@ internal static class ObjectSearchSql
             texts.Add(Committed + Fingerprint(render));
             problems.AddRange(CatalogSql.Lint(Fingerprint(render), render, list: false, mayCheckAccess: false, FingerprintLiterals).Select(problem => "database fingerprint " + band + " " + problem));
             problems.AddRange(CatalogSql.Lint(Listing, render, list: false, mayCheckAccess: false).Select(problem => "listing " + problem));
+            foreach (var definitions in new[] { false, true })
+                foreach (var children in new[] { false, true })
+                    foreach (var only in new[] { false, true })
+                        foreach (var lengths in new[] { false, true })
+                        {
+                            texts.Add(Verify(render, definitions, children, only, lengths));
+                            problems.AddRange(CatalogSql.Lint(Verify(render, definitions, children, only, lengths), render, list: false, mayCheckAccess: false, OnlyLiterals).Select(problem => "verify " + band + " " + problem));
+                        }
+            foreach (var serverScope in new[] { false, true })
+            {
+                texts.Add(Committed + Fingerprint(render, serverScope));
+                problems.AddRange(CatalogSql.Lint(Fingerprint(render, serverScope), render, list: false, mayCheckAccess: false, FingerprintLiterals).Select(problem => "hashed fingerprint " + band + " " + problem));
+            }
+            texts.Add(Related(render));
+            problems.AddRange(CatalogSql.Lint(Related(render), render, list: false, mayCheckAccess: false, OnlyLiterals).Select(problem => "related " + band + " " + problem));
+            texts.Add(HashedListing);
+            problems.AddRange(CatalogSql.Lint(HashedListing, render, list: false, mayCheckAccess: false, FingerprintLiterals).Select(problem => "hashed listing " + problem));
+            texts.Add(HashedResourceFingerprint);
+            problems.AddRange(CatalogSql.Lint(HashedResourceFingerprint, render, list: false, mayCheckAccess: false, FingerprintLiterals).Select(problem => "hashed resource " + problem));
             problems.AddRange(CatalogSql.Lint(Agent, render, list: false, mayCheckAccess: false, AgentLiterals).Select(problem => "agent " + problem));
         }
         foreach (var text in texts)
