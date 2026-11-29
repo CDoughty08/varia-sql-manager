@@ -175,6 +175,11 @@ internal static partial class BigQueryIndexChecks
         check(blankDesc.Description is null && longDesc.Description == longDescText && BigQueryReader.Weight(longDesc) > BigQueryReader.Weight(emptyDesc)
             && BigQueryReader.Weight(emptyStrings) == 0,
             "FromTable normalizes empty descriptions to null and Weight ignores empty strings while accounting for table descriptions");
+        // Signatures and layout are the names' facts (pooled, charged as names), not a detail's weight; holding one in place of
+        // another still needs them no longer.
+        var laidOut = emptyDesc with { Partitioning = "DAY on _PARTITIONTIME", Clustering = "customer_id", Signature = "(x INT64)" };
+        check(BigQueryReader.Weight(laidOut) == BigQueryReader.Weight(emptyDesc) && BigQueryReader.SameShape(emptyDesc, laidOut) && !BigQueryReader.SameShape(laidOut, emptyDesc),
+            "Weight leaves out a detail's signature and layout, which are names, and SameShape still refuses a detail whose facts grew");
         var descEntry = new BigQueryEntry("bqView", "bqViews", null, "v", 1, null, Detail: longDesc);
         var plainEntry = descEntry with { Detail = longDesc with { Description = null } };
         var baseLimits = new ObjectIndexLimits { MemoryBytes = 64_000, NamesReserveBytes = 0 };
@@ -182,8 +187,8 @@ internal static partial class BigQueryIndexChecks
         var plainRead = new BigQueryReader(baseLimits, basePool, null).Read("p", "d", [plainEntry], true, true)!;
         var descPool = new StringPool(new IndexBudget(baseLimits.MemoryBytes));
         var descRead = new BigQueryReader(baseLimits, descPool, null).Read("p", "d", [descEntry], true, true)!;
-        var clipped = descRead.Facts!.Of(1)?.Description;
-        var expectedCharge = IndexMemory.StringBytes(BigQueryIndexLimits.FactChars);
+        var clipped = descRead.Facts!.Description(1);
+        var expectedCharge = BigQueryFacts.DescriptionBytes + IndexMemory.StringBytes(BigQueryIndexLimits.FactChars);
         check(clipped is { Length: BigQueryIndexLimits.FactChars } && clipped.EndsWith('…')
             && descRead.Bytes - plainRead.Bytes == expectedCharge
             && BigQueryEntries.Known(descRead, true)[("bqView", "v")].Detail.Description == clipped,
@@ -199,7 +204,7 @@ internal static partial class BigQueryIndexChecks
         var surrogateDetail = BigQueryEntries.FromTable(new Google.Apis.Bigquery.v2.Data.Table { Type = "TABLE", Description = new string('a', 1022) + "🚀" + "bbb" });
         var surrogatePool = new StringPool(new IndexBudget(baseLimits.MemoryBytes));
         var surrogateRead = new BigQueryReader(baseLimits, surrogatePool, null).Read("p", "d", [new BigQueryEntry("bqTable", "bqTables", null, "surrogate_tbl", 1, null, Detail: surrogateDetail)], true, true)!;
-        var surrogateClipped = surrogateRead.Facts!.Of(1)?.Description;
+        var surrogateClipped = surrogateRead.Facts!.Description(1);
         var surrogateJson = System.Text.Json.JsonSerializer.Serialize(surrogateClipped);
         check(surrogateClipped == new string('a', 1022) + "…" && !char.IsHighSurrogate(surrogateClipped[^2])
             && !surrogateJson.Contains('\uFFFD') && !surrogateJson.Contains("\\uFFFD", StringComparison.OrdinalIgnoreCase),

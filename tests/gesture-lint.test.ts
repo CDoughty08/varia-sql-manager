@@ -13,7 +13,6 @@ const allowed: Readonly<Record<string, string>> = {
   'plans/PlanCanvas.ts': 'the plan canvas\'s Ctrl/⌘+wheel zoom and Shift+wheel pan, a fixed widget in the manner of map viewers',
   'agent/SchedulesTimeline.tsx': 'the Schedules Timeline’s Ctrl/⌘+wheel zoom and Shift+wheel scroll, a fixed chart widget like the plan canvas',
   'agent/FlowCanvas.ts': 'the steps Flow canvas\'s Ctrl/⌘+wheel zoom and Shift+wheel pan, the plan canvas\'s widget',
-  'editor-groups/shift-press.ts': 'turns off Dockview’s own Shift-press float on query tabs, so Shift binds nothing there',
   'agent/TimelineView.ts': 'the Schedules Timeline’s Shift+click on a run, which opens its schedule instead of its job (Shift+Enter from the keyboard)'
 }
 
@@ -68,7 +67,7 @@ describe('gesture lint', () => {
       "    onDoubleClick={event => { if (event.ctrlKey && !(event.target as HTMLElement).closest('button')) commands.toggle(props.api.id as PaneId) }} /></div>",
       "  private move = (event: PointerEvent) => {\n    if (!this.source) return\n    this.point = { x: event.clientX, y: event.clientY, ctrl: event.ctrlKey }\n  }",
       "      api.onWillShowOverlay(event => { if (event.nativeEvent.ctrlKey || this.point.ctrl) event.preventDefault() }),",
-      "  resolve(args: PositionResolverArgs) {\n    if (!this.source || this.movingFloat || args.event.ctrlKey || this.point.ctrl) return null\n  }",
+      "  resolve(args: PositionResolverArgs) {\n    if (!this.source || this.dragging || args.event.ctrlKey || this.point.ctrl) return null\n  }",
       "  private pointerDown(event: PointerEvent): void {\n    const press = pressButton(event, this.o.platform)\n    const add = press === 'primary' && (this.o.platform === 'darwin' ? event.metaKey : event.ctrlKey)\n  }",
       "export function pressButton(event: { readonly button: number; readonly ctrlKey: boolean }, platform: Platform): 'primary' | 'secondary' | undefined {\n  if (event.button === 2 || (event.button === 0 && event.ctrlKey && platform === 'darwin')) return 'secondary'\n}",
       "  const key = (event: KeyboardEvent<HTMLDivElement>) => {\n  }\n  return <div onKeyDown={key}\n    onDoubleClick={event => { if (event.ctrlKey && !(event.target as Element).closest('button')) commands.moveToMain(pane) }}>",

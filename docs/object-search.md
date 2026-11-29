@@ -139,7 +139,8 @@ A BigQuery connection's index answers through `LookupBigQuery` instead (`BigQuer
 projects ordered **Billing → ★ Starred → Recently Queried → Discovered** (guaranteeing Billing and Starred projects are
 never truncated behind the default 500-item page cap, with `tier`, `recent`, `namesOnly`, `indexing`, and `partial`
 markers), a project's datasets, a dataset's objects (a sharded group as its newest shard, a routine with its signature,
-and optional table summary facts `rows`, `bytes`, `partitioning`, `clustering`, and clipped `description` when detailed),
+and optional table summary facts `rows`, `bytes`, `partitioning`, `clustering`, and clipped `description` when detailed;
+a dataset kept without its columns has no descriptions),
 an object's facts and columns by field path in schema order, and a bounded cross-project fuzzy table jump
 (`mode: 'jump'`, up to 50 hits across RAM-indexed datasets ranked **Default dataset → Billing → ★ Starred → Recently
 Queried → Discovered**). Referenced objects whose details are not yet in RAM (Wave 3 pending, memory-capped `namesOnly`,
@@ -195,7 +196,8 @@ States come from the build's skip list, which keeps the first 255 skips and the 
   whatever is free, which also means SQL Server's use counts against BigQuery's room: with SQL Server holding 5/8 of
   the limit or more (or the two engines together), a BigQuery index reads nothing new, and says why.
 - **What a BigQuery dataset holds, it keeps.** A rebuild or refresh charges the share of the read it replaces, names
-  to the part its names held and details (columns, signatures, layout, text slots) to the rest, so a new object's name
+  (records, facts with their signatures and layout, their text slots) to the part its names held and details (columns,
+  descriptions, view and routine text, their text slots) to the rest, so a new object's name
   does not push a held column out of that share; each part lends to the other only once the budget has refused, so a
   read no larger than the one it replaces always fits. Pass 1 goes on holding, by name (a date-sharded group by its
   prefix, since a new shard renames its entry; not across a table becoming a group or the reverse), the details of the
@@ -242,6 +244,36 @@ States come from the build's skip list, which keeps the first 255 skips and the 
 - A database that does not fit with its children is read again without columns, indexes, statistics and parameters
   (status: `CHILDREN_LEFT_OUT`); one that still does not fit is skipped as `TOO_LARGE`. A read that runs out of room
   cancels its batch at once.
+
+### Index layout
+
+Each unit's table (`ObjectTable`) is laid out by the tiers the saved index will load and drop apart
+([docs/index-tiering-plan.md](index-tiering-plan.md); until its later lanes land, a unit is held, saved and loaded whole):
+
+- **Names** (`[0, NamesCount)`): every entry but the detail children, so tables, views, routines, types, keys,
+  constraints and DML triggers, with the dataset's own entry first for BigQuery. **Children**: the detail children after
+  them (columns, indexes, statistics, parameters, a BigQuery table's columns, `IndexTiers.DetailChild`), with everything
+  in `ObjectDetails` and BigQuery's descriptions. **Definitions**: every entry's definition. Each part keeps the order it
+  was read in, and an owner is always a Names entry.
+- The texts are in three ranges: those a Names entry or fact names, then those only Children names, then those only
+  Definitions names. A text both lower tiers name, and no name does, is held once in each lower range, each slot with its
+  own pool reference and a charged slot of its own (the pool holds the string once). A table loaded from a saved file keeps its entries laid
+  out but its texts in the file's order (`TextsTiered`).
+- **BigQuery's facts** are one 64-byte slot per Names entry (`BigQueryFactSlot`, nothing the collector follows): created,
+  rows, bytes and listed (-1 for none), one flags byte (detailed, whole, columns cut, stale, text left out, unconfirmed,
+  put back), a details digest, the last detail fetch, and partitioning, clustering and a routine's signature as ids
+  into the table's texts. The array is charged at its real size (a 24-byte header and a slot for each Names entry, the
+  dataset's own included) as names, and those three texts are pooled and charged as names, so values such as
+  `DAY on _PARTITIONTIME` are held once. Table and column descriptions are the Children tier's: charged as details, and
+  a dataset read without its columns keeps none.
+- Each provider numbers its own kinds within one 64-bit mask (`IndexTiers.KindBit`): SQL Server's 52, and BigQuery's
+  8 with its 4 subtype variants (`bqTable:snapshot` and the like) each a bit of their own. A check fails when either
+  outgrows 64.
+- What the Names tier costs, measured by `--index-names-bench` (records, text slots, pooled names and BigQuery's facts):
+  about 173 bytes an object on a 300,000-object SQL Server database named as applications name objects, and 210 to
+  225 bytes on fake BigQuery projects with every name distinct; a date-sharded group adds its prefix and first and last
+  shard names (about 490 bytes an object where every table is one). Half of the default 512 MiB limit holds about 1.5M
+  SQL Server objects, 1.2M BigQuery objects, or 0.55M date-sharded groups.
 
 ### Limits
 

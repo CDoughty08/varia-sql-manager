@@ -153,7 +153,7 @@ import { NotificationService } from './notifications'
 import { ContextKeyService } from './contextkeys'
 import { onUnexpectedError } from './errors'
 import { EventBus } from './events'
-import { domFocusAdapter } from './focus'
+import { domFocusAdapter, isNode } from './focus'
 import { InputModeService } from './input-mode'
 import { KeybindingService } from './keybindings'
 import { ProfilePeekService } from '../results/ProfilePeekService'
@@ -162,7 +162,8 @@ import { ShortcutsService } from './ShortcutsService'
 import { MenuStatePublisher } from './menu-state'
 import { focusHeld, focusWhenDrawn, modalOpen, openModal } from './modal'
 import { nextFrame as frame } from './frame'
-import { windows } from './windows'
+import { registerMonacoWindow } from './monaco-windows'
+import { requestFrame, windows } from './windows'
 import { peekEditorHasTextFocus } from '../explorer/peek-editor'
 import type { Disposable } from './types'
 
@@ -355,9 +356,9 @@ export interface Workbench extends Disposable {
  */
 function nextFrame(callback: () => void): void {
   let done = false
-  const run = () => { if (!done) { done = true; callback() } }
-  requestAnimationFrame(run)
-  setTimeout(run, 50)
+  const run = () => { if (done) return; done = true; clearTimeout(timer); callback() }
+  const timer = setTimeout(run, 50)
+  requestFrame(run)
 }
 /** The query editor's caret line in window coordinates, scrolled into view first: keyboard-opened editor menus open below it. */
 function editorCaret(documents: DocumentService, monaco: typeof Monaco) {
@@ -805,8 +806,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     keyArgs: command => { const tabId = actsOnTab(command) ? editorGroups.focusedDocument() : undefined; return tabId ? { tabId } : undefined }, // Peek's editor waits for a chord's second key after Ctrl+K as a query's does (folding works there; the bridge's chords do not).
     editorHasTextFocus: () => documents.activeEditors().some(editor => editor.hasTextFocus()) || (documents.boundEditor?.hasTextFocus() ?? false) || peekEditorHasTextFocus(windows.activeElement()),
     editorContains: target => {
-      if (!(target instanceof Node)) return false
-      const element = target instanceof Element ? target : target.parentElement
+      if (!isNode(target)) return false
+      const element = target.nodeType === 1 ? target as Element : target.parentElement
       return (!!element && !!documents.editorContaining(element))
         || documents.activeEditors().some(editor => editor.getContainerDomNode().contains(target))
         || !!documents.boundEditor?.getContainerDomNode().contains(target)
@@ -944,7 +945,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     help,
     dialogWindows: true,
     attachWindow: target => {
-      const attached = [windows.add(target), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), trackWindowFocus(target, target.document.documentElement), reducedMotion.watch(target)]
+      const attached = [windows.add(target), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
       return { dispose: () => attached.forEach(item => item.dispose()) }
     },
     dispose: () => {

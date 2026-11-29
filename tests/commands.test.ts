@@ -259,7 +259,7 @@ describe('command execution', () => {
     const { commands, documents, editorGroups } = fixture(), adjust = vi.fn()
     const pinned = documents.create('pinned.sql', '', 'master'), query = documents.create('query.sql', '', 'master')
     documents.setPinned(pinned.id, true)
-    editorGroups.update({ groups: [{ id: 'g1', documents: [pinned.id, query.id], active: query.id, floating: false }], activeGroup: 'g1' })
+    editorGroups.update({ groups: [{ id: 'g1', documents: [pinned.id, query.id], active: query.id }], activeGroup: 'g1' })
     expect(commands.isEnabled('editor.increaseTabRows')).toBe(false)
     const registration = editorGroups.registerTabRows('g1', adjust)
     await commands.execute('editor.increaseTabRows', undefined, 'palette')
@@ -277,8 +277,8 @@ describe('command execution', () => {
     const pinned = documents.create('pinned.sql', '', 'master'), query = documents.create('query.sql', '', 'master')
     documents.setPinned(pinned.id, true)
     editorGroups.update({ groups: [
-      { id: 'queries', documents: [query.id], active: query.id, floating: false },
-      { id: 'pins', documents: [pinned.id], active: pinned.id, floating: true }
+      { id: 'queries', documents: [query.id], active: query.id },
+      { id: 'pins', documents: [pinned.id], active: pinned.id }
     ], activeGroup: 'queries' })
     let pinnedRows = 1
     const queryAdjust = vi.fn(), pinnedAdjust = vi.fn((_pinned: boolean, delta: 1 | -1) => { pinnedRows += delta })
@@ -305,7 +305,7 @@ describe('command execution', () => {
     const { commands, documents, editorGroups } = fixture()
     const tabs = [documents.create('a.sql', '', 'master'), documents.create('b.sql', '', 'master'), documents.create('c.sql', '', 'master')]
     editorGroups.update({
-      groups: [{ id: 'g1', documents: [tabs[0].id, tabs[1].id], active: tabs[1].id, floating: false }, { id: 'g2', documents: [tabs[2].id], active: tabs[2].id, floating: true }],
+      groups: [{ id: 'g1', documents: [tabs[0].id, tabs[1].id], active: tabs[1].id }, { id: 'g2', documents: [tabs[2].id], active: tabs[2].id }],
       activeGroup: 'g1'
     })
     documents.activate(tabs[1].id)
@@ -413,10 +413,10 @@ describe('context keys', () => {
     const update = { currentVersion: '1.0.0', kind: 'nsis', enabled: true } as const
     for (const busy of [{ status: 'checking', manual: false }, { status: 'downloading', version: '1.1.0', received: 1, total: 2 }, { status: 'preparing', version: '1.1.0' }] as const) expect(computeContextKeys({ ...base, documents: snapshot(), update: { ...update, ...busy } }), busy.status).toMatchObject({ updateBusy: true, updateReady: false })
     expect(computeContextKeys({ ...base, documents: snapshot(), update: { ...update, status: 'ready', version: '1.1.0' } })).toMatchObject({ updateBusy: false, updateReady: true })
-    // Editor groups: without them the documents are one group; with them, the active document's group decides.
-    expect(computeContextKeys({ ...base, documents })).toMatchObject({ multipleEditorGroups: false, activeDocumentFloating: false })
-    const editorGroups = { groups: [{ id: 'g1', documents: ['b'], floating: false }, { id: 'g2', documents: ['a'], active: 'a', floating: true }], activeGroup: 'g2' }
-    expect(computeContextKeys({ ...base, documents, editorGroups })).toMatchObject({ multipleEditorGroups: true, activeDocumentFloating: true })
+    // Editor groups: without them the documents are one group.
+    expect(computeContextKeys({ ...base, documents })).toMatchObject({ multipleEditorGroups: false })
+    const editorGroups = { groups: [{ id: 'g1', documents: ['b'] }, { id: 'g2', documents: ['a'], active: 'a' }], activeGroup: 'g2' }
+    expect(computeContextKeys({ ...base, documents, editorGroups })).toMatchObject({ multipleEditorGroups: true })
     // Results are the active query's own.
     expect(computeContextKeys({ ...base, documents, results: { a: true } })).toMatchObject({ hasResults: true })
     expect(computeContextKeys({ ...base, documents, results: { b: true } })).toMatchObject({ hasResults: false })
@@ -515,7 +515,7 @@ describe('context keys', () => {
     expect(focusFacts(element('div', { pane: 'explorer', tree: 'server-false' }), editor(false))).toMatchObject({ explorerFocus: true, explorerServerFocus: false })
     expect(focusFacts(element('input', { options: true }), editor(false))).toMatchObject({ optionsDialogFocus: true, inputFocus: true, activePanel: '' })
     expect(focusFacts(element('div', { pane: 'plan', editable: true }), undefined)).toMatchObject({ inputFocus: true, activePanel: 'output' })
-    expect(focusFacts(element('input', { pane: 'floating' }), undefined)).toMatchObject({ inputFocus: true, activePanel: '' })
+    expect(focusFacts(element('input', { pane: 'unknown' }), undefined)).toMatchObject({ inputFocus: true, activePanel: '' })
     // A table designer's grid is in the editor pane, outside the query editor: F4 opens its Properties there.
     expect(focusFacts(element('div', { pane: 'editor', designer: true }), editor(false))).toEqual({ editorFocus: false, editorTextFocus: false, inputFocus: false, activePanel: 'editor', outputGridFocus: false, liveGridFocus: false, searchHitsFocus: false, planOutlineFocus: false, designerFocus: true, queryBarFocus: false, activityMonitorFocus: false, documentTabFocus: false, messagesFocus: false, resultsFocus: false, explorerFocus: false, explorerTypeAhead: false, explorerServerFocus: false, optionsDialogFocus: false, peekFocus: false, peekTabFocus: false, peekEditorFocus: false, objectInspectorFocus: false, agentStepsFocus: false, agentFlowFocus: false })
     // The query's bar is in the editor pane, outside the query editor: F5, which its Execute button shows, runs from there.

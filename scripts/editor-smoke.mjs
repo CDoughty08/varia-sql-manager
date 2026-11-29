@@ -2,7 +2,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, floatingEditorGroups, inputModeStatus, menubar, newQueryInGroupButton, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, pane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, expectEditorShown } from './fixtures/ui.mjs'
 
 // SSMS's editing commands in the real query editor, over the fake backend (no SQL Server): Comment and Uncomment
 // Selection, Make Uppercase and Lowercase, Increase and Decrease Line Indent from Edit › Advanced, Go To Line, Bookmarks
@@ -719,111 +719,10 @@ try {
   await drag(documentTab(page, secondTab), { x: otherStrip.x + 4, y: otherStrip.y + otherStrip.height / 2 })
   await expect(editorGroups(page)).toHaveCount(1)
   await expect.poll(() => activeDocumentName(page)).toBe(secondTab)
-  // Float from the tab's menu: the query floats over the editor area in a group of its own; Dock puts it back.
-  await documentTab(page, secondTab).click({ button: 'right' })
-  await menu('Query tab').getByRole('menuitem', { name: 'Float', exact: true }).click()
-  await expect(floatingEditorGroups(page)).toHaveCount(1)
-  await expect(editorGroupTabs(floatingEditorGroups(page))).toHaveCount(1)
-  // A Shift+click in the floated query's text extends its selection, and the float stays put: Dockview moved the whole
-  // float on any Shift-press inside it, taking the pointer from the editor.
-  const floatingWord = floatingEditorGroups(page).locator('.monaco-editor .view-lines').getByText('second', { exact: true })
-  const wordBox = await floatingWord.boundingBox(), floatBefore = await floatingEditorGroups(page).boundingBox()
-  await page.mouse.click(wordBox.x + 1, wordBox.y + wordBox.height / 2)
-  await page.keyboard.down('Shift')
-  await page.mouse.move(wordBox.x + wordBox.width - 1, wordBox.y + wordBox.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(wordBox.x + wordBox.width + 30, wordBox.y + wordBox.height / 2 + 20, { steps: 4 })
-  await page.mouse.up()
-  await page.keyboard.up('Shift')
-  await expect(floatingEditorGroups(page).locator('.monaco-editor .selected-text').first()).toBeAttached()
-  expect(await floatingEditorGroups(page).boundingBox()).toEqual(floatBefore)
-  await page.keyboard.press('ArrowRight')
-  // The dragged float covers the destination's compass. Its content must not steal the drop from the shown target.
-  const destinationGroup = editorGroups(page).filter({ has: documentTab(page, firstTab) })
-  const destinationBox = await destinationGroup.boundingBox(), titlebar = page.locator('.dv-resize-container').filter({ has: documentTab(page, secondTab) }).locator('.dv-floating-titlebar')
-  const floatingHeader = await titlebar.boundingBox()
-  await page.mouse.move(floatingHeader.x + 20, floatingHeader.y + floatingHeader.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(destinationBox.x + destinationBox.width / 2 - 100, destinationBox.y + destinationBox.height / 2 - 120, { steps: 6 })
-  await releaseTab()
-  const overlappingTab = await documentTab(page, secondTab).boundingBox()
-  await page.mouse.move(overlappingTab.x + 20, overlappingTab.y + overlappingTab.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(destinationBox.x + destinationBox.width / 2, destinationBox.y + destinationBox.height / 2, { steps: 8 })
-  await expect(page.locator(part.activeDockingGuideCell)).toHaveAttribute('data-guide-position', 'center')
-  const floatingBox = await floatingEditorGroups(page).boundingBox()
-  expect(destinationBox.x + destinationBox.width / 2).toBeGreaterThan(floatingBox.x)
-  expect(destinationBox.x + destinationBox.width / 2).toBeLessThan(floatingBox.x + floatingBox.width)
-  expect(destinationBox.y + destinationBox.height / 2).toBeGreaterThan(floatingBox.y)
-  expect(destinationBox.y + destinationBox.height / 2).toBeLessThan(floatingBox.y + floatingBox.height)
-  await releaseTab()
-  await expect(floatingEditorGroups(page)).toHaveCount(0)
-  await expect(editorGroups(page)).toHaveCount(1)
-  await expect.poll(pair).toEqual([firstTab, secondTab])
-  await documentTab(page, secondTab).click({ button: 'right' })
-  await menu('Query tab').getByRole('menuitem', { name: 'Float', exact: true }).click()
-  await expect(floatingEditorGroups(page)).toHaveCount(1)
-  await documentTab(page, secondTab).click({ button: 'right' })
-  await expect(menu('Query tab').getByRole('menuitem', { name: 'Float', exact: true })).toHaveCount(0)
-  await menu('Query tab').getByRole('menuitem', { name: 'Dock', exact: true }).click()
-  await expect(floatingEditorGroups(page)).toHaveCount(0)
-  // Docked, it joins the grid's group, as the last tab there.
-  await expect(editorGroups(page)).toHaveCount(1)
-  await expect.poll(pair).toEqual([firstTab, secondTab])
-  await selectOpenDocument(page, secondTab)
-  await expect.poll(() => activeDocumentName(page)).toBe(secondTab)
-  // Raising an older floating window must also raise it as a compass destination.
-  // Use CI's compact size and its default split proportions even on a larger desktop.
-  const overlapSize = await page.evaluate(() => [innerWidth, innerHeight])
-  await resizeContent(application, page, 1024, 720)
-  await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('layout.reset').click())
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-  await textbox().focus()
-  await page.keyboard.press('Control+N')
-  const overlapProbe = await activeDocumentName(page)
-  const chooseQuery = async name => {
-    await page.keyboard.press('Control+P')
-    await quickInput(page).getByRole('combobox').fill(name)
-    await expect(quickInputActive(page)).toContainText(name)
-    await page.keyboard.press('Enter')
-    await expect(quickInput(page)).toHaveCount(0)
-    await expect.poll(() => activeDocumentName(page)).toBe(name)
-  }
-  for (const [index, name] of [secondTab, overlapProbe].entries()) {
-    // The first float can cover the next tab's pointer target. Arrange the fixture through its keyboard menu.
-    await chooseQuery(name)
-    await documentTab(page, name).focus()
-    await expect(documentTab(page, name)).toBeFocused()
-    await page.keyboard.press('Shift+F10')
-    await menu('Query tab').getByRole('menuitem', { name: 'Float', exact: true }).click()
-    await expect(floatingEditorGroups(page)).toHaveCount(index + 1)
-    await expect(floatingEditorGroups(page).filter({ has: documentTab(page, name) }).locator('.monaco-editor [role="textbox"]')).toBeFocused()
-  }
-  await expect(floatingEditorGroups(page)).toHaveCount(2)
-  await chooseQuery(secondTab)
-  const olderFloat = floatingEditorGroups(page).filter({ has: documentTab(page, secondTab) })
-  const newerFloat = floatingEditorGroups(page).filter({ has: documentTab(page, overlapProbe) })
-  const level = group => group.evaluate(element => Number(getComputedStyle(element.closest('.dv-resize-container')).zIndex))
-  expect(await level(olderFloat)).toBeGreaterThan(await level(newerFloat))
-  const raisedBox = await olderFloat.boundingBox(), sourceBox = await documentTab(page, firstTab).boundingBox()
-  await page.mouse.move(sourceBox.x + 20, sourceBox.y + sourceBox.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(raisedBox.x + raisedBox.width / 2, raisedBox.y + raisedBox.height / 2, { steps: 8 })
-  await expect(page.locator(part.activeDockingGuideCell)).toHaveAttribute('data-guide-position', 'center')
-  await releaseTab()
-  await expect(editorGroupTabs(olderFloat)).toHaveCount(2)
-  await expect(editorGroupTabs(newerFloat)).toHaveCount(1)
-  await page.keyboard.press('Alt+w')
-  await menu('Window').getByRole('menuitem', { name: 'Join All Editor Groups', exact: true }).click()
-  await expect(editorGroups(page)).toHaveCount(1)
-  await selectOpenDocument(page, overlapProbe)
-  await closeDocumentButton(page, overlapProbe).click()
   await selectOpenDocument(page, firstTab)
   await page.keyboard.press('Control+Shift+PageUp')
   await expect.poll(pair).toEqual([firstTab, secondTab])
   await selectOpenDocument(page, secondTab)
-  await resizeContent(application, page, ...overlapSize)
-  await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('layout.reset').click())
   // Closing a group's shown query shows the next one in that group (the one before, at the strip's end), not the next in
   // order, which is in another group.
   await textbox().focus()
@@ -898,79 +797,55 @@ try {
   await expect(documentTab(page, seventh)).toHaveCount(1)
   await closeDocumentButton(page, seventh).click()
   await expect.poll(async () => (await order()).length).toBe(2)
-  // With every query floating, the empty grid says so and offers Dock query rather than "No open queries".
-  await documentTab(page, secondTab).click({ button: 'right' })
-  await menu('Query tab').getByRole('menuitem', { name: 'Float', exact: true }).click()
-  await expect(floatingEditorGroups(page)).toHaveCount(1)
-  // The grid's only query does not float from the menu. A float can cover its pointer target on a compact display.
-  await documentTab(page, firstTab).focus()
-  await expect(documentTab(page, firstTab)).toBeFocused()
-  await page.keyboard.press('Shift+F10')
-  await expect(menu('Query tab').getByRole('menuitem', { name: 'Float', exact: true })).toBeDisabled()
-  await page.keyboard.press('Escape')
-  // Nor from a Shift+click, which Dockview floated on the press and which happened by accident: it only chooses the tab.
-  // The float may cover the strip on a small display (Windows CI's 1024x768), so the press goes to the tab itself,
-  // cancelable as a real press is.
-  await selectOpenDocument(page, secondTab)
-  await expect.poll(() => activeDocumentName(page)).toBe(secondTab)
-  const firstBox = await documentTab(page, firstTab).boundingBox()
-  const firstPoint = { pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX: firstBox.x + 20, clientY: firstBox.y + firstBox.height / 2 }
-  await documentTab(page, firstTab).dispatchEvent('pointerdown', { ...firstPoint, bubbles: true, cancelable: true, shiftKey: true, button: 0, buttons: 1 })
-  await page.evaluate(init => { window.dispatchEvent(new PointerEvent('pointerup', { ...init, bubbles: true, shiftKey: true, button: 0, buttons: 0 })) }, firstPoint)
-  await expect.poll(() => activeDocumentName(page)).toBe(firstTab)
-  await expect(floatingEditorGroups(page)).toHaveCount(1)
-  await expect(floatingEditorGroups(page).filter({ has: documentTab(page, firstTab) })).toHaveCount(0)
-  // Dragging the grid's last tab onto the floating group's strip leaves every query floating.
-  const floatingStrip = await editorGroupTabs(floatingEditorGroups(page)).first().boundingBox()
-  await drag(documentTab(page, firstTab), { x: floatingStrip.x + 4, y: floatingStrip.y + floatingStrip.height / 2 })
-  await expect(editorGroupTabs(floatingEditorGroups(page))).toHaveCount(2)
-  await expect(page.getByText('All open queries float', { exact: true })).toBeVisible()
-  await expect(page.getByText('No open queries', { exact: true })).toHaveCount(0)
-  // The floating group may cover it: its button works from the keyboard too.
-  await page.getByRole('button', { name: 'Dock query', exact: true }).focus()
-  await page.keyboard.press('Enter')
-  await expect(page.getByText('All open queries float', { exact: true })).toHaveCount(0)
-  await expect(editorGroupTabs(floatingEditorGroups(page))).toHaveCount(1)
-  const floating = await editorGroupTabs(floatingEditorGroups(page)).first().getAttribute('aria-label')
-  await documentTab(page, floating).click({ button: 'right' })
-  await menu('Query tab').getByRole('menuitem', { name: 'Dock', exact: true }).click()
-  await expect(floatingEditorGroups(page)).toHaveCount(0)
-  await expect(editorGroups(page)).toHaveCount(1)
-  await selectOpenDocument(page, secondTab)
-  await expect.poll(() => activeDocumentName(page)).toBe(secondTab)
-  // At the 16-group cap the grid has no room for an empty group: the grid's last tab floated by a drag docks again, with
-  // a warning. The tab menu (Shift+F10 on a focused tab) works under the floats.
+  // At the 16-group cap, Split Right and Split Down disable and dragging a tab onto a split compass cell docks back
+  // into the active group with a warning. Hide output temporarily so a 4x4 grid fits comfortably on 1024x768 CI runners.
   const tabMenu = async (tab, item) => {
     await documentTab(page, tab).focus()
     await page.keyboard.press('Shift+F10')
     await menu('Query tab').getByRole('menuitem', { name: item, exact: true }).click()
   }
-  const extra = []
-  for (let step = 0; step < 14; step++) {
-    await page.keyboard.press('Control+N')
-    await expect.poll(async () => (await order()).length).toBe(3 + step)
-    extra.push(await activeDocumentName(page))
+  const openInGroup = async anchor => {
+    const before = (await order()).length
+    await newQueryInGroupButton(editorGroups(page).filter({ has: documentTab(page, anchor) })).click()
+    await expect.poll(async () => (await order()).length).toBe(before + 1)
+    return activeDocumentName(page)
   }
-  for (const [index, tab] of [firstTab, ...extra].entries()) {
-    await tabMenu(tab, 'Float')
-    await expect(floatingEditorGroups(page)).toHaveCount(index + 1)
+  await textbox().focus()
+  await page.keyboard.press('Control+R')
+  await expect(pane(page, 'results')).toBeHidden()
+  const col2 = await openInGroup(firstTab)
+  await tabMenu(col2, 'Split Right')
+  const col1 = await openInGroup(firstTab)
+  await tabMenu(col1, 'Split Right')
+  const col3 = await openInGroup(col2)
+  await tabMenu(col3, 'Split Right')
+  const extra = [col1, col2, col3]
+  for (const anchor of [firstTab, col1, col2, col3]) {
+    const row2 = await openInGroup(anchor)
+    await tabMenu(row2, 'Split Down')
+    const row1 = await openInGroup(anchor)
+    await tabMenu(row1, 'Split Down')
+    const row3 = await openInGroup(row2)
+    await tabMenu(row3, 'Split Down')
+    extra.push(row1, row2, row3)
   }
   await expect(editorGroups(page)).toHaveCount(16)
-  // The floating groups may cover the grid's strip on a small display, so the press goes to the tab itself.
-  const lastBox = await documentTab(page, secondTab).boundingBox()
-  const lastPoint = { pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX: lastBox.x + 20, clientY: lastBox.y + lastBox.height / 2 }
-  await documentTab(page, secondTab).dispatchEvent('pointerdown', { ...lastPoint, bubbles: true, cancelable: true, button: 0, buttons: 1 })
-  // Float While Dragging's modifier (Ctrl, ⌘ on macOS) floats it wherever the release lands, even on a float's strip.
-  const floatHeld = process.platform === 'darwin' ? { metaKey: true } : { ctrlKey: true }
-  await page.evaluate(async ({ init, held }) => {
-    for (let step = 1; step <= 6; step++) {
-      window.dispatchEvent(new PointerEvent('pointermove', { ...init, ...held, bubbles: true, buttons: 1, clientX: init.clientX + step * 20, clientY: init.clientY + step * 25 }))
-      await new Promise(resolve => requestAnimationFrame(resolve))
-    }
-    window.dispatchEvent(new PointerEvent('pointerup', { ...init, ...held, bubbles: true, button: 0, buttons: 0, clientX: init.clientX + 120, clientY: init.clientY + 150 }))
-  }, { init: lastPoint, held: floatHeld })
+  await documentTab(page, secondTab).focus()
+  await page.keyboard.press('Shift+F10')
+  await expect(menu('Query tab').getByRole('menuitem', { name: 'Split Right', exact: true })).toBeDisabled()
+  await expect(menu('Query tab').getByRole('menuitem', { name: 'Split Down', exact: true })).toBeDisabled()
+  await page.keyboard.press('Escape')
+  const targetArea = await editorGroupForDocument(page, col2).boundingBox()
+  const dragTab = await documentTab(page, secondTab).boundingBox()
+  await page.mouse.move(dragTab.x + 20, dragTab.y + dragTab.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(targetArea.x + targetArea.width / 2, targetArea.y + targetArea.height / 2, { steps: 8 })
+  await expect(page.locator(part.dockingGuides).filter({ visible: true })).toHaveCount(1)
+  const capGuide = await page.locator('[data-guide-position="right"][data-guide-scope="panel"]').boundingBox()
+  await page.mouse.move(capGuide.x + capGuide.width / 2, capGuide.y + capGuide.height / 2, { steps: 3 })
+  await expect(page.locator(part.activeDockingGuideCell)).toHaveAttribute('data-guide-position', 'right')
+  await releaseTab()
   await expect(page.getByText('The query editor shows at most 16 editor groups.', { exact: true })).toBeVisible()
-  await expect(floatingEditorGroups(page)).toHaveCount(15)
   await expect(editorGroups(page)).toHaveCount(16)
   expect(failures).toEqual([])
   for (const tab of extra) {
@@ -978,9 +853,10 @@ try {
     await page.keyboard.press('Delete')
     await expect(documentTab(page, tab)).toHaveCount(0)
   }
-  await tabMenu(firstTab, 'Dock')
-  await expect(floatingEditorGroups(page)).toHaveCount(0)
   await expect(editorGroups(page)).toHaveCount(1)
+  await textbox().focus()
+  await page.keyboard.press('Control+R')
+  await expect(pane(page, 'results')).toBeVisible()
   await selectOpenDocument(page, secondTab)
   await expect.poll(() => activeDocumentName(page)).toBe(secondTab)
   // A document's own regions keep their names as their titles change; only the groups are named "Editor group: …".
@@ -996,7 +872,7 @@ try {
     return label
   })
   expect(renamed).toBe('After sections')
-  console.log('Editor checks: Split Editor Right, focus between groups, Move Editor into Previous Group, compass drops and moves between split tab strips clear both guides and highlights, Join All Editor Groups, Float and Dock, Shift+click selecting in a floated query without moving it, a close showing its own group\'s next tab, tab keys, Delete on a focused tab (the shown one or not) while File › Close Query closes the shown one, a Shift+click that floats nothing, every query floating, and the 16-group cap.')
+  console.log('Editor checks: Split Editor Right, focus between groups, Move Editor into Previous Group, compass drops and moves between split tab strips clear both guides and highlights, Join All Editor Groups, a close showing its own group\'s next tab, tab keys, Delete on a focused tab (the shown one or not) while File › Close Query closes the shown one, and the 16-group split cap.')
 
   // A plan panel moves with its Graph / XML choice and edits, while its group borrows the same Monaco editor as a query.
   const planName = 'multiple.sqlplan'
@@ -1058,19 +934,15 @@ try {
   await page.keyboard.press('End')
   await page.keyboard.insertText('\n<!-- group edit -->')
   await expect(planText()).toContainText('group edit')
-  await tabMenu(planName, 'Float')
-  await expect(editorGroupTabs(floatingEditorGroups(page))).toHaveAttribute('aria-label', planName)
   await expect.poll(planTabAligned).toBe(true)
-  await expect(xml()).toHaveAttribute('aria-pressed', 'true')
-  await expect(planText()).toContainText('group edit')
   await graph().click()
-  await expect(planCanvas(floatingEditorGroups(page)).locator('canvas')).toBeVisible()
+  await expect(planCanvas(planGroup()).locator('canvas')).toBeVisible()
   await expect(planText()).toBeHidden()
   await returnToGraph()
   await xml().click()
   await expect(planText()).toContainText('group edit')
-  await tabMenu(planName, 'Dock')
-  await expect(floatingEditorGroups(page)).toHaveCount(0)
+  await page.keyboard.press('Control+Alt+ArrowLeft')
+  await expect(editorGroups(page)).toHaveCount(1)
   await expect(xml()).toHaveAttribute('aria-pressed', 'true')
   await expect(planText()).toContainText('group edit')
   await planGroup().locator('.monaco-editor [role="textbox"]').focus()
@@ -1084,7 +956,7 @@ try {
   await closeDocumentButton(page, planName).click()
   await expect(editorGroups(page)).toHaveCount(1)
   await selectOpenDocument(page, secondTab)
-  console.log('Editor checks: an execution plan switches between Graph and editable XML when split, floated and docked, and F6 and Quick Open focus its visible view.')
+  console.log('Editor checks: an execution plan switches between Graph and editable XML when split and moved between groups, and F6 and Quick Open focus its visible view.')
 
   // A reopened outline restores the DOM scroll position as well as the virtual rows.
   const outlineName = 'outline.sqlplan', outlinePath = join(profile, outlineName)
@@ -1249,7 +1121,7 @@ try {
   await expect.poll(editorText).toBe('a')
   console.log('Editor checks: a key 6 s after Ctrl+K types, so the chord timeout eats nothing.')
 
-  // A real Production query with a five-digit SID keeps its entire badge and actions in a 114 px floating tab.
+  // A real Production query with a five-digit SID keeps its entire badge and actions in a 114 px split tab.
   const dockedQueries = await documentTabs(page).getByRole('tab').count()
   await page.keyboard.press('Control+N')
   await expect(documentTabs(page).getByRole('tab')).toHaveCount(dockedQueries + 1)
@@ -1279,24 +1151,24 @@ try {
     }
   }, part)
   const narrowFit = { badge: true, text: true, actions: true, dirtyCentered: true }
-  // Measure wider glyphs while docked, before resizing: observing only the strip would leave that wider badge stale.
+  const narrowSplitGroup = editorGroupForDocument(page, narrowName)
+  // Measure wider glyphs while full width, before splitting and resizing: observing only the strip would leave that wider badge stale.
   const tabFamily = await page.evaluate(() => { const root = document.documentElement, family = root.style.fontFamily; root.style.fontFamily = 'Verdana, DejaVu Sans, sans-serif'; return family })
   try {
     await narrowTab.focus()
     await page.keyboard.press('F2')
     await expect(tabNameBox(page)).toBeVisible()
     await page.keyboard.press('Escape')
-    await tabMenu(narrowName, 'Float')
-    await expect(floatingEditorGroups(page)).toHaveCount(1)
-    await expect.poll(async () => (await floatingEditorGroups(page).boundingBox()).width).toBeLessThan(600)
-    const resizeHandle = await page.locator(part.floatingEditorResizeRight).boundingBox()
-    const resizeX = resizeHandle.x + resizeHandle.width / 2, resizeY = resizeHandle.y + resizeHandle.height / 2
-    const currentStripWidth = (await documentTabs(floatingEditorGroups(page)).boundingBox()).width
-    await page.mouse.move(resizeX, resizeY)
+    await narrowTab.focus()
+    await page.keyboard.press('Control+\\')
+    await expect(editorGroups(page)).toHaveCount(2)
+    const sash = editorGroupSash(page).first()
+    const sashBox = await sash.boundingBox()
+    const sashX = sashBox.x + sashBox.width / 2, sashY = sashBox.y + sashBox.height / 2
+    const currentStripWidth = await documentTabs(narrowSplitGroup).evaluate(el => el.clientWidth)
+    await page.mouse.move(sashX, sashY)
     await page.mouse.down()
-    // Dockview captures the resize origin on the first pointer move, rather than on pointerdown.
-    await page.mouse.move(resizeX + 1, resizeY)
-    await page.mouse.move(resizeX + 1 + 114 - currentStripWidth, resizeY, { steps: 10 })
+    await page.mouse.move(sashX + currentStripWidth - 114, sashY, { steps: 10 })
     await page.mouse.up()
     await expect.poll(async () => (await narrowTab.boundingBox()).width).toBe(114)
     await expect(narrowTab).toHaveAttribute('aria-description', /Production environment/)
@@ -1309,7 +1181,7 @@ try {
     await page.keyboard.press('Escape')
     await expect(tabNameBox(page)).toHaveCount(0)
     await expect.poll(narrowTabFit, { message: '114 px with wider glyphs' }).toEqual(narrowFit)
-    await floatingEditorGroups(page).screenshot({ path: resolve('artifacts', 'query-tabs-narrow-wide-font.png') })
+    await narrowSplitGroup.screenshot({ path: resolve('artifacts', 'query-tabs-narrow-wide-font.png') })
   } finally {
     await page.evaluate(family => { document.documentElement.style.fontFamily = family }, tabFamily)
   }
@@ -1318,11 +1190,11 @@ try {
   await expect(tabNameBox(page)).toBeVisible()
   await page.keyboard.press('Escape')
   await expect.poll(narrowTabFit, { message: '114 px with the platform font' }).toEqual(narrowFit)
-  await floatingEditorGroups(page).screenshot({ path: resolve('artifacts', 'query-tabs-narrow-floating.png') })
-  await tabMenu(narrowName, 'Dock')
-  await expect(floatingEditorGroups(page)).toHaveCount(0)
+  await narrowSplitGroup.screenshot({ path: resolve('artifacts', 'query-tabs-narrow-split.png') })
+  await page.keyboard.press('Control+Alt+ArrowLeft')
+  await expect(editorGroups(page)).toHaveCount(1)
   await expect(environmentPill(narrowTab, 'tab')).toBeVisible()
-  console.log('Editor checks: a plan tab without metadata aligns its icon with its title, and a 114 px floating Production tab preserves the full five-digit SID, action targets and centred unsaved dot with platform and wider fonts, including rename and chip restoration after docking.')
+  console.log('Editor checks: a plan tab without metadata aligns its icon with its title, and a 114 px split Production tab preserves the full five-digit SID, action targets and centred unsaved dot with platform and wider fonts, including rename and chip restoration after joining.')
 
   expect(failures).toEqual([])
   await close()

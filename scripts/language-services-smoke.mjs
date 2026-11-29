@@ -1,5 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
-import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorOverflowHosts, editorSurface, editorText, editorTextbox, editorWordPoint, floatingEditorGroups, movePane, paneMenuButton, part, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTabs, queryDatabase, queryServer, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorOverflowHosts, editorSurface, editorText, editorTextbox, editorWordPoint, movePane, paneMenuButton, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTabs, queryDatabase, queryServer, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { parseCalls } from './fixtures/call-log.mjs'
@@ -80,29 +80,9 @@ async function resizeQueryHeight(height) {
   await page.mouse.up()
   await expect.poll(async () => (await surface.boundingBox()).height).toBeLessThanOrEqual(height + 4)
 }
-async function moveFloatingQuery(name, x, y) {
-  const frame = page.locator('.dv-resize-container').filter({ has: documentTab(page, name) })
-  const before = await frame.boundingBox(), handle = await frame.locator('.dv-floating-titlebar').boundingBox()
-  const area = await page.locator(part.editorArea).boundingBox(), start = Math.max(handle.x + 20, area.x + 20)
-  await page.keyboard.down('Control')
-  try {
-    await page.mouse.move(start, handle.y + handle.height / 2)
-    await page.mouse.down()
-    // Dockview measures from the first move of a drag.
-    await page.mouse.move(start + 1, handle.y + handle.height / 2)
-    await page.mouse.move(start + x - before.x, handle.y + handle.height / 2 + y - before.y, { steps: 10 })
-    await page.mouse.up()
-  } finally { await page.keyboard.up('Control') }
-  await expect.poll(async () => Math.abs((await frame.boundingBox()).x - x)).toBeLessThan(3)
-}
 async function ownContext(documentId, connectionId, database) {
   await expect.poll(async () => (await languageCalls('language.complete')).at(-1)?.params)
     .toMatchObject({ documentId, context: { providerId: 'sqlserver', connectionId, database } })
-}
-async function moveEditor(name, action) {
-  await documentTab(page, name).focus()
-  await page.keyboard.press('Shift+F10')
-  await page.getByRole('menu', { name: 'Query tab', exact: true }).getByRole('menuitem', { name: action, exact: true }).click()
 }
 /** Puts the caret after the first `count` characters of the editor's first line. */
 async function caretAt(count) {
@@ -356,29 +336,9 @@ try {
   await expect(queryServer(page)).toHaveValue(idB)
   console.log('Language checks: both split Monaco editors display suggestions and hover from their own document, connection and database.')
 
-  // Query documents float inside the main editor area. They intentionally do not move into OS popouts.
-  await moveEditor(tabB, 'Float')
-  await expect(floatingEditorGroups(page)).toHaveCount(1)
-  const floatingB = editorGroupForDocument(page, tabB)
-  await suggestAndAccept(page, floatingB, 'CustomerMaster')
-  await ownContext(documentB, idB, 'master')
-  await hover(page, floatingB, 'language-server-b/master')
-  const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
-  await moveFloatingQuery(tabB, viewport.width - 300, viewport.height - 180)
-  await hover(page, floatingB, 'language-server-b/master', true, 'language-hover-viewport-edge.png')
-  await setText(page, floatingB, 'Cus')
-  await page.keyboard.press('Control+Space')
-  await expect(suggestionOption(page, 'CustomerMaster')).toBeVisible()
-  await widgetGeometry(page, suggestionWidget(page), floatingB, true)
-  await page.screenshot({ path: resolve('artifacts', 'language-suggest-viewport-edge.png') })
-  await page.keyboard.press('Tab')
-  await expect.poll(() => text(floatingB)).toBe('CustomerMaster')
-  await moveFloatingQuery(tabB, -40, 180)
-  await hover(page, floatingB, 'language-server-b/master', false, 'language-hover-left-edge.png')
-  await moveFloatingQuery(tabB, 380, 180)
-
+  // Editor groups stay docked in this window; Results is the supported OS popout exercised below.
   await writeFile(join(control, 'language-fail'), '')
-  await setText(page, floatingB, 'Cus')
+  await setText(page, groupB, 'Cus')
   await page.keyboard.press('Control+Space')
   await expect(page.getByLabel('SQL IntelliSense', { exact: true })).toHaveText('IntelliSense unavailable')
   await expect(page.getByLabel('SQL IntelliSense', { exact: true })).toHaveAttribute('title', 'SQL language test provider failed.')
@@ -390,18 +350,11 @@ try {
   await expect.poll(async () => (await languageCalls('language.refresh')).length).toBe(refreshCount + 1)
   expect((await languageCalls('language.refresh')).at(-1).params).toMatchObject({ documentId: documentB, text: 'Cus', context: { connectionId: idB, database: 'master' } })
   expect(await page.evaluate(() => globalThis.__languageRefreshPage)).toBe(marker)
-  await expect.poll(() => text(floatingB)).toBe('Cus')
-  await suggestAndAccept(page, floatingB, 'CustomerMaster')
-  await hover(page, floatingB, 'language-server-b/master')
-  console.log('Language checks: the floating editor displays its own widgets, and Refresh Local Cache recovers a failed provider without reloading or changing SQL.')
+  await expect.poll(() => text(groupB)).toBe('Cus')
+  await suggestAndAccept(page, groupB, 'CustomerMaster')
+  await hover(page, groupB, 'language-server-b/master')
+  console.log('Language checks: a split editor displays its own widgets, and Refresh Local Cache recovers a failed provider without reloading or changing SQL.')
 
-  await moveEditor(tabB, 'Dock')
-  await expect(floatingEditorGroups(page)).toHaveCount(0)
-  if (await editorGroups(page).count() === 1) {
-    await documentTab(page, tabB).click()
-    await editorTextbox(page).focus()
-    await page.keyboard.press(`${mod}+\\`)
-  }
   await expect(editorGroups(page)).toHaveCount(2)
   await expect(editorOverflowHosts(page)).toHaveCount(2)
   const opened = application.waitForEvent('window', { timeout: 30000 })

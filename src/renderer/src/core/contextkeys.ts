@@ -81,7 +81,7 @@ export function focusFacts<E extends FocusElement>(element: E | null, editor: Fo
       (!!editorId && element.closest('[data-query-editor-id]')?.getAttribute('data-query-editor-id') === editorId)
   })
   const inputFocus = !editorTextFocus && (element.matches('input, textarea, select') || !!element.closest('[contenteditable]:not([contenteditable="false"])'))
-  // DockWorkspace marks each pane host, and the mark moves with floating groups.
+  // DockWorkspace marks each pane host.
   const pane = element.closest('[data-pane]')?.getAttribute('data-pane') ?? ''
   const tree = element.closest('[data-explorer-tree]')
   const serverFocused = tree?.getAttribute('data-server-focused')
@@ -203,7 +203,7 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
   const restore = active ? inputs.restore?.byDocument[active.id] : undefined
   const operations = active ? inputs.ssis?.byDocument[active.id] : undefined
   const history = active ? inputs.jobHistory?.byDocument[active.id] : undefined
-  const groups = inputs.editorGroups?.groups ?? [], activeGroup = active ? groups.find(group => group.documents.includes(active.id)) : undefined
+  const groups = inputs.editorGroups?.groups ?? []
   return contextRecord(inputs.platform, {
     ...focus, textInputFocus: focus.editorTextFocus || focus.inputFocus || focus.peekEditorFocus,
     quickInputVisible: inputs.quickInputVisible, backendStatus: inputs.backendStatus, backendReady: inputs.backendStatus === 'ready', editorWordWrap: inputs.wordWrap,
@@ -233,7 +233,7 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
     jobHistoryJobSelected: !!history?.selected, jobHistoryCanOpenResults: !!history?.openResults, jobHistoryCanReattach: !!history?.reattach, jobHistoryCanOpenSql: !!history?.openSql,
     jobHistoryCanRerun: !!history?.rerun, jobHistoryCanCancel: !!history?.cancel,
     designerEditable: !!designer?.editable, designerRowSelected: !!designer?.rowSelected, designerPrimaryKeyRemovable: !!designer?.keyRemovable, designerSaving: !!inputs.designer?.saving, multipleDocuments: documents.documents.length > 1, multipleEditorGroups: groups.length > 1,
-    activeDocumentFloating: !!activeGroup?.floating, documentBusy: documents.busy,
+    documentBusy: documents.busy,
     hasConnection: connections.some(connected), hasLostConnection: connections.some(connection => connection.inExplorer !== false && offline(connection)),
     activeDocumentConnected: isDocumentConnected(active), activeConnectionLost: !!rememberedConnection && offline(rememberedConnection),
     anyDocumentConnected: documents.documents.some(document => isQueryDocument(document) && isDocumentConnected(document)),
@@ -301,7 +301,7 @@ export interface ContextKeyOptions {
   readonly ssis?: ExternalStore<SsisOperationsContextState>
   /** The Job History documents' keys. */
   readonly jobHistory?: ExternalStore<JobHistoryContextState>
-  /** The editor groups (`multipleEditorGroups`, `activeDocumentFloating`). */
+  /** The editor groups (`multipleEditorGroups`). */
   readonly editorGroups?: ExternalStore<EditorGroupSnapshot>
   readonly editor?: () => FocusEditor<Element> | readonly FocusEditor<Element>[] | undefined
   readonly editors?: () => readonly FocusEditor<Element>[]

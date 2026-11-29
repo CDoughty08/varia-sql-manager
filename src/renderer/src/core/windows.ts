@@ -114,18 +114,33 @@ export function mainDocument(): Document | undefined { return typeof document ==
  * but a minimized or covered main window may draw no frames even with background throttling off; asking every open
  * window lets whichever draws first run it, so a popped-out grid or tree keeps updating.
  */
-export function requestFrame(callback: () => void, registry: WindowRegistry = windows): void {
+export function requestFrame(callback: () => void, registry: WindowRegistry = windows): () => void {
   const targets = registry.all()
-  if (!targets.length) { if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => callback()); else queueMicrotask(callback); return }
   let done = false
+  if (!targets.length) {
+    if (typeof requestAnimationFrame === 'function') {
+      const handle = requestAnimationFrame(() => { if (!done) { done = true; callback() } })
+      return () => { if (!done) { done = true; if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(handle) } }
+    }
+    queueMicrotask(() => { if (!done) { done = true; callback() } })
+    return () => { done = true }
+  }
   const handles: [Window, number][] = []
-  const run = () => {
+  const cancel = () => {
     if (done) return
     done = true
     for (const [target, handle] of handles) if (!target.closed) target.cancelAnimationFrame(handle)
+  }
+  const run = () => {
+    if (done) return
+    cancel()
     callback()
   }
-  for (const target of targets) handles.push([target, target.requestAnimationFrame(run)])
+  for (const target of targets) {
+    if (done) break
+    handles.push([target, target.requestAnimationFrame(run)])
+  }
+  return cancel
 }
 
 /** Calls `opened` when a modal dialog appears in `doc` (one `[aria-modal="true"]` where there was none). */

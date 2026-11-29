@@ -1144,6 +1144,15 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         foreach (var (at, _, _) in pending) objects.Remove(at);
         pending.Clear();
         var table = objects.Build();
+        // A text a detail child and a definition both name, and no Names entry (a computed column's expression equal to a
+        // column's type name), is held in both ranges: each slot holds its own reference (the pool's second costs nothing) and
+        // is charged, past the limit if it must, since a read part way through gives back nothing it has already read.
+        if (objects.Duplicated is { Count: > 0 } duplicated)
+        {
+            var slots = duplicated.Count * IndexMemory.SlotBytes;
+            if (!TryCharge(slots, 0)) { budget.Force(slots); taken += slots; }
+            foreach (var text in duplicated) pool.TryAcquire(text, force: true);
+        }
         Listing = KeptListing();
         var index = new DatabaseIndex(database, table, taken + credited, modules, cut, credited, credited > 0 ? credit : null, pooled: true)
         {

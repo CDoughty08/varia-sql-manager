@@ -40,7 +40,7 @@ describe('afterPointer', () => {
     const fire = (name: string, target: object) => listeners.get(name)!({ type: name, target } as unknown as Event)
     fire('pointerdown', editor)
     pointer.then(() => ran.push('docked'))
-    // The float moves an editor, which blurs it: the drag goes on.
+    // Moving an editor blurs it: the drag goes on.
     fire('blur', editor)
     expect(pointer.held()).toBe(true)
     expect(ran).toEqual([])

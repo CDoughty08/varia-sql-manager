@@ -265,8 +265,6 @@ export default function App() {
     editEnvironment: id => setEnvironmentFor(id),
     closePane: pane => workspaceRef.current?.close(pane),
     paneLocation: pane => workspaceRef.current?.location(pane) ?? 'closed',
-    floatPane: pane => workspaceRef.current?.float(pane),
-    dockPane: pane => workspaceRef.current?.dock(pane),
     dockPaneAt: (pane, side) => workspaceRef.current?.dockAt(pane, side),
     tabPaneWith: (pane, other) => workspaceRef.current?.tabWith(pane, other),
     movePaneToWindow: pane => workspaceRef.current?.moveToWindow(pane),
