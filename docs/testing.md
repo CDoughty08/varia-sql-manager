@@ -31,6 +31,9 @@ rules.
     worker threads; docs/ipc.md's "Worker threads measured".
   - `--result-work-bench [--rows N] [--runs N] [--only name,name]`: a pivot's Distinct Count, Compare Results and a
     column's distinct values past the coded limit, stage by stage, on synthetic results (4,000,000 rows by default).
+  - `--index-verify-bench <server> <database> [runs]`: the object index's fingerprint, listing and post-read check on one
+    database, Integrated authentication, read only (docs/object-search.md's Cost of the checks; a database of 300,000
+    objects, such as a marked `VariaScratch_bench300k`).
   - Prefix `DOTNET_PROCESSOR_COUNT=n` to simulate a machine with fewer cores.
 
 ## Parallel sessions and the machine lock

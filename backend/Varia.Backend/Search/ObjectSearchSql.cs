@@ -371,9 +371,10 @@ internal static class ObjectSearchSql
         + (vector ? "p.vector_dimensions" : "CONVERT(int, NULL)");
 
     /// <summary>What identifies the resource database's objects as the login sees them (negative ids, in every database): how many,
-    /// the latest change, and a checksum of their ids, names, types, schemas and dates. With the server's version and edition it
-    /// keys the shared set (<see cref="ResourceCatalog"/>; the summed hashes of each row, folded into its 32-bit checksum), so a server whose set differs never reuses another's, even where its
-    /// version string is the same (Azure SQL Database keeps one across deployments).</summary>
+    /// the latest change, and the sums of the two halves of each row's 8-byte SHA-256 hash (of its id, name, type, schema and dates).
+    /// With the server's version and edition it keys the shared set (<see cref="ResourceCatalog"/>, which folds the sums to 32 bits),
+    /// so a server whose set differs reuses another's only if that fold collides, even where its version string is the same (Azure
+    /// SQL Database keeps one across deployments).</summary>
     public const string ResourceFingerprint = "SELECT COUNT_BIG(*), MAX(o.modify_date), SUM(CONVERT(bigint, SUBSTRING(h.v, 1, 4))), SUM(CONVERT(bigint, SUBSTRING(h.v, 5, 4)))"
         + " FROM sys.all_objects AS o CROSS APPLY (SELECT HASHBYTES('SHA2_256', CONCAT(o.object_id, N'|', o.name, N'|', o.type, N'|', o.schema_id, N'|', CONVERT(nvarchar(30), o.modify_date, 121)))) AS h (v)"
         + " WHERE o.object_id < 0;";

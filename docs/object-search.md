@@ -436,11 +436,13 @@ database's catalog can run:
   (read or loaded this session) is checked the same way, from the read held in memory, when DDL marks it or a search
   finds it due ([Freshness](#freshness)). The server's own objects and SQL Server Agent's jobs are each one cheap read,
   so they are always read from the server.
-- **Token age.** A session's token is fixed when it signs in, so the index's pooled sessions are closed when they come
-  back to the pool more than 15 minutes old. A role or group membership changed outside Varia is seen within about two
-  checks, about 30 minutes; Refresh and Ctrl+Shift+R sign in again first, so they see it at once (a database a running
-  full build has already read is seen at its next check). A change seen in the server's permissions clears the pools once
-  for every database it touches.
+- **Token age.** A role, grant or owner changed outside Varia is seen at the database's next check: each read enters the
+  database again, which reads the login's roles as they are. The Windows or Microsoft Entra groups a session signed in
+  with are fixed for its life, so the index's pooled sessions are closed when they come back to the pool more than 15
+  minutes old: a group change is seen within about two checks, about 30 minutes, and Refresh and Ctrl+Shift+R sign in
+  again first, so they see it at once (a database a running full build has already read is seen at its next check). Both
+  wait for the client's own sign-in to know the change: a renewed Kerberos ticket or Windows logon, or a new Entra token.
+  A permissions change clears the server's pools once for every database it touches.
 - **What the fingerprint misses.** A rolled-back change that keeps every count and length the post-read check compares
   (a whole read compares counts only); server permissions of a contained database user or on Azure SQL Database, which
   are not hashed; and a change whose hashes collide (each row's hash is the first 8 bytes of its SHA-256). Since a check

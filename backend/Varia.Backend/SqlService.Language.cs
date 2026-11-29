@@ -48,24 +48,9 @@ internal sealed partial class SqlService
         if (!connections.TryGetValue(connectionId, out var text))
             throw new RequestException("NOT_CONNECTED", "Connect this query before refreshing IntelliSense.");
         var database = context.Database ?? DatabaseOf(connectionId, text);
-        var status = search.IndexStatus(new ObjectIndexStatusArgs(connectionId)).Status;
         try
         {
-            if (status.State == "none" && status.Databases == 0)
-            {
-                // A refresh signs in again, as the checks below do.
-                await search.IndexSignedInAgainAsync(new ObjectIndexArgs(connectionId, Guid.NewGuid().ToString("D")), token);
-                return true;
-            }
-            if (!string.IsNullOrEmpty(database) && ExplorerRefs.Ident(database))
-            {
-                search.MarkSqlStale(connectionId, database);
-                await search.IndexAsync(new ObjectIndexArgs(connectionId, Guid.NewGuid().ToString("D"), Stale: true, Database: database), token);
-            }
-            else
-            {
-                await search.IndexAsync(new ObjectIndexArgs(connectionId, Guid.NewGuid().ToString("D"), Stale: true, CheckAll: true), token);
-            }
+            await search.RefreshForLanguageAsync(connectionId, database, !string.IsNullOrEmpty(database) && ExplorerRefs.Ident(database), token);
             return true;
         }
         catch (RequestException ex) when (ex.Code == "CANCELLED")

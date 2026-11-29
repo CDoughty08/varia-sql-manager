@@ -53,7 +53,8 @@ internal sealed partial class ObjectSearchService
     /// <summary>What SQL Server checks did (the checks read them).</summary>
     internal SqlCheckCounts SqlChecks => new(Interlocked.Read(ref checkKept), Interlocked.Read(ref checkReread), Interlocked.Read(ref checkWhole), Interlocked.Read(ref checkFailed));
 
-    /// <summary>A check's hook: called with a database and what its check did (kept, reread, whole or failed).</summary>
+    /// <summary>A check's hook: called with a database and what its check did (kept, reread, whole, permissions or failed;
+    /// <see cref="SqlChecks"/> counts permissions as whole).</summary>
     internal Action<string, string>? CheckOutcome { get; set; }
 
     /// <summary>
@@ -199,9 +200,9 @@ internal sealed partial class ObjectSearchService
             running.Unregister(args.RequestId, entry);
             return new(Status(state), watch.ElapsedMilliseconds);
         }
-        // An explicit refresh (a database's, or every one's) reads on sessions that sign in again, so a membership change the pooled
-        // sessions' tokens predate is seen at once; a full build it finds running reads on new sessions only the databases it has not
-        // reached, and one it read before is seen at its next check. On Azure SQL Database (a pool per database) a database's refresh
+        // An explicit refresh (a database's, or every one's) reads on sessions that sign in again, so a Windows or Entra group change
+        // the pooled sessions' tokens predate is seen at once; a full build it finds running reads on new sessions only the databases
+        // it has not reached, and one it read before is seen at its next check. On Azure SQL Database (a pool per database) a database's refresh
         // clears only its own. Outside the gate: clearing waits on the pool, not the index.
         if (args.Database is { } refreshed) host.ClearSearchPools(args.ConnectionId, perDatabase ? refreshed : null);
         else if (args.CheckAll == true) host.ClearSearchPools(args.ConnectionId, null);
@@ -362,7 +363,8 @@ internal sealed partial class ObjectSearchService
     /// Verifies a held read against the server: "kept" when its fingerprint still matches; "reread" when only what changed since was
     /// read again beside the rest of it and held (verified as a whole read is); "whole" when it is to be read whole (another database
     /// under the name, too much changed, no listing beside it, definitions left out that now fit, or a selective read that failed or
-    /// ran past its deadline); "failed" when the fingerprint failed, timed out or was denied, so the held read stays as it is. The held
+    /// ran past its deadline); "permissions" when the login sees other objects now, its pools cleared and the database to be read whole;
+    /// "failed" when the fingerprint failed, timed out or was denied, so the held read stays as it is. The held
     /// read is never given up here: a merged read replaces it only when held.
     /// </summary>
     private async Task<string> RecheckAsync(SqlConnection connection, State state, string database, DatabaseIndex held, SqlRender render, bool definitions, bool perDatabase, bool children,

@@ -690,7 +690,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   post-read check matches: `ObjectSearchSql.Verify` counts with the batch's own `FROM` and `WHERE` (shared helpers, held
   by the lint), against the raw rows `DatabaseReader.Counts` saw before any filtering and its objects' summed hashes
   (`ObjectSums`). Any change to what the batch reads raises `SqlSync.Version` (`BatchShape` pins it). The index's
-  `SearchPool` sessions are closed when they return past 15 minutes, since a session's token is fixed at sign-in, and an explicit refresh or a
+  `SearchPool` sessions are closed when they return past 15 minutes, since a session's Windows or Entra groups are fixed at sign-in, and an explicit refresh or a
   permissions mismatch clears them first (`IObjectSearchHost.ClearSearchPools`). A BigQuery connection's first full build loads its principal's saved units
   (`ObjectSearchService.LoadSaved`) before any call, each through `IndexStore.Load` (charged as a read, under BigQuery's
   floors) and held only while `IndexStore.Settled` and the connection's own marks say nothing made it stale (no queued

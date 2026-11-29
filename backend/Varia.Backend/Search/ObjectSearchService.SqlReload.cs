@@ -32,25 +32,42 @@ internal sealed partial class ObjectSearchService
     /// database. On Azure SQL Database each database's own pool.</summary>
     private void ClearForPermissions(State state, string? database)
     {
-        if (database is null)
-        {
-            object? build;
-            lock (state.Gate) build = state.Build;
-            if (build is not null && ReferenceEquals(Interlocked.Exchange(ref state.PermissionsCleared, build), build)) return;
-        }
-        host.ClearSearchPools(state.Connection, database);
+        object? build;
+        lock (state.Gate) build = state.Build;
+        ClearOnce(host, state.Connection, ref state.PermissionsCleared, build, database);
     }
 
-    /// <summary>Clears the connection's index pools, then builds its index: a refresh with nothing built yet (Ctrl+Shift+R's first
-    /// build) signs in again, as a refresh's check does.</summary>
-    internal Task<ObjectIndexResult> IndexSignedInAgainAsync(ObjectIndexArgs args, CancellationToken token)
+    /// <summary>Clears <paramref name="connectionId"/>'s index pools unless <paramref name="build"/> already cleared its shared pool
+    /// (<paramref name="cleared"/> names the build that last did); a database's own pool, or a clear outside any build, always. The
+    /// build is marked only once its clear has returned, so a database that sees the mark reads on sessions opened after it.</summary>
+    internal static void ClearOnce(IObjectSearchHost host, string connectionId, ref object? cleared, object? build, string? database)
     {
-        host.ClearSearchPools(args.ConnectionId, null);
-        return IndexAsync(args, token);
+        if (database is null && build is not null && ReferenceEquals(Volatile.Read(ref cleared), build)) return;
+        host.ClearSearchPools(connectionId, database);
+        if (database is null && build is not null) Volatile.Write(ref cleared, build);
     }
 
-    /// <summary>The fingerprint a reload compares, by render and whether the session has a server scope (the live checks swap it for
-    /// one that fails or waits); a whole read's batch always starts with <see cref="ObjectSearchSql.Fingerprint"/> itself.</summary>
+    /// <summary>Ctrl+Shift+R on a SQL Server query: with nothing built yet, builds the connection's index; otherwise checks
+    /// <paramref name="database"/> (marked stale), or every database it holds. Each signs in again first, so the read sees the
+    /// login's Windows or Entra groups as they are now.</summary>
+    internal async Task RefreshForLanguageAsync(string connectionId, string? database, bool named, CancellationToken token)
+    {
+        var status = IndexStatus(new ObjectIndexStatusArgs(connectionId)).Status;
+        if (status.State == "none" && status.Databases == 0)
+        {
+            host.ClearSearchPools(connectionId, null);
+            await IndexAsync(new ObjectIndexArgs(connectionId, Guid.NewGuid().ToString("D")), token);
+        }
+        else if (named && database is not null)
+        {
+            MarkSqlStale(connectionId, database);
+            await IndexAsync(new ObjectIndexArgs(connectionId, Guid.NewGuid().ToString("D"), Stale: true, Database: database), token);
+        }
+        else await IndexAsync(new ObjectIndexArgs(connectionId, Guid.NewGuid().ToString("D"), Stale: true, CheckAll: true), token);
+    }
+
+    /// <summary>The fingerprint text, by render and whether the session has a server scope: every fingerprint (a reload's, a check's,
+    /// and a whole read's before and after it) runs through it, so the live checks can swap it for one that fails or waits.</summary>
     internal Func<SqlRender, bool, string> ReloadFingerprint { get; set; } = ObjectSearchSql.Fingerprint;
 
     /// <summary>The longest a reload's fingerprint (and, after a read, its post-read check with it) may take before the database
@@ -92,7 +109,7 @@ internal sealed partial class ObjectSearchService
         if (fingerprint is not { } now) return Count(ref reloadFailed, database, "failed");
         var compared = now.Compare(saved, definitions, children);
         if (compared == "identity") return Count(ref reloadIdentity, database, "identity");
-        // The login sees other objects now (a role, a grant, a group): read whole on a connection whose token is that new.
+        // The login sees other objects now (a role, a grant, a group): read whole on a session that signs in again.
         if (compared == "permissions")
         {
             ClearForPermissions(state, perDatabase ? database : null);

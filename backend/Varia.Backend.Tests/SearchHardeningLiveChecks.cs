@@ -19,7 +19,8 @@ internal static class SearchHardeningLiveChecks
         string Bracket(string name) => "[" + name.Replace("]", "]]") + "]";
         string Quote(string text) => "N'" + text.Replace("'", "''") + "'";
         var marker = "varia_harden_" + Guid.NewGuid().ToString("N")[..8];
-        var login = "VariaScratch_hd_" + Guid.NewGuid().ToString("N")[..12];
+        // Named as the sweep drops a run's own logins (_l and a tag), as its database is (_hd), so a crashed run leaves neither.
+        var login = scratch + "_lhd";
         var password = ScratchDatabase.Throwaway();
         async Task Run(string text, string name)
         {
@@ -202,32 +203,32 @@ internal static class SearchHardeningLiveChecks
             low = (await Call<ConnectionInfo>("connections.connect", live("master") with { Authentication = "sql", Username = login, Password = password })).Id;
             var lowScope = service.Search.ScopeOf(low, ((IObjectSearchHost)service).Profile(low))!;
             await using (var pooled = ((IObjectSearchHost)service).Connection(low, null))
-                check(new SqlConnectionStringBuilder(pooled.ConnectionString).LoadBalanceTimeout == 900, "the index's pooled sessions live at most 15 minutes, so a token is never older");
+                check(new SqlConnectionStringBuilder(pooled.ConnectionString).LoadBalanceTimeout == 900, "the index's pooled sessions are closed when they come back past 15 minutes");
             await Session(low);
             check(Names(low, marker + "_longer").Count == 0 && Saved(lowScope, database) is not null, "a login without VIEW DEFINITION does not see the schema's procedures");
             await Run("ALTER ROLE r_inner ADD MEMBER r_outer;", "nest the role");
             var granted = await Refresh(low);
             check(checks.GetValueOrDefault(database) == "permissions" && Names(low, marker + "_longer") is ["procedure:hd.usp_text"] && Saved(lowScope, database) is not null,
-                "an explicit refresh signs in again: a nested role granted is a permissions change, and the database is read whole with what the login now sees ("
+                "an explicit refresh sees a nested role granted as a permissions change, and reads the database whole with what the login now sees ("
                 + checks.GetValueOrDefault(database) + "; " + string.Join(",", granted.Skipped.Select(skip => skip.Code)) + ")");
             await Run("ALTER ROLE r_inner DROP MEMBER r_outer;", "take the nested role away");
-            // The next session's reload runs on a pooled session whose token still has the role: the membership row it reads (public
-            // can) changes the permissions digest, so it clears the index's pools and reads whole on a session that signs in again.
+            // The next session's reload enters the database again, which reads the login's roles as they are: the permissions digest
+            // (its user token) changes, so it reads the database whole.
             var permissions = service.Search.SqlReloads.Permissions;
             await Session(low);
             check(service.Search.SqlReloads.Permissions > permissions && outcomes.GetValueOrDefault(database) == "permissions" && Names(low, marker + "_longer").Count == 0,
-                "a session whose token lost the role reads the database whole, without what it no longer sees (" + outcomes.GetValueOrDefault(database) + ")");
+                "a session after the role was taken away reads the database whole, without what it no longer sees (" + outcomes.GetValueOrDefault(database) + ")");
             await Session(low);
             check(outcomes.GetValueOrDefault(database) == "unchanged", "and is then held from its file (" + outcomes.GetValueOrDefault(database) + ")");
-            // A check of what was marked stale (no explicit refresh, so nothing is cleared first) runs on a pooled session whose token
-            // lacks the role granted since: the permissions digest changes, so the check clears the pools and reads on a new session.
+            // A check of what was marked stale (no explicit refresh, so nothing is cleared first): the permissions digest changes with
+            // the role granted since, so the check reads the database whole with what the login now sees.
             await Run("ALTER ROLE r_inner ADD MEMBER r_outer;", "nest the role again");
             checks.Clear();
             service.Search.MarkSqlStale(low, database);
             await service.Search.IndexAsync(new(low, Guid.NewGuid().ToString(), Stale: true), CancellationToken.None);
             await service.Search.Store.Idle();
             check(checks.GetValueOrDefault(database) == "permissions" && Names(low, marker + "_longer") is ["procedure:hd.usp_text"],
-                "a marked database's check that finds the login's permissions changed signs in again and reads what the login now sees ("
+                "a marked database's check that finds the login's permissions changed reads it whole, with what the login now sees ("
                 + checks.GetValueOrDefault(database) + ")");
 
             // Containment is the database's identity (it fixes the catalog collation).
@@ -250,12 +251,18 @@ internal static class SearchHardeningLiveChecks
             service.Search.VerifyOutcome = null;
             service.Search.BeforeRead = null;
             service.Search.AfterRead = null;
-            if (low is not null) await Call<object>("connections.disconnect", new ConnectionArgs(low));
-            service.Search.Store.Configure(new("disabled", storeFolder, IndexStoreLimits.DefaultDiskMiB));
-            await service.Search.Store.Idle();
-            try { Directory.Delete(storeRoot, recursive: true); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-            SqlConnection.ClearAllPools();
+            try
+            {
+                if (low is not null) await Call<object>("connections.disconnect", new ConnectionArgs(low));
+                service.Search.Store.Configure(new("disabled", storeFolder, IndexStoreLimits.DefaultDiskMiB));
+                await service.Search.Store.Idle();
+            }
+            finally
+            {
+                try { Directory.Delete(storeRoot, recursive: true); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                SqlConnection.ClearAllPools();
+            }
             await sql("IF DB_ID(" + Quote(database) + ") IS NOT NULL BEGIN ALTER DATABASE " + Bracket(database) + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE " + Bracket(database) + "; END", "master");
             await sql("IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = " + Quote(login) + ") DROP LOGIN " + Bracket(login) + ";", "master");
         }

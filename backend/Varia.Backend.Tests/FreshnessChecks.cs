@@ -251,14 +251,38 @@ internal static class FreshnessChecks
         // A refresh that finds nothing to check (or a full build running) still clears, so the build that reads next signs in again.
         var early = await Cleared(3, new(id, Guid.NewGuid().ToString(), Stale: true, Database: "Sales"), held: false);
         check(early is ["*"], "a refresh that answers early still clears the index's pools (" + string.Join(",", early) + ")");
-        // Ctrl+Shift+R with nothing built yet builds the index on sessions that sign in again.
-        var host = new ClearingHost(3);
-        using (var first = new ObjectSearchService(host))
+        // Ctrl+Shift+R: with nothing built yet it builds the index, else checks the query's database (or every one), each on
+        // sessions that sign in again.
+        async Task<List<string>> Language(bool built, string? database, bool named)
         {
-            try { await first.IndexSignedInAgainAsync(new(id, Guid.NewGuid().ToString()), CancellationToken.None); }
-            catch (InvalidOperationException) { }
+            var host = new ClearingHost(3);
+            using var search = new ObjectSearchService(host);
+            if (built) search.Held(id).Put(Read("Sales"));
+            try { await search.RefreshForLanguageAsync(id, database, named, CancellationToken.None); }
+            catch (Exception error) when (error is InvalidOperationException or RequestException) { }
+            return host.Cleared;
         }
-        check(host.Cleared is ["*"], "a refresh's first build clears the index's pools before it reads (" + string.Join(",", host.Cleared) + ")");
+        var firstBuild = await Language(false, "Sales", true);
+        var ofDatabase = await Language(true, "Sales", true);
+        var ofAll = await Language(true, null, false);
+        check(firstBuild is ["*"] && ofDatabase is ["*"] && ofAll is ["*"],
+            "Ctrl+Shift+R clears the index's pools before it reads: its first build, a database's check and every database's ("
+            + string.Join(",", firstBuild) + "; " + string.Join(",", ofDatabase) + "; " + string.Join(",", ofAll) + ")");
+        // A permissions change clears a server's shared pool once per build or check, and only once its clear has returned; a
+        // database's own pool (Azure SQL Database) each time, and a clear outside any build always.
+        var once = new ClearingHost(3);
+        object? cleared = null;
+        object build = new(), next = new();
+        foreach (var database in new string?[] { null, null, null }) ObjectSearchService.ClearOnce(once, id, ref cleared, build, database);
+        var shared = once.Cleared.Count;
+        ObjectSearchService.ClearOnce(once, id, ref cleared, next, null);
+        var again = once.Cleared.Count;
+        foreach (var database in new[] { "A", "B", "A" }) ObjectSearchService.ClearOnce(once, id, ref cleared, next, database);
+        ObjectSearchService.ClearOnce(once, id, ref cleared, null, null);
+        ObjectSearchService.ClearOnce(once, id, ref cleared, null, null);
+        check(shared == 1 && again == 2 && once.Cleared is ["*", "*", "A", "B", "A", "*", "*"] && ReferenceEquals(cleared, next),
+            "a permissions change clears a server's index pools once per build or check, a database's own pool each time, and any clear outside a build ("
+            + string.Join(",", once.Cleared) + ")");
         // The real filter: only the index's own program name, exactly, and with a database only that database's pool. A connection
         // whose own program name already ends in the index's suffix keeps its base and query pools.
         string Pooled(string application, string suffix, string database) => "Data Source=s;Initial Catalog=" + database + ";Application Name=" + Varia.Backend.Activity.ActivityCatalog.ProgramName(application, suffix);
