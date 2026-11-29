@@ -38,15 +38,17 @@ describe('nextFrame', () => {
     }
   })
 
-  it('falls back to 50 ms timeout when frames are throttled and honors cancellation', () => {
+  it('falls back to 50 ms timeout when frames are throttled and cancels pending animation frames on timeout or cancel', () => {
     vi.useFakeTimers()
+    let nextId = 1
+    const cancelAnimationFrame = vi.fn()
     const win = {
       closed: false,
       document: { hasFocus: () => false, activeElement: null },
       addEventListener: () => {},
       removeEventListener: () => {},
-      requestAnimationFrame: () => 1,
-      cancelAnimationFrame: () => {}
+      requestAnimationFrame: () => nextId++,
+      cancelAnimationFrame
     } as unknown as Window
     const reg = windows.add(win)
     try {
@@ -56,10 +58,12 @@ describe('nextFrame', () => {
       expect(ran).toBe(0)
       vi.advanceTimersByTime(1)
       expect(ran).toBe(1)
+      expect(cancelAnimationFrame).toHaveBeenCalledWith(1)
 
       let cancelledRan = 0
       const cancel = nextFrame(() => cancelledRan++)
       cancel()
+      expect(cancelAnimationFrame).toHaveBeenCalledWith(2)
       vi.advanceTimersByTime(100)
       expect(cancelledRan).toBe(0)
     } finally {

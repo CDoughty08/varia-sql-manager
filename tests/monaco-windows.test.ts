@@ -39,10 +39,22 @@ describe('registerMonacoWindow', () => {
     d2.dispose()
     expect(dispose).toHaveBeenCalledTimes(2)
 
+    // Main window is already registered by Monaco dom.js and must be ignored.
+    registerPatched(window).dispose()
+    expect(ensured).toHaveLength(2)
+
+    // A target that already carries a numeric vscodeWindowId keeps its ID without incrementing the counter.
+    const existing = { vscodeWindowId: 7, addEventListener: () => {}, removeEventListener: () => {}, document: { hasFocus: () => false } } as unknown as Window
+    const third = { addEventListener: () => {}, removeEventListener: () => {}, document: { hasFocus: () => false } } as unknown as Window
+    registerPatched(existing).dispose()
+    registerPatched(third).dispose()
+    expect(ensured).toEqual([[first, 2], [second, 3], [existing, 7], [third, 4]])
+    expect(registered).toEqual([first, second, existing, third])
+
     // Invalid target missing document.hasFocus is ignored safely.
     const invalid = { addEventListener: () => {}, removeEventListener: () => {}, document: {} } as unknown as Window
     registerPatched(invalid).dispose()
-    expect(ensured).toHaveLength(2)
+    expect(ensured).toHaveLength(4)
   })
 
   it('returns a harmless no-op disposable when target is closed or missing removeEventListener', async () => {

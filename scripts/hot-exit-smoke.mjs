@@ -300,6 +300,7 @@ try {
   // A canceled reload leaves the page intact. With startup restore On, an accepted reload reopens all eligible tabs.
   await selectOpenDocument(page, 'Orders report')
   await pinDocumentButton(page, 'Orders report').click()
+  await expect(pinDocumentButton(page, 'Orders report', true)).toBeVisible()
   await page.evaluate(() => window.__variaRecovery.flush())
   const reload = async () => {
     await page.keyboard.press('F1')

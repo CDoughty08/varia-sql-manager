@@ -221,5 +221,5 @@ export function restoreEditorGroups<P extends { id: string }>(layout: EditorGrou
   const root = pruned.root.type === 'branch'
     ? branch(pruned.root, rootSplitSize, rootOrthoSize)
     : { type: 'leaf', data: group(pruned.root), size: rootSplitSize } as DockNode
-  return { grid: { root, width: pruned.width, height: pruned.height, orientation: pruned.orientation }, panels, ...activeGroup ? { activeGroup } : {} } as unknown as SerializedDockview
+  return { grid: { root, width, height, orientation: pruned.orientation }, panels, ...activeGroup ? { activeGroup } : {} } as unknown as SerializedDockview
 }

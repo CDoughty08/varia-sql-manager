@@ -209,7 +209,7 @@ export function patchDockviewMultiWindow(code: string): string {
   next = replaceExact(
     next,
     'if (!event.defaultPrevented && !(event instanceof PointerEvent) && ((_this$accessor$option2 = this.accessor.options.theme) === null || _this$accessor$option2 === void 0 ? void 0 : _this$accessor$option2.tabAnimation) === "smooth") requestAnimationFrame(() => {',
-    'if (!event.defaultPrevented && !("pointerId" in event) && ((_this$accessor$option2 = this.accessor.options.theme) === null || _this$accessor$option2 === void 0 ? void 0 : _this$accessor$option2.tabAnimation) === "smooth") requestAnimationFrame(() => {',
+    'if (!event.defaultPrevented && !("pointerId" in event) && ((_this$accessor$option2 = this.accessor.options.theme) === null || _this$accessor$option2 === void 0 ? void 0 : _this$accessor$option2.tabAnimation) === "smooth") (this.element.ownerDocument?.defaultView?.requestAnimationFrame ? this.element.ownerDocument.defaultView : window).requestAnimationFrame(() => {',
     'patchDockviewMultiWindow(Tab.onDragStart)'
   )
   next = replaceExact(

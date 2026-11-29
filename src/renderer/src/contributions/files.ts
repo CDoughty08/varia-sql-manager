@@ -3,6 +3,7 @@ import type { ApiResult, RecentFile, VariaApi } from '../../../shared/contracts'
 import { shortenPath } from '../../../shared/files/recent'
 import { browserTimers, type Timers } from '../core/timers'
 import { nextFrame } from '../core/frame'
+import { focusWhenDrawn } from '../core/modal'
 import type { CommandArgs, Disposable, ExternalStore } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import type { FileService } from '../services/files'
@@ -49,7 +50,7 @@ export function filesContribution({ files, commands, documents, context, explore
     if (!target) { files.newFile(undefined, undefined, sql); return }
     files.newFile(target.connectionId, target.database ?? connections.get(target.connectionId)?.database, sql)
     // Focus stays in the tree otherwise; SSMS puts it in the new query window.
-    nextFrame(() => documents.boundEditor?.focus())
+    focusWhenDrawn(nextFrame, () => documents.boundEditor?.focus(), { preserveUserInput: true })
   }
   const listed = (id: string) => !!recentFiles?.getSnapshot().some(file => file.id === id)
   /** Open Recent File… from the palette: the list, newest first, filtered by name or path. */

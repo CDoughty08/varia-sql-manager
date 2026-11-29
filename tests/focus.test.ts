@@ -125,9 +125,11 @@ describe('deferred focus in the workbench', () => {
     // A document service that focused itself through nextFrame and modalOpen alone pulled focus out of the palette.
     const source = readFileSync(new URL('../src/renderer/src/core/workbench.ts', import.meta.url), 'utf8')
     expect(source.match(/nextFrame\(\(\) =>[^\n]*/g) ?? []).toEqual([])
-    // A pending Join or group-focus frame must leave a newly opened quick input in control.
+    // A pending pin, Join or group-focus frame must go through focusWhenDrawn so a newly opened quick input stays in control.
     const groups = readFileSync(new URL('../src/renderer/src/editor-groups/EditorArea.tsx', import.meta.url), 'utf8')
-    expect(groups.match(/requestAnimationFrame\(\(\) =>[^\n]*documents\.focusActive/g) ?? []).toEqual([])
+    expect(groups.match(/requestAnimationFrame\([^\n]*focus/g) ?? []).toEqual([])
+    const files = readFileSync(new URL('../src/renderer/src/contributions/files.ts', import.meta.url), 'utf8')
+    expect(files.match(/nextFrame\(\(\) =>[^\n]*focus/g) ?? []).toEqual([])
   })
 })
 

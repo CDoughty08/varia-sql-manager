@@ -10,9 +10,10 @@ let nextWindowId = 2
  */
 export function registerMonacoWindow(target: Window): Disposable {
   const registerWindow = (monacoDom as { registerWindow?: (window: Window) => Disposable }).registerWindow
-  if (typeof window === 'undefined' || typeof registerWindow !== 'function' || !target || target.closed || typeof target.addEventListener !== 'function' || typeof target.removeEventListener !== 'function' || typeof target.document?.hasFocus !== 'function') {
+  if (typeof window === 'undefined' || typeof registerWindow !== 'function' || !target || target === window || target.closed || typeof target.addEventListener !== 'function' || typeof target.removeEventListener !== 'function' || typeof target.document?.hasFocus !== 'function') {
     return { dispose: () => {} }
   }
-  ensureCodeWindow(target, nextWindowId++)
+  const existing = (target as { vscodeWindowId?: unknown }).vscodeWindowId
+  ensureCodeWindow(target, typeof existing === 'number' ? existing : nextWindowId++)
   return registerWindow(target)
 }

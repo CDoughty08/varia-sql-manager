@@ -69,6 +69,14 @@ describe('workspace layout validation', () => {
     expect(parseWorkspaceLayout(hidden).panels.editor.maximumWidth).toBeUndefined()
     const empty = fixture(); empty.panels = {}; empty.grid.root.data = []; delete empty.activeGroup
     expect(parseLayoutFile(layoutFile(empty)).panels).toEqual({})
+    // Normal layouts without floatingGroups preserve omitted root.size and explicit zero sizes without rewriting them.
+    const untouched = parseWorkspaceLayout({
+      grid: { width: 1440, height: 800, orientation: 'HORIZONTAL', root: { type: 'branch', data: [{ type: 'leaf', size: 0, data: { id: 'g1', views: ['editor'], activeView: 'editor' } }] } },
+      panels: { editor: { id: 'editor', contentComponent: 'workbench', renderer: 'always' } },
+      activeGroup: 'g1'
+    })
+    expect(untouched.grid.root).not.toHaveProperty('size')
+    expect((untouched.grid.root as { data: { size?: number }[] }).data[0].size).toBe(0)
   })
   it('rejects inconsistent, duplicated, or unknown panels and dangling groups', () => {
     const missing = fixture(); delete (missing.panels as Partial<typeof missing.panels>).plan

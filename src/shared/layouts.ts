@@ -177,39 +177,43 @@ export function parseWorkspaceLayout(value: unknown): WorkspaceLayout {
     throw new Error('Invalid or unsupported workspace layout' + (issue.path.length ? ' at ' + issue.path.join('.') : '') + ': ' + issue.message)
   }
   const { floatingGroups, ...normalized } = parsed.data
-  if (normalized.grid.root.type === 'branch') {
+  if (normalized.grid.root.type === 'branch' && floatingGroups?.length) {
     const initialOrientation = normalized.grid.orientation
     let orientation = initialOrientation
-    let rootNode: Extract<Node, { type: 'branch' }> = normalized.grid.root
-    if (floatingGroups?.length) {
-      let rootData: Node[] = [...rootNode.data]
-      for (const floating of floatingGroups) {
-        if (floating.data) {
-          rootData.push({ type: 'leaf', data: floating.data })
-          continue
-        }
-        const fg = floating.grid!
-        if (fg.root.type !== 'branch' || fg.root.data.length === 0) continue
-        if (fg.orientation === orientation) {
-          rootData.push(...fg.root.data)
-        } else if (fg.root.data.length === 1 && fg.root.data[0].type === 'leaf') {
-          const leaf = { ...fg.root.data[0] }
-          delete leaf.size
-          rootData.push(leaf)
-        } else if (fg.root.data.length === 1 && fg.root.data[0].type === 'branch') {
-          rootData.push(...fg.root.data[0].data)
-        } else {
-          rootData.push({ type: 'branch', data: fg.root.data })
-        }
+    const rootNode: Extract<Node, { type: 'branch' }> = normalized.grid.root
+    let rootData: Node[] = [...rootNode.data]
+    for (const floating of floatingGroups) {
+      if (floating.data) {
+        rootData.push({ type: 'leaf', data: floating.data })
+        continue
       }
-      while (rootData.length === 1 && rootData[0].type === 'branch') {
-        rootData = rootData[0].data
-        orientation = flip(orientation)
+      const fg = floating.grid!
+      if (fg.root.type !== 'branch' || fg.root.data.length === 0) continue
+      let fgNode: Extract<Node, { type: 'branch' }> = fg.root
+      let fgOrientation = fg.orientation
+      while (fgNode.data.length === 1 && fgNode.data[0].type === 'branch') {
+        fgNode = fgNode.data[0]
+        fgOrientation = flip(fgOrientation)
       }
-      rootNode = { ...rootNode, data: rootData }
+      if (fgOrientation === orientation) {
+        rootData.push(...fgNode.data)
+      } else if (fgNode.data.length === 1 && fgNode.data[0].type === 'leaf') {
+        const leaf = { ...fgNode.data[0] }
+        delete leaf.size
+        rootData.push(leaf)
+      } else {
+        rootData.push({ type: 'branch', data: fgNode.data })
+      }
     }
-    const sizedRoot = populateGridSizes(rootNode, normalized.grid.width, normalized.grid.height, orientation, orientation !== initialOrientation)
-    normalized.grid = { ...normalized.grid, orientation, root: sizedRoot }
+    while (rootData.length === 1 && rootData[0].type === 'branch') {
+      rootData = rootData[0].data
+      orientation = flip(orientation)
+    }
+    const mergedRoot: Extract<Node, { type: 'branch' }> = { ...rootNode, data: rootData }
+    const width = positiveSize(normalized.grid.width) ?? 800
+    const height = positiveSize(normalized.grid.height) ?? 600
+    const sizedRoot = populateGridSizes(mergedRoot, width, height, orientation, orientation !== initialOrientation)
+    normalized.grid = { ...normalized.grid, width, height, orientation, root: sizedRoot }
   }
   return JSON.parse(JSON.stringify(normalized)) as WorkspaceLayout
 }

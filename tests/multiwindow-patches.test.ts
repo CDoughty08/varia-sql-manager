@@ -100,6 +100,7 @@ describe('multi-window Vite patches', () => {
     expect(patched).toContain('win.cancelAnimationFrame ? win.cancelAnimationFrame(id) : cancelAnimationFrame(id)')
     expect(patched).toContain('typeof target.nodeType === "number"')
     expect(patched).toContain('!("pointerId" in event)')
+    expect(patched).toContain('(this.element.ownerDocument?.defaultView?.requestAnimationFrame ? this.element.ownerDocument.defaultView : window).requestAnimationFrame(')
     expect(patched).toContain('!!element && element.nodeType === 1')
     expect(patched).toContain('!target || target.nodeType !== 1')
     expect(patched).toContain('event.target.nodeType === 1')

@@ -1071,7 +1071,7 @@ describe('Query Output commands', () => {
   })
   it('focuses the surviving Results tab after Messages switches panels, unless later input or another run takes over', async () => {
     const frames: (() => void)[] = []
-    const frame = vi.spyOn(windowTools, 'requestFrame').mockImplementation(callback => { frames.push(callback) })
+    const frame = vi.spyOn(windowTools, 'requestFrame').mockImplementation(callback => { frames.push(callback); return () => {} })
     const active = vi.spyOn(windowTools.windows, 'activeElement'), activeDocument = vi.spyOn(windowTools.windows, 'activeDocument')
     cleanups.push(() => { frame.mockRestore(); active.mockRestore(); activeDocument.mockRestore() })
     for (const cancel of ['none', 'input', 'focus', 'run'] as const) {

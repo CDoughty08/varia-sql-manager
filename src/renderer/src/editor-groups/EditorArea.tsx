@@ -10,6 +10,7 @@ import type { ThemeType } from '../../../shared/theme/types'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import type { Workbench } from '../core/workbench'
 import { focusWhenDrawn } from '../core/modal'
+import { nextFrame } from '../core/frame'
 import { useCommandEnabled, useKeybindingLabel } from '../core/useCommand'
 import { withKey } from '../query-context'
 import { documentInfo, documentKind, isCustomKind, isQueryDocument, isTextDocument, type QueryTab } from '../documents'
@@ -317,7 +318,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
     </div>
     {/* Pinned tabs come first in their group (EditorAreaController.keepPinsFirst); focus stays on the tab as it moves. */}
     {isTextDocument(tab) && <button type="button" className="tab-pin" tabIndex={-1} aria-label={pin} title={pin} disabled={busy || workbench.documents.isFilling(id)}
-      onClick={() => { if (workbench.documents.setPinned(id, !tab.pinned)) requestAnimationFrame(() => document.querySelector<HTMLElement>(`.editor-groups .dv-tab [data-tab-id="${CSS.escape(id)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus()) }}>
+      onClick={() => { if (workbench.documents.setPinned(id, !tab.pinned)) focusWhenDrawn(nextFrame, () => document.querySelector<HTMLElement>(`.editor-groups .dv-tab [data-tab-id="${CSS.escape(id)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus(), { preserveUserInput: true }) }}>
       <Icon name={tab.pinned ? 'pinned' : 'pin'} />
     </button>}
     <button type="button" className="tab-close" tabIndex={-1} aria-label={`Close ${tab.name}`} title={running ? `Close ${tab.name} (its query is executing)` : `Close ${tab.name}`} disabled={busy}
@@ -647,10 +648,10 @@ class EditorAreaController implements Area, EditorGroupHost {
   }
   private focusLater(): void {
     const target = document.activeElement
-    focusWhenDrawn(requestAnimationFrame, () => {
+    focusWhenDrawn(nextFrame, () => {
       const active = document.activeElement
       if (!active || active === document.body || active === target) this.workbench.documents.focusActive()
-    })
+    }, { preserveUserInput: true })
   }
   // EditorGroupHost: the moves commands ask for.
   move(id: string, to: EditorMove): void {

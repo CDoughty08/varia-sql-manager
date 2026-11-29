@@ -59,19 +59,25 @@ export function popoutTestHook(workbench: Workbench): PopoutTestHook {
   let onPageHide: (() => void) | undefined
 
   const cleanup = () => {
-    if (child && onPageHide) child.removeEventListener('pagehide', onPageHide)
+    const win = child
+    const hide = onPageHide
+    const root = reactRoot
+    const currentModel = model
+    const currentAttached = attached
+    const currentFrame = frame
+    child = null
     onPageHide = undefined
-    reactRoot?.unmount()
     reactRoot = undefined
     api = undefined
-    model?.dispose()
     model = undefined
-    attached?.dispose()
     attached = undefined
-    frame?.dispose()
     frame = undefined
-    if (child && !child.closed) child.close()
-    child = null
+    if (win && hide) try { win.removeEventListener('pagehide', hide) } catch {}
+    try { root?.unmount() } catch {}
+    try { currentModel?.dispose() } catch {}
+    try { currentAttached?.dispose() } catch {}
+    try { currentFrame?.dispose() } catch {}
+    if (win && !win.closed) try { win.close() } catch {}
   }
 
   return {
@@ -130,13 +136,15 @@ export function popoutTestHook(workbench: Workbench): PopoutTestHook {
     },
     split(): number {
       if (!api) return 0
-      api.addPanel({
-        id: 'smoke-secondary',
-        title: 'Secondary',
-        component: 'smokeSecondary',
-        renderer: 'always',
-        position: { referencePanel: 'smoke-editor', direction: 'right' }
-      })
+      if (!api.getPanel('smoke-secondary')) {
+        api.addPanel({
+          id: 'smoke-secondary',
+          title: 'Secondary',
+          component: 'smokeSecondary',
+          renderer: 'always',
+          position: { referencePanel: 'smoke-editor', direction: 'right' }
+        })
+      }
       return api.groups.length
     },
     state(): PopoutTestState | undefined {

@@ -220,6 +220,13 @@ describe('the kept editor groups layout', () => {
     const onlyFloatingMap = [undefined, undefined, 'c', 'd']
     const onlyFloatingApi = assertFiniteGroups(restoreEditorGroups(partialFloating, place => onlyFloatingMap[place], panel)!, ['c', 'd'], 2, 0)
     expect(onlyFloatingApi.activeGroup?.id).toBe('g1')
+
+    // 5. Zero-dimension saved grid resolves to positive fallback dimensions matching its sized children.
+    const zeroGrid: EditorGroupsLayout = { root: split(leaf([0], 0), leaf([1], 1)), orientation: 'HORIZONTAL', width: 0, height: 0, activeGroup: 0 }
+    const restoredZero = restoreEditorGroups(zeroGrid, place => ['a', 'b'][place], panel)!
+    expect(restoredZero.grid.width).toBe(800)
+    expect(restoredZero.grid.height).toBe(600)
+    assertFiniteGroups(restoredZero, ['a', 'b'], 2, 0)
   })
 
   it('round-trips requested shelf heights through renamed groups and pruning', () => {

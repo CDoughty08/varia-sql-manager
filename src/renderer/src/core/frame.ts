@@ -7,8 +7,10 @@ import { requestFrame } from './windows'
  */
 export function nextFrame(callback: () => void): () => void {
   let done = false
-  const run = () => { if (done) return; done = true; clearTimeout(timer); callback() }
+  let cancelFrame: (() => void) | undefined
+  const cancel = () => { if (done) return; done = true; clearTimeout(timer); cancelFrame?.() }
+  const run = () => { if (done) return; cancel(); callback() }
   const timer = setTimeout(run, 50)
-  requestFrame(run)
-  return () => { done = true; clearTimeout(timer) }
+  cancelFrame = requestFrame(run)
+  return cancel
 }

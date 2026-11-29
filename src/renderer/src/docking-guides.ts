@@ -66,13 +66,13 @@ export class DockingGuides implements PositionResolver {
     this.disposables.push(api.onWillDragPanel(event => this.start(event.panel, event.nativeEvent)),
       api.onWillDragGroup(event => this.start(event.group, event.nativeEvent)),
       api.onWillShowOverlay(event => {
-        if (!this.source && event.nativeEvent instanceof PointerEvent) { event.preventDefault(); return }
+        if (!this.source && 'pointerId' in event.nativeEvent) { event.preventDefault(); return }
         const hit = this.hit(event.nativeEvent.clientX, event.nativeEvent.clientY)
         const guided = this.source && (hit || event.kind === 'content' || event.kind === 'edge')
         if (guided && (!hit || event.position !== hit.position || (hit.edge ? !event.edge : event.group !== this.target || event.kind !== 'content'))) event.preventDefault()
       }),
       api.onWillDrop(event => {
-        if (!this.source && event.nativeEvent instanceof PointerEvent) event.preventDefault()
+        if (!this.source && 'pointerId' in event.nativeEvent) event.preventDefault()
         else {
           const hit = this.hit(event.nativeEvent.clientX, event.nativeEvent.clientY)
           const guided = this.source && (hit || event.kind === 'content' || event.kind === 'edge')
