@@ -313,4 +313,68 @@ describe('ServerDropLayer DropCard preview', () => {
     expect(document.body.querySelector('.server-drop-insert .server-drop-card')?.textContent)
       .toBe('Insert the name at the caret · release the key to move the query instead')
   })
+
+  it('scopes DropHover and DropLanding overlays by windowId across Main and OS query popout windows', async () => {
+    const connectionsStore = new SnapshotStore([
+      { id: 'sql-1', targetId: 'target-sql-1', server: 'SQL-01', database: 'master', options: {} }
+    ])
+    const docs = new Map([
+      ['s1', { id: 's1', name: 'Single.sql', database: 'master' }]
+    ])
+    class TestDropStore<T> extends SnapshotStore<T> {
+      set(next: T) { this.publish(next) }
+      finishLanding = vi.fn()
+    }
+    const serverDrop = new TestDropStore<{
+      drag?: ServerDrag
+      hover?: { place: 'tab'; tabId: string; verdict: typeof verdicts.move; insert: boolean; rect: typeof rect; windowId?: string }
+      landing?: { seq: number; tabId: string; from: typeof rect; label: string; connectionId: string; arrived: boolean; windowId?: string }
+    }>({})
+    const workbench = {
+      serverDrop,
+      documents: { get: (id: string) => docs.get(id) },
+      connections: connectionsStore,
+      gestures: { modifiers: () => '', phrase: () => '' }
+    } as unknown as Workbench
+
+    const areaRoot = document.body.appendChild(document.createElement('div'))
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); areaRoot.remove() })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench, children: createElement(ServerDropLayer, { root: areaRoot, windowId: 'popout-1' }) }))
+    })
+
+    const drag: ServerDrag = { connectionId: 'sql-1', label: 'SQL-01', server: 'SQL-01' }
+    // Hovering a different window ('main') does not render a card inside 'popout-1'.
+    await act(async () => {
+      serverDrop.set({ drag, hover: { place: 'tab', tabId: 's1', verdict: verdicts.move, insert: false, rect, windowId: 'main' } })
+    })
+    expect(document.body.querySelector('.server-drop-card')).toBeNull()
+
+    // Hovering 'popout-1' renders the card.
+    await act(async () => {
+      serverDrop.set({ drag, hover: { place: 'tab', tabId: 's1', verdict: verdicts.move, insert: false, rect, windowId: 'popout-1' } })
+    })
+    expect(document.body.querySelector('.server-drop-card')).not.toBeNull()
+
+    // If a landing arrives for 'popout-1' after the tab has moved out of 'popout-1', finishLanding cleans it up.
+    await act(async () => {
+      serverDrop.set({ landing: { seq: 7, tabId: 's1', from: rect, label: 'SQL-01', connectionId: 'sql-1', arrived: true, windowId: 'popout-1' } })
+    })
+    expect(serverDrop.finishLanding).toHaveBeenCalledWith(7)
+
+    // If popout-1 itself closed before landing arrived, Main's ServerDropLayer finishes the orphaned landing.
+    const mainWorkbench = {
+      ...workbench,
+      editorGroups: { windowOf: () => undefined }
+    } as unknown as Workbench
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: mainWorkbench, children: createElement(ServerDropLayer, { root: areaRoot }) }))
+    })
+    await act(async () => {
+      serverDrop.set({ landing: { seq: 8, tabId: 's1', from: rect, label: 'SQL-01', connectionId: 'sql-1', arrived: true, windowId: 'popout-1' } })
+    })
+    expect(serverDrop.finishLanding).toHaveBeenCalledWith(8)
+  })
 })

@@ -1306,9 +1306,13 @@ export interface VariaApi {
   writeClipboardText(text: string): Promise<ApiResult<void>>
   /** How many times this page has called `writeClipboardText`: a copy still formatting stops once another text was written. */
   clipboardWrites(): number
-  /** Brings one of the page's popout windows (by the `varia-popout-<uuid>` name it opened it with) to the top, restored, without
+  /** Brings one of the page's popout windows (by the `varia-popout-<uuid>` or `varia-editor-<uuid>` name it opened it with) to the top, restored, without
    *  activating it, so keyboard focus stays in the main window. */
   raisePopout(name: string): Promise<ApiResult<void>>
+  /** Geometry of visible Varia OS windows in screen DIPs, in top-to-bottom MRU z-order, for cross-window drag & drop. */
+  windowRects(): Promise<ApiResult<WindowRectsSnapshot>>
+  /** Current page zoom factor (e.g. 1.0 at 100 %, 1.2 at +1 zoom level), read synchronously from Electron's webFrame. */
+  zoomFactor(): number
   confirmClose(name: string): Promise<ApiResult<'save' | 'discard' | 'cancel'>>
   /** Database Properties' Open Connections prompt in main's message box: true only for Yes (No is the default). */
   confirmOpenConnections(): Promise<ApiResult<boolean>>
@@ -1357,4 +1361,20 @@ export interface VariaApi {
   /** Whether the main window is minimized or hidden, as main sees it: popouts turn its background throttling off, so the
    *  page's own visibility stays visible then. Sent on each change. */
   onMainWindowHidden(callback: (hidden: boolean) => void): () => void
+}
+
+/** Geometry of a visible Varia OS window in screen DIPs, for zoom- and DPI-exact cross-window drag & drop. */
+export interface WindowRect {
+  readonly name: string
+  readonly contentBounds: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+  readonly bounds: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+  readonly zoomFactor: number
+}
+
+/** Snapshot returned by `varia:window-rects` for cross-window drag & drop hit-testing and mixed-DPI cursor resolution. */
+export interface WindowRectsSnapshot {
+  readonly windows: readonly WindowRect[]
+  readonly wayland: boolean
+  readonly mixedDpi: boolean
+  readonly cursor?: { readonly x: number; readonly y: number }
 }
