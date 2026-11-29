@@ -21,6 +21,7 @@ internal static class FreshnessChecks
     public static async Task RunAsync(Action<bool, string> check)
     {
         Scripts(check);
+        ScriptMarks(check);
         SqlMarks(check);
         Skips(check);
         SqlDue(check);
@@ -86,6 +87,62 @@ internal static class FreshnessChecks
         check(TsqlChanges.MayChangeObjects(new string(' ', TsqlChanges.MostChars + 1)), "a script too long to scan is taken to change objects");
     }
 
+    /// <summary>Where a script's changes are marked (<see cref="TsqlChanges.Marks"/>): "(server)" is the server's own objects.</summary>
+    private static void ScriptMarks(Action<bool, string> check)
+    {
+        static string Of(List<string?>? marks) => marks is null ? "none" : string.Join(",", marks.Select(mark => mark ?? "(server)").Order(StringComparer.Ordinal));
+        void Expect(string sql, string expected, string name, string? started = "Sales", string? ended = "Sales")
+        {
+            var got = Of(TsqlChanges.Marks(sql, started, ended));
+            var want = expected == "none" ? "none" : string.Join(",", expected.Split('|').Order(StringComparer.Ordinal));
+            check(got == want, "a script's marks: " + name + " (" + got + ")");
+        }
+        Expect("USE Ops; SELECT 1;", "none", "a USE alone marks nothing", ended: "Ops");
+        Expect("CREATE TABLE t (id int)", "Sales", "DDL marks the database it ran in");
+        Expect("USE Ops; CREATE TABLE t (id int); USE Sales;", "Ops", "DDL after an intermediate USE marks that database, not the start or end one");
+        Expect("USE Ops; CREATE TABLE t (id int)", "Ops", "DDL after a USE marks the database the script ended in", ended: "Ops");
+        Expect("USE Ops; CREATE TABLE t (id int)", "Ops|Sales", "a session that ended elsewhere than the scan followed it (a batch stopped before the USE ran) marks where it ended too");
+        Expect("CREATE TABLE Ops.dbo.t (id int)", "Ops|Sales", "a three-part name in DDL marks its database");
+        Expect("DROP TABLE Ops..t", "Ops|Sales", "OtherDb..Obj names a database");
+        Expect("CREATE TABLE ops . dbo . t (id int)", "Sales|ops", "a three-part name with spaces round its dots, spelled as the script spells it");
+        Expect("SELECT * FROM Ops.dbo.t; DROP TABLE x", "Sales", "a three-part name in a statement that only reads marks nothing");
+        Expect("DROP TABLE Lnk.Ops.dbo.t", "Sales", "a four-part name's parts are a linked server's, never a database here");
+        Expect("SELECT * INTO Ops.dbo.copy FROM t", "Ops|Sales", "SELECT INTO a three-part table marks its database");
+        Expect("INSERT INTO Ops.dbo.t VALUES (1)", "none", "INSERT INTO a three-part table changes rows only");
+        Expect("EXEC Ops.dbo.sp_rename 'a', 'b'", "Ops|Sales", "a procedure call in another database marks it");
+        Expect("Ops.dbo.sp_rename 'a', 'b'", "Ops|Sales", "a bare procedure call in another database marks it");
+        Expect("EXEC @rc = Ops.dbo.p", "Ops|Sales", "a procedure call with a return status marks its database");
+        Expect("EXEC Ops.sys.sp_addextendedproperty N'x', N'y'", "Ops|Sales", "an extended property set in another database marks it");
+        Expect("USE Ops; EXEC sp_updateextendedproperty N'x', N'y'; EXEC sp_dropextendedproperty N'x'", "Ops", "an extended-property procedure after a USE marks that database", ended: "Ops");
+        Expect("EXEC Ops.sys.sp_executesql N'SELECT 1'", "Ops|Sales", "dynamic SQL in another database marks it whatever its text");
+        Expect("EXEC Ops..sp_executesql N'SELECT 1'", "Ops|Sales", "OtherDb..sp_executesql likewise");
+        Expect("CREATE DATABASE NewDb", "(server)|NewDb|Sales", "CREATE DATABASE marks the database and the server's own objects (so the check lists again)");
+        Expect("DROP DATABASE IF EXISTS Ops, [Old.Db]", "(server)|Old.Db|Ops|Sales", "DROP DATABASE marks each database it names");
+        Expect("ALTER DATABASE CURRENT SET RECOVERY SIMPLE", "(server)|Sales", "ALTER DATABASE CURRENT marks the current database");
+        Expect("ALTER DATABASE Ops MODIFY NAME = Ops2", "(server)|Ops|Sales", "ALTER DATABASE marks the database and the server's own objects");
+        Expect("RESTORE DATABASE Ops FROM DISK = N'x.bak'", "(server)|Ops|Sales", "RESTORE DATABASE marks the database restored");
+        Expect("CREATE DATABASE SCOPED CREDENTIAL c WITH IDENTITY = 'x'", "Sales", "a database-scoped object is the current database's, not database DDL");
+        Expect("CREATE LOGIN app WITH PASSWORD = 'x'", "(server)|Sales", "a login is the server's own object");
+        Expect("ALTER SERVER ROLE sysadmin ADD MEMBER app", "(server)|Sales", "a server role is the server's own object");
+        Expect("CREATE ENDPOINT e STATE = STARTED AS TCP (LISTENER_PORT = 4022) FOR SERVICE_BROKER (AUTHENTICATION = WINDOWS)", "(server)|Sales", "an endpoint is the server's own object");
+        Expect("CREATE TRIGGER tr ON ALL SERVER FOR LOGON AS SELECT 1", "(server)|Sales", "a server trigger is the server's own object");
+        Expect("DISABLE TRIGGER tr ON ALL SERVER", "(server)|Sales", "disabling a server trigger marks the server's own objects");
+        Expect("EXEC sp_addlinkedserver N'Lnk'", "(server)|Sales", "a linked server is the server's own object");
+        Expect("EXEC msdb.dbo.sp_add_job @job_name = N'j'", "(server)|Sales|msdb", "an Agent procedure marks Agent (read with the server's own objects)");
+        Expect("CREATE TABLE [My.Db].dbo.t (id int)", "My.Db|Sales", "a dot inside brackets is part of the name");
+        Expect("CREATE TABLE [a]]b].dbo.t (id int)", "Sales|a]b", "]] inside brackets is one ]");
+        Expect("CREATE TABLE \"q\"\"x\".dbo.t (id int)", "Sales|q\"x", "\"\" inside quotes is one \"");
+        Expect("USE [My.Db]; CREATE TABLE t (id int)", "My.Db", "USE of a bracketed name with a dot", ended: "My.Db");
+        Expect("/* USE Ops; CREATE TABLE Ops.dbo.t */ CREATE TABLE t (id int)", "Sales", "a commented-out USE and name are not read");
+        Expect("SELECT 'USE Ops; Ops.dbo.t'; CREATE TABLE t (id int)", "Sales", "a USE and a name in a string are not read");
+        Expect("-- CREATE TABLE Ops.dbo.t\nSELECT 1", "none", "a commented-out DDL marks nothing");
+        Expect("SELECT 1 OPTION (USE HINT ('DISABLE_OPTIMIZED_NESTED_LOOP')); CREATE TABLE t (id int)", "Sales", "USE HINT is a query hint, not a USE");
+        Expect("DROP TABLE t; SELECT * FROM Ops.dbo.x", "Sales", "a semicolon ends the statement that changes objects");
+        Expect("CREATE TABLE t (id int)\nGO\nSELECT * FROM Ops.dbo.x", "Sales", "GO ends it too");
+        Expect("CREATE TABLE t (id int)", "Sales", "a script that began somewhere unknown marks where it ended", started: null);
+        Expect(new string(' ', TsqlChanges.MostChars + 1), "(server)|Ops|Sales", "a script too long to scan marks where it began and ended, and the server's own objects", ended: "Ops");
+    }
+
     // ---- SQL Server stale marks ----
 
     private static void SqlMarks(Action<bool, string> check)
@@ -107,6 +164,19 @@ internal static class FreshnessChecks
         search.MarkSqlStale(id, "Sales");
         check(search.SqlStaleOf(id).Count == 2 && search.IndexStatus(new(id)).Status is { Stale: 1 } again && again.StaleMark == before + 3,
             "DDL again in a marked database moves its mark on (a check that began before it does not spend it), counted once");
+
+        using var cased = new ObjectSearchService(new ProfileHost());
+        var other = Guid.NewGuid().ToString();
+        cased.Held(other).Put(Read("Sales"));
+        cased.MarkSqlStale(other, "SALES");
+        check(cased.SqlStaleOf(other) is ["Sales"], "a name an exact match misses is matched without case, and the held name is marked");
+        cased.Held(other).Put(Read("ops"));
+        cased.Held(other).Put(Read("Ops"));
+        cased.MarkSqlStaleIn(other, ["Ops"]);
+        check(cased.SqlStaleOf(other).Order(StringComparer.Ordinal).SequenceEqual(["Ops", "Sales"]), "an exact match marks only that name");
+        cased.MarkSqlStaleIn(other, ["OPS", "Nowhere"]);
+        check(cased.SqlStaleOf(other).Order(StringComparer.Ordinal).SequenceEqual(["Ops", "Sales", "ops"]),
+            "a name matched without case marks both names that differ only by case (a case-sensitive server), and one that matches none keeps no mark");
     }
 
     private static void Skips(Action<bool, string> check)

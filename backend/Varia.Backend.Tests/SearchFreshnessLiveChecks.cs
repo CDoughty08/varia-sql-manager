@@ -108,6 +108,21 @@ internal static class SearchFreshnessLiveChecks
                 var answered = await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString(), Stale: true), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(90));
                 check(answered.Status is { Checking: null, State: "ready" } && service.Search.Search(new(connectionId, Guid.NewGuid().ToString(), marker + "_elsewhere", In: "names", Database: created), CancellationToken.None).Hits.Count == 1,
                     "a check after a database is created reads the new one whole and answers (" + watch.ElapsedMilliseconds + " ms, " + answered.Status.State + ")");
+
+                // DDL in another database from this tab: by a three-part name, and after an intermediate USE spelled in another case.
+                int Found(string text) => service.Search.Search(new(connectionId, Guid.NewGuid().ToString(), text, In: "names", Database: created), CancellationToken.None).Hits.Count;
+                var cross = await sql("CREATE TABLE " + Bracket(created) + ".dbo." + marker + "_cross (id int);", database);
+                check(cross.Error is null && service.Search.SqlStaleOf(connectionId).Contains(created), "DDL that names another database by three parts marks it: " + cross.Error);
+                await Check();
+                check(Found(marker + "_cross") == 1, "the next check reads the other database's new table");
+                var used = await sql("USE " + Bracket(created.ToUpperInvariant()) + "; CREATE TABLE dbo." + marker + "_used (id int); USE " + Bracket(database) + ";", database);
+                var stale = service.Search.SqlStaleOf(connectionId);
+                check(used.Error is null && stale.Contains(created) && !stale.Contains(database),
+                    "DDL after an intermediate USE marks that database by its listed name, matched without case, and not the one the script began and ended in: " + used.Error);
+                await Check();
+                check(Found(marker + "_used") == 1, "the next check reads the table created after the USE");
+                await Check(database.ToUpperInvariant());
+                check(outcomes.GetValueOrDefault(database) == "kept", "Refresh of a database spelled in another case checks the listed database (" + outcomes.GetValueOrDefault(database) + ")");
             }
             finally
             {

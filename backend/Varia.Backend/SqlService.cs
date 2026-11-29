@@ -718,16 +718,15 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     private Task<LanguageHydrateResult> HydrateIndexAsync(LanguageHydrateArgs args, CancellationToken token) =>
         search.HydrateBigQueryAsync(args, bigQuery, token);
 
-    /// <summary>Marks the Search Objects index of a SQL Server connection stale in the database a script began in and the one it
-    /// ended in (a USE between them), when its text may have changed objects (<see cref="TsqlChanges"/>). Free: nothing is read.</summary>
+    /// <summary>Marks the Search Objects index of a SQL Server connection stale where a script may have changed objects
+    /// (<see cref="TsqlChanges.Scan"/>): each database current when it ran DDL, each database a three-part name in DDL or a procedure
+    /// call names, and the server's own objects for server-level and database DDL. Free: nothing is read.</summary>
     internal void MarkSqlIndexStale(string connectionId, string sql, string? started, string? ended) =>
         MarkIndexStale(connectionId, sql, started, ended);
 
     private void MarkIndexStale(string connectionId, string sql, string? started, string? ended)
     {
-        if (!TsqlChanges.MayChangeObjects(sql)) return;
-        if (started is { Length: > 0 }) search.MarkSqlStale(connectionId, started);
-        if (ended is { Length: > 0 } && ended != started) search.MarkSqlStale(connectionId, ended);
+        if (TsqlChanges.Marks(sql, started, ended) is { } marks) search.MarkSqlStaleIn(connectionId, marks);
     }
 
     /// <summary>explorer.index for SQL Server: BigQuery's refresh options are refused.</summary>
