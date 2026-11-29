@@ -125,10 +125,10 @@ internal static class TsqlChanges
         private readonly List<Token> ahead = [];
         private readonly HashSet<string> databases = new(StringComparer.Ordinal);
         public bool Changes, Server, FromStart, Everywhere;
-        // The batch the scan is in (GO starts the next), the batch of the last USE and the database current before it: a USE that
-        // failed ends only its own batch, so DDL in a later batch may have run where the script was before it.
+        // The batch the scan is in (GO starts the next), the batch of the last USE, and where the script was before each batch's first USE
+        // since the last change in a later batch: a USE that failed ends only its own batch, so DDL in a later batch may have run there.
         private int batch, useBatch;
-        private string? beforeUse;
+        private readonly List<string?> beforeUses = [];
         private bool switched;
         // The databases USE switched to since the last change (a switch outlasts GO): a USE that control flow chose (IF … USE A
         // ELSE USE B) may be any of them, so the next change marks them all; and in a batch with control flow, where the script was
@@ -177,7 +177,7 @@ internal static class TsqlChanges
                 }
                 if (word is not null && word.Equals("USE", StringComparison.OrdinalIgnoreCase) && Use()) { changing = false; intoPending = false; renaming = false; previous = null; continue; }
                 if (word is not null && (word.Equals("IF", StringComparison.OrdinalIgnoreCase) || word.Equals("ELSE", StringComparison.OrdinalIgnoreCase)
-                    || word.Equals("WHILE", StringComparison.OrdinalIgnoreCase)
+                    || word.Equals("WHILE", StringComparison.OrdinalIgnoreCase) || word.Equals("GOTO", StringComparison.OrdinalIgnoreCase) || word.Equals("RETURN", StringComparison.OrdinalIgnoreCase)
                     || word.Equals("BEGIN", StringComparison.OrdinalIgnoreCase) && !(Peek(0).Is("TRAN") || Peek(0).Is("TRANSACTION") || Peek(0).Is("DISTRIBUTED"))))
                     control = true;
                 var change = false;
@@ -208,7 +208,7 @@ internal static class TsqlChanges
                     && (last.StartsWith("sp_", StringComparison.OrdinalIgnoreCase) || last.StartsWith("xp_", StringComparison.OrdinalIgnoreCase));
                 if (procedure) change = true;
                 // A server procedure, bracketed bare names (EXEC [sp_addlogin]) included.
-                if ((procedure || changing && single) && last.Length > 3)
+                if ((procedure || (changing || change) && single) && last.Length > 3)
                 {
                     if (ServerProcedures.Contains(last)) Server = true;
                     if (AttachProcedures.Contains(last)) Everywhere = true;
@@ -236,14 +236,14 @@ internal static class TsqlChanges
         private bool Use()
         {
             var name = Peek(0);
-            if (!name.IsName) return false;
+            if (!name.IsName || name.Go) return false;
             if (name.Kind == Kind.Word && (name.Is("HINT") && Peek(1) is { Kind: Kind.Other, Char: '(' } || name.Is("PLAN") && (Peek(1).Kind == Kind.Text || Peek(1).Is("N") && Peek(2).Kind == Kind.Text)))
                 return false;
             Take();
             if (Peek(0).Kind == Kind.Dot) return false;
             if (name.Text is { Length: > 0 and <= NameChars } text)
             {
-                if (!switched || useBatch != batch) beforeUse = Current;
+                if (!switched || useBatch != batch) beforeUses.Add(Current);
                 switched = true;
                 useBatch = batch;
                 if (control && usedSince.Count == 0) usedSince.Add(Current);
@@ -276,7 +276,7 @@ internal static class TsqlChanges
             while (true)
             {
                 var name = Peek(0);
-                if (!name.IsName || Peek(1).Kind == Kind.Dot) return;
+                if (!name.IsName || name.Go || Peek(1).Kind == Kind.Dot) return;
                 Take();
                 if (name.Kind == Kind.Word && name.Is("CURRENT")) MarkCurrent();
                 // RESTORE DATABASE @name: which database is not in the text.
@@ -294,7 +294,11 @@ internal static class TsqlChanges
             foreach (var used in usedSince) Add(used);
             usedSince.Clear();
             // The USE was in an earlier batch, which a failed USE ends alone: the DDL may have run where the script was before it.
-            if (switched && useBatch < batch) Add(beforeUse);
+            if (switched && useBatch < batch)
+            {
+                foreach (var before in beforeUses) Add(before);
+                beforeUses.Clear();
+            }
         }
 
         private void Add(string? database)

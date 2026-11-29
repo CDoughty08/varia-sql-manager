@@ -448,8 +448,8 @@ and BigQuery's background re-read is scheduled by the backend.
   `USE`'s; a `USE` alone marks nothing), each database a three-part name in such a statement names (`OtherDb.dbo.T`,
   `OtherDb..T`; never a four-part linked-server name), and each a procedure call names (`OtherDb.dbo.sp_rename`, the
   extended-property procedures, and `OtherDb.sys.sp_executesql`, whose text runs there whatever it says). Database DDL
-  (`CREATE`, `ALTER`, `DROP`, `RESTORE DATABASE`, `sp_rename` with `'DATABASE'`) marks the database it names and the
-  server's own objects, so the next check lists the databases again; one whose database is not in the text
+  (`CREATE`, `ALTER`, `DROP`, `RESTORE DATABASE`) marks the database it names and the
+  server's own objects, so the next check lists the databases again (`sp_rename` with `'DATABASE'` and `sp_renamedb` mark the server's own objects, and the list finds the new name); one whose database is not in the text
   (`RESTORE DATABASE @name`, `sp_attach_db`) marks every database. DDL of the server's own objects (logins, server roles
   and audits, endpoints, credentials, server triggers) and the procedures for linked servers, logins and Agent mark the
   server's own objects and Agent's. Bracketed and quoted names are names (`[My.Db].dbo.T` names `My.Db`, `[a]]b]` is

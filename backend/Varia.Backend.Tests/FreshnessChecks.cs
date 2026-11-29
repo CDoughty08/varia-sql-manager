@@ -166,6 +166,14 @@ internal static class FreshnessChecks
         Expect("IF @x = 1 USE Ops;\nCREATE TABLE dbo.t (id int);\nUSE Reports", "Ops|Sales", "a USE an IF may skip leaves where the script was a candidate", ended: "Reports");
         Expect("IF DB_ID('A') IS NOT NULL USE A ELSE USE B\nGO\nCREATE TABLE dbo.t (i int)\nGO\nUSE Sales", "A|B|Sales", "a USE control flow chose outlasts GO");
         Expect("BEGIN TRAN; USE Ops; CREATE TABLE t (id int)", "Ops", "BEGIN TRAN is no control flow", ended: "Ops");
+        Expect("BEGIN TRANSACTION; BEGIN DISTRIBUTED TRANSACTION; USE Ops; CREATE TABLE t (id int)", "Ops", "BEGIN TRANSACTION and BEGIN DISTRIBUTED TRANSACTION neither", ended: "Ops");
+        Expect("GOTO deploy; USE Ops; deploy: CREATE TABLE dbo.t (id int); USE Ops", "Ops|Sales", "GOTO is control flow that may skip a USE", ended: "Ops");
+        Expect("USE Ops\nGO\nUSE Reports\nGO\nCREATE TABLE t (id int)\nGO\nUSE Archive", "Ops|Reports|Sales", "two USEs in separate batches that may both have failed keep where the script began", ended: "Archive");
+        Expect("USE\nGO\nCREATE TABLE t (a int)\nGO\nUSE Ops", "Sales", "a USE with no name before a GO line leaves the GO a separator", ended: "Ops");
+        Expect("[sp_addlinkedserver] N'Lnk'", "(server)|Sales", "a bracketed server procedure first in a batch marks the server's own objects");
+        Expect("CREATE CRYPTOGRAPHIC PROVIDER p FROM FILE = 'x.dll'", "(server)|Sales", "a cryptographic provider is the server's own object");
+        Expect("ALTER AVAILABILITY GROUP ag ADD DATABASE Ops", "(server)|Sales", "an availability group is the server's own object");
+        Expect("DROP TRIGGER tr ON ALL SERVER", "(server)|Sales", "dropping a server trigger marks the server's own objects");
         Expect("PRINT 'start'\nGO /* deploy */\nOps.dbo.usp_deploy", "Ops|Sales", "GO beside a block comment separates batches");
         Expect("PRINT 'x' /* a\n b */ GO\nOps.dbo.usp_deploy", "Ops|Sales", "GO after a block comment that ends on its line separates batches");
         Expect("Ops.dbo.usp_deploy @x = 1", "Ops|Sales", "a procedure named first in a batch runs as EXEC would, and marks its database");
