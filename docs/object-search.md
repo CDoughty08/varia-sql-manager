@@ -449,7 +449,10 @@ database's catalog can run:
   restored over it, or its containment changed) is read whole, as is a file saved with another **Index module
   definitions** or children setting, or one with no fingerprint this version reads. Permissions that changed read the
   database whole too, on sessions that sign in again. The fingerprint reads committed catalog rows (it waits on DDL still
-  open).
+  open). It counts only what the login may see, so DDL on objects hidden from it re-reads nothing; a login that reads
+  through db_datareader alone sees tables, views and synonyms but no procedure, function or sequence, and no definition,
+  and a database-wide DENY VIEW DEFINITION hides every object of the database (the shared system objects stay). The live checks hold this on SQL Server 2017, 2019, 2022
+  and 2025 ([testing.md](testing.md#version-matrix)).
 - **Post-read check.** A read is saved with its fingerprint only when one taken after it is the same and the read
   matches the committed catalog: the summed hashes of the objects it holds (kept and read again) are the fingerprint's,
   and the rows it read of plan guides, columns, indexes, parameters, index and foreign key columns and definitions number
@@ -491,8 +494,8 @@ database's catalog can run:
   certificate, asymmetric or symmetric key or other named object, or a database DDL trigger read without definitions; server permissions of a contained database user or on Azure SQL Database, which
   are not hashed; and a change whose hashes collide (each row's hash is the first 8 bytes of its SHA-256). Since a check
   uses the same fingerprint, each is seen only when the database is read whole: Rebuild Search Index, which signs in
-  again first. Checked live on SQL
-  Server 2025 only; the SQL is written for 2016 and later.
+  again first. Checked live on SQL Server 2017 to 2025 ([testing.md](testing.md#version-matrix)) and by hand on 2016
+  before a release.
 
 | Limit | Value |
 |---|---|

@@ -107,6 +107,52 @@ npm run test:smoke:wsl -- --all
   host's address, or enable mirrored networking, for the suites that need SQL Server.
 - `VARIA_WSL_HOME` and `VARIA_WSL_CLONE` move the toolchain and the clone.
 
+## Version matrix
+
+CI's live job runs every live suite on SQL Server 2022 only, and a developer's server is usually one version. Two runs
+reach the other versions:
+
+- `sql-matrix.yml` (GitHub Actions, run by hand: docs/ci.md) runs every .NET check, offline and live, on SQL Server 2017,
+  2019, 2022 and 2025 runners, one job per version. It spends runner minutes and needs a pushed branch.
+- `npm run test:live:matrix` (`scripts/sql-matrix.mjs`) runs chosen live suites on this machine against SQL Server 2017,
+  2019 and 2022 containers, one per version, side by side, from a worktree with uncommitted changes too:
+
+```bash
+npm run test:live:matrix
+npm run test:live:matrix -- --versions 2017 --suite Explorer,Login
+npm run test:live:matrix -- --all
+```
+
+- By default it runs `Query` and `Explorer`, which hold the object index's live checks: Search Objects, the saved index's
+  reload, freshness and fingerprint hardening, and the low-privilege index checks (below). `--suite a,b` names others
+  (`LiveGroups.Suites`), `--all` runs every live suite, `--versions` picks from 2017, 2019, 2022 and 2025.
+- Each container (`varia-matrix-<version>`, the image's `-latest` tag) listens on its own loopback port, 14300 plus the
+  version's last two digits, with Agent on, and the checks run with scratch and Agent on. Each run makes a new sa
+  password, which reaches the containers and the checks only through the environment and is never printed. The run
+  removes the containers when it ends; `--keep` leaves them, `--serial` runs the checks one version at a time (every container still starts first), `--no-build` reuses
+  the last Release build.
+- On Linux or macOS it needs Docker or Podman (`VARIA_CONTAINER_ENGINE` picks one). On Windows it runs itself inside WSL:
+  it snapshots the worktree into the clone as `npm run test:smoke:wsl` does (`fetch` only, no `npm ci` or
+  `build:smoke`; its Release build of the backend is newer than `out/`, so run the next WSL smoke run without
+  `--no-build`), then runs there under the machine lock's shared tier. Every run uses the same container names and ports, so runs
+  queue on a containers lock on the Linux side (in WSL too, beside a run started there), and Windows runs also on the clone's. Podman runs rootless in WSL (`sudo apt-get install -y podman`); the WSL toolchain comes from
+  `npm run test:smoke:wsl -- --setup`.
+- It is not part of CI (docs/ci.md says why). Run it for a change to SQL the backend runs, or to what a version's catalog
+  views decide, and before a release ([release-notes.md](release-notes.md#cutting-a-release)).
+- SQL Server 2016 has no Linux image. Before a release, run the same suites once by hand on a SQL Server 2016 instance in
+  Mixed Mode, so the low-privilege checks run too: `VARIA_TEST_SQL_SERVER`, `VARIA_TEST_SQL_USER`, `VARIA_TEST_SQL_PASSWORD`
+  and `VARIA_TEST_SQL_SCRATCH=1`, then `dotnet run --project backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj
+  --configuration Release -- --live-suite Query,Explorer`.
+
+Current baseline, Windows through WSL (24 CPUs), the three versions side by side, default suites, each version's checks
+from start to exit:
+
+| Version | Query and Explorer |
+| --- | --- |
+| 2017 | 96 s |
+| 2019 | 101 s |
+| 2022 | 109 s |
+
 ## Environment
 
 - **Cloud sessions.** `.claude/hooks/session-start.sh` installs Node 24 and, when `dotnet --list-sdks` shows no 11.0 SDK, `dotnet-sdk-11.0` from
@@ -175,8 +221,8 @@ npm run test:smoke:wsl -- --all
   action scratch-database checks (actions in their own `VariaScratch_…_act`), the script goldens in
   `tests/fixtures/scripting/`, and lets live vitest files create and drop a uniquely named, marked `varia_scratch_…`
   database (`tests/explorer-live.test.ts`, for graph and temporal tables); without it those are skipped. With it, `VARIA_TEST_SEARCH_RELOAD_ONLY=1` makes
-  `--live-suite Explorer` run only the Search Objects reload, freshness and fingerprint hardening checks
-  (`SearchReloadLiveChecks`, `SearchFreshnessLiveChecks`, `SearchHardeningLiveChecks`), on their own scratch databases. The hardening checks' containment step runs only where the
+  `--live-suite Explorer` run only the Search Objects reload, freshness, fingerprint hardening and low-privilege checks
+  (`SearchReloadLiveChecks`, `SearchFreshnessLiveChecks`, `SearchHardeningLiveChecks`, `SearchPrivilegeLiveChecks`), on their own scratch databases. The low-privilege checks (Mixed Mode only) index a scratch database as a login that reads only through db_datareader, reached through two nested roles, with no VIEW DEFINITION and one schema denied, and hold the index to what `sys.objects` shows that login. The hardening checks' containment step runs only where the
   server has `contained database authentication` on; neither CI's container nor the session hook turns it on, so it is skipped there.
 - **Rewriting fixtures.** `VARIA_UPDATE_SCRIPT_GOLDENS=1` rewrites the goldens whose manifest source is `varia`;
   `VARIA_UPDATE_ORDINAL_CASING=1` (offline) rewrites `src/shared/ordinal-casing.ts` from the runtime's casing.

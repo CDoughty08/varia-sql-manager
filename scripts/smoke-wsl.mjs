@@ -63,7 +63,7 @@ export function wslEnvNames(env) {
 const git = (args, options = {}) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...options }).trim()
 
 /** The commit to test: HEAD, or HEAD with the working tree's changes as an unreferenced commit on top. */
-function snapshot(committed) {
+export function snapshot(committed) {
   const head = git(['rev-parse', 'HEAD'])
   const ref = git(['rev-parse', '--abbrev-ref', 'HEAD'])
   if (committed || !git(['status', '--porcelain'])) return { sha: head, label: ref }
@@ -78,7 +78,7 @@ function snapshot(committed) {
 }
 
 /** Runs one phase of scripts/smoke-wsl.sh in WSL, from the checkout's root, streaming its output; resolves its exit code. */
-function phase(root, distro, env, args) {
+export function phase(root, distro, env, args) {
   const wsl = [...(distro ? ['-d', distro] : []), '--cd', root, '-e', 'bash', 'scripts/smoke-wsl.sh', ...args]
   return new Promise(done => {
     const child = spawn('wsl.exe', wsl, { stdio: 'inherit', env: { ...env, WSLENV: wslEnvNames(env) } })
