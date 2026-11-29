@@ -72,7 +72,15 @@ const panels: ReadonlySet<string> = new Set(['explorer', 'editor'])
 /** Focus keys for editor text and owned widgets, including widgets hosted outside the editor container and secondary split panes. */
 export function focusFacts<E extends FocusElement>(element: E | null, editor: FocusEditor<E> | readonly FocusEditor<E>[] | undefined): FocusFacts {
   if (!element) return noFocus
-  const editors = !editor ? [] : Array.isArray(editor) ? editor : [editor]
+  const allEditors = !editor ? [] : Array.isArray(editor) ? editor : [editor]
+  const elementDoc = (element as unknown as { ownerDocument?: Document | null }).ownerDocument
+  // Scope editor focus to the same OS window as `element` so an unfocused popout's stale Monaco hasTextFocus() cannot mask Main inputs.
+  const editors = elementDoc
+    ? allEditors.filter(instance => {
+        const containerDoc = (instance.getContainerDomNode() as unknown as { ownerDocument?: Document | null })?.ownerDocument
+        return !containerDoc || containerDoc === elementDoc
+      })
+    : allEditors
   const editorTextFocus = editors.some(instance => instance.hasTextFocus())
   // Monaco defers widget blur; ownership of the browser's focused element is current when its next key arrives.
   const editorFocus = editorTextFocus || editors.some(instance => {
@@ -233,6 +241,7 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
     jobHistoryJobSelected: !!history?.selected, jobHistoryCanOpenResults: !!history?.openResults, jobHistoryCanReattach: !!history?.reattach, jobHistoryCanOpenSql: !!history?.openSql,
     jobHistoryCanRerun: !!history?.rerun, jobHistoryCanCancel: !!history?.cancel,
     designerEditable: !!designer?.editable, designerRowSelected: !!designer?.rowSelected, designerPrimaryKeyRemovable: !!designer?.keyRemovable, designerSaving: !!inputs.designer?.saving, multipleDocuments: documents.documents.length > 1, multipleEditorGroups: groups.length > 1,
+    activeDocumentPopout: !!active && groups.some(group => !!group.windowId && group.documents.includes(active.id)),
     documentBusy: documents.busy,
     hasConnection: connections.some(connected), hasLostConnection: connections.some(connection => connection.inExplorer !== false && offline(connection)),
     activeDocumentConnected: isDocumentConnected(active), activeConnectionLost: !!rememberedConnection && offline(rememberedConnection),

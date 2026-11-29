@@ -31,7 +31,7 @@ const api: VariaApi = {
   estimatePlan: params => request('plans.estimate', params),
   platform: process.platform,
   setMenuState: state => { ipcRenderer.send('varia:menu-state', state) },
-  runRole: (role, reloadPins) => ipcRenderer.invoke('varia:run-role', reloadPins ? { role, ...reloadPins } : role),
+  runRole: (role, reloadPins, targetWindow) => ipcRenderer.invoke('varia:run-role', reloadPins ? { role, ...reloadPins } : targetWindow ? { role, targetWindow } : role),
   refreshReloadPins: capture => {
     try {
       if (!ipcRenderer.sendSync('varia:reload-pins-pending')) return { ok: true, value: undefined }

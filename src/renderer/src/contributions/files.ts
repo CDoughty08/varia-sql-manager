@@ -22,7 +22,7 @@ export function filesContribution({ files, commands, documents, context, explore
   readonly context: Pick<Workbench['context'], 'get'>; readonly explorer: Pick<Workbench['explorer'], 'queryTarget'>; readonly connections: Pick<Workbench['connections'], 'get'>
   readonly recentFiles?: ExternalStore<readonly RecentFile[]>; readonly quickInput?: Pick<Workbench['quickInput'], 'pick'>
   readonly recovery?: Pick<Workbench['recovery'], 'getSnapshot' | 'refresh' | 'openDialog' | 'flush'>
-  readonly editorGroups?: Pick<Workbench['editorGroups'], 'getSnapshot'>
+  readonly editorGroups?: Pick<Workbench['editorGroups'], 'getSnapshot'> & Partial<Pick<Workbench['editorGroups'], 'withTargetGroup'>>
 }, api: Pick<VariaApi, 'writeClipboardText' | 'revealSqlFile'> & Partial<Pick<VariaApi, 'clearRecentFiles'>>): Disposable {
   // The tab menu, or a key pressed on a focused tab (Delete, Ctrl+W), names its tab; otherwise the active document.
   const tabOf = (context?: CommandArgs) => context?.tabId ?? documents.getSnapshot().activeId
@@ -36,21 +36,24 @@ export function filesContribution({ files, commands, documents, context, explore
     return true
   }
   const newQuery = (args?: CommandArgs, sql = '', sqlServer = false) => {
-    if (args?.editorGroup) {
-      const group = editorGroups?.getSnapshot().groups.find(group => group.id === args.editorGroup)
+    if (args?.editorGroup && editorGroups) {
+      const group = editorGroups.getSnapshot().groups.find(group => group.id === args.editorGroup)
       if (!group) return
       const source = group.active ? documents.get(group.active) : documents.active
-      if (refused(sqlServer, source?.connectionId)) return
-      files.newFile(source?.connectionId, source?.database, sql)
-      documents.focusActive()
+      const connectionId = source ? (source.connectionId ?? null) : undefined
+      if (refused(sqlServer, connectionId ?? (connectionId === null ? undefined : documents.active?.connectionId))) return
+      const database = source ? (source.database || documents.defaultDatabase(connectionId ?? undefined)) : undefined
+      const create = () => files.newFile(connectionId, database, sql)
+      const created = editorGroups.withTargetGroup ? editorGroups.withTargetGroup(args.editorGroup, create) : create()
+      if (created) documents.focusActive()
       return
     }
     const target = context.get().activePanel === 'explorer' ? explorer.queryTarget() : undefined
     if (refused(sqlServer, target?.connectionId ?? documents.active?.connectionId)) return
     if (!target) { files.newFile(undefined, undefined, sql); return }
-    files.newFile(target.connectionId, target.database ?? connections.get(target.connectionId)?.database, sql)
+    if (!files.newFile(target.connectionId, target.database ?? connections.get(target.connectionId)?.database, sql)) return
     // Focus stays in the tree otherwise; SSMS puts it in the new query window.
-    focusWhenDrawn(nextFrame, () => documents.boundEditor?.focus(), { preserveUserInput: true })
+    focusWhenDrawn(nextFrame, () => documents.focusActive(), { preserveUserInput: true })
   }
   const listed = (id: string) => !!recentFiles?.getSnapshot().some(file => file.id === id)
   /** Open Recent File… from the palette: the list, newest first, filtered by name or path. */

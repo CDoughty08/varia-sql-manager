@@ -8,9 +8,10 @@ import { languageLimits } from '../../../shared/language-service'
 import { languageLookupLimits, type LanguageLookupAnswer } from '../../../shared/language-lookup'
 import type { StatusTone } from '../../../shared/theme/tones'
 import { modalOpen } from '../core/modal'
+import { isNode } from '../core/focus'
 import { SnapshotStore } from '../core/store'
 import { useCommandEnabled, useKeybindingLabel } from '../core/useCommand'
-import { watchModals } from '../core/windows'
+import { watchModals, windows } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import type { QueryTab } from '../documents'
 import Icon from '../Icon'
@@ -208,7 +209,8 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
   const starredSnap = useServiceSnapshot(bigQueryStarred ?? emptyStarredStore)
   const liveConnections = useServiceSnapshot(connections)
   const canRefresh = useCommandEnabled('edit.refreshIntelliSense', { tabId: active.id })
-  const canNextIssue = useCommandEnabled('edit.nextSqlIssue')
+  const canNextIssueGlobal = useCommandEnabled('edit.nextSqlIssue')
+  const canNextIssue = canNextIssueGlobal || (documents.getSnapshot().activeId !== active.id && !!documents.get(active.id))
   const refreshKey = useKeybindingLabel('edit.refreshIntelliSense')
   const nextIssueKey = useKeybindingLabel('edit.nextSqlIssue')
   const headingId = useId()
@@ -285,14 +287,22 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
       dismiss()
     }
     doc.addEventListener('pointerdown', onPointerDown, true)
-    const watcher = typeof CloseWatcher === 'function' ? new CloseWatcher() : undefined
+    const view = doc.defaultView ?? window
+    const ViewCloseWatcher = (view as unknown as { CloseWatcher?: typeof CloseWatcher }).CloseWatcher
+    const watcher = typeof ViewCloseWatcher === 'function' ? new ViewCloseWatcher() : undefined
     watcher?.addEventListener('close', escape)
+    view.addEventListener('blur', dismiss)
     const modalWatcher = watchModals(doc, dismiss)
+    const mainModalWatcher = doc !== document ? watchModals(document, dismiss) : undefined
+    const adoption = windows.onDidAdopt(dismiss)
     const stopMenus = menus?.controller.subscribe(() => { if (menus.ownsKeyboard()) dismiss() })
     return () => {
       doc.removeEventListener('pointerdown', onPointerDown, true)
       watcher?.destroy()
+      view.removeEventListener('blur', dismiss)
       modalWatcher.dispose()
+      mainModalWatcher?.dispose()
+      adoption.dispose()
       stopMenus?.()
     }
   }, [open, triggerRef, menus, onClose])
@@ -426,7 +436,7 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
         <span tabIndex={0} className="visually-hidden" data-focus-sentinel="start" onFocus={event => {
           const from = event.relatedTarget, panel = panelRef.current!
           pressedRef.current = false
-          if (from === null || (from instanceof Node && panel.contains(from))) triggerRef.current?.focus({ preventScroll: true })
+          if (from === null || (isNode(from) && panel.contains(from))) triggerRef.current?.focus({ preventScroll: true })
           else onward(panel, panel, enterRef.current)?.focus({ preventScroll: true })
         }} />
         <header className="intellisense-popover-header">
@@ -559,7 +569,7 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
             <div className="intellisense-popover-row">
               <span>{issues.label}</span>
               {canNextIssue && !isBigQuery && (
-                <button type="button" className="intellisense-popover-inline-action" onClick={() => { onClose(false); void commands.execute('edit.nextSqlIssue', undefined, 'toolbar') }}>
+                <button type="button" className="intellisense-popover-inline-action" onClick={() => { onClose(false); if (documents.getSnapshot().activeId !== active.id) documents.activate(active.id); void commands.execute('edit.nextSqlIssue', undefined, 'toolbar') }}>
                   Next issue{nextIssueKey ? ` (${nextIssueKey.text})` : ''}
                 </button>
               )}
@@ -580,7 +590,7 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
           </button>
         </footer>
         <span tabIndex={0} className="visually-hidden" data-focus-sentinel="end" onFocus={event => {
-          const from = event.relatedTarget, panel = panelRef.current!, leaving = from === null ? pressedRef.current : from instanceof Node && panel.contains(from)
+          const from = event.relatedTarget, panel = panelRef.current!, leaving = from === null ? pressedRef.current : isNode(from) && panel.contains(from)
           pressedRef.current = false
           if (!leaving) focusPanelEdge('last')
           else onward(enterRef.current ?? panel, panel, enterRef.current)?.focus({ preventScroll: true })

@@ -6,7 +6,9 @@ import type { CommandArgs, CommandId } from './core/types'
 import { useCommandEnabled, useCommandsToggled, useKeybindingLabel } from './core/useCommand'
 import { useTicker } from './core/useTicker'
 import { modalOpen } from './core/modal'
+import { isElement } from './core/focus'
 import { watchModals, windows } from './core/windows'
+import type { EditorStatusService } from './services/editor-status'
 import { environmentPreset, environmentTag } from '../../shared/environments'
 import { connectionPresets } from '../../shared/theme/connection-colors'
 import EnvironmentTag from './EnvironmentTag'
@@ -21,9 +23,9 @@ const redPresetColor = connectionPresets.find(preset => preset.name === 'red')!.
 const purplePresetColor = connectionPresets.find(preset => preset.name === 'purple')!.stored
 
 /** Selection metadata only: the execution service remains the source of the SQL that actually runs. */
-export function useExecutionScope(tabId?: string): { readonly selected: boolean; readonly title: string; readonly label: string; readonly detail: string; readonly pill: string; readonly tooltip?: string } {
+export function useExecutionScope(tabId?: string, statusService?: EditorStatusService): { readonly selected: boolean; readonly title: string; readonly label: string; readonly detail: string; readonly pill: string; readonly tooltip?: string } {
   const { documents, editorStatus } = useWorkbench()
-  const { documents: tabs, activeId } = useServiceSnapshot(documents), status = useServiceSnapshot(editorStatus)
+  const { documents: tabs, activeId } = useServiceSnapshot(documents), status = useServiceSnapshot(statusService ?? editorStatus)
   const targetId = tabId ?? activeId
   const tab = tabs.find(value => value.id === targetId)
   if (tab?.multiMode === 'cross') {
@@ -113,7 +115,7 @@ declare const CloseWatcher: (new () => EventTarget & { destroy(): void }) | unde
 // no focus is lost when Execute turns disabled under the pointer.
 const keepFocus = (event: PointerEvent<HTMLButtonElement>) => { if (event.button === 0) event.preventDefault() }
 type Control = HTMLButtonElement | HTMLSelectElement
-const isControl = (target: EventTarget | null): target is Control => target instanceof HTMLButtonElement || target instanceof HTMLSelectElement
+const isControl = (target: EventTarget | null): target is Control => isElement(target) && (target.tagName === 'BUTTON' || target.tagName === 'SELECT')
 
 export function ActualPlanToggle({ classic = false, live = false, args, onBeforeExecute }: { classic?: boolean; live?: boolean; args?: CommandArgs; onBeforeExecute?: () => void }) {
   const { commands } = useWorkbench()
@@ -214,12 +216,14 @@ function PlanMenuButton({ args, onBeforeExecute }: { args?: CommandArgs; onBefor
     const onCloseRequest = () => close(openedByKeyboard.current || popover.contains(own.activeElement))
     const onBlur = () => close(false)
     own.addEventListener('pointerdown', onOutside, true)
-    const watcher = typeof CloseWatcher === 'function' ? new CloseWatcher() : undefined
+    const ViewCloseWatcher = (view as unknown as { CloseWatcher?: typeof CloseWatcher }).CloseWatcher
+    const watcher = typeof ViewCloseWatcher === 'function' ? new ViewCloseWatcher() : undefined
     watcher?.addEventListener('close', onCloseRequest)
     view.addEventListener('resize', place)
     own.addEventListener('scroll', place, true)
     view.addEventListener('blur', onBlur)
     const modals = watchModals(own, () => close(false))
+    const mainModals = own !== document ? watchModals(document, () => close(false)) : undefined
     const adoption = windows.onDidAdopt(() => close(false))
     const stopMenus = menus?.controller?.subscribe?.(() => { if (menus.ownsKeyboard()) close(false) })
     return () => {
@@ -229,6 +233,7 @@ function PlanMenuButton({ args, onBeforeExecute }: { args?: CommandArgs; onBefor
       own.removeEventListener('scroll', place, true)
       view.removeEventListener('blur', onBlur)
       modals.dispose()
+      mainModals?.dispose()
       adoption.dispose()
       stopMenus?.()
     }
@@ -328,10 +333,10 @@ function PlanMenuButton({ args, onBeforeExecute }: { args?: CommandArgs; onBefor
  * moves to its nearest enabled neighbor. F5 runs the query from the bar or editor. With the classic toolbar enabled,
  * it hosts these controls instead.
  */
-export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActivate?: () => void }) {
+export default function QueryBar({ tabId, onActivate, status }: { tabId?: string; onActivate?: () => void; status?: EditorStatusService }) {
   const { commands, documents } = useWorkbench()
   const { tab, model, running, startedAt } = useQueryContext(tabId)
-  const scope = useExecutionScope(tabId)
+  const scope = useExecutionScope(tabId, status)
   const now = useTicker(running, 100)
   const elapsed = running && startedAt !== undefined ? formatElapsed(now - startedAt) : undefined
   const isMulti = !!tab?.multiMode
@@ -363,10 +368,11 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
   const settle = () => {
     const all = controls(), stop = toolbarStop(all, last.current)
     for (const control of all) control.tabIndex = control === stop ? 0 : -1
-    const lost = focused.current, active = document.activeElement
+    const owner = bar.current?.ownerDocument ?? document
+    const lost = focused.current, active = owner.activeElement
     if (!lost || (active === lost && !lost.disabled)) return
     // Focus went on by itself (to the query, a dialog): there is nothing to give back.
-    if (active !== lost && active !== document.body && active !== null) { focused.current = undefined; return }
+    if (active !== lost && active !== owner.body && active !== null) { focused.current = undefined; return }
     // Undefined while a document task disables every control: the render that ends it settles again.
     const target = toolbarReturn(all, lost)
     if (target && target !== active) target.focus()
@@ -380,7 +386,8 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
     if (focusEditor) documents.focusActive()
   }
   const beforeButtonExecute = () => {
-    const focusInBar = !!bar.current?.contains(document.activeElement)
+    const owner = bar.current?.ownerDocument ?? document
+    const focusInBar = !!bar.current?.contains(owner.activeElement)
     activate(!focusInBar)
   }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

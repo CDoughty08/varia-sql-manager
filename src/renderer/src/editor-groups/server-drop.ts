@@ -43,6 +43,8 @@ export interface DropHover {
   readonly insert: boolean
   /** The tab, strip or editor, in viewport pixels. */
   readonly rect: DropRect
+  /** Document of the editor area window being hovered, so only that window renders the overlay. */
+  readonly ownerDocument?: Document
 }
 /**
  * A drop on a query: the chip flies from `from` into its tab at once; once the query has moved (`arrived`, after any
@@ -165,7 +167,7 @@ export class ServerDropService extends SnapshotStore<ServerDropSnapshot> {
     const current = this.getSnapshot()
     if (!current.drag) return
     const same = hover && current.hover && hover.place === current.hover.place && hover.tabId === current.hover.tabId && hover.dialect === current.hover.dialect
-      && hover.insert === current.hover.insert && hover.verdict === current.hover.verdict && sameRect(hover.rect, current.hover.rect)
+      && hover.insert === current.hover.insert && hover.verdict === current.hover.verdict && hover.ownerDocument === current.hover.ownerDocument && sameRect(hover.rect, current.hover.rect)
     if (same || (!hover && !current.hover)) return
     this.publish({ ...current, hover })
   }
