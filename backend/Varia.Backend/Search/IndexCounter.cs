@@ -43,6 +43,7 @@ internal sealed class IndexCounter
     public async Task<(bool Ok, long Number)> NextGenerationAsync(CancellationToken token = default)
     {
         var number = Next();
+        lock (gate) if (givenUp) return (false, number);
         while (number > Interlocked.Read(ref committed))
         {
             Task<bool>? pending;
@@ -85,11 +86,15 @@ internal sealed class IndexCounter
         lock (gate) if (ceiling > Interlocked.Read(ref committed) || Interlocked.Read(ref committed) == long.MaxValue) Interlocked.Exchange(ref committed, ceiling);
     }
 
-    /// <summary>The store closed or was given up: numbers run on in memory, with nothing to reserve.</summary>
-    public void Detach(bool gaveUp = false)
+    /// <summary>
+    /// The store closed or was given up: numbers run on in memory, with nothing to reserve. Only the store attached now detaches
+    /// (<paramref name="owner"/> is its reservation): a store closing late after another opened leaves that one attached.
+    /// </summary>
+    public void Detach(Func<long, Task<bool>> owner, bool gaveUp = false)
     {
         lock (gate)
         {
+            if (reserve != owner) return;
             reserve = null;
             reserving = null;
             givenUp = gaveUp;

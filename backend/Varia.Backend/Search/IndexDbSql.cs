@@ -132,6 +132,9 @@ internal static partial class IndexDbSql
     public static readonly string[] Tables = ["meta", "units", "unit_names", "unit_child_names", "unit_use", "parts", "filters"];
 
     public const string InsertMeta = "INSERT OR IGNORE INTO meta (id, schema_version, store_id, mode, key_check, counter) VALUES (1, @version, @storeId, @mode, @keyCheck, 0)";
+    /// <summary>Whether the file has a <c>meta</c> table yet: its version is read before the schema runs on it.</summary>
+    public const string MetaColumns = "PRAGMA table_info(meta)";
+    public const string ReadSchemaVersion = "SELECT schema_version FROM meta WHERE id = 1";
     public const string ReadMeta = "SELECT schema_version, store_id, mode, key_check, counter FROM meta WHERE id = 1";
 
     // ---- The counter ----

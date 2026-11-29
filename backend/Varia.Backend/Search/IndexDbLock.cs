@@ -78,6 +78,8 @@ internal sealed class IndexDbLock : IDisposable
                 {
                     state = IndexDbLockState.Waiting;
                     waitingSince = Environment.TickCount64;
+                    // A release settled the last wait; this one needs its own.
+                    if (settled.Task.IsCompleted) settled = NewSettled();
                 }
                 return false;
             }

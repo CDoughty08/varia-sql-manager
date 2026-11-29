@@ -953,11 +953,12 @@ internal sealed class IndexStore : IDisposable
         catch (Exception error) when (IsIo(error)) { return false; }
     }
 
+    /// <summary>The old backend lets go of the SQLite store first (D18), before requests are cancelled and anything drains.</summary>
+    public void BeginShutdown() => Db.BeginShutdown();
+
     /// <summary>Stops the store: nothing queued is written, and the write in progress is cancelled, which leaves the earlier
     /// file or none. The deletions queued are done first; then it waits a moment for that write to clear its temporary file
     /// away, never for a save to finish.</summary>
-    /// <summary>The old backend lets go of the SQLite store first (D18), before requests are cancelled and anything drains.</summary>
-    public void BeginShutdown() => Db.BeginShutdown();
 
     public void Dispose()
     {

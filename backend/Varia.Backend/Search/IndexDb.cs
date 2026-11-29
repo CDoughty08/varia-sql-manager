@@ -127,6 +127,9 @@ internal sealed class IndexDb : IDisposable
     private long checkpoints, truncates;
     private int damaged;
 
+    /// <summary>The counter's reservation for this store, one delegate so the counter can tell which store is attached.</summary>
+    private readonly Func<long, Task<bool>> reservation;
+
     private IndexDb(string folder, int number, IndexDbLock storeLock, IndexCounter counter, SqliteConnection writer, Reader[][] readers, int pageSize, byte[] storeId)
     {
         Folder = folder;
@@ -139,6 +142,7 @@ internal sealed class IndexDb : IDisposable
         StoreId = storeId;
         readerSlots = [.. readers.Select(pool => new SemaphoreSlim(pool.Length, pool.Length))];
         writerThread = new Thread(WriterLoop) { Name = "varia-index-writer", IsBackground = true };
+        reservation = ReserveAsync;
     }
 
     public string Folder { get; }
@@ -153,6 +157,10 @@ internal sealed class IndexDb : IDisposable
     public long Truncates => Interlocked.Read(ref truncates);
     public int ReadersInFlight => Volatile.Read(ref readersInFlight);
     /// <summary>Every reader connection, for the checks' pragma read-back (only while no slice runs).</summary>
+    /// <summary>The writer's connection string, for the checks.</summary>
+    internal string WriterConnectionString => writer.ConnectionString;
+    /// <summary>The kind of the writer's item now, for the checks.</summary>
+    internal IndexDbWork? CurrentKind { get { lock (writeGate) return current?.Kind; } }
     internal IEnumerable<(IndexDbPool Pool, SqliteConnection Connection)> ReaderConnections => readers.SelectMany(pool => pool.Select(reader => (reader.Pool, reader.Connection)));
 
     /// <summary>Runs once, on the thread that met it, when a statement reports SQLITE_CORRUPT or SQLITE_NOTADB (T-1b replaces the file).</summary>
@@ -194,6 +202,7 @@ internal sealed class IndexDb : IDisposable
         SqliteConnection? writer = null;
         var readers = new List<Reader[]>();
         var attached = false;
+        IndexDb? made = null;
         try
         {
             writer = Connect(path);
@@ -227,11 +236,11 @@ internal sealed class IndexDb : IDisposable
                 }
                 readers.Add(set);
             }
-            var db = new IndexDb(folder, number, storeLock, counter, writer, [.. readers], options.PageSize, storeId);
+            var db = made = new IndexDb(folder, number, storeLock, counter, writer, [.. readers], options.PageSize, storeId);
             // The counter becomes the highest of the store's numbers and its own, and that range's ceiling is committed now,
             // so a file made after a Clear never starts below the numbers of units announced to it again.
             var floor = Scalar(writer, IndexDbSql.CounterFloor);
-            var ceiling = counter.Attach(floor, db.ReserveAsync);
+            var ceiling = counter.Attach(floor, db.reservation);
             attached = true;
             Transaction(writer, () => { ReserveCommand(writer, ceiling); return true; }, closingCheck: null);
             counter.Committed(ceiling);
@@ -241,7 +250,9 @@ internal sealed class IndexDb : IDisposable
         }
         catch (Exception error) when (error is SqliteException or IndexDbException || IndexDbFiles.IsIo(error) || error is InvalidOperationException)
         {
-            if (attached) counter.Detach();
+            // Numbers past the first ceiling may have queued a reservation on the writer that never started: fail it.
+            made?.AbandonQueued();
+            if (attached) counter.Detach(made!.reservation);
             foreach (var set in readers) foreach (var reader in set) Close(reader.Connection);
             if (writer is not null) Close(writer);
             var failure = error is IndexDbException known ? known.Failure : error is SqliteException sqlite ? Classify(sqlite) : IndexDbFailure.Io;
@@ -296,8 +307,10 @@ internal sealed class IndexDb : IDisposable
         Exec(connection, IndexDbSql.JournalSizeLimit);
         Exec(connection, IndexDbSql.NoMmap);
         var storeId = RandomNumberGenerator.GetBytes(16);
-        Transaction(connection, () =>
+        // Another schema's file is read, not written: its version is checked before any DDL or meta row touches it.
+        var compatible = Transaction(connection, () =>
         {
+            if (HasMeta(connection) && !SameSchema(connection)) return false;
             Exec(connection, IndexDbSql.Schema);
             using var insert = Command(connection, IndexDbSql.InsertMeta);
             insert.Parameters.AddWithValue("@version", IndexDbSql.SchemaVersion);
@@ -307,6 +320,7 @@ internal sealed class IndexDb : IDisposable
             insert.ExecuteNonQuery();
             return true;
         }, closingCheck: null);
+        if (!compatible) return IndexDbOpenProblem.Incompatible;
         // page_size can't change once the file is in WAL, and auto_vacuum set after the first table silently stays off.
         if (Scalar(connection, IndexDbSql.ReadPageSize) != options.PageSize || Scalar(connection, IndexDbSql.ReadAutoVacuum) != 2) return IndexDbOpenProblem.Damaged;
         if (!string.Equals(Text(connection, IndexDbSql.ReadJournalMode), "wal", StringComparison.OrdinalIgnoreCase)) return IndexDbOpenProblem.Damaged;
@@ -317,6 +331,24 @@ internal sealed class IndexDb : IDisposable
             if (!rows.Read() || rows.GetString(0) != "ok" || rows.Read()) return IndexDbOpenProblem.Damaged;
         }
         return IndexDbOpenProblem.None;
+    }
+
+    private static bool HasMeta(SqliteConnection connection)
+    {
+        using var command = Command(connection, IndexDbSql.MetaColumns);
+        using var rows = command.ExecuteReader();
+        return rows.Read();
+    }
+
+    private static bool SameSchema(SqliteConnection connection)
+    {
+        try
+        {
+            using var command = Command(connection, IndexDbSql.ReadSchemaVersion);
+            return command.ExecuteScalar() is long version && version == IndexDbSql.SchemaVersion;
+        }
+        // A meta table without the column is another schema's too.
+        catch (SqliteException error) when (error.SqliteErrorCode == 1) { return false; }
     }
 
     // Every connection pins its cache and maps nothing (docs/object-search.md, What the limit covers).
@@ -541,11 +573,19 @@ internal sealed class IndexDb : IDisposable
     // Between transactions, outside any slot lock, so a swap's commit never runs a checkpoint.
     private void RunCheckpoint(bool truncate)
     {
-        lock (writeGate) current = new Item(IndexDbWork.Checkpoint, _ => { }, _ => { });
+        lock (writeGate)
+        {
+            // The idle TRUNCATE was chosen before the gate was let go; a shutdown that began since must not wait for it.
+            if (truncate && closing) return;
+            current = new Item(IndexDbWork.Checkpoint, _ => { }, _ => { });
+        }
         try
         {
-            Exec(writer, truncate ? IndexDbSql.CheckpointTruncate : IndexDbSql.CheckpointPassive);
-            Interlocked.Increment(ref truncate ? ref truncates : ref checkpoints);
+            // A checkpoint a reader blocks (another process's, or a slice past the busy timeout) says so in its row, not as an
+            // error: it isn't counted, and the next one retries.
+            using var command = Command(writer, truncate ? IndexDbSql.CheckpointTruncate : IndexDbSql.CheckpointPassive);
+            using var rows = command.ExecuteReader();
+            if (rows.Read() && rows.GetInt64(0) == 0) Interlocked.Increment(ref truncate ? ref truncates : ref checkpoints);
         }
         catch (SqliteException error)
         {
@@ -583,8 +623,20 @@ internal sealed class IndexDb : IDisposable
             catch (IndexDbException error) when (error.Failure is IndexDbFailure.Busy or IndexDbFailure.Io or IndexDbFailure.Full) { }
             catch (IndexDbException) { break; }
         }
+        // A store closing refuses the item; that is not a failed reservation, so the store isn't given up for it.
+        if (closing) return false;
         GiveUp();
         return false;
+    }
+
+    /// <summary>An open that failed after the counter attached: nothing queued will run.</summary>
+    private void AbandonQueued()
+    {
+        lock (writeGate)
+        {
+            stopping = true;
+            foreach (var queue in queues) while (queue.TryDequeue(out var item)) item.Fail(new IndexDbException(IndexDbFailure.Closed, "The saved index did not open."));
+        }
     }
 
     private void GiveUp()
@@ -594,7 +646,7 @@ internal sealed class IndexDb : IDisposable
             if (givenUp) return;
             givenUp = true;
         }
-        counter.Detach(gaveUp: true);
+        counter.Detach(reservation, gaveUp: true);
         GaveUp?.Invoke();
     }
 
@@ -701,10 +753,11 @@ internal sealed class IndexDb : IDisposable
             shutdownDone = true;
             var started = Stopwatch.GetTimestamp();
             TimeSpan Left() => limit - Stopwatch.GetElapsedTime(started);
-            closing = true;
             var dropMarks = DeleteOnClose;
             lock (writeGate)
             {
+                // Under the gate, so the writer never takes a mark between the flag and the drop below.
+                closing = true;
                 // A pending delete: the marks belong to the file being deleted.
                 if (dropMarks) while (queues[(int)IndexDbWork.Mark].TryDequeue(out var skipped)) skipped.Fail(new IndexDbException(IndexDbFailure.Closed, "The saved index is being cleared."));
                 Monitor.PulseAll(writeGate);
@@ -740,12 +793,12 @@ internal sealed class IndexDb : IDisposable
             if (!writerDone || Volatile.Read(ref readersInFlight) > 0)
             {
                 // Something is stuck past the limit: keep the lock, which the OS releases at exit; the next open recovers.
-                counter.Detach();
+                counter.Detach(reservation);
                 return released = false;
             }
             // 4. Every connection closes with SQLite's checkpoint on close off, so a full -wal never holds up the close.
             CloseAll();
-            counter.Detach();
+            counter.Detach(reservation);
             // 5. Only now, since Windows refuses the delete while any connection has the file open.
             if (DeleteOnClose) IndexDbFiles.DeleteFamily(Folder, Number);
             if (Left() < TimeSpan.Zero) return released = false;
