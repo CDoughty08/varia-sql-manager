@@ -96,6 +96,7 @@ export interface PopoutWindow<W = unknown> {
   /** A dialog window stays above the main window and goes with it (BrowserWindow has both; test fakes may leave them out). */
   setParentWindow?(parent: W | null): void
   on(event: 'closed' | 'focus' | 'restore' | 'show', listener: () => void): void
+  on(event: 'close', listener: (event: { preventDefault(): void }) => void): void
   once(event: 'focus', listener: () => void): void
   removeListener(event: 'focus', listener: () => void): void
   readonly webContents: {
@@ -155,6 +156,8 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     now?(): number
     /** The main window, which a dialog window is kept above. */
     parent?(): W | undefined
+    /** While true (quit/session-end in progress before approval), hold OS close on popouts so they do not collapse into Main before session capture. */
+    holdClose?(): boolean
   }) {}
   private now(): number { return this.options.now?.() ?? Date.now() }
 
@@ -239,6 +242,9 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     window.on('focus', () => { tracked.focusSeq = nextActivationSequence(); tracked.zSeq = tracked.focusSeq })
     window.on('restore', () => { tracked.zSeq = nextActivationSequence() })
     window.on('show', () => { tracked.zSeq = nextActivationSequence() })
+    if (this.options.holdClose && kind !== 'dialog') {
+      window.on('close', event => { if (this.options.holdClose?.()) event.preventDefault() })
+    }
     if (dialog) { const parent = this.options.parent?.(); if (parent && !parent.isDestroyed()) window.setParentWindow?.(parent) }
     const contents = window.webContents
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -361,6 +367,13 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
   /** Every popout follows the main window's zoom. */
   zoom(level: number): void { for (const { window } of this.windows.values()) if (!window.isDestroyed()) window.webContents.setZoomLevel(level) }
   get size(): number { return this.windows.size }
+  /** Programmatically closes one of the page's tracked popouts (panel or editor), bypassing `holdClose` so close prompts never strand blank windows. */
+  closeByName(name: string): boolean {
+    const item = [...this.windows.values()].find(value => value.name === name && !value.window.isDestroyed())
+    if (!item || item.kind === 'dialog') return false
+    item.window.destroy()
+    return true
+  }
   /** The page that owns them is going (reload, crash, close): its popouts go at once, without asking. */
   closeAll(): void {
     const had = this.windows.size > 0

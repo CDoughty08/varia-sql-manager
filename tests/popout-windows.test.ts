@@ -501,4 +501,42 @@ describe('editor popout windows', () => {
     expect(popouts.windowRects({ window: main.window, zSeq: 1 }, { includeHidden: true }).map(r => r.name)).not.toContain(minName)
     expect(readFileSync('src/main/index.ts', 'utf8')).toContain("handle('varia:window-rects'")
   })
+
+  it('holds OS close on adopted panel and query editor popouts while holdClose is true, without blocking dialogs', () => {
+    let holding = true
+    const popouts = new PopoutWindows<PopoutWindow>({
+      platform: 'win32',
+      workAreas: () => [primary],
+      zoomLevel: () => 0,
+      setZoomLevel: vi.fn(),
+      changed: vi.fn(),
+      holdClose: () => holding
+    })
+    const editor = fakeWindow(10), panel = fakeWindow(11), dlg = fakeWindow(12)
+    const editorName = `varia-editor-${crypto.randomUUID()}`, dlgName = `varia-dialog-options-${crypto.randomUUID()}`
+    popouts.adopt(editor.window, editorName)
+    popouts.adopt(panel.window, name)
+    popouts.adopt(dlg.window, dlgName)
+    const editorEvent = { preventDefault: vi.fn() }, panelEvent = { preventDefault: vi.fn() }, dlgEvent = { preventDefault: vi.fn() }
+    editor.emit('close', editorEvent)
+    panel.emit('close', panelEvent)
+    dlg.emit('close', dlgEvent)
+    expect(editorEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(panelEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(dlgEvent.preventDefault).not.toHaveBeenCalled()
+    // Programmatic closeByName and closeAll bypass holdClose (never blocking dialogs via closeByName).
+    expect(popouts.closeByName(dlgName)).toBe(false)
+    expect(popouts.closeByName(editorName)).toBe(true)
+    expect(editor.window.destroy).toHaveBeenCalledTimes(1)
+    popouts.closeAll()
+    expect(panel.window.destroy).toHaveBeenCalledTimes(1)
+    expect(dlg.window.destroy).toHaveBeenCalledTimes(1)
+    // Once holdClose clears, normal close events proceed unobstructed.
+    holding = false
+    const editor2 = fakeWindow(13)
+    popouts.adopt(editor2.window, `varia-editor-${crypto.randomUUID()}`)
+    const allowedEvent = { preventDefault: vi.fn() }
+    editor2.emit('close', allowedEvent)
+    expect(allowedEvent.preventDefault).not.toHaveBeenCalled()
+  })
 })
