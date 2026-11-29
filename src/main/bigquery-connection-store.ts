@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
-import { bigQueryProjectSchema, connectionAutoReconnectSchema, connectionKey } from '../shared/connections'
+import { bigQueryProjectSchema, connectionAutoReconnectSchema, connectionKey, matchingAlias } from '../shared/connections'
 import {
   bigQueryCostPromptInputSchema, bigQueryCostThresholdInputSchema, bigQueryEnvironmentInputSchema, bigQueryLibraryFileSchema, bigQueryLibraryLimits, bigQueryProfileInputSchema,
   bigQueryStarredPrincipalSchema, bigQueryStoredProfileSchema,
@@ -312,13 +312,20 @@ export class BigQueryConnectionStore {
 
   /** Save, a favourite star, or (`connected`) a connect's history entry; resolves the entry's id and environment. With
    *  `keepEnvironment`, options without an environment keep the entry's label, as SQL Server's library does. */
-  async upsert(value: BigQueryProfileInput, connected = false, keepEnvironment = false, selectedProfileId?: string): Promise<{ library: BigQueryLibraryFile; id: string; environment?: string }> {
+  async upsert(value: BigQueryProfileInput, connected: boolean | 'reconnect' = false, keepEnvironment = false, selectedProfileId?: string): Promise<{ library: BigQueryLibraryFile; id: string; environment?: string }> {
     const input = bigQueryProfileInputSchema.parse(value)
     const options = stored(input.options), keyPath = this.keyPath(options), key = keyOf(options)
     const changed = await this.change(library => {
-      const selected = selectedProfileId ? library.profiles.find(item => item.id === selectedProfileId && keyOf(item.options) === key) : undefined
-      let profile: BigQueryStoredProfile | undefined = input.id ? library.profiles.find(item => item.id === input.id) : selected ?? library.profiles.find(item => keyOf(item.options) === key)
+      const matches = library.profiles.filter(item => keyOf(item.options) === key)
+      const selected = connected === 'reconnect' ? matchingAlias(matches, options, selectedProfileId) : matches.find(item => item.id === selectedProfileId)
+      let profile: BigQueryStoredProfile | undefined = input.id ? library.profiles.find(item => item.id === input.id) : selected ?? matches[0]
       if (input.id && !profile) throw new Error('This saved connection no longer exists.')
+      const finish = (entry: BigQueryStoredProfile) => {
+        if (connected) { entry.lastConnected = recentTimestamp(library.profiles, this.now); delete entry.saved }
+        prune(library, entry)
+        return { id: entry.id, environment: entry.options.environment }
+      }
+      if (connected === 'reconnect' && profile) return finish(profile)
       if (!profile) { profile = { id: randomUUID(), options, favorite: false, autoReconnect: 'inherit' }; library.profiles.push(profile) }
       else if (profile.migratedProjects?.length && !profile.migratedKey) {
         // Bind pending legacy projects to the profile's original connection identity before options are edited.
@@ -343,15 +350,17 @@ export class BigQueryConnectionStore {
       if (input.lastConnected !== undefined && !connected) { profile.lastConnected = input.lastConnected; delete profile.saved }
       if (input.saved && !profile.lastConnected) profile.saved = true
       if (input.autoReconnect !== undefined) profile.autoReconnect = input.autoReconnect
-      if (connected) { profile.lastConnected = recentTimestamp(library.profiles, this.now); delete profile.saved }
-      prune(library, profile)
-      return { id: profile.id, environment: profile.options.environment }
+      return finish(profile)
     })
     return { library: changed.library, ...changed.value }
   }
 
   rememberEntry(options: BigQueryConnectionOptions, keepEnvironment = false, autoReconnect?: BigQueryStoredProfile['autoReconnect'], selectedProfileId?: string) {
     return this.upsert({ options, autoReconnect }, true, keepEnvironment, selectedProfileId)
+  }
+
+  async recordRecent(options: BigQueryConnectionOptions, selectedProfileId?: string, autoReconnect?: BigQueryStoredProfile['autoReconnect']): Promise<void> {
+    await this.upsert({ options, autoReconnect }, 'reconnect', false, selectedProfileId)
   }
 
   async setAutoReconnect(options: BigQueryConnectionOptions, value: NonNullable<BigQueryStoredProfile['autoReconnect']>, selectedProfileId?: string): Promise<boolean> {

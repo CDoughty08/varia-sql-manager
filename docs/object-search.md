@@ -89,7 +89,8 @@ system. Server objects name no database, so a search limited to one database lea
 **Resource database objects.** The `sys` and `INFORMATION_SCHEMA` views, procedures and functions every database shows
 (with columns and parameters) are read once per build and shown once, as master's (or the database a search names).
 Servers whose resource objects share a fingerprint (version, edition, and those objects' count, latest change and
-checksum) share one copy, charged once; a server whose objects differ never reuses another's. A failed read is listed as
+summed SHA-256 hashes, folded to 32 bits) share one copy, charged once; a server whose objects differ reuses another's only if
+that fold collides. A failed read is listed as
 skipped as `mssqlsystemresource`.
 
 ### Editor metadata
@@ -437,22 +438,38 @@ A saved SQL Server database is never searchable before the server has confirmed 
 database it would read, before reading it, in up to three steps of constant catalog SQL that a login able to read the
 database's catalog can run:
 
-- **Fingerprint.** One row: the database's identity (its id, creation time, Service Broker GUID and collation) and the
-  count, latest change and checksum of its objects, users, roles, schemas, keys and the rest of what the index names,
-  user types (a type created again under its name counts as changed), DDL triggers, plan guides and the statistics the index keeps. Another database under the same name (dropped
-  and created again, or restored over it) is read whole, as is a file saved with another **Index module definitions**
-  or children setting, or one with no fingerprint this version reads. The fingerprint reads committed catalog rows (it waits
-  on DDL still open), and a read is saved with its fingerprint only when one taken after the read is the same; otherwise
-  it is saved with none, and the next build reads it whole.
+- **Fingerprint.** One row: the database's identity (its id, creation time, Service Broker GUID, collation and
+  containment) and the count, latest change and summed SHA-256 hashes of its objects (each with its name, schema, type,
+  owner, the `microsoft_database_tools_support` property and its statistics), users, roles, schemas and their owners,
+  keys and the rest of what the index names, user types (a type created again under its name counts as changed), DDL
+  triggers and plan guides; and a hash of the login's permissions there: the principals of its token (its user,
+  `public`, its Windows and Entra groups and every nested role), what is granted or denied to them, its effective
+  database permissions, and its effective server permissions where the server's own objects are read in master (not for
+  a contained database user or on Azure SQL Database). Another database under the same name (dropped and created again,
+  restored over it, or its containment changed) is read whole, as is a file saved with another **Index module
+  definitions** or children setting, or one with no fingerprint this version reads. Permissions that changed read the
+  database whole too, on sessions that sign in again. The fingerprint reads committed catalog rows (it waits on DDL still
+  open).
+- **Post-read check.** A read is saved with its fingerprint only when one taken after it is the same and the read
+  matches the committed catalog: the summed hashes of the objects it holds (kept and read again) are the fingerprint's,
+  and the rows it read of plan guides, columns, indexes, parameters, index and foreign key columns and definitions number
+  what the catalog holds now, with the same text lengths on a selective re-read (a whole read compares counts only; see
+  [Cost of the checks](#cost-of-the-checks)). Otherwise it is saved with none, and the next build reads it whole. So DDL
+  that another session ran in a transaction while the database was read, on objects, columns, indexes, parameters, keys,
+  plan guides or definitions, and rolled back before the check, is not saved as verified. A module's definition under such DDL is locked against the read, which waits and then reads the database
+  whole; tables, columns and indexes are not locked, so the check is what keeps their uncommitted rows out.
 - **Unchanged.** A database whose fingerprint matches is held from its file as it was saved. Nothing else is read from
   it, and its file is not written again, only marked used. One saved with definitions left out for memory is read whole
   instead once there is room for them.
-- **Changed.** Otherwise the build lists the database's objects (each id, parent, last change and a checksum of its name,
-  schema, type and statistics) and compares them with the list saved beside the file. Only new and changed objects, a
-  changed child's parent, and their children and definitions are read again; dropped ones are dropped, and the rest keep
-  what the file held. The file is then saved in place. A database is read whole instead when the objects to read again
-  (the changed ones with their children) number more than 20,000, or more than 256 and more than a quarter of its objects; when its file left definitions out for memory; or when its
-  compatibility level is below 130 (the selective read needs `OPENJSON`). Table types are always read again whole.
+- **Changed.** Otherwise the build lists the database's objects (each id, parent, last change and the same 8-byte hash
+  the fingerprint sums) and compares them with the list saved beside the file. Only new and changed objects, a changed
+  child's parent, the tables whose foreign keys reference a table read again, the history table of a current table read
+  again, and their children and definitions are read again; dropped ones are dropped, and the rest keep what the file
+  held. The file is then saved in place. A database is read whole instead when the objects to read again (the changed
+  ones with their children) number more than 20,000, or more than 256 and more than a quarter of its objects; when its
+  file left definitions or children out for memory; or when its compatibility level is below 130 (the selective read
+  needs `OPENJSON`), or when it has more objects than a listing holds (about 1.2 million). Table types are always read
+  again whole.
 - **Failures are values.** A fingerprint, listing or selective read that fails, is denied or takes too long (15 seconds
   for the fingerprint, a third of the database's read budget for the listing and selective read) reads the database whole as if nothing were saved; a file that does not open or does not load is
   read whole too. Each is counted, and the build never fails for one.
@@ -460,14 +477,22 @@ database's catalog can run:
   (read or loaded this session) is checked the same way, from the read held in memory, when DDL marks it or a search
   finds it due ([Freshness](#freshness)). The server's own objects and SQL Server Agent's jobs are each one cheap read,
   so they are always read from the server.
-- **What the fingerprint misses.** A grant or revoke of VIEW DEFINITION or of column permissions that shows or hides a
-  definition or column without changing which objects the login sees; a change to the `microsoft_database_tools_support`
-  extended property (which hides an object); a foreign key's referenced table, or a history table's current table, that
-  becomes visible to the login while the key's own table (or the history table) stays as it was; DDL that another session runs in a transaction while the
-  database is being read and rolls back before the read ends (the catalog is read uncommitted); and a change whose hashes collide (the fingerprint sums the first four bytes of each
-  row's SHA-256; a listing row's checksum is BINARY_CHECKSUM, a weak hash). Since a check uses the same fingerprint, each is
-  seen only when the database is read whole: Rebuild Search Index. Checked live on SQL Server 2025 only; the SQL is written
-  for 2016 and later.
+- **Token age.** A grant or an owner changed outside Varia is seen at the database's next check. A role membership
+  change is seen at the next check where the read enters the database from another (on SQL Server and Managed Instance,
+  every database but master and a contained user's own), which reads the login's roles as they are; on Azure SQL
+  Database, in master and in a contained user's own database it is seen as a group change is. The Windows or Microsoft Entra groups a session signed in with are fixed for its life, so the index's pooled sessions are closed when they come back to the pool more than 15
+  minutes old: a group change is seen within about two checks, about 30 minutes, and Refresh, Ctrl+Shift+R and Rebuild
+  Search Index sign in again first, so they see it at once (a database a running full build has already read is seen at its next check). Both
+  wait for the client's own sign-in to know the change: a renewed Kerberos ticket or Windows logon, or a new Entra token.
+  A full build signs in again before it reads; a check that finds a permissions change clears the server's pools once
+  (on Azure SQL Database, that database's own).
+- **What the fingerprint misses.** A rolled-back change that keeps every count and length the post-read check compares
+  (a whole read compares counts only), or one to what it does not count: a schema, principal, type, assembly,
+  certificate, asymmetric or symmetric key or other named object, or a database DDL trigger read without definitions; server permissions of a contained database user or on Azure SQL Database, which
+  are not hashed; and a change whose hashes collide (each row's hash is the first 8 bytes of its SHA-256). Since a check
+  uses the same fingerprint, each is seen only when the database is read whole: Rebuild Search Index, which signs in
+  again first. Checked live on SQL
+  Server 2025 only; the SQL is written for 2016 and later.
 
 | Limit | Value |
 |---|---|
@@ -475,6 +500,25 @@ database's catalog can run:
 | Days an unused file is kept | 30 |
 | Age at which a leftover temporary file is deleted | 1 hour |
 | One file | 4 GiB |
+
+### Cost of the checks
+
+Measured with `dotnet run --project backend/Varia.Backend.Tests -c Release -- --index-verify-bench <server>
+<database> [runs]` on a database of 300,000 indexed objects (210,000 modules, 1.2 GB of definitions) on SQL Server 2025, warm,
+each against the 15-second fingerprint budget:
+
+| Statement | Time |
+|---|---|
+| Fingerprint | 1.3 s |
+| Listing | 0.8 s |
+| Post-read counts of a whole read | 1.0 s (1.6 s with the fingerprint after the read) |
+| Post-read counts and lengths of a whole read | 7.5 s |
+| Post-read counts and lengths of a selective re-read of 1,000 objects | 0.1 s |
+| Shared system objects' fingerprint | 16 ms |
+
+Summing the lengths of a whole read's texts too would add about 6.5 s (reading each off-row definition's first page), past
+the 1-second bar the check is held to, so a whole read compares counts only. Counting definitions does not test them for NULL:
+testing a definition reads it, so the batch and the check both count every module row, and the reader skips NULL ones.
 
 ## Freshness
 
@@ -513,7 +557,8 @@ and BigQuery's background re-read is scheduled by the backend.
   server reads its own objects and Agent's again. On BigQuery each due dataset is listed again (three free list calls)
   and only objects new, created again or changed get their details read; a dataset DDL marked is read whole.
 - **Refresh.** On SQL Server, Object Explorer's Refresh checks its node's database whatever its age, and Refresh on the
-  server node checks the server, Agent and every database. Rebuild Search Index reads everything whole. BigQuery's
+  server node checks the server, Agent and every database. Each signs in again first (on Azure SQL Database, only to the
+  refreshed database), so a role just granted is seen. Rebuild Search Index signs in again and reads everything whole. BigQuery's
   Refresh re-reads its project or dataset ([BigQuery](#bigquery)).
 - **Failures are values.** A fingerprint that fails, is denied or takes too long keeps the held read searchable and its
   mark. That mark is not asked again at once: the database is checked at its next mark, Refresh, or the first search

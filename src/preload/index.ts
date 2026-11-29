@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import type { ApiResult, BackendState, OpenedFiles, RecentFile, ResultsJobProgress, RpcMethod, RpcMethods, ShortcutsSnapshot, VariaApi } from '../shared/contracts'
 import type { ConnectContext } from '../shared/connections'
 import type { ConnectionBindingsChanged } from '../shared/connection-bindings'
@@ -225,6 +225,8 @@ const api: VariaApi = {
   writeClipboardText: text => { clipboardWrites++; return ipcRenderer.invoke('varia:clipboard-write', text) },
   clipboardWrites: () => clipboardWrites,
   raisePopout: name => ipcRenderer.invoke('varia:popout-raise', name),
+  windowRects: () => ipcRenderer.invoke('varia:window-rects'),
+  zoomFactor: () => webFrame.getZoomFactor(),
   confirmClose: name => ipcRenderer.invoke('varia:confirm-close', name),
   confirmOpenConnections: () => ipcRenderer.invoke('varia:confirm-open-connections'),
   confirmSessions: request => ipcRenderer.invoke('varia:confirm-sessions', request),

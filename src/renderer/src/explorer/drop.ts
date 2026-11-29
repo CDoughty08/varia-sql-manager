@@ -1,5 +1,6 @@
 // Dropping Object Explorer rows into the query editor. The tree puts its own type on the drag; the editor accepts only
 // that type, so files, links and text from other apps keep Chromium's behaviour (main blocks navigation).
+import { focusWindowOf } from '../core/focus'
 import type { Disposable } from '../core/types'
 
 /** The drag type Object Explorer rows carry: `{"v":1,"text":…}`. */
@@ -66,6 +67,7 @@ export function dropIntoEditor(editor: DropEditor, event: DropEvent): boolean {
     inverse => { const range = inverse[0]?.range; if (range) end = { lineNumber: range.endLineNumber, column: range.endColumn }; return null })
   editor.pushUndoStop()
   if (end) editor.setPosition(end)
+  focusWindowOf(editor.getContainerDomNode())
   editor.focus()
   return true
 }

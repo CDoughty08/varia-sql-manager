@@ -79,6 +79,7 @@ internal static class ExplorerLiveChecks
             var only = "VariaScratch_" + DateTime.UtcNow.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture) + "_" + Guid.NewGuid().ToString("N")[..8];
             await SearchReloadLiveChecks.RunAsync(check, service, info.Id, (text, database) => Sql(text, database), only);
             await SearchFreshnessLiveChecks.RunAsync(check, service, info.Id, (text, database) => Sql(text, database), only, live);
+            await SearchHardeningLiveChecks.RunAsync(check, service, info.Id, (text, database) => Sql(text, database), only, live, json);
             return;
         }
 
@@ -376,6 +377,7 @@ internal static class ExplorerLiveChecks
         await SearchLiveChecks.RunAsync(check, service, client.ConnectionId, json, sql, scratch.Name, scratch.OwnLogin);
         await SearchReloadLiveChecks.RunAsync(check, service, client.ConnectionId, sql, scratch.Name);
         await SearchFreshnessLiveChecks.RunAsync(check, service, client.ConnectionId, sql, scratch.Name, live);
+        await SearchHardeningLiveChecks.RunAsync(check, service, client.ConnectionId, sql, scratch.Name, live, json);
         await PeekLiveChecks.ScratchAsync(check, service, client.ConnectionId, scratch.Name, scratch.Major, sql, json, scratch.CreateMemoryOptimizedAsync, scratch.DropMemoryOptimizedAsync,
             scratch.OwnLogin);
         var major = scratch.Major;

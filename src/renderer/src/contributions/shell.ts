@@ -31,8 +31,8 @@ export interface ShellHost {
   /** The close `flushLayout` prepared for did not happen. */
   layoutCloseCancelled(): void
   showConnect(): void
-  /** Opens the Connect dialog filled in from an offline target. */
-  reconnect(connectionId: string): void
+  /** Reconnects an offline target, prompting when the connection needs attention. */
+  reconnect(connectionId: string): Promise<void> | void
   /** Opens the Connection Environment dialog for a connected server. */
   editEnvironment(connectionId: string): void
   /** Closes a panel as its × button does: its content and state are kept for when it is shown again. */
@@ -133,7 +133,7 @@ export function shellContribution({ commands, documents, files, quickInput, conn
     // Remembering the layout is best-effort; a failed preferences write must never prevent exit.
     // A long run (Create Catalog, a restore) would be stopped part way by the close (its request is cancelled as the page unloads), so the close is refused.
     commands.register('window.close', { run: async () => {
-      const paused = startupReconnect.beginManual()
+      const paused = startupReconnect.beginManual(true)
       try {
         // Accepted handoffs may need document idle to attach; drain them before close takes that same lock.
         await startupReconnect.whenActiveSettled()

@@ -37,11 +37,12 @@ export async function checkCaptureRecovery({ application, page, expect, run, agg
     await page.keyboard.press('F1'); await page.keyboard.type('reconnect')
     await expect(quickInputActive(page)).toContainText('Connection: Reconnect')
     await page.keyboard.press('Enter')
-    const { window: connectWin, dialog } = await connectDialogWindow(application)
-    const typedCredentials = !!process.env.VARIA_TEST_SQL_USER?.trim()
-    if (typedCredentials) await dialog.getByLabel('Password', { exact: true }).fill(process.env.VARIA_TEST_SQL_PASSWORD)
-    await clickToClose(dialog.getByRole('button', { name: typedCredentials ? 'Update Credentials and Reconnect' : 'Connect', exact: true }))
-    await dialogClosed(connectWin, 'Connect', { timeout: 30000 })
+    if (process.env.VARIA_TEST_SQL_USER?.trim()) {
+      const { window: connectWin, dialog } = await connectDialogWindow(application)
+      await dialog.getByLabel('Password', { exact: true }).fill(process.env.VARIA_TEST_SQL_PASSWORD)
+      await clickToClose(dialog.getByRole('button', { name: 'Update Credentials and Reconnect', exact: true }))
+      await dialogClosed(connectWin, 'Connect', { timeout: 30000 })
+    }
     await expect(page.getByRole('combobox', { name: 'Query server', exact: true }).locator('option:checked')).not.toBeDisabled()
     await expect(explorerTree(page)).toBeFocused()
     await page.keyboard.press(`${mod}+n`)

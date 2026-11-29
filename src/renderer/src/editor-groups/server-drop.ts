@@ -43,6 +43,8 @@ export interface DropHover {
   readonly insert: boolean
   /** The tab, strip or editor, in viewport pixels. */
   readonly rect: DropRect
+  /** Owning window ID (`'main'` or popout UUID), so only the hovered window renders the overlay. */
+  readonly windowId?: string
   /** Document of the editor area window being hovered, so only that window renders the overlay. */
   readonly ownerDocument?: Document
 }
@@ -50,7 +52,7 @@ export interface DropHover {
  * A drop on a query: the chip flies from `from` into its tab at once; once the query has moved (`arrived`, after any
  * transaction prompt), the tab plays its swap. A cancelled or failed move drops the landing.
  */
-export interface DropLanding { readonly seq: number; readonly tabId: string; readonly from: DropRect; readonly label: string; readonly connectionId: string; readonly arrived: boolean }
+export interface DropLanding { readonly seq: number; readonly tabId: string; readonly from: DropRect; readonly label: string; readonly connectionId: string; readonly arrived: boolean; readonly windowId?: string }
 export interface ServerDropSnapshot {
   readonly drag?: ServerDrag
   readonly hover?: DropHover
@@ -167,7 +169,7 @@ export class ServerDropService extends SnapshotStore<ServerDropSnapshot> {
     const current = this.getSnapshot()
     if (!current.drag) return
     const same = hover && current.hover && hover.place === current.hover.place && hover.tabId === current.hover.tabId && hover.dialect === current.hover.dialect
-      && hover.insert === current.hover.insert && hover.verdict === current.hover.verdict && hover.ownerDocument === current.hover.ownerDocument && sameRect(hover.rect, current.hover.rect)
+      && hover.insert === current.hover.insert && hover.verdict === current.hover.verdict && hover.windowId === current.hover.windowId && hover.ownerDocument === current.hover.ownerDocument && sameRect(hover.rect, current.hover.rect)
     if (same || (!hover && !current.hover)) return
     this.publish({ ...current, hover })
   }
@@ -176,12 +178,12 @@ export class ServerDropService extends SnapshotStore<ServerDropSnapshot> {
    * Moves a single-server query (via Change Connection), or additively adds/updates a target on a multi-server or
    * Cross-Engine query tab. Returns whether the drop applied.
    */
-  async moveQuery(tabId: string, from: DropRect, drag = this.drag, dropDialect?: ProviderId): Promise<boolean> {
+  async moveQuery(tabId: string, from: DropRect, drag = this.drag, dropDialect?: ProviderId, windowId?: string): Promise<boolean> {
     const verdict = this.verdict(tabId, drag, dropDialect)
     this.end()
     if (!drag || !verdict.accept) return false
     const { documents, targets, connections } = this.options
-    const landing: DropLanding = { seq: ++this.seq, tabId, from, label: drag.label, connectionId: drag.connectionId, arrived: false }
+    const landing: DropLanding = { seq: ++this.seq, tabId, from, label: drag.label, connectionId: drag.connectionId, arrived: false, ...windowId ? { windowId } : {} }
     this.publish({ ...this.getSnapshot(), landing })
     try {
       if (verdict.action === 'addTarget' || verdict.action === 'updateTargetDatabase') {

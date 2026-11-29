@@ -26,27 +26,36 @@ internal static class SqlReloadChecks
         Plans(check);
         Lint(check);
         await Merges(check);
+        await HistoryCases(check);
         await Adopted(check);
         await Credits(check);
     }
 
     private static SqlSync Sample(bool definitions = true, bool children = true) =>
-        new(definitions, children, 7, At.Ticks, Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e"), 1234, [.. Enumerable.Range(0, SqlSync.DigestBytes).Select(at => (byte)(at * 13))]);
+        new(definitions, children, 7, At.Ticks, Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e"), 1234, [.. Enumerable.Range(0, SqlSync.DigestBytes).Select(at => (byte)(at * 13))],
+            Containment: 1, Permissions: [.. Enumerable.Range(0, SqlSync.DigestBytes).Select(at => (byte)(at * 7 + 1))]);
 
     private static void Syncs(Action<bool, string> check)
     {
         var sample = Sample();
         var bytes = sample.ToBytes();
         var back = SqlSync.From(bytes);
-        check(bytes.Length == SqlSync.Bytes && back is { } read && read.Unchanged(sample) && read.Definitions && read.Children
-            && SqlSync.From(Sample(definitions: false, children: false).ToBytes()) is { Definitions: false, Children: false },
-            "a SQL Server file's sync state round-trips, with the mode it was read in");
+        check(bytes.Length == SqlSync.Bytes && back is { } read && read.Unchanged(sample) && read.Definitions && read.Children && read.Containment == 1 && !read.PartsLeftOut
+            && read.Permissions!.SequenceEqual(sample.Permissions!)
+            && SqlSync.From(Sample(definitions: false, children: false).ToBytes()) is { Definitions: false, Children: false }
+            && SqlSync.From((sample with { PartsLeftOut = true }).ToBytes()) is { PartsLeftOut: true } left && left.Unchanged(sample),
+            "a SQL Server file's sync state round-trips, with the mode it was read in, its containment, permissions and whether it left parts out");
         // A file saved before fingerprints (PR 3's empty Sync), BigQuery's 30 bytes, another version, unknown flags, a short read.
         var foreign = new BigQuerySync(false, 0, 0, 0).ToBytes();
         var version = (byte[])bytes.Clone();
-        version[0] = 2;
+        version[0] = SqlSync.Version + 1;
         var flags = (byte[])bytes.Clone();
-        flags[1] |= 4;
+        flags[1] |= 8;
+        // Version 1's 34 bytes (the hardened fingerprint hashes more): read whole once.
+        var first = new byte[34];
+        first[0] = 1;
+        first[1] = 3;
+        check(SqlSync.From(first) is null && SqlSync.From([1, .. bytes.AsSpan(1)]) is null, "a version 1 sync state (before the hardened fingerprint) says nothing");
         check(SqlSync.From([]) is null && SqlSync.From(foreign) is null && SqlSync.From(version) is null && SqlSync.From(flags) is null && SqlSync.From(bytes.AsSpan(0, SqlSync.Bytes - 1)) is null
             && SqlSync.From([.. bytes, 0]) is null, "an empty, foreign, newer, unknown-flagged or cut sync state says nothing (the database is read whole)");
         var other = sample with { Digest = [.. sample.Digest.Select(value => (byte)(value ^ 1))] };
@@ -54,6 +63,19 @@ internal static class SqlReloadChecks
         check(!sample.SameDatabase(sample with { DatabaseId = 8 }) && !sample.SameDatabase(sample with { Created = sample.Created + 1 })
             && !sample.SameDatabase(sample with { Broker = Guid.Empty }) && !sample.SameDatabase(sample with { Collation = 1235 }),
             "a database re-created or restored over (another id, creation time or broker GUID) or with another collation is another database");
+        check(!sample.SameDatabase(sample with { Containment = 0 }), "a database whose containment changed (its catalog collation with it) is another database");
+        var granted = sample with { Permissions = [.. sample.Permissions!.Select(value => (byte)(value ^ 1))] };
+        check(sample.SameDatabase(granted) && !sample.SamePermissions(granted) && !sample.Unchanged(granted) && (sample with { Permissions = null }).SamePermissions(sample with { Permissions = new byte[SqlSync.DigestBytes] }),
+            "the login's permissions changing is the same database but not unchanged");
+        // The fingerprint's verdict on a saved read, as a reload and a check both take it.
+        var print = new SqlFingerprint(sample.DatabaseId, sample.Created, sample.Broker, sample.Collation, 150, sample.Containment, sample.Digest, new SqlHashSum(1, 2, 3), sample.Permissions!);
+        var changed = print with { Digest = other.Digest };
+        check(print.Compare(sample, true, true) == "unchanged" && changed.Compare(sample, true, true) == "changed" && (changed with { Compatibility = 120 }).Compare(sample, true, true) == "whole"
+            && changed.Compare(sample with { PartsLeftOut = true }, true, true) == "whole" && print.Compare(sample with { PartsLeftOut = true }, true, true) == "unchanged"
+            && (print with { Containment = 0 }).Compare(sample, true, true) == "identity" && (print with { Permissions = granted.Permissions! }).Compare(sample, true, true) == "permissions",
+            "a fingerprint says unchanged, changed (a selective re-read may serve it), whole (no OPENJSON, or a saved read that left parts out and verified only what it read), another database or other permissions");
+        check(!print.Verified(true, true, 0).PartsLeftOut && print.Verified(true, true, 3).PartsLeftOut && print.Verified(true, false, 0).PartsLeftOut,
+            "a verified read is saved as having left parts out when it left definitions out for memory or read no children");
     }
 
     private static void Digests(Action<bool, string> check)
@@ -87,6 +109,8 @@ internal static class SqlReloadChecks
         version[0] = 9;
         check(SqlListing.From(bytes, 2) is null && SqlListing.From(duplicate, 3) is null && SqlListing.From(version, 3) is null && SqlListing.From(bytes.AsSpan(0, bytes.Length - 1), 3) is null
             && SqlListing.From([], 3) is null, "a listing naming an entry past its table, repeating an id, of another version or cut short is refused");
+        check(SqlListing.BytesFor(SqlListing.MostRows) <= IndexFileLimits.ExtraBytes && SqlListing.BytesFor(SqlListing.MostRows + 1) > IndexFileLimits.ExtraBytes && SqlListing.MostRows > 1_000_000,
+            "a listing holds as many rows as a file's extra bytes fit (" + SqlListing.MostRows + ")");
     }
 
     private static Dictionary<int, SqlListingRow> Saved(params SqlListingRow[] rows) => rows.ToDictionary(row => row.Id);
@@ -121,12 +145,35 @@ internal static class SqlReloadChecks
         var only = ObjectSearchSql.Batch(render, true, only: true);
         check(ObjectSearchSql.Lint().Count == 0 && only.Contains("OPENJSON(@ids)", StringComparison.Ordinal) && !whole.Contains("@ids", StringComparison.Ordinal)
             && whole.Contains("WHERE st.auto_created = 0", StringComparison.Ordinal) && only.Contains("WHERE st.auto_created = 0", StringComparison.Ordinal)
-            && ObjectSearchSql.Fingerprint(render).Contains("DB_ID()", StringComparison.Ordinal) && !ObjectSearchSql.Fingerprint(render).Contains("@", StringComparison.Ordinal),
+            && ObjectSearchSql.Fingerprint(render, serverScope: true).Contains("DB_ID()", StringComparison.Ordinal) && !ObjectSearchSql.Fingerprint(render, serverScope: true).Contains("@", StringComparison.Ordinal),
             "the fingerprint, listing and selective batch pass the index's lint; no batch reads auto-created statistics; only the selective batch names its ids");
         check(!only.Contains("j.value", StringComparison.Ordinal) && only.Contains("OPENJSON(@ids) WITH (id int '$')", StringComparison.Ordinal),
             "a selective batch reads its ids typed through WITH (OPENJSON's untyped value beside an OR is read again for every row)");
         check(only.Contains("m.object_id IN " + ObjectSearchSql.DdlTriggerIds, StringComparison.Ordinal),
             "a selective batch reads the database DDL triggers' definitions again, which no listing names (they are not in sys.objects)");
+        var server = ObjectSearchSql.Fingerprint(render, serverScope: true);
+        var own = ObjectSearchSql.Fingerprint(render, serverScope: false);
+        check(!server.Contains("CHECKSUM_AGG", StringComparison.Ordinal) && !server.Contains("BINARY_CHECKSUM", StringComparison.Ordinal) && server.Contains("HASHBYTES('SHA2_256'", StringComparison.Ordinal)
+            && !ObjectSearchSql.Listing.Contains("CHECKSUM", StringComparison.Ordinal) && ObjectSearchSql.Listing.Split(") AS oh (v)").Length == 2 && whole.Split(") AS oh (v)").Length == 2,
+            "the fingerprint sums SHA-256 row hashes, and the listing and batch hash each object once");
+        check(server.Contains("d.containment", StringComparison.Ordinal) && server.Contains("COALESCE(o.principal_id, s.principal_id)", StringComparison.Ordinal)
+            && server.Contains("N'microsoft_database_tools_support'", StringComparison.Ordinal) && server.Contains("sc.principal_id", StringComparison.Ordinal)
+            && server.Contains("sys.user_token", StringComparison.Ordinal) && server.Contains("fn_my_permissions(NULL, N'DATABASE')", StringComparison.Ordinal)
+            && server.Contains("sys.database_permissions", StringComparison.Ordinal),
+            "the fingerprint covers containment, ownership and schema owners, the diagram-support property and the login's token, grants and permissions");
+        check(server.Contains("fn_my_permissions(NULL, N'SERVER')", StringComparison.Ordinal) && !own.Contains("N'SERVER'", StringComparison.Ordinal),
+            "the server's permissions are hashed only where the server's scope is read in master (a contained user's or Azure SQL Database's has none)");
+        check(!whole.Contains("definition IS NOT NULL", StringComparison.Ordinal) && !ObjectSearchSql.Verify(render, true, true, false, false).Contains("definition IS NOT NULL", StringComparison.Ordinal),
+            "the batch and its check count every module row, a NULL definition's too (testing a definition reads it; the reader skips NULL ones)");
+        var counts = ObjectSearchSql.Verify(render, true, true, only: false, lengths: false);
+        var lengths = ObjectSearchSql.Verify(render, true, true, only: true, lengths: true);
+        check(!counts.Contains("DATALENGTH", StringComparison.Ordinal) && !counts.Contains("@ids", StringComparison.Ordinal) && lengths.Contains("DATALENGTH", StringComparison.Ordinal)
+            && lengths.Contains("OPENJSON(@ids)", StringComparison.Ordinal) && !ObjectSearchService.WholeLengths
+            && ObjectSearchService.SumsLengths("[1]") && !ObjectSearchService.SumsLengths(null),
+            "a whole read's post-read check counts rows only (lengths past the 1 s bar on 300k objects); a selective one sums lengths too, over its ids");
+        check(ObjectSearchSql.Related(render).Contains("sys.foreign_keys", StringComparison.Ordinal) && ObjectSearchSql.Related(render).Contains("history_table_id", StringComparison.Ordinal)
+            && !ObjectSearchSql.Related(new SqlRender(12)).Contains("history_table_id", StringComparison.Ordinal),
+            "the related query reads referencing tables everywhere and history tables where the version has them");
         var shape = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(whole)))[..16];
         check(shape == SqlSync.BatchShape, "what the batch reads is the shape the sync version was set for (raise SqlSync.Version and pin " + shape + ")");
     }
@@ -135,7 +182,7 @@ internal static class SqlReloadChecks
 
     private sealed record Obj(int Id, string Name, string Type, int Parent = 0, DateTime? Modified = null, byte Variant = 0, int? Current = null, string? Definition = null, string Schema = "dbo")
     {
-        public int Checksum => Fnv(Name + "\u0001" + Schema + "\u0001" + Type);
+        public long Checksum => (long)Fnv(Name + "\u0001" + Schema + "\u0001" + Type) << 32 | (uint)Fnv(Type + "\u0002" + Name);
     }
 
     private sealed class Model
@@ -180,14 +227,20 @@ internal static class SqlReloadChecks
 
     /// <summary>The model as <see cref="ObjectSearchSql.Batch"/> answers it (with definitions and children), or with
     /// <paramref name="only"/> as its selective form does: only those ids' rows, their children's, and the table type's.</summary>
-    private static SearchCostChecks.Batch Batch(Model model, HashSet<int>? only = null)
+    private static SearchCostChecks.Batch Batch(Model model, HashSet<int>? only = null) => new([.. Sets(model, only)]);
+
+    /// <summary>A text's length as <see cref="ObjectSearchSql.Length"/> returns it (nvarchar bytes, capped), or null for NULL.</summary>
+    private static long? Length(string? text) => text is null ? null : Math.Min(ObjectSearchSql.LengthCap, text.Length * 2L);
+
+    /// <summary>The fake batch's result sets (see <see cref="Batch"/>).</summary>
+    private static List<DataTable> Sets(Model model, HashSet<int>? only = null)
     {
         bool Keeps(int id) => only is null || only.Contains(id) || id == TableType;
         var parents = model.Objects.ToDictionary(item => item.Id, item => item.Parent);
         var sets = new List<DataTable>
         {
             Rows([("id", typeof(int)), ("schema", typeof(string)), ("name", typeof(string)), ("type", typeof(string)), ("modified", typeof(DateTime)), ("parent", typeof(int)),
-                ("system", typeof(bool)), ("variant", typeof(byte)), ("current", typeof(int)), ("checksum", typeof(int))],
+                ("system", typeof(bool)), ("variant", typeof(byte)), ("current", typeof(int)), ("checksum", typeof(long))],
                 model.Objects.Where(item => Keeps(item.Id) || item.Parent == TableType).OrderBy(item => item.Id)
                     .Select(item => new object?[] { item.Id, item.Schema, item.Name, item.Type, item.Modified ?? At, item.Parent, false, item.Variant, item.Current, item.Checksum })),
             Rows([("id", typeof(int)), ("schema", typeof(string)), ("name", typeof(string)), ("table", typeof(bool)), ("assembly", typeof(bool)), ("object", typeof(int))],
@@ -195,13 +248,14 @@ internal static class SqlReloadChecks
             Rows([("code", typeof(string)), ("schema", typeof(string)), ("name", typeof(string)), ("modified", typeof(DateTime)), ("system", typeof(bool))],
                 [["SC", null, "sales", null, false], ["US", null, "dbo", At, true]]),
             Rows([("id", typeof(int)), ("name", typeof(string)), ("modified", typeof(DateTime)), ("system", typeof(bool))], [[50, "ddl_audit", At, false]]),
-            Rows([("name", typeof(string)), ("modified", typeof(DateTime)), ("text", typeof(string))], [["pg_orders", At, "SELECT 1"]]),
+            Rows([("name", typeof(string)), ("modified", typeof(DateTime)), ("bytes", typeof(long)), ("text", typeof(string))], [["pg_orders", At, Length("SELECT 1"), "SELECT 1"]]),
             Rows([("id", typeof(int)), ("schema", typeof(string)), ("name", typeof(string)), ("system", typeof(byte)), ("user", typeof(bool)), ("table", typeof(bool))],
                 [.. SearchChecks.SystemTypes, [257, "dbo", "List", (byte)243, true, true], [258, "dbo", "Phone", (byte)231, true, false]]),
             Rows([("id", typeof(int)), ("name", typeof(string)), ("column", typeof(int)), ("type", typeof(int)), ("length", typeof(short)), ("precision", typeof(byte)), ("scale", typeof(byte)),
-                ("nullable", typeof(bool)), ("identity", typeof(bool)), ("computed", typeof(bool)), ("default", typeof(bool)), ("dimensions", typeof(int)), ("expression", typeof(string))],
+                ("nullable", typeof(bool)), ("identity", typeof(bool)), ("computed", typeof(bool)), ("default", typeof(bool)), ("dimensions", typeof(int)), ("bytes", typeof(long)), ("expression", typeof(string))],
                 model.Columns.Where(column => Keeps(column.Owner)).OrderBy(column => column.Owner).ThenBy(column => column.Column)
-                    .Select(column => new object?[] { column.Owner, column.Name, column.Column, column.Type, (short)4, (byte)10, (byte)0, true, false, false, false, null, null })),
+                    .Select(column => new object?[] { column.Owner, column.Name, column.Column, column.Type, (short)4, (byte)10, (byte)0, true, false, column.Name == "note", false, null,
+                        Length(column.Name == "note" ? "(N'x')" : null), column.Name == "note" ? "(N'x')" : null })),
             Rows([("id", typeof(int)), ("name", typeof(string)), ("type", typeof(byte)), ("index", typeof(int))],
                 model.Indexes.Where(index => Keeps(index.Owner)).OrderBy(index => index.Owner).ThenBy(index => index.Index).Select(index => new object?[] { index.Owner, index.Name, index.Type, index.Index })),
             Rows([("id", typeof(int)), ("name", typeof(string))], model.Stats.Where(stat => only is null || only.Contains(stat.Owner)).OrderBy(stat => stat.Owner).Select(stat => new object?[] { stat.Owner, stat.Name })),
@@ -216,12 +270,33 @@ internal static class SqlReloadChecks
             Rows([("id", typeof(int)), ("column", typeof(int)), ("referenced", typeof(int)), ("other", typeof(int))],
                 model.ForeignKeys.Where(key => only is null || only.Contains(parents.GetValueOrDefault(key.Key))).OrderBy(key => key.Key)
                     .Select(key => new object?[] { key.Key, key.Column, key.Referenced, key.Other })),
-            Rows([("id", typeof(int)), ("text", typeof(string))],
-                model.Objects.Where(item => item.Definition is not null && (only is null || only.Contains(item.Id) || item.Parent != 0 && (only.Contains(item.Parent) || item.Parent == TableType)))
-                    .OrderBy(item => item.Id).Select(item => new object?[] { item.Id, item.Definition })),
+            // Every module's row, a NULL definition's too (an encrypted module): the batch no longer filters them.
+            Rows([("id", typeof(int)), ("bytes", typeof(long)), ("text", typeof(string))],
+                model.Objects.Where(item => (item.Definition is not null || item.Type is "P" or "V" or "FN" or "TR") && (only is null || only.Contains(item.Id) || item.Parent != 0 && (only.Contains(item.Parent) || item.Parent == TableType)))
+                    .OrderBy(item => item.Id).Select(item => new object?[] { item.Id, Length(item.Definition), item.Definition })),
             Rows([("cased", typeof(bool)), ("dotted", typeof(bool))], [[false, false]]),
         };
-        return new SearchCostChecks.Batch([.. sets]);
+        return sets;
+    }
+
+    /// <summary>What the post-read check would read for the fake batch's sets: their raw row counts and texts' lengths.</summary>
+    private static SqlReadCounts Committed(List<DataTable> sets)
+    {
+        long Bytes(DataTable set, string column) => set.Rows.Cast<DataRow>().Sum(row => row[column] is long value ? value : 0);
+        return new SqlReadCounts
+        {
+            PlanGuides = sets[4].Rows.Count, PlanGuideBytes = Bytes(sets[4], "bytes"), Columns = sets[6].Rows.Count, ColumnBytes = Bytes(sets[6], "bytes"),
+            Indexes = sets[7].Rows.Count, Parameters = sets[9].Rows.Count, IndexColumns = sets[10].Rows.Count, ForeignKeyColumns = sets[12].Rows.Count,
+            Definitions = sets[13].Rows.Count, DefinitionBytes = Bytes(sets[13], "bytes"),
+        };
+    }
+
+    /// <summary>The summed hashes of a model's objects, as the fingerprint's ob aggregate sums them.</summary>
+    private static SqlHashSum Sums(Model model)
+    {
+        var sums = new SqlHashSum(0, 0, 0);
+        foreach (var item in model.Objects) sums = sums.Add(item.Checksum);
+        return sums;
     }
 
     private static Model Start()
@@ -238,6 +313,7 @@ internal static class SqlReloadChecks
             new(45, "vw_orders", "V", Definition: "CREATE VIEW dbo.vw_orders AS SELECT 1 AS one"),
             new(46, "usp_old_name", "P", Definition: "CREATE PROCEDURE dbo.usp_old_name AS SELECT 3"),
             new(41, "fn_total", "FN", Definition: "CREATE FUNCTION dbo.fn_total() RETURNS int AS BEGIN RETURN 1 END"),
+            new(47, "usp_secret", "P"),
             new(901, "pk_list", "PK", TableType),
         ]);
         model.Columns.AddRange([(10, "id", 1, 56), (10, "customer_id", 2, 56), (10, "phone", 3, 258), (20, "id", 1, 56), (70, "id", 1, 56), (70, "order_id", 2, 56),
@@ -309,6 +385,18 @@ internal static class SqlReloadChecks
         var first = new DatabaseReader("Sales", world.Limits, world.Pool);
         var saved = (await first.ReadAsync(Batch(start), true, CancellationToken.None))!;
         var savedListing = first.Listing;
+        var startSets = Sets(start);
+        check(first.Counts.Matches(Committed(startSets), true, true, lengths: true) && first.Counts.DefinitionBytes > 0 && first.Counts.Definitions == startSets[13].Rows.Count
+            && first.ObjectSums == Sums(start),
+            "a whole read counts every row its batch streamed and its texts' lengths (a NULL definition's row too), and sums its objects' hashes as the fingerprint does: "
+            + first.Counts + " against " + Committed(startSets));
+        var lost = Committed(startSets);
+        lost.Columns--;
+        var shorter = Committed(startSets);
+        shorter.DefinitionBytes -= 2;
+        check(!first.Counts.Matches(lost, true, true, lengths: false) && !first.Counts.Matches(shorter, true, true, lengths: true) && first.Counts.Matches(shorter, true, true, lengths: false)
+            && first.Counts.Matches(lost, true, children: false, lengths: false),
+            "a row the read did not see fails the post-read check; a text of another length fails it only where it sums lengths; a mode compares only what it reads");
         check(savedListing is not null && SqlListing.From(savedListing, saved.Table.Count) is { } rows && rows.Count == start.Objects.Count
             && rows[10].Entry >= 0 && saved.Table.Name(rows[10].Entry) == "Orders" && rows[30].Entry >= 0 && saved.Table.Name(rows[30].Entry) == "pk_orders"
             && rows[901].Entry >= 0 && saved.Table.Kind(saved.Table.Parent(rows[901].Entry)) == "tableType",
@@ -324,13 +412,24 @@ internal static class SqlReloadChecks
         var plan = SqlReloadPlan.Of(listing, changed.Listing());
         check(plan.Units.SetEquals([10, 12, 44, 45, 46, 80]) && plan.Reread.SetEquals([10, 5, 30, 31, 35, 12, 44, 45, 46, 80, 81]),
             "the diff reads again the altered view, the renamed, new and dropped objects, and each altered table with its children: " + string.Join(",", plan.Reread.Order()));
+        // The server reports the table whose foreign key references a re-read table (Lines, 70, references Orders, 10) and the
+        // history table of a re-read current table (Prices_History, 11, of Prices, 12); the saved read's own Via finds the latter too.
+        var widened = plan.Widen([70], listing, saved.Table, changed.Listing());
+        check(widened.Units.IsSupersetOf(plan.Units) && widened.Units.Contains(70) && widened.Units.Contains(11) && widened.Reread.Contains(71) && !widened.Keeps(70) && !widened.Keeps(11)
+            && plan.Widen([], listing, saved.Table, changed.Listing()).Units.Contains(11) && plan.Widen([71], listing, saved.Table, changed.Listing()).Units.Contains(70),
+            "a re-read widens to the tables whose foreign keys reference what it reads, and to the history tables shown below it, each with its children: " + string.Join(",", widened.Reread.Order()));
+        plan = widened;
         var merge = new DatabaseReader("Sales", world.Limits, world.Pool, saved);
         var seeded = merge.Seed(saved, listing, plan.Keeps);
-        var merged = await merge.ReadAsync(Batch(changed, plan.Reread), true, CancellationToken.None);
+        var changedSets = Sets(changed, plan.Reread);
+        var merged = await merge.ReadAsync(new SearchCostChecks.Batch([.. changedSets]), true, CancellationToken.None);
         check(seeded && merged is not null && Content(merged) == Content(expected),
             "a selective re-read merged with the saved read holds exactly what a whole read of the changed database holds\n" + (merged is null ? "none" : Diff(Content(merged), Content(expected))));
         check(merged is not null && ListingContent(merged, merge.Listing) == ListingContent(expected, whole.Listing),
             "and its listing is the whole read's, entry for entry");
+        check(merge.ObjectSums == Sums(changed) && whole.ObjectSums == Sums(changed) && merge.Counts.Matches(Committed(changedSets), true, true, lengths: true),
+            "a selective re-read's summed hashes (kept and read again) are the changed database's, and its counts are its own batch's");
+        check(merge.ObjectSums != Sums(start), "an object changed since the saved read moves the summed hashes");
         var batchRows = changed.Objects.Count(item => plan.Reread.Contains(item.Id) || item.Parent == TableType);
         check(merge.Listed == batchRows && batchRows < changed.Objects.Count,
             "the batch read only the changed objects' rows (" + merge.Listed + " of " + changed.Objects.Count + ")");
@@ -363,6 +462,49 @@ internal static class SqlReloadChecks
         check(seedRefused && tight.Budget.Used == used, "a seed past the budget answers false and gives back what it took");
         tight.Connection.Abandon(small);
         check(tight.Empty, "and the saved read given back leaves nothing held");
+    }
+
+    /// <summary>Reads <paramref name="start"/> whole, then <paramref name="changed"/> both whole and as a selective re-read merged with
+    /// the saved read (widened by the tables the server reports as <paramref name="related"/>, or not widened); null when they hold the
+    /// same, else their difference.</summary>
+    private static async Task<string?> MergeDiff(Model start, Model changed, int[] related, bool widen = true)
+    {
+        var world = new IndexFileChecks.World();
+        var first = new DatabaseReader("Sales", world.Limits, world.Pool);
+        var saved = (await first.ReadAsync(Batch(start), true, CancellationToken.None))!;
+        var listing = SqlListing.From(first.Listing!, saved.Table.Count)!;
+        var expected = (await new DatabaseReader("Sales", world.Limits, world.Pool).ReadAsync(Batch(changed), true, CancellationToken.None))!;
+        var plan = SqlReloadPlan.Of(listing, changed.Listing());
+        if (widen) plan = plan.Widen(related, listing, saved.Table, changed.Listing());
+        var merge = new DatabaseReader("Sales", world.Limits, world.Pool, saved);
+        if (!merge.Seed(saved, listing, plan.Keeps)) return "the seed was refused";
+        var merged = await merge.ReadAsync(new SearchCostChecks.Batch([.. Sets(changed, plan.Reread)]), true, CancellationToken.None);
+        if (merged is null) return "the merge failed";
+        return Content(merged) == Content(expected) ? null : Diff(Content(merged), Content(expected));
+    }
+
+    /// <summary>The history cases: a history table that becomes visible below a kept current table, and one that versioning was
+    /// turned off for (the server no longer reports it, so only the saved read's Via finds it).</summary>
+    private static async Task HistoryCases(Action<bool, string> check)
+    {
+        var plain = Start();
+        plain.Objects.RemoveAll(item => item.Id == 11);
+        plain.Columns.Remove((11, "rate", 1, 56));
+        var appears = plain.Clone();
+        appears.Objects.Add(new(11, "Prices_History", "U", Modified: Later, Variant: 6, Current: 12));
+        appears.Columns.Add((11, "rate", 1, 56));
+        var shown = await MergeDiff(plain, appears, []);
+        check(shown is null, "a history table that appears below a kept current table is linked below it as a whole read links it\n" + shown);
+
+        var start = Start();
+        var off = start.Clone();
+        Obj Find(int id) => off.Objects.Single(item => item.Id == id);
+        off.Objects[off.Objects.IndexOf(Find(12))] = Find(12) with { Modified = Later };
+        off.Objects[off.Objects.IndexOf(Find(11))] = Find(11) with { Variant = 0, Current = null };
+        var unlinked = await MergeDiff(start, off, []);
+        var unwidened = await MergeDiff(start, off, [], widen: false);
+        check(unlinked is null && unwidened is not null,
+            "a history table whose versioning was turned off is read again through the saved Via, as a whole read shows it; without widening it would stay below its old table\n" + unlinked);
     }
 
     /// <summary>K20: a reload's selective re-read takes over the loaded read's charge as its own (the loaded read is never held, so

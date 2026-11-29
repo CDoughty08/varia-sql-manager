@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import ServerDropLayer, { bindServerDrop } from './ServerDropLayer'
-import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type IDockviewHeaderActionsProps, type IDockviewPanel, type IDockviewPanelHeaderProps, type IDockviewPanelProps, type IWatermarkPanelProps, type SerializedDockview } from 'dockview-react'
+import { DockviewReact, positionToDirection, themeDark, themeLight, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type IDockviewHeaderActionsProps, type IDockviewPanel, type IDockviewPanelHeaderProps, type IDockviewPanelProps, type IWatermarkPanelProps, type Position, type SerializedDockview } from 'dockview-react'
 import { captureEditorGroups, editorGroupLimits, parseWindowGroupId, remapEditorGroups, restoreEditorGroups, windowGroupId, type EditorFloatingGroup, type EditorGroupNode, type EditorGroupsLayout, type EditorTabRows } from '../../../shared/editor-groups'
 import { editorPopoutLimits } from '../../../shared/popouts'
 import { environmentPreset, environmentTag } from '../../../shared/environments'
@@ -18,7 +18,8 @@ import { observeResize, windowOf, windows } from '../core/windows'
 import { useCommandEnabled, useKeybindingLabel } from '../core/useCommand'
 import { withKey } from '../query-context'
 import { documentInfo, documentKind, isCustomKind, isQueryDocument, isTextDocument, type QueryTab } from '../documents'
-import { DockingGuides } from '../docking-guides'
+import { DockingGuides, type CrossWindowDragHost } from '../docking-guides'
+import { documentDrag } from '../popouts/drag'
 import TabShelves from './TabShelves'
 import { createQueryEditor, type QueryEditorInstance } from '../editor/create-editor'
 import { EditorStatusService } from '../services/editor-status'
@@ -102,6 +103,7 @@ interface PaneRuntime {
   readonly api: DockviewApi
   readonly root: HTMLElement
   readonly parking: HTMLDivElement
+  readonly guides: DockingGuides
   readonly editors: Map<string, GroupEditor>
   readonly disposables: { dispose(): void }[]
   readonly regions: { refresh(): void; dispose(): void }
@@ -482,7 +484,7 @@ export function EditorAreaPane({ controller, windowId, localStatus }: {
         disableTabsOverflowList disableFloatingGroups scrollbars="native"
         rightHeaderActionsComponent={GroupActions} watermarkComponent={EmptyEditor} defaultRenderer="onlyWhenVisible" dndStrategy="pointer" onReady={onReady} />
     </RestoredContext.Provider></AreaContext.Provider></PaneWindowContext.Provider>
-    <ServerDropLayer root={rootElement} />
+    <ServerDropLayer root={rootElement} windowId={windowId} />
   </div>
 }
 
@@ -623,9 +625,35 @@ export class EditorAreaController implements EditorGroupHost {
   private paneFor(windowId: string | undefined): PaneRuntime | undefined { return this.panes.get(paneKey(windowId)) }
   hasPane(windowId: string | undefined): boolean { return this.panes.has(paneKey(windowId)) }
   private popoutById(windowId: string | undefined): QueryPopoutRecord | undefined { return windowId ? this.popouts.find(record => record.id === windowId) : undefined }
+  private paneForWindowName(name: string): PaneRuntime | undefined {
+    if (name === 'main') return this.paneFor(undefined)
+    const record = this.popouts.find(item => item.name === name)
+    return record ? this.paneFor(record.id) : undefined
+  }
+  private allTextDocuments(ids: readonly string[]): boolean {
+    return ids.length > 0 && ids.every(id => isTextDocument(this.workbench.documents.get(id)))
+  }
+  private ownedIdsOf(windowId: string): string[] {
+    const pane = this.paneFor(windowId)
+    let ordered: string[] = []
+    if (pane) {
+      try { ordered = groupsOf(pane.api.toJSON(), windowId).flatMap(group => group.documents) }
+      catch { ordered = [] }
+    } else {
+      ordered = [...this.popoutById(windowId)?.pendingInit?.documents ?? []]
+    }
+    for (const [docId, owner] of this.owners) {
+      if (owner === windowId && !ordered.includes(docId)) ordered.push(docId)
+    }
+    return ordered
+  }
+  clearExternalDragGuides(): void {
+    for (const pane of this.panes.values()) pane.guides.dragLeave()
+  }
   private totalGroupCount(): number {
     let total = 0
     for (const pane of this.panes.values()) total += pane.api.groups.length
+    for (const record of this.popouts) if (!this.panes.has(record.id)) total += 1
     return total
   }
 
@@ -671,15 +699,98 @@ export class EditorAreaController implements EditorGroupHost {
       if (windowId) this.activateWindow(windowId)
     }
     if (windowId) view?.addEventListener('focus', onWindowFocus)
-    const guides = new DockingGuides(api, root, error => this.workbench.commands.reportError(error instanceof Error ? error.message : 'The editor could not move.'))
+    const windowName = windowId ? this.popoutById(windowId)?.name ?? '' : 'main'
+    const crossWindow: CrossWindowDragHost = {
+      windowName,
+      platform: window.varia?.platform ?? '',
+      fetchWindowRects: () => typeof window.varia?.windowRects === 'function'
+        ? window.varia.windowRects().then(result => result.ok ? result.value : undefined)
+        : Promise.resolve(undefined),
+      dragOverWindow: (targetWindowName, ids, clientX, clientY) => {
+        const destPane = this.paneForWindowName(targetWindowName)
+        if (!destPane) return false
+        if (destPane.windowId && !this.allTextDocuments(ids)) return false
+        return destPane.guides.dragOver(ids, clientX, clientY)
+      },
+      dragLeaveWindow: targetWindowName => {
+        if (targetWindowName) this.paneForWindowName(targetWindowName)?.guides.dragLeave()
+        else this.clearExternalDragGuides()
+      },
+      dropOnWindow: (targetWindowName, ids, activeId, clientX, clientY) => {
+        const destPane = this.paneForWindowName(targetWindowName)
+        if (!destPane) return
+        const result = destPane.guides.externalDrop(ids, clientX, clientY)
+        if (!result.inRoot) return
+        if (destPane.windowId && !this.allTextDocuments(ids)) return
+        if (result.hit) {
+          this.moveIdsToPane(ids, activeId, destPane, {
+            group: result.hit.group,
+            position: result.hit.position,
+            edge: !result.hit.group && destPane.api.groups.length > 0
+          })
+          return
+        }
+        this.moveIdsToPane(ids, activeId, destPane, {
+          group: result.hoveredGroup ?? destPane.api.activeGroup,
+          position: 'center',
+          edge: false
+        })
+      },
+      tearOff: (ids, activeId, at) => { this.popOutIds(ids, activeId, at) }
+    }
+    const guides = new DockingGuides(
+      api,
+      root,
+      error => this.workbench.commands.reportError(error instanceof Error ? error.message : 'The editor could not move.'),
+      () => false,
+      () => {},
+      crossWindow
+    )
     api.updateOptions({ dropPositionResolver: guides })
     const regions = nameGroupRegions(root)
-    const pane: PaneRuntime = { key, windowId, api, root, parking, editors: new Map(), disposables: [], regions, localStatus, focusInArea: true, sortingPins: false }
+    const pane: PaneRuntime = { key, windowId, api, root, parking, guides, editors: new Map(), disposables: [], regions, localStatus, focusInArea: true, sortingPins: false }
+    // HTML5 drag-and-drop fallback for query popout header handles (works across OS windows even on Linux Wayland).
+    const carriedWindow = (event: DragEvent) => {
+      const draggedWinId = documentDrag.carried(event.dataTransfer)
+      return draggedWinId && draggedWinId !== windowId && this.popoutById(draggedWinId) ? draggedWinId : undefined
+    }
+    const onDocDragOver = (event: DragEvent) => {
+      const draggedWinId = carriedWindow(event)
+      if (!draggedWinId) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+      for (const other of this.panes.values()) if (other !== pane) other.guides.dragLeave()
+      guides.dragOver(this.ownedIdsOf(draggedWinId), event.clientX, event.clientY)
+    }
+    const onDocDragLeave = (event: DragEvent) => {
+      if (!carriedWindow(event)) return
+      const box = root.getBoundingClientRect()
+      if (event.clientX <= box.left || event.clientY <= box.top || event.clientX >= box.right || event.clientY >= box.bottom) guides.dragLeave()
+    }
+    const onDocDrop = (event: DragEvent) => {
+      const draggedWinId = carriedWindow(event)
+      if (!draggedWinId) return
+      event.preventDefault()
+      event.stopPropagation()
+      documentDrag.end()
+      const result = guides.externalDrop(this.ownedIdsOf(draggedWinId), event.clientX, event.clientY)
+      this.clearExternalDragGuides()
+      if (!result.inRoot) return
+      const drop = result.hit
+        ? { group: result.hit.group, position: result.hit.position, edge: !result.hit.group && pane.api.groups.length > 0 }
+        : { group: result.hoveredGroup ?? pane.api.activeGroup, position: 'center' as const, edge: false }
+      this.moveWindowToPane(draggedWinId, pane, drop)
+    }
+    root.addEventListener('dragover', onDocDragOver, true)
+    root.addEventListener('dragleave', onDocDragLeave, true)
+    root.addEventListener('drop', onDocDrop, true)
     pane.disposables.push(
       guides,
       regions,
       { dispose: () => root.removeEventListener('dblclick', newQuery) },
       { dispose: () => { if (windowId) view?.removeEventListener('focus', onWindowFocus) } },
+      { dispose: () => { root.removeEventListener('dragover', onDocDragOver, true); root.removeEventListener('dragleave', onDocDragLeave, true); root.removeEventListener('drop', onDocDrop, true) } },
       api.onDidActivePanelChange(event => {
         if (!this.reconciling && event.panel && documents.getSnapshot().activeId !== event.panel.id) {
           this.publish(event.panel.id)
@@ -716,7 +827,7 @@ export class EditorAreaController implements EditorGroupHost {
           focusWindowOf(root)
         },
         reportError: error => this.workbench.commands.reportError(error instanceof Error ? error.message : 'The query could not move to that server.')
-      })
+      }, key)
     )
     this.panes.set(key, pane)
     // Attach to EditorGroupService only once Main Window's Dockview is mounted so queued hot-exit restores apply cleanly.
@@ -1060,48 +1171,111 @@ export class EditorAreaController implements EditorGroupHost {
     }, { preserveUserInput: true })
   }
 
-  /** Computes on-display CSS-pixel bounds for a new OS query popout window. */
-  private popoutBounds(sourcePane: PaneRuntime | undefined, at?: { readonly x: number; readonly y: number }): { x: number; y: number; width: number; height: number } {
+  /** Current page zoom factor (e.g. 1.0 at 100%, 1.2 at +1 level), used to convert screen DIPs to CSS pixels for window.open. */
+  private pageZoomFactor(): number {
+    const raw = typeof window.varia?.zoomFactor === 'function' ? window.varia.zoomFactor() : 1
+    return Number.isFinite(raw) && raw > 0 ? raw : 1
+  }
+
+  /** Computes default CSS-pixel size for a new OS query popout window based on the source pane and current zoom. */
+  private popoutSize(sourcePane: PaneRuntime | undefined, scale: number): { readonly width: number; readonly height: number } {
     const sourceWin = sourcePane?.root.ownerDocument.defaultView ?? window
     const screen = sourceWin.screen as Screen & { availLeft?: number; availTop?: number }
-    const availLeft = screen.availLeft ?? 0, availTop = screen.availTop ?? 0
-    const availWidth = Math.max(editorPopoutLimits.minWidth, screen.availWidth || 1280)
-    const availHeight = Math.max(editorPopoutLimits.minHeight, screen.availHeight || 720)
+    const minW = Math.max(editorPopoutLimits.minWidth, Math.ceil(editorPopoutLimits.minWidth / scale))
+    const minH = Math.max(editorPopoutLimits.minHeight, Math.ceil(editorPopoutLimits.minHeight / scale))
+    const maxCss = Math.max(minW, Math.floor(editorPopoutLimits.maxSize / scale))
+    const availWidthCss = Math.max(minW, Math.floor((screen.availWidth || 1280) / scale))
+    const availHeightCss = Math.max(minH, Math.floor((screen.availHeight || 720) / scale))
     const box = sourcePane?.root.getBoundingClientRect()
-    const rawWidth = box && box.width > 0 ? Math.min(box.width, Math.max(editorPopoutLimits.minWidth, availWidth - 120)) : 760
-    const rawHeight = box && box.height > 0 ? Math.min(box.height, Math.max(editorPopoutLimits.minHeight, availHeight - 120)) : 560
-    const width = clampSize(rawWidth, editorPopoutLimits.minWidth)
-    const height = clampSize(rawHeight, editorPopoutLimits.minHeight)
-    const desiredX = at ? at.x - 80 : sourceWin.screenX + (box ? Math.round(box.x) : 40) + 28
-    const desiredY = at ? at.y - 16 : sourceWin.screenY + (box ? Math.round(box.y) : 40) + 28
-    const maxX = availLeft + Math.max(0, availWidth - Math.min(width, editorPopoutLimits.grabWidth) - 24)
-    const maxY = availTop + Math.max(0, availHeight - editorPopoutLimits.grabHeight - 40)
+    const rawWidth = box && box.width > 0 ? Math.min(box.width, Math.max(minW, availWidthCss - Math.round(120 / scale))) : Math.round(760 / scale)
+    const rawHeight = box && box.height > 0 ? Math.min(box.height, Math.max(minH, availHeightCss - Math.round(120 / scale))) : Math.round(560 / scale)
+    return {
+      width: Math.min(maxCss, clampSize(rawWidth, minW)),
+      height: Math.min(maxCss, clampSize(rawHeight, minH))
+    }
+  }
+
+  /** Computes on-display CSS-pixel bounds on the source window's screen (for menu/palette pop-outs and fallbacks). */
+  private popoutBounds(sourcePane: PaneRuntime | undefined): { x: number; y: number; width: number; height: number } {
+    const scale = this.pageZoomFactor()
+    const sourceWin = sourcePane?.root.ownerDocument.defaultView ?? window
+    const screen = sourceWin.screen as Screen & { availLeft?: number; availTop?: number }
+    // Ceil minimum origins so Math.round(origin * scale) never lands below screen.availLeft / availTop under zoom.
+    const availLeft = Math.ceil((screen.availLeft ?? 0) / scale)
+    const availTop = Math.ceil((screen.availTop ?? 0) / scale)
+    const availWidth = Math.max(editorPopoutLimits.minWidth / scale, (screen.availWidth || 1280) / scale)
+    const availHeight = Math.max(editorPopoutLimits.minHeight / scale, (screen.availHeight || 720) / scale)
+    const box = sourcePane?.root.getBoundingClientRect()
+    const { width, height } = this.popoutSize(sourcePane, scale)
+    const desiredX = sourceWin.screenX / scale + (box ? box.x : 40 / scale) + 28 / scale
+    const desiredY = sourceWin.screenY / scale + (box ? box.y : 40 / scale) + 28 / scale
+    const maxX = Math.max(availLeft, Math.floor(availLeft + Math.max(0, availWidth - Math.min(width, editorPopoutLimits.grabWidth / scale) - 24 / scale)))
+    const maxY = Math.max(availTop, Math.floor(availTop + Math.max(0, availHeight - (editorPopoutLimits.grabHeight + 40) / scale)))
     const x = clampCoordinate(Math.max(availLeft, Math.min(desiredX, maxX)))
     const y = clampCoordinate(Math.max(availTop, Math.min(desiredY, maxY)))
     return { x, y, width, height }
   }
 
+  /** Computes CSS-pixel bounds anchored under a drag release point (unclamped to Monitor 1 so multi-monitor tear-off works). */
+  private popoutBoundsAt(sourcePane: PaneRuntime | undefined, at: { readonly x: number; readonly y: number }): { x: number; y: number; width: number; height: number } {
+    const scale = this.pageZoomFactor()
+    const { width, height } = this.popoutSize(sourcePane, scale)
+    return { x: clampCoordinate(at.x - Math.round(80 / scale)), y: clampCoordinate(at.y - Math.round(16 / scale)), width, height }
+  }
+
   private popOut(id: string, options: { readonly wholeGroup?: boolean; readonly at?: { readonly x: number; readonly y: number } }): void {
-    if (this.disposed || this.unloading) return
-    const doc = this.workbench.documents.get(id)
-    if (!doc || !isTextDocument(doc) || this.popouts.length >= editorPopoutLimits.maxWindows) return
-    const sourceWindowId = this.ownerOf(id)
-    const sourcePane = this.paneFor(sourceWindowId)
+    const sourcePane = this.paneFor(this.ownerOf(id))
     const sourcePanel = sourcePane?.api.getPanel(id)
-    const movingIds = options.wholeGroup && sourcePanel
-      ? sourcePanel.group.panels.map(panel => panel.id).filter(docId => isTextDocument(this.workbench.documents.get(docId)))
-      : [id]
-    if (!movingIds.length) return
+    const movingIds = options.wholeGroup && sourcePanel ? sourcePanel.group.panels.map(panel => panel.id) : [id]
+    this.popOutIds(movingIds, id, options.at)
+  }
+
+  private popOutIds(ids: readonly string[], activeId?: string, at?: { readonly x: number; readonly y: number }): void {
+    if (this.disposed || this.unloading || !ids.length || this.popouts.length >= editorPopoutLimits.maxWindows) return
+    const movingIds = [...new Set(ids)]
+    if (!this.allTextDocuments(movingIds)) return
+    const sourceWindowId = this.ownerOf(movingIds[0])
+    if (movingIds.some(docId => this.ownerOf(docId) !== sourceWindowId)) return
+    const sourcePane = this.paneFor(sourceWindowId)
     if (sourceWindowId) {
       const ownedCount = this.workbench.documents.getSnapshot().documents.filter(item => this.ownerOf(item.id) === sourceWindowId).length
       if (ownedCount <= movingIds.length) return
     }
-    const activeMoving = movingIds.includes(id) ? id : movingIds[0]
-    const bounds = this.popoutBounds(sourcePane, options.at)
+    const sourcePanel = sourcePane?.api.getPanel(movingIds[0])
+    const addsGroup = !sourcePanel || sourcePanel.group.panels.length > movingIds.length
+    if (addsGroup && this.totalGroupCount() >= editorGroupLimits.maxTotalGroups) {
+      this.workbench.commands.reportWarning(`The workbench shows at most ${editorGroupLimits.maxTotalGroups} editor groups across all windows.`)
+      return
+    }
+    const activeMoving = activeId && movingIds.includes(activeId) ? activeId : movingIds[0]
+    const doc = this.workbench.documents.get(activeMoving)
+    if (!doc) return
+    const scale = this.pageZoomFactor()
+    let bounds = at ? this.popoutBoundsAt(sourcePane, at) : this.popoutBounds(sourcePane)
     const windowId = crypto.randomUUID()
     const name = 'varia-editor-' + windowId
-    let child: Window | null = null
-    try { child = window.open('about:blank', name, `left=${bounds.x},top=${bounds.y},width=${bounds.width},height=${bounds.height}`) } catch { child = null }
+    const openAt = (rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }): Window | null => {
+      try { return window.open('about:blank', name, `left=${rect.x},top=${rect.y},width=${rect.width},height=${rect.height}`) } catch { return null }
+    }
+    let child = openAt(bounds)
+    if (!child && at) {
+      // A release near a display's top, bottom, right, or corner edge can fail main's grab-strip check: nudge onto that display before falling back.
+      const downDy = Math.ceil(24 / scale)
+      const upDy = Math.ceil((editorPopoutLimits.grabHeight + 24) / scale)
+      const leftDx = Math.ceil(editorPopoutLimits.grabWidth / scale)
+      const candidates = [
+        { ...bounds, y: clampCoordinate(bounds.y + downDy) },
+        { ...bounds, y: clampCoordinate(bounds.y - upDy) },
+        { ...bounds, x: clampCoordinate(bounds.x - leftDx) },
+        { ...bounds, x: clampCoordinate(bounds.x - leftDx), y: clampCoordinate(bounds.y + downDy) },
+        { ...bounds, x: clampCoordinate(bounds.x - leftDx), y: clampCoordinate(bounds.y - upDy) },
+        this.popoutBounds(sourcePane)
+      ]
+      for (const candidate of candidates) {
+        child = openAt(candidate)
+        if (child) { bounds = candidate; break }
+      }
+    }
     let prepared: PopoutDocument | undefined, attached: { dispose(): void } | undefined
     const status = new EditorStatusService(callback => nextFrame(callback))
     const initialTitle = `${doc.dirty ? '* ' : ''}${doc.name} — Varia SQL Manager`
@@ -1149,35 +1323,101 @@ export class EditorAreaController implements EditorGroupHost {
     this.followStatus()
   }
 
+  private placeIdsInPane(
+    targetPane: PaneRuntime,
+    ordered: readonly string[],
+    activeId: string | undefined,
+    drop?: { readonly group?: DockviewGroupPanel; readonly position?: Position; readonly edge?: boolean; readonly index?: number }
+  ): void {
+    const valid = ordered.filter(docId => !!this.workbench.documents.get(docId) && !targetPane.api.getPanel(docId))
+    if (!valid.length) {
+      if (activeId && targetPane.api.getPanel(activeId)) targetPane.api.getPanel(activeId)?.api.setActive()
+      return
+    }
+    let direction: 'above' | 'below' | 'left' | 'right' | 'within' =
+      drop?.position === 'top' ? 'above'
+        : drop?.position === 'bottom' ? 'below'
+          : drop?.position === 'left' ? 'left'
+            : drop?.position === 'right' ? 'right'
+              : 'within'
+    let landingGroup: DockviewGroupPanel | undefined
+    const checkGroupCap = (): boolean => {
+      if (targetPane.api.groups.length < editorGroupLimits.groups && this.totalGroupCount() < editorGroupLimits.maxTotalGroups) return true
+      this.workbench.commands.reportWarning(targetPane.api.groups.length >= editorGroupLimits.groups
+        ? `The query editor shows at most ${editorGroupLimits.groups} editor groups per window.`
+        : `The workbench shows at most ${editorGroupLimits.maxTotalGroups} editor groups across all windows.`)
+      return false
+    }
+    if (drop?.edge && direction !== 'within' && targetPane.api.groups.length > 0 && drop.position) {
+      if (checkGroupCap()) {
+        landingGroup = targetPane.api.addGroup({ direction: positionToDirection(drop.position) })
+        direction = 'within'
+      } else {
+        landingGroup = targetPane.api.activeGroup
+        direction = 'within'
+      }
+    } else if (drop?.group && targetPane.api.groups.includes(drop.group)) {
+      if (direction !== 'within' && !checkGroupCap()) direction = 'within'
+      landingGroup = drop.group
+    } else {
+      landingGroup = targetPane.api.activeGroup
+      direction = 'within'
+    }
+    const firstId = valid[0]
+    const firstDoc = this.workbench.documents.get(firstId)!
+    const firstPosition = landingGroup
+      ? { referenceGroup: landingGroup, direction, ...drop?.index !== undefined ? { index: drop.index } : {} }
+      : undefined
+    const firstPanel = targetPane.api.addPanel({ ...addOptions(firstId, firstDoc.name), ...firstPosition ? { position: firstPosition } : {}, inactive: firstId !== activeId })
+    this.guard(firstPanel)
+    const groupForRest = firstPanel.group
+    for (const docId of valid.slice(1)) {
+      const doc = this.workbench.documents.get(docId)!
+      const panel = targetPane.api.addPanel({ ...addOptions(docId, doc.name), position: { referenceGroup: groupForRest, direction: 'within' }, inactive: docId !== activeId })
+      this.guard(panel)
+    }
+    if (activeId && targetPane.api.getPanel(activeId)) targetPane.api.getPanel(activeId)?.api.setActive()
+    else firstPanel.api.setActive()
+  }
+
+  private moveIdsToPane(
+    ids: readonly string[],
+    activeId: string | undefined,
+    targetPane: PaneRuntime,
+    drop?: { readonly group?: DockviewGroupPanel; readonly position?: Position; readonly edge?: boolean; readonly index?: number }
+  ): void {
+    const validIds = [...new Set(ids)].filter(docId => !!this.workbench.documents.get(docId) && this.ownerOf(docId) !== targetPane.windowId)
+    if (!validIds.length) return
+    if (targetPane.windowId && !this.allTextDocuments(validIds)) return
+    const prevOwners = new Map<string, string | undefined>(validIds.map(docId => [docId, this.ownerOf(docId)]))
+    const sourceWindowIds = new Set<string | undefined>(prevOwners.values())
+    const active = activeId && validIds.includes(activeId) ? activeId : validIds[0]
+    for (const docId of validIds) this.workbench.documents.detachDocument(docId)
+    for (const docId of validIds) {
+      if (targetPane.windowId) this.owners.set(docId, targetPane.windowId)
+      else this.owners.delete(docId)
+    }
+    for (const docId of validIds) this.removeFromSourceWindow(prevOwners.get(docId), docId)
+    this.reconciling = true
+    try { this.placeIdsInPane(targetPane, validIds, active, drop) }
+    finally { this.reconciling = false }
+    for (const sourceWindowId of sourceWindowIds) {
+      if (sourceWindowId && sourceWindowId !== targetPane.windowId) this.closePopoutIfEmpty(sourceWindowId, validIds)
+    }
+    this.keepPinsFirst(targetPane)
+    this.publish(active)
+    this.workbench.documents.activate(active)
+    this.followStatus()
+    focusWindowOf(targetPane.root)
+    this.focusLater(targetPane.root.ownerDocument)
+  }
+
   private moveToMain(id: string, drop?: { readonly group?: string; readonly position?: 'center' | 'left' | 'right' | 'top' | 'bottom'; readonly index?: number }): void {
     const sourceWindowId = this.ownerOf(id)
     const mainPane = this.paneFor(undefined)
     if (!sourceWindowId || !mainPane) return
-    const doc = this.workbench.documents.get(id)
-    if (!doc) return
-    this.workbench.documents.detachDocument(id)
-    this.owners.delete(id)
-    this.removeFromSourceWindow(sourceWindowId, id)
-    this.reconciling = true
-    try {
-      const targetGroup = drop?.group ? mainPane.api.groups.find(g => g.id === parseWindowGroupId(drop.group!).localId) : undefined
-      let panel = mainPane.api.getPanel(id)
-      if (!panel) {
-        const position = targetGroup
-          ? { referenceGroup: targetGroup, direction: drop?.position === 'top' ? 'above' as const : drop?.position === 'bottom' ? 'below' as const : drop?.position === 'left' ? 'left' as const : drop?.position === 'right' ? 'right' as const : 'within' as const, ...drop?.index !== undefined ? { index: drop.index } : {} }
-          : mainPane.api.activeGroup ? { referenceGroup: mainPane.api.activeGroup, ...drop?.index !== undefined ? { index: drop.index } : {} } : undefined
-        panel = mainPane.api.addPanel({ ...addOptions(id, doc.name), ...position ? { position } : {} })
-        this.guard(panel)
-      }
-      panel.api.setActive()
-    } finally { this.reconciling = false }
-    this.closePopoutIfEmpty(sourceWindowId)
-    this.keepPinsFirst(mainPane)
-    this.publish(id)
-    this.workbench.documents.activate(id)
-    this.followStatus()
-    focusWindowOf(mainPane.root)
-    this.focusLater(mainPane.root.ownerDocument)
+    const targetGroup = drop?.group ? mainPane.api.groups.find(g => g.id === parseWindowGroupId(drop.group!).localId) : undefined
+    this.moveIdsToPane([id], id, mainPane, { group: targetGroup, position: drop?.position, index: drop?.index })
   }
 
   private moveToWindow(id: string, targetWindowId: string, drop?: { readonly group?: string; readonly position?: 'center' | 'left' | 'right' | 'top' | 'bottom'; readonly index?: number }): void {
@@ -1197,36 +1437,22 @@ export class EditorAreaController implements EditorGroupHost {
       }
       return
     }
+    const targetPane = this.paneFor(targetWindowId)
+    if (targetPane) {
+      const localGroup = drop?.group ? targetPane.api.groups.find(g => g.id === parseWindowGroupId(drop.group!).localId) : undefined
+      this.moveIdsToPane([id], id, targetPane, { group: localGroup, position: drop?.position, index: drop?.index })
+      return
+    }
     this.workbench.documents.detachDocument(id)
     this.owners.set(id, targetWindowId)
     this.removeFromSourceWindow(sourceWindowId, id)
-    const targetPane = this.paneFor(targetWindowId)
-    if (targetPane) {
-      this.reconciling = true
-      try {
-        const localGroup = drop?.group ? targetPane.api.groups.find(g => g.id === parseWindowGroupId(drop.group!).localId) : undefined
-        let panel = targetPane.api.getPanel(id)
-        if (!panel) {
-          const position = localGroup
-            ? { referenceGroup: localGroup, direction: drop?.position === 'top' ? 'above' as const : drop?.position === 'bottom' ? 'below' as const : drop?.position === 'left' ? 'left' as const : drop?.position === 'right' ? 'right' as const : 'within' as const, ...drop?.index !== undefined ? { index: drop.index } : {} }
-            : targetPane.api.activeGroup ? { referenceGroup: targetPane.api.activeGroup } : undefined
-          panel = targetPane.api.addPanel({ ...addOptions(id, doc.name), ...position ? { position } : {} })
-          this.guard(panel)
-        }
-        panel.api.setActive()
-      } finally { this.reconciling = false }
-      this.keepPinsFirst(targetPane)
-    } else if (targetRecord.pendingInit) {
+    if (targetRecord.pendingInit) {
       targetRecord.pendingInit = { documents: [...targetRecord.pendingInit.documents.filter(item => item !== id), id], active: id }
     }
     if (sourceWindowId) this.closePopoutIfEmpty(sourceWindowId)
     this.publish(id)
     this.workbench.documents.activate(id)
     this.followStatus()
-    if (targetPane) {
-      focusWindowOf(targetPane.root)
-      this.focusLater(targetPane.root.ownerDocument)
-    }
   }
 
   private removeFromSourceWindow(sourceWindowId: string | undefined, docId: string): void {
@@ -1247,14 +1473,15 @@ export class EditorAreaController implements EditorGroupHost {
     }
   }
 
-  private closePopoutIfEmpty(windowId: string): void {
+  private closePopoutIfEmpty(windowId: string, movedIds?: readonly string[]): void {
     const stillOwned = this.workbench.documents.getSnapshot().documents.some(doc => this.ownerOf(doc.id) === windowId)
-    if (!stillOwned) this.closePopoutRecord(windowId)
+    if (!stillOwned) this.closePopoutRecord(windowId, movedIds)
   }
 
   private closePopoutRecord(windowId: string, ownedIds?: readonly string[]): void {
     const record = this.popoutById(windowId)
     if (!record) return
+    if (documentDrag.endIf(windowId)) this.clearExternalDragGuides()
     const goToLine = this.workbench.editorDialogs.getSnapshot().goToLine
     if (goToLine && (
       ownedIds?.includes(goToLine.tabId)
@@ -1270,47 +1497,46 @@ export class EditorAreaController implements EditorGroupHost {
     this.emitPopouts()
   }
 
-  /** Docks every document in OS query popout `windowId` back into Main Window and closes that popout. */
-  moveWindowToMain(windowId: string): void {
+  /** Moves every document in OS query popout `windowId` into `targetPane` (Main Window or another popout) and closes `windowId`. */
+  private moveWindowToPane(
+    windowId: string,
+    targetPane: PaneRuntime,
+    drop?: { readonly group?: DockviewGroupPanel; readonly position?: Position; readonly edge?: boolean; readonly index?: number }
+  ): void {
     const record = this.popoutById(windowId)
-    const mainPane = this.paneFor(undefined)
-    if (!record || !mainPane) return
+    if (!record || targetPane.windowId === windowId) return
     const pane = this.paneFor(windowId)
-    let ordered: string[] = []
-    if (pane) {
-      try { ordered = groupsOf(pane.api.toJSON(), windowId).flatMap(group => group.documents) }
-      catch { ordered = [] }
-    } else {
-      ordered = [...record.pendingInit?.documents ?? []]
-    }
-    for (const [docId, owner] of this.owners) {
-      if (owner === windowId && !ordered.includes(docId)) ordered.push(docId)
-    }
+    const ordered = this.ownedIdsOf(windowId)
     let activeInWindow: string | undefined
     try { activeInWindow = pane?.api.activePanel?.id ?? record.pendingInit?.active ?? ordered[0] }
     catch { activeInWindow = record.pendingInit?.active ?? ordered[0] }
     for (const docId of ordered) {
       try { this.workbench.documents.detachDocument(docId) } catch { /* Closing window may already be torn down. */ }
     }
-    for (const docId of [...this.owners.keys()]) if (this.owners.get(docId) === windowId) this.owners.delete(docId)
-    this.closePopoutRecord(windowId, ordered)
-    // Add directly into Main Window so reconcile()/routeNewDocument() cannot route docking-back tabs into another popout.
+    for (const docId of [...this.owners.keys()]) {
+      if (this.owners.get(docId) !== windowId) continue
+      if (targetPane.windowId) this.owners.set(docId, targetPane.windowId)
+      else this.owners.delete(docId)
+    }
+    // Keep reconciling active across closePopoutRecord + placeIdsInPane so close callbacks cannot re-enter reconcile() and bypass drop placement.
     this.reconciling = true
     try {
-      for (const docId of ordered) {
-        const doc = this.workbench.documents.get(docId)
-        if (!doc || mainPane.api.getPanel(docId)) continue
-        this.addToPane(mainPane, docId, doc.name, docId !== activeInWindow)
-      }
-      if (activeInWindow && mainPane.api.getPanel(activeInWindow)) mainPane.api.getPanel(activeInWindow)?.api.setActive()
+      this.closePopoutRecord(windowId, ordered)
+      this.placeIdsInPane(targetPane, ordered, activeInWindow, drop)
     } finally { this.reconciling = false }
-    this.keepPinsFirst(mainPane)
-    const nextActive = activeInWindow && this.workbench.documents.get(activeInWindow) ? activeInWindow : undefined
+    this.keepPinsFirst(targetPane)
+    const nextActive = (activeInWindow && this.workbench.documents.get(activeInWindow) ? activeInWindow : undefined) ?? targetPane.api.activePanel?.id
     this.publish(nextActive)
     if (nextActive) this.workbench.documents.activate(nextActive)
     this.followStatus()
-    focusWindowOf(mainPane.root)
-    this.focusLater(mainPane.root.ownerDocument)
+    focusWindowOf(targetPane.root)
+    this.focusLater(targetPane.root.ownerDocument)
+  }
+
+  /** Docks every document in OS query popout `windowId` back into Main Window and closes that popout. */
+  moveWindowToMain(windowId: string): void {
+    const mainPane = this.paneFor(undefined)
+    if (mainPane) this.moveWindowToPane(windowId, mainPane)
   }
 
   moveAllToMain(): void {

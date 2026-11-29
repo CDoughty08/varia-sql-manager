@@ -158,7 +158,7 @@ Editor › Transact-SQL › IntelliSense › Enable error checking**.
 the query's metadata cache after schema changes, for its provider, connection and database (or BigQuery datasets). It
 preserves unsaved SQL, execution sessions, transactions and temporary tables. On SQL Server it calls `language.refresh`,
 which refreshes the database in the Search Objects index (via fingerprint + selective reload, or a full index build if
-unindexed), clears the renderer's `LookupCache`, and triggers fresh diagnostics against the updated index; on BigQuery it
+unindexed, on sessions that sign in again; see [Token age](object-search.md#reloading-a-sql-server-index)), clears the renderer's `LookupCache`, and triggers fresh diagnostics against the updated index; on BigQuery it
 clears the connection's `LookupCache` immediately and runs a scoped `explorer.index` refresh for the datasets referenced
 by the tab (or its default dataset and billing project). The status bar shows `SQL: Refreshing` (`IntelliSense
 refreshing`) and failures; changing the query's target, disconnecting or closing it discards an obsolete result.

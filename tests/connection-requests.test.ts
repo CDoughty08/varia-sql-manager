@@ -103,6 +103,36 @@ describe('remembered password requests', () => {
     await expect(prepare('connections.connect', empty, context, deps)).rejects.toThrow('revision is unavailable')
     await expect(prepare('connections.connect', empty, { ...context, remember: false }, deps)).rejects.toThrow('Invalid request')
   })
+  it.each([false, true])('updates only the target alias’s recency on explicit reconnect (known profile ID: %s)', async knownId => {
+    const { request, remembered, connections, savedPasswords, deps } = await setup()
+    const first = await remembered()
+    const { id: second } = await connections.saveEntry({ options: { ...empty, database: 'Other' }, saved: true })
+    await connections.save({ id: second, options: { ...empty, displayName: 'Saved label' }, favorite: true, autoReconnect: 'off' }, true)
+    const before = (await connections.load()).library.profiles
+    const credential = (await savedPasswords.reference(first, empty))!
+    const context = { ...backgroundTarget(deps, credential), selectedProfileId: knownId ? second : undefined, autoReconnect: 'on' }
+    const reconnect = (explicit: boolean) => request('connections.connect', { ...empty, displayName: knownId ? 'Explorer label' : 'Saved label' },
+      { ...context, ...explicit ? { recordRecent: true } : {} }, () => ({ ok: true, value: info() }))
+    expect((await reconnect(false)).settled.ok).toBe(true)
+    expect((await connections.load()).library.profiles).toEqual(before)
+    expect((await reconnect(true)).settled).toMatchObject({ ok: true, value: { authentication: { credential } } })
+    const after = (await connections.load()).library.profiles
+    expect(after[0]).toEqual(before[0])
+    expect(after[1].lastConnected! > before[1].lastConnected!).toBe(true)
+    expect(after[1]).toEqual({ ...before[1], lastConnected: after[1].lastConnected })
+    expect(await savedPasswords.reference(first, empty)).toEqual(credential)
+  })
+  it('uses the Explorer startup preference when reconnect recreates a missing SQL Server history entry', async () => {
+    const { request, connections, deps } = await setup()
+    const targetId = randomUUID(), integrated: ConnectionOptions = { ...empty, authentication: 'windows', username: undefined }
+    const expectedPrincipal = { provider: 'sqlserver', authentication: 'windows', id: stablePrincipal } as const
+    deps.authentication.restore({ version: 1, targets: [{ id: targetId, options: connectionTargetOptions(integrated), details: { autoReconnect: 'off' },
+      inExplorer: true, resumeWanted: false, expectedPrincipal }] })
+    const { settled } = await request('connections.connect', integrated, { targetId, expectedPrincipal, mode: 'background', recordRecent: true, autoReconnect: 'off' },
+      () => ({ ok: true, value: info() }))
+    expect(settled.ok).toBe(true)
+    expect((await connections.load()).library.profiles).toEqual([expect.objectContaining({ autoReconnect: 'off', lastConnected: expect.any(String) })])
+  })
   it('gates background requests sharing a saved binding and blocks the next one after actual rejection', async () => {
     const { remembered, savedPasswords, deps } = await setup()
     const id = await remembered()

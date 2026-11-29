@@ -1,3 +1,4 @@
+import type { WindowRect } from '../shared/contracts'
 import { anyPopoutWindowName, dialogLimits, dialogWindowKind, dialogWindowKinds, editorPopoutLimits, editorPopoutWindowName, popoutLimits, popoutWindowName, type DialogWindowKind } from '../shared/popouts'
 import { windowControls } from '../shared/theme/metrics'
 import type { NativeThemeLike } from './appearance'
@@ -79,6 +80,10 @@ export interface PopoutWindow<W = unknown> {
   isDestroyed(): boolean
   isFocused(): boolean
   isMinimized(): boolean
+  isMaximized?(): boolean
+  isVisible?(): boolean
+  getBounds?(): Bounds
+  getContentBounds?(): Bounds
   /** Shows (restores) the window without activating it. */
   showInactive(): void
   /** Restores a minimized window; macOS and some Linux window managers do it only this way, which may activate it. */
@@ -90,7 +95,7 @@ export interface PopoutWindow<W = unknown> {
   setAutoHideMenuBar(hide: boolean): void
   /** A dialog window stays above the main window and goes with it (BrowserWindow has both; test fakes may leave them out). */
   setParentWindow?(parent: W | null): void
-  on(event: 'closed' | 'focus', listener: () => void): void
+  on(event: 'closed' | 'focus' | 'restore' | 'show', listener: () => void): void
   once(event: 'focus', listener: () => void): void
   removeListener(event: 'focus', listener: () => void): void
   readonly webContents: {
@@ -125,7 +130,7 @@ const teardownMs = 500
 type TrackedWindowKind = 'panel' | 'editor' | 'dialog'
 
 export class PopoutWindows<W extends PopoutWindow<W>> {
-  private readonly windows = new Map<number, { window: W; activation: UserActivation; focusSeq: number; kind: TrackedWindowKind; name?: string; dialog?: DialogWindowKind }>()
+  private readonly windows = new Map<number, { window: W; activation: UserActivation; focusSeq: number; zSeq: number; kind: TrackedWindowKind; name?: string; dialog?: DialogWindowKind }>()
   /** When each allowed panel popout that Electron has not created yet was allowed: they count against the panel limit. */
   private panelPending: number[] = []
   /** When each allowed OS query popout that Electron has not created yet was allowed: they count against the editor limit. */
@@ -228,9 +233,12 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     } else {
       this.panelPending.shift()
     }
-    const tracked = { window, activation, focusSeq: window.isFocused() ? nextActivationSequence() : 0, kind, ...name !== undefined && (anyPopoutWindowName(name) || dialog) ? { name } : {}, ...dialog ? { dialog } : {} }
+    const seq = nextActivationSequence()
+    const tracked = { window, activation, focusSeq: window.isFocused() ? seq : 0, zSeq: seq, kind, ...name !== undefined && (anyPopoutWindowName(name) || dialog) ? { name } : {}, ...dialog ? { dialog } : {} }
     this.windows.set(window.id, tracked)
-    window.on('focus', () => { tracked.focusSeq = nextActivationSequence() })
+    window.on('focus', () => { tracked.focusSeq = nextActivationSequence(); tracked.zSeq = tracked.focusSeq })
+    window.on('restore', () => { tracked.zSeq = nextActivationSequence() })
+    window.on('show', () => { tracked.zSeq = nextActivationSequence() })
     if (dialog) { const parent = this.options.parent?.(); if (parent && !parent.isDestroyed()) window.setParentWindow?.(parent) }
     const contents = window.webContents
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -284,14 +292,52 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     if (window.isMinimized()) {
       window.restore()
       if (refocus) {
-        const back = () => { clearTimeout(timer); if (!window.isDestroyed()) { refocus(); window.moveTop() } }
+        const back = () => { clearTimeout(timer); if (!window.isDestroyed()) { refocus(); window.moveTop(); item.zSeq = nextActivationSequence() } }
         const timer = setTimeout(() => { if (!window.isDestroyed()) window.removeListener('focus', back) }, restoreFocusMs)
         window.once('focus', back)
         refocus()
       }
     }
     window.moveTop()
+    item.zSeq = nextActivationSequence()
     return true
+  }
+  /**
+   * Visible, non-minimized Varia windows (Main Window + tracked popouts/dialogs) in top-to-bottom MRU z-order, with
+   * authoritative Electron DIP bounds and zoom factors for cross-window drag & drop.
+   */
+  windowRects(main?: { readonly window: W; readonly zSeq: number }, options?: { readonly includeHidden?: boolean }): WindowRect[] {
+    const includeHidden = options?.includeHidden === true
+    const entries: { readonly rect: WindowRect; readonly rank: number; readonly zSeq: number; readonly focused: boolean }[] = []
+    let mainRank = -1
+    const normalizeBounds = (window: W, rawBounds: Bounds, contentBounds: Bounds): Bounds => {
+      // On Windows, BrowserWindow.getBounds() includes ~7-8 px invisible DWM resize borders on left/right/bottom
+      // (and an 8 px top overhang when maximized); strip those while keeping any visible OS titlebar above contentBounds.y.
+      if (this.options.platform !== 'win32') return rawBounds
+      const invisibleLeft = Math.max(0, contentBounds.x - rawBounds.x)
+      const rawTop = window.isMaximized?.() ? rawBounds.y + invisibleLeft : rawBounds.y
+      const top = Math.min(rawTop, contentBounds.y)
+      return { x: contentBounds.x, y: top, width: contentBounds.width, height: contentBounds.y + contentBounds.height - top }
+    }
+    const push = (name: string, window: W, zSeq: number, isDialog: boolean) => {
+      if (window.isDestroyed() || window.isMinimized()) return
+      if (!includeHidden && window.isVisible && !window.isVisible()) return
+      if (typeof window.getContentBounds !== 'function') return
+      const contentBounds = window.getContentBounds()
+      const rawBounds = typeof window.getBounds === 'function' ? window.getBounds() : contentBounds
+      const bounds = normalizeBounds(window, rawBounds, contentBounds)
+      const factor = zoomFactor(window.webContents.getZoomLevel())
+      // Dialogs use setParentWindow(main) and always stay stacked above main even after main is focused.
+      const rank = isDialog && mainRank >= 0 ? Math.max(zSeq, mainRank + 0.5) : zSeq
+      if (name === 'main') mainRank = rank
+      entries.push({ rect: { name, contentBounds, bounds, zoomFactor: factor }, rank, zSeq, focused: window.isFocused() })
+    }
+    if (main) push('main', main.window, main.zSeq, false)
+    for (const item of this.windows.values()) {
+      if (item.name) push(item.name, item.window, item.zSeq, item.kind === 'dialog')
+    }
+    entries.sort((a, b) => (b.rank - a.rank) || ((b.focused ? 1 : 0) - (a.focused ? 1 : 0)) || (b.zSeq - a.zSeq))
+    return entries.map(entry => entry.rect)
   }
   /**
    * Runs `work` now, or once no child window has closed within `teardownMs`; held work is replaced by newer work. Chromium

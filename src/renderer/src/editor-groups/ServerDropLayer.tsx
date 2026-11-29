@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import type { ProviderId } from '../../../shared/providers'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { isElement } from '../core/focus'
+import { focusWindowOf, isElement } from '../core/focus'
 import type { Disposable } from '../core/types'
 import { isBigQueryConnection } from '../services/connection-availability'
 import Icon from '../Icon'
@@ -53,17 +53,19 @@ export interface ServerDropBindings {
  * name): over a query's tab or editor the drop moves (or adds to) the query; with the insert modifier over the editor it
  * passes through, and Monaco with bindExplorerDrop inserts the name. Over a strip's empty space it opens a new query.
  */
-export function bindServerDrop(root: HTMLElement, service: ServerDropService, bindings: ServerDropBindings): Disposable {
+export function bindServerDrop(root: HTMLElement, service: ServerDropService, bindings: ServerDropBindings, windowId = 'main'): Disposable {
   const carried = (event: DragEvent): ServerDrag | undefined => event.dataTransfer && Array.from(event.dataTransfer.types).includes(explorerTargetDragType) ? service.drag : undefined
   const resolve = (event: DragEvent): (DropHover & { element: HTMLElement }) | undefined => {
     const at = placeOf(root, event.target)
     if (!at) return undefined
     const verdict: DropVerdict = at.place === 'strip' ? service.stripVerdict() : service.verdict(at.tabId, undefined, at.dialect)
-    return { place: at.place, tabId: at.tabId, ...at.dialect ? { dialect: at.dialect } : {}, verdict, insert: at.place === 'editor' && bindings.insertHeld(event), rect: rectOf(at.element), ownerDocument: root.ownerDocument, element: at.element }
+    return { place: at.place, tabId: at.tabId, ...at.dialect ? { dialect: at.dialect } : {}, verdict, insert: at.place === 'editor' && bindings.insertHeld(event), rect: rectOf(at.element), windowId, ownerDocument: root.ownerDocument, element: at.element }
   }
   const clearOwnHover = () => {
     const active = service.getSnapshot().hover
-    if (!active?.ownerDocument || active.ownerDocument === root.ownerDocument) service.hover(undefined)
+    const matchesWindow = !active?.windowId || active.windowId === windowId
+    const matchesDoc = !active?.ownerDocument || active.ownerDocument === root.ownerDocument
+    if (matchesWindow && matchesDoc) service.hover(undefined)
   }
   const over = (event: DragEvent) => {
     if (!carried(event)) return
@@ -95,7 +97,8 @@ export function bindServerDrop(root: HTMLElement, service: ServerDropService, bi
       return
     }
     const plate = at.place === 'editor' ? root.ownerDocument.querySelector('.server-drop-plate') : null
-    service.moveQuery(at.tabId!, plate ? rectOf(plate) : pointRect(event), drag, at.dialect).catch(bindings.reportError)
+    focusWindowOf(root)
+    service.moveQuery(at.tabId!, plate ? rectOf(plate) : pointRect(event), drag, at.dialect, windowId).catch(bindings.reportError)
   }
   root.addEventListener('dragover', over, true)
   root.addEventListener('dragleave', leave, true)
@@ -200,6 +203,7 @@ function DropCard({ hover, drag, mode }: { hover: DropHover; drag: ServerDrag; m
 /** The chip that flies from the drop point into the tab; then the tab plays its swap. */
 function Landing({ landing, root, service }: { landing: DropLanding; root: HTMLElement; service: ServerDropService }) {
   const chip = useRef<HTMLDivElement>(null)
+  const activeEffect = useRef(false)
   const tabOf = () => root.querySelector(`[data-tab-id="${CSS.escape(landing.tabId)}"]`)?.closest<HTMLElement>('.dv-tab') ?? undefined
   useLayoutEffect(() => {
     const element = chip.current, tab = tabOf()
@@ -219,26 +223,47 @@ function Landing({ landing, root, service }: { landing: DropLanding; root: HTMLE
     if (!landing.arrived) return
     const tab = tabOf()
     if (!tab || reducedMotion(root.ownerDocument)) { service.finishLanding(landing.seq); return }
+    activeEffect.current = true
     tab.dataset.serverLanding = ''
+    let finished = false
+    const finish = () => {
+      if (finished) return
+      finished = true
+      clearTimeout(safetyTimer)
+      service.finishLanding(landing.seq)
+    }
+    // Bounded fallback if the tab is detached/closed mid-wash so animationend never fires.
+    const safetyTimer = setTimeout(finish, 2000)
     // The swap's last animation (the wash) ends the landing.
-    const ended = (event: AnimationEvent) => { if (event.animationName === 'server-drop-wash') service.finishLanding(landing.seq) }
+    const ended = (event: AnimationEvent) => { if (event.animationName === 'server-drop-wash') finish() }
     tab.addEventListener('animationend', ended)
-    return () => { tab.removeEventListener('animationend', ended); delete tab.dataset.serverLanding }
+    return () => {
+      activeEffect.current = false
+      clearTimeout(safetyTimer)
+      tab.removeEventListener('animationend', ended)
+      delete tab.dataset.serverLanding
+      // Defer cleanup fallback by a microtask so React StrictMode's synchronous unmount+remount restores activeEffect.current.
+      queueMicrotask(() => { if (!activeEffect.current && !finished) service.finishLanding(landing.seq) })
+    }
   }, [landing.seq, landing.arrived])
   const { left, top, width, height } = landing.from
   return <div ref={chip} className="server-drop-chip" aria-hidden="true" style={{ left: left + width / 2, top: top + height / 2 }}><Icon name="server" />{landing.label}</div>
 }
 
 /** The editor area's drop layer. */
-export default function ServerDropLayer({ root }: { root: HTMLElement | null }) {
-  const { serverDrop, documents } = useWorkbench()
+export default function ServerDropLayer({ root, windowId }: { root: HTMLElement | null; windowId?: string }) {
+  const { serverDrop, documents, editorGroups } = useWorkbench()
   const { drag, hover, landing } = useServiceSnapshot(serverDrop)
-  const ownHover = hover && (!hover.ownerDocument || hover.ownerDocument === root?.ownerDocument) ? hover : undefined
-  const ownsLanding = !!(landing && root?.querySelector(`[data-tab-id="${CSS.escape(landing.tabId)}"]`))
+  const ownWindowId = windowId ?? 'main'
+  const ownHover = hover && (hover.windowId ? hover.windowId === ownWindowId : (!hover.ownerDocument || hover.ownerDocument === root?.ownerDocument)) ? hover : undefined
+  const ownsLanding = !!(landing && (!landing.windowId || landing.windowId === ownWindowId) && root?.querySelector(`[data-tab-id="${CSS.escape(landing.tabId)}"]`))
   useTabMarks(root, !!drag, drag ? ownHover : undefined)
   useEffect(() => {
-    if (landing?.arrived && root?.ownerDocument === document && !documents.get(landing.tabId)) serverDrop.finishLanding(landing.seq)
-  }, [landing?.seq, landing?.arrived, landing?.tabId, root, documents, serverDrop])
+    if (!landing?.arrived) return
+    if (landing.windowId === ownWindowId && !ownsLanding) serverDrop.finishLanding(landing.seq)
+    else if (!windowId && landing.windowId && landing.windowId !== 'main' && editorGroups?.windowOf && editorGroups.windowOf(landing.tabId) !== landing.windowId) serverDrop.finishLanding(landing.seq)
+    else if (!landing.windowId && root?.ownerDocument === document && !documents.get(landing.tabId)) serverDrop.finishLanding(landing.seq)
+  }, [landing?.seq, landing?.arrived, landing?.tabId, landing?.windowId, windowId, ownWindowId, ownsLanding, root, documents, editorGroups, serverDrop])
   if (!root || !root.ownerDocument.body) return null
   const show = drag && ownHover && !ownHover.insert ? ownHover : undefined
   const isMultiInsert = !!(ownHover?.insert && ownHover.tabId && documents.get(ownHover.tabId)?.multiMode)
