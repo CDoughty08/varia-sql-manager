@@ -26,6 +26,7 @@ internal static class FreshnessChecks
         SqlDue(check);
         ServerDue(check);
         await Registered(check);
+        await Refreshes(check);
         await Arguments(check);
         await BigQueryDue(check);
         await DetailsRead(check);
@@ -212,6 +213,41 @@ internal static class FreshnessChecks
             await Release.Task.WaitAsync(token);
             throw new InvalidOperationException("No server in the offline checks.");
         }
+    }
+
+    /// <summary>A host that records which index pools a check clears, and whose connections then fail to open.</summary>
+    private sealed class ClearingHost(int edition) : IObjectSearchHost
+    {
+        public readonly List<string> Cleared = [];
+        public ServerProfile Profile(string connectionId) => new(17, null, edition, null, false, true, true, 16);
+        public Microsoft.Data.SqlClient.SqlConnection Connection(string connectionId, string? database) => new();
+        public Task OpenAsync(Microsoft.Data.SqlClient.SqlConnection connection, CancellationToken token) => throw new InvalidOperationException("No server in the offline checks.");
+        public void ClearSearchPools(string connectionId, string? database) => Cleared.Add(database ?? "*");
+    }
+
+    /// <summary>K8: an explicit refresh (a database's, or the whole connection's) clears the index's pools before it reads, so its
+    /// sessions sign in again with the login's token as it is now; a check of what was marked stale alone does not.</summary>
+    private static async Task Refreshes(Action<bool, string> check)
+    {
+        async Task<List<string>> Cleared(int edition, ObjectIndexArgs args, bool mark = false)
+        {
+            var host = new ClearingHost(edition);
+            using var search = new ObjectSearchService(host);
+            search.Held(args.ConnectionId).Put(Read("Sales"));
+            if (mark) search.MarkSqlStale(args.ConnectionId, "Sales");
+            try { await search.IndexAsync(args, CancellationToken.None); }
+            catch (InvalidOperationException) { }
+            return host.Cleared;
+        }
+        var id = Guid.NewGuid().ToString();
+        var one = await Cleared(3, new(id, Guid.NewGuid().ToString(), Stale: true, Database: "Sales"));
+        var all = await Cleared(3, new(id, Guid.NewGuid().ToString(), Stale: true, CheckAll: true));
+        var cloud = await Cleared(5, new(id, Guid.NewGuid().ToString(), Stale: true, Database: "Sales"));
+        var cloudAll = await Cleared(5, new(id, Guid.NewGuid().ToString(), Stale: true, CheckAll: true));
+        var marked = await Cleared(3, new(id, Guid.NewGuid().ToString(), Stale: true), mark: true);
+        check(one is ["*"] && all is ["*"] && cloud is ["Sales"] && cloudAll is ["*"] && marked.Count == 0,
+            "an explicit refresh clears the index's pools first (on Azure SQL Database only the refreshed database's), and a check of marks alone clears none ("
+            + string.Join(",", one) + "; " + string.Join(",", all) + "; " + string.Join(",", cloud) + "; " + string.Join(",", cloudAll) + "; " + string.Join(",", marked) + ")");
     }
 
     private static async Task Registered(Action<bool, string> check)

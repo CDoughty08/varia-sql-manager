@@ -1251,6 +1251,25 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// catalog (contained-database users), and is cleared with the connection's other pools on disconnect.</summary>
     SqlConnection IExplorerHost.Connection(string connectionId, string? database) => PoolConnection(connectionId, database, ExplorerPool);
     private const string ExplorerPool = " - Object Explorer", ScriptingPool = " - Scripting", SearchPool = " - Object Search";
+    /// <summary>The object index's pooled sessions' lifetime (Load Balance Timeout, K8).</summary>
+    internal const int SearchPoolLifetimeSeconds = 900;
+
+    /// <summary>Clears the connection's object index pools (K8): an explicit refresh, or a fingerprint whose permissions changed, then
+    /// reads on sessions that sign in again, with the login's token as it is now. Busy sessions are discarded when they return. With
+    /// <paramref name="database"/> (Azure SQL Database's pools, one per database) only that database's.</summary>
+    void IObjectSearchHost.ClearSearchPools(string connectionId, string? database)
+    {
+        if (!pools.TryGetValue(connectionId, out var used)) return;
+        foreach (var pooled in used.Keys)
+        {
+            var builder = new SqlConnectionStringBuilder(pooled);
+            if (!builder.ApplicationName.EndsWith(SearchPool, StringComparison.Ordinal)) continue;
+            if (database is not null && !string.Equals(builder.InitialCatalog, database, StringComparison.OrdinalIgnoreCase)) continue;
+            using var connection = new SqlConnection(pooled);
+            if (entraPools.TryGetValue(connectionId, out var authentication)) authentication.Configure(connection);
+            SqlConnection.ClearPool(connection);
+        }
+    }
 
     ServerProfile IObjectSearchHost.Profile(string connectionId) => Profile(connectionId);
     /// <summary>The object index's own pool, so its reads never wait behind (or hold) Object Explorer's, under its own program name.</summary>
@@ -1302,6 +1321,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         var builder = new SqlConnectionStringBuilder(connectionString) { Pooling = true, CommandTimeout = 30 };
         if (!reconnect) builder.ConnectRetryCount = 0;
         builder.ApplicationName = Program(builder.ApplicationName, suffix);
+        // The index's sessions live at most 15 minutes (K8): a pooled session keeps the security token it signed in with, so a
+        // group or role membership change reaches the index's reads within that, or at once on an explicit refresh (ClearSearchPools).
+        if (suffix == SearchPool) builder.LoadBalanceTimeout = SearchPoolLifetimeSeconds;
         // Server scope (no database) keeps the connection's own database, which a contained user signs in to, until an action
         // freed that database (critic A5).
         if ((database ?? ServerScopeDatabase(connectionId)) is { } catalog) builder.InitialCatalog = catalog;

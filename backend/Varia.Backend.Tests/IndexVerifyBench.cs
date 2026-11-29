@@ -31,7 +31,6 @@ internal static class IndexVerifyBench
         var committed = ObjectSearchSql.Prologue + ObjectSearchSql.Committed;
         var cases = new (string Name, string Sql, string? Ids)[]
         {
-            ("fingerprint (today: 32-bit halves, BINARY_CHECKSUM statistics)", committed + ObjectSearchSql.Fingerprint(render), null),
             ("fingerprint (K6-K8: 8-byte hashes, owners, property, permissions)", committed + ObjectSearchSql.Fingerprint(render, serverScope: true), null),
             ("verify whole, counts", committed + ObjectSearchSql.Verify(render, true, true, only: false, lengths: false), null),
             ("verify whole, counts and lengths", committed + ObjectSearchSql.Verify(render, true, true, only: false, lengths: true), null),
@@ -39,10 +38,8 @@ internal static class IndexVerifyBench
             ("fingerprint + verify whole, counts and lengths", committed + ObjectSearchSql.Fingerprint(render, serverScope: true) + ObjectSearchSql.Verify(render, true, true, only: false, lengths: true), null),
             ("verify 100 ids, counts and lengths", committed + ObjectSearchSql.Verify(render, true, true, only: true, lengths: true), Ids(100)),
             ("verify 1000 ids, counts and lengths", committed + ObjectSearchSql.Verify(render, true, true, only: true, lengths: true), Ids(1000)),
-            ("listing (today: BINARY_CHECKSUM)", ObjectSearchSql.Prologue + ObjectSearchSql.Listing, null),
-            ("listing (K7: HASHBYTES once per row)", ObjectSearchSql.Prologue + ObjectSearchSql.HashedListing, null),
-            ("resource fingerprint (today: CHECKSUM_AGG)", ObjectSearchSql.Prologue + ObjectSearchSql.ResourceFingerprint, null),
-            ("resource fingerprint (K6: summed hashes)", ObjectSearchSql.Prologue + ObjectSearchSql.HashedResourceFingerprint, null),
+            ("listing (K7: HASHBYTES once per row)", ObjectSearchSql.Prologue + ObjectSearchSql.Listing, null),
+            ("resource fingerprint (K6: summed hashes)", ObjectSearchSql.Prologue + ObjectSearchSql.ResourceFingerprint, null),
         };
         Console.WriteLine("Index verify bench: " + database + ", " + runs + " runs each (first, then median of all)");
         foreach (var (name, sql, list) in cases)

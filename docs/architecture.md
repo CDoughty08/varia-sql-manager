@@ -686,7 +686,12 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   turned on again), `IndexStore.Opened` has `ObjectSearchService.SaveHeld` announce what every index holds, so a read held
   before main configured the store is not lost until its next build. What a builder will later compare with its source goes in
   `DatabaseIndex.Sync` (BigQuery's `BigQuerySync`; SQL Server's `SqlSync`, its fingerprint, empty when none was taken), which a listing
-  of saved units reads from the headers alone. A BigQuery connection's first full build loads its principal's saved units
+  of saved units reads from the headers alone. A SQL Server read keeps its fingerprint only when `HoldVerifiedAsync`'s
+  post-read check matches: `ObjectSearchSql.Verify` counts with the batch's own `FROM` and `WHERE` (shared helpers, held
+  by the lint), against the raw rows `DatabaseReader.Counts` saw before any filtering and its objects' summed hashes
+  (`ObjectSums`). Any change to what the batch reads raises `SqlSync.Version` (`BatchShape` pins it). The index's
+  `SearchPool` sessions live 15 minutes, since a session's token is fixed at sign-in, and an explicit refresh or a
+  permissions mismatch clears them first (`IObjectSearchHost.ClearSearchPools`). A BigQuery connection's first full build loads its principal's saved units
   (`ObjectSearchService.LoadSaved`) before any call, each through `IndexStore.Load` (charged as a read, under BigQuery's
   floors) and held only while `IndexStore.Settled` and the connection's own marks say nothing made it stale (no queued
   save or deletion of it, no DDL mark since it was listed); its listings then compare with each unit's facts and the

@@ -24,6 +24,10 @@ internal sealed partial class ObjectSearchService
 
     private sealed partial class State
     {
+        /// <summary>The connection's id, which its index pools are cleared by (K8), and whether its server's own objects are read in
+        /// master, where the fingerprint hashes the login's server permissions too (set by every build and check).</summary>
+        public string Connection = "";
+        public bool InMaster;
         /// <summary>SQL Server databases DDL from one of Varia's query tabs, object actions or Table Designer may have changed, by name
         /// (<see cref="ServerScope"/> for the server's own objects), each with its mark (under Gate): the next check reads them.</summary>
         public readonly Dictionary<string, long> SqlStale = new(StringComparer.Ordinal);
@@ -204,6 +208,11 @@ internal sealed partial class ObjectSearchService
             }
             if (targets.Count == 0) return Early();
             seen = state.StaleMarks;
+            // An explicit refresh (a database's, or every one's) reads on sessions that sign in again (K8), so a membership change
+            // the pooled sessions' tokens predate is seen at once.
+            // On Azure SQL Database (a pool per database) a database's refresh clears only its own.
+            if (args.Database is { } refreshed) host.ClearSearchPools(args.ConnectionId, perDatabase ? refreshed : null);
+            else if (args.CheckAll == true) host.ClearSearchPools(args.ConnectionId, null);
             definitions = state.Definitions;
             try { state.Build?.Cancel(); } catch (ObjectDisposedException) { }
             state.Build = source;
@@ -334,7 +343,8 @@ internal sealed partial class ObjectSearchService
             else Interlocked.Increment(ref checkWhole);
             CheckOutcome?.Invoke(database, outcome);
             if (outcome == "failed") return new(null, Unchecked: true);
-            if (outcome != "whole") return new(null);
+            // A permissions change reads the database whole, as "whole" does, on the pools it cleared.
+            if (outcome is not ("whole" or "permissions")) return new(null);
         }
         else
         {
@@ -356,15 +366,21 @@ internal sealed partial class ObjectSearchService
     {
         var saved = SqlSync.From(held.Sync.Span)!.Value;
         SqlFingerprint? fingerprint;
-        try { fingerprint = await FingerprintAsync(connection, database, render, perDatabase, token); }
+        try { fingerprint = await FingerprintAsync(connection, database, render, state.InMaster, perDatabase, token); }
         catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException && !stop.IsCancellationRequested) { return "failed"; }
         if (fingerprint is not { } now) return "whole";
         var current = now.Sync(definitions, children);
         if (!current.SameDatabase(saved)) return "whole";
+        // The login sees other objects now (K8): its pools are cleared, so the whole read that follows signs in again.
+        if (!current.SamePermissions(saved))
+        {
+            host.ClearSearchPools(state.Connection, perDatabase ? database : null);
+            return "permissions";
+        }
         if (current.Unchanged(saved))
             // Definitions left out for memory come back once there is room for them, as a reload does.
             return held.LeftOut > 0 && budget.Free >= Limits.NamesReserveBytes + held.Bytes ? "whole" : "kept";
-        if (!now.Selective || held.LeftOut > 0 || held.Extra.IsEmpty || SqlListing.From(held.Extra.Span, held.Table.Count) is not { } listing) return "whole";
+        if (!now.Selective || saved.PartsLeftOut || held.LeftOut > 0 || held.Extra.IsEmpty || SqlListing.From(held.Extra.Span, held.Table.Count) is not { } listing) return "whole";
         DatabaseReader? reader = null;
         DatabaseIndex? kept = null;
         using var selective = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -372,18 +388,19 @@ internal sealed partial class ObjectSearchService
         try
         {
             var rows = await ListingAsync(connection, database, perDatabase, selective.Token);
-            var plan = SqlReloadPlan.Of(listing, rows);
+            var plan = await WidenAsync(connection, database, render, perDatabase, SqlReloadPlan.Of(listing, rows), listing, held.Table, rows, selective.Token);
             if (!plan.Worth(rows.Count)) return "whole";
             reader = new DatabaseReader(database, Limits, pool, held);
             if (!reader.Seed(held, listing, plan.Keeps)) return "whole";
             await using var command = connection.CreateCommand();
             command.CommandTimeout = 0;
-            InDatabase(command, database, perDatabase, ObjectSearchSql.Batch(render, definitions, children, only: true),
-                "[" + string.Join(",", plan.Reread.Order().Select(id => id.ToString(CultureInfo.InvariantCulture))) + "]");
+            var ids = Ids(plan.Reread);
+            if (BeforeRead is { } before) await before(database);
+            InDatabase(command, database, perDatabase, ObjectSearchSql.Batch(render, definitions, children, only: true), ids);
             var merged = await ReadBatchAsync(command, rows => reader.ReadAsync(rows, definitions, selective.Token, children), read => kept = read, selective.Token);
             if (merged is null) return "whole";
             kept = null;
-            await HoldVerifiedAsync(connection, database, render, perDatabase, now, merged, reader.Listing, definitions, children, Holding(state.Index, children), stop);
+            await HoldVerifiedAsync(connection, state, database, render, perDatabase, now, merged, reader, definitions, children, ids, Holding(state.Index, children), stop);
             return "reread";
         }
         catch (Exception error) when (error is SqlException or InvalidOperationException or OperationCanceledException && !stop.IsCancellationRequested)

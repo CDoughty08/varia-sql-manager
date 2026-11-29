@@ -7,64 +7,137 @@ namespace Varia.Backend.Search;
 /// <summary>
 /// What a SQL Server database's file says beside its unit (<see cref="DatabaseIndex.Sync"/>): the fingerprint
 /// (<see cref="ObjectSearchSql.Fingerprint"/>) taken before the read whose content the file holds, and how that read was made.
-/// A later fingerprint whose identity differs means another database (re-created, restored over, or another server's of the
-/// same name): read whole. One whose identity matches but whose digest differs means something changed: compare the listings
-/// (<see cref="SqlListing"/>) and read only what changed. Equal means the saved read still stands. Empty or unparseable bytes
-/// (a file saved before fingerprints, or by another version) say nothing: read whole.
-/// <code>u8 1 | u8 flags (1 definitions, 2 children) | i32 database_id | i64 create_date ticks | 16 bytes broker GUID | i32 collation checksum | 16 bytes digest</code>
+/// A later fingerprint whose identity differs means another database (re-created, restored over, another server's of the same
+/// name, or its containment changed, which fixes its catalog collation): read whole. One whose login permissions differ means the
+/// login now sees other objects (K8): read whole. One whose identity matches but whose digest differs means something changed:
+/// compare the listings (<see cref="SqlListing"/>) and read only what changed, unless the read left parts out (children for memory,
+/// or definitions below the names' reserve), which is read whole. Equal means the saved read still stands. Empty or unparseable
+/// bytes (a file saved before fingerprints, or by another version) say nothing: read whole.
+/// <code>u8 2 | u8 flags (1 definitions, 2 children, 4 parts left out) | i32 database_id | i64 create_date ticks | 16 bytes broker GUID
+/// | i32 collation checksum | u8 containment | 16 bytes digest | 16 bytes permissions digest</code>
 /// </summary>
-internal readonly record struct SqlSync(bool Definitions, bool Children, int DatabaseId, long Created, Guid Broker, int Collation, byte[] Digest)
+internal readonly record struct SqlSync(bool Definitions, bool Children, int DatabaseId, long Created, Guid Broker, int Collation, byte[] Digest, byte Containment = 0, byte[]? Permissions = null,
+    bool PartsLeftOut = false)
 {
-    public const byte Version = 1;
+    /// <summary>2: K6–K12's hashes, identity, permissions and post-read check (version 1's files are read whole once).</summary>
+    public const byte Version = 2;
     /// <summary>What <see cref="ObjectSearchSql.Batch"/> read when <see cref="Version"/> was last set (the first hex digits of its
     /// SHA-256, pinned by a check): a change to what the batch indexes must raise the version too, or an unchanged fingerprint
     /// would keep files read the old way.</summary>
-    public const string BatchShape = "6F660146F59A7C18";
-    public const int Bytes = 50;
+    public const string BatchShape = "9D89AF9D48F43F56";
+    public const int Bytes = 67;
     public const int DigestBytes = 16;
 
-    /// <summary>Whether <paramref name="other"/> is the same database (identity), whatever changed in it.</summary>
-    public bool SameDatabase(SqlSync other) => DatabaseId == other.DatabaseId && Created == other.Created && Broker == other.Broker && Collation == other.Collation;
+    private byte[] PermissionBytes => Permissions ?? new byte[DigestBytes];
 
-    /// <summary>Whether <paramref name="other"/> is the same database with the same objects, as far as the fingerprint tells.</summary>
-    public bool Unchanged(SqlSync other) => SameDatabase(other) && Digest.AsSpan().SequenceEqual(other.Digest);
+    /// <summary>Whether <paramref name="other"/> is the same database (identity), whatever changed in it.</summary>
+    public bool SameDatabase(SqlSync other) => DatabaseId == other.DatabaseId && Created == other.Created && Broker == other.Broker && Collation == other.Collation
+        && Containment == other.Containment;
+
+    /// <summary>Whether the login's permissions in the database are as they were in <paramref name="other"/> (K8).</summary>
+    public bool SamePermissions(SqlSync other) => PermissionBytes.AsSpan().SequenceEqual(other.PermissionBytes);
+
+    /// <summary>Whether <paramref name="other"/> is the same database with the same objects and permissions, as far as the fingerprint tells.</summary>
+    public bool Unchanged(SqlSync other) => SameDatabase(other) && SamePermissions(other) && Digest.AsSpan().SequenceEqual(other.Digest);
 
     public byte[] ToBytes()
     {
         var bytes = new byte[Bytes];
         bytes[0] = Version;
-        bytes[1] = (byte)((Definitions ? 1 : 0) | (Children ? 2 : 0));
+        bytes[1] = (byte)((Definitions ? 1 : 0) | (Children ? 2 : 0) | (PartsLeftOut ? 4 : 0));
         BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(2), DatabaseId);
         BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(6), Created);
         Broker.TryWriteBytes(bytes.AsSpan(14, 16));
         BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(30), Collation);
-        Digest.AsSpan(0, DigestBytes).CopyTo(bytes.AsSpan(34));
+        bytes[34] = Containment;
+        Digest.AsSpan(0, DigestBytes).CopyTo(bytes.AsSpan(35));
+        PermissionBytes.AsSpan(0, DigestBytes).CopyTo(bytes.AsSpan(51));
         return bytes;
     }
 
     /// <summary>The sync state a file holds, or null when it holds none this version reads.</summary>
     public static SqlSync? From(ReadOnlySpan<byte> bytes)
     {
-        if (bytes.Length != Bytes || bytes[0] != Version || (bytes[1] & ~3) != 0) return null;
+        if (bytes.Length != Bytes || bytes[0] != Version || (bytes[1] & ~7) != 0) return null;
         return new((bytes[1] & 1) != 0, (bytes[1] & 2) != 0, BinaryPrimitives.ReadInt32LittleEndian(bytes[2..]), BinaryPrimitives.ReadInt64LittleEndian(bytes[6..]),
-            new Guid(bytes.Slice(14, 16)), BinaryPrimitives.ReadInt32LittleEndian(bytes[30..]), bytes.Slice(34, DigestBytes).ToArray());
+            new Guid(bytes.Slice(14, 16)), BinaryPrimitives.ReadInt32LittleEndian(bytes[30..]), bytes.Slice(35, DigestBytes).ToArray(), bytes[34], bytes.Slice(51, DigestBytes).ToArray(),
+            (bytes[1] & 4) != 0);
     }
 }
 
-/// <summary>A fingerprint row as read (<see cref="ObjectSearchSql.Fingerprint"/>): the database's identity, its compatibility
-/// level, and a digest of every count, latest date and checksum after them.</summary>
-internal readonly record struct SqlFingerprint(int DatabaseId, long Created, Guid Broker, int Collation, int Compatibility, byte[] Digest)
+/// <summary>The summed hashes of a set of rows (K7): how many, and the sums of each row's 8-byte hash's high and low 32 bits,
+/// each half as a non-negative number, so the sums are exact below 2^31 rows and no two rows cancel out.</summary>
+internal readonly record struct SqlHashSum(long Count, long High, long Low)
 {
-    /// <summary>The aggregate columns after the identity and the compatibility level.</summary>
-    public const int Aggregates = 15;
+    /// <summary>The sum with one more row of <paramref name="hash"/> (the first 8 bytes of its SHA-256, big-endian as SQL Server converts them).</summary>
+    public SqlHashSum Add(long hash) => new(Count + 1, High + (long)((ulong)hash >> 32), Low + (long)((ulong)hash & 0xFFFF_FFFF));
+}
+
+/// <summary>
+/// What K11's post-read check compares (<see cref="ObjectSearchSql.Verify"/>): the raw rows of each counted result set of the
+/// batch, before any of its reader's filtering, and the capped byte lengths of its texts (<see cref="ObjectSearchSql.Length"/>).
+/// <see cref="DatabaseReader"/> counts what its batch streamed; the check reads the committed counts in the same order.
+/// </summary>
+internal sealed class SqlReadCounts
+{
+    public long PlanGuides, PlanGuideBytes, Columns, ColumnBytes, Indexes, Parameters, IndexColumns, ForeignKeyColumns, Definitions, DefinitionBytes;
+
+    /// <summary>The check's one row (the reader on it), in <see cref="ObjectSearchSql.Verify"/>'s column order for that mode.</summary>
+    public static SqlReadCounts Read(DbDataReader reader, bool definitions, bool children, bool lengths)
+    {
+        var bytes = definitions && lengths;
+        var at = 0;
+        long Next() => reader.IsDBNull(at) ? 0 * at++ : Convert.ToInt64(reader.GetValue(at++), System.Globalization.CultureInfo.InvariantCulture);
+        var counts = new SqlReadCounts { PlanGuides = Next() };
+        if (bytes) counts.PlanGuideBytes = Next();
+        if (children)
+        {
+            counts.Columns = Next();
+            if (bytes) counts.ColumnBytes = Next();
+            counts.Indexes = Next();
+            counts.Parameters = Next();
+            counts.IndexColumns = Next();
+            counts.ForeignKeyColumns = Next();
+        }
+        if (definitions)
+        {
+            counts.Definitions = Next();
+            if (bytes) counts.DefinitionBytes = Next();
+        }
+        return counts;
+    }
+
+    /// <summary>Whether a read's own counts are the committed ones, over what a check of this mode compares.</summary>
+    public bool Matches(SqlReadCounts committed, bool definitions, bool children, bool lengths)
+    {
+        var bytes = definitions && lengths;
+        return PlanGuides == committed.PlanGuides && (!bytes || PlanGuideBytes == committed.PlanGuideBytes)
+            && (!children || Columns == committed.Columns && (!bytes || ColumnBytes == committed.ColumnBytes) && Indexes == committed.Indexes && Parameters == committed.Parameters
+                && IndexColumns == committed.IndexColumns && ForeignKeyColumns == committed.ForeignKeyColumns)
+            && (!definitions || Definitions == committed.Definitions && (!bytes || DefinitionBytes == committed.DefinitionBytes));
+    }
+
+    public override string ToString() => string.Join(",", PlanGuides, PlanGuideBytes, Columns, ColumnBytes, Indexes, Parameters, IndexColumns, ForeignKeyColumns, Definitions, DefinitionBytes);
+}
+
+/// <summary>A fingerprint row as read (<see cref="ObjectSearchSql.Fingerprint"/>): the database's identity, its compatibility
+/// level, a digest of every count, latest date and summed hash after them but the permissions', the indexed objects' summed
+/// hashes (K11 compares a read's own with them), and a digest of the login's permissions (K8).</summary>
+internal readonly record struct SqlFingerprint(int DatabaseId, long Created, Guid Broker, int Collation, int Compatibility, byte Containment, byte[] Digest, SqlHashSum Objects, byte[] Permissions)
+{
+    /// <summary>The aggregate columns after the identity and the compatibility level, the permissions' three last.</summary>
+    public const int Aggregates = 21;
+    private const int PermissionAggregates = 3;
 
     /// <summary>The sync state a read made after this fingerprint, in this mode, saves.</summary>
-    public SqlSync Sync(bool definitions, bool children) => new(definitions, children, DatabaseId, Created, Broker, Collation, Digest);
+    public SqlSync Sync(bool definitions, bool children, bool partsLeftOut = false) =>
+        new(definitions, children, DatabaseId, Created, Broker, Collation, Digest, Containment, Permissions, partsLeftOut);
 
     /// <summary>A selective re-read names its ids through OPENJSON, which needs compatibility level 130.</summary>
     public bool Selective => Compatibility >= 130;
 
-    /// <summary>Reads the fingerprint's one row, in column order (sequential access); null when there is none.</summary>
+    /// <summary>Reads the fingerprint's one row, in column order (sequential access); null when there is none. The reader is left
+    /// on the fingerprint's result set, its row read.</summary>
     public static async Task<SqlFingerprint?> ReadAsync(DbDataReader reader, CancellationToken token)
     {
         if (!await reader.ReadAsync(token)) return null;
@@ -73,10 +146,13 @@ internal readonly record struct SqlFingerprint(int DatabaseId, long Created, Gui
         var broker = reader.IsDBNull(2) ? Guid.Empty : reader.GetGuid(2);
         var collation = reader.IsDBNull(3) ? 0 : reader.GetInt32(3);
         var compatibility = reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4), System.Globalization.CultureInfo.InvariantCulture);
+        var containment = reader.IsDBNull(5) ? (byte)0 : Convert.ToByte(reader.GetValue(5), System.Globalization.CultureInfo.InvariantCulture);
         var values = new object?[Aggregates];
-        for (var at = 0; at < Aggregates; at++) values[at] = reader.IsDBNull(5 + at) ? null : reader.GetValue(5 + at);
+        for (var at = 0; at < Aggregates; at++) values[at] = reader.IsDBNull(6 + at) ? null : reader.GetValue(6 + at);
         while (await reader.ReadAsync(token)) { }
-        return new(id, created, broker, collation, compatibility, DigestOf(values));
+        long Long(object? value) => value is long number ? number : 0;
+        var objects = new SqlHashSum(Long(values[0]), Long(values[2]), Long(values[3]));
+        return new(id, created, broker, collation, compatibility, containment, DigestOf(values[..(Aggregates - PermissionAggregates)]), objects, DigestOf(values[(Aggregates - PermissionAggregates)..]));
     }
 
     /// <summary>A digest of the aggregate values, each written in a fixed form (null, a long, a date's ticks or an int), so it is
@@ -100,9 +176,9 @@ internal readonly record struct SqlFingerprint(int DatabaseId, long Created, Gui
     }
 }
 
-/// <summary>One indexed sys.objects row as a read saw it: its id, parent (0 for none), date ticks, <see cref="ObjectSearchSql.RowChecksum"/>,
+/// <summary>One indexed sys.objects row as a read saw it: its id, parent (0 for none), date ticks, <see cref="ObjectSearchSql.ObjectHash"/>,
 /// and the entry it is in the read's table (-1 where the read kept no entry for it).</summary>
-internal readonly record struct SqlListingRow(int Id, int Parent, long Modified, int Checksum, int Entry)
+internal readonly record struct SqlListingRow(int Id, int Parent, long Modified, long Checksum, int Entry)
 {
     /// <summary>Whether the row is as <paramref name="other"/> was: same date and checksum (the id is the key).</summary>
     public bool Same(SqlListingRow other) => Modified == other.Modified && Checksum == other.Checksum && Parent == other.Parent;
@@ -111,12 +187,13 @@ internal readonly record struct SqlListingRow(int Id, int Parent, long Modified,
 /// <summary>
 /// A SQL Server read's listing of its sys.objects rows, kept in its file's body (<see cref="DatabaseIndex.Extra"/>): what a
 /// later listing is compared with to find what changed, and which entry each saved object is.
-/// <code>u8 1 | i32 count | count × (i32 id | i32 parent | i64 date ticks | i32 checksum | i32 entry), by id</code>
+/// <code>u8 2 | i32 count | count × (i32 id | i32 parent | i64 date ticks | i64 hash | i32 entry), by id</code>
 /// </summary>
 internal static class SqlListing
 {
-    public const byte Version = 1;
-    public const int RowBytes = 24;
+    /// <summary>2: each row's 8-byte <see cref="ObjectSearchSql.ObjectHash"/> (K7).</summary>
+    public const byte Version = 2;
+    public const int RowBytes = 28;
     /// <summary>The most rows a listing holds (a file's extra bytes are bounded too, <see cref="IndexFileLimits.ExtraBytes"/>).</summary>
     public const int MostRows = IndexFileLimits.Objects;
 
@@ -136,8 +213,8 @@ internal static class SqlListing
             BinaryPrimitives.WriteInt32LittleEndian(slot, sorted[at].Id);
             BinaryPrimitives.WriteInt32LittleEndian(slot[4..], sorted[at].Parent);
             BinaryPrimitives.WriteInt64LittleEndian(slot[8..], sorted[at].Modified);
-            BinaryPrimitives.WriteInt32LittleEndian(slot[16..], sorted[at].Checksum);
-            BinaryPrimitives.WriteInt32LittleEndian(slot[20..], sorted[at].Entry);
+            BinaryPrimitives.WriteInt64LittleEndian(slot[16..], sorted[at].Checksum);
+            BinaryPrimitives.WriteInt32LittleEndian(slot[24..], sorted[at].Entry);
         }
         return bytes;
     }
@@ -154,7 +231,7 @@ internal static class SqlListing
         {
             var slot = bytes.Slice(5 + at * RowBytes, RowBytes);
             var row = new SqlListingRow(BinaryPrimitives.ReadInt32LittleEndian(slot), BinaryPrimitives.ReadInt32LittleEndian(slot[4..]), BinaryPrimitives.ReadInt64LittleEndian(slot[8..]),
-                BinaryPrimitives.ReadInt32LittleEndian(slot[16..]), BinaryPrimitives.ReadInt32LittleEndian(slot[20..]));
+                BinaryPrimitives.ReadInt64LittleEndian(slot[16..]), BinaryPrimitives.ReadInt32LittleEndian(slot[24..]));
             if (row.Entry < -1 || row.Entry >= entries || !rows.TryAdd(row.Id, row)) return null;
         }
         return rows;
@@ -195,9 +272,36 @@ internal sealed record SqlReloadPlan(HashSet<int> Units, HashSet<int> Reread, Ha
         }
         foreach (var (id, row) in saved)
             if (!seen.Contains(id)) { changed++; Change(row); }
+        return new(units, Children(units, current), seen, changed);
+    }
+
+    /// <summary>The units with every child the listing gives them now.</summary>
+    private static HashSet<int> Children(HashSet<int> units, IReadOnlyList<SqlListingRow> current)
+    {
         var reread = new HashSet<int>(units);
         foreach (var row in current)
             if (row.Parent != 0 && units.Contains(row.Parent)) reread.Add(row.Id);
-        return new(units, reread, seen, changed);
+        return reread;
+    }
+
+    /// <summary>
+    /// The plan with the objects whose visibility follows one it reads again (K10): <paramref name="related"/>, what the server
+    /// reports (<see cref="ObjectSearchSql.Related"/>: the tables whose foreign keys reference a re-read table, the history tables
+    /// of re-read current tables), and the saved history tables that <paramref name="table"/> shows below a re-read table, which the
+    /// server no longer reports once a table's history was dropped or swapped. Each joins the units, and <see cref="Reread"/> is
+    /// derived again, so an added table's children are read again too (check <see cref="Worth"/> again).
+    /// </summary>
+    public SqlReloadPlan Widen(IEnumerable<int> related, IReadOnlyDictionary<int, SqlListingRow> saved, ObjectTable table, IReadOnlyList<SqlListingRow> current)
+    {
+        var parents = new Dictionary<int, int>(current.Count);
+        foreach (var row in current) parents[row.Id] = row.Parent;
+        var units = new HashSet<int>(Units);
+        foreach (var id in related) units.Add(parents.TryGetValue(id, out var parent) && parent != 0 ? parent : id);
+        var ids = new Dictionary<int, int>(saved.Count);
+        foreach (var (id, row) in saved)
+            if (row.Entry >= 0 && row.Entry < table.Count) ids[row.Entry] = id;
+        foreach (var (id, row) in saved)
+            if (row.Entry >= 0 && row.Entry < table.Count && table.Via(row.Entry) is var via and >= 0 && ids.TryGetValue(via, out var shownBelow) && Reread.Contains(shownBelow)) units.Add(id);
+        return units.Count == Units.Count ? this : this with { Units = units, Reread = Children(units, current) };
     }
 }

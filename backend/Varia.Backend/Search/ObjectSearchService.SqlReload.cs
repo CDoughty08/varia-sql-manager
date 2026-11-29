@@ -1,4 +1,5 @@
 using System.Data;
+using System.Globalization;
 using Microsoft.Data.SqlClient;
 using Varia.Backend.Explorer;
 
@@ -8,35 +9,47 @@ namespace Varia.Backend.Search;
 /// held as saved, databases read again only in part and the ids those reads named, and why a saved database was read whole
 /// instead: a file with no fingerprint this version reads, saved in another mode (definitions or children), another database's
 /// (identity), a fingerprint, listing or selective read that failed, timed out or was denied, a file that did not load (or was
-/// rewritten meanwhile), or too much changed (or the database cannot take OPENJSON) for a selective read to pay.</summary>
-internal readonly record struct SqlReloadCounts(long Unchanged, long Reread, long RereadIds, long Unverifiable, long Mode, long Identity, long Failed, long Refused, long Whole);
+/// rewritten meanwhile), too much changed (or the database cannot take OPENJSON, or the saved read left parts out) for a selective
+/// read to pay, or the login's permissions changed (K8).</summary>
+internal readonly record struct SqlReloadCounts(long Unchanged, long Reread, long RereadIds, long Unverifiable, long Mode, long Identity, long Failed, long Refused, long Whole, long Permissions);
 
 internal sealed partial class ObjectSearchService
 {
     private long reloadUnverified;
 
-    /// <summary>Reads held with nothing to compare because the fingerprint after them differed or failed (the checks read it).</summary>
+    /// <summary>Reads held with nothing to compare because the fingerprint after them differed or failed, or their post-read check
+    /// did not match (the checks read it).</summary>
     internal long SqlUnverified => Interlocked.Read(ref reloadUnverified);
 
-    private long reloadUnchanged, reloadReread, reloadRereadIds, reloadUnverifiable, reloadMode, reloadIdentity, reloadFailed, reloadRefused, reloadWhole;
+    private long reloadUnchanged, reloadReread, reloadRereadIds, reloadUnverifiable, reloadMode, reloadIdentity, reloadFailed, reloadRefused, reloadWhole, reloadPermissions;
 
     internal SqlReloadCounts SqlReloads => new(Interlocked.Read(ref reloadUnchanged), Interlocked.Read(ref reloadReread), Interlocked.Read(ref reloadRereadIds),
         Interlocked.Read(ref reloadUnverifiable), Interlocked.Read(ref reloadMode), Interlocked.Read(ref reloadIdentity), Interlocked.Read(ref reloadFailed),
-        Interlocked.Read(ref reloadRefused), Interlocked.Read(ref reloadWhole));
+        Interlocked.Read(ref reloadRefused), Interlocked.Read(ref reloadWhole), Interlocked.Read(ref reloadPermissions));
 
-    /// <summary>The fingerprint a reload compares (the live checks swap it for one that fails or waits); a whole read's batch always
-    /// starts with <see cref="ObjectSearchSql.Fingerprint"/> itself.</summary>
-    internal Func<SqlRender, string> ReloadFingerprint { get; set; } = ObjectSearchSql.Fingerprint;
+    /// <summary>The fingerprint a reload compares, by render and whether the session has a server scope (the live checks swap it for
+    /// one that fails or waits); a whole read's batch always starts with <see cref="ObjectSearchSql.Fingerprint"/> itself.</summary>
+    internal Func<SqlRender, bool, string> ReloadFingerprint { get; set; } = ObjectSearchSql.Fingerprint;
 
-    /// <summary>The longest a reload's fingerprint may take before the database is read whole instead.</summary>
+    /// <summary>The longest a reload's fingerprint (and, after a read, its post-read check with it) may take before the database
+    /// is read whole instead (or the read held unverified).</summary>
     internal TimeSpan FingerprintBudget { get; set; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// Whether a whole read's post-read check sums its texts' lengths as well as counting its rows (K11). Measured on the
+    /// 300k-object database (docs/object-search.md, Cost of the checks): the counts add about 1.4 s and the lengths about 7 s more,
+    /// past the plan's 1 s bar, so whole reads verify counts only. A selective re-read sums its lengths (about 0.1 s for 1,000 ids).
+    /// </summary>
+    internal const bool WholeLengths = false;
 
     /// <summary>The longest a reload's listing and selective read may take before the database is read whole instead (a third of
     /// the database's budget when null).</summary>
     internal TimeSpan? SelectiveBudget { get; set; }
 
-    /// <summary>A reload's answer when it held the database (or found it too large): the skip to report, or null.</summary>
-    private sealed record Reloaded(ObjectIndexSkip? Skip);
+    /// <summary>A reload's answer when it held the database (or found it too large): the skip to report, or null. With
+    /// <see cref="Reopen"/> it held nothing: the login's permissions changed, its pools were cleared, and the whole read that follows
+    /// opens a connection of the new token's age.</summary>
+    private sealed record Reloaded(ObjectIndexSkip? Skip, bool Reopen = false);
 
     /// <summary>
     /// Holds the saved read of <paramref name="database"/> when its fingerprint (<see cref="ObjectSearchSql.Fingerprint"/>) still
@@ -52,13 +65,22 @@ internal sealed partial class ObjectSearchService
         if (SqlSync.From(unit.Sync) is not { } saved) return Count(ref reloadUnverifiable, database, "unverifiable");
         if (saved.Definitions != definitions || saved.Children != children) return Count(ref reloadMode, database, "mode");
         SqlFingerprint? fingerprint;
-        try { fingerprint = await FingerprintAsync(connection, database, render, perDatabase, token); }
+        try { fingerprint = await FingerprintAsync(connection, database, render, state.InMaster, perDatabase, token); }
         catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException && !token.IsCancellationRequested) { return Count(ref reloadFailed, database, "failed"); }
         if (fingerprint is not { } now) return Count(ref reloadFailed, database, "failed");
         var current = now.Sync(definitions, children);
         if (!current.SameDatabase(saved)) return Count(ref reloadIdentity, database, "identity");
+        // The login sees other objects now (a role, a grant, a group): read whole on a connection whose token is that new.
+        if (!current.SamePermissions(saved))
+        {
+            host.ClearSearchPools(state.Connection, perDatabase ? database : null);
+            Count(ref reloadPermissions, database, "permissions");
+            return new(null, Reopen: true);
+        }
         var unchanged = current.Unchanged(saved);
         if (!unchanged && !now.Selective) return Count(ref reloadWhole, database, "whole");
+        // A read that left parts out (children, or definitions for memory) verified only what it read: a change reads it whole.
+        if (!unchanged && saved.PartsLeftOut) return Count(ref reloadWhole, database, "whole");
         var load = Store.Load(unit, state.Index, Limits, pool, children: children, token: token);
         if (load.Value is not { } loaded) return Count(ref reloadRefused, database, "refused:" + load.Problem);
         // Rewritten since it was found (another connection's build saved it meanwhile): its sync state is not the one compared.
@@ -104,7 +126,7 @@ internal sealed partial class ObjectSearchService
         try
         {
             var rows = await ListingAsync(connection, database, perDatabase, selective.Token);
-            var plan = SqlReloadPlan.Of(listing, rows);
+            var plan = await WidenAsync(connection, database, render, perDatabase, SqlReloadPlan.Of(listing, rows), listing, loaded.Table, rows, selective.Token);
             if (!plan.Worth(rows.Count))
             {
                 state.Index.Abandon(loaded);
@@ -118,8 +140,9 @@ internal sealed partial class ObjectSearchService
             }
             await using var command = connection.CreateCommand();
             command.CommandTimeout = 0;
-            InDatabase(command, database, perDatabase, ObjectSearchSql.Batch(render, definitions, children, only: true),
-                "[" + string.Join(",", plan.Reread.Order().Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture))) + "]");
+            var ids = Ids(plan.Reread);
+            if (BeforeRead is { } before) await before(database);
+            InDatabase(command, database, perDatabase, ObjectSearchSql.Batch(render, definitions, children, only: true), ids);
             var merged = await ReadBatchAsync(command, rows => reader.ReadAsync(rows, definitions, selective.Token, children), read => kept = read, selective.Token);
             if (merged is null)
             {
@@ -128,11 +151,11 @@ internal sealed partial class ObjectSearchService
             }
             kept = null;
             // Verified against the fingerprint taken before the listing (now), as a whole read is against its own.
-            await HoldVerifiedAsync(connection, database, render, perDatabase, now, merged, reader.Listing, definitions, children, Holding(state.Index, children), stop);
+            await HoldVerifiedAsync(connection, state, database, render, perDatabase, now, merged, reader, definitions, children, ids, Holding(state.Index, children), stop);
             state.Index.Abandon(loaded);
             Interlocked.Increment(ref reloadReread);
             Interlocked.Add(ref reloadRereadIds, plan.Reread.Count);
-            ReloadOutcome?.Invoke(database, "reread:" + plan.Reread.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + reader.Listed.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            ReloadOutcome?.Invoke(database, "reread:" + plan.Reread.Count.ToString(CultureInfo.InvariantCulture) + ":" + reader.Listed.ToString(CultureInfo.InvariantCulture));
             return new(null);
         }
         catch (Exception error) when (error is SqlException or InvalidOperationException or OperationCanceledException && !token.IsCancellationRequested)
@@ -151,6 +174,27 @@ internal sealed partial class ObjectSearchService
         }
     }
 
+    /// <summary>A selective re-read's ids as the JSON array its batch, related query and post-read check name (@ids).</summary>
+    private static string Ids(IEnumerable<int> ids) => "[" + string.Join(",", ids.Order().Select(id => id.ToString(CultureInfo.InvariantCulture))) + "]";
+
+    /// <summary>The plan with what follows the visibility of what it reads again (K10, <see cref="SqlReloadPlan.Widen"/>): the server's
+    /// related ids (<see cref="ObjectSearchSql.Related"/>) and the saved read's own history links.</summary>
+    private static async Task<SqlReloadPlan> WidenAsync(SqlConnection connection, string database, SqlRender render, bool perDatabase, SqlReloadPlan plan,
+        IReadOnlyDictionary<int, SqlListingRow> saved, ObjectTable table, IReadOnlyList<SqlListingRow> rows, CancellationToken token)
+    {
+        if (plan.Reread.Count == 0 || plan.Reread.Count > SqlReloadPlan.MostReread) return plan;
+        var related = new List<int>();
+        await using (var command = connection.CreateCommand())
+        {
+            command.CommandTimeout = 0;
+            InDatabase(command, database, perDatabase, ObjectSearchSql.Related(render), Ids(plan.Reread));
+            await using var reader = await command.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token))
+                if (!reader.IsDBNull(0)) related.Add(reader.GetInt32(0));
+        }
+        return plan.Widen(related, saved, table, rows);
+    }
+
     private Reloaded? Count(ref long counter, string database, string outcome)
     {
         Interlocked.Increment(ref counter);
@@ -161,53 +205,91 @@ internal sealed partial class ObjectSearchService
     /// <summary>A check's hook: called with a database and what its reload did (unchanged, reread, or why it read it whole).</summary>
     internal Action<string, string>? ReloadOutcome { get; set; }
 
+    /// <summary>A check's hook: called with a database and why a read was held unverified ("fingerprint": the fingerprint after it
+    /// differed or failed; "objects": its objects' summed hashes are not the committed ones; "counts": its rows or lengths are not).</summary>
+    internal Action<string, string>? VerifyOutcome { get; set; }
+
+    /// <summary>What a post-read check compares (K11): the read's mode, a selective re-read's ids (null for a whole read), and
+    /// whether it sums lengths.</summary>
+    private readonly record struct VerifyMode(bool Definitions, bool Children, string? Ids, bool Lengths);
+
     /// <summary>The database's fingerprint now, or null where sys.databases shows the login no row for it; within
     /// <see cref="FingerprintBudget"/>, past which it throws OperationCanceledException (the caller reads the database whole).</summary>
-    private async Task<SqlFingerprint?> FingerprintAsync(SqlConnection connection, string database, SqlRender render, bool perDatabase, CancellationToken token)
+    private async Task<SqlFingerprint?> FingerprintAsync(SqlConnection connection, string database, SqlRender render, bool serverScope, bool perDatabase, CancellationToken token) =>
+        (await CheckAsync(connection, database, render, serverScope, perDatabase, null, token)).Fingerprint;
+
+    /// <summary>The fingerprint and, with <paramref name="verify"/>, the post-read check's committed counts after it
+    /// (<see cref="ObjectSearchSql.Verify"/>), in one round trip under READ COMMITTED, within <see cref="FingerprintBudget"/>.</summary>
+    private async Task<(SqlFingerprint? Fingerprint, SqlReadCounts? Counts)> CheckAsync(SqlConnection connection, string database, SqlRender render, bool serverScope, bool perDatabase,
+        VerifyMode? verify, CancellationToken token)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(FingerprintBudget);
         await using var command = connection.CreateCommand();
         command.CommandTimeout = 0;
-        InDatabase(command, database, perDatabase, ObjectSearchSql.Committed + ReloadFingerprint(render));
+        var text = ObjectSearchSql.Committed + ReloadFingerprint(render, serverScope);
+        if (verify is { } mode) text += ObjectSearchSql.Verify(render, mode.Definitions, mode.Children, mode.Ids is not null, mode.Lengths);
+        InDatabase(command, database, perDatabase, text, verify?.Ids);
         await using var rows = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, limit.Token);
-        return await SqlFingerprint.ReadAsync(rows, limit.Token);
+        var fingerprint = await SqlFingerprint.ReadAsync(rows, limit.Token);
+        SqlReadCounts? counts = null;
+        if (verify is { } asked && fingerprint is not null && await rows.NextResultAsync(limit.Token) && await rows.ReadAsync(limit.Token))
+            counts = SqlReadCounts.Read(rows, asked.Definitions, asked.Children, asked.Lengths);
+        return (fingerprint, counts);
     }
 
     /// <summary>The fingerprint a whole read saves beside it, or null where it failed, timed out or was denied (the read goes on
     /// as it would without one, and the next build reads the database whole again); a stop of the build itself still throws.</summary>
-    private async Task<SqlFingerprint?> TryFingerprintAsync(SqlConnection connection, string database, SqlRender render, bool perDatabase, CancellationToken token)
+    private async Task<SqlFingerprint?> TryFingerprintAsync(SqlConnection connection, string database, SqlRender render, bool serverScope, bool perDatabase, CancellationToken token)
     {
-        try { return await FingerprintAsync(connection, database, render, perDatabase, token); }
+        try { return await FingerprintAsync(connection, database, render, serverScope, perDatabase, token); }
         catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException && !token.IsCancellationRequested) { return null; }
     }
 
     /// <summary>A check's hook: runs after a read and before the fingerprint that verifies it (the live checks change the database there).</summary>
     internal Func<string, Task>? AfterRead { get; set; }
 
+    /// <summary>A check's hook: runs after the fingerprint before a whole or selective read and before its batch (the live checks
+    /// open DDL there that the read sees uncommitted and <see cref="AfterRead"/> rolls back).</summary>
+    internal Func<string, Task>? BeforeRead { get; set; }
+
     /// <summary>Holds <paramref name="read"/> with the fingerprint taken before it (and its listing) only where one taken after it
-    /// is the same: a change that landed meanwhile, committed or still open (the read sees uncommitted DDL; the fingerprint waits
-    /// on it), leaves the read held with nothing to compare, so the next build reads the database whole. Held whatever happens.
-    /// <paramref name="stop"/> is the build's own stop, not the database's budget: a read already made is never turned into a
-    /// timeout by the check after it, which has its own budget (<see cref="FingerprintBudget"/>).</summary>
-    private async Task HoldVerifiedAsync(SqlConnection connection, string database, SqlRender render, bool perDatabase, SqlFingerprint? before, DatabaseIndex read,
-        byte[]? listing, bool definitions, bool children, Action<DatabaseIndex> put, CancellationToken stop)
+    /// is the same and the post-read check matches (K11): the summed hashes of the objects the read holds (kept and read again) are
+    /// the committed ones, and so are the raw rows (and, on a selective re-read or with <see cref="WholeLengths"/>, the texts'
+    /// lengths) its batch streamed. A change that landed meanwhile, committed or still open (the read sees uncommitted DDL; the
+    /// fingerprint waits on it), or one it saw that was then rolled back, leaves the read held with nothing to compare, so the next
+    /// build reads the database whole. Held whatever happens. <paramref name="stop"/> is the build's own stop, not the database's
+    /// budget: a read already made is never turned into a timeout by the check after it, which has its own budget
+    /// (<see cref="FingerprintBudget"/>).</summary>
+    private async Task HoldVerifiedAsync(SqlConnection connection, State state, string database, SqlRender render, bool perDatabase, SqlFingerprint? before, DatabaseIndex read,
+        DatabaseReader reader, bool definitions, bool children, string? ids, Action<DatabaseIndex> put, CancellationToken stop)
     {
         SqlFingerprint? after = null;
+        SqlReadCounts? committed = null;
+        var mode = new VerifyMode(definitions, children, ids, ids is not null || WholeLengths);
         try
         {
             if (before is not null)
             {
                 if (AfterRead is { } hook) await hook(database);
-                after = await TryFingerprintAsync(connection, database, render, perDatabase, stop);
+                try { (after, committed) = await CheckAsync(connection, database, render, state.InMaster, perDatabase, mode, stop); }
+                catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException && !stop.IsCancellationRequested) { }
             }
         }
         finally
         {
+            var listing = reader.Listing;
             var same = before is { } was && after is { } now && now.Sync(definitions, children).Unchanged(was.Sync(definitions, children));
-            read.Sync = same ? before!.Value.Sync(definitions, children).ToBytes() : default(ReadOnlyMemory<byte>);
+            var why = same ? null : "fingerprint";
+            if (same && (reader.ObjectSums is not { } sums || sums != after!.Value.Objects)) (same, why) = (false, "objects");
+            if (same && (committed is null || !reader.Counts.Matches(committed, definitions, children, mode.Lengths))) (same, why) = (false, "counts");
+            read.Sync = same ? before!.Value.Sync(definitions, children, partsLeftOut: !children || read.LeftOut > 0).ToBytes() : default(ReadOnlyMemory<byte>);
             read.Extra = same && listing is not null ? listing : default(ReadOnlyMemory<byte>);
-            if (!same && before is not null) Interlocked.Increment(ref reloadUnverified);
+            if (!same && before is not null)
+            {
+                Interlocked.Increment(ref reloadUnverified);
+                VerifyOutcome?.Invoke(database, why!);
+            }
             put(read);
         }
     }
@@ -223,7 +305,7 @@ internal sealed partial class ObjectSearchService
         while (await rows.ReadAsync(token))
         {
             if (listed.Count >= SqlListing.MostRows) throw new InvalidOperationException("The listing is longer than a saved listing holds.");
-            listed.Add(new(rows.GetInt32(0), rows.GetInt32(1), rows.GetDateTime(2).Ticks, rows.IsDBNull(3) ? 0 : rows.GetInt32(3), -1));
+            listed.Add(new(rows.GetInt32(0), rows.GetInt32(1), rows.GetDateTime(2).Ticks, rows.IsDBNull(3) ? 0 : rows.GetInt64(3), -1));
         }
         return listed;
     }

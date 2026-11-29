@@ -116,7 +116,7 @@ internal static class SearchReloadLiveChecks
                 "a selective read past its deadline reads the database whole (" + outcomes.GetValueOrDefault(database) + ")");
 
             // A fingerprint that fails, or takes longer than its budget: the database is read whole, as a value.
-            service.Search.ReloadFingerprint = _ => "SELECT 1/0;";
+            service.Search.ReloadFingerprint = (_, _) => "SELECT 1/0;";
             var failed = service.Search.SqlReloads.Failed;
             await Session();
             check(outcomes.GetValueOrDefault(database) == "failed" && service.Search.SqlReloads.Failed > failed && await Names(marker + "_kept") is ["procedure:rl.usp_keep"],
@@ -128,7 +128,7 @@ internal static class SearchReloadLiveChecks
             await Session();
             check(outcomes.GetValueOrDefault(database) == "unverifiable" && service.Search.Store.Find(scope, IndexUnitKind.Database, database) is { } refreshed && SqlSync.From(refreshed.Sync) is not null,
                 "a file with no fingerprint is read whole, and saved with one (" + outcomes.GetValueOrDefault(database) + ")");
-            service.Search.ReloadFingerprint = render => "WAITFOR DELAY '00:00:10';\n" + ObjectSearchSql.Fingerprint(render);
+            service.Search.ReloadFingerprint = (render, server) => "WAITFOR DELAY '00:00:10';\n" + ObjectSearchSql.Fingerprint(render, server);
             service.Search.FingerprintBudget = TimeSpan.FromMilliseconds(300);
             watch.Restart();
             await Session();
@@ -198,7 +198,7 @@ internal static class SearchReloadLiveChecks
             service.Search.Limits.DatabaseBudget = TimeSpan.FromSeconds(2);
             service.Search.AfterRead = name =>
             {
-                if (name == database) service.Search.ReloadFingerprint = render => "WAITFOR DELAY '00:00:04';\n" + ObjectSearchSql.Fingerprint(render);
+                if (name == database) service.Search.ReloadFingerprint = (render, server) => "WAITFOR DELAY '00:00:04';\n" + ObjectSearchSql.Fingerprint(render, server);
                 return Task.CompletedTask;
             };
             ObjectIndexResult slow;
@@ -229,7 +229,7 @@ internal static class SearchReloadLiveChecks
             {
                 var count = await sql("SELECT COUNT_BIG(*) FROM sys.objects;", name);
                 var timed = Stopwatch.StartNew();
-                var run = await sql(ObjectSearchSql.Prologue + ObjectSearchSql.Fingerprint(render), name);
+                var run = await sql(ObjectSearchSql.Prologue + ObjectSearchSql.Fingerprint(render, serverScope: true), name);
                 timed.Stop();
                 if (run.Error is null && long.TryParse(count.Scalar, out var objects)) timings.Add((name.StartsWith("VariaScratch", StringComparison.Ordinal) ? "scratch" : name, objects, timed.Elapsed.TotalMilliseconds));
             }

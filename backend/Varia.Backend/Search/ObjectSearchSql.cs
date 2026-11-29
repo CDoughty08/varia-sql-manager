@@ -117,115 +117,34 @@ internal static class ObjectSearchSql
         + " WHEN t.is_filetable = 1 THEN 1 WHEN " + r.Col(13, "t.is_external", "CONVERT(bit, 0)") + " = 1 THEN 2"
         + " WHEN " + r.Col(14, "t.is_node", "CONVERT(bit, 0)") + " = 1 THEN 3 WHEN " + r.Col(14, "t.is_edge", "CONVERT(bit, 0)") + " = 1 THEN 4"
         + " WHEN " + r.Col(16, "t.is_dropped_ledger_table", "CONVERT(bit, 0)") + " = 1 OR " + r.Col(16, "v.is_dropped_ledger_view", "CONVERT(bit, 0)") + " = 1 THEN 5 ELSE 0 END),"
-        + " " + r.Col(13, "cur.object_id", "CONVERT(int, NULL)") + ", " + RowChecksum
+        + " " + r.Col(13, "cur.object_id", "CONVERT(int, NULL)") + ", " + ObjectHash
         + " FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id"
         + " LEFT JOIN sys.tables AS t ON t.object_id = o.object_id LEFT JOIN sys.views AS v ON v.object_id = o.object_id"
         + (r.Band >= 13 ? " LEFT JOIN sys.tables AS cur ON cur.history_table_id = o.object_id" : "")
-        + " LEFT JOIN sys.extended_properties AS ep ON ep.class = 1 AND ep.major_id = o.object_id AND ep.minor_id = 0 AND ep.name = N'microsoft_database_tools_support'"
-        + StatsChecksums
+        + ObjectHashJoins
         + " WHERE o.type IN (" + ObjectTypes + ")" + (only ? " AND (o.object_id IN " + Only + " OR o.parent_object_id IN " + TableTypeIds + ")" : "") + " ORDER BY o.object_id;\n"
         + "SELECT t.user_type_id, s.name, t.name, t.is_table_type, t.is_assembly_type, tt.type_table_object_id FROM sys.types AS t JOIN sys.schemas AS s ON s.schema_id = t.schema_id"
         + " LEFT JOIN sys.table_types AS tt ON tt.user_type_id = t.user_type_id WHERE t.is_user_defined = 1 ORDER BY t.user_type_id;\n"
         + NamedObjects(r) + ";\n"
         + "SELECT tr.object_id, tr.name, tr.modify_date, tr.is_ms_shipped FROM sys.triggers AS tr WHERE tr.parent_class = 0 ORDER BY tr.object_id;\n"
-        + "SELECT g.name, g.modify_date" + (definitions ? ", g.query_text" : "") + " FROM sys.plan_guides AS g ORDER BY g.plan_guide_id;\n"
+        + "SELECT g.name, g.modify_date" + (definitions ? ", " + Length("g.query_text") + ", g.query_text" : "") + PlanGuidesFrom + " ORDER BY g.plan_guide_id;\n"
         + (children
             ? Types(userDefined: true)
-                + "SELECT c.object_id, c.name, " + TypedColumns(r.VectorDimensions) + (definitions ? ", cc.definition" : "") + " FROM sys.columns AS c"
-                + (definitions ? " LEFT JOIN sys.computed_columns AS cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id" : "")
-                + " WHERE " + ExplorerQueries.ColumnVisibility(r) + (only ? " AND (c.object_id IN " + Only + " OR c.object_id IN " + TableTypeIds + ")" : "") + " ORDER BY c.object_id, c.column_id;\n"
-                + "SELECT i.object_id, i.name, i.type, i.index_id FROM sys.indexes AS i WHERE i.type > 0 AND i.is_hypothetical = 0 AND i.name IS NOT NULL"
-                + (only ? " AND (i.object_id IN " + Only + " OR i.object_id IN " + TableTypeIds + ")" : "") + " ORDER BY i.object_id, i.index_id;\n"
+                + "SELECT c.object_id, c.name, " + TypedColumns(r.VectorDimensions) + (definitions ? ", " + Length("cc.definition") + ", cc.definition" : "") + ColumnsFrom(r, definitions, only)
+                + " ORDER BY c.object_id, c.column_id;\n"
+                + "SELECT i.object_id, i.name, i.type, i.index_id" + IndexesFrom(only) + " ORDER BY i.object_id, i.index_id;\n"
                 + "SELECT st.object_id, st.name FROM sys.stats AS st WHERE st.auto_created = 0" + (only ? " AND st.object_id IN " + Only : "") + " ORDER BY st.object_id, st.stats_id;\n"
-                + "SELECT p.object_id, p.name, " + TypedParameters(r.VectorDimensions) + " FROM sys.parameters AS p" + (only ? " WHERE p.object_id IN " + Only : "") + " ORDER BY p.object_id, p.parameter_id;\n"
-                + "SELECT ic.object_id, ic.index_id, ic.column_id, ic.is_descending_key, ic.is_included_column FROM sys.index_columns AS ic"
-                + " WHERE NOT (ic.key_ordinal = 0 AND ic.is_included_column = 0 AND ic.partition_ordinal > 0)" + (only ? " AND (ic.object_id IN " + Only + " OR ic.object_id IN " + TableTypeIds + ")" : "")
+                + "SELECT p.object_id, p.name, " + TypedParameters(r.VectorDimensions) + ParametersFrom(only) + " ORDER BY p.object_id, p.parameter_id;\n"
+                + "SELECT ic.object_id, ic.index_id, ic.column_id, ic.is_descending_key, ic.is_included_column" + IndexColumnsFrom(only)
                 + " ORDER BY ic.object_id, ic.index_id, ic.is_included_column, ic.key_ordinal, ic.index_column_id;\n"
                 + "SELECT kc.object_id, kc.parent_object_id, kc.unique_index_id FROM sys.key_constraints AS kc"
                 + (only ? " WHERE kc.parent_object_id IN " + Only + " OR kc.parent_object_id IN " + TableTypeIds : "") + " ORDER BY kc.object_id;\n"
-                + "SELECT fk.constraint_object_id, fk.parent_column_id, fk.referenced_object_id, fk.referenced_column_id FROM sys.foreign_key_columns AS fk"
-                + (only ? " WHERE fk.parent_object_id IN " + Only : "") + " ORDER BY fk.constraint_object_id, fk.constraint_column_id;\n"
+                + "SELECT fk.constraint_object_id, fk.parent_column_id, fk.referenced_object_id, fk.referenced_column_id" + ForeignKeyColumnsFrom(only)
+                + " ORDER BY fk.constraint_object_id, fk.constraint_column_id;\n"
             : "")
-        + (definitions
-            ? "SELECT m.object_id, m.definition FROM sys.sql_modules AS m WHERE m.definition IS NOT NULL"
-                + (only ? " AND (m.object_id IN " + Only + " OR m.object_id IN " + DdlTriggerIds + ")" : "")
-                + " UNION ALL SELECT cc.object_id, cc.definition FROM sys.check_constraints AS cc WHERE cc.definition IS NOT NULL"
-                + (only ? " AND (cc.parent_object_id IN " + Only + " OR cc.parent_object_id IN " + TableTypeIds + ")" : "")
-                + " UNION ALL SELECT dc.object_id, dc.definition FROM sys.default_constraints AS dc WHERE dc.definition IS NOT NULL"
-                + (only ? " AND (dc.parent_object_id IN " + Only + " OR dc.parent_object_id IN " + TableTypeIds + ")" : "") + " ORDER BY object_id;\n"
-            : "")
+        + (definitions ? DefinitionsUnion(only, "m.object_id, " + Length("m.definition") + ", m.definition", "cc.object_id, " + Length("cc.definition") + ", cc.definition",
+            "dc.object_id, " + Length("dc.definition") + ", dc.definition") + " ORDER BY object_id;\n" : "")
         + CaseSensitive;
-
-
-    /// <summary>The database's other named objects (<see cref="Batch"/>'s third result set, without its terminator): code, schema,
-    /// name, modify date and whether it is a system one.</summary>
-    internal static string NamedObjects(SqlRender r) =>
-        "SELECT 'US', CONVERT(sysname, NULL), dp.name, dp.modify_date, CONVERT(bit, CASE WHEN dp.principal_id BETWEEN 2 AND 4 THEN 1 ELSE 0 END) FROM sys.database_principals AS dp"
-        + " WHERE dp.type IN ('S', 'U', 'G', 'E', 'X', 'C', 'K')"
-        + " UNION ALL SELECT 'RL', NULL, dp.name, dp.modify_date, CONVERT(bit, CASE WHEN dp.is_fixed_role = 1 OR dp.principal_id = 0 THEN 1 ELSE 0 END) FROM sys.database_principals AS dp WHERE dp.type = 'R'"
-        + " UNION ALL SELECT 'AR', NULL, dp.name, dp.modify_date, CONVERT(bit, 0) FROM sys.database_principals AS dp WHERE dp.type = 'A'"
-        + " UNION ALL SELECT 'SC', NULL, sc.name, NULL, CONVERT(bit, CASE WHEN sc.schema_id BETWEEN 2 AND 4 OR sc.schema_id >= 16384 THEN 1 ELSE 0 END) FROM sys.schemas AS sc"
-        + " UNION ALL SELECT 'AS', NULL, a.name, a.modify_date, CONVERT(bit, CASE WHEN a.is_user_defined = 1 THEN 0 ELSE 1 END) FROM sys.assemblies AS a"
-        + " UNION ALL SELECT 'AK', NULL, k.name, NULL, CONVERT(bit, 0) FROM sys.asymmetric_keys AS k"
-        + " UNION ALL SELECT 'CE', NULL, c.name, NULL, CONVERT(bit, 0) FROM sys.certificates AS c"
-        + " UNION ALL SELECT 'SK', NULL, k.name, k.modify_date, CONVERT(bit, CASE WHEN k.symmetric_key_id = 101 THEN 1 ELSE 0 END) FROM sys.symmetric_keys AS k"
-        + (r.Band >= 13
-            ? " UNION ALL SELECT 'CM', NULL, k.name, k.modify_date, CONVERT(bit, 0) FROM sys.column_master_keys AS k"
-                + " UNION ALL SELECT 'CK', NULL, k.name, k.modify_date, CONVERT(bit, 0) FROM sys.column_encryption_keys AS k"
-                + " UNION ALL SELECT 'DS', NULL, e.name, NULL, CONVERT(bit, 0) FROM sys.external_data_sources AS e"
-                + " UNION ALL SELECT 'FF', NULL, f.name, NULL, CONVERT(bit, 0) FROM sys.external_file_formats AS f"
-            : "")
-        + " UNION ALL SELECT 'DA', NULL, a.name, a.modify_date, CONVERT(bit, 0) FROM sys.database_audit_specifications AS a"
-        + " UNION ALL SELECT 'FC', NULL, c.name, NULL, CONVERT(bit, 0) FROM sys.fulltext_catalogs AS c"
-        + " UNION ALL SELECT 'FL', NULL, sl.name, sl.modify_date, CONVERT(bit, 0) FROM sys.fulltext_stoplists AS sl"
-        + " UNION ALL SELECT 'PS', NULL, ps.name, NULL, CONVERT(bit, 0) FROM sys.partition_schemes AS ps"
-        + " UNION ALL SELECT 'PF', NULL, pf.name, pf.modify_date, CONVERT(bit, 0) FROM sys.partition_functions AS pf"
-        + " UNION ALL SELECT 'PL', NULL, sp.name, sp.modify_date, CONVERT(bit, 0) FROM sys.registered_search_property_lists AS sp"
-        + " UNION ALL SELECT 'XS', xs.name, x.name, x.modify_date, CONVERT(bit, 0) FROM sys.xml_schema_collections AS x JOIN sys.schemas AS xs ON xs.schema_id = x.schema_id"
-        + " WHERE x.xml_collection_id > 1";
-
-    /// <summary>A sys.objects row's own checksum beside its id, parent and date: what a rename, a schema transfer, a type change or
-    /// a statistic created, renamed or dropped on it (CREATE STATISTICS leaves the table's date as it was) changes even where the date
-    /// stays (<see cref="Listing"/>, and the last column of <see cref="Batch"/>'s first result set), over <see cref="StatsChecksums"/>.</summary>
-    internal const string RowChecksum = "BINARY_CHECKSUM(o.name, o.schema_id, o.type, sk.c)";
-
-    /// <summary>Each object's statistics (those the index keeps: not auto-created) as one checksum, joined to sys.objects as sk.</summary>
-    internal const string StatsChecksums = " LEFT JOIN (SELECT sx.object_id, CHECKSUM_AGG(BINARY_CHECKSUM(sx.stats_id, sx.name)) FROM sys.stats AS sx WHERE sx.auto_created = 0 GROUP BY sx.object_id)"
-        + " AS sk (object_id, c) ON sk.object_id = o.object_id";
-
-    /// <summary>
-    /// What tells whether a saved database still stands for the one the login sees now (<see cref="SqlSync"/>), one row: the
-    /// database's identity (its id, when it was created or restored, its Service Broker GUID and a checksum of its collation, which
-    /// decides how names compare), its compatibility level (a selective re-read needs 130 for OPENJSON), then counts, latest dates
-    /// and checksums of everything a database's batch reads: the indexed sys.objects rows (by id, parent, date, name, schema and
-    /// type), the other named objects, the user-defined types, the database DDL triggers, the plan guides and the statistics the index keeps. Only what the login
-    /// may see is counted. No row where sys.databases does not show the database to the login. Each row is hashed on its own
-    /// (<see cref="RowHash"/>) and the hashes summed: BINARY_CHECKSUM and CHECKSUM_AGG are exclusive ors, under which two rows
-    /// trading a value (two types swapping names) cancel out.
-    /// </summary>
-    public static string Fingerprint(SqlRender r) =>
-        "SELECT d.database_id, d.create_date, d.service_broker_guid, CHECKSUM(d.collation_name), d.compatibility_level,"
-        + " ob.n, ob.m, ob.c, nm.n, nm.c, ty.n, ty.c, tr.n, tr.m, tr.c, pg.n, pg.m, pg.c, ss.n, ss.c FROM sys.databases AS d"
-        + " CROSS JOIN (SELECT COUNT_BIG(*), MAX(o.modify_date), SUM(" + RowHash("o.object_id", "o.parent_object_id", Date("o.modify_date"), "o.name", "o.schema_id", "o.type") + ")"
-        + " FROM sys.objects AS o WHERE o.type IN (" + ObjectTypes + ")) AS ob (n, m, c)"
-        + " CROSS JOIN (SELECT COUNT_BIG(*), SUM(" + RowHash("u.k", "u.s", "u.n", Date("u.d"), "u.f") + ") FROM (" + NamedObjects(r) + ") AS u (k, s, n, d, f)) AS nm (n, c)"
-        // A type dropped and created again keeps its user_type_id: a table type's object id, and an alias type's base type and
-        // size, tell the new one apart (no table type is in sys.objects' aggregate).
-        + " CROSS JOIN (SELECT COUNT_BIG(*), SUM(" + RowHash("t.user_type_id", "t.name", "t.schema_id", "t.is_table_type", "t.is_assembly_type", "tt.type_table_object_id",
-            "t.system_type_id", "t.max_length", "t.precision", "t.scale") + ")"
-        + " FROM sys.types AS t LEFT JOIN sys.table_types AS tt ON tt.user_type_id = t.user_type_id WHERE t.is_user_defined = 1) AS ty (n, c)"
-        + " CROSS JOIN (SELECT COUNT_BIG(*), MAX(tr.modify_date), SUM(" + RowHash("tr.object_id", "tr.name", Date("tr.modify_date"), "tr.is_ms_shipped") + ")"
-        + " FROM sys.triggers AS tr WHERE tr.parent_class = 0) AS tr (n, m, c)"
-        + " CROSS JOIN (SELECT COUNT_BIG(*), MAX(g.modify_date), SUM(" + RowHash("g.plan_guide_id", "g.name", Date("g.modify_date")) + ") FROM sys.plan_guides AS g) AS pg (n, m, c)"
-        + " CROSS JOIN (SELECT COUNT_BIG(*), SUM(" + RowHash("sx.object_id", "sx.stats_id", "sx.name") + ") FROM sys.stats AS sx WHERE sx.auto_created = 0) AS ss (n, c)"
-        + " WHERE d.database_id = DB_ID();\n";
-
-    /// <summary>One row's hash for <see cref="Fingerprint"/> to sum: the first four bytes of SHA-256 over its fields (text through
-    /// CONCAT, dates through <see cref="Date"/>), as a bigint.</summary>
-    private static string RowHash(params string[] fields) =>
-        "CONVERT(bigint, CONVERT(binary(4), HASHBYTES('SHA2_256', CONCAT(" + string.Join(", N'|', ", fields) + "))))";
-
-    // K6–K12's hardened texts (G-2), benched before the reads use them.
 
     // Each of the batch's counted result sets' FROM and WHERE (K11), shared by the batch and the post-read check (Verify), so the
     // check counts exactly the rows the batch streams.
@@ -313,8 +232,9 @@ internal static class ObjectSearchSql
         "SELECT fk.parent_object_id FROM sys.foreign_keys AS fk WHERE fk.referenced_object_id IN " + Only
         + (r.Band >= 13 ? " UNION SELECT t.history_table_id FROM sys.tables AS t WHERE t.history_table_id IS NOT NULL AND t.object_id IN " + Only : "") + ";\n";
 
-    /// <summary>As NamedObjects, with a sixth column: a schema's owner (NULL on every other row, K8).</summary>
-    internal static string OwnedNamedObjects(SqlRender r) =>
+    /// <summary>The database's other named objects (<see cref="Batch"/>'s third result set, without its terminator): code, schema,
+    /// name, modify date, whether it is a system one, and a schema's owner (NULL on every other row, K8).</summary>
+    internal static string NamedObjects(SqlRender r) =>
         "SELECT 'US', CONVERT(sysname, NULL), dp.name, dp.modify_date, CONVERT(bit, CASE WHEN dp.principal_id BETWEEN 2 AND 4 THEN 1 ELSE 0 END), CONVERT(int, NULL) FROM sys.database_principals AS dp"
         + " WHERE dp.type IN ('S', 'U', 'G', 'E', 'X', 'C', 'K')"
         + " UNION ALL SELECT 'RL', NULL, dp.name, dp.modify_date, CONVERT(bit, CASE WHEN dp.is_fixed_role = 1 OR dp.principal_id = 0 THEN 1 ELSE 0 END), NULL FROM sys.database_principals AS dp WHERE dp.type = 'R'"
@@ -355,7 +275,7 @@ internal static class ObjectSearchSql
         + " LEFT JOIN (SELECT sx.object_id, SUM(" + High("sh") + "), SUM(" + Low("sh") + ") FROM sys.stats AS sx CROSS APPLY (SELECT " + Sha("sx.stats_id", "sx.name") + ") AS sh (v)"
         + " WHERE sx.auto_created = 0 GROUP BY sx.object_id) AS sk (object_id, h, l) ON sk.object_id = o.object_id"
         + " CROSS APPLY (SELECT " + Sha("o.object_id", "o.parent_object_id", "CONVERT(nvarchar(30), o.modify_date, 121)", "o.name", "o.schema_id", "o.type",
-            "COALESCE(o.principal_id, s.principal_id)", "CASE WHEN ep.major_id IS NULL THEN 0 ELSE 1 END", "sk.h", "sk.l") + ") AS oh (v)";
+            "COALESCE(o.principal_id, s.principal_id)", "CASE WHEN ep.major_id IS NOT NULL THEN 1 ELSE 0 END", "sk.h", "sk.l") + ") AS oh (v)";
 
     /// <summary>
     /// What tells whether a saved database still stands for the one the login sees now (<see cref="SqlSync"/>), one row: the
@@ -375,7 +295,7 @@ internal static class ObjectSearchSql
         + " ob.n, ob.m, ob.h, ob.l, nm.n, nm.h, nm.l, ty.n, ty.h, ty.l, tr.n, tr.m, tr.h, tr.l, pg.n, pg.m, pg.h, pg.l, pm.n, pm.h, pm.l FROM sys.databases AS d"
         + " CROSS JOIN (SELECT COUNT_BIG(*), MAX(o.modify_date), SUM(" + High("oh") + "), SUM(" + Low("oh") + ")"
         + " FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id" + ObjectHashJoins + " WHERE o.type IN (" + ObjectTypes + ")) AS ob (n, m, h, l)"
-        + " CROSS JOIN (SELECT COUNT_BIG(*), " + Sums("h") + " FROM (" + OwnedNamedObjects(r) + ") AS u (k, s, n, d, f, o)"
+        + " CROSS JOIN (SELECT COUNT_BIG(*), " + Sums("h") + " FROM (" + NamedObjects(r) + ") AS u (k, s, n, d, f, o)"
         + " CROSS APPLY (SELECT " + Sha("u.k", "u.s", "u.n", Date("u.d"), "u.f", "u.o") + ") AS h (v)) AS nm (n, h, l)"
         // A type dropped and created again keeps its user_type_id: a table type's object id, and an alias type's base type and
         // size, tell the new one apart (no table type is in sys.objects' aggregate).
@@ -409,25 +329,16 @@ internal static class ObjectSearchSql
     private static string Low(string alias) => "CONVERT(bigint, SUBSTRING(" + alias + ".v, 5, 4))";
     private static string Sums(string alias) => "SUM(" + High(alias) + "), SUM(" + Low(alias) + ")";
 
-    /// <summary>The listing with each row's <see cref="ObjectHash"/>.</summary>
-    public static readonly string HashedListing = "SELECT o.object_id, o.parent_object_id, o.modify_date, " + ObjectHash + " FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id"
-        + ObjectHashJoins + " WHERE o.type IN (" + ObjectTypes + ") ORDER BY o.object_id;\n";
-
-    /// <summary>The resource fingerprint with summed row hashes (K6).</summary>
-    public const string HashedResourceFingerprint = "SELECT COUNT_BIG(*), MAX(o.modify_date), SUM(CONVERT(bigint, SUBSTRING(h.v, 1, 4))), SUM(CONVERT(bigint, SUBSTRING(h.v, 5, 4)))"
-        + " FROM sys.all_objects AS o CROSS APPLY (SELECT HASHBYTES('SHA2_256', CONCAT(o.object_id, N'|', o.name, N'|', o.type, N'|', o.schema_id, N'|', CONVERT(nvarchar(30), o.modify_date, 121)))) AS h (v)"
-        + " WHERE o.object_id < 0;";
-
     /// <summary>A date as text in a form that no session language or date format changes (style 121).</summary>
     private static string Date(string column) => "CONVERT(nvarchar(30), " + column + ", 121)";
 
-    /// <summary>The literals <see cref="RowHash"/> adds.</summary>
+    /// <summary>The literals the hashes and <see cref="Permissions"/> add.</summary>
     private static readonly IReadOnlySet<string> FingerprintLiterals = new HashSet<string>(StringComparer.Ordinal) { "'SHA2_256'", "N'|'", "N'DATABASE'", "N'SERVER'" };
 
     /// <summary>The indexed sys.objects rows as a selective re-read compares them with a saved database's (<see cref="SqlListing"/>):
-    /// id, parent, date and <see cref="RowChecksum"/>, in id order.</summary>
-    public const string Listing = "SELECT o.object_id, o.parent_object_id, o.modify_date, " + RowChecksum + " FROM sys.objects AS o" + StatsChecksums
-        + " WHERE o.type IN (" + ObjectTypes + ") ORDER BY o.object_id;\n";
+    /// id, parent, date and <see cref="ObjectHash"/>, in id order.</summary>
+    public static readonly string Listing = "SELECT o.object_id, o.parent_object_id, o.modify_date, " + ObjectHash + " FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id"
+        + ObjectHashJoins + " WHERE o.type IN (" + ObjectTypes + ") ORDER BY o.object_id;\n";
 
     /// <summary>Whether the database's catalog collation, which its object names compare under, tells case apart: a and A compared
     /// under CATALOG_DEFAULT (the database's collation, or a contained database's fixed catalog collation). No catalog row, so no
@@ -454,10 +365,11 @@ internal static class ObjectSearchSql
 
     /// <summary>What identifies the resource database's objects as the login sees them (negative ids, in every database): how many,
     /// the latest change, and a checksum of their ids, names, types, schemas and dates. With the server's version and edition it
-    /// keys the shared set (<see cref="ResourceCatalog"/>), so a server whose set differs never reuses another's, even where its
+    /// keys the shared set (<see cref="ResourceCatalog"/>; the summed hashes of each row, K6, folded into its 32-bit checksum), so a server whose set differs never reuses another's, even where its
     /// version string is the same (Azure SQL Database keeps one across deployments).</summary>
-    public const string ResourceFingerprint = "SELECT COUNT_BIG(*), MAX(o.modify_date), CHECKSUM_AGG(BINARY_CHECKSUM(o.object_id, o.name, o.type, o.schema_id, o.modify_date))"
-        + " FROM sys.all_objects AS o WHERE o.object_id < 0;";
+    public const string ResourceFingerprint = "SELECT COUNT_BIG(*), MAX(o.modify_date), SUM(CONVERT(bigint, SUBSTRING(h.v, 1, 4))), SUM(CONVERT(bigint, SUBSTRING(h.v, 5, 4)))"
+        + " FROM sys.all_objects AS o CROSS APPLY (SELECT HASHBYTES('SHA2_256', CONCAT(o.object_id, N'|', o.name, N'|', o.type, N'|', o.schema_id, N'|', CONVERT(nvarchar(30), o.modify_date, 121)))) AS h (v)"
+        + " WHERE o.object_id < 0;";
 
     /// <summary>The resource database's objects of the indexed types, the system types, their columns and parameters with their
     /// types (a scalar function's return as parameter 0), then (with <paramref name="definitions"/>) their definitions, each in id
@@ -475,6 +387,7 @@ internal static class ObjectSearchSql
     public static List<string> Lint()
     {
         var problems = new List<string>();
+        var hashed = new HashSet<string>(OnlyLiterals.Concat(FingerprintLiterals), StringComparer.Ordinal);
         var texts = new List<string> { Databases, ResourceFingerprint, ModuleCall, ModuleCallIds, Listing, ResourceObjects(true), Server(true, true), Agent };
         for (var band = ExplorerCatalog.MinBand; band <= ExplorerCatalog.MaxBand; band++)
         {
@@ -487,39 +400,30 @@ internal static class ObjectSearchSql
                     foreach (var only in new[] { false, true })
                     {
                         texts.Add(Batch(render, definitions, children, only));
-                        problems.AddRange(CatalogSql.Lint(Batch(render, definitions, children, only), render, list: false, mayCheckAccess: false, OnlyLiterals).Select(problem => "batch " + band + " " + problem));
+                        problems.AddRange(CatalogSql.Lint(Batch(render, definitions, children, only), render, list: false, mayCheckAccess: false, hashed).Select(problem => "batch " + band + " " + problem));
                         var vector = render with { VectorDimensions = true };
                         texts.Add(Batch(vector, definitions, children, only));
-                        problems.AddRange(CatalogSql.Lint(Batch(vector, definitions, children, only), vector, list: false, mayCheckAccess: false, OnlyLiterals).Select(problem => "vector batch " + band + " " + problem));
+                        problems.AddRange(CatalogSql.Lint(Batch(vector, definitions, children, only), vector, list: false, mayCheckAccess: false, hashed).Select(problem => "vector batch " + band + " " + problem));
+                        foreach (var lengths in new[] { false, true })
+                        {
+                            texts.Add(Verify(render, definitions, children, only, lengths));
+                            problems.AddRange(CatalogSql.Lint(Verify(render, definitions, children, only, lengths), render, list: false, mayCheckAccess: false, OnlyLiterals).Select(problem => "verify " + band + " " + problem));
+                        }
                     }
                 }
                 problems.AddRange(CatalogSql.Lint(ResourceObjects(definitions), render, list: false, mayCheckAccess: false).Select(problem => "resource " + problem));
                 foreach (var box in new[] { false, true })
                     problems.AddRange(CatalogSql.Lint(Server(box, definitions), render, list: false, mayCheckAccess: false).Select(problem => "server " + problem));
             }
-            problems.AddRange(CatalogSql.Lint(ResourceFingerprint, render, list: false, mayCheckAccess: false).Select(problem => "fingerprint " + problem));
-            texts.Add(Committed + Fingerprint(render));
-            problems.AddRange(CatalogSql.Lint(Fingerprint(render), render, list: false, mayCheckAccess: false, FingerprintLiterals).Select(problem => "database fingerprint " + band + " " + problem));
-            problems.AddRange(CatalogSql.Lint(Listing, render, list: false, mayCheckAccess: false).Select(problem => "listing " + problem));
-            foreach (var definitions in new[] { false, true })
-                foreach (var children in new[] { false, true })
-                    foreach (var only in new[] { false, true })
-                        foreach (var lengths in new[] { false, true })
-                        {
-                            texts.Add(Verify(render, definitions, children, only, lengths));
-                            problems.AddRange(CatalogSql.Lint(Verify(render, definitions, children, only, lengths), render, list: false, mayCheckAccess: false, OnlyLiterals).Select(problem => "verify " + band + " " + problem));
-                        }
+            problems.AddRange(CatalogSql.Lint(ResourceFingerprint, render, list: false, mayCheckAccess: false, FingerprintLiterals).Select(problem => "fingerprint " + problem));
             foreach (var serverScope in new[] { false, true })
             {
                 texts.Add(Committed + Fingerprint(render, serverScope));
-                problems.AddRange(CatalogSql.Lint(Fingerprint(render, serverScope), render, list: false, mayCheckAccess: false, FingerprintLiterals).Select(problem => "hashed fingerprint " + band + " " + problem));
+                problems.AddRange(CatalogSql.Lint(Fingerprint(render, serverScope), render, list: false, mayCheckAccess: false, FingerprintLiterals).Select(problem => "database fingerprint " + band + " " + problem));
             }
             texts.Add(Related(render));
             problems.AddRange(CatalogSql.Lint(Related(render), render, list: false, mayCheckAccess: false, OnlyLiterals).Select(problem => "related " + band + " " + problem));
-            texts.Add(HashedListing);
-            problems.AddRange(CatalogSql.Lint(HashedListing, render, list: false, mayCheckAccess: false, FingerprintLiterals).Select(problem => "hashed listing " + problem));
-            texts.Add(HashedResourceFingerprint);
-            problems.AddRange(CatalogSql.Lint(HashedResourceFingerprint, render, list: false, mayCheckAccess: false, FingerprintLiterals).Select(problem => "hashed resource " + problem));
+            problems.AddRange(CatalogSql.Lint(Listing, render, list: false, mayCheckAccess: false, FingerprintLiterals).Select(problem => "listing " + problem));
             problems.AddRange(CatalogSql.Lint(Agent, render, list: false, mayCheckAccess: false, AgentLiterals).Select(problem => "agent " + problem));
         }
         foreach (var text in texts)
@@ -528,10 +432,19 @@ internal static class ObjectSearchSql
             foreach (var write in new[] { "INSERT ", "UPDATE ", "DELETE ", "MERGE ", "CREATE ", "ALTER ", "DROP ", "EXEC (", "EXECUTE (", "#" })
                 if (text.Contains(write, StringComparison.OrdinalIgnoreCase)) problems.Add("contains " + write.Trim());
         }
-        if (Batch(new SqlRender(ExplorerCatalog.MaxBand), true).Contains("@db", StringComparison.Ordinal)) problems.Add("the batch names @db");
-        if (Batch(new SqlRender(ExplorerCatalog.MaxBand), true, only: true).Contains("@db", StringComparison.Ordinal)) problems.Add("the selective batch names @db");
-        if (Batch(new SqlRender(ExplorerCatalog.MaxBand), true).Contains("@ids", StringComparison.Ordinal)) problems.Add("the whole batch names @ids");
-        if (!Batch(new SqlRender(ExplorerCatalog.MaxBand), true).Contains("st.auto_created = 0", StringComparison.Ordinal)) problems.Add("the batch indexes auto-created statistics");
+        var max = new SqlRender(ExplorerCatalog.MaxBand);
+        if (Batch(max, true).Contains("@db", StringComparison.Ordinal)) problems.Add("the batch names @db");
+        if (Batch(max, true, only: true).Contains("@db", StringComparison.Ordinal)) problems.Add("the selective batch names @db");
+        if (Batch(max, true).Contains("@ids", StringComparison.Ordinal)) problems.Add("the whole batch names @ids");
+        if (Verify(max, true, true, false, true).Contains("@ids", StringComparison.Ordinal)) problems.Add("the whole read's check names @ids");
+        if (!Batch(max, true).Contains("st.auto_created = 0", StringComparison.Ordinal)) problems.Add("the batch indexes auto-created statistics");
+        // K11: the check counts with exactly the batch's FROM and WHERE, so no filter of either makes them differ.
+        foreach (var only in new[] { false, true })
+            foreach (var from in new[] { ColumnsFrom(max, true, only), IndexesFrom(only), ParametersFrom(only), IndexColumnsFrom(only), ForeignKeyColumnsFrom(only), PlanGuidesFrom })
+                if (!Batch(max, true, true, only).Contains(from, StringComparison.Ordinal) || !Verify(max, true, true, only, true).Contains(from + ")", StringComparison.Ordinal))
+                    problems.Add("the check and the batch differ on" + from);
+        // K8: the server's own permissions are read only where the session has a server scope.
+        if (Fingerprint(max, serverScope: false).Contains("N'SERVER'", StringComparison.Ordinal)) problems.Add("the database-scope fingerprint reads server permissions");
         return problems;
     }
 }
