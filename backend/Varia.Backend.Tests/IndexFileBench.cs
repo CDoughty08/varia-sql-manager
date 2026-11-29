@@ -116,7 +116,7 @@ internal static class IndexFileBench
                 + clear.HeaderMs.ToString("0.000", CultureInfo.InvariantCulture) + " ms; mean of 200");
             var small = await Small(Path.Combine(root.FullName, "small", IndexStoreLimits.FolderName), scope, limits);
             Print("node.indexStore.savesPerSecond", small.SavesPerSecond, "saves/s", small.Detail + "; queued at once, written one at a time, encrypted, WAL committed");
-            Print("node.indexStore.startupMs", small.StartupMs, "ms", small.Detail + "; a new store's List of the scope (names sizes, then one batch of headers and inline names), then "
+            Print("node.indexStore.startupMs", small.StartupMs, "ms", small.Detail + "; a new store's List of the scope (names sizes, then keyset batches of 256 with headers and inline names), then "
                 + Ms(small.LoadAllMs) + " to load all of them");
         }
         finally

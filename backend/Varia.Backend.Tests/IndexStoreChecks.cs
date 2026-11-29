@@ -52,6 +52,10 @@ internal static class IndexStoreChecks
         await LoadPoints(check);
         await Mistyped(check);
         await Oversized(check);
+        await Replacements(check);
+        await SlotBound(check);
+        await Paging(check);
+        await NamesShare(check);
         await Dispatch(check);
     }
 
@@ -715,6 +719,8 @@ internal static class IndexStoreChecks
         await store.ClearAsync();
         store.Clearing = null;
         await store.Idle();
+        // That configuration's open is its own, not the Clear's quiet reopen: it announces the held reads.
+        check(Until(() => Volatile.Read(ref reannounced) == 1, 10_000), "the open of a configuration that superseded a Clear announces the held reads");
         world.Connection.Put(await Read(store, world, credit: world.Connection.Get(Database)));
         await store.Idle();
         check(store.Saves && folder.Units == 1 && folder.Query(connection =>
@@ -1239,6 +1245,268 @@ internal static class IndexStoreChecks
         Exec(folder, "UPDATE units SET stored_bytes = -1099511627776 WHERE generation IS NOT NULL");
         using var reopened = await Open(folder, "clearText");
         check(reopened.Status is { Files: 1, Bytes: 0 }, "a row's negative stored_bytes counts as none: the store's tally and admission never go below what is stored");
+    }
+
+    // ---- An epoch before its file opens, the host's own replacement, a wait for the lock ----
+
+    private static async Task Replacements(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var world = new World();
+        store.Save(Scope(), IndexUnitKind.Database, Numbered(store, await IndexFileChecks.Database(world)));
+        await store.Idle();
+        // A save that comes in after a Clear ended the epoch but before the new file opens is never written into the file the
+        // Clear deletes: the epoch writes only to its own database, so nothing of it is counted or seeded from the old file.
+        var early = Numbered(store, await IndexFileChecks.Database(world, name: "Early"));
+        store.Clearing = () =>
+        {
+            store.Save(Scope(), IndexUnitKind.Database, early);
+            store.Idle().GetAwaiter().GetResult();
+        };
+        await store.ClearAsync();
+        store.Clearing = null;
+        await store.Idle();
+        store.Save(Scope(), IndexUnitKind.Database, Numbered(store, await IndexFileChecks.Database(world, name: "Early", extraTables: 1)));
+        await store.Idle();
+        var status = store.Status;
+        check(status is { Files: 1 } && status.Bytes == folder.Scalar("SELECT SUM(stored_bytes) FROM units WHERE generation IS NOT NULL") && folder.Units == 1
+            && store.Find(Scope(), IndexUnitKind.Database, "Early") is not null,
+            $"a save between a Clear's end of the epoch and its new file is not written into the file being deleted: the next save counts and lands in the new one ({status?.Files})");
+
+        // The host's own replacement in flight (a Clear's reopen) is not another process holding the store: the status keeps its
+        // mode, and a second Clear meanwhile is taken, not refused as held elsewhere.
+        string? during = null;
+        var refused = false;
+        Task<IndexStoreClearResult>? second = null;
+        var armed = 1;
+        store.Db.WalAnswer = journal =>
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                during = store.Status?.Mode;
+                try { second = store.ClearAsync(); }
+                catch (RequestException) { refused = true; }
+            }
+            return journal;
+        };
+        await store.ClearAsync();
+        var secondDone = second is not null && await second is not null;
+        store.Db.WalAnswer = null;
+        await store.Idle();
+        check(armed == 0 && during == "encrypted" && !refused && secondDone && store.Saves && folder.Databases.Length == 1,
+            $"during the host's own replacement the status reads its mode, not heldElsewhere, and a second Clear is taken, not refused ({during}, {refused})");
+
+        // A lookup made while a restarted backend's predecessor still holds the lock waits for it (at most the lock's limit), so
+        // what was saved is found rather than read again from the server.
+        store.Save(Scope(), IndexUnitKind.Database, Numbered(store, await IndexFileChecks.Database(world)));
+        await store.Idle();
+        store.Dispose();
+        var holder = new IndexDbLock(folder.Path);
+        holder.TryAcquire();
+        using var late = new IndexStore();
+        late.Db.Tune = storeLock => (storeLock.FirstBackoff, storeLock.MostBackoff) = (TimeSpan.FromMilliseconds(5), TimeSpan.FromMilliseconds(10));
+        var waiting = late.Configure(Args(folder));
+        var finding = late.FindAsync(Scope(), IndexUnitKind.Database, Database, CancellationToken.None);
+        var stillWaiting = !finding.IsCompleted;
+        holder.Dispose();
+        check(waiting.Mode == "heldElsewhere" && stillWaiting && await finding is { } found && found.Database == Database,
+            "a lookup while another process still holds the lock waits for it and finds the saved unit once the store opens");
+        late.Dispose();
+        // Past the lock's wait limit it answers store-less (null), never an exception.
+        var keeper = new IndexDbLock(folder.Path);
+        keeper.TryAcquire();
+        using var held = new IndexStore();
+        held.Db.Tune = storeLock => storeLock.WaitLimit = TimeSpan.FromMilliseconds(200);
+        held.Configure(Args(folder));
+        var timed = System.Diagnostics.Stopwatch.StartNew();
+        var none = await held.FindAsync(Scope(), IndexUnitKind.Database, Database, CancellationToken.None);
+        check(none is null && timed.Elapsed < TimeSpan.FromSeconds(10), "and past the lock's wait limit it answers store-less, without an exception");
+        keeper.Dispose();
+    }
+
+    // ---- The slot table's bound ----
+
+    private static async Task SlotBound(Action<bool, string> check)
+    {
+        var bound = IndexStore.MaxSlots;
+        IndexStore.MaxSlots = 8;
+        try
+        {
+            using var folder = new Folder();
+            using var store = await Open(folder);
+            var world = new World();
+            async Task<DatabaseIndex> Save(string name, int extraTables = 0)
+            {
+                var read = Numbered(store, await IndexFileChecks.Database(world, name: name, extraTables: extraTables));
+                store.Save(Scope(), IndexUnitKind.Database, read);
+                await store.Idle();
+                return read;
+            }
+            async Task Churn(string prefix)
+            {
+                for (var at = 0; at < 3 * IndexStore.MaxSlots; at++) await Save(prefix + at.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+            var first = await Save("Kept");
+            var firstVersion = first.Version;
+            var gone = await Save("Gone");
+            var slow = Numbered(store, await IndexFileChecks.Database(world, name: "Gone", credit: gone));
+            store.Drop(Scope(), IndexUnitKind.Database, "Gone", null);
+            await store.Idle();
+            await Churn("Churn");
+            check(store.SlotCount <= IndexStore.MaxSlots, $"idle slots past the bound go: the table stays at most its bound ({store.SlotCount})");
+            // A read begun before a drop whose slot went is still not saved: the drop's number stays as a floor.
+            var skipped = store.Counts.Skipped;
+            store.Save(Scope(), IndexUnitKind.Database, slow);
+            await store.Idle();
+            check(store.Counts.Skipped == skipped + 1 && store.Find(Scope(), IndexUnitKind.Database, "Gone") is null,
+                "a read begun before its unit was dropped is not saved after the dropped slot went, so the database never comes back");
+            // A unit whose slot went starts above every version made before: no copy passes as built on the version it had.
+            var again = await Save("Kept", extraTables: 1);
+            check(again.Version > firstVersion && store.Find(Scope(), IndexUnitKind.Database, "Kept") is not null,
+                $"a unit saved again after its slot went gets a version above any made before ({firstVersion}, {again.Version})");
+        }
+        finally { IndexStore.MaxSlots = bound; }
+    }
+
+    // ---- Startup past one batch ----
+
+    private static async Task Paging(Action<bool, string> check)
+    {
+        const int Count = 300;
+        using var folder = new Folder();
+        using var store = await Open(folder, "clearText");
+        var world = new World();
+        static string NameAt(int at) => "Db" + at.ToString("D3", System.Globalization.CultureInfo.InvariantCulture);
+        for (var at = 0; at < Count; at++)
+            store.Save(Scope(), IndexUnitKind.Database, Numbered(store, await IndexFileChecks.Database(world, name: NameAt(at), extraTables: at == Count - 1 ? 3 : 2)));
+        await store.Idle();
+        Dictionary<string, long> Rows() => folder.Query(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT id, generation FROM units WHERE generation IS NOT NULL";
+            using var row = command.ExecuteReader();
+            var rows = new Dictionary<string, long>(StringComparer.Ordinal);
+            while (row.Read()) rows[Convert.ToHexStringLower((byte[])row.GetValue(0))] = row.GetInt64(1);
+            return rows;
+        });
+        bool Matches(List<SavedUnit> listed, int count)
+        {
+            var rows = Rows();
+            return listed.Count == count && listed.Select(unit => unit.Database).Distinct(StringComparer.Ordinal).Count() == count
+                && listed.All(unit => rows.TryGetValue(Convert.ToHexStringLower(unit.Identity), out var generation) && generation == unit.Generation);
+        }
+
+        // With room for the names: every row once, each with its names held, given back by Holding.
+        var roomy = new World();
+        store.Budget = roomy.Budget;
+        var listed = store.List(Scope(), out var unreadable);
+        var held = listed.All(unit => unit.Hold is { Bytes: > 0 } && unit.NamesBlock is not null);
+        using (IndexStore.Holding(listed)) { }
+        check(Matches(listed, Count) && unreadable == 0 && held && roomy.Budget.Used == 0 && listed.All(unit => unit.NamesBlock is null),
+            "startup lists a scope past one batch, every unit once with its names held, and Holding gives back the reservations and the inline blocks");
+        // Without room for the names (headers first): every row once, none held.
+        store.Budget = new IndexBudget(16);
+        listed = store.List(Scope());
+        check(Matches(listed, Count) && listed.All(unit => unit.Hold is null && unit.NamesBlock is null) && store.Budget.Used == 0,
+            "when the scope's names exceed the free room, startup lists the headers alone, every unit once");
+
+        // Saves that commit between two batches (another connection of the principal): a unit already read moves past the cursor,
+        // one not yet read moves before it. Each is listed once, under its new generation.
+        store.Budget = roomy.Budget;
+        store.Listed = batch =>
+        {
+            if (batch != 1) return;
+            store.Save(Scope(), IndexUnitKind.Database, Numbered(store, IndexFileChecks.Database(world, name: NameAt(0), extraTables: 5).GetAwaiter().GetResult()));
+            store.Save(Scope(), IndexUnitKind.Database, Numbered(store, IndexFileChecks.Database(world, name: NameAt(Count - 1)).GetAwaiter().GetResult()));
+            store.Idle().GetAwaiter().GetResult();
+        };
+        try { listed = store.List(Scope()); }
+        finally { store.Listed = null; }
+        using (IndexStore.Holding(listed)) { }
+        check(Matches(listed, Count) && roomy.Budget.Used == 0,
+            "a unit saved again between two batches is listed once under its new generation, whether its row moved past the cursor or before it");
+
+        // A load takes the inline block: nothing of it stays with the listed unit.
+        listed = store.List(Scope());
+        var loading = new World();
+        var loaded = store.Load(listed[0], loading.Connection, loading.Limits, loading.Pool);
+        var taken = listed[0].NamesBlock is null && listed[0].Hold is { Bytes: 0 };
+        if (loaded.Value is { } read) loading.Connection.Abandon(read);
+        using (IndexStore.Holding(listed)) { }
+        check(loaded.Problem == IndexFileProblem.None && taken && roomy.Budget.Used == 0, "a load takes the listed unit's inline names block, which the unit no longer holds");
+
+        // Clear figures that are not integers (the tables are not STRICT) never move the keyset: those rows are not read, and the
+        // rest are listed once each.
+        Exec(folder, "UPDATE units SET names_bytes = '' WHERE rowid IN (SELECT rowid FROM units WHERE generation IS NOT NULL ORDER BY rowid LIMIT 45)");
+        listed = store.List(Scope(), out unreadable);
+        using (IndexStore.Holding(listed)) { }
+        await store.Idle();
+        check(Matches(listed, Count - 45) && unreadable == 0 && folder.Units == Count && roomy.Budget.Used == 0,
+            "rows whose clear figures are not integers are passed over, never repeating the batches, and the others are each listed once");
+
+        // A salt far longer than a seal's is never loaded, by startup or by a lookup: the row is damage.
+        store.Budget = new IndexBudget(16);
+        Exec(folder, "UPDATE units SET salt = zeroblob(@length) WHERE rowid IN (SELECT rowid FROM units WHERE generation IS NOT NULL ORDER BY rowid DESC LIMIT 2)", ("@length", 64 * MiB));
+        var before = GC.GetTotalAllocatedBytes(precise: true);
+        listed = store.List(Scope(), out unreadable);
+        var listing = GC.GetTotalAllocatedBytes(precise: true) - before;
+        await store.Idle();
+        var (lookup, lookupId) = folder.Query(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT rowid, id FROM units WHERE generation IS NOT NULL ORDER BY rowid DESC LIMIT 1";
+            using var row = command.ExecuteReader();
+            row.Read();
+            return (row.GetInt64(0), (byte[])row.GetValue(1));
+        });
+        var name = listed.Single(unit => unit.Identity.AsSpan().SequenceEqual(lookupId)).Database;
+        Exec(folder, "UPDATE units SET salt = zeroblob(@length) WHERE rowid = @rowid", ("@length", 64 * MiB), ("@rowid", lookup));
+        before = GC.GetTotalAllocatedBytes(precise: true);
+        var found = store.Find(Scope(), IndexUnitKind.Database, name);
+        var finding = GC.GetTotalAllocatedBytes(precise: true) - before;
+        await store.Idle();
+        check(listing < 32L * MiB && unreadable == 2 && listed.Count == Count - 45 - 2 && finding < 16L * MiB && found is null,
+            $"a salt longer than a seal's is damage, never loaded by startup or by a lookup ({listing / MiB} and {finding / MiB} MiB allocated)");
+    }
+
+    /// <summary>A unit's names share is never less than its inline block, whatever its clear figure says.</summary>
+    private static async Task NamesShare(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder, "clearText");
+        var world = Connected(store);
+        world.Connection.Put(await Read(store, world));
+        await store.Idle();
+        // A clear-text header is anyone's to seal: one that understates its names, with the row's figure to match.
+        var (id, generation, salt, header, block) = folder.Query(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT u.id, u.generation, u.salt, u.header, n.block FROM units u JOIN unit_names n ON n.unit = u.id AND n.generation = u.generation WHERE u.generation IS NOT NULL";
+            using var row = command.ExecuteReader();
+            row.Read();
+            return ((byte[])row.GetValue(0), row.GetInt64(1), (byte[])row.GetValue(2), (byte[])row.GetValue(3), (byte[])row.GetValue(4));
+        });
+        var storeId = folder.Query(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT store_id FROM meta";
+            return (byte[])command.ExecuteScalar()!;
+        });
+        var seal = IndexStoreKeys.From(Key, encrypted: false).For(storeId, id, generation, salt);
+        var (summary, sync) = IndexStore.ReadHeaderPayload(seal.OpenHeader(header)!)!.Value;
+        Exec(folder, "UPDATE units SET header = @header, names_bytes = 1 WHERE id = @id",
+            ("@header", seal.SealHeader(IndexStore.HeaderPayload(summary with { NamesBytes = 1 }, sync))), ("@id", id));
+        var budget = new World().Budget;
+        store.Budget = budget;
+        var listed = store.List(Scope());
+        var share = listed.SingleOrDefault()?.Hold?.Bytes ?? 0;
+        var inline = listed.SingleOrDefault()?.NamesBlock;
+        using (IndexStore.Holding(listed)) { }
+        // The reservation (the figures' sum) can't cover the block, so it is not read: the load reads it later, charged then.
+        check(listed.Count == 1 && (inline is null || share >= inline.Length) && budget.Used == 0,
+            $"a unit whose clear names figure understates its inline block never holds the block for less than it is ({share} of {block.Length}, {inline?.Length})");
+        world.Connection.Dispose();
     }
 
     // ---- Names ----

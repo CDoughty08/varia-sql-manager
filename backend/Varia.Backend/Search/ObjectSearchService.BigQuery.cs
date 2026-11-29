@@ -966,7 +966,12 @@ internal sealed partial class ObjectSearchService
                     lock (state.Gate) if (ReferenceEquals(state.Build, source2)) state.Bulk = new(bulkRead, bulkFailed, bulkError?.Code, bulkError?.Message);
                 }
 
-                // What the principal saved is searchable before any call; the waves below check it.
+                // What the principal saved is searchable before any call; the waves below check it. A restarted backend first waits
+                // for its predecessor to let go of the store (at most the lock's 15 s), so it loads what was saved rather than reading
+                // every dataset again; past the wait it goes on store-less.
+                bool loadsSaved;
+                lock (state.Gate) loadsSaved = !state.SavedLoaded;
+                if (loadsSaved) await Store.WaitAsync(stop);
                 savedUnits = await Task.Run(() => LoadSaved(state, source2, billing, starredSet, allProjects, stop), stop);
                 if (state.SavedAtText is not null) Report(0, 0, "names", true);
 

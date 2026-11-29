@@ -308,8 +308,11 @@ internal sealed class IndexDb : IDisposable
             // never checkpoint it: one left behind makes both checkpoints due, so the idle TRUNCATE resets it soon after open.
             if (walLeft) db.pagesSinceCheckpoint = db.pagesSinceTruncate = CheckpointPages;
             db.writerThread.Start();
-            // Leftovers are retried at the next open; a folder error here must not close a writer that already runs.
-            try { IndexDbFiles.DeleteBelow(folder, number); } catch (Exception error) when (IndexDbFiles.IsIo(error)) { }
+            // Leftovers (a file another program held through a Clear) are tried again about once a minute while this store is open,
+            // and at the next open; a folder error here must not close a writer that already runs.
+            int leftovers;
+            try { leftovers = IndexDbFiles.DeleteBelow(folder, number); } catch (Exception error) when (IndexDbFiles.IsIo(error)) { leftovers = 1; }
+            if (leftovers > 0) db.leftoverRetry = new Timer(_ => db.SweepLeftovers(), null, LeftoversEvery, LeftoversEvery);
             return new(db, IndexDbOpenProblem.None, number, created);
         }
         // Anything else a bad file can throw (a meta value of the wrong type) closes what was opened too.
@@ -347,7 +350,10 @@ internal sealed class IndexDb : IDisposable
             // A file not known to be clear text is kept: an encrypted store must never go for a read that failed or could not run.
             if (purpose == IndexDbPurpose.DeleteClearText && survey.HighestHasDatabase && (!nativeReady || !ClearTextFile(folder, survey.Highest)))
                 return new(null, IndexDbOpenProblem.None, survey.Highest, false);
-            IndexDbFiles.DeleteBelow(folder, int.MaxValue);
+            // A database that stays (another program holds it without delete sharing) must never be the highest number left: the
+            // next open would adopt the file this cleanup was to delete. An empty sidecar above it makes that open start a new file.
+            if (IndexDbFiles.DeleteBelow(folder, int.MaxValue) > 0 && IndexDbFiles.Scan(folder) is { HighestHasDatabase: true, Highest: var stuck } && stuck < IndexDbFiles.MaxNumber)
+                IndexDbFiles.CreateEmpty(System.IO.Path.Combine(folder, IndexDbFiles.Database(stuck + 1) + "-journal"));
             IndexDbFiles.DeleteDamaged(folder);
             return new(null, IndexDbOpenProblem.None, -1, false);
         }
@@ -925,12 +931,33 @@ internal sealed class IndexDb : IDisposable
     /// <summary>Set with <see cref="DeleteOnClose"/>: the file and its sidecars become the damaged copy rather than being deleted.</summary>
     public bool MoveAsideOnClose { get; set; }
 
+    /// <summary>How often lower-numbered files whose delete was refused are tried again while the store is open (the checks shorten it).</summary>
+    internal static TimeSpan LeftoversEvery { get; set; } = TimeSpan.FromMinutes(1);
+    private volatile Timer? leftoverRetry;
+
+    /// <summary>The retry of refused deletes: every store file below this one, each link-checked, under the shutdown gate so no close
+    /// or the next file's open runs meanwhile (a close in progress skips it). Stops once nothing is left.</summary>
+    private void SweepLeftovers()
+    {
+        if (!Monitor.TryEnter(shutdownGate)) return;
+        try
+        {
+            if (shutdownDone) return;
+            int left;
+            try { left = IndexDbFiles.DeleteBelow(Folder, Number); }
+            catch (Exception error) when (IndexDbFiles.IsIo(error)) { return; }
+            if (left == 0) leftoverRetry?.Dispose();
+        }
+        finally { Monitor.Exit(shutdownGate); }
+    }
+
     internal bool Shutdown(TimeSpan limit, bool keepLock = false)
     {
         lock (shutdownGate)
         {
             if (shutdownDone) return released;
             shutdownDone = true;
+            leftoverRetry?.Dispose();
             var started = Stopwatch.GetTimestamp();
             TimeSpan Left() => limit - Stopwatch.GetElapsedTime(started);
             var dropMarks = DeleteOnClose;

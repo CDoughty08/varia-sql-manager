@@ -48,7 +48,9 @@ internal sealed partial class ObjectSearchService
     private async Task<Reloaded?> ReloadAsync(SqlConnection connection, State state, string database, SqlRender render, bool definitions, bool perDatabase, bool children,
         CancellationToken token, CancellationToken stop)
     {
-        if (state.Index.Sink?.Scope is not { } scope || Store.Find(scope, IndexUnitKind.Database, database) is not { } unit) return null;
+        // A restarted backend waits for its predecessor to let go of the store (at most the lock's 15 s, within the database's
+        // budget), so the reload finds what was saved rather than reading the database whole.
+        if (state.Index.Sink?.Scope is not { } scope || await Store.FindAsync(scope, IndexUnitKind.Database, database, token) is not { } unit) return null;
         if (SqlSync.From(unit.Sync) is not { } saved) return Count(ref reloadUnverifiable, database, "unverifiable");
         if (saved.Definitions != definitions || saved.Children != children) return Count(ref reloadMode, database, "mode");
         SqlFingerprint? fingerprint;

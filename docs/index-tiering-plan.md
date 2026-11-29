@@ -819,7 +819,8 @@ development builds already delete an incompatible store.
 **Clear, key reset and mode.** One backend holds the store, so each of these is a few steps in that backend:
 
 - it bumps the store's in-memory epoch, so writes and part loads in flight abandon at their next slice, and cancels
-  live cold scans;
+  live cold scans. The new epoch belongs to the file that opens for it: until that open, nothing of it is queued, read
+  or written, so none of its work lands in the file being deleted;
 - it closes every connection to the store once their slices end, then deletes `index-<n>.db`, `-wal` and `-shm`
   (each link-checked first) and creates `index-<n+1>.db`, in a few milliseconds whatever the file's size. Turning
   saving off deletes and creates nothing new. With saving off, the store's start and `Dispose` delete any
@@ -827,7 +828,8 @@ development builds already delete an incompatible store.
   and the app may exit before a next open), each link-checked;
 - **if a file can't be deleted** (on Windows another program, such as a backup tool or a scanner, can hold it open
   without delete sharing), the new store is made anyway, and the old files are deleted at the next open, or within a
-  minute meanwhile. Numbering is what makes this safe: the store only ever opens the highest n;
+  minute meanwhile. Numbering is what makes this safe: the store only ever opens the highest n, and a saving-off cleanup
+  that can't delete a file leaves an empty `index-<n+1>.db-journal` above it, so turning saving on again starts a new file;
 - **a key-check or mode mismatch at open** means main has a new key (it reset or regenerated one, K4) or the mode
   changed in Tools › Options, since main configures the one backend with what it holds. The store starts over the
   same way. Only the lock holder opens the store, so no reload or retry is needed;

@@ -24,6 +24,7 @@ internal static class BigQueryReloadChecks
     public static async Task RunAsync(Action<bool, string> check)
     {
         await Sessions(check);
+        await Restarted(check);
         await StaleMarked(check);
         await MarkedElsewhere(check);
         await StoppedWhileLoading(check);
@@ -206,6 +207,33 @@ internal static class BigQueryReloadChecks
         source.Add("proj-b", "ds1", new Item("TABLE", "t1", 1_700_000_000_000), new Item("TABLE", "t2", 1_700_000_000_000));
         source.Add("proj-b", "ds2", new Item("TABLE", "t3", 1_700_000_000_000));
         return source;
+    }
+
+    // ---- A restarted backend whose predecessor still holds the store ----
+
+    private static async Task Restarted(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var source = World();
+        using (var first = Session(folder))
+        {
+            await Build(first, source, Guid.NewGuid().ToString());
+            await first.Store.Idle();
+        }
+        source.Reset();
+        // The predecessor lets go only once the build waits for it: a build that did not wait would read every dataset again.
+        var holder = new IndexDbLock(folder.Path);
+        holder.TryAcquire();
+        using var search = new ObjectSearchService(new BigQueryIndexChecks.UnusedHost(), null);
+        search.Store.Db.Tune = storeLock => (storeLock.FirstBackoff, storeLock.MostBackoff) = (TimeSpan.FromMilliseconds(5), TimeSpan.FromMilliseconds(10));
+        search.Store.WaitingForStore = holder.Dispose;
+        search.Store.Configure(new("encrypted", folder.Path, IndexStoreLimits.DefaultDiskMiB, Convert.ToBase64String(Key)));
+        await Build(search, source, Guid.NewGuid().ToString());
+        await search.Store.Idle();
+        search.Store.WaitingForStore = null;
+        holder.Dispose();
+        check(search.SavedLoads.Loaded == 4 && source.TableCalls == 0 && source.RoutineCalls == 0,
+            $"a build while the predecessor still holds the store waits for it and loads what was saved, not reading the datasets again ({search.SavedLoads.Loaded}, {source.TableCalls})");
     }
 
     // ---- Sessions: unchanged, changed, pending details ----

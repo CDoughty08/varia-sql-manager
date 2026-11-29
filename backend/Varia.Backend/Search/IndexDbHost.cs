@@ -18,6 +18,9 @@ internal enum IndexDbHostState
     /// <summary>Another process held the lock at configure (a restart's predecessor still closing); retrying with backoff.</summary>
     Waiting,
     Open,
+    /// <summary>This host's own replacement in flight (a Clear, a key reset, a mode change, a damaged file): it holds the lock,
+    /// closes the old file and opens the next. Not held elsewhere: a Clear or a configure meanwhile is taken once it settles.</summary>
+    Replacing,
     /// <summary>The lock is still held after the wait: store-less, retried every 30 s and at each configure.</summary>
     HeldElsewhere,
     /// <summary>The folder can't hold the store (WAL refused, a file could not be made): store-less until the next configure.</summary>
@@ -421,7 +424,7 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
             openDone = new ManualResetEventSlim();
             if (how != IndexDbClose.Keep) next = next with { MinNumber = Math.Max(next.MinNumber, old.Number + 1) };
             options = next;
-            state = IndexDbHostState.Waiting;
+            state = IndexDbHostState.Replacing;
             if (opened.Task.IsCompleted) opened = New();
         }
         old.DeleteOnClose = how != IndexDbClose.Keep;

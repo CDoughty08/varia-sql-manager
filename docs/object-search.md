@@ -350,14 +350,14 @@ index](#reloading-a-sql-server-index)).
   counts, and when each was saved and used) say nothing about your servers.
   - SQL Server: the server as it names itself (`SERVERPROPERTY('ServerName')`) and the account that signed in (its
     SID, or an Entra account's tenant and object ids). Two connection profiles that reach one server as one login share
-    its files; another login, whose view of the catalog is its own, never does. A contained database user, and any
+    its saved units; another login, whose view of the catalog is its own, never does. A contained database user, and any
     connection to Azure SQL Database (where a connection sees the catalog from one database), also counts the database
     it opened. A connection whose server name or account the connect probe could not establish saves nothing.
-  - BigQuery: the verified principal alone. A dataset's file is shared by every connection of that principal,
+  - BigQuery: the verified principal alone. A dataset's saved unit is shared by every connection of that principal,
     whatever its billing project.
   - The shared system objects: their own fingerprint (version, edition, and what the login sees of them).
   - Two servers that report the same name and are signed in to with the same SID (`sa` on two containers with one host
-    name, say) count as one: each one's build overwrites the other's files.
+    name, say) count as one: each one's build overwrites the other's saved units.
 - **What is saved, and what is not.**
 
   | Read | Saved |
@@ -396,7 +396,8 @@ index](#reloading-a-sql-server-index)).
   store first opens in a session. The store opens the highest `n`.
 - **Two Varias on one profile.** Only one backend holds the store. Another (a second Varia, or a restarted backend
   while its predecessor still closes) waits up to 15 seconds and otherwise runs without saving, trying again every 30
-  seconds; the Memory panel's Saved on disk line says the saved index is paused meanwhile.
+  seconds; the Memory panel's Saved on disk line says the saved index is paused meanwhile. A build or reload that
+  starts while it waits waits too (within its own budget), so it loads what was saved rather than reading it again.
 - **Damage.** A store file that fails its checks at open, or that the database engine reports as damaged while it is
   used, is moved aside as `damaged-index.db` (replacing an earlier one) and a new store is made; the indexes in memory
   stay and are saved again. A block that fails authentication while it is read drops only its unit's saved copy, which
@@ -409,8 +410,8 @@ index](#reloading-a-sql-server-index)).
   exits. All three settings apply at once, without a restart.
 - **Clear Saved Search Indexes** (the command palette) deletes the store file (rather than its rows, so freed pages keep
   nothing) and starts an empty one under the next number, reporting how many units it held. The indexes in memory stay,
-  and their next builds save again. A file another program holds open (a scanner, a backup tool) is deleted at the next
-  open instead; the new store is made anyway. Before the backend has been told where the saved index lives (Varia is
+  and their next builds save again. A file another program holds open (a scanner, a backup tool) is deleted once it is let go
+  (tried again about once a minute) or at the next open; the new store is made anyway. Before the backend has been told where the saved index lives (Varia is
   waiting for its settings or for the key store), or while another Varia holds the store, it says so and deletes nothing.
   A key reset and a change between encrypted and unencrypted start the store over the same way.
 - **Deletions while nothing is saved.** A database the server stops listing, or BigQuery DDL, while the store does not
@@ -431,28 +432,28 @@ makes any call, and its listings then check it:
 
 - **Searchable at once.** The saved datasets of the billing project, then of the starred projects, then (with all
   accessible projects indexed) of every other project are loaded one by one and searchable as each lands, before the
-  first listing. Discovery then drops the projects it no longer finds, as it drops ones read this session (their files
-  stay). While the build checks them, the index line, in the Search Objects tab and in Object Explorer's band, ends with
+  first listing. Discovery then drops the projects it no longer finds, as it drops ones read this session (their saved
+  units stay). While the build checks them, the index line, in the Search Objects tab and in Object Explorer's band, ends with
   "Index saved 2 h ago, checking." (the oldest dataset loaded that no listing has checked yet). A build that ends
   without checking some of them (a project whose listing failed) says "saved 2 h ago, not checked", and the line stays
   in view.
 - **What a listing costs.** Each dataset is listed again (`tables.list`, `routines.list`, `models.list`), as every build
   lists it. Only an object that is new, created again (its creation time changed), or a routine or model whose last
-  change moved, has its details read; the rest keep the details the file held. A dataset whose file says details were
+  change moved, has its details read; the rest keep the details the saved unit held. A dataset whose saved unit says details were
   still to read, failed or were left out for memory reads those objects' details alone. A listing that finds the dataset
-  as its file was made (the same objects, creation times and changes, and nothing left to read) leaves the loaded read
-  as it is and only marks the file used, so an unchanged dataset is never written again; a changed one is saved in its
-  place. A dataset its project no longer lists has its file deleted, loaded or not.
+  as its unit was saved (the same objects, creation times and changes, and nothing left to read) leaves the loaded read
+  as it is and only marks the unit used, so an unchanged dataset is never written again; a changed one is saved in its
+  place. A dataset its project no longer lists has its saved unit deleted, loaded or not.
 - **Memory.** A loaded dataset is charged as a read of it is, under BigQuery's part of the index's memory (its
   [floors](#memory)); one that does not fit whole is loaded with its names only, and one that does not fit even so stays
   on disk and is read as if nothing were saved. Once a discovered project's dataset does not fit, no other discovered one
   is loaded, as the names pass stops reading new discovered datasets.
-- **Stale marks win.** A dataset DDL from any of the principal's connections marked stale is never loaded: its file is
-  being deleted, and the build reads it whole. Nor is one whose newer save or deletion is still queued. A held dataset
+- **Stale marks win.** A dataset DDL from any of the principal's connections marked stale is never loaded: its saved unit
+  is replaced by a mark, and the build reads it whole. Nor is one whose newer save or deletion is still queued. A held dataset
   (loaded or read) that DDL from any of the principal's connections marks stale afterwards is read whole by its next
   listing.
-- **Failures are values.** A file that does not open (damaged, another key, another version's format), or does not load
-  (memory), is counted and its dataset read from BigQuery as if nothing were saved; the build never fails for a file.
+- **Failures are values.** A saved unit that does not open (damaged, another key, another version's format), or does not
+  load (memory), is counted and its dataset read from BigQuery as if nothing were saved; the build never fails for one.
 - **In-place changes.** A change that keeps an object's creation time, such as `ALTER TABLE ... ADD COLUMN` run outside
   Varia or a view's text patched in place, is not seen by a listing. It is seen when the object's details are read
   anyway or by the background re-read ([Freshness](#freshness)), or at once with Object Explorer's Refresh. DDL run from
@@ -470,22 +471,22 @@ database's catalog can run:
 - **Fingerprint.** One row: the database's identity (its id, creation time, Service Broker GUID and collation) and the
   count, latest change and checksum of its objects, users, roles, schemas, keys and the rest of what the index names,
   user types (a type created again under its name counts as changed), DDL triggers, plan guides and the statistics the index keeps. Another database under the same name (dropped
-  and created again, or restored over it) is read whole, as is a file saved with another **Index module definitions**
+  and created again, or restored over it) is read whole, as is a unit saved with another **Index module definitions**
   or children setting, or one with no fingerprint this version reads. The fingerprint reads committed catalog rows (it waits
   on DDL still open), and a read is saved with its fingerprint only when one taken after the read is the same; otherwise
   it is saved with none, and the next build reads it whole.
-- **Unchanged.** A database whose fingerprint matches is held from its file as it was saved. Nothing else is read from
-  it, and its file is not written again, only marked used. One saved with definitions left out for memory is read whole
+- **Unchanged.** A database whose fingerprint matches is held from its saved unit as it was saved. Nothing else is read
+  from it, and its unit is not written again, only marked used. One saved with definitions left out for memory is read whole
   instead once there is room for them.
 - **Changed.** Otherwise the build lists the database's objects (each id, parent, last change and a checksum of its name,
-  schema, type and statistics) and compares them with the list saved beside the file. Only new and changed objects, a
+  schema, type and statistics) and compares them with the list saved with the unit. Only new and changed objects, a
   changed child's parent, and their children and definitions are read again; dropped ones are dropped, and the rest keep
-  what the file held. The file is then saved in place. A database is read whole instead when the objects to read again
-  (the changed ones with their children) number more than 20,000, or more than 256 and more than a quarter of its objects; when its file left definitions out for memory; or when its
+  what the unit held. The unit is then saved in place. A database is read whole instead when the objects to read again
+  (the changed ones with their children) number more than 20,000, or more than 256 and more than a quarter of its objects; when its saved unit left definitions out for memory; or when its
   compatibility level is below 130 (the selective read needs `OPENJSON`). Table types are always read again whole.
 - **Failures are values.** A fingerprint, listing or selective read that fails, is denied or takes too long (15 seconds
-  for the fingerprint, a third of the database's read budget for the listing and selective read) reads the database whole as if nothing were saved; a file that does not open or does not load is
-  read whole too. Each is counted, and the build never fails for one.
+  for the fingerprint, a third of the database's read budget for the listing and selective read) reads the database whole as if nothing were saved; a saved unit that does not open or does not load
+  is read whole too. Each is counted, and the build never fails for one.
 - **When.** At a connection's first build of a database, while the index holds nothing for it. A database already held
   (read or loaded this session) is checked the same way, from the read held in memory, when DDL marks it or a search
   finds it due ([Freshness](#freshness)). The server's own objects and SQL Server Agent's jobs are each one cheap read,

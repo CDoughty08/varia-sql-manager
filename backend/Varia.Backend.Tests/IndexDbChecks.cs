@@ -192,6 +192,7 @@ internal static class IndexDbChecks
                 using var command = slice.Command(IndexDbSql.ScopeNamesBytes);
                 command.Parameters.AddWithValue("@scope", Scope);
                 command.Parameters.AddWithValue("@bound", 1_000L);
+                command.Parameters.AddWithValue("@integer", IndexDbSql.IntegerType);
                 return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
             });
             check(sum == 1_300, "startup's size counts rows with a generation, each clamped to the bound (300 + min(5,000, 1,000)), never a hint row: " + sum);
@@ -1007,7 +1008,7 @@ internal static class IndexDbChecks
                 if (savingOff)
                 {
                     using var other = new IndexDbLock(folder.Path);
-                    check(reached && during == IndexDbHostState.Waiting && after == IndexDbHostState.Off && host.Db is null
+                    check(reached && during == IndexDbHostState.Replacing && after == IndexDbHostState.Off && host.Db is null
                         && !folder.Files.Any(name => name.StartsWith("index-", StringComparison.Ordinal) || name.StartsWith(IndexDbFiles.Damaged, StringComparison.Ordinal)) && other.TryAcquire(),
                         "saving turned off while a replacement reopens deletes the file it opened and the damaged copy, and lets go of the lock");
                 }
@@ -1018,7 +1019,7 @@ internal static class IndexDbChecks
                         using var command = slice.Command("SELECT mode FROM meta");
                         return (long)command.ExecuteScalar()!;
                     }) : -1;
-                    check(reached && during == IndexDbHostState.Waiting && after == IndexDbHostState.Open && mode == IndexDb.ClearTextMode,
+                    check(reached && during == IndexDbHostState.Replacing && after == IndexDbHostState.Open && mode == IndexDb.ClearTextMode,
                         "a mode or key change while a replacement reopens is applied to the file that opens: " + mode);
                 }
             }
@@ -1194,6 +1195,62 @@ internal static class IndexDbChecks
             check(released && left.Contains(name) && left.Contains(name + "-wal") && left.Contains(IndexDbFiles.Database(db.Number + 1) + "-journal")
                 && reopened.Created && reopened.Number > db.Number + 1 && !File.Exists(folder.File(name)),
                 "a Clear that can't delete its database keeps its -wal, and the next open makes a new file above it and removes it: " + string.Join(",", left) + " -> " + reopened.Number);
+        }
+
+        // Saving turned off while that file is still held: the store-less cleanup can't delete it either, and must leave a marker
+        // above it, so turning saving back on starts a new file rather than adopting the one saving off was to delete.
+        if (OperatingSystem.IsWindows())
+        {
+            using var folder = new Folder();
+            var (_, result) = OpenIn(folder);
+            var db = Must(result);
+            await InsertUnitAsync(db, 5, generation: 1, namesBytes: 1);
+            var name = IndexDbFiles.Database(db.Number);
+            IndexDbOpenResult cleaned;
+            using var next = new IndexDbLock(folder.Path);
+            using (new FileStream(folder.File(name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                db.DeleteOnClose = true;
+                db.Shutdown();
+                next.TryAcquire();
+                cleaned = IndexDb.Cleanup(folder.Path, next, IndexDbPurpose.DeleteAll, nativeReady: true);
+            }
+            var left = folder.Files.ToList();
+            var reopened = IndexDb.Open(folder.Path, next, new IndexCounter(), new IndexDbOptions());
+            reopened.Db?.Shutdown();
+            check(cleaned.Problem == IndexDbOpenProblem.None && left.Contains(name) && reopened.Created && reopened.Number > db.Number,
+                "a saving-off cleanup that can't delete the store file leaves a marker above it, so the next open makes a new file: " + string.Join(",", left) + " -> " + reopened.Number);
+        }
+
+        // A lower file that can't be deleted at open is tried again while the store is open, not only at the next open.
+        if (OperatingSystem.IsWindows())
+        {
+            var every = IndexDb.LeftoversEvery;
+            IndexDb.LeftoversEvery = TimeSpan.FromMilliseconds(20);
+            try
+            {
+                using var folder = new Folder();
+                var (_, result) = OpenIn(folder);
+                var db = Must(result);
+                await InsertUnitAsync(db, 5, generation: 1, namesBytes: 1);
+                var name = IndexDbFiles.Database(db.Number);
+                using var next = new IndexDbLock(folder.Path);
+                IndexDbOpenResult reopened;
+                var stream = new FileStream(folder.File(name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                try
+                {
+                    db.DeleteOnClose = true;
+                    db.Shutdown();
+                    next.TryAcquire();
+                    reopened = IndexDb.Open(folder.Path, next, new IndexCounter(), new IndexDbOptions());
+                }
+                finally { stream.Dispose(); }
+                var gone = Until(() => !File.Exists(folder.File(name)));
+                reopened.Db?.Shutdown();
+                check(reopened.Db is not null && reopened.Number > db.Number && gone,
+                    "a lower file another program held at open is deleted by the open store's retry once it is let go");
+            }
+            finally { IndexDb.LeftoversEvery = every; }
         }
     }
 
