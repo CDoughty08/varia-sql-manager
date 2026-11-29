@@ -210,7 +210,9 @@ describe('result page access', () => {
     const service = readFileSync('backend/Varia.Backend/SqlService.cs', 'utf8')
     expect(service).toMatch(/if \(packHidden\)\n\s*\{\n\s*if \(this\.store\.Packing == PagePacking\.Off\) this\.store\.Packing = PagePacking\.OnRequest;/)
     expect(lines(/packHidden: true/, []).filter(line => line.startsWith('backend/Varia.Backend/')).map(file)).toEqual(['backend/Varia.Backend/SqlService.cs'])
-    expect(service).toMatch(/return new SqlService\(ResultStore\.FromSystem\(budget, limit\), hooks, publish, packHidden: true, bigQuery: BigQueryEnvironment\.FromEnvironment\(\)\);/)
+    // The failing-fingerprint capture hook takes the same test-hooks switch, never a value of its own.
+    expect(service).toContain('if (ObjectSearchService.TestFingerprint(hooks, Environment.GetEnvironmentVariable(ObjectSearchService.FailingFingerprintVariable)) is { } failing)')
+    expect(service).toMatch(/var service = new SqlService\(ResultStore\.FromSystem\(budget, limit\), hooks, publish, packHidden: true, bigQuery: BigQueryEnvironment\.FromEnvironment\(\)\);/)
     // Packing at seal likewise: only that service turns it on, beside the policy.
     expect(lines(/\.PackAtSeal\s*=(?!=)/, []).filter(line => line.startsWith('backend/Varia.Backend/')).map(file)).toEqual(['backend/Varia.Backend/SqlService.cs'])
     expect(service).toMatch(/if \(this\.store\.Packing == PagePacking\.Off\) this\.store\.Packing = PagePacking\.OnRequest;\n\s*this\.store\.PackAtSeal = true;/)

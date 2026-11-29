@@ -2480,8 +2480,8 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
   for any generation a restart is still closing. Meanwhile the app has no window and releases the single-instance lock.
   Closing the last window starts no new backend unless the app keeps running (macOS).
 - **Reconnect.** A lost connection stays in Object Explorer as "{server} — connection lost" with **Reconnect…** and
-  **Remove**. Only Reconnect (prefilled; main fills a remembered password for the same credentials) replaces it, moving
-  its query tabs; their first execution starts with "This query opened a new SQL session. The previous session ended
+  **Remove**. [Reconnecting the server](connections-explorer.md#disconnect-reconnect-and-remove) reattaches its query
+  tabs. Their first execution starts with "This query opened a new SQL session. The previous session ended
   when the SQL backend restarted, so its SET options, temporary tables, and open transaction no longer exist."
 
 ## Limits

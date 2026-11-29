@@ -61,7 +61,7 @@ internal static class SearchFreshnessLiveChecks
             await Check(database);
             check(outcomes.GetValueOrDefault(database) == "kept", "Refresh's check of an unchanged database keeps its read (" + outcomes.GetValueOrDefault(database) + ")");
 
-            service.Search.ReloadFingerprint = _ => "SELECT 1/0;";
+            service.Search.ReloadFingerprint = (_, _) => "SELECT 1/0;";
             try
             {
                 await Run("CREATE TABLE dbo." + marker + "_late (id int);", "create a table");
@@ -172,6 +172,19 @@ internal static class SearchFreshnessLiveChecks
                 SqlConnection.ClearAllPools();
                 await sql("IF DB_ID(N'" + created.Replace("'", "''") + "') IS NOT NULL BEGIN ALTER DATABASE " + Bracket(created) + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE " + Bracket(created) + "; END", "master");
             }
+
+            // K17's capture hook (VARIA_TEST_FINGERPRINT_FAILS, which the explorer smoke's live slice sets): a build whose every fingerprint fails
+            // holds each database it reads as not verified, and the status counts them all; with the fingerprint back, the next
+            // build verifies them again.
+            service.Search.ReloadFingerprint = ObjectSearchService.TestFingerprint(hooks: true, "1") ?? ObjectSearchSql.Fingerprint;
+            var failing = await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString()), CancellationToken.None);
+            check(ObjectSearchService.TestFingerprint(hooks: true, "1") is not null && failing.Status is { State: "ready", Unverified: { } unverified, Indexed: > 0 } && unverified == failing.Status.Indexed
+                && service.Search.IndexOf(connectionId)?.Get(database) is { Sync.IsEmpty: true },
+                "the capture hook's failing fingerprint leaves every database a build reads not verified (" + failing.Status.Unverified + " of " + failing.Status.Indexed + ")");
+            service.Search.ReloadFingerprint = ObjectSearchSql.Fingerprint;
+            // Only this suite's database is asked of: DDL other sessions run elsewhere on the server meanwhile leaves theirs unverified.
+            await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString()), CancellationToken.None);
+            check(service.Search.IndexOf(connectionId)?.Get(database) is { Sync.IsEmpty: false }, "with the fingerprint back, the next build verifies the database again");
         }
         finally
         {

@@ -42,6 +42,7 @@ import DisconnectDialog from './disconnect/DisconnectDialog'
 import { detailsOf, type ConnectionAttempt, type TargetConnectionInfo } from './services/connections'
 import { executePendingQuery, finishConnectionDetails, needsDetailsConfirmation, whenConnectionDocumentsIdle, withChangedDetails, yieldReviewToClose, type OpenedConnection } from './services/connection-opening'
 import { acceptConnectionReceipt } from './services/connection-receipts'
+import type { ReconnectFailure } from './services/startup-reconnect'
 import { focusWhenDrawn } from './core/modal'
 import { nextFrame } from './core/frame'
 import { watchModals, windows } from './core/windows'
@@ -104,6 +105,7 @@ export default function App() {
   const [explorerError, setExplorerError] = useState('')
   // 0 while Connect is closed; each open/reconnect request increments it, raising the existing window when open.
   const [showConnect, setShowConnect] = useState(0)
+  const [initialConnectFailure, setInitialConnectFailure] = useState<ReconnectFailure>()
   const showConnectRef = useRef(0)
   showConnectRef.current = showConnect
   // Incoming Reconnect / Execute / Activity Monitor requests while Connect is already open; App commits their pending
@@ -192,10 +194,11 @@ export default function App() {
     return outputViewOf(workbench.results.getSnapshot()[tabId], workbench.queries.getSnapshot()[tabId]?.estimated, !!workbench.queryPlans.getSnapshot()[tabId])
   })
   const disconnectServer = useStableCallback((id: string, remove?: boolean) => disconnect(id, remove))
-  const triggerConnect = useCallback((trigger: ConnectRequestTrigger) => {
-    const plan = planConnectRequest(showConnectRef.current > 0, !!detailsReviewRef.current, connectRequestSeq.current + 1, trigger)
+  const triggerConnect = useCallback((trigger: ConnectRequestTrigger, failure?: ReconnectFailure) => {
+    const plan = planConnectRequest(showConnectRef.current > 0, !!detailsReviewRef.current, ++connectRequestSeq.current, trigger)
     if (plan.action === 'open') {
       showConnectRef.current = 1
+      setInitialConnectFailure(failure)
       setReconnecting(plan.reconnecting)
       if (plan.options) setOptions(plan.options)
       setPendingExecute(plan.pendingExecute)
@@ -207,9 +210,17 @@ export default function App() {
     setShowConnect(count => count + 1)
     if (plan.action === 'raise' && plan.ignoredKind) setDetailsReviewNotice(busyRequestNotice(plan.ignoredKind))
     if (plan.action === 'incoming') {
-      connectRequestSeq.current = plan.request.seq
       setIncomingConnect(plan.request)
     }
+  }, [])
+  const selectConnectionRoot = useCallback((connectionId: string) => {
+    const root = workbench.explorer.rootIds.find(id => workbench.explorer.node(id)?.connectionId === connectionId)
+    if (root !== undefined) workbench.explorer.select(root, { reveal: true })
+  }, [workbench])
+  const reviewConnectionDetails = useCallback((opened: OpenedConnection) => {
+    detailsReviewRef.current = opened
+    setDetailsReviewNotice('')
+    setDetailsReview(opened)
   }, [])
   // Stable for the app's lifetime; it reaches the dock workspace through its ref.
   const shellHost = useMemo<ShellHost>(() => ({
@@ -220,10 +231,10 @@ export default function App() {
     toggleOutput: () => workspaceRef.current?.toggleOutput(activeOutputView()) ?? 'shown',
     manageLayouts: mode => workspaceRef.current?.manage(mode),
     resetLayout: () => workspaceRef.current?.reset(),
-    flushLayout: async () => { await workspaceRef.current?.flush(true) },
-    layoutCloseCancelled: () => workspaceRef.current?.closeCancelled(),
+    flushLayout: async () => { workbench.editorGroups.prepareClose(); await workspaceRef.current?.flush(true) },
+    layoutCloseCancelled: () => { workspaceRef.current?.closeCancelled(); workbench.editorGroups.closeCancelled() },
     showConnect: () => triggerConnect({ kind: 'open' }),
-    reconnect: id => {
+    reconnect: async id => {
       const lost = workbench.connections.get(id)
       if (!lost) return
       const tab = documents.active
@@ -231,11 +242,39 @@ export default function App() {
         if (canReattachTabOnReconnect(tab, lost)) void targets.changeConnection(tab!.id, lost.id)
         return
       }
-      triggerConnect({
-        kind: 'reconnect', reconnecting: id,
-        targetId: workbench.connectionTargets.get(lost.targetId ?? '') ? lost.targetId : undefined,
+      const target = lost.targetId && workbench.connectionTargets.get(lost.targetId)
+      const trigger: ConnectRequestTrigger = {
+        kind: 'reconnect', reconnecting: id, targetId: target ? target.id : undefined,
         options: lost.options, autoReconnect: workbench.connections.details(id)?.autoReconnect
-      })
+      }
+      const state = workbench.backend.getSnapshot().state
+      if (target && target.inExplorer && !showConnectRef.current && state.status === 'ready') {
+        const seq = ++connectRequestSeq.current, input = windows.inputRevision
+        const result = await workbench.startupReconnect.reconnect(target.id, state.generation)
+        if (seq !== connectRequestSeq.current) {
+          if (result.status === 'review') result.opened.association?.abandon()
+          return
+        }
+        if (result.status === 'cancelled') return
+        if (result.status === 'failed') { setExplorerError(result.failure.error); return }
+        if (result.status === 'connected') {
+          setOptions(lost.options)
+          setExplorerError(result.warning ?? '')
+          if (input === windows.inputRevision) {
+            selectConnectionRoot(result.connectionId)
+            focusWhenDrawn(nextFrame, () => workspaceRef.current?.reveal('explorer', { focus: true }), { preserveUserInput: true })
+          }
+          return
+        }
+        if (result.status === 'review') {
+          if (!result.opened.association?.current()) { result.opened.association?.abandon(); return }
+          triggerConnect(trigger)
+          setExplorerError(result.warning ?? '')
+          reviewConnectionDetails(result.opened)
+        } else triggerConnect(trigger, result.failure)
+        return
+      }
+      triggerConnect(trigger)
     },
     editEnvironment: id => setEnvironmentFor(id),
     closePane: pane => workspaceRef.current?.close(pane),
@@ -244,7 +283,7 @@ export default function App() {
     tabPaneWith: (pane, other) => workspaceRef.current?.tabWith(pane, other),
     movePaneToWindow: pane => workspaceRef.current?.moveToWindow(pane),
     movePaneToMainWindow: pane => workspaceRef.current?.moveToMainWindow(pane)
-  }), [disconnectServer, workbench, activeOutputView, triggerConnect])
+  }), [disconnectServer, workbench, activeOutputView, triggerConnect, selectConnectionRoot, reviewConnectionDetails])
   // Readiness comes from main's backend state; health only fills the status bar tooltip, once per generation.
   useEffect(() => {
     if (!readyGeneration) return
@@ -308,7 +347,7 @@ export default function App() {
     // Labels the user changed in Connect are their choice already, and only those reach a reused connection: its other
     // labels (a connection-only environment, say) stay. Without such a change, labels that differ still ask.
     if (changedDetails.length) { await finishConnected(withChangedDetails(opened, changedDetails), 'selected'); return }
-    if (needsDetailsConfirmation(opened)) { detailsReviewRef.current = opened; setDetailsReviewNotice(''); setDetailsReview(opened); return }
+    if (needsDetailsConfirmation(opened)) { reviewConnectionDetails(opened); return }
     await finishConnected(opened, 'current')
   }
   const acceptConnectRequest = useCallback((request: ConnectIncomingRequest) => {
@@ -340,8 +379,7 @@ export default function App() {
         targets.rememberConnection(info.id, info.targetId)
         targets.attachTarget(info.targetId, info.id, true)
       }
-      const root = workbench.explorer.rootIds.find(id => workbench.explorer.node(id)?.connectionId === info.id)
-      if (root !== undefined) workbench.explorer.select(root, { reveal: true })
+      selectConnectionRoot(info.id)
       if (pendingMonitor) {
         // Activity Monitor is SQL Server's: a BigQuery connection made from its prompt just connects.
         if (info.providerId !== 'bigquery') try { workbench.activity.open(info.id) } catch (error) { setExplorerError(errorText(error)) }
@@ -410,7 +448,7 @@ export default function App() {
       {!shell.queryStatusBar && queryStatus}<ScriptingStatus /><IndexStatus /><EditorStatus /><DiscardStatus /><MemoryIndicator /><UpdateStatus /><AgentJobStatus />
     </footer>
     {environmentFor && <EnvironmentDialog key={environmentFor} connectionId={environmentFor} onClose={() => setEnvironmentFor(undefined)} />}
-    {showConnect > 0 && <ConnectDialog initial={options} raise={showConnect} incomingRequest={incomingConnect} onAcceptRequest={acceptConnectRequest} reviewOpen={!!detailsReview} review={detailsReview ? <ConnectionDetailsDialog current={detailsReview.current} selected={detailsReview.selected} server={workbench.connections.get(detailsReview.id)?.server ?? ''} database={workbench.connections.get(detailsReview.id)?.database ?? ''} account={workbench.connections.get(detailsReview.id)?.login} notice={detailsReviewNotice || undefined} onChoose={choice => { void finishConnected(detailsReview, choice).catch(error => setExplorerError(errorText(error))) }} /> : undefined} initialTargetId={reconnecting && workbench.connectionTargets.get(workbench.connections.get(reconnecting)?.targetId ?? '') ? workbench.connections.get(reconnecting)?.targetId : undefined} initialAutoReconnect={reconnecting ? workbench.connections.details(reconnecting)?.autoReconnect : undefined} onConnected={connected} onClose={() => { detailsReview?.association?.abandon(true); detailsReviewRef.current = undefined; setDetailsReviewNotice(''); setDetailsReview(undefined); showConnectRef.current = 0; setShowConnect(0); setIncomingConnect(undefined); setReconnecting(undefined); setPendingExecute(undefined); setPendingMonitor(false) }} />}
+    {showConnect > 0 && <ConnectDialog initial={options} initialFailure={initialConnectFailure} raise={showConnect} incomingRequest={incomingConnect} onAcceptRequest={acceptConnectRequest} reviewOpen={!!detailsReview} review={detailsReview ? <ConnectionDetailsDialog current={detailsReview.current} selected={detailsReview.selected} server={workbench.connections.get(detailsReview.id)?.server ?? ''} database={workbench.connections.get(detailsReview.id)?.database ?? ''} account={workbench.connections.get(detailsReview.id)?.login} notice={detailsReviewNotice || undefined} onChoose={choice => { void finishConnected(detailsReview, choice).catch(error => setExplorerError(errorText(error))) }} /> : undefined} initialTargetId={reconnecting && workbench.connectionTargets.get(workbench.connections.get(reconnecting)?.targetId ?? '') ? workbench.connections.get(reconnecting)?.targetId : undefined} initialAutoReconnect={reconnecting ? workbench.connections.details(reconnecting)?.autoReconnect : undefined} onConnected={connected} onClose={() => { detailsReview?.association?.abandon(true); detailsReviewRef.current = undefined; setDetailsReviewNotice(''); setDetailsReview(undefined); showConnectRef.current = 0; setShowConnect(0); setIncomingConnect(undefined); setReconnecting(undefined); setPendingExecute(undefined); setPendingMonitor(false) }} />}
     {showConnect === 0 && detailsReview && <ConnectionDetailsDialog current={detailsReview.current} selected={detailsReview.selected} server={workbench.connections.get(detailsReview.id)?.server ?? ''} database={workbench.connections.get(detailsReview.id)?.database ?? ''} account={workbench.connections.get(detailsReview.id)?.login} notice={detailsReviewNotice || undefined} onChoose={choice => { void finishConnected(detailsReview, choice).catch(error => setExplorerError(errorText(error))) }} />}
     <DisconnectDialog service={workbench.disconnectPrompts} />
     {filterFolder !== undefined && <FilterDialog key={filterFolder} folderId={filterFolder} />}

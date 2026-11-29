@@ -11,6 +11,7 @@ import type { ConnectionStore } from './connection-store'
  */
 export interface ConnectionHistory {
   rememberEntry(options: ProviderConnectionOptions, keepEnvironment?: boolean, autoReconnect?: ConnectionProfile['autoReconnect'], selectedProfileId?: string): Promise<{ id: string; environment?: string }>
+  recordRecent(options: ProviderConnectionOptions, selectedProfileId?: string, autoReconnect?: ConnectionProfile['autoReconnect']): Promise<void>
   setAutoReconnect(options: ProviderConnectionOptions, value: NonNullable<ConnectionProfile['autoReconnect']>, selectedProfileId?: string): Promise<boolean>
   load(): Promise<{ library: ConnectionLibrary; warning?: string; trusted: boolean }>
   /** Saves a BigQuery connection's cost-prompt choice (docs/bigquery.md, Cost); resolves whether it holds. */
@@ -26,6 +27,9 @@ export function connectionHistory(sqlServer: ConnectionStore, bigQuery: BigQuery
     rememberEntry: (options, keepEnvironment, autoReconnect, selectedProfileId) => options.provider === 'bigquery'
       ? bigQuery.rememberEntry(options, keepEnvironment, autoReconnect, selectedProfileId)
       : sqlServer.rememberEntry(options as ConnectionOptions, keepEnvironment, autoReconnect, selectedProfileId),
+    recordRecent: (options, selectedProfileId, autoReconnect) => options.provider === 'bigquery'
+      ? bigQuery.recordRecent(options, selectedProfileId, autoReconnect)
+      : sqlServer.recordRecent(options as ConnectionOptions, selectedProfileId, autoReconnect),
     setAutoReconnect: (options, value, selectedProfileId) => options.provider === 'bigquery'
       ? bigQuery.setAutoReconnect(options, value, selectedProfileId)
       : sqlServer.setAutoReconnect(options as ConnectionOptions, value, selectedProfileId),

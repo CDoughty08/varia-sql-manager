@@ -149,6 +149,16 @@ export function connectionKey(options: ProviderConnectionOptions): string {
     clean.encrypt ?? 'mandatory', clean.trustServerCertificate, clean.hostNameInCertificate ?? '', { ...otherDefaults, ...clean.advanced }, timeout])
 }
 
+/** Among profiles with matching connection settings, a selected alias owns its metadata. Otherwise use the sole
+ *  matching entry or the one uniquely identified by the connection's current labels. */
+export function matchingAlias<T extends { id: string; options: ProviderConnectionOptions }>(matches: readonly T[], options: ProviderConnectionOptions, selectedId?: string): T | undefined {
+  const selected = matches.find(profile => profile.id === selectedId)
+  if (selected) return selected
+  if (matches.length <= 1) return matches[0]
+  const presentation = matches.filter(profile => (['displayName', 'color', 'environment'] as const).every(field => (profile.options[field] ?? '') === (options[field] ?? '')))
+  return presentation.length === 1 ? presentation[0] : undefined
+}
+
 /** Where the operating system can protect a remembered password; `reason` says why it cannot. */
 export interface SecretStorageState { available: boolean; reason?: 'no-keyring' | 'unknown-backend' | 'unavailable' }
 /** The authentication types whose password the Connect dialog can remember: those with an editable Password box, as SSMS
@@ -198,7 +208,7 @@ export const connectionPrincipalSchema = z.preprocess(value => value !== null &&
 const contextPrincipal = connectionPrincipalSchema
 export const connectContextSchema = z.object({
   profileId: z.uuid().optional(), selectedProfileId: z.uuid().optional(), remember: z.boolean().optional(), requestId: z.uuid().optional(), setsEnvironment: z.boolean().optional(),
-  autoReconnect: connectionAutoReconnectSchema.optional(),
+  autoReconnect: connectionAutoReconnectSchema.optional(), recordRecent: z.literal(true).optional(),
   targetId: z.uuid().optional(),
   mode: z.enum(['interactive', 'background']).optional(), credentialPolicy: z.enum(['preserve', 'remember', 'forget']).optional(),
   credential: contextCredential.optional(), expectedPrincipal: contextPrincipal.optional(), credentialIntent: z.enum(['preserve', 'update-credentials']).optional()

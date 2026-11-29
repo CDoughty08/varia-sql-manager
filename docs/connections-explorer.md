@@ -14,6 +14,8 @@ When you narrow Object Explorer, the panel menu stays beside the title and the t
 - Connected roots offer Disconnect and Disconnect and Remove from Explorer; offline roots offer Reconnect and Remove from
   Explorer (toolbar, server menu and palette alike). Removing Explorer membership does not delete profiles, saved
   credentials or query text; a target a query references can stay hidden until explicitly reconnected.
+- Choose **Reconnect** to connect directly with the same account. If sign-in needs your input or the attempt fails,
+  Varia opens the Connect dialog with the server details filled in.
 - A server scrolled out of view keeps its full context menu on its pinned shortcut above or below the tree, and in **More
   servers**. Commands act on the server right-clicked, not the selected row or active query. Only server roots are
   pinned, not databases.

@@ -53,6 +53,25 @@ describe('BigQuery connections through the connection owner', () => {
     expect((await bigQuery.load()).library.profiles).toEqual([expect.objectContaining({ options, lastConnected: expect.any(String) })])
   })
 
+  it('records an explicit reconnect in History while preserving the saved BigQuery settings', async () => {
+    const { service, bigQuery, request } = await fixture()
+    const context = request(), settings = { ...options, displayName: 'Saved name', costThreshold: 5, costPrompt: false }
+    expect(await service.connect(settings, context)).toMatchObject({ ok: true })
+    await service.accept(context.requestId)
+    const before = (await bigQuery.load()).library.profiles[0]
+    service.reset()
+    const reconnect = () => service.connect(options, { ...request(), targetId: context.targetId, mode: 'background', recordRecent: true, autoReconnect: 'off' })
+    const again = await reconnect()
+    expect(again).toMatchObject({ ok: true })
+    const after = (await bigQuery.load()).library.profiles[0]
+    expect(after.lastConnected! > before.lastConnected!).toBe(true)
+    expect(after).toEqual({ ...before, lastConnected: after.lastConnected })
+    service.reset()
+    await bigQuery.remove(after.id)
+    expect(await reconnect()).toMatchObject({ ok: true })
+    expect((await bigQuery.load()).library.profiles).toEqual([expect.objectContaining({ autoReconnect: 'off', lastConnected: expect.any(String) })])
+  })
+
   it('refuses another account on a pinned target and closes the handle it opened', async () => {
     const { service, close, request, signInAs } = await fixture()
     const context = request()

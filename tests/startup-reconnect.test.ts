@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ConnectionTarget, PersistedConnectionTarget } from '../src/shared/connection-targets'
 import { defaultSettings, settingDef } from '../src/shared/settings/catalog'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
@@ -135,7 +135,7 @@ describe('startup reconnect scheduling', () => {
     const { service, attempts, next } = fixture([record(1), record(2), record(3)])
     service.start(1)
     expect(attempts[0].request.beginAcceptance()).toBe(true)
-    const paused = service.beginManual()
+    const paused = service.beginManual(true)
     let settled = false, idle = false
     const active = service.whenActiveSettled().then(() => { settled = true })
     const all = service.whenIdle().then(() => { idle = true })
@@ -227,6 +227,74 @@ describe('startup reconnect scheduling', () => {
     expect(attempts.map(attempt => attempt.target.id)).toEqual([id(1), id(2), id(4), id(4)])
     attempts[3].resolve({})
     await service.whenIdle()
+    service.dispose()
+  })
+
+  it('lets both explicit callers prompt when their shared saved credential is rejected', async () => {
+    const { service, attempts } = fixture([saved(1), saved(2)])
+    const first = service.reconnect(id(1), 1), second = service.reconnect(id(2), 1)
+    const failure = { ok: false as const, error: 'The saved credential was rejected.', connectionFailure: 'credentials-required' as const }
+    attempts[0].resolve({ credentialRejected: true, failure })
+    expect(await first).toEqual({ status: 'prompt', failure })
+    expect(attempts[1].request.signal.aborted).toBe(false)
+    attempts[1].resolve({ failure })
+    expect(await second).toEqual({ status: 'prompt', failure })
+    service.dispose()
+  })
+
+  it('admits explicit reconnects during another foreground connect, and stops them during close', async () => {
+    const { service, attempts } = fixture([record(1), record(2)])
+    const foreground = service.beginManual()
+    const pending = service.reconnect(id(1), 1)
+    expect(attempts).toHaveLength(1)
+    const closing = service.beginManual(true)
+    expect(attempts[0].request.signal.aborted).toBe(true)
+    expect(await service.reconnect(id(2), 1)).toEqual({ status: 'cancelled' })
+    expect(attempts).toHaveLength(1)
+    attempts[0].resolve({ interrupted: true })
+    expect(await pending).toEqual({ status: 'cancelled' })
+    closing.dispose()
+    const next = service.reconnect(id(2), 1)
+    expect(attempts).toHaveLength(2)
+    attempts[1].resolve({ connectionId: id(20) })
+    expect(await next).toEqual({ status: 'connected', connectionId: id(20) })
+    foreground.dispose()
+    service.dispose()
+  })
+
+  it('releases a pending details review before a waiting close takes its checkpoint', async () => {
+    const target = record(1), { service, attempts } = fixture([target])
+    const pending = service.reconnect(target.id, 0)
+    expect(attempts[0].request.beginAcceptance()).toBe(true)
+    const closing = service.beginManual(true), abandon = vi.fn()
+    const checkpoint = service.whenActiveSettled().then(() => expect(abandon).toHaveBeenCalledWith(true))
+    attempts[0].resolve({ review: {
+      id: id(20), targetId: target.id, generation: 0, bindingRevision: 0, reused: true, current: target.details, selected: target.details,
+      association: { current: () => true, adopted() {}, complete() {}, abandon, yieldTo: () => () => {} }
+    } })
+    await checkpoint
+    expect(await pending).toEqual({ status: 'cancelled' })
+    closing.dispose()
+    service.dispose()
+  })
+
+  it.each(['unknown', 'declined', 'restarted', 'cancelled'] as const)('reports an acknowledgement failure only for its current target (%s)', async outcome => {
+    const target = record(1), { service, registry, attempts } = fixture([target])
+    const handle = { id: id(20), generation: 0 }
+    const pending = service.reconnect(target.id, handle.generation), { request, resolve } = attempts[0]
+    const operation = registry.beginConnect(target.id, handle.generation, id(21))!
+    expect(request.beginAcceptance()).toBe(true)
+    registry.completeConnect(operation, handle, { principal: target.expectedPrincipal! })
+    request.adopted(target.id, handle)
+    if (outcome === 'declined') {
+      expect(request.finishAttachment()).toBe(true)
+      registry.markHandleLost(handle, 'cancelled')
+    }
+    if (outcome === 'restarted') registry.markLostBefore(handle.generation + 1)
+    if (outcome === 'cancelled') service.cancel(target.id)
+    const failure = { ok: false as const, error: 'The connection receipt was not acknowledged.' }
+    resolve({ failure })
+    expect(await pending).toEqual(outcome === 'unknown' || outcome === 'declined' ? { status: 'failed', failure } : { status: 'cancelled' })
     service.dispose()
   })
 

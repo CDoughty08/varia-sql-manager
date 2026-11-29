@@ -24,9 +24,11 @@ internal static class FreshnessChecks
         ScriptMarks(check);
         SqlMarks(check);
         Skips(check);
+        CaptureHook(check);
         SqlDue(check);
         ServerDue(check);
         await Registered(check);
+        await Refreshes(check);
         await Arguments(check);
         await BigQueryDue(check);
         await BigQueryMarks(check);
@@ -257,6 +259,17 @@ internal static class FreshnessChecks
             "a check reads a target the list names only in another case as each name it matches, an exact target as itself, and each new database");
     }
 
+    /// <summary>K17's capture hook fails the fingerprint only in a backend started with its test hooks, and only when set to 1.</summary>
+    private static void CaptureHook(Action<bool, string> check)
+    {
+        var render = new SqlRender(17, false);
+        check(ObjectSearchService.TestFingerprint(hooks: true, "1") is { } failing && failing(render, false) == ObjectSearchService.FailingFingerprint && failing(render, true) == ObjectSearchService.FailingFingerprint
+            && ObjectSearchService.FailingFingerprintVariable == "VARIA_TEST_FINGERPRINT_FAILS", "the capture hook swaps in the failing fingerprint when the test hooks are on");
+        check(ObjectSearchService.TestFingerprint(hooks: false, "1") is null && ObjectSearchService.TestFingerprint(hooks: true, null) is null
+            && ObjectSearchService.TestFingerprint(hooks: true, "0") is null && ObjectSearchService.TestFingerprint(hooks: true, "true") is null,
+            "the capture hook stays off without the test hooks, and for any value but 1");
+    }
+
     private static void Skips(Action<bool, string> check)
     {
         var skips = new SkipList(4);
@@ -360,6 +373,109 @@ internal static class FreshnessChecks
             await Release.Task.WaitAsync(token);
             throw new InvalidOperationException("No server in the offline checks.");
         }
+    }
+
+    /// <summary>A host that records which index pools a check clears, and whose connections then fail to open.</summary>
+    private sealed class ClearingHost(int edition) : IObjectSearchHost
+    {
+        public readonly List<string> Cleared = [];
+        public ServerProfile Profile(string connectionId) => new(17, null, edition, null, false, true, true, 16);
+        public Microsoft.Data.SqlClient.SqlConnection Connection(string connectionId, string? database) => new();
+        public Task OpenAsync(Microsoft.Data.SqlClient.SqlConnection connection, CancellationToken token) => throw new InvalidOperationException("No server in the offline checks.");
+        public object? Gate { get; init; }
+        public int Unlocked;
+        public void ClearSearchPools(string connectionId, string? database)
+        {
+            if (Gate is not null && !Monitor.IsEntered(Gate)) Interlocked.Increment(ref Unlocked);
+            lock (Cleared) Cleared.Add(database ?? "*");
+        }
+    }
+
+    /// <summary>An explicit refresh (a database's, or the whole connection's) clears the index's pools before it reads, so its
+    /// sessions sign in again with the login's token as it is now; a check of what was marked stale alone does not.</summary>
+    private static async Task Refreshes(Action<bool, string> check)
+    {
+        async Task<List<string>> Cleared(int edition, ObjectIndexArgs args, bool mark = false, bool held = true)
+        {
+            var host = new ClearingHost(edition);
+            using var search = new ObjectSearchService(host);
+            if (held) search.Held(args.ConnectionId).Put(Read("Sales"));
+            if (mark) search.MarkSqlStale(args.ConnectionId, "Sales");
+            try { await search.IndexAsync(args, CancellationToken.None); }
+            catch (InvalidOperationException) { }
+            return host.Cleared;
+        }
+        var id = Guid.NewGuid().ToString();
+        var one = await Cleared(3, new(id, Guid.NewGuid().ToString(), Stale: true, Database: "Sales"));
+        var all = await Cleared(3, new(id, Guid.NewGuid().ToString(), Stale: true, CheckAll: true));
+        var cloud = await Cleared(5, new(id, Guid.NewGuid().ToString(), Stale: true, Database: "Sales"));
+        var cloudAll = await Cleared(5, new(id, Guid.NewGuid().ToString(), Stale: true, CheckAll: true));
+        var marked = await Cleared(3, new(id, Guid.NewGuid().ToString(), Stale: true), mark: true);
+        check(one is ["*"] && all is ["*"] && cloud is ["Sales"] && cloudAll is ["*"] && marked.Count == 0,
+            "an explicit refresh clears the index's pools first (on Azure SQL Database only the refreshed database's), and a check of marks alone clears none ("
+            + string.Join(",", one) + "; " + string.Join(",", all) + "; " + string.Join(",", cloud) + "; " + string.Join(",", cloudAll) + "; " + string.Join(",", marked) + ")");
+        // A refresh that finds nothing to check (or a full build running) still clears, so the build that reads next signs in again.
+        var early = await Cleared(3, new(id, Guid.NewGuid().ToString(), Stale: true, Database: "Sales"), held: false);
+        check(early is ["*"], "a refresh that answers early still clears the index's pools (" + string.Join(",", early) + ")");
+        // A full build (Rebuild Search Index) signs in again too, on Azure SQL Database every database's pool.
+        var rebuild = await Cleared(3, new(id, Guid.NewGuid().ToString()));
+        var cloudRebuild = await Cleared(5, new(id, Guid.NewGuid().ToString()));
+        check(rebuild is ["*"] && cloudRebuild is ["*"], "a full build clears the index's pools before it reads (" + string.Join(",", rebuild) + "; " + string.Join(",", cloudRebuild) + ")");
+        // Ctrl+Shift+R: with nothing built yet it builds the index, else checks the query's database (or every one), each on
+        // sessions that sign in again.
+        async Task<List<string>> Language(bool built, string? database, bool named)
+        {
+            var host = new ClearingHost(3);
+            using var search = new ObjectSearchService(host);
+            if (built) search.Held(id).Put(Read("Sales"));
+            try { await search.RefreshForLanguageAsync(id, database, named, CancellationToken.None); }
+            catch (Exception error) when (error is InvalidOperationException or RequestException) { }
+            return host.Cleared;
+        }
+        var firstBuild = await Language(false, "Sales", true);
+        var ofDatabase = await Language(true, "Sales", true);
+        var ofAll = await Language(true, null, false);
+        check(firstBuild is ["*"] && ofDatabase is ["*"] && ofAll is ["*"],
+            "Ctrl+Shift+R clears the index's pools before it reads: its first build, a database's check and every database's ("
+            + string.Join(",", firstBuild) + "; " + string.Join(",", ofDatabase) + "; " + string.Join(",", ofAll) + ")");
+        // A permissions change clears a server's shared pool once per build or check, and only once its clear has returned; a
+        // database's own pool (Azure SQL Database) each time, and a clear outside any build always.
+        var once = new ClearingHost(3);
+        var cleared = new ObjectSearchService.PoolClears();
+        object build = new(), next = new(), perDatabase = new(), refreshed = new();
+        foreach (var database in new string?[] { null, null, null }) ObjectSearchService.ClearOnce(once, id, cleared, build, database);
+        var shared = once.Cleared.Count;
+        ObjectSearchService.ClearOnce(once, id, cleared, next, null);
+        var again = once.Cleared.Count;
+        foreach (var database in new[] { "A", "B", "A" }) ObjectSearchService.ClearOnce(once, id, cleared, perDatabase, database);
+        ObjectSearchService.ClearOnce(once, id, cleared, null, null);
+        ObjectSearchService.ClearOnce(once, id, cleared, null, null);
+        // What a build or refresh cleared itself is not cleared again: every pool, or (Azure SQL Database) the refreshed database's.
+        cleared.Cleared(refreshed, "C");
+        foreach (var database in new[] { "C", "D" }) ObjectSearchService.ClearOnce(once, id, cleared, refreshed, database);
+        cleared.Cleared(next, null);
+        foreach (var database in new string?[] { "A", null }) ObjectSearchService.ClearOnce(once, id, cleared, next, database);
+        // Databases that find the change at the same moment still clear the shared pool once.
+        // Each clear runs under the pool record's lock (what makes racing databases clear once).
+        var raced = new ObjectSearchService.PoolClears();
+        var racing = new ClearingHost(3) { Gate = raced };
+        var racer = new object();
+        await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(() => ObjectSearchService.ClearOnce(racing, id, raced, racer, null))));
+        check(racing.Cleared is ["*"] && racing.Unlocked == 0, "databases that find a permissions change at once clear the shared pool once, under its lock ("
+            + racing.Cleared.Count + ", " + racing.Unlocked + " unlocked)");
+        check(shared == 1 && again == 2 && once.Cleared is ["*", "*", "A", "B", "*", "*", "D"],
+            "a permissions change clears each of a server's index pools once per build or check, not one the build or refresh cleared itself, and any clear outside a build ("
+            + string.Join(",", once.Cleared) + ")");
+        // The real filter: only the index's own program name, exactly, and with a database only that database's pool. A connection
+        // whose own program name already ends in the index's suffix keeps its base and query pools.
+        string Pooled(string application, string suffix, string database) => "Data Source=s;Initial Catalog=" + database + ";Application Name=" + Varia.Backend.Activity.ActivityCatalog.ProgramName(application, suffix);
+        const string app = "Varia SQL Manager";
+        var search = SqlService.OwnSuffixes.Single(suffix => SqlService.IsSearchPool(Pooled(app, suffix, "Sales"), app, null));
+        const string named = "Reports - Object Search";
+        check(search == " - Object Search" && SqlService.IsSearchPool(Pooled(app, search, "Sales"), app, "sales") && !SqlService.IsSearchPool(Pooled(app, search, "Sales"), app, "Other")
+            && SqlService.OwnSuffixes.Where(suffix => suffix != search).All(suffix => !SqlService.IsSearchPool(Pooled(app, suffix, "Sales"), app, "Sales"))
+            && !SqlService.IsSearchPool("Data Source=s;Initial Catalog=Sales;Application Name=" + named, named, null) && SqlService.IsSearchPool(Pooled(named, search, "Sales"), named, null),
+            "a refresh clears only the index's own pools: no Object Explorer, Scripting, base or query pool (even one whose program name ends as the index's does), and on Azure SQL Database only the refreshed database's");
     }
 
     private static async Task Registered(Action<bool, string> check)

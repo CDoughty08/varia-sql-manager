@@ -64,6 +64,10 @@ internal static class IndexDbChecks
         return (storeLock, result);
     }
 
+    /// <summary>A cleanup's shutdown limit: past the 1 s default a busy runner's close keeps the lock, and the next open in the
+    /// folder fails. Checks of the limit itself pass their own.</summary>
+    private static readonly TimeSpan Settle = TimeSpan.FromSeconds(30);
+
     private static IndexDb Must(IndexDbOpenResult result) => result.Db ?? throw new InvalidOperationException("open: " + result.Problem);
 
     private static bool Until(Func<bool> condition, int milliseconds = 10_000) => SpinWait.SpinUntil(condition, milliseconds);
@@ -197,7 +201,7 @@ internal static class IndexDbChecks
             });
             check(sum == 1_300, "startup's size counts rows with a generation, each clamped to the bound (300 + min(5,000, 1,000)), never a hint row: " + sum);
         }
-        finally { db.Shutdown(); }
+        finally { db.Shutdown(Settle); }
 
         static string Plan(SqliteCommand command)
         {
@@ -240,12 +244,12 @@ internal static class IndexDbChecks
                 var pooling = readers.All(reader => new SqliteConnectionStringBuilder(reader.Connection.ConnectionString).Pooling == false) && new SqliteConnectionStringBuilder(db.WriterConnectionString).Pooling == false;
                 check(pooling, "every store connection says Pooling=False, so none outlives its close");
             }
-            finally { db.Shutdown(); }
+            finally { db.Shutdown(Settle); }
             // page_size and auto_vacuum are fixed at creation: a reopen asking for another page size reads back a mismatch, counted as damage.
             if (pageSize == 4096)
             {
                 var (_, other) = OpenIn(folder, options: new IndexDbOptions { PageSize = 16384 });
-                other.Db?.Shutdown();
+                other.Db?.Shutdown(Settle);
                 check(other.Problem == IndexDbOpenProblem.Damaged && !other.Created, "a file whose page size reads back other than the store's is damage, never silently reused");
             }
         }
@@ -257,7 +261,7 @@ internal static class IndexDbChecks
             check(refused.Db is null && refused.Problem == IndexDbOpenProblem.Unavailable && refused.Created && folder.Files.All(name => name == IndexDbLock.FileName) && !refusedLock.Held,
                 "a new file whose journal_mode=WAL answers otherwise makes the store unavailable (not damaged), deletes the empty file and lets go of the lock: " + string.Join(",", folder.Files));
             var (_, made) = OpenIn(folder);
-            Must(made).Shutdown();
+            Must(made).Shutdown(Settle);
             var (_, existing) = OpenIn(folder, wal: _ => "delete");
             check(existing.Db is null && existing.Problem == IndexDbOpenProblem.Damaged && !existing.Created, "an existing file that refuses WAL is damage (T-1b replaces it)");
         }
@@ -291,7 +295,7 @@ internal static class IndexDbChecks
             if (TryLink(folder.File("index-0.db"), target))
             {
                 var (opener, result) = OpenIn(folder);
-                result.Db?.Shutdown();
+                result.Db?.Shutdown(Settle);
                 check(result.Problem == IndexDbOpenProblem.Refused && !IndexDbFiles.Plain(folder.File("index-0.db")), "a store file that is a link is refused, never opened");
                 File.Delete(folder.File("index-0.db"));
                 // The open made a plain lock file; a link takes its place.
@@ -315,7 +319,7 @@ internal static class IndexDbChecks
                     .Select(name => !OperatingSystem.IsWindows() && File.Exists(folder.File(name)) ? File.GetUnixFileMode(folder.File(name)) : (UnixFileMode)(-1)).ToList();
                 check(modes.All(mode => mode == userOnly), "on Unix the database, its -wal and -shm and the lock file are 0600: " + string.Join(",", modes));
             }
-            finally { db.Shutdown(); }
+            finally { db.Shutdown(Settle); }
         }
     }
 
@@ -512,7 +516,7 @@ internal static class IndexDbChecks
             check(await ScalarAsync(db, "SELECT COUNT(*) FROM units WHERE generation = 3") == 0, "a statement that fails inside a transaction rolls back everything it wrote");
             check(await ScalarAsync(db, "SELECT 7") == 7, "the writer goes on after a failed item");
         }
-        finally { db.Shutdown(); }
+        finally { db.Shutdown(Settle); }
     }
 
     private static void Exec(SqliteConnection connection, string text)
@@ -545,7 +549,7 @@ internal static class IndexDbChecks
             handedOut = counter.Value;
             await InsertUnitAsync(db, 5, generation: 3, namesBytes: 1, listing: handedOut + 50_000);
         }
-        finally { db.Shutdown(); }
+        finally { db.Shutdown(Settle); }
 
         // A restart (a fresh counter) starts above every number handed out, and above the units rows' clear numbers.
         var restarted = new IndexCounter();
@@ -555,7 +559,7 @@ internal static class IndexDbChecks
         {
             check(restarted.Next() > handedOut + 50_000, "after a restart the counter starts above meta.counter and every number in the units rows");
         }
-        finally { reopened.Shutdown(); }
+        finally { reopened.Shutdown(Settle); }
 
         // A Clear (a new file), a reopen, then a read's save: the new file never starts below the numbers handed out before.
         var beforeClear = restarted.Value;
@@ -570,7 +574,7 @@ internal static class IndexDbChecks
             var meta = await ScalarAsync(fresh, "SELECT counter FROM meta");
             check(cleared.Created && meta > beforeClear, "a file made after a Clear gets the counter's ceiling at once, above every number handed out: " + meta);
         }
-        finally { fresh.Shutdown(); }
+        finally { fresh.Shutdown(Settle); }
         var afterClear = new IndexCounter();
         var (_, last) = OpenIn(folder, afterClear);
         var lastDb = Must(last);
@@ -588,7 +592,7 @@ internal static class IndexDbChecks
             check(!refused && lastDb.GivenUp && afterClear.Ceiling == long.MaxValue, "a reservation that fails gives the store up for the session and hands out no generation under it");
             check(!(await afterClear.NextGenerationAsync()).Ok, "generations stay refused after the give-up");
         }
-        finally { lastDb.Shutdown(); }
+        finally { lastDb.Shutdown(Settle); }
 
         // A reservation that stays busy (a tool outside Varia holds the write lock) gives up after its bounded retries.
         using var busyFolder = new Folder();
@@ -611,7 +615,7 @@ internal static class IndexDbChecks
             Exec(outside, "ROLLBACK");
             check(!ok && gaveUp && busyDb.GivenUp, "a reservation still busy after its bounded retries gives the store up, never retrying forever, and a handler set after hears of it (" + watch.ElapsedMilliseconds + " ms)");
         }
-        finally { busyDb.Shutdown(); }
+        finally { busyDb.Shutdown(Settle); }
     }
 
     // ---- Readers ----
@@ -657,7 +661,7 @@ internal static class IndexDbChecks
             catch (IndexDbException error) { readOnly = error; }
             check(readOnly is not null && await ScalarAsync(db, "SELECT COUNT(*) FROM units") == afterTwo, "a reader can't write: its connection is query_only");
         }
-        finally { db.Shutdown(); }
+        finally { db.Shutdown(Settle); }
     }
 
     // ---- Checkpoints ----
@@ -707,7 +711,7 @@ internal static class IndexDbChecks
             await db.WriteAsync(IndexDbWork.Vacuum, writer => { writer.VacuumPages(1_200); return true; });
             check(Until(() => db.Checkpoints > beforeVacuum), "an incremental_vacuum step's pages count toward the next checkpoint too");
         }
-        finally { db.Shutdown(); }
+        finally { db.Shutdown(Settle); }
 
         // An idle TRUNCATE a reader blocks (a tool outside Varia reading the file) waits out its backoff rather than spin, and
         // runs once the reader lets go.
@@ -745,7 +749,7 @@ internal static class IndexDbChecks
                 Exec(outside, "COMMIT");
                 check(tried && spaced && tries <= 10 && noneYet && Until(() => store.Truncates >= 1), "an idle TRUNCATE a reader blocks backs off (" + tries + " tries) and runs once the reader lets go");
             }
-            finally { store.Shutdown(); }
+            finally { store.Shutdown(Settle); }
         }
         finally { IndexDb.TruncateBackoff = backoff; }
 
@@ -756,7 +760,7 @@ internal static class IndexDbChecks
             var (_, first) = OpenIn(small);
             var before = Must(first);
             await InsertUnitAsync(before, 1, generation: 1, namesBytes: 1);
-            before.Shutdown();
+            before.Shutdown(Settle);
             var leftWal = small.File(IndexDbFiles.Database(before.Number) + "-wal");
             var left = new FileInfo(leftWal).Length;
             var (_, second) = OpenIn(small);
@@ -766,7 +770,7 @@ internal static class IndexDbChecks
                 check(left > 0 && Until(() => after.Truncates >= 1) && Until(() => new FileInfo(leftWal).Length == 0),
                     "a -wal left by an earlier session is reset by the idle TRUNCATE after the next open (" + left + " bytes left)");
             }
-            finally { after.Shutdown(); }
+            finally { after.Shutdown(Settle); }
         }
     }
 
@@ -794,13 +798,13 @@ internal static class IndexDbChecks
                 var on = await Task.WhenAny(reported.Task, Task.Delay(TimeSpan.FromSeconds(20))) == reported.Task ? reported.Task.Result : -1;
                 check(on > 0 && on != writerThread && on != setterThread, "damage met before a handler is set is reported once one is, on the thread pool");
             }
-            finally { db.Shutdown(); }
+            finally { db.Shutdown(Settle); }
         }
         using (var folder = new Folder())
         {
             File.WriteAllBytes(folder.File("index-0.db"), [.. Enumerable.Range(0, 8192).Select(at => (byte)(at * 7))]);
             var (_, result) = OpenIn(folder);
-            result.Db?.Shutdown();
+            result.Db?.Shutdown(Settle);
             check(result.Problem == IndexDbOpenProblem.Damaged && File.Exists(folder.File("index-0.db")), "a file that is not a database (SQLITE_NOTADB) is damage, and the engine leaves it for T-1b's replacement");
         }
         using (var folder = new Folder())
@@ -808,9 +812,9 @@ internal static class IndexDbChecks
             var (_, made) = OpenIn(folder);
             var db = Must(made);
             await db.WriteAsync(IndexDbWork.Swap, writer => writer.Transaction(() => { Exec(writer.Connection, "UPDATE meta SET schema_version = 99"); return true; }));
-            db.Shutdown();
+            db.Shutdown(Settle);
             var (_, result) = OpenIn(folder);
-            result.Db?.Shutdown();
+            result.Db?.Shutdown(Settle);
             check(result.Problem == IndexDbOpenProblem.Incompatible, "a file of another schema version is incompatible");
         }
         using (var folder = new Folder())
@@ -821,7 +825,7 @@ internal static class IndexDbChecks
             var path = db.Path;
             var pageSize = db.PageSize;
             await db.WriteAsync(IndexDbWork.Swap, writer => { Exec(writer.Connection, "PRAGMA wal_checkpoint(TRUNCATE)"); return true; });
-            db.Shutdown();
+            db.Shutdown(Settle);
             // Scramble the units table's pages past the header and the schema page.
             using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
@@ -830,7 +834,7 @@ internal static class IndexDbChecks
                 for (var page = 2; page * pageSize < file.Length; page++) { file.Position = (long)page * pageSize; file.Write(garbage); }
             }
             var (_, result) = OpenIn(folder);
-            result.Db?.Shutdown();
+            result.Db?.Shutdown(Settle);
             check(result.Problem == IndexDbOpenProblem.Damaged, "a file whose tables fail integrity_check (meta, units, unit_use) or report SQLITE_CORRUPT is damage: " + result.Problem);
         }
         using (var folder = new Folder())
@@ -843,7 +847,7 @@ internal static class IndexDbChecks
             var path = db.Path;
             var pageSize = db.PageSize;
             await db.WriteAsync(IndexDbWork.Swap, writer => { Exec(writer.Connection, "PRAGMA wal_checkpoint(TRUNCATE)"); return true; });
-            db.Shutdown();
+            db.Shutdown(Settle);
             // A clean copy gets unit_use's root scrambled instead, which only unit_use's own integrity_check reads.
             using var copy = new Folder();
             var copyPath = copy.File(System.IO.Path.GetFileName(path));
@@ -859,10 +863,10 @@ internal static class IndexDbChecks
             Scramble(path, root, pageSize);
             Scramble(copyPath, useRoot, pageSize);
             var (_, result) = OpenIn(folder);
-            result.Db?.Shutdown();
+            result.Db?.Shutdown(Settle);
             check(root > 1 && result.Problem == IndexDbOpenProblem.Damaged, "damage that only integrity_check finds (the partial index's root page, which opening never reads) is damage: " + result.Problem);
             var (_, useResult) = OpenIn(copy);
-            useResult.Db?.Shutdown();
+            useResult.Db?.Shutdown(Settle);
             check(useRoot > 1 && useResult.Problem == IndexDbOpenProblem.Damaged, "unit_use's integrity_check finds damage in its own pages: " + useResult.Problem);
         }
     }
@@ -1095,7 +1099,7 @@ internal static class IndexDbChecks
             var reopened = Must(IndexDb.Open(folder.Path, next, new IndexCounter(), new IndexDbOptions()));
             var marked = await ScalarAsync(reopened, "SELECT COUNT(*) FROM units WHERE listing_seq = 77");
             var leaked = await ScalarAsync(reopened, "SELECT COUNT(*) FROM units WHERE generation = 1 AND id = x'" + string.Concat(Enumerable.Repeat("4e", 32)) + "'");
-            reopened.Shutdown();
+            reopened.Shutdown(Settle);
             check(marked == 1 && leaked == 0, "the next open recovers the -wal: the mark shutdown committed is there, the dropped block write is not");
         }
 
@@ -1127,7 +1131,7 @@ internal static class IndexDbChecks
             next.TryAcquire();
             var reopened = Must(IndexDb.Open(folder.Path, next, new IndexCounter(), new IndexDbOptions()));
             var rows = await ScalarAsync(reopened, "SELECT COUNT(*) FROM unit_use");
-            reopened.Shutdown();
+            reopened.Shutdown(Settle);
             check(rows == 0, "the interrupted transaction rolled back, leaving nothing for the next open");
         }
 
@@ -1191,7 +1195,7 @@ internal static class IndexDbChecks
             using var next = new IndexDbLock(folder.Path);
             next.TryAcquire();
             var reopened = IndexDb.Open(folder.Path, next, new IndexCounter(), new IndexDbOptions());
-            reopened.Db?.Shutdown();
+            reopened.Db?.Shutdown(Settle);
             check(released && left.Contains(name) && left.Contains(name + "-wal") && left.Contains(IndexDbFiles.Database(db.Number + 1) + "-journal")
                 && reopened.Created && reopened.Number > db.Number + 1 && !File.Exists(folder.File(name)),
                 "a Clear that can't delete its database keeps its -wal, and the next open makes a new file above it and removes it: " + string.Join(",", left) + " -> " + reopened.Number);

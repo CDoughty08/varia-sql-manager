@@ -261,6 +261,8 @@ export const part = {
   dockingGuideCell: '.docking-guide-cell',
   activeDockingGuideCell: '.docking-guide-cell.active',
   dockingPreview: '.docking-preview:not([hidden])',
+  editorGroupsRoot: '.editor-groups-root',
+  queryPopoutDragHandle: '[data-query-popout-drag-handle]',
   /** Varia's class on Dockview's shell, next to Dockview's theme class: the dock's colours hang off it. */
   dockShell: '.varia-dock',
   // Live charts (src/renderer/src/live/LiveChart.tsx): the crosshair's tooltip (hidden from assistive technology, as the
@@ -692,6 +694,8 @@ export async function dockPopoutBack(page) {
   await closed
 }
 export const queryPopoutDockButton = page => page.getByRole('button', { name: 'Move window back into main window', exact: true })
+export const queryPopoutDragHandle = page => page.locator(part.queryPopoutDragHandle)
+export const editorAreaRoot = page => page.locator(part.editorGroupsRoot)
 /** Docks a query popout window's tabs back into the main window and waits for its OS window to close. */
 export async function dockQueryPopoutBack(page) {
   const closed = page.isClosed() ? Promise.resolve() : page.waitForEvent('close', { timeout: 30000 })

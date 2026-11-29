@@ -21,6 +21,9 @@ internal interface IObjectSearchHost
     /// <summary>The database the connection signed in to, which names a contained database user's account beside its SID; null
     /// when unknown (nothing of such a user's index is then saved).</summary>
     string? HomeDatabase(string connectionId) => null;
+    /// <summary>Clears the connection's index pools, so the next reads sign in again with the login's token as it is now: every
+    /// one, or with <paramref name="database"/> only those in that database (Azure SQL Database's, one per database).</summary>
+    void ClearSearchPools(string connectionId, string? database) { }
 }
 
 /// <summary>
@@ -306,9 +309,14 @@ internal sealed partial class ObjectSearchService : IDisposable
         SetMemoryLimit(args.MemoryLimitMiB);
         var state = states.GetOrAdd(args.ConnectionId, _ => new State(pool, resources));
         state.Index.Sink ??= Store.Sink(ScopeOf(args.ConnectionId, profile));
+        state.Connection = args.ConnectionId;
+        state.InMaster = profile.ServerScopeInMaster;
         if (args.Stale == true) return await CheckSqlAsync(args, state, profile, token, progress);
         using var source = CancellationTokenSource.CreateLinkedTokenSource(token);
         var entry = running.Register(args.RequestId, args.ConnectionId, source);
+        // A full build (on connect, Rebuild Search Index) reads on sessions that sign in again, so it sees the login's Windows or
+        // Entra groups, and on Azure SQL Database its roles, as they are now. After the registry took it: a refused build clears nothing.
+        host.ClearSearchPools(args.ConnectionId, null);
         var definitions = args.Definitions ?? true;
         var finishedBuild = false;
         long seen;
@@ -317,6 +325,8 @@ internal sealed partial class ObjectSearchService : IDisposable
             // A newer build supersedes a running one (or a check), which answers CANCELLED and keeps what it read.
             try { state.Build?.Cancel(); } catch (ObjectDisposedException) { }
             state.Build = source;
+            // Its clear above stands for a permissions change its reads find: they read on sessions opened since.
+            state.PoolClears.Cleared(source, null);
             state.Building = true;
             state.Checking = false;
             state.ListedDone = false;
@@ -781,18 +791,38 @@ internal sealed partial class ObjectSearchService : IDisposable
         var held = state.Index.GetAndPin(database);
         var reader = new DatabaseReader(database, Limits, pool, held) { Number = Store.ReadNumber() };
         var Put = Holding(state.Index, children);
+        SqlConnection? connection = null;
         try
         {
-            await using var connection = host.Connection(connectionId, perDatabase ? database : null);
+            connection = host.Connection(connectionId, perDatabase ? database : null);
             await host.OpenAsync(connection, budgetSource.Token);
             // Nothing held yet (the connection's first build, or a database it could not read before): what was saved of it stands
             // in only once its fingerprint says it still may, or once what changed has been read again.
             // A read again without children (WithFallbackAsync) follows a reload that already answered for the database.
-            if (held is null && children && await ReloadAsync(connection, state, database, render, definitions, perDatabase, children, budgetSource.Token, token) is { } reloaded) return reloaded.Skip;
+            if (held is null && children && await ReloadAsync(connection, state, database, render, definitions, perDatabase, children, budgetSource.Token, token) is { } reloaded)
+            {
+                if (!reloaded.Reopen) return reloaded.Skip;
+                // The login's permissions changed and its pools were cleared (by this build or check, or now): the whole read signs
+                // in again, with the token as it is now.
+                await connection.DisposeAsync();
+                connection = host.Connection(connectionId, perDatabase ? database : null);
+                await host.OpenAsync(connection, budgetSource.Token);
+            }
             // The fingerprint is taken before the batch, and again after it (HoldVerifiedAsync), only where a file would keep it; one
             // that fails leaves the read as it was, with nothing to compare next time.
-            var fingerprint = state.Index.Sink?.Scope is not null && Store.Saves ? await TryFingerprintAsync(connection, database, render, perDatabase, budgetSource.Token) : null;
+            // A reload or fingerprint stopped at its deadline can leave its session closed: the next statement opens another.
+            async Task OpenAgainIfClosed()
+            {
+                if (connection.State == System.Data.ConnectionState.Open) return;
+                await connection.DisposeAsync();
+                connection = host.Connection(connectionId, perDatabase ? database : null);
+                await host.OpenAsync(connection, budgetSource.Token);
+            }
+            await OpenAgainIfClosed();
+            var fingerprint = state.Index.Sink?.Scope is not null && Store.Saves ? await TryFingerprintAsync(connection, database, render, state.InMaster, perDatabase, budgetSource.Token) : null;
             if (fingerprint is null) reader.ListNothing();
+            await OpenAgainIfClosed();
+            if (BeforeRead is { } before) await before(database);
             await using var command = connection.CreateCommand();
             command.CommandTimeout = 0;
             InDatabase(command, database, perDatabase, ObjectSearchSql.Batch(render, definitions, children));
@@ -806,7 +836,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                 throw;
             }
             if (index is null) return new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection).");
-            await HoldVerifiedAsync(connection, database, render, perDatabase, fingerprint, index, reader.Listing, definitions, children, Put, token);
+            await HoldVerifiedAsync(connection, state, database, render, perDatabase, fingerprint, index, reader, definitions, children, null, Put, token);
             return null;
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && budgetSource.IsCancellationRequested && !token.IsCancellationRequested)
@@ -829,6 +859,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         }
         finally
         {
+            if (connection is not null) await connection.DisposeAsync();
             state.Index.Unpin(held);
             total.Release();
         }
@@ -982,8 +1013,10 @@ internal sealed partial class ObjectSearchService : IDisposable
                 command.CommandText = ObjectSearchSql.Prologue + ObjectSearchSql.ResourceFingerprint;
                 await using var rows = await command.ExecuteReaderAsync(budgetSource.Token);
                 await rows.ReadAsync(budgetSource.Token);
+                // The summed SHA-256 halves fold into the key's checksum, so the key (and the files it names) keeps its shape.
+                var folded = SqlFingerprint.DigestOf([rows.IsDBNull(2) ? null : rows.GetInt64(2), rows.IsDBNull(3) ? null : rows.GetInt64(3)]);
                 key = new(profile.ProductVersion ?? profile.Major.ToString(CultureInfo.InvariantCulture), profile.EngineEdition, rows.GetInt64(0),
-                    rows.IsDBNull(1) ? null : rows.GetDateTime(1), rows.IsDBNull(2) ? 0 : rows.GetInt32(2), definitions);
+                    rows.IsDBNull(1) ? null : rows.GetDateTime(1), System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(folded), definitions);
             }
             if (state.Index.Resource is { } held && held.Key == key)
             {
@@ -1116,6 +1149,14 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
     /// <summary>The sys.objects rows the batch itself listed: a selective re-read's own (the checks count them).</summary>
     public int Listed { get; private set; }
 
+    /// <summary>The raw rows each counted result set streamed and its texts' capped lengths, before any of the read's own filtering
+    /// (the post-read check compares them with the committed ones).</summary>
+    public SqlReadCounts Counts { get; } = new();
+
+    /// <summary>The summed hashes of the listing the last <see cref="Partial"/> built (the batch's rows and the kept ones, by distinct
+    /// id), or null where it built none: the post-read check compares them with the committed objects' (<see cref="SqlFingerprint.Objects"/>).</summary>
+    public SqlHashSum? ObjectSums { get; private set; }
+
     /// <summary>What a selective re-read carries over from the saved read it replaces: each kept entry where it went, the saved
     /// entries' object ids, and what can only be set once the batch has read its own part (types, keys, a history table's table).</summary>
     private sealed class Merge(DatabaseIndex from)
@@ -1226,6 +1267,9 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             foreach (var row in merge.Carried)
                 if (ids.Add(row.Id)) rows.Add(row with { Entry = row.Entry < 0 ? -1 : objects.BuiltAt(row.Entry) });
         listed = null;
+        var sums = new SqlHashSum(0, 0, 0);
+        foreach (var row in rows) sums = sums.Add(row.Checksum);
+        ObjectSums = sums;
         if (SqlListing.ToBytes(rows) is not { } bytes || !TryCharge(bytes.Length, 0)) return null;
         return bytes;
     }
@@ -1361,7 +1405,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
                 var system = reader.GetBoolean(6);
                 var variant = reader.GetByte(7);
                 var current = reader.IsDBNull(8) ? 0 : reader.GetInt32(8);
-                var checksum = listed is null || reader.IsDBNull(9) ? 0 : reader.GetInt32(9);
+                var checksum = listed is null || reader.IsDBNull(9) ? 0 : Convert.ToInt64(reader.GetValue(9), CultureInfo.InvariantCulture);
                 var entry = -1;
                 if (ChildOf(type, parent) is { } child)
                 {
@@ -1405,11 +1449,15 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
                 byId[id] = Add(new("databaseTrigger", "databaseTriggers", null, Intern(reader.GetString(1)), Modified: reader.GetDateTime(2), System: reader.GetBoolean(3)));
             }
             await reader.NextResultAsync(token);
+            // A batch of today's shape returns each text's length before it.
+            var guideLength = definitions && reader.FieldCount > 3;
             while (await reader.ReadAsync(token))
             {
+                Counts.PlanGuides++;
                 var name = Intern(reader.GetString(0));
                 var modified = reader.GetDateTime(1);
-                var (text, longer) = definitions ? Text(reader, 2) : (None, false);
+                if (guideLength) Counts.PlanGuideBytes += Length(reader, 2);
+                var (text, longer) = definitions ? Text(reader, guideLength ? 3 : 2) : (None, false);
                 var guide = Add(new IndexedObject("planGuide", "planGuides", null, name, Modified: modified));
                 if (text is not null) objects.SetDefinition(guide, text, longer);
             }
@@ -1488,10 +1536,14 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
     private async Task Definitions(DbDataReader reader, Dictionary<int, int> byId, bool definitions, CancellationToken token)
     {
         if (!definitions || !await reader.NextResultAsync(token)) return;
+        var length = reader.FieldCount > 2;
         while (await reader.ReadAsync(token))
         {
-            if (!byId.TryGetValue(reader.GetInt32(0), out var at) || objects.Removed(at)) continue;
-            var (text, longer) = Text(reader, 1);
+            Counts.Definitions++;
+            var id = reader.GetInt32(0);
+            if (length) Counts.DefinitionBytes += Length(reader, 1);
+            if (!byId.TryGetValue(id, out var at) || objects.Removed(at)) continue;
+            var (text, longer) = Text(reader, length ? 2 : 1);
             if (text is not null) objects.SetDefinition(at, text, longer);
         }
     }
@@ -1501,6 +1553,9 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
     {
         if (!TryCharge(bytes, 0)) throw new TooLarge();
     }
+
+    /// <summary>A text's capped length as the batch returns it before the text (<see cref="ObjectSearchSql.Length"/>; 0 for NULL).</summary>
+    private static long Length(DbDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? 0 : Convert.ToInt64(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
 
     /// <summary>A catalog int that the details hold in 16 bits (column_id, parameter_id), clamped.</summary>
     private static short Short(int value) => (short)Math.Clamp(value, short.MinValue, short.MaxValue);
@@ -1567,16 +1622,20 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         await reader.NextResultAsync(token);
         var last = int.MinValue;
         var parent = -1;
+        var expression = definition && reader.FieldCount > 13 ? 13 : 12;
         while (await reader.ReadAsync(token))
         {
+            Counts.Columns++;
             var id = reader.GetInt32(0);
             var name = reader.GetString(1);
             var typed = ReadTyped(reader, parameter: false);
+            // Read before any row is skipped, so the sum never depends on the read's own filtering.
+            if (expression == 13) Counts.ColumnBytes += Length(reader, 12);
             if (id != last) { last = id; parent = byId.TryGetValue(id, out var at) && !objects.Removed(at) ? at : -1; }
             if (parent < 0 || name.Length == 0) continue;
             var held = Intern(name);
             if (!Lists("column", parent)) continue;
-            var (text, longer) = definition && !reader.IsDBNull(12) ? Text(reader, 12) : (None, false);
+            var (text, longer) = definition && !reader.IsDBNull(expression) ? Text(reader, expression) : (None, false);
             var child = Add(new("column", "columns", null, held));
             objects.Attach(child, parent, objects.System(parent));
             if (text is not null) objects.SetDefinition(child, text, longer);
@@ -1593,6 +1652,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         var parent = -1;
         while (await reader.ReadAsync(token))
         {
+            Counts.Indexes++;
             var id = reader.GetInt32(0);
             var name = reader.GetString(1);
             var subtype = ExplorerLabels.IndexSubtype(reader.GetByte(2));
@@ -1617,6 +1677,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         var parent = -1;
         while (await reader.ReadAsync(token))
         {
+            Counts.Parameters++;
             var id = reader.GetInt32(0);
             var name = reader.GetString(1);
             var typed = ReadTyped(reader, parameter: true);
@@ -1647,6 +1708,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         var open = false;
         while (await reader.ReadAsync(token))
         {
+            Counts.IndexColumns++;
             var index = (reader.GetInt32(0), reader.GetInt32(1));
             var column = Short(reader.GetInt32(2));
             var flags = (!reader.IsDBNull(3) && reader.GetBoolean(3) ? KeyColumnFlags.Descending : 0) | (!reader.IsDBNull(4) && reader.GetBoolean(4) ? KeyColumnFlags.Included : 0);
@@ -1678,6 +1740,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         open = false;
         while (await reader.ReadAsync(token))
         {
+            Counts.ForeignKeyColumns++;
             var id = reader.GetInt32(0);
             var column = Short(reader.GetInt32(1));
             var referenced = reader.GetInt32(2);

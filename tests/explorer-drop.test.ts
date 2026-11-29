@@ -97,6 +97,14 @@ describe('dropping on the query editor', () => {
     binding.dispose()
     expect(listeners.has('drop')).toBe(false)
   })
+  it('foregrounds the owning popout OS window before focusing the editor on drop', () => {
+    const { editor, container, log } = fakeEditor()
+    const focusWin = vi.fn(() => { log.push('window.focus') })
+    Object.assign(container, { ownerDocument: { defaultView: { closed: false, focus: focusWin } } })
+    expect(dropIntoEditor(editor, dropEvent(payload('[dbo].[Orders]')))).toBe(true)
+    expect(focusWin).toHaveBeenCalledOnce()
+    expect(log.slice(-2)).toEqual(['window.focus', 'focus'])
+  })
 })
 
 describe('Object Explorer server drag', () => {

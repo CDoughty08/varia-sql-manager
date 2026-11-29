@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { connectionAutoReconnectSchema, connectionEnvironmentInputSchema, connectionKey, connectionLibrarySchema, connectionProfileInputSchema, savedConnection, type ConnectionEnvironmentInput, type ConnectionLibrary, type ConnectionProfile, type ConnectionProfileInput } from '../shared/connections'
+import { connectionAutoReconnectSchema, connectionEnvironmentInputSchema, connectionKey, connectionLibrarySchema, connectionProfileInputSchema, matchingAlias, savedConnection, type ConnectionEnvironmentInput, type ConnectionLibrary, type ConnectionProfile, type ConnectionProfileInput } from '../shared/connections'
 import type { ConnectionOptions } from '../shared/contracts'
 import { quarantine, readJsonFile, writeJsonAtomic } from './json-file'
 
@@ -67,24 +67,25 @@ export class ConnectionStore {
    * `keepEnvironment`, options without an environment keep the entry's label: a connect only clears it when the user
    * cleared the form's Environment, so typing a production server's name never drops its PROD tag.
    */
-  private async upsert(value: ConnectionProfileInput, connected: boolean, keepEnvironment = false, selectedProfileId?: string): Promise<{ library: ConnectionLibrary; id: string; environment?: string }> {
+  private async upsert(value: ConnectionProfileInput, connected: boolean | 'reconnect', keepEnvironment = false, selectedProfileId?: string): Promise<{ library: ConnectionLibrary; id: string; environment?: string }> {
     const input = connectionProfileInputSchema.parse(value)
     const options = savedConnection(input.options)
     const changed = await this.change(library => {
       const key = connectionKey(options)
-      const selected = selectedProfileId ? library.profiles.find(item => item.id === selectedProfileId && connectionKey(item.options) === key) : undefined
-      let profile = input.id ? library.profiles.find(item => item.id === input.id) : selected ?? library.profiles.find(item => connectionKey(item.options) === key)
+      const matches = library.profiles.filter(item => connectionKey(item.options) === key)
+      const selected = connected === 'reconnect' ? matchingAlias(matches, options, selectedProfileId) : matches.find(item => item.id === selectedProfileId)
+      let profile = input.id ? library.profiles.find(item => item.id === input.id) : selected ?? matches[0]
       if (input.id && !profile) throw new Error('This saved connection no longer exists.')
-      if (!profile) { profile = { id: randomUUID(), options, favorite: false, registered: false, autoReconnect: 'inherit' }; library.profiles.push(profile) }
+      if (!profile) { profile = { id: randomUUID(), options, favorite: false, registered: false, autoReconnect: input.autoReconnect ?? 'inherit' }; library.profiles.push(profile) }
       const kept = keepEnvironment && options.environment === undefined ? profile.options.environment : undefined
-      profile.options = kept ? { ...options, environment: kept } : options
+      if (connected !== 'reconnect') profile.options = kept ? { ...options, environment: kept } : options
       if (input.favorite !== undefined) profile.favorite = input.favorite
       if (input.registered !== undefined) profile.registered = input.registered
       // Restoring a removed recent entry keeps its original recency instead of turning it into a Saved-only entry.
       if (input.lastConnected !== undefined && !connected) { profile.lastConnected = input.lastConnected; delete profile.saved }
       // Saved marks only an entry that never connected; a connection makes it recent instead.
       if (input.saved && !profile.lastConnected) profile.saved = true
-      if (input.autoReconnect !== undefined) profile.autoReconnect = input.autoReconnect
+      if (connected !== 'reconnect' && input.autoReconnect !== undefined) profile.autoReconnect = input.autoReconnect
       if (connected) { profile.lastConnected = recentTimestamp(library.profiles, this.now); delete profile.saved }
       prune(library, profile)
       return { id: profile.id, environment: profile.options.environment }
@@ -112,6 +113,9 @@ export class ConnectionStore {
     })).library
   }
   remember(options: ConnectionOptions) { return this.save({ options }, true) }
+  async recordRecent(options: ConnectionOptions, selectedProfileId?: string, autoReconnect?: ConnectionProfile['autoReconnect']): Promise<void> {
+    await this.upsert({ options, autoReconnect }, 'reconnect', false, selectedProfileId)
+  }
   /** remember(), with the id of the history entry it touched (a remembered password is kept under that id) and the
    *  environment that entry now has. */
   rememberEntry(options: ConnectionOptions, keepEnvironment = false, autoReconnect?: ConnectionProfile['autoReconnect'], selectedProfileId?: string) { return this.upsert({ options, autoReconnect }, true, keepEnvironment, selectedProfileId) }

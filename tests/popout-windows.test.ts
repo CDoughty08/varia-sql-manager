@@ -441,4 +441,102 @@ describe('editor popout windows', () => {
     popouts.closeAll()
     expect(changed).toHaveBeenCalledWith(0)
   })
+
+  it('reports visible non-minimized windowRects in top-to-bottom MRU z-order with zoom factors', () => {
+    const { popouts } = registry({ zoom: 1 })
+    const attachBounds = (win: PopoutWindow, content: { x: number; y: number; width: number; height: number }, outer = content, visible = true) => {
+      Object.assign(win, { getContentBounds: () => content, getBounds: () => outer, isVisible: () => visible })
+    }
+    const main = fakeWindow(1)
+    attachBounds(main.window, { x: 0, y: 0, width: 1200, height: 800 })
+    const first = fakeWindow(2), second = fakeWindow(3), hidden = fakeWindow(4), minimized = fakeWindow(5)
+    const firstName = editorName(), secondName = editorName(), hiddenName = editorName(), minName = editorName()
+    attachBounds(first.window, { x: 100, y: 80, width: 700, height: 500 }, { x: 100, y: 50, width: 700, height: 530 })
+    attachBounds(second.window, { x: 900, y: 80, width: 700, height: 500 })
+    attachBounds(hidden.window, { x: 200, y: 200, width: 600, height: 400 }, undefined, false)
+    attachBounds(minimized.window, { x: 300, y: 200, width: 600, height: 400 })
+    minimized.minimize()
+    popouts.adopt(first.window, firstName)
+    popouts.adopt(second.window, secondName)
+    popouts.adopt(hidden.window, hiddenName)
+    popouts.adopt(minimized.window, minName)
+
+    // Newly adopted windows rank in MRU creation order above main (zSeq 1).
+    const initial = popouts.windowRects({ window: main.window, zSeq: 1 })
+    expect(initial.map(r => r.name)).toEqual([secondName, firstName, 'main'])
+    expect(initial[1]).toEqual({
+      name: firstName,
+      contentBounds: { x: 100, y: 80, width: 700, height: 500 },
+      bounds: { x: 100, y: 50, width: 700, height: 530 },
+      zoomFactor: 1.2
+    })
+
+    // Focusing first moves it above second; raising second moves second back to the top.
+    first.emit('focus')
+    expect(popouts.windowRects({ window: main.window, zSeq: 1 }).map(r => r.name)).toEqual([firstName, secondName, 'main'])
+    popouts.raise(secondName)
+    expect(popouts.windowRects({ window: main.window, zSeq: 1 }).map(r => r.name)).toEqual([secondName, firstName, 'main'])
+
+    // A dialog window (setParentWindow(main)) always ranks above main even when main has a higher zSeq,
+    // and win32 DWM invisible left/right/bottom borders are clamped to contentBounds while preserving the top title bar.
+    const dlg = fakeWindow(6), dlgName = `varia-dialog-options-${crypto.randomUUID()}`
+    attachBounds(dlg.window, { x: 200, y: 120, width: 500, height: 400 }, { x: 193, y: 90, width: 514, height: 437 })
+    popouts.adopt(dlg.window, dlgName)
+    const stacked = popouts.windowRects({ window: main.window, zSeq: 999_999 })
+    expect(stacked.indexOf(stacked.find(r => r.name === dlgName)!)).toBeLessThan(stacked.indexOf(stacked.find(r => r.name === 'main')!))
+    expect(stacked.find(r => r.name === dlgName)?.bounds).toEqual({ x: 200, y: 90, width: 500, height: 430 })
+
+    // A second newer dialog preserves relative MRU order above the older dialog when both are promoted above main,
+    // and maximized win32 windows strip the -8 px top DWM overhang.
+    const dlg2 = fakeWindow(7), dlg2Name = `varia-dialog-about-${crypto.randomUUID()}`
+    attachBounds(dlg2.window, { x: 0, y: 0, width: 1920, height: 1040 }, { x: -8, y: -8, width: 1936, height: 1056 })
+    Object.assign(dlg2.window, { isMaximized: () => true })
+    popouts.adopt(dlg2.window, dlg2Name)
+    const stacked2 = popouts.windowRects({ window: main.window, zSeq: 999_999 })
+    expect(stacked2.findIndex(r => r.name === dlg2Name)).toBeLessThan(stacked2.findIndex(r => r.name === dlgName))
+    expect(stacked2.find(r => r.name === dlg2Name)?.bounds).toEqual({ x: 0, y: 0, width: 1920, height: 1040 })
+
+    // includeHidden includes show:false smoke windows, while still excluding minimized windows.
+    expect(popouts.windowRects({ window: main.window, zSeq: 1 }, { includeHidden: true }).map(r => r.name)).toContain(hiddenName)
+    expect(popouts.windowRects({ window: main.window, zSeq: 1 }, { includeHidden: true }).map(r => r.name)).not.toContain(minName)
+    expect(readFileSync('src/main/index.ts', 'utf8')).toContain("handle('varia:window-rects'")
+  })
+
+  it('holds OS close on adopted panel and query editor popouts while holdClose is true, without blocking dialogs', () => {
+    let holding = true
+    const popouts = new PopoutWindows<PopoutWindow>({
+      platform: 'win32',
+      workAreas: () => [primary],
+      zoomLevel: () => 0,
+      setZoomLevel: vi.fn(),
+      changed: vi.fn(),
+      holdClose: () => holding
+    })
+    const editor = fakeWindow(10), panel = fakeWindow(11), dlg = fakeWindow(12)
+    const editorName = `varia-editor-${crypto.randomUUID()}`, dlgName = `varia-dialog-options-${crypto.randomUUID()}`
+    popouts.adopt(editor.window, editorName)
+    popouts.adopt(panel.window, name)
+    popouts.adopt(dlg.window, dlgName)
+    const editorEvent = { preventDefault: vi.fn() }, panelEvent = { preventDefault: vi.fn() }, dlgEvent = { preventDefault: vi.fn() }
+    editor.emit('close', editorEvent)
+    panel.emit('close', panelEvent)
+    dlg.emit('close', dlgEvent)
+    expect(editorEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(panelEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(dlgEvent.preventDefault).not.toHaveBeenCalled()
+    // Programmatic closeByName and closeAll bypass holdClose (never blocking dialogs via closeByName).
+    expect(popouts.closeByName(dlgName)).toBe(false)
+    expect(popouts.closeByName(editorName)).toBe(true)
+    expect(editor.window.destroy).toHaveBeenCalledTimes(1)
+    popouts.closeAll()
+    expect(panel.window.destroy).toHaveBeenCalledTimes(1)
+    expect(dlg.window.destroy).toHaveBeenCalledTimes(1)
+    // Once holdClose clears, normal close events proceed unobstructed.
+    holding = false
+    const editor2 = fakeWindow(13)
+    popouts.adopt(editor2.window, `varia-editor-${crypto.randomUUID()}`)
+    const allowedEvent = { preventDefault: vi.fn() }
+    editor2.emit('close', allowedEvent)
+    expect(allowedEvent.preventDefault).not.toHaveBeenCalled()
+  })
 })

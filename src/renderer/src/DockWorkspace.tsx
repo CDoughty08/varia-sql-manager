@@ -206,7 +206,10 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
   }
   function endWindow(record: PopoutRecord) {
     record.dispose()
-    if (!record.window.closed) record.window.close()
+    if (!record.window.closed) {
+      record.window.close()
+      if (!record.window.closed) void window.varia?.closePopout?.(record.name).catch(() => {})
+    }
   }
   /** Opens a popout window for `layout`; when main refuses it (off every display, too many) its panels dock back instead. */
   function openWindow(layout: PopoutLayout, restoring: boolean): boolean {
@@ -222,7 +225,8 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
       prepared = preparePopoutDocument(child, document, windowTitle(layout.active))
       attached = workbench.attachWindow(child)
     } catch {
-      prepared?.dispose(); attached?.dispose(); if (child && !child.closed) child.close()
+      prepared?.dispose(); attached?.dispose()
+      if (child && !child.closed) { child.close(); if (!child.closed) void window.varia?.closePopout?.(name).catch(() => {}) }
       if (!restoring) setError('Could not open a new window for ' + layout.panes.map(id => paneTitles[id]).join(', ') + '. The panel stays in the main window.')
       for (const id of layout.panes) reveal(id)
       return false
@@ -290,7 +294,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
     removeFromWindow(id)
     reveal(id)
     const api = apiRef.current, panel = api?.getPanel(id)
-    if (!drop || !api || !panel) return
+    if (!drop || (!drop.group && drop.position === 'center') || !api || !panel) return
     try {
       if (drop.group) { if (drop.group !== panel.group || drop.position !== 'center') panel.api.moveTo({ group: drop.group, position: drop.position }) }
       else {

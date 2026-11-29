@@ -70,11 +70,13 @@ export function resultMemoryEnvironment(limitGiB: unknown): Record<string, strin
   return typeof limitGiB === 'number' && Number.isInteger(limitGiB) && limitGiB > 0 ? { [resultMemoryVariable]: String(Math.min(limitGiB, 1024) * 1024) } : {}
 }
 
-/** The backend honours its test hooks (synthetic results, a budget override) only when main passes them: in smoke runs. */
+/** The backend honours its test hooks (synthetic results, a budget override, a failing index fingerprint) only when main passes
+ *  them: in smoke runs. */
 function withoutTestHooks(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv | undefined {
   if (!env) return undefined
   const copy = { ...env }
   delete copy.VARIA_BACKEND_TEST_HOOKS
   delete copy.VARIA_RESULT_BUDGET_BYTES
+  delete copy.VARIA_TEST_FINGERPRINT_FAILS
   return copy
 }
