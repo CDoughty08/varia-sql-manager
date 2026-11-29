@@ -20,6 +20,8 @@ export interface LiveConnection extends ConnectionInfo {
 export interface TargetConnectionInfo extends ConnectionInfo { readonly targetId?: string; readonly authentication?: ConnectionAuthentication }
 export interface ConnectionAttempt { readonly operation: ConnectionOperation; readonly created: boolean; readonly targetEpochs: ReadonlyMap<string, number> }
 export interface ConnectionAssociationHandoff {
+  /** The accepted handoff still belongs to the same source and canonical connection. */
+  current(): boolean
   adopted(targetId: string): void
   complete(): void
   abandon(explicitlyCancelled?: boolean): void
@@ -116,6 +118,8 @@ export class ConnectionService extends SnapshotStore<readonly LiveConnection[]> 
     }
     this.associationHandoffs.set(token, () => finish(false))
     return {
+      current: () => this.associationHandoffs.has(token) && adopted && canonicalValid && canonicalCurrent()
+        && (attempt.created || canonicalId === sourceId || this.targetEpochs.get(sourceId) === sourceEpoch),
       adopted: targetId => {
         const state = registry.get(canonicalId)?.lifecycle.state
         if (targetId !== canonicalId || !canonicalCurrent() || state !== 'connected' && state !== 'lost') canonicalValid = false

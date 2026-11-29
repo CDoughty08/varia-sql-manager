@@ -133,7 +133,7 @@ export function shellContribution({ commands, documents, files, quickInput, conn
     // Remembering the layout is best-effort; a failed preferences write must never prevent exit.
     // A long run (Create Catalog, a restore) would be stopped part way by the close (its request is cancelled as the page unloads), so the close is refused.
     commands.register('window.close', { run: async () => {
-      const paused = startupReconnect.beginManual()
+      const paused = startupReconnect.beginManual(true)
       try {
         // Accepted handoffs may need document idle to attach; drain them before close takes that same lock.
         await startupReconnect.whenActiveSettled()

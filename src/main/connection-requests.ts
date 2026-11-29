@@ -301,7 +301,17 @@ async function settleBigQuery(prepared: PreparedRequest, outcome: Settled, deps:
  * Server rejected is forgotten, so the next attempt cannot repeat it into a lockout policy.
  */
 export async function settle(prepared: PreparedRequest, outcome: Settled, deps: ConnectionRequestDeps): Promise<Settled> {
-  try { return await settleRequest(prepared, outcome, deps) }
+  try {
+    const result = await settleRequest(prepared, outcome, deps)
+    if (result.ok && prepared.method === 'connections.connect' && prepared.context?.mode === 'background' && prepared.context.recordRecent) {
+      const options = prepared.validated as ProviderConnectionOptions
+      try {
+        await deps.connections.recordRecent(options, prepared.context.selectedProfileId, prepared.context.autoReconnect)
+        if (options.provider !== 'bigquery') await deps.savedPasswords.reconcile(() => libraryOf(deps)).catch(() => {})
+      } catch { (result.value as ConnectionInfo).historyWarning = 'Connected successfully, but recent connections could not be saved.' }
+    }
+    return result
+  }
   catch (error) {
     if (prepared.method === 'connections.connect' && outcome.ok) await deps.disconnect?.((outcome.value as ConnectionInfo).id).catch(() => {})
     return { ok: false, error }

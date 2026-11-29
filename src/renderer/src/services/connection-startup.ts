@@ -1,9 +1,9 @@
 import type { VariaApi } from '../../../shared/contracts'
 import type { ConnectionFailureReason } from '../../../shared/connection-targets'
-import type { BackendStateService } from './backend'
+import { liveGeneration, type BackendStateService } from './backend'
 import { optionsWith, type ConnectionService } from './connections'
 import { acceptConnectionReceipt } from './connection-receipts'
-import { whenConnectionDocumentsIdle, type OpenedConnection } from './connection-opening'
+import { needsDetailsConfirmation, whenConnectionDocumentsIdle, type OpenedConnection } from './connection-opening'
 import type { DocumentService } from './documents'
 import type { TargetService } from './targets'
 import type { SettingsService } from '../settings/SettingsService'
@@ -48,21 +48,38 @@ export function bindStartupReconnect({ api, connections, documents, targets, bac
     let opened: OpenedConnection | undefined
     try {
       if (pending.signal.aborted) { connections.failAttempt(attempt, 'cancelled'); return { interrupted: true } }
-      const result = await api.connect(options, { targetId: target.id, requestId, mode: 'background', credentialPolicy: 'preserve', credentialIntent: 'preserve', credential: target.credential, expectedPrincipal: target.expectedPrincipal })
+      const result = await api.connect(options, {
+        targetId: target.id, requestId, mode: 'background', credentialPolicy: 'preserve', credentialIntent: 'preserve',
+        credential: target.credential, expectedPrincipal: target.expectedPrincipal,
+        ...pending.explicit ? { recordRecent: true, selectedProfileId: target.profileId, autoReconnect: target.details.autoReconnect } : {}
+      })
       if (!result.ok) {
         connections.failAttempt(attempt, result.connectionFailure ?? failureReason(result.code))
-        return { error: result.error, ...result.credentialRejected ? { credentialRejected: true as const } : {}, ...result.code === 'CANCELLED' ? { interrupted: true as const } : {} }
+        return { failure: result, credentialRejected: result.credentialRejected, ...result.code === 'CANCELLED' ? { interrupted: true as const } : {} }
       }
       while (documents.getSnapshot().busy) if (!await whenDocumentsIdle(pending.signal)) return { interrupted: true }
       if (!pending.beginAcceptance()) return { interrupted: true }
+      let declined = false
       opened = await acceptConnectionReceipt({ api, connections, info: result.value, options, details: target.details, attempt, requestId, signal: pending.signal,
         current: () => !disposed && !pending.signal.aborted,
+        onDeclined: () => { declined = pending.finishAttachment() },
         onAdopted: value => pending.adopted(value.targetId!, { id: value.id, generation: value.generation }) })
-      if (!opened?.targetId) return {}
+      if (!opened?.targetId) return declined && liveGeneration(backend.getSnapshot().state) === pending.generation
+        ? { failure: { ok: false, error: 'The connection could not be confirmed. Select it again to reconnect.' } } : {}
       while (documents.getSnapshot().busy) if (!await whenDocumentsIdle(pending.signal)) return {}
       if (disposed || pending.signal.aborted) return {}
       const current = connections.get(opened.id)
-      if (!current || !connections.isLive(opened.id) || current.generation !== opened.generation || current.targetId !== opened.targetId || !pending.finishAttachment()) return {}
+      if (!current || opened.association?.current() === false || !connections.isLive(opened.id) || current.generation !== opened.generation || current.targetId !== opened.targetId
+        || connections.bindingRevision(current) !== opened.bindingRevision || !pending.finishAttachment()) return {}
+      if (pending.explicit) {
+        const review = { ...opened, current: connections.details(opened.id)! }
+        if (needsDetailsConfirmation(review)) {
+          // Connect's details review owns this accepted receipt until the user chooses what to do with the two labels.
+          review.association?.yieldTo(() => review.association?.abandon(true))
+          opened = undefined
+          return { review, warning: result.value.historyWarning }
+        }
+      }
       if (opened.sourceTargetId && opened.sourceTargetId !== opened.targetId) {
         targets.coalesceTarget(opened.sourceTargetId, opened.targetId, opened.id, pending.explicit)
         registry.removeFromExplorer(opened.sourceTargetId)
@@ -70,10 +87,10 @@ export function bindStartupReconnect({ api, connections, documents, targets, bac
       targets.rememberConnection(opened.id, opened.targetId)
       targets.attachTarget(opened.targetId, opened.id, pending.explicit)
       opened.association?.complete()
-      return { connectionId: opened.id }
-    } catch {
+      return { connectionId: opened.id, warning: result.value.historyWarning }
+    } catch (error) {
       connections.failAttempt(attempt)
-      return {}
+      return { failure: { ok: false as const, error: error instanceof Error ? error.message : 'The connection could not be opened.' } }
     } finally {
       opened?.association?.abandon()
       pending.signal.removeEventListener('abort', abort)

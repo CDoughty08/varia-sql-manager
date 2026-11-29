@@ -1140,6 +1140,7 @@ async function rememberPassword() {
   ;({ window: connectWin, dialog } = await connectDialogWindow(app))
   expect(await connects()).toBe(beforeReconnect + 1)
   await expect(dialog.getByRole('alert')).toContainText('not trusted')
+  await expect(dialog.getByRole('button', { name: 'Trust server certificate and connect', exact: true })).toBeVisible()
   await expect(dialog.getByLabel('Server Name', { exact: true })).toHaveValue('password-check')
   await expect(form(dialog).password).toHaveAttribute('placeholder', '••••••••')
   await form(dialog).password.fill(marker)

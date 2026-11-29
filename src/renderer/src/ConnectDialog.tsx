@@ -4,6 +4,7 @@ import type { AdvancedConnectionOptions, ApiResult, BigQueryConnectionOptions, C
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import { changedConnectionDetails, type ConnectionDetailField, type ConnectionDetails } from '../../shared/connection-targets'
 import { detailsOf, type ConnectionAttempt } from './services/connections'
+import type { ReconnectFailure } from './services/startup-reconnect'
 import { liveGeneration } from './services/backend'
 import { isLiveConnection } from './services/connection-availability'
 import { advancedDefaults, advancedToStore, canRememberPassword, connectionDefaults, credentialBinding, rememberedProfile, type ConnectionLibrary, type ConnectionLibraryView, type ConnectionProfile, type ConnectionProfileInput, type ConnectionSaveView, type SecretStorageState } from '../../shared/connections'
@@ -77,7 +78,7 @@ function saveRailWidth(width: number): void {
 
 interface Props {
   initial: ProviderConnectionOptions
-  initialError?: string
+  initialFailure?: ReconnectFailure
   initialTargetId?: string
   raise?: number
   incomingRequest?: ConnectIncomingRequest
@@ -223,7 +224,7 @@ function ConnectFooterReset({ disabled, onReset }: { readonly disabled: boolean;
   return useDialogWindow().inWindow ? null : <button className="ui-button" data-control-variant="secondary" type="button" disabled={disabled} onClick={onReset}>Reset Form</button>
 }
 
-export default function ConnectDialog({ initial, initialError, initialTargetId, raise, incomingRequest, onAcceptRequest, reviewOpen, review, initialAutoReconnect, onConnected, onClose }: Props) {
+export default function ConnectDialog({ initial, initialFailure, initialTargetId, raise, incomingRequest, onAcceptRequest, reviewOpen, review, initialAutoReconnect, onConnected, onClose }: Props) {
   const { theme, platform, gestures, connections, backend, connectionReady, startupReconnect, settings, documents, bigQueryCost } = useWorkbench()
   const defaultCostThreshold = useServiceSnapshot(settings).values['queryExecution.bigQuery.costThreshold']
   const executionTimeout = settings.get('queryExecution.executionTimeout')
@@ -277,17 +278,18 @@ export default function ConnectDialog({ initial, initialError, initialTargetId, 
   const [pendingConnectLabel, setPendingConnectLabel] = useState<string>()
   const busy = pendingConnectLabel !== undefined
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState(initialError ?? '')
+  const [error, setError] = useState(initialFailure?.error ?? '')
   // The failed connection's code and details, shown only while its message is the dialog's error.
   // `options` is SQL Server's form, which the certificate fixes change; a BigQuery failure has none.
-  const [failure, setFailure] = useState<{ error: string; code?: ErrorCode; details?: ErrorDetails; server: string; options?: ConnectionOptions; checking?: 'test' | 'save' }>()
+  const [failure, setFailure] = useState<{ error: string; code?: ErrorCode; details?: ErrorDetails; server: string; options?: ConnectionOptions; checking?: 'test' | 'save' } | undefined>(() =>
+    initialFailure && { ...initialFailure, ...(initial.provider === 'bigquery' ? { server: initial.project } : { server: initial.server, options: initial }) })
   // Test Connection, or Save checking a typed password before it remembers it: the form locks as for Connect.
   const [testing, setTesting] = useState<{ kind: 'test' | 'save'; server: string }>()
   const testRequest = useRef<string | undefined>(undefined)
   // A passed test's report, shown at Connect until the form changes.
   const [tested, setTested] = useState<{ text: string; warning?: string }>()
   const failureBox = useRef<HTMLDivElement>(null)
-  const [notice, setNotice] = useState('')
+  const [notice, setNotice] = useState(initialFailure?.passwordForgotten ? forgottenNotice : '')
   const [busyNotice, setBusyNotice] = useState('')
   const [lastRemoved, setLastRemoved] = useState<{ kind: 'sql'; profile: ConnectionProfile; hadPassword: boolean } | { kind: 'bigquery'; profile: BigQueryConnectionProfile }>()
   const [databases, setDatabases] = useState<DatabaseInfo[]>([])
@@ -443,7 +445,8 @@ export default function ConnectDialog({ initial, initialError, initialTargetId, 
     void window.varia.loadConnectionLibrary().then(result => {
       if (!alive.current) return
       const value = unwrap(result)
-      showLibrary(value); setStorage(value.passwordStorage); setIdentity(value.windowsIdentity); setNotice([value.warning, value.passwordWarning].filter(Boolean).join(' ')); setLoaded(true)
+      showLibrary(value); setStorage(value.passwordStorage); setIdentity(value.windowsIdentity)
+      setNotice(current => [current === forgottenNotice ? current : '', value.warning, value.passwordWarning].filter(Boolean).join(' ')); setLoaded(true)
       if (fresh.current && !touched.current) setServerType({ type: lastServerType(value.library.profiles, value.bigQuery.profiles) })
     }).catch(reason => { if (alive.current) { setError(message(reason)); setLoaded(true) } })
     return () => {
@@ -1217,7 +1220,7 @@ export default function ConnectDialog({ initial, initialError, initialTargetId, 
   const shownFailure = error && failure?.error === error ? failure : undefined
   const fix = shownFailure?.options && connectFix(shownFailure.options, shownFailure.details)
   const retry = shownFailure?.checking
-  const fixActions: ErrorAction[] = fix === 'trust' ? [{ label: retry === 'test' ? 'Trust server certificate and test' : retry === 'save' ? 'Trust server certificate and save' : trustLabel, run: () => trustAndRetry(retry) }] : []
+  const fixActions: ErrorAction[] = fix === 'trust' ? [{ label: retry === 'test' ? 'Trust server certificate and test' : retry === 'save' ? 'Trust server certificate and save' : trustLabel, disabled: !loaded, run: () => trustAndRetry(retry) }] : []
   // The error sits at Connect, above the footer, in a region of its own that scrolls when the details are long: keep it in view there.
   useEffect(() => { if (error) failureBox.current?.scrollIntoView({ block: 'nearest' }) }, [error])
   const matches = (text: string) => text.toLowerCase().includes(filter.toLowerCase())

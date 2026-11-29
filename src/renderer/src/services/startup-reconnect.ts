@@ -1,5 +1,7 @@
 import { shouldAutoReconnect, targetUsesPassword, type BackendConnectionHandle, type ConnectionTarget } from '../../../shared/connection-targets'
+import type { ApiResult } from '../../../shared/contracts'
 import type { Disposable } from '../core/types'
+import type { OpenedConnection } from './connection-opening'
 import type { ConnectionTargetService } from './connection-targets'
 
 export interface StartupReconnectAttempt {
@@ -14,14 +16,22 @@ export interface StartupReconnectAttempt {
   /** The final coalescence and attachment are one synchronous mutation after all asynchronous checks. */
   finishAttachment(): boolean
 }
+export type ReconnectFailure = Extract<ApiResult<unknown>, { ok: false }>
 export interface StartupReconnectResult {
   /** Main refused another use of this saved binding; network/TLS/keyring failures do not suppress it. */
   readonly credentialRejected?: true
   readonly interrupted?: true
-  readonly error?: string
+  readonly failure?: ReconnectFailure
+  readonly warning?: string
   readonly connectionId?: string
+  readonly review?: OpenedConnection
 }
-type ReconnectResult = { readonly status: 'connected'; readonly connectionId: string } | { readonly status: 'prompt'; readonly error?: string } | { readonly status: 'cancelled' }
+type ReconnectResult =
+  | { readonly status: 'connected'; readonly connectionId: string; readonly warning?: string }
+  | { readonly status: 'failed'; readonly failure: ReconnectFailure }
+  | { readonly status: 'prompt'; readonly failure?: ReconnectFailure }
+  | { readonly status: 'review'; readonly opened: OpenedConnection; readonly warning?: string }
+  | { readonly status: 'cancelled' }
 export type StartupReconnect = (target: ConnectionTarget, attempt: StartupReconnectAttempt) => Promise<StartupReconnectResult>
 type Registry = Pick<ConnectionTargetService, 'getSnapshot' | 'get' | 'subscribe'>
 interface PendingAttempt {
@@ -46,7 +56,7 @@ export class StartupReconnectService implements Disposable {
   private readonly activeWaiters = new Set<() => void>()
   private readonly unsubscribe: () => void
   private manual = 0
-  private explicit = 0
+  private closing = 0
   private disposed = false
 
   constructor(private readonly targets: Registry, private readonly connect: StartupReconnect, private readonly globalDefault: () => boolean = () => true, private readonly canStart: () => boolean = () => true) {
@@ -63,35 +73,53 @@ export class StartupReconnectService implements Disposable {
     return true
   }
 
-  /** Pause admission for a manual connect or close checkpoint; interrupted targets retain their reconnect intent. */
-  beginManual(): Disposable {
+  /** Foreground connects pause startup work. A close checkpoint also stops new explicit reconnects while draining. */
+  beginManual(closing = false): Disposable {
     if (this.disposed) return { dispose() {} }
     this.manual++
-    this.preemptUnaccepted(false)
+    if (closing) this.closing++
+    for (const pending of this.active.values()) if ((closing || !pending.explicit) && !pending.accepting && !pending.controller.signal.aborted) {
+      pending.preempted = !pending.explicit
+      pending.controller.abort()
+    }
     let ended = false
-    return { dispose: () => { if (!ended) { ended = true; this.manual--; this.refresh() } } }
+    return { dispose: () => {
+      if (ended) return
+      ended = true
+      this.manual--
+      if (closing) this.closing--
+      this.refresh()
+    } }
   }
 
   /** The user chose this Explorer target. Startup preferences only govern the automatic pass. */
   async reconnect(targetId: string, generation: number): Promise<ReconnectResult> {
     const target = this.targets.get(targetId)
-    if (this.disposed || this.manual || !target?.inExplorer || this.active.has(targetId)
+    if (this.disposed || this.closing || !target?.inExplorer || this.active.has(targetId)
       || (target.lifecycle.state !== 'disconnected' && target.lifecycle.state !== 'lost')) return { status: 'cancelled' }
     this.cancel(targetId)
     if (!target.expectedPrincipal || (targetUsesPassword(target.options) && !target.credential)
       || ['credentials-required', 'sign-in-required', 'secret-storage-unavailable', 'identity-changed'].includes(target.lifecycle.reason ?? '')) return { status: 'prompt' }
-    this.explicit++
-    this.preemptUnaccepted(true)
+    const foreground = this.beginManual()
     const pending: PendingAttempt = { explicit: true, target, generation, controller: new AbortController(), preempted: false, accepting: false }
     this.active.set(targetId, pending)
     try {
       const result = await this.run(pending)
-      if (result?.connectionId) return { status: 'connected', connectionId: result.connectionId }
+      if (result?.review) return { status: 'review', opened: result.review, warning: result.warning }
+      if (result?.connectionId) return { status: 'connected', connectionId: result.connectionId, warning: result.warning }
       const current = this.targets.get(targetId)
-      if (!pending.controller.signal.aborted && !result?.interrupted && current?.inExplorer && current.lifecycle.state === 'disconnected' && current.resumeWanted)
-        return { status: 'prompt', error: result?.error }
+      if (this.disposed || this.closing || pending.controller.signal.aborted || result?.interrupted || !current?.inExplorer) return { status: 'cancelled' }
+      if (pending.adopted && result?.failure) {
+        // An acknowledgement can fail after the handle was adopted, or explicitly say main did not retain it.
+        const { handle, targetId: canonicalId } = pending.adopted, canonical = this.targets.get(canonicalId), state = canonical?.lifecycle
+        const stillAdopted = state?.state === 'connected' && state.handle.id === handle.id && state.handle.generation === handle.generation
+        const declined = pending.finishing && state?.state === 'lost' && state.reason === 'cancelled'
+        if (canonical?.inExplorer && canonical.resumeWanted && (stillAdopted || declined)) return { status: 'failed', failure: result.failure }
+        return { status: 'cancelled' }
+      }
+      if (current.lifecycle.state === 'disconnected' && current.resumeWanted) return { status: 'prompt', failure: result?.failure }
       return { status: 'cancelled' }
-    } finally { this.explicit--; this.refresh() }
+    } finally { foreground.dispose() }
   }
 
   /** The connection owner also invalidates its operation token when the user cancels or removes a target. */
@@ -122,7 +150,7 @@ export class StartupReconnectService implements Disposable {
         || credentialBinding(current) !== credentialBinding(pending.target)) pending.controller.abort()
     }
     this.queue = this.queue.filter(id => { const target = this.targets.get(id); return !!target && this.eligible(target) })
-    while (!this.manual && !this.explicit && this.canStart() && this.active.size < 2 && this.queue.length) {
+    while (!this.manual && this.canStart() && this.active.size < 2 && this.queue.length) {
       const next = this.queue.findIndex(id => !this.active.has(id))
       if (next < 0) break
       const target = this.targets.get(this.queue.splice(next, 1)[0])
@@ -138,7 +166,7 @@ export class StartupReconnectService implements Disposable {
     return !this.disposed && (this.queue.length || this.active.size) ? new Promise(resolve => this.idleWaiters.add(resolve)) : Promise.resolve()
   }
 
-  /** Under beginManual, wait for admitted callbacks and their cancellation acknowledgements, ignoring paused targets. */
+  /** A close checkpoint drains admitted callbacks and their cancellation acknowledgements, ignoring paused targets. */
   whenActiveSettled(): Promise<void> {
     return !this.disposed && this.active.size ? new Promise(resolve => this.activeWaiters.add(resolve)) : Promise.resolve()
   }
@@ -161,12 +189,6 @@ export class StartupReconnectService implements Disposable {
     const binding = credentialBinding(target)
     // Main refuses a background open without the previous account (an unsealed session file drops it), so do not try one.
     return this.wanted(target) && !!target.expectedPrincipal && (!binding || !this.rejectedCredentials.has(binding)) && ['disconnected', 'lost'].includes(target.lifecycle.state)
-  }
-  private preemptUnaccepted(keepExplicit: boolean): void {
-    for (const pending of this.active.values()) if (!(keepExplicit && pending.explicit) && !pending.accepting && !pending.controller.signal.aborted) {
-      pending.preempted = !pending.explicit
-      pending.controller.abort()
-    }
   }
   private abortActive(): void { for (const pending of this.active.values()) pending.controller.abort() }
   private async run(pending: PendingAttempt): Promise<StartupReconnectResult | undefined> {
@@ -192,10 +214,15 @@ export class StartupReconnectService implements Disposable {
         }
       })
       interrupted = result.interrupted === true
+      if (result.review && (this.closing || !currentAttempt())) {
+        // The close checkpoint wakes in finally, before the caller can mount a details review.
+        result.review.association?.abandon(!!this.closing)
+        return { interrupted: true }
+      }
       const binding = credentialBinding(pending.target)
       if (result.credentialRejected && binding) {
         this.rejectedCredentials.add(binding)
-        for (const other of this.active.values()) if (other !== pending && !other.accepting && credentialBinding(other.target) === binding) other.controller.abort()
+        for (const other of this.active.values()) if (other !== pending && !other.explicit && !other.accepting && credentialBinding(other.target) === binding) other.controller.abort()
       }
       return result
     } catch {

@@ -30,7 +30,7 @@ describe('workbench startup connection owner', () => {
       expect(value.api.connect).not.toHaveBeenCalled()
       expect(await value.binding.scheduler.reconnect(record.id, 1)).toEqual({ status: 'connected', connectionId: id(50) })
       expect(value.api.connect).toHaveBeenCalledTimes(1)
-      expect(value.api.connect.mock.calls[0][1]).toMatchObject({ targetId: record.id, mode: 'background', expectedPrincipal: record.expectedPrincipal,
+      expect(value.api.connect.mock.calls[0][1]).toMatchObject({ targetId: record.id, mode: 'background', recordRecent: true, autoReconnect: 'off', expectedPrincipal: record.expectedPrincipal,
         credential: record.credential, credentialPolicy: 'preserve', credentialIntent: 'preserve' })
       expect(value.documents.get(query.id)).toMatchObject({ connectionId: id(50), database: 'Sales' })
       expect(value.api.execute).not.toHaveBeenCalled()
@@ -58,9 +58,48 @@ describe('workbench startup connection owner', () => {
       expect(value.api.connect).toHaveBeenCalledTimes(1)
       if (removed) value.connectionTargets.removeFromExplorer(record.id)
       const error = 'The saved credential was rejected.'
-      reply.resolve({ ok: false, error, connectionFailure: 'credentials-required' })
-      expect(await reconnect).toEqual(removed ? { status: 'cancelled' } : { status: 'prompt', error })
+      const failure = { ok: false as const, error, connectionFailure: 'credentials-required' as const }
+      reply.resolve(failure)
+      expect(await reconnect).toEqual(removed ? { status: 'cancelled' } : { status: 'prompt', failure })
       expect(value.api.acceptConnectionRequest).not.toHaveBeenCalled()
+    } finally { value.dispose() }
+  })
+
+  it.each([false, true])('reports a failed receipt acknowledgement without attaching or retrying (ownership unknown=%s)', async unknown => {
+    const record = target(), value = fixture([record])
+    try {
+      value.api.push(readyBackend(1))
+      const query = value.documents.create('sales.sql', '', 'Sales')
+      value.documents.update(query.id, { targetId: record.id, attachWanted: true })
+      value.api.acceptConnectionRequest.mockResolvedValueOnce(unknown ? { ok: false, error: 'Acknowledgement unavailable.' } : { ok: true, value: { accepted: false, retained: false } })
+      expect(await value.binding.scheduler.reconnect(record.id, 1)).toMatchObject({ status: 'failed' })
+      expect(value.connections.isLive(id(50))).toBe(unknown)
+      expect(value.documents.get(query.id)?.connectionId).toBeUndefined()
+      expect(value.api.connect).toHaveBeenCalledTimes(1)
+    } finally { value.dispose() }
+  })
+
+  it('hands conflicting labels to the picker before coalescing the original target and its tabs', async () => {
+    const source = { ...target(), details: { autoReconnect: 'off' as const, environment: 'Production' } }
+    const canonical = { ...target(), id: id(2), details: { autoReconnect: 'inherit' as const, environment: 'Test' } }
+    const value = fixture([source, canonical])
+    try {
+      value.api.push(readyBackend(1))
+      const query = value.documents.create('sales.sql', '', 'Sales')
+      value.documents.update(query.id, { targetId: source.id, attachWanted: true })
+      const info = { id: id(60), targetId: canonical.id, generation: 1, server: 'sql', database: 'master', serverVersion: '17',
+        authentication: { principal: canonical.expectedPrincipal!, credential: canonical.credential } }
+      value.api.connect.mockResolvedValue({ ok: true, value: info })
+      const result = await value.binding.scheduler.reconnect(source.id, 1)
+      expect(result).toMatchObject({ status: 'review', opened: { current: canonical.details, selected: source.details } })
+      expect(value.api.acceptConnectionRequest).toHaveBeenCalledTimes(1)
+      expect(value.connectionTargets.get(source.id)?.inExplorer).toBe(true)
+      expect(value.documents.get(query.id)?.targetId).toBe(source.id)
+      expect(() => value.connections.assertCheckpointReady(false)).not.toThrow()
+      if (result.status !== 'review') throw new Error('Expected a connection details review')
+      expect(result.opened.association?.current()).toBe(true)
+      expect(() => value.connections.assertCheckpointReady()).not.toThrow()
+      expect(result.opened.association?.current()).toBe(false)
     } finally { value.dispose() }
   })
 
