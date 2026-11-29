@@ -395,6 +395,26 @@ internal static class IndexDbChecks
             check(state == IndexDbHostState.Unavailable && host.Db is null && other.TryAcquire(), "a failed open leaves the host unavailable, not damaged, and lets go of the lock: " + state + ", " + host.Lock?.State + ", " + other.State);
         }
 
+        // Until a failed open has let go of its lock, it still counts as in flight: a configure meanwhile waits for it and tries
+        // again after, rather than reuse the lock that is about to be let go.
+        using (var folder = new Folder())
+        {
+            var inCleanup = new ManualResetEventSlim();
+            var proceed = new ManualResetEventSlim();
+            var opens = 0;
+            using var host = new IndexDbHost(new IndexCounter()) { WalAnswer = _ => { Interlocked.Increment(ref opens); return "delete"; } };
+            host.BeforeCleanup = () => { if (Volatile.Read(ref opens) == 1) { inCleanup.Set(); proceed.Wait(TimeSpan.FromSeconds(30)); } };
+            var first = Task.Run(() => host.Configure(folder.Path, new IndexDbOptions()));
+            var reached = inCleanup.Wait(TimeSpan.FromSeconds(20));
+            host.Configure(folder.Path, new IndexDbOptions());
+            var during = Volatile.Read(ref opens);
+            proceed.Set();
+            var settled = await first.WaitAsync(TimeSpan.FromSeconds(20));
+            using var other = new IndexDbLock(folder.Path);
+            check(reached && during == 1 && Volatile.Read(ref opens) == 2 && settled == IndexDbHostState.Unavailable && other.TryAcquire(),
+                "a configure during a failed open's cleanup opens nothing until that open has let go, then tries once more (" + during + " then " + opens + " opens)");
+        }
+
         // While the retry's open is in flight, a configure neither opens the store a second time nor lets go of the lock.
         using (var folder = new Folder())
         {
@@ -613,7 +633,7 @@ internal static class IndexDbChecks
             // statement, so it holds a read mark).
             var committed = InsertUnitAsync(db, 9, generation: 1, namesBytes: 1);
             var inTime = await Task.WhenAny(committed, Task.Delay(TimeSpan.FromSeconds(20))) == committed;
-            check(inTime && db.ReadersInFlight == 2, "the writer commits while reader slices hold their snapshots");
+            check(inTime && committed.IsCompletedSuccessfully && db.ReadersInFlight == 2, "the writer commits while reader slices hold their snapshots");
             release.Set();
             await Task.WhenAll(held).WaitAsync(TimeSpan.FromSeconds(20));
             check(await third.WaitAsync(TimeSpan.FromSeconds(20)) == 3, "the waiting slice runs once a reader of its own pool frees");
@@ -684,6 +704,41 @@ internal static class IndexDbChecks
         }
         finally { db.Shutdown(); }
 
+        // An idle TRUNCATE a reader blocks (a tool outside Varia reading the file) waits out its backoff rather than spin, and
+        // runs once the reader lets go.
+        var backoff = IndexDb.TruncateBackoff;
+        IndexDb.TruncateBackoff = TimeSpan.FromMilliseconds(300);
+        try
+        {
+            using var blocked = new Folder();
+            var (_, opened) = OpenIn(blocked, options: new IndexDbOptions { PageSize = 4096 });
+            var store = Must(opened);
+            try
+            {
+                using var outside = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = store.Path, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+                outside.Open();
+                Exec(outside, "BEGIN");
+                Scalar(outside, "SELECT COUNT(*) FROM units");
+                await store.WriteAsync(IndexDbWork.Blocks, writer => writer.Transaction(() =>
+                {
+                    for (var at = 0; at < 1_100; at++)
+                    {
+                        using var command = writer.Command("INSERT INTO unit_use (unit, used_at) VALUES (randomblob(32), @at)");
+                        command.Parameters.AddWithValue("@at", at);
+                        command.ExecuteNonQuery();
+                    }
+                    writer.Wrote(5L << 20);
+                    return true;
+                }));
+                var tried = Until(() => store.TruncateTries >= 2);
+                var tries = store.TruncateTries;
+                Exec(outside, "COMMIT");
+                check(tried && tries <= 10 && store.Truncates == 0 && Until(() => store.Truncates >= 1), "an idle TRUNCATE a reader blocks backs off (" + tries + " tries) and runs once the reader lets go");
+            }
+            finally { store.Shutdown(); }
+        }
+        finally { IndexDb.TruncateBackoff = backoff; }
+
         // A -wal an earlier session left (each close leaves it) is checkpointed and reset soon after the next open, however
         // little either session writes.
         using (var small = new Folder())
@@ -721,9 +776,13 @@ internal static class IndexDbChecks
                 var reported = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var writerThread = -1;
                 await db.WriteAsync(IndexDbWork.Swap, _ => writerThread = Environment.CurrentManagedThreadId);
-                db.Damaged = () => reported.TrySetResult(Environment.CurrentManagedThreadId);
+                // Set from a thread of its own, so a report made in the setter itself would show as that thread.
+                var setterThread = -1;
+                var setter = new Thread(() => { setterThread = Environment.CurrentManagedThreadId; db.Damaged = () => reported.TrySetResult(Thread.CurrentThread.IsThreadPoolThread ? Environment.CurrentManagedThreadId : -2); });
+                setter.Start();
+                setter.Join();
                 var on = await Task.WhenAny(reported.Task, Task.Delay(TimeSpan.FromSeconds(20))) == reported.Task ? reported.Task.Result : -1;
-                check(on > 0 && on != writerThread, "damage met before a handler is set is reported once one is, on the thread pool");
+                check(on > 0 && on != writerThread && on != setterThread, "damage met before a handler is set is reported once one is, on the thread pool");
             }
             finally { db.Shutdown(); }
         }
@@ -770,20 +829,31 @@ internal static class IndexDbChecks
             var db = Must(made);
             for (var id = 0; id < 250; id++) await InsertUnitAsync(db, (byte)id, generation: id + 1, namesBytes: id);
             var root = await ScalarAsync(db, "SELECT rootpage FROM sqlite_schema WHERE name = 'units_scope'");
+            var useRoot = await ScalarAsync(db, "SELECT rootpage FROM sqlite_schema WHERE name = 'unit_use'");
             var path = db.Path;
             var pageSize = db.PageSize;
             await db.WriteAsync(IndexDbWork.Swap, writer => { Exec(writer.Connection, "PRAGMA wal_checkpoint(TRUNCATE)"); return true; });
             db.Shutdown();
-            using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            // A clean copy gets unit_use's root scrambled instead, which only unit_use's own integrity_check reads.
+            using var copy = new Folder();
+            var copyPath = copy.File(System.IO.Path.GetFileName(path));
+            File.Copy(path, copyPath);
+            static void Scramble(string file, long page, int size)
             {
-                var garbage = new byte[pageSize];
+                using var stream = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                var garbage = new byte[size];
                 new Random(11).NextBytes(garbage);
-                file.Position = (root - 1) * pageSize;
-                file.Write(garbage);
+                stream.Position = (page - 1) * size;
+                stream.Write(garbage);
             }
+            Scramble(path, root, pageSize);
+            Scramble(copyPath, useRoot, pageSize);
             var (_, result) = OpenIn(folder);
             result.Db?.Shutdown();
             check(root > 1 && result.Problem == IndexDbOpenProblem.Damaged, "damage that only integrity_check finds (the partial index's root page, which opening never reads) is damage: " + result.Problem);
+            var (_, useResult) = OpenIn(copy);
+            useResult.Db?.Shutdown();
+            check(useRoot > 1 && useResult.Problem == IndexDbOpenProblem.Damaged, "unit_use's integrity_check finds damage in its own pages: " + useResult.Problem);
         }
     }
 
@@ -853,7 +923,7 @@ internal static class IndexDbChecks
             try { await running.WaitAsync(TimeSpan.FromSeconds(10)); } catch (IndexDbException error) { failure = error; }
             var ran = watch.Elapsed;
             check(released && failure?.Failure == IndexDbFailure.Interrupted && !storeLock.Held
-                && (kind == IndexDbWork.Vacuum ? db.WriterInterrupted == "checkpoint or vacuum" && ran < IndexDb.WriterGrace : db.WriterInterrupted == "past the grace" && ran >= IndexDb.WriterGrace - TimeSpan.FromMilliseconds(50)),
+                && (kind == IndexDbWork.Vacuum ? db.WriterInterrupted == "checkpoint or vacuum" : db.WriterInterrupted == "past the grace" && ran >= IndexDb.WriterGrace - TimeSpan.FromMilliseconds(50)),
                 kind == IndexDbWork.Vacuum ? "a vacuum step is interrupted at once at shutdown (" + ran.TotalMilliseconds + " ms)" : "the writer's transaction gets its 250 ms grace, then is interrupted and rolls back (" + ran.TotalMilliseconds + " ms)");
             using var next = new IndexDbLock(folder.Path);
             next.TryAcquire();

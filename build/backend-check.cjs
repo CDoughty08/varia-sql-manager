@@ -35,7 +35,30 @@ function backendProblem(rid, projectDir) {
   // Apple silicon refuses to load native code without a signature; builds are unsigned (mac.identity: null), so the dylib
   // must carry its own ad-hoc one, as SQLitePCLRaw's does. An identity, once configured, re-signs every Mach-O in the app.
   if (rid === 'osx-arm64' && !machOSigned(join(dir, native))) return `The published SQL backend's ${native} in ${where} carries no code signature, which Apple silicon refuses to load. ${fix}`
+  // Linux's floor for the saved index is glibc glibcFloor (the bundled build needs it; older systems run store-less).
+  // A package update that raises it again must be a decision, not a surprise.
+  if (rid.startsWith('linux-')) {
+    const needs = glibcNeeded(join(dir, native))
+    if (needs && compareVersions(needs, glibcFloor) > 0) return `The published SQL backend's ${native} in ${where} needs glibc ${needs}, above the documented floor of ${glibcFloor}. Pick a SQLite native built for glibc ${glibcFloor} or older, or raise the floor in build/backend-check.cjs and docs/index-tiering-plan.md.`
+  }
   return null
+}
+
+/** The newest glibc the Linux SQLite native may need (SQLitePCLRaw 3.0.5's e_sqlite3 needs exactly this). */
+const glibcFloor = '2.34'
+
+/** The newest GLIBC_x.y version an ELF shared library names (its version needs live in .dynstr), or undefined. */
+function glibcNeeded(path) {
+  let text
+  try { text = readFileSync(path).toString('latin1') } catch { return undefined }
+  const versions = [...text.matchAll(/GLIBC_(\d+\.\d+(?:\.\d+)?)/g)].map(match => match[1])
+  return versions.sort(compareVersions).at(-1)
+}
+
+function compareVersions(a, b) {
+  const left = a.split('.').map(Number), right = b.split('.').map(Number)
+  for (let at = 0; at < Math.max(left.length, right.length); at++) if ((left[at] ?? 0) !== (right[at] ?? 0)) return (left[at] ?? 0) - (right[at] ?? 0)
+  return 0
 }
 
 /** The file name of SQLite's native library (e_sqlite3, SQLitePCLRaw's bundle) for a RID. */
@@ -58,4 +81,4 @@ function machOSigned(path) {
   return false
 }
 
-module.exports = { backendFramework, backendProblem, sqliteNative, machOSigned }
+module.exports = { backendFramework, backendProblem, sqliteNative, machOSigned, glibcNeeded, glibcFloor }

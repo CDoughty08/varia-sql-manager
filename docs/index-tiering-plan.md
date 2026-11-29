@@ -653,6 +653,11 @@ setting stay, and so does the 30-day rule, now by the later of last use and last
   - `SQLitePCL.Batteries_V2.Init()` runs once at backend start, before the store opens, and `health` reports
     `sqlite3_libversion()` from a native call, which `packaged-smoke.mjs` asserts: the packaged smoke runs without a
     key store, so it never opens the store, and would otherwise never load the native library;
+  - Linux's floor for the saved index is glibc 2.34 (agreed with the owner): the bundled `libe_sqlite3.so` needs it,
+    while Electron needs 2.25 and .NET 2.27, so RHEL 8, Debian 11 and Ubuntu 20.04 run store-less (the native doesn't
+    load, `health` has no `sqliteVersion`, nothing fails). `build/backend-check.cjs` refuses a native that needs more;
+    T-1b's cutover states the floor in README.md's Linux row and object-search.md, and shows the store-less reason
+    (the native didn't load) on the index line; a SQLite native built for an older glibc is a separate lane if wanted;
   - `backend/package-licenses.json` is regenerated (`node scripts/package-licenses.mjs`), and the native library's
     licence passes `tests/backend-licenses.test.ts`;
   - `build/backend-check.cjs` asserts `e_sqlite3.dll`, `libe_sqlite3.so` or `libe_sqlite3.dylib` is present for the

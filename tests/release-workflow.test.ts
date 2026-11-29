@@ -111,7 +111,7 @@ describe('Release builds', () => {
     expect(updaterProblem('linux', join('artifacts', 'no-such-project'))).toBeNull()
     expect(updaterProblem('darwin', join('artifacts', 'no-such-project'))).toBeNull()
     // The same for the backend: without its self-contained publish for the target, the app fails at launch (spawn ENOENT).
-    const { backendFramework, backendProblem, sqliteNative, machOSigned } = createRequire(import.meta.url)('../build/backend-check.cjs')
+    const { backendFramework, backendProblem, sqliteNative, machOSigned, glibcNeeded, glibcFloor } = createRequire(import.meta.url)('../build/backend-check.cjs')
     expect(backendFramework('.')).toBe(JSON.parse(readFileSync('global.json', 'utf8')).sdk.version.split('.').slice(0, 2).join('.'))
     expect(readFileSync('build/before-pack.cjs', 'utf8')).toMatch(/const backend = backendProblem\(rid, context\.packager\.projectDir\)\n {2}if \(backend\) throw new Error\(backend\)/)
     const project = mkdtempSync(join(tmpdir(), 'varia-backend-check-')), published = join(project, 'artifacts', 'release-backend')
@@ -164,6 +164,15 @@ describe('Release builds', () => {
       publish('osx-x64', true, '11.0', 'unsigned')
       expect(backendProblem('osx-x64', project)).toBeNull()
       expect(machOSigned(join(project, 'no-such-file'))).toBe(false)
+      // The Linux native may need glibc up to the documented floor, never past it.
+      expect(glibcFloor).toBe('2.34')
+      writeFileSync(join(published, 'libe_sqlite3.so'), 'GLIBC_2.2.5\0GLIBC_2.34\0GLIBC_2.17\0')
+      publish('linux-x64', true, '11.0', 'none')
+      writeFileSync(join(published, 'libe_sqlite3.so'), 'GLIBC_2.2.5\0GLIBC_2.34\0GLIBC_2.17\0')
+      expect(glibcNeeded(join(published, 'libe_sqlite3.so'))).toBe('2.34')
+      expect(backendProblem('linux-x64', project)).toBeNull()
+      writeFileSync(join(published, 'libe_sqlite3.so'), 'GLIBC_2.34\0GLIBC_2.35\0')
+      expect(backendProblem('linux-x64', project)).toMatch(/needs glibc 2\.35, above the documented floor of 2\.34/)
     } finally { rmSync(project, { recursive: true, force: true }) }
     const updaterProject = readFileSync('backend/Varia.Updater/Varia.Updater.csproj', 'utf8')
     expect(updaterProject).toContain('<PublishAot Condition="\'$(RuntimeIdentifier)\' != \'\'">true</PublishAot>')

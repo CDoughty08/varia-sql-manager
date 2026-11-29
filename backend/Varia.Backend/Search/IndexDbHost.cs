@@ -51,6 +51,8 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
     /// <summary>Applied to each new lock (the checks shorten the waits).</summary>
     internal Action<IndexDbLock>? Tune { get; set; }
     internal Func<string, string>? WalAnswer { get; set; }
+    /// <summary>Runs before a failed or discarded open lets go (for the checks).</summary>
+    internal Action? BeforeCleanup { get; set; }
 
     private static TaskCompletionSource<IndexDb?> New() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -114,17 +116,16 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
         catch (Exception error) when (error is not OutOfMemoryException) { result = new IndexDbOpenResult(null, IndexDbOpenProblem.Unavailable, 0, false); }
         IndexDb? openedDb = null, closeDb = null;
         (string Folder, IndexDbOptions Options)? next;
-        bool stopped;
+        bool stopped, moved;
         ManualResetEventSlim done;
         lock (gate)
         {
-            opening = null;
             done = openDone!;
             next = pending;
             pending = null;
             stopped = shutDown;
             // A configure for another folder came in while opening: close this one and configure that next.
-            var moved = next is { } wanted && wanted.Folder != storeFolder;
+            moved = next is { } wanted && wanted.Folder != storeFolder;
             if (result.Db is { } made)
             {
                 if (stopped || moved) closeDb = made;
@@ -134,6 +135,9 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
                     made.GaveUp = () => { lock (gate) if (ReferenceEquals(db, made)) state = IndexDbHostState.GivenUp; };
                     openedDb = made;
                     Settle(IndexDbHostState.Open, made);
+                    // Open: nothing is left to clean up, and from now on a configure or shutdown sees the store itself.
+                    opening = null;
+                    openDone = null;
                 }
             }
             // Not the holder: the lock was let go before this open began (a stale retry); nothing about the store changed.
@@ -148,19 +152,32 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
             // A same-folder configure that came in during a failed open tries again; after a good open it has nothing to do.
             if (stopped || (!moved && result.Db is not null)) next = null;
         }
-        // Outside the gate: a shutdown can take up to its limit. It releases the lock last (or keeps it past the limit).
-        var released = true;
-        if (closeDb is not null)
+        if (openedDb is not null)
         {
-            released = closeDb.Shutdown();
-            // Past its limit the closed store keeps its lock (its writer may still run): the next configure must not let go of it.
-            if (!released) lock (gate) { if (ReferenceEquals(storeLock, heldLock)) storeLock = null; }
+            done.Set();
+            Opened?.Invoke(openedDb);
+            return State;
         }
+        // Outside the gate, with the open still marked in flight, so no configure or shutdown acts on this lock meanwhile: a
+        // store's shutdown can take up to its limit, and releases the lock last (or keeps it past the limit).
+        BeforeCleanup?.Invoke();
+        var released = true;
+        if (closeDb is not null) released = closeDb.Shutdown();
         // The store is not this backend's to use: let go, so the next configure (or another process) tries again.
-        else if (openedDb is null && result.Problem != IndexDbOpenProblem.NotHolder) heldLock.Release();
+        else if (result.Problem != IndexDbOpenProblem.NotHolder) heldLock.Release();
+        lock (gate)
+        {
+            opening = null;
+            openDone = null;
+            stopped = shutDown;
+            // Past its limit the closed store keeps its lock (its writer may still run): the next configure must not let go of it.
+            if (!released && ReferenceEquals(storeLock, heldLock)) storeLock = null;
+            // A configure that came in during the cleanup is the latest word.
+            if (pending is { } late) { next = late; pending = null; }
+            if (stopped) next = null;
+        }
         if (stopped && released) heldLock.Dispose();
         done.Set();
-        if (openedDb is not null) Opened?.Invoke(openedDb);
         if (next is { } again) return Configure(again.Folder, again.Options);
         return State;
     }

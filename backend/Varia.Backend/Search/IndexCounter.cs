@@ -120,7 +120,8 @@ internal sealed class IndexCounter
                     // A store attached since has its own reservation in flight.
                     if (ReferenceEquals(reserving, task)) reserving = null;
                     if (ok && reserve == run && ceiling > Interlocked.Read(ref committed)) Interlocked.Exchange(ref committed, ceiling);
-                    else if (!ok && reserve == run) givenUp = true;
+                    // A failed reservation gives up only through the store's own GiveUp (Detach): a closing store refuses one
+                    // without giving up.
                 }
                 return ok;
             });

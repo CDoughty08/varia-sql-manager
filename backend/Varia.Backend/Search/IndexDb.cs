@@ -100,6 +100,10 @@ internal sealed class IndexDb : IDisposable
 {
     public const int ReadersPerPool = 2;
     public const int CheckpointPages = 1000;
+    /// <summary>How long an idle TRUNCATE that failed or a reader blocked waits before the next try, so the writer never spins on it.</summary>
+    internal static TimeSpan TruncateBackoff { get; set; } = TimeSpan.FromSeconds(30);
+    /// <summary>The idle TRUNCATE's busy wait (ms): it is opportunistic, and a shutdown can't interrupt a busy wait.</summary>
+    private const int TruncateBusyMs = 100;
     public const int BusyRetries = 3;
     /// <summary>A read slice's budget: callers page by key and end the slice once <see cref="IndexDbSlice.Expired"/>.</summary>
     public static readonly TimeSpan SliceBudget = TimeSpan.FromMilliseconds(100);
@@ -123,6 +127,11 @@ internal sealed class IndexDb : IDisposable
     private Item? current;
     private bool inTransaction;
     private long pagesSinceCheckpoint, pagesSinceTruncate;
+    // When the last idle TRUNCATE failed or was blocked (a Stopwatch timestamp), or 0.
+    private long truncateFailedAt;
+    private long truncateTries;
+    /// <summary>Idle TRUNCATEs tried, done or not (for the checks).</summary>
+    internal long TruncateTries => Interlocked.Read(ref truncateTries);
     private bool checkpointQueued;
     private long checkpoints, truncates;
     private int damaged, damageReported, gaveUpReported;
@@ -506,7 +515,14 @@ internal sealed class IndexDb : IDisposable
                     if (next is not null) break;
                     if (stopping) return;
                     // Idle: nothing queued and no reader slice in flight, so a TRUNCATE checkpoint can reset the -wal file.
-                    if (!closing && pagesSinceTruncate >= CheckpointPages && Volatile.Read(ref readersInFlight) == 0) { truncate = true; break; }
+                    if (!closing && pagesSinceTruncate >= CheckpointPages && Volatile.Read(ref readersInFlight) == 0)
+                    {
+                        // One that failed or was blocked waits out its backoff (new items still wake the writer meanwhile).
+                        var wait = Stopwatch.GetElapsedTime(truncateFailedAt) - TruncateBackoff;
+                        if (truncateFailedAt == 0 || wait >= TimeSpan.Zero) { truncate = true; break; }
+                        Monitor.Wait(writeGate, -wait);
+                        continue;
+                    }
                     Monitor.Wait(writeGate);
                 }
                 current = next;
@@ -597,9 +613,14 @@ internal sealed class IndexDb : IDisposable
         {
             // A checkpoint a reader blocks (another process's, or a slice past the busy timeout) says so in its row, not as an
             // error: it isn't counted, and the next one retries.
-            using var command = Command(writer, truncate ? IndexDbSql.CheckpointTruncate : IndexDbSql.CheckpointPassive);
-            using var rows = command.ExecuteReader();
-            done = rows.Read() && rows.GetInt64(0) == 0;
+            if (truncate) { Interlocked.Increment(ref truncateTries); SQLitePCL.raw.sqlite3_busy_timeout(writer.Handle, TruncateBusyMs); }
+            try
+            {
+                using var command = Command(writer, truncate ? IndexDbSql.CheckpointTruncate : IndexDbSql.CheckpointPassive);
+                using var rows = command.ExecuteReader();
+                done = rows.Read() && rows.GetInt64(0) == 0;
+            }
+            finally { if (truncate) Exec(writer, IndexDbSql.BusyTimeout); }
             if (done) Interlocked.Increment(ref truncate ? ref truncates : ref checkpoints);
         }
         catch (SqliteException error)
@@ -613,7 +634,11 @@ internal sealed class IndexDb : IDisposable
             {
                 current = null;
                 // A TRUNCATE a reader blocked stays due for the next idle moment (it waited its busy timeout first).
-                if (truncate) { if (done) pagesSinceTruncate = 0; }
+                if (truncate)
+                {
+                    if (done) { pagesSinceTruncate = 0; truncateFailedAt = 0; }
+                    else truncateFailedAt = Stopwatch.GetTimestamp();
+                }
                 else { pagesSinceCheckpoint = 0; checkpointQueued = false; }
                 // A passive checkpoint can't reset the file while reader slices run; the idle TRUNCATE does.
                 Monitor.PulseAll(writeGate);

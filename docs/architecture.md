@@ -717,7 +717,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   transaction so no snapshot outlives it. Every connection pins `cache_size` and `mmap_size = 0`; a new file gets
   `page_size` and `auto_vacuum` before WAL and its first table, read back after. Its files are numbered
   `index-<n>.db` over every sidecar, link-checked, and 0600 on Unix. `SQLitePCL.Batteries_V2.Init()` runs once at start
-  (`IndexDbNative`), and `system.health` reports `sqlite3_libversion()`.
+  (`IndexDbNative`), and `system.health` reports `sqlite3_libversion()`; a native that won't load (Linux older than
+  glibc 2.34, which `build/backend-check.cjs` holds the bundled one to) leaves the backend store-less, never failing.
 - **Script As.** Verbs, titles, URN types and preflight ids live only in `src/shared/scripting/catalog.ts`, options only in
   `options.ts` (regenerate `docs/scripting.md` and embedded `Scripting/scripting-catalog.json`). Its own pool
   (`READ COMMITTED`, `LOCK_TIMEOUT 10000`, database context restored before pooling); SMO only through `ScriptPipeline`
