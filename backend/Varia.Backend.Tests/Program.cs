@@ -129,6 +129,17 @@ if (args is ["--bigquery-checks"])
     Environment.ExitCode = failed.IsEmpty ? 0 : 1;
     return;
 }
+// The saved index's SQLite engine alone (docs/testing.md), reporting every failing check rather than the first.
+if (args is ["--index-db-checks"])
+{
+    var failed = new System.Collections.Concurrent.ConcurrentQueue<string>();
+    void Collect(bool condition, string name) { if (condition) Interlocked.Increment(ref passed); else failed.Enqueue(name); }
+    await IndexDbChecks.RunAsync(Collect);
+    foreach (var name in failed) Console.Error.WriteLine("FAIL: " + name);
+    Console.WriteLine("Passed " + passed + " SQLite store checks, failed " + failed.Count + ".");
+    Environment.ExitCode = failed.IsEmpty ? 0 : 1;
+    return;
+}
 if (args is ["--sql-language-checks"])
 {
     await SqlLanguageChecks.RunAsync(Check);
@@ -589,6 +600,7 @@ if (liveGroup is null)
         ("Search", Sync(() => SearchChecks.Run(Check))),
         ("IndexFile", () => IndexFileChecks.RunAsync(Check)),
         ("IndexStore", () => IndexStoreChecks.RunAsync(Check)),
+        ("IndexDb", () => IndexDbChecks.RunAsync(Check)),
         ("BigQueryReload", () => BigQueryReloadChecks.RunAsync(Check)),
         ("Freshness", () => FreshnessChecks.RunAsync(Check)),
         ("SqlReload", () => SqlReloadChecks.RunAsync(Check)),

@@ -159,8 +159,8 @@ it('round-trips system.health between main and the backend', async () => {
 
 // A fresh backend's start: spawn to HELLO answered (the supervisor's ready), then its first system.health. Six starts;
 // the first warms the disk cache, and the rest are what a relaunch costs.
-async function startTimes(command: string, args: string[]): Promise<{ starts: number[]; firsts: number[] }> {
-  const starts: number[] = [], firsts: number[] = []
+async function startTimes(command: string, args: string[]): Promise<{ starts: number[]; firsts: number[]; sqlite: (string | undefined)[] }> {
+  const starts: number[] = [], firsts: number[] = [], sqlite: (string | undefined)[] = []
   for (let i = 0; i < 6; i++) {
     const fresh = new BackendSupervisor({ command, args, cwd: process.cwd(), packaged: false, env: { ...process.env } })
     const started = performance.now()
@@ -169,11 +169,11 @@ async function startTimes(command: string, args: string[]): Promise<{ starts: nu
     try {
       await ready
       const readyAt = performance.now()
-      await fresh.request('system.health', {})
+      sqlite.push((await fresh.request('system.health', {}) as { sqliteVersion?: string }).sqliteVersion)
       if (i > 0) { starts.push(readyAt - started); firsts.push(performance.now() - readyAt) }
     } finally { await fresh.stop() }
   }
-  return { starts, firsts }
+  return { starts, firsts, sqlite }
 }
 it('starts a fresh backend', async () => {
   const { starts, firsts } = await startTimes('dotnet', [dll])
@@ -189,7 +189,9 @@ it.runIf(!!process.env.VARIA_BENCH_BACKEND)('starts a published ReadyToRun backe
   const published = resolve(process.env.VARIA_BENCH_BACKEND!)
   const interpreted = readyToRunAssemblies.filter(name => !isReadyToRun(join(dirname(published), name)))
   expect(interpreted, 'published assemblies that are not ReadyToRun').toEqual([])
-  const { starts, firsts } = await startTimes(published, [])
+  const { starts, firsts, sqlite } = await startTimes(published, [])
+  // The RID publish puts e_sqlite3 at its root (not runtimes/<rid>/native/), and the published backend loads it.
+  expect(sqlite.every(version => /^3\.\d+\.\d+/.test(version ?? '')), `sqlite3_libversion() per start: ${sqlite.join(', ')}`).toBe(true)
   record(
     { id: 'node.backend.publishedReadyMs', value: median(starts), unit: 'ms', detail: `median of ${starts.length} warm-cache starts, ReadyToRun self-contained publish` },
     { id: 'node.backend.publishedFirstHealthMs', value: median(firsts), unit: 'ms', detail: 'the first system.health after ready, median' }

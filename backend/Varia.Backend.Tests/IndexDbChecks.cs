@@ -1,0 +1,782 @@
+using System.Diagnostics;
+using Microsoft.Data.Sqlite;
+using Varia.Backend.Search;
+
+namespace Varia.Backend.Tests;
+
+/// <summary>
+/// The saved index's SQLite engine (T-1a; docs/object-search.md, Saved index) on temporary folders: the native library, the
+/// constant SQL and its lint with <c>EXPLAIN QUERY PLAN</c> on the partial index, the schema, every connection's pragmas, file
+/// numbering and link checks, the store lock and its retry over a restart, the writer queue and <c>BEGIN IMMEDIATE</c>, the
+/// counter's reserved ranges, reader pools and slices, checkpoints, damage at open, and the shutdown order. Waits are on
+/// conditions, never fixed sleeps.
+/// </summary>
+internal static class IndexDbChecks
+{
+    public static async Task RunAsync(Action<bool, string> check)
+    {
+        Native(check);
+        Lint(check);
+        await Schema(check);
+        await Pragmas(check);
+        Numbering(check);
+        await Locks(check);
+        await Writer(check);
+        await Counter(check);
+        await Readers(check);
+        await Checkpoints(check);
+        await Damage(check);
+        await Shutdown(check);
+        await ServiceShutdown(check);
+    }
+
+    // ---- Helpers ----
+
+    private sealed class Folder : IDisposable
+    {
+        public Folder()
+        {
+            Root = Directory.CreateTempSubdirectory("varia-index-db-").FullName;
+            Path = System.IO.Path.Combine(Root, IndexStoreLimits.FolderName);
+            Directory.CreateDirectory(Path);
+        }
+
+        public string Root { get; }
+        public string Path { get; }
+        public string File(string name) => System.IO.Path.Combine(Path, name);
+        public string[] Files => [.. Directory.GetFiles(Path).Select(System.IO.Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal)];
+
+        public void Dispose()
+        {
+            SqliteConnection.ClearAllPools();
+            try { Directory.Delete(Root, recursive: true); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    private static (IndexDbLock Lock, IndexDbOpenResult Result) OpenIn(Folder folder, IndexCounter? counter = null, IndexDbOptions? options = null, Func<string, string>? wal = null)
+    {
+        var storeLock = new IndexDbLock(folder.Path);
+        if (!storeLock.TryAcquire()) throw new InvalidOperationException("lock");
+        var result = IndexDb.Open(folder.Path, storeLock, counter ?? new IndexCounter(), options ?? new IndexDbOptions(), wal);
+        if (result.Db is null) storeLock.Release();
+        return (storeLock, result);
+    }
+
+    private static IndexDb Must(IndexDbOpenResult result) => result.Db ?? throw new InvalidOperationException("open: " + result.Problem);
+
+    private static bool Until(Func<bool> condition, int milliseconds = 10_000) => SpinWait.SpinUntil(condition, milliseconds);
+
+    private static Task<long> ScalarAsync(IndexDb db, string text) => db.WriteAsync(IndexDbWork.Swap, writer =>
+    {
+        using var command = writer.Command(text);
+        return Convert.ToInt64(command.ExecuteScalar() ?? 0L, System.Globalization.CultureInfo.InvariantCulture);
+    });
+
+    private static long Scalar(SqliteConnection connection, string text)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = text;
+        return Convert.ToInt64(command.ExecuteScalar() ?? 0L, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static string Text(SqliteConnection connection, string text)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = text;
+        return Convert.ToString(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) ?? "";
+    }
+
+    private static readonly byte[] Scope = [.. Enumerable.Range(0, 32).Select(at => (byte)at)];
+
+    // A units row, written as a check (the store's own writes are T-1b's).
+    private static void InsertUnit(SqliteConnection connection, byte id, long? generation, long namesBytes, long listing = 0)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "INSERT INTO units (id, scope_hmac, generation, names_bytes, saved_at, listing_seq) VALUES (@id, @scope, @generation, @names, 0, @listing)";
+        command.Parameters.AddWithValue("@id", Enumerable.Repeat(id, 32).ToArray());
+        command.Parameters.AddWithValue("@scope", Scope);
+        command.Parameters.AddWithValue("@generation", (object?)generation ?? DBNull.Value);
+        command.Parameters.AddWithValue("@names", namesBytes);
+        command.Parameters.AddWithValue("@listing", listing);
+        command.ExecuteNonQuery();
+    }
+
+    private static Task InsertUnitAsync(IndexDb db, byte id, long? generation, long namesBytes, long listing = 0) =>
+        db.WriteAsync(IndexDbWork.Swap, writer => writer.Transaction(() => { InsertUnit(writer.Connection, id, generation, namesBytes, listing); return true; }));
+
+    // ---- The native library ----
+
+    private static void Native(Action<bool, string> check)
+    {
+        var version = IndexDbNative.Version;
+        check(IndexDbNative.Ready && version is not null && System.Text.RegularExpressions.Regex.IsMatch(version, @"^3\.\d+\.\d+"), "SQLite's native e_sqlite3 loads once and answers sqlite3_libversion() (" + version + ")");
+        // SQLitePCLRaw exposes no sqlite3_wal_hook (and nor does Microsoft.Data.Sqlite), which is why the writer counts its own
+        // pages and queues checkpoints: if a later version adds it, this says so.
+        check(!typeof(SQLitePCL.raw).GetMethods().Any(method => method.Name.Contains("wal_hook", StringComparison.Ordinal))
+            && typeof(SQLitePCL.raw).GetMethods().Any(method => method.Name == "sqlite3_interrupt"),
+            "SQLitePCLRaw has sqlite3_interrupt and no sqlite3_wal_hook, so checkpoints are writer-queue items of their own");
+    }
+
+    // ---- Constant SQL ----
+
+    private static void Lint(Action<bool, string> check)
+    {
+        var problems = IndexDbSql.Lint();
+        check(problems.Count == 0 && IndexDbSql.All().Count >= 30, "IndexDbSql's statements pass its lint: " + string.Join("; ", problems));
+        string Of(string text, string? partial = null) => string.Join("; ", IndexDbSql.Lint([("Bad", text)], partial is null ? [] : [partial], IndexDbSql.Schema));
+        check(Of("SELECT id FROM units WHERE id = ?").Contains("positional", StringComparison.Ordinal)
+            && Of("SELECT id FROM units WHERE scope_hmac = 'x'").Contains("literal", StringComparison.Ordinal)
+            && Of("SELECT id FROM units WHERE id = $id").Contains("other than @name", StringComparison.Ordinal)
+            && Of("SELECT id FROM units WHERE id = :id").Contains("other than @name", StringComparison.Ordinal)
+            && Of("ATTACH DATABASE @file AS other").Contains("ATTACH", StringComparison.Ordinal)
+            && Of("SELECT load_extension(@path)").Contains("load_extension", StringComparison.Ordinal)
+            && Of("SELECT 1; SELECT 2").Contains("more than one statement", StringComparison.Ordinal)
+            && Of("SELECT 1 -- note").Contains("comment", StringComparison.Ordinal)
+            && Of("SELECT SUM(names_bytes) FROM units WHERE scope_hmac = @scope", "SELECT SUM(names_bytes) FROM units WHERE scope_hmac = @scope").Contains("does not repeat", StringComparison.Ordinal)
+            && Of("SELECT 1", "SELECT 2").Contains("not a constant", StringComparison.Ordinal)
+            && string.Join("; ", IndexDbSql.Lint([("Ok", "SELECT 1")], [], IndexDbSql.Schema.Replace("WHERE generation IS NOT NULL", "", StringComparison.Ordinal))).Contains("scope index", StringComparison.Ordinal)
+            && string.Join("; ", IndexDbSql.Lint([("Ok", "SELECT 1")], [], IndexDbSql.Schema + "CREATE TABLE IF NOT EXISTS t (u BLOB REFERENCES units (id));")).Contains("foreign key", StringComparison.Ordinal),
+            "the lint refuses positional and $/: parameters, literals, ATTACH, extensions, several statements, comments, and a partial-index query that does not repeat its condition");
+    }
+
+    // ---- Schema ----
+
+    private static async Task Schema(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var (_, result) = OpenIn(folder);
+        var db = Must(result);
+        try
+        {
+            var tables = await db.WriteAsync(IndexDbWork.Swap, writer =>
+            {
+                using var command = writer.Command("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY rowid");
+                using var rows = command.ExecuteReader();
+                var names = new List<string>();
+                while (rows.Read()) names.Add(rows.GetString(0));
+                return names;
+            });
+            check(tables.SequenceEqual(IndexDbSql.Tables), "a new store has exactly the plan's tables, in order: " + string.Join(", ", tables));
+            var keys = await db.WriteAsync(IndexDbWork.Swap, writer => IndexDbSql.Tables.Sum(table => Scalar(writer.Connection, "SELECT COUNT(*) FROM pragma_foreign_key_list('" + table + "')")));
+            var scopeIndex = await db.WriteAsync(IndexDbWork.Swap, writer => Text(writer.Connection, "SELECT sql FROM sqlite_schema WHERE name = 'units_scope'"));
+            var partial = await db.WriteAsync(IndexDbWork.Swap, writer => Scalar(writer.Connection, "SELECT partial FROM pragma_index_list('units') WHERE name = 'units_scope'"));
+            var meta = await db.WriteAsync(IndexDbWork.Swap, writer => Scalar(writer.Connection, "SELECT COUNT(*) FROM meta WHERE id = 1 AND schema_version = 1 AND length(store_id) = 16"));
+            var parts = await db.WriteAsync(IndexDbWork.Swap, writer => Scalar(writer.Connection, "SELECT COUNT(*) FROM pragma_table_list WHERE name = 'parts' AND wr = 0")
+                + Scalar(writer.Connection, "SELECT COUNT(*) FROM pragma_table_list WHERE name = 'unit_use' AND wr = 1"));
+            check(keys == 0 && partial == 1 && scopeIndex.Contains("WHERE generation IS NOT NULL", StringComparison.Ordinal) && meta == 1 && parts == 2 && db.StoreId.Length == 16,
+                "no table carries a foreign key, units_scope is partial on generation IS NOT NULL, meta has its one row with a random store id, parts is a rowid table and unit_use WITHOUT ROWID");
+
+            // EXPLAIN QUERY PLAN on every query meant for the partial index: it reads the covering index alone.
+            await InsertUnitAsync(db, 1, generation: 7, namesBytes: 300);
+            await InsertUnitAsync(db, 2, generation: null, namesBytes: 900);
+            await InsertUnitAsync(db, 3, generation: 9, namesBytes: 5_000);
+            var plans = new List<string>();
+            foreach (var query in IndexDbSql.PartialIndexQueries)
+                plans.Add(await db.ReadAsync(IndexDbPool.Interactive, slice => Plan(slice.Command("EXPLAIN QUERY PLAN " + query))));
+            check(plans.Count > 0 && plans.All(plan => plan.Contains("USING COVERING INDEX units_scope", StringComparison.Ordinal)),
+                "each partial-index query's plan reads only the covering index units_scope: " + string.Join(" | ", plans));
+            // The check would catch a query that passes the condition as a parameter: SQLite then can't use the partial index.
+            var parameterized = await db.ReadAsync(IndexDbPool.Interactive, slice =>
+            {
+                var command = slice.Command("EXPLAIN QUERY PLAN SELECT COALESCE(SUM(MAX(0, MIN(names_bytes, @bound))), 0) FROM units WHERE scope_hmac = @scope AND (generation IS NOT NULL) = @yes");
+                command.Parameters.AddWithValue("@yes", 1);
+                return Plan(command);
+            });
+            check(!parameterized.Contains("units_scope", StringComparison.Ordinal), "a query whose condition is a parameter does not use the partial index, so the plan check would catch it: " + parameterized);
+            var sum = await db.ReadAsync(IndexDbPool.Interactive, slice =>
+            {
+                using var command = slice.Command(IndexDbSql.ScopeNamesBytes);
+                command.Parameters.AddWithValue("@scope", Scope);
+                command.Parameters.AddWithValue("@bound", 1_000L);
+                return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+            });
+            check(sum == 1_300, "startup's size counts rows with a generation, each clamped to the bound (300 + min(5,000, 1,000)), never a hint row: " + sum);
+        }
+        finally { db.Shutdown(); }
+
+        static string Plan(SqliteCommand command)
+        {
+            if (!command.Parameters.Contains("@scope")) command.Parameters.AddWithValue("@scope", Scope);
+            if (!command.Parameters.Contains("@bound")) command.Parameters.AddWithValue("@bound", 1L << 30);
+            using var rows = command.ExecuteReader();
+            var details = new List<string>();
+            while (rows.Read()) details.Add(rows.GetString(3));
+            command.Dispose();
+            return string.Join(" / ", details);
+        }
+    }
+
+    // ---- Pragmas ----
+
+    private static async Task Pragmas(Action<bool, string> check)
+    {
+        foreach (var pageSize in new[] { 4096, 16384 })
+        {
+            using var folder = new Folder();
+            var (_, result) = OpenIn(folder, options: new IndexDbOptions { PageSize = pageSize });
+            var db = Must(result);
+            try
+            {
+                var writer = await db.WriteAsync(IndexDbWork.Swap, w => new[]
+                {
+                    Text(w.Connection, IndexDbSql.ReadJournalMode), Scalar(w.Connection, IndexDbSql.ReadSynchronous).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    Scalar(w.Connection, IndexDbSql.ReadCacheSize).ToString(System.Globalization.CultureInfo.InvariantCulture), Scalar(w.Connection, IndexDbSql.ReadMmap).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    Scalar(w.Connection, IndexDbSql.ReadPageSize).ToString(System.Globalization.CultureInfo.InvariantCulture), Scalar(w.Connection, IndexDbSql.ReadAutoVacuum).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    Scalar(w.Connection, "PRAGMA wal_autocheckpoint").ToString(System.Globalization.CultureInfo.InvariantCulture), Scalar(w.Connection, "PRAGMA busy_timeout").ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    Scalar(w.Connection, "PRAGMA journal_size_limit").ToString(System.Globalization.CultureInfo.InvariantCulture), Scalar(w.Connection, "PRAGMA temp_store").ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    Scalar(w.Connection, "PRAGMA foreign_keys").ToString(System.Globalization.CultureInfo.InvariantCulture)
+                });
+                check(writer.SequenceEqual(["wal", "1", "-2048", "0", pageSize.ToString(System.Globalization.CultureInfo.InvariantCulture), "2", "0", "5000", "33554432", "2", "0"]),
+                    "the writer is WAL, synchronous=NORMAL (D14), cache_size -2048 KiB, mmap_size 0, page_size " + pageSize + " and auto_vacuum INCREMENTAL read back, no autocheckpoint, busy_timeout 5000, journal_size_limit 32 MiB, temp_store MEMORY, no foreign keys: " + string.Join(",", writer));
+                var readers = db.ReaderConnections.ToList();
+                var readBack = readers.Select(reader => string.Join(",", Scalar(reader.Connection, IndexDbSql.ReadCacheSize), Scalar(reader.Connection, IndexDbSql.ReadMmap), Scalar(reader.Connection, "PRAGMA query_only"), Scalar(reader.Connection, IndexDbSql.ReadSynchronous), Scalar(reader.Connection, "PRAGMA busy_timeout"))).Distinct().ToList();
+                check(readers.Count == 6 && readers.GroupBy(reader => reader.Pool).All(pool => pool.Count() == 2) && readBack is ["-1024,0,1,1,5000"],
+                    "three reader pools of two connections, each with cache_size -1024 KiB, mmap_size 0, query_only, synchronous=NORMAL and busy_timeout 5000: " + string.Join(" | ", readBack));
+                var pooling = readers.All(reader => new SqliteConnectionStringBuilder(reader.Connection.ConnectionString).Pooling == false);
+                check(pooling, "every store connection says Pooling=False, so none outlives its close");
+            }
+            finally { db.Shutdown(); }
+            // page_size and auto_vacuum are fixed at creation: a reopen asking for another page size reads back a mismatch, counted as damage.
+            if (pageSize == 4096)
+            {
+                var (_, other) = OpenIn(folder, options: new IndexDbOptions { PageSize = 16384 });
+                other.Db?.Shutdown();
+                check(other.Problem == IndexDbOpenProblem.Damaged && !other.Created, "a file whose page size reads back other than the store's is damage, never silently reused");
+            }
+        }
+
+        // A new file that refuses WAL (a network share) is unavailable, not damaged, and leaves no file; an existing one is damage.
+        using (var folder = new Folder())
+        {
+            var (refusedLock, refused) = OpenIn(folder, wal: _ => "delete");
+            check(refused.Db is null && refused.Problem == IndexDbOpenProblem.Unavailable && refused.Created && folder.Files.All(name => name == IndexDbLock.FileName) && !refusedLock.Held,
+                "a new file whose journal_mode=WAL answers otherwise makes the store unavailable (not damaged), deletes the empty file and lets go of the lock: " + string.Join(",", folder.Files));
+            var (_, made) = OpenIn(folder);
+            Must(made).Shutdown();
+            var (_, existing) = OpenIn(folder, wal: _ => "delete");
+            check(existing.Db is null && existing.Problem == IndexDbOpenProblem.Damaged && !existing.Created, "an existing file that refuses WAL is damage (T-1b replaces it)");
+        }
+    }
+
+    // ---- File numbering and links ----
+
+    private static void Numbering(Action<bool, string> check)
+    {
+        check(IndexDbFiles.TryParse("index-0.db", out var zero, out var zeroDb) && zero == 0 && zeroDb
+            && IndexDbFiles.TryParse("index-12.db-wal", out var twelve, out var twelveDb) && twelve == 12 && !twelveDb
+            && IndexDbFiles.TryParse("index-3.db-journal", out _, out _)
+            && !IndexDbFiles.TryParse("index-01.db", out _, out _) && !IndexDbFiles.TryParse("index-1.db-tmp", out _, out _) && !IndexDbFiles.TryParse("index-1234567890.db", out _, out _)
+            && !IndexDbFiles.TryParse("damaged-index.db", out _, out _) && !IndexDbFiles.TryParse("INDEX-1.DB", out _, out _),
+            "store files are index-<n>.db and its -wal, -shm and -journal, n without leading zeros and at most nine digits");
+        using (var folder = new Folder())
+        {
+            check(IndexDbFiles.Scan(folder.Path).Choose() == (0, true), "an empty folder makes index-0.db");
+            foreach (var name in new[] { "index-2.db", "index-2.db-wal", "index-3.db", "index-3.db-shm", "other.txt" }) File.WriteAllBytes(folder.File(name), []);
+            check(IndexDbFiles.Scan(folder.Path).Choose() == (3, false), "the store opens the highest n whose database exists");
+            File.WriteAllBytes(folder.File("index-4.db-wal"), []);
+            check(IndexDbFiles.Scan(folder.Path).Choose() == (5, true), "a sidecar numbered above every database (a delete refused) means a new file past it, so no -wal sits beside a new database");
+            var failed = IndexDbFiles.DeleteBelow(folder.Path, 5);
+            check(failed == 0 && folder.Files.SequenceEqual(["other.txt"]), "every lower-numbered database and sidecar is deleted, and nothing else: " + string.Join(",", folder.Files));
+        }
+        // A file that is a link is never opened.
+        using (var folder = new Folder())
+        {
+            var target = System.IO.Path.Combine(folder.Root, "elsewhere.db");
+            File.WriteAllBytes(target, []);
+            if (TryLink(folder.File("index-0.db"), target))
+            {
+                var (_, result) = OpenIn(folder);
+                result.Db?.Shutdown();
+                check(result.Problem == IndexDbOpenProblem.Refused && !IndexDbFiles.Plain(folder.File("index-0.db")), "a store file that is a link is refused, never opened");
+                File.Delete(folder.File("index-0.db"));
+                check(TryLink(folder.File(IndexDbLock.FileName), target) && !new IndexDbLock(folder.Path).TryAcquire(), "a lock file that is a link is refused");
+            }
+        }
+        // On Unix every file is the user's alone: the database before SQLite opens it, and the -wal and -shm copy its mode.
+        if (!OperatingSystem.IsWindows())
+        {
+            using var folder = new Folder();
+            var (_, result) = OpenIn(folder);
+            var db = Must(result);
+            try
+            {
+                var userOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                var modes = new[] { IndexDbFiles.Database(db.Number), IndexDbFiles.Database(db.Number) + "-wal", IndexDbFiles.Database(db.Number) + "-shm", IndexDbLock.FileName }
+                    .Select(name => !OperatingSystem.IsWindows() && File.Exists(folder.File(name)) ? File.GetUnixFileMode(folder.File(name)) : (UnixFileMode)(-1)).ToList();
+                check(modes.All(mode => mode == userOnly), "on Unix the database, its -wal and -shm and the lock file are 0600: " + string.Join(",", modes));
+            }
+            finally { db.Shutdown(); }
+        }
+    }
+
+    private static bool TryLink(string link, string target)
+    {
+        try { File.CreateSymbolicLink(link, target); return true; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or PlatformNotSupportedException) { return false; }
+    }
+
+    // ---- The store lock (D18) ----
+
+    private static async Task Locks(Action<bool, string> check)
+    {
+        using (var folder = new Folder())
+        {
+            using var first = new IndexDbLock(folder.Path);
+            using var second = new IndexDbLock(folder.Path);
+            check(first.TryAcquire() && !second.TryAcquire() && second.State == IndexDbLockState.Waiting, "the lock is exclusive: a second holder (another backend) is refused without blocking");
+            var notHolder = IndexDb.Open(folder.Path, second, new IndexCounter(), new IndexDbOptions());
+            check(notHolder.Db is null && notHolder.Problem == IndexDbOpenProblem.NotHolder && !File.Exists(folder.File("index-0.db")), "only the lock's holder opens the database");
+            first.Release();
+            check(second.TryAcquire() && File.Exists(folder.File(IndexDbLock.FileName)), "a released lock can be taken, and the lock file is never deleted");
+        }
+
+        // A restart: the old backend still holds the lock as the new one configures. Configure never waits; the retry takes it
+        // once the old one lets go, and a build waiting for saved units gets the store.
+        using (var folder = new Folder())
+        {
+            using var old = new IndexDbLock(folder.Path);
+            old.TryAcquire();
+            using var host = new IndexDbHost(new IndexCounter());
+            var openedAt = new TaskCompletionSource<IndexDb>(TaskCreationOptions.RunContinuationsAsynchronously);
+            host.Opened = db => openedAt.TrySetResult(db);
+            var watch = Stopwatch.StartNew();
+            var state = host.Configure(folder.Path, new IndexDbOptions());
+            var configureMs = watch.ElapsedMilliseconds;
+            var waiting = host.WaitAsync();
+            check(state == IndexDbHostState.Waiting && !waiting.IsCompleted && host.Db is null && configureMs < 2_000,
+                "configure tries the lock once without blocking while the old backend holds it (" + configureMs + " ms) and leaves the retry running");
+            old.Release();
+            var opened = await waiting.WaitAsync(TimeSpan.FromSeconds(20));
+            check(opened is not null && host.State == IndexDbHostState.Open && ReferenceEquals(await openedAt.Task.WaitAsync(TimeSpan.FromSeconds(20)), opened) && host.Lock?.Held == true,
+                "the retry takes the lock once the old backend lets go, opens the store, and a waiting build gets it");
+        }
+
+        // A lock still held past the wait (a hung predecessor or another tool) leaves the backend store-less; it keeps trying
+        // slowly and at each configure.
+        using (var folder = new Folder())
+        {
+            using var other = new IndexDbLock(folder.Path);
+            other.TryAcquire();
+            using var host = new IndexDbHost(new IndexCounter()) { Tune = storeLock => { storeLock.WaitLimit = TimeSpan.FromMilliseconds(300); storeLock.SlowRetry = TimeSpan.FromMilliseconds(200); } };
+            host.Configure(folder.Path, new IndexDbOptions());
+            var store = await host.WaitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            check(store is null && host.State == IndexDbHostState.HeldElsewhere && host.Db is null, "a lock still held after the wait leaves the backend store-less, held elsewhere");
+            check(host.Configure(folder.Path, new IndexDbOptions()) == IndexDbHostState.HeldElsewhere && await host.WaitAsync() is null, "a configure while it is held elsewhere tries again, without waiting");
+            other.Release();
+            check(Until(() => host.State == IndexDbHostState.Open, 20_000) && host.Db is not null, "the slow retry takes the lock once the other process lets go");
+        }
+
+        // A configure while held elsewhere takes it at once if it is free by then.
+        using (var folder = new Folder())
+        {
+            using var other = new IndexDbLock(folder.Path);
+            other.TryAcquire();
+            using var host = new IndexDbHost(new IndexCounter()) { Tune = storeLock => { storeLock.WaitLimit = TimeSpan.FromMilliseconds(200); storeLock.SlowRetry = TimeSpan.FromMinutes(10); } };
+            host.Configure(folder.Path, new IndexDbOptions());
+            Until(() => host.Lock?.State == IndexDbLockState.HeldElsewhere);
+            other.Release();
+            check(host.Configure(folder.Path, new IndexDbOptions()) == IndexDbHostState.Open, "a configure after the lock frees opens the store without waiting for the slow retry");
+            check(host.BeginShutdown() && host.State == IndexDbHostState.Off && other.TryAcquire(), "the host's shutdown lets go of the lock");
+            check(host.BeginShutdown() && host.Configure(folder.Path, new IndexDbOptions()) == IndexDbHostState.Off, "shutdown is idempotent, and nothing opens after it");
+        }
+    }
+
+    // ---- The writer ----
+
+    private static async Task Writer(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var (_, result) = OpenIn(folder);
+        var db = Must(result);
+        try
+        {
+            // Priority: queued while the writer is busy, a swap runs ahead of block writes, deletes, sweeps and vacuum.
+            var order = new List<IndexDbWork>();
+            var hold = new ManualResetEventSlim();
+            var running = new ManualResetEventSlim();
+            var blocker = db.WriteAsync(IndexDbWork.Blocks, _ => { running.Set(); hold.Wait(TimeSpan.FromSeconds(20)); return true; });
+            running.Wait(TimeSpan.FromSeconds(10));
+            var queued = new[] { IndexDbWork.Vacuum, IndexDbWork.Sweep, IndexDbWork.Delete, IndexDbWork.Blocks, IndexDbWork.Mark, IndexDbWork.Swap, IndexDbWork.Counter }
+                .Select(kind => db.WriteAsync(kind, _ => { lock (order) order.Add(kind); return true; })).ToList();
+            hold.Set();
+            await Task.WhenAll(queued).WaitAsync(TimeSpan.FromSeconds(20));
+            check(order.SequenceEqual([IndexDbWork.Counter, IndexDbWork.Swap, IndexDbWork.Mark, IndexDbWork.Blocks, IndexDbWork.Delete, IndexDbWork.Sweep, IndexDbWork.Vacuum]),
+                "the writer queue runs counter reservations and swaps ahead of marks, block writes, deferred deletes, sweeps and vacuum: " + string.Join(",", order));
+
+            // BEGIN IMMEDIATE meets a lock at BEGIN, never part way through: another writer outside Varia holds the file, the
+            // transaction waits, and goes ahead once it lets go.
+            var outside = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = db.Path, Mode = SqliteOpenMode.ReadWrite, Pooling = false }.ToString());
+            outside.Open();
+            Exec(outside, "BEGIN IMMEDIATE");
+            var waited = db.WriteAsync(IndexDbWork.Swap, writer => writer.Transaction(() => { InsertUnit(writer.Connection, 40, 1, 1); return true; }));
+            var notYet = !waited.IsCompleted;
+            Exec(outside, "ROLLBACK");
+            check(notYet && await waited.WaitAsync(TimeSpan.FromSeconds(30)) && await ScalarAsync(db, "SELECT COUNT(*) FROM units WHERE generation = 1") == 1,
+                "a write transaction that meets another writer's lock waits at BEGIN IMMEDIATE and commits once it is free");
+
+            // Busy past the bounded retries fails as a value, and leaves nothing half written.
+            Exec(outside, "BEGIN IMMEDIATE");
+            await db.WriteAsync(IndexDbWork.Swap, writer => { SQLitePCL.raw.sqlite3_busy_timeout(writer.Connection.Handle!, 10); return true; });
+            var watch = Stopwatch.StartNew();
+            IndexDbException? busy = null;
+            try { await db.WriteAsync(IndexDbWork.Swap, writer => writer.Transaction(() => { InsertUnit(writer.Connection, 41, 2, 1); return true; })).WaitAsync(TimeSpan.FromSeconds(60)); }
+            catch (IndexDbException error) { busy = error; }
+            Exec(outside, "ROLLBACK");
+            outside.Dispose();
+            await db.WriteAsync(IndexDbWork.Swap, writer => { SQLitePCL.raw.sqlite3_busy_timeout(writer.Connection.Handle!, 5000); return true; });
+            check(busy?.Failure == IndexDbFailure.Busy && await ScalarAsync(db, "SELECT COUNT(*) FROM units WHERE generation = 2") == 0,
+                "SQLITE_BUSY past " + IndexDb.BusyRetries + " retries fails the write as a value, with nothing written (" + watch.ElapsedMilliseconds + " ms)");
+
+            // A failure inside the body rolls the whole transaction back.
+            try { await db.WriteAsync(IndexDbWork.Swap, writer => writer.Transaction<bool>(() => { InsertUnit(writer.Connection, 42, 3, 1); InsertUnit(writer.Connection, 42, 3, 1); return true; })); }
+            catch (IndexDbException) { }
+            check(await ScalarAsync(db, "SELECT COUNT(*) FROM units WHERE generation = 3") == 0, "a statement that fails inside a transaction rolls back everything it wrote");
+            check(await ScalarAsync(db, "SELECT 7") == 7, "the writer goes on after a failed item");
+        }
+        finally { db.Shutdown(); }
+    }
+
+    private static void Exec(SqliteConnection connection, string text)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = text;
+        command.ExecuteNonQuery();
+    }
+
+    // ---- The counter ----
+
+    private static async Task Counter(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var counter = new IndexCounter();
+        for (var at = 0; at < 10; at++) counter.Next();
+        check(counter.Ceiling == long.MaxValue && (await counter.NextGenerationAsync()).Ok, "with no store the counter runs on in memory, nothing reserved");
+        var (_, result) = OpenIn(folder, counter);
+        var db = Must(result);
+        long handedOut;
+        try
+        {
+            var meta = await ScalarAsync(db, "SELECT counter FROM meta");
+            check(counter.AdoptedAt == 11 && meta == 11 + IndexCounter.Range && counter.Ceiling == meta, "opening adopts the highest of the store's numbers and the counter's own, and commits that range's ceiling at once: " + meta);
+            // Fetch numbers cost no transactions; past the low-water mark one reservation is queued with an absolute ceiling.
+            for (var at = 0; at < IndexCounter.Range; at++) counter.Next();
+            var (ok, generation) = await counter.NextGenerationAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            var raised = await ScalarAsync(db, "SELECT counter FROM meta");
+            check(ok && generation <= counter.Ceiling && raised >= generation && raised > meta, "a generation past the committed ceiling waits for the next reservation, which raises meta.counter: " + raised);
+            handedOut = counter.Value;
+            await InsertUnitAsync(db, 5, generation: 3, namesBytes: 1, listing: handedOut + 50_000);
+        }
+        finally { db.Shutdown(); }
+
+        // A restart (a fresh counter) starts above every number handed out, and above the units rows' clear numbers.
+        var restarted = new IndexCounter();
+        var (_, again) = OpenIn(folder, restarted);
+        var reopened = Must(again);
+        try
+        {
+            check(restarted.Next() > handedOut + 50_000, "after a restart the counter starts above meta.counter and every number in the units rows");
+        }
+        finally { reopened.Shutdown(); }
+
+        // A Clear (a new file), a reopen, then a read's save: the new file never starts below the numbers handed out before.
+        var beforeClear = restarted.Value;
+        var number = IndexDbFiles.Scan(folder.Path).Highest;
+        IndexDbFiles.DeleteFamily(folder.Path, number);
+        File.WriteAllBytes(folder.File(IndexDbFiles.Database(number + 1) + "-wal"), []);
+        IndexDbFiles.DeleteFamily(folder.Path, number + 1);
+        var (_, cleared) = OpenIn(folder, restarted);
+        var fresh = Must(cleared);
+        try
+        {
+            var meta = await ScalarAsync(fresh, "SELECT counter FROM meta");
+            check(cleared.Created && meta > beforeClear, "a file made after a Clear gets the counter's ceiling at once, above every number handed out: " + meta);
+        }
+        finally { fresh.Shutdown(); }
+        var afterClear = new IndexCounter();
+        var (_, last) = OpenIn(folder, afterClear);
+        var lastDb = Must(last);
+        try
+        {
+            var (ok, generation) = await afterClear.NextGenerationAsync();
+            check(ok && generation > beforeClear, "after a Clear and a reopen, a read's save takes a generation above every earlier number");
+            // A reservation that fails its bounded retries gives the store up for the session: no generation past the ceiling.
+            var gaveUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lastDb.GaveUp = () => gaveUp.TrySetResult();
+            await lastDb.WriteAsync(IndexDbWork.Swap, writer => writer.Transaction(() => { Exec(writer.Connection, "DELETE FROM meta"); return true; }));
+            for (var at = 0; at < IndexCounter.Range; at++) afterClear.Next();
+            var (refused, _) = await afterClear.NextGenerationAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            await gaveUp.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            check(!refused && lastDb.GivenUp && afterClear.Ceiling == long.MaxValue, "a reservation that fails gives the store up for the session and hands out no generation under it");
+        }
+        finally { lastDb.Shutdown(); }
+    }
+
+    // ---- Readers ----
+
+    private static async Task Readers(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var (_, result) = OpenIn(folder);
+        var db = Must(result);
+        try
+        {
+            // Background loads never take an interactive reader: two background slices fill their pool, a third waits, and an
+            // interactive slice still runs.
+            var release = new ManualResetEventSlim();
+            var started = new CountdownEvent(2);
+            var held = Enumerable.Range(0, 2).Select(_ => Task.Run(() => db.ReadAsync(IndexDbPool.Background, slice => { started.Signal(); release.Wait(TimeSpan.FromSeconds(30)); return 1; }))).ToList();
+            started.Wait(TimeSpan.FromSeconds(20));
+            var third = db.ReadAsync(IndexDbPool.Background, slice => 3);
+            var interactive = await db.ReadAsync(IndexDbPool.Interactive, slice => 2).WaitAsync(TimeSpan.FromSeconds(20));
+            var scan = await db.ReadAsync(IndexDbPool.Scan, slice => 4).WaitAsync(TimeSpan.FromSeconds(20));
+            check(interactive == 2 && scan == 4 && !third.IsCompleted && db.ReadersInFlight == 2, "a full background pool never takes an interactive or scan reader: the third background slice waits");
+            // WAL readers never block the writer: it commits while both background slices hold their snapshots.
+            await InsertUnitAsync(db, 9, generation: 1, namesBytes: 1);
+            check(true, "the writer commits while reader slices are in flight");
+            release.Set();
+            await Task.WhenAll(held).WaitAsync(TimeSpan.FromSeconds(20));
+            check(await third.WaitAsync(TimeSpan.FromSeconds(20)) == 3, "the waiting slice runs once a reader of its own pool frees");
+
+            // No snapshot outlives a slice: the next slice on the same pool sees a commit made after the last one ended.
+            long Count(IndexDb.IndexDbSlice slice) { using var command = slice.Command("SELECT COUNT(*) FROM units"); return (long)command.ExecuteScalar()!; }
+            var before = await db.ReadAsync(IndexDbPool.Interactive, Count);
+            await InsertUnitAsync(db, 10, generation: 1, namesBytes: 1);
+            var afterOne = await db.ReadAsync(IndexDbPool.Interactive, Count);
+            var afterTwo = await db.ReadAsync(IndexDbPool.Interactive, Count);
+            check(afterOne == before + 1 && afterTwo == afterOne, "each slice is its own read transaction, so a later slice on any reader sees every earlier commit");
+            var expired = await db.ReadAsync(IndexDbPool.Scan, slice => { var watch = Stopwatch.StartNew(); while (!slice.Expired && watch.Elapsed < TimeSpan.FromSeconds(5)) Thread.SpinWait(1000); return watch.Elapsed; });
+            check(expired >= IndexDb.SliceBudget - TimeSpan.FromMilliseconds(20) && expired < TimeSpan.FromSeconds(5), "a slice reports its 100 ms budget spent, so a scan pages by key and ends it");
+            // Readers are query_only: a write through one fails, as a value.
+            IndexDbException? readOnly = null;
+            try { await db.ReadAsync(IndexDbPool.Interactive, slice => { using var command = slice.Command("DELETE FROM units"); return command.ExecuteNonQuery(); }); }
+            catch (IndexDbException error) { readOnly = error; }
+            check(readOnly is not null && await ScalarAsync(db, "SELECT COUNT(*) FROM units") == afterTwo, "a reader can't write: its connection is query_only");
+        }
+        finally { db.Shutdown(); }
+    }
+
+    // ---- Checkpoints ----
+
+    private static async Task Checkpoints(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var (_, result) = OpenIn(folder, options: new IndexDbOptions { PageSize = 4096 });
+        var db = Must(result);
+        try
+        {
+            var wal = folder.File(IndexDbFiles.Database(db.Number) + "-wal");
+            // A build's block writes: the writer counts its pages and queues one passive checkpoint (coalesced) past 1,000.
+            var hold = new ManualResetEventSlim();
+            var slice = Task.Run(() => db.ReadAsync(IndexDbPool.Scan, _ => { hold.Wait(TimeSpan.FromSeconds(30)); return true; }));
+            Until(() => db.ReadersInFlight == 1);
+            var block = new byte[64 * 1024];
+            for (var batch = 0; batch < 8; batch++)
+            {
+                await db.WriteAsync(IndexDbWork.Blocks, writer => writer.Transaction(() =>
+                {
+                    for (var at = 0; at < 10; at++)
+                    {
+                        using var command = writer.Command("INSERT INTO parts (unit, generation, section, block_no, block) VALUES (@unit, 1, 0, @no, @block)");
+                        command.Parameters.AddWithValue("@unit", Scope);
+                        command.Parameters.AddWithValue("@no", batch * 10 + at);
+                        command.Parameters.AddWithValue("@block", block);
+                        command.ExecuteNonQuery();
+                    }
+                    writer.Wrote(10L * block.Length);
+                    return true;
+                }));
+            }
+            check(Until(() => db.Checkpoints >= 1) && db.Checkpoints <= 2 && db.Truncates == 0, "a build's writes past 1,000 pages queue a passive checkpoint, coalesced (" + db.Checkpoints + "), and no TRUNCATE while a slice runs");
+            var walWhileReading = new FileInfo(wal).Length;
+            hold.Set();
+            await slice;
+            check(Until(() => db.Truncates >= 1) && Until(() => new FileInfo(wal).Length == 0), "once the store is idle the writer runs wal_checkpoint(TRUNCATE), which resets the -wal file (" + walWhileReading + " bytes before)");
+            await db.WriteAsync(IndexDbWork.Vacuum, writer => { writer.VacuumPages(1_200); return true; });
+            check(Until(() => db.Checkpoints >= 2), "an incremental_vacuum step's pages count toward the next checkpoint too");
+        }
+        finally { db.Shutdown(); }
+    }
+
+    // ---- Damage at open ----
+
+    private static async Task Damage(Action<bool, string> check)
+    {
+        using (var folder = new Folder())
+        {
+            File.WriteAllBytes(folder.File("index-0.db"), [.. Enumerable.Range(0, 8192).Select(at => (byte)(at * 7))]);
+            var (_, result) = OpenIn(folder);
+            result.Db?.Shutdown();
+            check(result.Problem == IndexDbOpenProblem.Damaged && File.Exists(folder.File("index-0.db")), "a file that is not a database (SQLITE_NOTADB) is damage, and the engine leaves it for T-1b's replacement");
+        }
+        using (var folder = new Folder())
+        {
+            var (_, made) = OpenIn(folder);
+            var db = Must(made);
+            await db.WriteAsync(IndexDbWork.Swap, writer => writer.Transaction(() => { Exec(writer.Connection, "UPDATE meta SET schema_version = 99"); return true; }));
+            db.Shutdown();
+            var (_, result) = OpenIn(folder);
+            result.Db?.Shutdown();
+            check(result.Problem == IndexDbOpenProblem.Incompatible, "a file of another schema version is incompatible");
+        }
+        using (var folder = new Folder())
+        {
+            var (_, made) = OpenIn(folder);
+            var db = Must(made);
+            for (byte id = 0; id < 200; id++) await InsertUnitAsync(db, id, generation: id, namesBytes: id);
+            var path = db.Path;
+            var pageSize = db.PageSize;
+            await db.WriteAsync(IndexDbWork.Swap, writer => { Exec(writer.Connection, "PRAGMA wal_checkpoint(TRUNCATE)"); return true; });
+            db.Shutdown();
+            // Scramble the units table's pages past the header and the schema page.
+            using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                var garbage = new byte[pageSize];
+                new Random(7).NextBytes(garbage);
+                for (var page = 2; page * pageSize < file.Length; page++) { file.Position = (long)page * pageSize; file.Write(garbage); }
+            }
+            var (_, result) = OpenIn(folder);
+            result.Db?.Shutdown();
+            check(result.Problem == IndexDbOpenProblem.Damaged, "a file whose tables fail integrity_check (meta, units, unit_use) or report SQLITE_CORRUPT is damage: " + result.Problem);
+        }
+    }
+
+    // ---- Shutdown ----
+
+    private static async Task Shutdown(Action<bool, string> check)
+    {
+        // Reader statements in flight are interrupted under their handle guards; queued marks commit; blocks queued after the
+        // closing flag fail; the lock is released last, within the second.
+        using (var folder = new Folder())
+        {
+            var (storeLock, result) = OpenIn(folder);
+            var db = Must(result);
+            var endless = Task.Run(() => db.ReadAsync(IndexDbPool.Scan, slice =>
+            {
+                using var command = slice.Command("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT COUNT(*) FROM n");
+                return command.ExecuteScalar();
+            }));
+            Until(() => db.ReadersInFlight == 1);
+            var hold = new ManualResetEventSlim();
+            var running = new ManualResetEventSlim();
+            var busy = db.WriteAsync(IndexDbWork.Swap, _ => { running.Set(); hold.Wait(TimeSpan.FromMilliseconds(100)); return true; });
+            running.Wait(TimeSpan.FromSeconds(10));
+            var mark = db.WriteAsync(IndexDbWork.Mark, writer => writer.Transaction(() => { InsertUnit(writer.Connection, 77, null, 0, listing: 77); return true; }));
+            var blocks = db.WriteAsync(IndexDbWork.Blocks, writer => writer.Transaction(() => { InsertUnit(writer.Connection, 78, 1, 0); return true; }));
+            // Uncheckpointed WAL content, so the close's checkpoint setting shows in the -wal file left behind.
+            var watch = Stopwatch.StartNew();
+            var released = db.Shutdown();
+            var elapsed = watch.Elapsed;
+            IndexDbException? interrupted = null;
+            try { await endless.WaitAsync(TimeSpan.FromSeconds(10)); } catch (IndexDbException error) { interrupted = error; }
+            IndexDbException? dropped = null;
+            try { await blocks.WaitAsync(TimeSpan.FromSeconds(10)); } catch (IndexDbException error) { dropped = error; }
+            check(released && elapsed < TimeSpan.FromSeconds(2) && interrupted?.Failure == IndexDbFailure.Closed && await busy && await mark && dropped?.Failure == IndexDbFailure.Closed && !storeLock.Held,
+                "shutdown interrupts a reader statement in flight, lets the writer's item finish, commits queued marks, drops block writes and releases the lock (" + elapsed.TotalMilliseconds + " ms)");
+            var wal = folder.File(IndexDbFiles.Database(db.Number) + "-wal");
+            check(File.Exists(wal) && new FileInfo(wal).Length > 0, "every connection closes with checkpoint-on-close off, so the -wal is left for the next open to recover");
+            check(db.Shutdown() && Throws(() => db.ReadAsync(IndexDbPool.Interactive, _ => 0)) && Throws(() => db.WriteAsync(IndexDbWork.Mark, _ => 0)), "shutdown is idempotent, and a closed store refuses reads and writes as values");
+            using var next = new IndexDbLock(folder.Path);
+            check(next.TryAcquire(), "the next backend takes the lock as soon as the old one let go");
+            var reopened = Must(IndexDb.Open(folder.Path, next, new IndexCounter(), new IndexDbOptions()));
+            var marked = await ScalarAsync(reopened, "SELECT COUNT(*) FROM units WHERE listing_seq = 77");
+            var leaked = await ScalarAsync(reopened, "SELECT COUNT(*) FROM units WHERE generation = 1 AND id = x'" + string.Concat(Enumerable.Repeat("4e", 32)) + "'");
+            reopened.Shutdown();
+            check(marked == 1 && leaked == 0, "the next open recovers the -wal: the mark shutdown committed is there, the dropped block write is not");
+        }
+
+        // The writer's transaction past its 250 ms grace is interrupted and rolled back; a checkpoint or vacuum item is
+        // interrupted at once.
+        foreach (var kind in new[] { IndexDbWork.Swap, IndexDbWork.Vacuum })
+        {
+            using var folder = new Folder();
+            var (storeLock, result) = OpenIn(folder);
+            var db = Must(result);
+            var started = new ManualResetEventSlim();
+            var watch = new Stopwatch();
+            var running = db.WriteAsync(kind, writer => writer.Transaction(() =>
+            {
+                started.Set();
+                watch.Start();
+                using var command = writer.Command("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) INSERT INTO unit_use (unit, used_at) SELECT randomblob(32), i FROM n");
+                return command.ExecuteNonQuery();
+            }));
+            started.Wait(TimeSpan.FromSeconds(10));
+            var released = db.Shutdown();
+            IndexDbException? failure = null;
+            try { await running.WaitAsync(TimeSpan.FromSeconds(10)); } catch (IndexDbException error) { failure = error; }
+            var ran = watch.Elapsed;
+            check(released && failure?.Failure == IndexDbFailure.Interrupted && !storeLock.Held
+                && (kind == IndexDbWork.Vacuum ? db.WriterInterrupted == "checkpoint or vacuum" : db.WriterInterrupted == "past the grace" && ran >= IndexDb.WriterGrace - TimeSpan.FromMilliseconds(50)),
+                kind == IndexDbWork.Vacuum ? "a vacuum step is interrupted at once at shutdown (" + ran.TotalMilliseconds + " ms)" : "the writer's transaction gets its 250 ms grace, then is interrupted and rolls back (" + ran.TotalMilliseconds + " ms)");
+            using var next = new IndexDbLock(folder.Path);
+            next.TryAcquire();
+            var reopened = Must(IndexDb.Open(folder.Path, next, new IndexCounter(), new IndexDbOptions()));
+            var rows = await ScalarAsync(reopened, "SELECT COUNT(*) FROM unit_use");
+            reopened.Shutdown();
+            check(rows == 0, "the interrupted transaction rolled back, leaving nothing for the next open");
+        }
+
+        // Stuck past the second: the lock is kept (the OS releases it at exit), so the new backend's retry covers the gap.
+        using (var folder = new Folder())
+        {
+            var (storeLock, result) = OpenIn(folder);
+            var db = Must(result);
+            var hold = new ManualResetEventSlim();
+            var running = new ManualResetEventSlim();
+            var stuck = db.WriteAsync(IndexDbWork.Swap, _ => { running.Set(); hold.Wait(TimeSpan.FromSeconds(30)); return true; });
+            running.Wait(TimeSpan.FromSeconds(10));
+            var watch = Stopwatch.StartNew();
+            var released = db.Shutdown(TimeSpan.FromMilliseconds(400));
+            var elapsed = watch.Elapsed;
+            using var next = new IndexDbLock(folder.Path);
+            check(!released && storeLock.Held && !next.TryAcquire() && elapsed < TimeSpan.FromSeconds(3), "a shutdown that can't finish within its bound keeps the lock rather than let another backend open a file still in use (" + elapsed.TotalMilliseconds + " ms)");
+            hold.Set();
+            await stuck;
+            storeLock.Release();
+        }
+
+        // A Clear pending at exit: queued marks are skipped (they belong to the file being deleted), and the file and its
+        // sidecars are deleted only after every connection has closed.
+        using (var folder = new Folder())
+        {
+            var (_, result) = OpenIn(folder);
+            var db = Must(result);
+            var hold = new ManualResetEventSlim();
+            var running = new ManualResetEventSlim();
+            var busy = db.WriteAsync(IndexDbWork.Swap, _ => { running.Set(); hold.Wait(TimeSpan.FromMilliseconds(50)); return true; });
+            running.Wait(TimeSpan.FromSeconds(10));
+            var mark = db.WriteAsync(IndexDbWork.Mark, _ => true);
+            db.DeleteOnClose = true;
+            var released = db.Shutdown();
+            IndexDbException? skipped = null;
+            try { await mark.WaitAsync(TimeSpan.FromSeconds(10)); } catch (IndexDbException error) { skipped = error; }
+            await busy;
+            check(released && (skipped?.Failure == IndexDbFailure.Closed || mark.IsCompletedSuccessfully) && folder.Files.SequenceEqual([IndexDbLock.FileName]),
+                "a pending Clear deletes the database, -wal and -shm after every connection closed, and the lock file stays: " + string.Join(",", folder.Files));
+        }
+    }
+
+    private static bool Throws(Func<Task> run)
+    {
+        try { run().GetAwaiter().GetResult(); return false; }
+        catch (IndexDbException error) { return error.Failure == IndexDbFailure.Closed; }
+    }
+
+    // SqlService.BeginShutdown lets go of the store first (before requests are cancelled and anything drains).
+    private static async Task ServiceShutdown(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var service = new SqlService();
+        try
+        {
+            var host = service.Search.Store.Db;
+            check(host.Configure(folder.Path, new IndexDbOptions()) == IndexDbHostState.Open, "the backend's store host opens a store when configured (T-1b configures it)");
+            service.BeginShutdown();
+            using var next = new IndexDbLock(folder.Path);
+            check(host.State == IndexDbHostState.Off && next.TryAcquire(), "SqlService.BeginShutdown closes the store and releases its lock, so a restarted backend can open it");
+        }
+        finally { service.Dispose(); }
+        await Task.CompletedTask;
+    }
+}

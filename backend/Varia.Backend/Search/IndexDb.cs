@@ -1,0 +1,826 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using Microsoft.Data.Sqlite;
+
+namespace Varia.Backend.Search;
+
+/// <summary>The three reader pools. Background loads never take an interactive reader.</summary>
+internal enum IndexDbPool
+{
+    /// <summary>Cold scans (Search Objects' on-disk phase).</summary>
+    Scan,
+    /// <summary>Hover, Go To Definition, completion, Properties, Peek, the details pane.</summary>
+    Interactive,
+    /// <summary>Merges, the <c>Apply</c> job, the 4 h re-read, pass 1 of changed datasets, adopting newer generations.</summary>
+    Background
+}
+
+/// <summary>A writer-queue item's kind, in priority order: swaps and counter reservations run ahead of block writes, deferred deletes, sweeps and vacuum.</summary>
+internal enum IndexDbWork
+{
+    Counter,
+    Swap,
+    /// <summary>Hint rows, DDL marks, <c>droppedAt</c> and slot seeds: the only items a closing store still commits.</summary>
+    Mark,
+    /// <summary>A passive checkpoint, queued by the writer itself once its transactions pass 1,000 pages since the last.</summary>
+    Checkpoint,
+    Blocks,
+    Use,
+    Delete,
+    Sweep,
+    Vacuum
+}
+
+internal enum IndexDbFailure
+{
+    /// <summary>SQLITE_BUSY or SQLITE_LOCKED past the bounded retries.</summary>
+    Busy,
+    /// <summary>SQLITE_CORRUPT or SQLITE_NOTADB: the file is damaged (T-1b makes a new one).</summary>
+    Damaged,
+    /// <summary>SQLITE_FULL: the disk refused the write.</summary>
+    Full,
+    /// <summary>Any other I/O or SQLite error.</summary>
+    Io,
+    /// <summary>The store is closing or closed.</summary>
+    Closed,
+    /// <summary>The statement was interrupted (shutdown).</summary>
+    Interrupted
+}
+
+/// <summary>A store failure, always caught and turned into a value by the store's callers.</summary>
+internal sealed class IndexDbException(IndexDbFailure failure, string message, Exception? inner = null) : Exception(message, inner)
+{
+    public IndexDbFailure Failure { get; } = failure;
+}
+
+internal enum IndexDbOpenProblem
+{
+    None,
+    /// <summary>The folder can't hold the store: a new file refused WAL (a network share or a file system without shared memory), or a file could not be made. Not damage: the backend runs store-less until the next configure.</summary>
+    Unavailable,
+    /// <summary>The file failed init or its integrity check, or its page size or auto-vacuum read back wrong.</summary>
+    Damaged,
+    /// <summary>The file has another schema version (development builds delete it).</summary>
+    Incompatible,
+    /// <summary>This backend does not hold the store lock.</summary>
+    NotHolder,
+    /// <summary>A store file, or the folder, is a link or not a regular file.</summary>
+    Refused
+}
+
+/// <summary>How a store opens. Mode and key check belong to T-1b's protocol; the engine only stores them in <c>meta</c>.</summary>
+internal sealed record IndexDbOptions
+{
+    /// <summary>One of 4, 8, 16 or 32 KiB. Fixed when a file is made; T-1b's bench picks the shipped value.</summary>
+    public int PageSize { get; init; } = DefaultPageSize;
+    public int Mode { get; init; }
+    public byte[] KeyCheck { get; init; } = [];
+    public const int DefaultPageSize = 16384;
+}
+
+/// <summary>What <see cref="IndexDb.Open"/> made of the folder.</summary>
+internal sealed record IndexDbOpenResult(IndexDb? Db, IndexDbOpenProblem Problem, int Number, bool Created);
+
+/// <summary>
+/// The saved index's SQLite engine (docs/object-search.md, Saved index; decision D16): one database file per store, written by
+/// one backend at a time under <see cref="IndexDbLock"/> (D18). It owns a fixed set of connections, never pooled
+/// (<c>Pooling=False</c>, so no hidden connection keeps the file open after a close, which would block deleting it on
+/// Windows): one writer on its own thread, whose queue runs items in <see cref="IndexDbWork"/> order, and three reader pools of
+/// two connections each that WAL never blocks behind the writer. Every statement comes from <see cref="IndexDbSql"/>.
+/// <para>
+/// No snapshot outlives a slice: a read is one synchronous callback inside one read transaction, so nothing can hold a reader
+/// across an IPC round trip, and the writer's checkpoints are never pinned for long. Every write transaction is
+/// <c>BEGIN IMMEDIATE</c> on the writer, retried a bounded number of times on <c>SQLITE_BUSY</c>/<c>SQLITE_LOCKED</c> and then
+/// failed as a value. The writer counts the pages its transactions write and queues one passive checkpoint (coalesced) past
+/// 1,000, SQLite's own default (SQLitePCLRaw exposes no <c>sqlite3_wal_hook</c>), and resets the <c>-wal</c> file with
+/// <c>wal_checkpoint(TRUNCATE)</c> once the store is idle.
+/// </para>
+/// </summary>
+internal sealed class IndexDb : IDisposable
+{
+    public const int ReadersPerPool = 2;
+    public const int CheckpointPages = 1000;
+    public const int BusyRetries = 3;
+    /// <summary>A read slice's budget: callers page by key and end the slice once <see cref="IndexDbSlice.Expired"/>.</summary>
+    public static readonly TimeSpan SliceBudget = TimeSpan.FromMilliseconds(100);
+    public static readonly TimeSpan ShutdownLimit = TimeSpan.FromSeconds(1);
+    public static readonly TimeSpan WriterGrace = TimeSpan.FromMilliseconds(250);
+    private const int SqliteDbConfigNoCheckpointOnClose = 1006;
+
+    private readonly IndexDbLock storeLock;
+    private readonly IndexCounter counter;
+    private readonly SqliteConnection writer;
+    private readonly Reader[][] readers;
+    private readonly SemaphoreSlim[] readerSlots;
+    private readonly object writeGate = new();
+    private readonly Queue<Item>[] queues = [.. Enumerable.Range(0, Enum.GetValues<IndexDbWork>().Length).Select(_ => new Queue<Item>())];
+    private readonly Thread writerThread;
+    private readonly object writerGuard = new();
+    private readonly object shutdownGate = new();
+    private int readersInFlight;
+    private volatile bool closing;
+    private bool stopping, writerClosed, shutdownDone, released, givenUp;
+    private Item? current;
+    private bool inTransaction;
+    private long pagesSinceCheckpoint, pagesSinceTruncate;
+    private bool checkpointQueued;
+    private long checkpoints, truncates;
+    private int damaged;
+
+    private IndexDb(string folder, int number, IndexDbLock storeLock, IndexCounter counter, SqliteConnection writer, Reader[][] readers, int pageSize, byte[] storeId)
+    {
+        Folder = folder;
+        Number = number;
+        this.storeLock = storeLock;
+        this.counter = counter;
+        this.writer = writer;
+        this.readers = readers;
+        PageSize = pageSize;
+        StoreId = storeId;
+        readerSlots = [.. readers.Select(pool => new SemaphoreSlim(pool.Length, pool.Length))];
+        writerThread = new Thread(WriterLoop) { Name = "varia-index-writer", IsBackground = true };
+    }
+
+    public string Folder { get; }
+    public int Number { get; }
+    public string Path => System.IO.Path.Combine(Folder, IndexDbFiles.Database(Number));
+    public int PageSize { get; }
+    public byte[] StoreId { get; }
+    public bool Closing => closing;
+    /// <summary>The store gave up for the session (a counter reservation failed its retries).</summary>
+    public bool GivenUp { get { lock (writeGate) return givenUp; } }
+    public long Checkpoints => Interlocked.Read(ref checkpoints);
+    public long Truncates => Interlocked.Read(ref truncates);
+    public int ReadersInFlight => Volatile.Read(ref readersInFlight);
+    /// <summary>Every reader connection, for the checks' pragma read-back (only while no slice runs).</summary>
+    internal IEnumerable<(IndexDbPool Pool, SqliteConnection Connection)> ReaderConnections => readers.SelectMany(pool => pool.Select(reader => (reader.Pool, reader.Connection)));
+
+    /// <summary>Runs once, on the thread that met it, when a statement reports SQLITE_CORRUPT or SQLITE_NOTADB (T-1b replaces the file).</summary>
+    public Action? Damaged { get; set; }
+    /// <summary>Runs once when the store gives up for the session.</summary>
+    public Action? GaveUp { get; set; }
+    /// <summary>Set before <see cref="Shutdown"/> to delete the file once every connection has closed (a Clear pending at exit).</summary>
+    public bool DeleteOnClose { get; set; }
+
+    // ---- Opening ----
+
+    /// <summary>
+    /// Opens the folder's highest-numbered database, or makes a new one, under the lock (which the caller already holds): link
+    /// checks, then the pragmas outside any transaction (on a new file <c>page_size</c> and <c>auto_vacuum</c> before WAL and the
+    /// first table, then <c>journal_mode=WAL</c>, which must answer <c>wal</c>), the schema and <c>meta</c> transaction, the read
+    /// back of <c>page_size</c> and <c>auto_vacuum</c>, <c>integrity_check</c> of <c>meta</c>, <c>units</c> and <c>unit_use</c>,
+    /// the schema version, and the counter's first ceiling, committed before this returns. Lower-numbered files are deleted.
+    /// </summary>
+    public static IndexDbOpenResult Open(string folder, IndexDbLock storeLock, IndexCounter counter, IndexDbOptions options, Func<string, string>? walAnswer = null)
+    {
+        if (!storeLock.Held) return new(null, IndexDbOpenProblem.NotHolder, -1, false);
+        if (!IndexDbNative.Ready) return new(null, IndexDbOpenProblem.Unavailable, -1, false);
+        if (PageSizeText(options.PageSize) is not { } pageSizeText) throw new ArgumentOutOfRangeException(nameof(options), "page size");
+        IndexDbFiles.Survey survey;
+        try
+        {
+            if (!IndexStore.RealFolder(folder)) return new(null, IndexDbOpenProblem.Refused, -1, false);
+            survey = IndexDbFiles.Scan(folder);
+        }
+        catch (Exception error) when (IndexDbFiles.IsIo(error)) { return new(null, IndexDbOpenProblem.Unavailable, -1, false); }
+        var (number, created) = survey.Choose();
+        if (number > IndexDbFiles.MaxNumber) return new(null, IndexDbOpenProblem.Unavailable, number, false);
+        if (!IndexDbFiles.FamilyPlain(folder, number)) return new(null, IndexDbOpenProblem.Refused, number, created);
+        var path = System.IO.Path.Combine(folder, IndexDbFiles.Database(number));
+        if (created && !IndexDbFiles.CreateEmpty(path)) return new(null, IndexDbOpenProblem.Unavailable, number, true);
+        // Opened by name after the check: check again what is there now.
+        if (!IndexDbFiles.FamilyPlain(folder, number)) return new(null, IndexDbOpenProblem.Refused, number, created);
+
+        SqliteConnection? writer = null;
+        var readers = new List<Reader[]>();
+        var attached = false;
+        try
+        {
+            writer = Connect(path);
+            var problem = Init(writer, created, pageSizeText, options, walAnswer);
+            if (problem != IndexDbOpenProblem.None)
+            {
+                Close(writer);
+                writer = null;
+                // A new file that refused WAL holds nothing: leave no empty file behind (the next configure tries again).
+                if (created && problem == IndexDbOpenProblem.Unavailable) IndexDbFiles.DeleteFamily(folder, number);
+                return new(null, problem, number, created);
+            }
+            Pragmas(writer, IndexDbSql.WriterCacheSize);
+            Exec(writer, IndexDbSql.NoAutoCheckpoint);
+            byte[] storeId;
+            using (var read = Command(writer, IndexDbSql.ReadMeta))
+            using (var row = read.ExecuteReader())
+            {
+                if (!row.Read() || row.GetInt64(0) != IndexDbSql.SchemaVersion) { Close(writer); writer = null; return new(null, IndexDbOpenProblem.Incompatible, number, created); }
+                storeId = (byte[])row.GetValue(1);
+            }
+            foreach (var pool in Enum.GetValues<IndexDbPool>())
+            {
+                var set = new Reader[ReadersPerPool];
+                for (var at = 0; at < set.Length; at++)
+                {
+                    var connection = Connect(path);
+                    Pragmas(connection, IndexDbSql.ReaderCacheSize);
+                    Exec(connection, IndexDbSql.QueryOnly);
+                    set[at] = new Reader(connection, pool);
+                }
+                readers.Add(set);
+            }
+            var db = new IndexDb(folder, number, storeLock, counter, writer, [.. readers], options.PageSize, storeId);
+            // The counter becomes the highest of the store's numbers and its own, and that range's ceiling is committed now,
+            // so a file made after a Clear never starts below the numbers of units announced to it again.
+            var floor = Scalar(writer, IndexDbSql.CounterFloor);
+            var ceiling = counter.Attach(floor, db.ReserveAsync);
+            attached = true;
+            Transaction(writer, () => { ReserveCommand(writer, ceiling); return true; }, closingCheck: null);
+            counter.Committed(ceiling);
+            db.writerThread.Start();
+            IndexDbFiles.DeleteBelow(folder, number);
+            return new(db, IndexDbOpenProblem.None, number, created);
+        }
+        catch (Exception error) when (error is SqliteException or IndexDbException || IndexDbFiles.IsIo(error) || error is InvalidOperationException)
+        {
+            if (attached) counter.Detach();
+            foreach (var set in readers) foreach (var reader in set) Close(reader.Connection);
+            if (writer is not null) Close(writer);
+            var failure = error is IndexDbException known ? known.Failure : error is SqliteException sqlite ? Classify(sqlite) : IndexDbFailure.Io;
+            return new(null, failure == IndexDbFailure.Damaged ? IndexDbOpenProblem.Damaged : IndexDbOpenProblem.Unavailable, number, created);
+        }
+    }
+
+    private static string? PageSizeText(int pageSize) => pageSize switch
+    {
+        4096 => IndexDbSql.PageSize4K,
+        8192 => IndexDbSql.PageSize8K,
+        16384 => IndexDbSql.PageSize16K,
+        32768 => IndexDbSql.PageSize32K,
+        _ => null
+    };
+
+    private static SqliteConnection Connect(string path)
+    {
+        // ReadWrite, never ReadWriteCreate: the store makes the file itself (0600 on Unix) before SQLite opens it.
+        var text = new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = SqliteOpenMode.ReadWrite,
+            Cache = SqliteCacheMode.Private,
+            Pooling = false,
+            // Microsoft.Data.Sqlite retries BUSY itself until this many seconds; busy_timeout already waits inside SQLite.
+            DefaultTimeout = 1
+        }.ToString();
+        var connection = new SqliteConnection(text);
+        connection.Open();
+        return connection;
+    }
+
+    /// <summary>Pragmas outside any transaction, then the schema; the problem, or None.</summary>
+    private static IndexDbOpenProblem Init(SqliteConnection connection, bool created, string pageSizeText, IndexDbOptions options, Func<string, string>? walAnswer)
+    {
+        Exec(connection, IndexDbSql.BusyTimeout);
+        var fresh = Scalar(connection, IndexDbSql.ReadPageCount) == 0;
+        if (fresh)
+        {
+            Exec(connection, pageSizeText);
+            Exec(connection, IndexDbSql.AutoVacuumIncremental);
+        }
+        var journal = Text(connection, IndexDbSql.JournalWal);
+        if (walAnswer is not null) journal = walAnswer(journal);
+        if (!string.Equals(journal, "wal", StringComparison.OrdinalIgnoreCase))
+            // A new file that can't be in WAL is the folder's limit, not damage: a new file would fail the same way.
+            return fresh || created ? IndexDbOpenProblem.Unavailable : IndexDbOpenProblem.Damaged;
+        Exec(connection, IndexDbSql.SynchronousNormal);
+        Exec(connection, IndexDbSql.TempStoreMemory);
+        Exec(connection, IndexDbSql.ForeignKeysOff);
+        Exec(connection, IndexDbSql.JournalSizeLimit);
+        Exec(connection, IndexDbSql.NoMmap);
+        var storeId = RandomNumberGenerator.GetBytes(16);
+        Transaction(connection, () =>
+        {
+            Exec(connection, IndexDbSql.Schema);
+            using var insert = Command(connection, IndexDbSql.InsertMeta);
+            insert.Parameters.AddWithValue("@version", IndexDbSql.SchemaVersion);
+            insert.Parameters.AddWithValue("@storeId", storeId);
+            insert.Parameters.AddWithValue("@mode", options.Mode);
+            insert.Parameters.AddWithValue("@keyCheck", options.KeyCheck);
+            insert.ExecuteNonQuery();
+            return true;
+        }, closingCheck: null);
+        // page_size can't change once the file is in WAL, and auto_vacuum set after the first table silently stays off.
+        if (Scalar(connection, IndexDbSql.ReadPageSize) != options.PageSize || Scalar(connection, IndexDbSql.ReadAutoVacuum) != 2) return IndexDbOpenProblem.Damaged;
+        if (!string.Equals(Text(connection, IndexDbSql.ReadJournalMode), "wal", StringComparison.OrdinalIgnoreCase)) return IndexDbOpenProblem.Damaged;
+        foreach (var check in new[] { IndexDbSql.IntegrityMeta, IndexDbSql.IntegrityUnits, IndexDbSql.IntegrityUnitUse })
+        {
+            using var command = Command(connection, check);
+            using var rows = command.ExecuteReader();
+            if (!rows.Read() || rows.GetString(0) != "ok" || rows.Read()) return IndexDbOpenProblem.Damaged;
+        }
+        return IndexDbOpenProblem.None;
+    }
+
+    // Every connection pins its cache and maps nothing (docs/object-search.md, What the limit covers).
+    private static void Pragmas(SqliteConnection connection, string cacheSize)
+    {
+        Exec(connection, IndexDbSql.BusyTimeout);
+        Exec(connection, IndexDbSql.SynchronousNormal);
+        Exec(connection, IndexDbSql.TempStoreMemory);
+        Exec(connection, IndexDbSql.ForeignKeysOff);
+        Exec(connection, IndexDbSql.JournalSizeLimit);
+        Exec(connection, cacheSize);
+        Exec(connection, IndexDbSql.NoMmap);
+    }
+
+    // ---- Statements ----
+
+    internal static SqliteCommand Command(SqliteConnection connection, string text)
+    {
+        var command = connection.CreateCommand();
+        command.CommandText = text;
+        return command;
+    }
+
+    private static void Exec(SqliteConnection connection, string text)
+    {
+        using var command = Command(connection, text);
+        command.ExecuteNonQuery();
+    }
+
+    private static long Scalar(SqliteConnection connection, string text)
+    {
+        using var command = Command(connection, text);
+        return Convert.ToInt64(command.ExecuteScalar() ?? 0L, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static string Text(SqliteConnection connection, string text)
+    {
+        using var command = Command(connection, text);
+        return command.ExecuteScalar() as string ?? "";
+    }
+
+    internal static IndexDbFailure Classify(SqliteException error) => (error.SqliteErrorCode & 0xff) switch
+    {
+        5 or 6 => IndexDbFailure.Busy,
+        9 => IndexDbFailure.Interrupted,
+        11 or 26 => IndexDbFailure.Damaged,
+        13 => IndexDbFailure.Full,
+        _ => IndexDbFailure.Io
+    };
+
+    /// <summary>
+    /// One write transaction: <c>BEGIN IMMEDIATE</c>, retried <see cref="BusyRetries"/> times with backoff when SQLite is busy
+    /// (a checkpoint or recovery lock, or a tool outside Varia writing the file, met at BEGIN, never part way through), then
+    /// the body and <c>COMMIT</c>; anything that fails rolls back and is thrown as an <see cref="IndexDbException"/>.
+    /// </summary>
+    private static T Transaction<T>(SqliteConnection connection, Func<T> body, Func<bool>? closingCheck)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                Exec(connection, IndexDbSql.BeginImmediate);
+                break;
+            }
+            catch (SqliteException error) when (Classify(error) == IndexDbFailure.Busy && attempt < BusyRetries && closingCheck?.Invoke() != true)
+            {
+                Thread.Sleep(25 << attempt);
+            }
+            catch (SqliteException error) { throw new IndexDbException(Classify(error), "The saved index could not start a write.", error); }
+        }
+        try
+        {
+            var result = body();
+            Exec(connection, IndexDbSql.Commit);
+            return result;
+        }
+        catch (Exception error)
+        {
+            try { Exec(connection, IndexDbSql.Rollback); }
+            catch (SqliteException) { /* SQLite already rolled back (an interrupt or a full disk). */ }
+            if (error is IndexDbException) throw;
+            if (error is SqliteException sqlite) throw new IndexDbException(Classify(sqlite), "The saved index could not write.", error);
+            throw;
+        }
+    }
+
+    private static void ReserveCommand(SqliteConnection connection, long ceiling)
+    {
+        using var command = Command(connection, IndexDbSql.ReserveCounter);
+        command.Parameters.AddWithValue("@ceiling", ceiling);
+        if (command.ExecuteNonQuery() != 1) throw new IndexDbException(IndexDbFailure.Damaged, "The saved index has no meta row.");
+    }
+
+    // ---- The writer ----
+
+    private sealed class Item(IndexDbWork kind, Action<IndexDbWriter> run, Action<Exception> fail)
+    {
+        public IndexDbWork Kind { get; } = kind;
+        public Action<IndexDbWriter> Run { get; } = run;
+        public Action<Exception> Fail { get; } = fail;
+    }
+
+    /// <summary>
+    /// Queues <paramref name="work"/> on the writer thread, in <paramref name="kind"/>'s priority. A closing store takes only
+    /// <see cref="IndexDbWork.Mark"/> items (hint rows and marks shutdown still commits); everything else fails as Closed.
+    /// </summary>
+    public Task<T> WriteAsync<T>(IndexDbWork kind, Func<IndexDbWriter, T> work)
+    {
+        var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var item = new Item(kind, writer => done.TrySetResult(work(writer)), error => done.TrySetException(error));
+        lock (writeGate)
+        {
+            if (stopping || givenUp || (closing && kind != IndexDbWork.Mark)) return Task.FromException<T>(new IndexDbException(IndexDbFailure.Closed, "The saved index is closing."));
+            queues[(int)kind].Enqueue(item);
+            Monitor.PulseAll(writeGate);
+        }
+        return done.Task;
+    }
+
+    private void WriterLoop()
+    {
+        var facade = new IndexDbWriter(this);
+        while (true)
+        {
+            Item? next = null;
+            var truncate = false;
+            lock (writeGate)
+            {
+                while (true)
+                {
+                    foreach (var queue in queues)
+                    {
+                        while (queue.Count > 0)
+                        {
+                            var candidate = queue.Dequeue();
+                            if (closing && candidate.Kind != IndexDbWork.Mark) { candidate.Fail(new IndexDbException(IndexDbFailure.Closed, "The saved index is closing.")); continue; }
+                            next = candidate;
+                            break;
+                        }
+                        if (next is not null) break;
+                    }
+                    if (next is not null) break;
+                    if (stopping) return;
+                    // Idle: nothing queued and no reader slice in flight, so a TRUNCATE checkpoint can reset the -wal file.
+                    if (!closing && pagesSinceTruncate >= CheckpointPages && Volatile.Read(ref readersInFlight) == 0) { truncate = true; break; }
+                    Monitor.Wait(writeGate);
+                }
+                current = next;
+            }
+            if (truncate) { RunCheckpoint(truncate: true); continue; }
+            try
+            {
+                if (closing) SetShortBusyTimeout();
+                next!.Run(facade);
+            }
+            catch (IndexDbException error)
+            {
+                if (error.Failure == IndexDbFailure.Damaged) ReportDamage();
+                next!.Fail(error);
+            }
+            catch (SqliteException error)
+            {
+                var failure = Classify(error);
+                if (failure == IndexDbFailure.Damaged) ReportDamage();
+                next!.Fail(new IndexDbException(failure, "The saved index could not write.", error));
+            }
+            catch (Exception error) when (error is not OutOfMemoryException) { next!.Fail(error); }
+            finally
+            {
+                lock (writeGate)
+                {
+                    current = null;
+                    Monitor.PulseAll(writeGate);
+                }
+            }
+        }
+    }
+
+    private bool shortBusy;
+    private void SetShortBusyTimeout()
+    {
+        if (shortBusy) return;
+        shortBusy = true;
+        // At shutdown a busy file gets 50 ms, not 5 s: what doesn't finish is left to the next open, as after a crash.
+        if (writer.Handle is { } handle) SQLitePCL.raw.sqlite3_busy_timeout(handle, 50);
+    }
+
+    /// <summary>The writer's view for one queued item.</summary>
+    internal sealed class IndexDbWriter(IndexDb db)
+    {
+        public SqliteConnection Connection => db.writer;
+        public SqliteCommand Command(string text) => IndexDb.Command(db.writer, text);
+
+        /// <summary>One <c>BEGIN IMMEDIATE</c> transaction around <paramref name="body"/> (see <see cref="IndexDb"/>).</summary>
+        public T Transaction<T>(Func<T> body)
+        {
+            lock (db.writeGate) db.inTransaction = true;
+            try { return IndexDb.Transaction(db.writer, body, () => db.closing); }
+            finally { lock (db.writeGate) { db.inTransaction = false; Monitor.PulseAll(db.writeGate); } }
+        }
+
+        /// <summary>Counts what a transaction wrote, in bytes of blocks and rows (counted in C#, with no native call).</summary>
+        public void Wrote(long bytes) => db.CountPages(bytes <= 0 ? 0 : (bytes + db.PageSize - 1) / db.PageSize * 5 / 4 + 1);
+
+        /// <summary>Counts an <c>incremental_vacuum</c> step's pages, which the step bounds.</summary>
+        public void VacuumPages(long pages) => db.CountPages(Math.Max(0, pages));
+    }
+
+    private void CountPages(long pages)
+    {
+        lock (writeGate)
+        {
+            pagesSinceCheckpoint += pages;
+            pagesSinceTruncate += pages;
+            if (pagesSinceCheckpoint < CheckpointPages || checkpointQueued || closing || stopping) return;
+            checkpointQueued = true;
+            queues[(int)IndexDbWork.Checkpoint].Enqueue(new Item(IndexDbWork.Checkpoint, _ => RunCheckpoint(truncate: false), _ => { lock (writeGate) checkpointQueued = false; }));
+            Monitor.PulseAll(writeGate);
+        }
+    }
+
+    // Between transactions, outside any slot lock, so a swap's commit never runs a checkpoint.
+    private void RunCheckpoint(bool truncate)
+    {
+        lock (writeGate) current = new Item(IndexDbWork.Checkpoint, _ => { }, _ => { });
+        try
+        {
+            Exec(writer, truncate ? IndexDbSql.CheckpointTruncate : IndexDbSql.CheckpointPassive);
+            Interlocked.Increment(ref truncate ? ref truncates : ref checkpoints);
+        }
+        catch (SqliteException error)
+        {
+            // A busy or interrupted checkpoint is retried by the next one; only damage is reported.
+            if (Classify(error) == IndexDbFailure.Damaged) ReportDamage();
+        }
+        finally
+        {
+            lock (writeGate)
+            {
+                current = null;
+                if (truncate) pagesSinceTruncate = 0;
+                else { pagesSinceCheckpoint = 0; checkpointQueued = false; }
+                // A passive checkpoint can't reset the file while reader slices run; the idle TRUNCATE does.
+                Monitor.PulseAll(writeGate);
+            }
+        }
+    }
+
+    private void ReportDamage()
+    {
+        if (Interlocked.Exchange(ref damaged, 1) == 0) Damaged?.Invoke();
+    }
+
+    private async Task<bool> ReserveAsync(long ceiling)
+    {
+        // Ahead of anything else; retried as a unit a bounded number of times, then the store gives up for the session.
+        for (var attempt = 0; attempt < BusyRetries; attempt++)
+        {
+            try
+            {
+                await WriteAsync(IndexDbWork.Counter, facade => facade.Transaction(() => { ReserveCommand(writer, ceiling); return true; })).ConfigureAwait(false);
+                return true;
+            }
+            catch (IndexDbException error) when (error.Failure is IndexDbFailure.Busy or IndexDbFailure.Io or IndexDbFailure.Full) { }
+            catch (IndexDbException) { break; }
+        }
+        GiveUp();
+        return false;
+    }
+
+    private void GiveUp()
+    {
+        lock (writeGate)
+        {
+            if (givenUp) return;
+            givenUp = true;
+        }
+        counter.Detach(gaveUp: true);
+        GaveUp?.Invoke();
+    }
+
+    // ---- Readers ----
+
+    private sealed class Reader(SqliteConnection connection, IndexDbPool pool)
+    {
+        public SqliteConnection Connection { get; } = connection;
+        public IndexDbPool Pool { get; } = pool;
+        /// <summary>The handle guard: interrupt and close both take it, since interrupting a handle that may be closing is unsafe.</summary>
+        public object Guard { get; } = new();
+        public bool Busy;
+        public bool Closed;
+    }
+
+    /// <summary>A read slice's view: commands on its reader, and whether its budget is spent.</summary>
+    internal sealed class IndexDbSlice(SqliteConnection connection, long started)
+    {
+        public SqliteCommand Command(string text) => IndexDb.Command(connection, text);
+        public bool Expired => Stopwatch.GetElapsedTime(started) >= SliceBudget;
+    }
+
+    /// <summary>
+    /// One read slice on a reader of <paramref name="pool"/>: waits for a reader of that pool only, then runs
+    /// <paramref name="slice"/> synchronously inside one read transaction, so no snapshot outlives the slice. A closing store
+    /// refuses new slices.
+    /// </summary>
+    public async Task<T> ReadAsync<T>(IndexDbPool pool, Func<IndexDbSlice, T> slice, CancellationToken token = default)
+    {
+        if (closing) throw new IndexDbException(IndexDbFailure.Closed, "The saved index is closing.");
+        var slots = readerSlots[(int)pool];
+        await slots.WaitAsync(token).ConfigureAwait(false);
+        Reader? reader = null;
+        try
+        {
+            lock (writeGate)
+            {
+                if (closing) throw new IndexDbException(IndexDbFailure.Closed, "The saved index is closing.");
+                reader = readers[(int)pool].First(candidate => !candidate.Busy && !candidate.Closed);
+                reader.Busy = true;
+                readersInFlight++;
+            }
+            var began = false;
+            try
+            {
+                Exec(reader.Connection, IndexDbSql.BeginRead);
+                began = true;
+                var result = slice(new IndexDbSlice(reader.Connection, Stopwatch.GetTimestamp()));
+                Exec(reader.Connection, IndexDbSql.Commit);
+                began = false;
+                return result;
+            }
+            catch (SqliteException error)
+            {
+                var failure = Classify(error);
+                if (failure == IndexDbFailure.Damaged) ReportDamage();
+                throw new IndexDbException(closing && failure == IndexDbFailure.Interrupted ? IndexDbFailure.Closed : failure, "The saved index could not read.", error);
+            }
+            finally
+            {
+                if (began)
+                {
+                    try { Exec(reader.Connection, IndexDbSql.Rollback); }
+                    catch (SqliteException) { /* Already rolled back. */ }
+                }
+            }
+        }
+        finally
+        {
+            if (reader is not null)
+            {
+                lock (writeGate)
+                {
+                    reader.Busy = false;
+                    readersInFlight--;
+                    // The writer may be waiting for idle (TRUNCATE), and shutdown for the last slice.
+                    Monitor.PulseAll(writeGate);
+                }
+            }
+            slots.Release();
+        }
+    }
+
+    // ---- Shutdown ----
+
+    /// <summary>
+    /// The old backend lets go first (D18), called from <c>SqlService.BeginShutdown</c> before requests are cancelled and before
+    /// anything else drains. It sets the closing flag (no new reader slice, block batch, swap, sweep or vacuum; the epoch is not
+    /// bumped, so queued hint rows and marks still commit), then in order: interrupts reader statements under each handle's
+    /// guard every 10 ms until every slice has ended, and the writer once if its item is a checkpoint or vacuum step; lets the
+    /// writer's transaction finish, interrupting it past a 250 ms grace; commits queued <see cref="IndexDbWork.Mark"/> items
+    /// unless a delete is pending; closes every connection with checkpoint-on-close off; deletes the file if
+    /// <see cref="DeleteOnClose"/>; and releases the lock. Idempotent, and bounded by 1 s, commits included: past that it
+    /// keeps the lock (the OS releases it at exit) and leaves the rest to the next open, as after a crash. True when it
+    /// released the lock.
+    /// </summary>
+    public bool Shutdown() => Shutdown(ShutdownLimit);
+
+    internal bool Shutdown(TimeSpan limit)
+    {
+        lock (shutdownGate)
+        {
+            if (shutdownDone) return released;
+            shutdownDone = true;
+            var started = Stopwatch.GetTimestamp();
+            TimeSpan Left() => limit - Stopwatch.GetElapsedTime(started);
+            closing = true;
+            var dropMarks = DeleteOnClose;
+            lock (writeGate)
+            {
+                // A pending delete: the marks belong to the file being deleted.
+                if (dropMarks) while (queues[(int)IndexDbWork.Mark].TryDequeue(out var skipped)) skipped.Fail(new IndexDbException(IndexDbFailure.Closed, "The saved index is being cleared."));
+                Monitor.PulseAll(writeGate);
+            }
+            // 1. Reader statements in flight. An interrupt landing between a slice's closing check and its first step does
+            // nothing, so it repeats every 10 ms until every reader slice has ended. The writer is interrupted only while its
+            // item is a checkpoint or a vacuum step, the same way (InterruptWriterLocked).
+            var graceEnd = Stopwatch.GetTimestamp() + (long)(WriterGrace.TotalSeconds * Stopwatch.Frequency);
+            Item? running;
+            lock (writeGate) running = current;
+            while (Volatile.Read(ref readersInFlight) > 0 && Left() > TimeSpan.Zero)
+            {
+                foreach (var pool in readers) foreach (var reader in pool) Interrupt(reader);
+                lock (writeGate)
+                {
+                    InterruptWriterLocked(running, graceEnd);
+                    if (readersInFlight > 0) Monitor.Wait(writeGate, TimeSpan.FromMilliseconds(10));
+                }
+            }
+            // 2. The writer's current transaction finishes (each is a short slice); past the grace it is interrupted, rolls
+            // back and is left to the next open. 3. The queued marks commit as the writer drains them, then it stops.
+            lock (writeGate)
+            {
+                stopping = true;
+                Monitor.PulseAll(writeGate);
+                while ((current is not null || queues[(int)IndexDbWork.Mark].Count > 0) && Left() > TimeSpan.Zero)
+                {
+                    InterruptWriterLocked(running, graceEnd);
+                    Monitor.Wait(writeGate, TimeSpan.FromMilliseconds(10));
+                }
+            }
+            var writerDone = writerThread.ThreadState == System.Threading.ThreadState.Unstarted || writerThread.Join(Max(Left(), TimeSpan.Zero));
+            if (!writerDone || Volatile.Read(ref readersInFlight) > 0)
+            {
+                // Something is stuck past the limit: keep the lock, which the OS releases at exit; the next open recovers.
+                counter.Detach();
+                return released = false;
+            }
+            // 4. Every connection closes with SQLite's checkpoint on close off, so a full -wal never holds up the close.
+            CloseAll();
+            counter.Detach();
+            // 5. Only now, since Windows refuses the delete while any connection has the file open.
+            if (DeleteOnClose) IndexDbFiles.DeleteFamily(Folder, Number);
+            if (Left() < TimeSpan.Zero) return released = false;
+            // 6. The lock last.
+            storeLock.Release();
+            return released = true;
+        }
+    }
+
+    private static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
+
+    private static void Interrupt(Reader reader)
+    {
+        lock (reader.Guard)
+        {
+            if (reader.Closed || !reader.Busy || reader.Connection.Handle is not { } handle) return;
+            SQLitePCL.raw.sqlite3_interrupt(handle);
+        }
+    }
+
+    /// <summary>Why shutdown last interrupted the writer (for the checks), or null.</summary>
+    internal string? WriterInterrupted { get; private set; }
+
+    /// <summary>
+    /// Under <see cref="writeGate"/>, so the writer can't move on to its next item meanwhile: a checkpoint or vacuum item is
+    /// interrupted, and so is the transaction that was running when shutdown began once it passes the grace. Repeated every
+    /// 10 ms while the item runs, since one landing before its first step does nothing; SQLite clears the
+    /// flag when a statement starts with none active, so a repeat never reaches the next item. Marks drained after are short
+    /// items and are never interrupted.
+    /// </summary>
+    private void InterruptWriterLocked(Item? running, long graceEnd)
+    {
+        if (current is null) return;
+        if (current.Kind is IndexDbWork.Checkpoint or IndexDbWork.Vacuum) InterruptWriter("checkpoint or vacuum");
+        else if (ReferenceEquals(current, running) && inTransaction && Stopwatch.GetTimestamp() > graceEnd) InterruptWriter("past the grace");
+    }
+
+    private void InterruptWriter(string reason)
+    {
+        WriterInterrupted = reason;
+        lock (writerGuard)
+        {
+            if (writerClosed || writer.Handle is not { } handle) return;
+            SQLitePCL.raw.sqlite3_interrupt(handle);
+        }
+    }
+
+    private void CloseAll()
+    {
+        foreach (var pool in readers)
+            foreach (var reader in pool)
+                lock (reader.Guard)
+                {
+                    if (reader.Closed) continue;
+                    reader.Closed = true;
+                    Close(reader.Connection);
+                }
+        lock (writerGuard)
+        {
+            if (writerClosed) return;
+            writerClosed = true;
+            Close(writer);
+        }
+    }
+
+    private static void Close(SqliteConnection connection)
+    {
+        try
+        {
+            if (connection.Handle is { } handle) SQLitePCL.raw.sqlite3_db_config(handle, SqliteDbConfigNoCheckpointOnClose, 1, out _);
+        }
+        catch (Exception error) when (error is SqliteException or ObjectDisposedException or InvalidOperationException) { }
+        try { connection.Dispose(); }
+        catch (Exception error) when (error is SqliteException or InvalidOperationException) { }
+    }
+
+    public void Dispose() => Shutdown();
+}

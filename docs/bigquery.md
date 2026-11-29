@@ -70,7 +70,7 @@ the desktop session reads them. Storage Read's channel follows the same proxy ([
 
 - **Licenses.** `backend/package-licenses.json` lists every package the backend resolves with the license its `.nuspec`
   declares (`node scripts/package-licenses.mjs` regenerates it after a restore). `tests/backend-licenses.test.ts` holds
-  it to `packages.lock.json` and allows only MIT, Apache-2.0 and BSD-3-Clause, plus named exceptions (SqlClient's SNI).
+  it to `packages.lock.json` and allows only MIT, Apache-2.0 and BSD-3-Clause, plus named exceptions (SqlClient's SNI, and SourceGear's `SQLite` native package, whose licence file says SQLite is public domain).
   Google's libraries are Apache-2.0 and BSD-3-Clause.
 - **Size.** The win-x64 self-contained ReadyToRun backend grows by 4.6 MB (1.9 MB compressed) with the REST client.
   Adding the Storage Read API and Arrow (`Google.Cloud.BigQuery.Storage.V1` 3.20.0 with gRPC, `Apache.Arrow` 23.0.0, for
