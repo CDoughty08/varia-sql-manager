@@ -57,6 +57,22 @@ internal static partial class BigQueryChecks
         check(cleared.Code == "ok" && clearedBody["configuration"]?["query"]?["defaultDataset"] is null,
             $"bigquery.dryRun with noDefaultDataset omits defaultDataset even on a connection with a default dataset: {cleared.Code} {clearedBody}");
 
+        // Cross-region dataset location resolution when connection location is Automatic and no session exists:
+        // DryRunQueryAsync resolves dataset location via ResolveDatasetLocationAsync and caches it on DatasetLocations.
+        harness.Fake.On("GET", BigQueryFake.Datasets, new BigQueryFake.Reply(200,
+            "{\"kind\":\"bigquery#dataset\",\"datasetReference\":{\"projectId\":\"varia-alpha\",\"datasetId\":\"eu_analytics\"},\"location\":\"EU\"}"));
+        var datasetGetsBefore = harness.Fake.To(BigQueryFake.Datasets).Count();
+        var euDry1 = await harness.Call("bigquery.dryRun", Args("DECLARE x INT64 DEFAULT 1; SELECT x FROM orders", "eu_analytics"));
+        var euBody1 = JsonNode.Parse(harness.Fake.To(BigQueryFake.Jobs).Last().Body)!;
+        var euDry2 = await harness.Call("bigquery.dryRun", Args("SELECT * FROM orders", "eu_analytics"));
+        var euBody2 = JsonNode.Parse(harness.Fake.To(BigQueryFake.Jobs).Last().Body)!;
+        var datasetGetsAfter = harness.Fake.To(BigQueryFake.Datasets).Count();
+        check(euDry1.Code == "ok" && euDry2.Code == "ok"
+            && euBody1["jobReference"]?["location"]?.GetValue<string>() == "EU"
+            && euBody2["jobReference"]?["location"]?.GetValue<string>() == "EU"
+            && datasetGetsAfter == datasetGetsBefore + 1,
+            $"bigquery.dryRun resolves and caches cross-region dataset location when Automatic and sessionless: {euDry1.Code} {euDry2.Code} loc1={euBody1["jobReference"]?["location"]} loc2={euBody2["jobReference"]?["location"]} gets={datasetGetsAfter - datasetGetsBefore}");
+
         foreach (var (answer, expected, what) in new (string, string?, string)[]
         {
             (DryRunAnswer(20_971_520, "SCRIPT"), "script", "a script, estimated only up to its first DDL or control statement"),

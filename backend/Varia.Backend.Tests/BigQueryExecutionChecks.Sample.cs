@@ -227,8 +227,39 @@ internal static partial class BigQueryExecutionChecks
         jobs.StatementType = "SELECT";
         jobs.ScriptChild = false;
         var (code, result, _, message) = await Run(harness, "results.remoteQuery", Rerun(id));
-        check(id != 0 && code == "ok" && result?.Status == "completed" && InsertedSql(harness) == "SELECT n, s FROM t ORDER BY n",
-            $"a script statement's rerun runs that statement alone, read from its job: {executeMessage} {id} {code} {message} {result?.Status} {result?.Error?.Message} {(harness.Jobs.InsertBodies.IsEmpty ? "" : InsertedSql(harness))}");
+        check(id != 0 && code == "ok" && result?.Status == "completed" && InsertedSql(harness) == "SELECT n, s FROM t ORDER BY n"
+            && Says(result, SqlService.RerunWithoutDeclareVariables),
+            $"a script statement's rerun runs that statement alone, read from its job, and emits the DECLARE notice: {executeMessage} {id} {code} {message} {result?.Status} {result?.Error?.Message} {Texts(result?.Messages ?? [])} {(harness.Jobs.InsertBodies.IsEmpty ? "" : InsertedSql(harness))}");
+        // When rerunning a DECLARE-script child fails with Unrecognized name, RemoteFailureAsync appends the DECLARE-variable hint.
+        jobs.ChildQuery = "SELECT n, s FROM t WHERE n = x";
+        jobs.Failure = new JsonObject { ["reason"] = "invalidQuery", ["message"] = "Unrecognized name: x at [1:30]" };
+        var (_, unrecognized, _, _) = await Run(harness, "results.remoteQuery", Rerun(id));
+        jobs.Failure = null;
+        jobs.ChildQuery = "SELECT n, s FROM t ORDER BY n";
+        check(unrecognized is { Status: "failed", Error.Code: "SQL_ERROR" }
+            && unrecognized.Error.Message.Contains("Unrecognized name: x", StringComparison.Ordinal)
+            && unrecognized.Error.Message.Contains(SqlService.RerunDeclareVariableHint, StringComparison.Ordinal),
+            $"rerunning a DECLARE-script child that fails with Unrecognized name appends the DECLARE-variable hint: {unrecognized?.Status} {unrecognized?.Error?.Code} {unrecognized?.Error?.Message}");
+        // A non-DECLARE script child rerun emits neither the DECLARE notice nor the DECLARE-variable hint.
+        var plainJobs = Lines(3000);
+        plainJobs.StatementType = "SCRIPT";
+        plainJobs.ScriptChild = true;
+        plainJobs.ChildQuery = "SELECT n, s FROM t WHERE n = missing_col";
+        using var plainHarness = new Harness(plainJobs, new ResultStore(4L << 20, 32 * 1024));
+        await plainHarness.ConnectAsync();
+        var (_, plainExec, _) = await plainHarness.Execute("SELECT 1; SELECT n, s FROM t WHERE n = missing_col", Windowed);
+        var plainId = plainExec?.ResultSets.SingleOrDefault()?.ResultId ?? 0;
+        plainJobs.StatementType = "SELECT";
+        plainJobs.ScriptChild = false;
+        var (_, plainRerun, _, _) = await Run(plainHarness, "results.remoteQuery", Rerun(plainId));
+        plainJobs.Failure = new JsonObject { ["reason"] = "invalidQuery", ["message"] = "Unrecognized name: missing_col at [1:40]" };
+        var (_, plainFail, _, _) = await Run(plainHarness, "results.remoteQuery", Rerun(plainId));
+        check(plainRerun?.Status == "completed" && !Says(plainRerun, SqlService.RerunWithoutDeclareVariables)
+            && plainFail is { Status: "failed", Error.Code: "SQL_ERROR" }
+            && !plainFail.Error.Message.Contains(SqlService.RerunDeclareVariableHint, StringComparison.Ordinal),
+            $"a non-DECLARE script child rerun does not emit the DECLARE notice or hint: {plainRerun?.Status} {plainFail?.Error?.Message}");
+        // RemoteDryRunAsync on a non-emulator Google connection also appends the DECLARE-variable hint on Unrecognized name.
+        await DeclareScriptChildDryRunHintAsync(check);
         // A job that does not say its statement cannot run again in place.
         jobs.ChildQuery = " ";
         var (_, blank, _, _) = await Run(harness, "results.remoteQuery", Rerun(id));
@@ -246,6 +277,150 @@ internal static partial class BigQueryExecutionChecks
         var (_, untyped, _, untypedMessage) = await Run(harness, "results.remoteQuery", Rerun(id));
         check(untyped?.Status == "completed" && harness.Jobs.InsertedIds.Count == inserts + 1 && InsertedSql(harness) == "SELECT n, s FROM t ORDER BY n",
             $"in emulator mode a job of one query with no statement type runs again: {untyped?.Status} {untyped?.Error?.Message} {untypedMessage}");
+    }
+
+    static async Task DeclareScriptChildDryRunHintAsync(Action<bool, string> check)
+    {
+        using var rsa = System.Security.Cryptography.RSA.Create(2048);
+        var key = BigQueryCredentialChecks.Key(rsa.ExportPkcs8PrivateKeyPem());
+        var fake = BigQueryFake.Google();
+        const string googleBase = @"https://bigquery\.googleapis\.com/bigquery/v2/projects/varia-alpha";
+        var destTable = new JsonObject { ["projectId"] = "varia-alpha", ["datasetId"] = "_anon", ["tableId"] = "anon_declare_child" };
+        var childRows = new JsonArray([.. Enumerable.Range(0, 500).Select(i => (JsonNode)new JsonObject
+        {
+            ["f"] = new JsonArray(
+                new JsonObject { ["v"] = i.ToString(Inv) },
+                new JsonObject { ["v"] = new string('D', 200) })
+        })]);
+
+        fake.On("POST", googleBase + "/jobs", request =>
+        {
+            var body = JsonNode.Parse(request.Body!)!.AsObject();
+            var isDryRun = body["configuration"]?["dryRun"]?.GetValue<bool>() == true;
+            var sql = body["configuration"]?["query"]?["query"]?.GetValue<string>() ?? "";
+            if (isDryRun)
+            {
+                if (sql.Contains("target_store", StringComparison.Ordinal))
+                {
+                    return new(400, BigQuerySessionChecks.Bq.Error(400, "Unrecognized name: target_store at [1:41]", "invalidQuery"));
+                }
+                return new(200, new JsonObject
+                {
+                    ["kind"] = "bigquery#job",
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["location"] = "US" },
+                    ["configuration"] = new JsonObject { ["dryRun"] = true, ["jobType"] = "QUERY" },
+                    ["statistics"] = new JsonObject { ["totalBytesProcessed"] = "0", ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "0" } },
+                    ["status"] = new JsonObject { ["state"] = "DONE" }
+                }.ToJsonString());
+            }
+            var jobId = body["jobReference"]?["jobId"]?.GetValue<string>() ?? "script-parent";
+            return new(200, new JsonObject
+            {
+                ["kind"] = "bigquery#job",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = jobId, ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "SCRIPT" }, ["numChildJobs"] = "1" }
+            }.ToJsonString());
+        });
+        fake.On("GET", googleBase + "/queries/[^/]+", request =>
+        {
+            var jobId = request.Uri.Segments[^1].TrimEnd('/');
+            if (jobId == "child_decl_1")
+            {
+                return new(200, new JsonObject
+                {
+                    ["kind"] = "bigquery#getQueryResultsResponse",
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "child_decl_1", ["location"] = "US" },
+                    ["jobComplete"] = true,
+                    ["totalRows"] = "3000",
+                    ["schema"] = new JsonObject
+                    {
+                        ["fields"] = new JsonArray(
+                            new JsonObject { ["name"] = "n", ["type"] = "INT64" },
+                            new JsonObject { ["name"] = "s", ["type"] = "STRING" })
+                    },
+                    ["rows"] = childRows.DeepClone(),
+                    ["pageToken"] = "page-500"
+                }.ToJsonString());
+            }
+            return new(200, "{\"kind\":\"bigquery#getQueryResultsResponse\",\"jobComplete\":true,\"totalRows\":\"0\"}");
+        });
+        fake.On("GET", googleBase + "/jobs/[^/]+", request =>
+        {
+            var jobId = request.Uri.Segments[^1].TrimEnd('/');
+            if (jobId == "child_decl_1")
+            {
+                return new(200, new JsonObject
+                {
+                    ["kind"] = "bigquery#job",
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "child_decl_1", ["location"] = "US" },
+                    ["status"] = new JsonObject { ["state"] = "DONE" },
+                    ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "1024" } },
+                    ["configuration"] = new JsonObject
+                    {
+                        ["jobType"] = "QUERY",
+                        ["query"] = new JsonObject
+                        {
+                            ["query"] = "SELECT n, s FROM t WHERE store_nbr = target_store",
+                            ["useLegacySql"] = false,
+                            ["destinationTable"] = destTable.DeepClone()
+                        }
+                    }
+                }.ToJsonString());
+            }
+            return new(200, new JsonObject
+            {
+                ["kind"] = "bigquery#job",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = jobId, ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "SCRIPT" }, ["numChildJobs"] = "1" }
+            }.ToJsonString());
+        });
+        fake.On("GET", googleBase + "/jobs", request =>
+        {
+            var parentId = System.Web.HttpUtility.ParseQueryString(request.Uri.Query)["parentJobId"] ?? "script-parent";
+            return new(200, new JsonObject
+            {
+                ["kind"] = "bigquery#jobList",
+                ["jobs"] = new JsonArray(new JsonObject
+                {
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "child_decl_1", ["location"] = "US" },
+                    ["state"] = "DONE",
+                    ["status"] = new JsonObject { ["state"] = "DONE" },
+                    ["statistics"] = new JsonObject { ["parentJobId"] = parentId, ["query"] = new JsonObject { ["statementType"] = "SELECT" } }
+                })
+            }.ToJsonString());
+        });
+
+        using var service = new SqlService(CheckStores.Unprobed(), bigQuery: new BigQueryEnvironment(null, fake.Factory, new SubjectTokens([])));
+        using var connectDoc = System.Text.Json.JsonDocument.Parse(new JsonObject
+        {
+            ["provider"] = "bigquery", ["project"] = "varia-alpha", ["authentication"] = "serviceAccountKey",
+            ["credential"] = new JsonObject { ["source"] = "file", ["json"] = key.ToJsonString() },
+            ["keyFile"] = Guid.NewGuid().ToString(), ["location"] = "US"
+        }.ToJsonString());
+        var conn = (ConnectionInfo)await service.DispatchAsync("connections.connect", connectDoc.RootElement.Clone(), Wire);
+        using var execDoc = System.Text.Json.JsonDocument.Parse(new JsonObject
+        {
+            ["connectionId"] = conn.Id, ["sessionId"] = Guid.NewGuid().ToString(), ["queryId"] = Guid.NewGuid().ToString(),
+            ["sql"] = "DECLARE target_store INT64 DEFAULT 10; SELECT n, s FROM t WHERE store_nbr = target_store",
+            ["maxRows"] = 0, ["maxResultSets"] = 10, ["residence"] = "windowed"
+        }.ToJsonString());
+        var executed = (QueryResult)await service.DispatchAsync("query.execute", execDoc.RootElement.Clone(), Wire);
+        var resultId = executed.ResultSets.SingleOrDefault()?.ResultId ?? 0;
+
+        string dryCode = "ok", dryMsg = "";
+        using var dryDoc = System.Text.Json.JsonDocument.Parse(new JsonObject
+        {
+            ["connectionId"] = conn.Id,
+            ["remote"] = new JsonObject { ["resultId"] = resultId, ["generation"] = 1, ["kind"] = "rerun" }
+        }.ToJsonString());
+        try { await service.DispatchAsync("bigquery.dryRun", dryDoc.RootElement.Clone(), Wire); }
+        catch (RequestException ex) { dryCode = ex.Code; dryMsg = ex.Message; }
+        check(resultId != 0 && dryCode == "SQL_ERROR"
+            && dryMsg.Contains("Unrecognized name: target_store", StringComparison.Ordinal)
+            && dryMsg.Contains(SqlService.RerunDeclareVariableHint, StringComparison.Ordinal),
+            $"RemoteDryRunAsync appends the DECLARE-variable hint on Unrecognized name for a DECLARE script child: id={resultId} {dryCode} {dryMsg}");
     }
 
     static async Task ScriptParentRerunAsync(Action<bool, string> check)

@@ -34,6 +34,7 @@ internal static class MultiQueryBigQueryChecks
     public static async Task RunAsync(Action<bool, string> check)
     {
         ScannerChecks(check);
+        DeclareScannerChecks(check);
         using var rsa = RSA.Create(2048);
         var key = BigQueryCredentialChecks.Key(rsa.ExportPkcs8PrivateKeyPem());
         await DryRunAndLocationChecksAsync(check, key);
@@ -41,6 +42,7 @@ internal static class MultiQueryBigQueryChecks
         await TransactionAndPhase2ChecksAsync(check, key);
         await CommitCoreChecksAsync(check, key);
         await CrossEngineChecksAsync(check, key);
+        await CrossEngineDeclareRuntimeChecksAsync(check, key);
         await ResidenceAndRolledBackPreviewChecksAsync(check, key);
     }
 
@@ -164,6 +166,103 @@ internal static class MultiQueryBigQueryChecks
         // Line number reporting on blockers.
         var lineBlockers = GoogleSqlScanner.FindTransactionBlockers("SELECT 1;\n\nDROP TABLE ds.t;");
         check(lineBlockers.Count == 1 && lineBlockers[0].Line == 3, $"FindTransactionBlockers reports exact 1-based line number: {(lineBlockers.Count == 1 ? lineBlockers[0].Line : -1)}");
+    }
+
+    static void DeclareScannerChecks(Action<bool, string> check)
+    {
+        // Plain SELECT / WITH sets HasDeclarePrefix == false; DECLARE* + SELECT sets HasDeclarePrefix == true.
+        var plainSel = GoogleSqlScanner.InspectReadOnlySelect("SELECT 1;");
+        check(plainSel.Allowed && !plainSel.HasDeclarePrefix, $"InspectReadOnlySelect marks plain SELECT with HasDeclarePrefix=false: {plainSel}");
+        var declSel = GoogleSqlScanner.InspectReadOnlySelect("DECLARE target_store INT64 DEFAULT 10;\nSELECT target_store;");
+        check(declSel.Allowed && declSel.HasDeclarePrefix, $"InspectReadOnlySelect marks DECLARE + SELECT with HasDeclarePrefix=true: {declSel}");
+
+        // HasTopLevelDeclare helper.
+        check(GoogleSqlScanner.HasTopLevelDeclare("DECLARE x INT64 DEFAULT 1; SET x = 2; SELECT x;"),
+            "HasTopLevelDeclare detects DECLARE in multi-statement scripts including SET");
+        check(!GoogleSqlScanner.HasTopLevelDeclare("-- DECLARE x INT64;\nSELECT 'DECLARE y INT64;'"),
+            "HasTopLevelDeclare ignores DECLARE inside comments and strings");
+
+        // Allowed DECLARE* + SELECT / WITH forms, all GoogleSQL types, and rich DEFAULT expressions.
+        foreach (var (sql, label) in new (string, string)[]
+        {
+            ("DECLARE x INT64 DEFAULT 10; SELECT x", "single DECLARE + SELECT without trailing semicolon"),
+            ("DECLARE a INT64 DEFAULT 1; DECLARE b STRING DEFAULT 'hi'; SELECT a, b;", "multiple DECLAREs + SELECT"),
+            ("DECLARE x INT64 DEFAULT 1; WITH cte AS (SELECT x AS n) SELECT * FROM cte;", "DECLARE + WITH ... SELECT"),
+            ("DECLARE x INT64 DEFAULT 1; (SELECT x) UNION ALL (SELECT 2);", "DECLARE + parenthesized SELECT"),
+            ("DECLARE x INT64 DEFAULT 1; WITH cte AS (SELECT x AS n) (SELECT * FROM cte);", "DECLARE + WITH ... (SELECT)"),
+            ("DECLARE a, b INT64 DEFAULT 10; SELECT a, b;", "multi-var DECLARE with type and DEFAULT"),
+            ("DECLARE a, b DEFAULT 1; SELECT a, b;", "type-inferred multi-var DECLARE"),
+            ("DECLARE x INT64; SELECT x;", "nullable DECLARE without DEFAULT"),
+            ("DECLARE ok BOOLEAN DEFAULT TRUE; SELECT ok;", "BOOLEAN scalar alias"),
+            ("DECLARE s1 STRING(50); DECLARE s2 STRING COLLATE 'und:ci'; DECLARE s3 STRING(50) COLLATE 'und:ci'; SELECT s1;", "STRING(n) and COLLATE"),
+            ("DECLARE b1 BYTES(16); SELECT b1;", "BYTES(n)"),
+            ("DECLARE n1 NUMERIC(10, 0); DECLARE n2 NUMERIC(10, 2); DECLARE bn1 BIGNUMERIC(38, 0); DECLARE bn2 BIGNUMERIC(38, 9); DECLARE d1 DECIMAL(10, 0); DECLARE bd1 BIGDECIMAL(38, 0); SELECT n1;", "NUMERIC/DECIMAL/BIGNUMERIC/BIGDECIMAL with 0 and positive scale"),
+            ("DECLARE d DATE; DECLARE dt DATETIME; DECLARE tm TIME; DECLARE ts TIMESTAMP; DECLARE iv INTERVAL; DECLARE g GEOGRAPHY; DECLARE j JSON; SELECT d;", "all temporal/spatial/JSON scalar types"),
+            ("DECLARE r RANGE<DATE>; DECLARE a1 ARRAY<INT64>; DECLARE a2 ARRAY<STRING COLLATE 'und:ci'>; SELECT r;", "RANGE and ARRAY with COLLATE"),
+            ("DECLARE st0 STRUCT<>; DECLARE st1 STRUCT<a INT64, b STRUCT<c STRING>>; DECLARE st2 STRUCT<INT64, STRING>; DECLARE st3 STRUCT<STRING COLLATE 'und:ci'>; DECLARE st4 STRUCT<update INT64, delete STRING, `default` BOOL>; SELECT st0;", "STRUCT empty, nested >>, unnamed fields, COLLATE, and keyword/backtick field names"),
+            ("DECLARE a INT64 DEFAULT -1; DECLARE b FLOAT64 DEFAULT 1e5; DECLARE c STRING DEFAULT ''; DECLARE d BYTES DEFAULT b'abc'; SELECT a;", "unary minus, exponent, empty and bytes literals"),
+            ("DECLARE n NUMERIC DEFAULT NUMERIC '1.23'; DECLARE d DATE DEFAULT DATE '2026-01-01'; DECLARE iv INTERVAL DEFAULT INTERVAL 7 DAY; DECLARE j JSON DEFAULT JSON '{\"a\":1}'; SELECT n;", "typed literals and INTERVAL"),
+            ("DECLARE r RANGE<DATE> DEFAULT RANGE(DATE '2026-01-01', DATE '2026-02-01'); DECLARE arr ARRAY<INT64> DEFAULT ARRAY<INT64>[1, 2]; SELECT r;", "RANGE() and ARRAY<INT64>[...]"),
+            ("DECLARE cmp BOOL DEFAULT 1 < 2 AND 3 > 1 AND 1 <> 2; DECLARE cond INT64 DEFAULT IF(TRUE, 1, 2); SELECT cmp, cond;", "comparison operators and IF() scalar function in DEFAULT"),
+            ("DECLARE begin INT64 DEFAULT 1; DECLARE return INT64 DEFAULT 2; DECLARE drop INT64 DEFAULT 3; DECLARE c INT64 DEFAULT CASE WHEN begin > 0 THEN return ELSE drop END; SELECT c;", "non-reserved variable names in CASE expression"),
+            ("DECLARE begin STRING DEFAULT 'a'; DECLARE m BOOL DEFAULT 'x' LIKE begin ESCAPE begin; SELECT m;", "LIKE ... ESCAPE continuing keywords"),
+            ("DECLARE `default` INT64 DEFAULT 1; DECLARE v INT64 DEFAULT `default` + 1; SELECT v;", "backtick-quoted reserved variable name"),
+            ("DECLARE m INT64 DEFAULT (SELECT MAX(id) FROM ds.t); DECLARE w INT64 DEFAULT (WITH cte AS (SELECT 1 AS v) SELECT v FROM cte); DECLARE ids ARRAY<INT64> DEFAULT ARRAY(SELECT id FROM ds.t); SELECT m, w, ids;", "subquery, CTE subquery, and ARRAY(SELECT ...) DEFAULTs"),
+            ("DECLARE x STRING DEFAULT 'a; DELETE FROM t'; -- ; DROP TABLE t\nDECLARE y STRING DEFAULT r'\\'; DELETE'; DECLARE z STRING DEFAULT \"\"\"a; DELETE FROM t\"\"\"; SELECT x, y, z;", "semicolons and keywords inside comments, strings, raw and triple strings"),
+            ("DECLARE s STRUCT<a INT64> DEFAULT STRUCT(1 AS begin); DECLARE q INT64 DEFAULT (SELECT MAX(update) FROM ds.t); SELECT s, q;", "non-reserved aliases/columns inside depth > 0 parens")
+        })
+        {
+            var res = GoogleSqlScanner.InspectReadOnlySelect(sql);
+            check(res.Allowed && res.HasDeclarePrefix, $"InspectReadOnlySelect allows {label}: {res}");
+        }
+
+        // Rejected DECLARE / empty statement / smuggling / strict lexing forms.
+        var deepArray = string.Concat(Enumerable.Repeat("ARRAY<", 18)) + "INT64" + new string('>', 18);
+        foreach (var (sql, label) in new (string, string)[]
+        {
+            ("DECLARE x INT64 DEFAULT 1;", "DECLARE-only without SELECT"),
+            ("DECLARE x INT64 DEFAULT 1; DECLARE y INT64 DEFAULT 2;", "multiple DECLAREs without SELECT"),
+            ("SELECT 1; DECLARE x INT64 DEFAULT 1;", "SELECT followed by DECLARE"),
+            ("DECLARE x INT64 DEFAULT 1; SELECT x; SELECT 2;", "DECLARE + two SELECTs"),
+            ("; SELECT 1;", "leading empty statement"),
+            ("SELECT 1;;", "double trailing semicolon on SELECT"),
+            ("DECLARE x INT64 DEFAULT 1;; SELECT x;", "consecutive semicolons between statements"),
+            ("DECLARE x INT64 DEFAULT 1; SELECT x;;", "double trailing semicolon after DECLARE + SELECT"),
+            ("DECLARE x; SELECT 1", "DECLARE without type or DEFAULT"),
+            ("DECLARE x INT64 < 1 AND 2 > 0; SELECT 1", "trailing tokens after type"),
+            ("DECLARE x DELETE; SELECT 1", "non-type keyword after variable name"),
+            ("DECLARE x INT64 DELETE FROM t; SELECT 1", "statement smuggled after type"),
+            ("DECLARE x INT64 DEFAULT 1 DELETE FROM t; SELECT 1", "DELETE FROM smuggled after DEFAULT expr"),
+            ("DECLARE x INT64 DEFAULT (1) EXECUTE IMMEDIATE 'x'; SELECT 1", "EXECUTE IMMEDIATE smuggled after parenthesized DEFAULT expr"),
+            ("DECLARE x INT64 DEFAULT 1 CALL ds.p(); SELECT 1", "CALL smuggled after DEFAULT expr"),
+            ("DECLARE x INT64 DEFAULT SET y = 1; SELECT 1", "SET inside DEFAULT expr"),
+            ("DECLARE x INT64 DEFAULT IF TRUE THEN 1 END IF; SELECT 1", "IF statement inside DEFAULT expr"),
+            ("DECLARE x INT64 DEFAULT CREATE TABLE t (a INT64); SELECT 1", "CREATE inside DEFAULT expr"),
+            ("DECLARE x INT64 DEFAULT MERGE t USING s ON TRUE WHEN MATCHED THEN DELETE; SELECT 1", "MERGE inside DEFAULT expr"),
+            ("DECLARE x INT64 DEFAULT DELETE FROM t; SELECT 1", "DELETE FROM directly after DEFAULT"),
+            ("(DECLARE x INT64 DEFAULT 1); SELECT x", "parenthesized DECLARE"),
+            ("lbl: DECLARE x INT64 DEFAULT 1; SELECT x", "labeled DECLARE"),
+            ("DECLARE @x INT64 DEFAULT 1; SELECT 1", "parameter name in DECLARE"),
+            ("DECLARE @@x INT64 DEFAULT 1; SELECT 1", "system variable in DECLARE"),
+            ("DECLARE x STRING(0); SELECT 1", "zero length STRING(0)"),
+            ("DECLARE x NUMERIC(0, 0); SELECT 1", "zero precision NUMERIC(0, 0)"),
+            ($"DECLARE x {deepArray}; SELECT 1", "excessive type nesting (>16)"),
+            ("/* unclosed comment SELECT 1", "unclosed block comment"),
+            ("SELECT 'unclosed string", "unclosed single-quoted string"),
+            ("SELECT `unclosed_ident", "unclosed backtick identifier"),
+            ("SELECT '\\\n'; DELETE FROM ds.t;", "backslash-newline smuggling in single-quoted string"),
+            ("SELECT `\\\n`; DELETE FROM ds.t;", "backslash-newline smuggling in backtick identifier"),
+            ("SELECT ([1)]", "interleaved delimiters ([)]"),
+            ("SELECT (1", "unclosed '('"),
+            ("SELECT 1]", "unmatched ']'"),
+            ("SELECT (1; 2)", "semicolon inside parentheses"),
+            ("SELECT\u30001", "non-ASCII Unicode whitespace in SELECT"),
+            ("DECLARE\u3000x INT64 DEFAULT 1; SELECT x;", "non-ASCII Unicode whitespace in DECLARE")
+        })
+        {
+            var res = GoogleSqlScanner.InspectReadOnlySelect(sql);
+            check(!res.Allowed, $"InspectReadOnlySelect rejects {label}: got Allowed=true for `{sql}`");
+        }
     }
 
     static async Task DryRunAndLocationChecksAsync(Action<bool, string> check, JsonObject key)
@@ -738,6 +837,435 @@ internal static class MultiQueryBigQueryChecks
         var emuCross = new CrossEngineRunner(emuService, okSql);
         var res6 = await emuCross.ValidatePreflightAsync("SELECT 1", 1, "SELECT 1", 1, [emuTarget], CancellationToken.None);
         check(res6.Passed, $"CrossEngineRunner accepts faked emulator estimate when static allowlists pass: {res6}");
+    }
+
+    static async Task CrossEngineDeclareRuntimeChecksAsync(Action<bool, string> check, JsonObject key)
+    {
+        var okSql = new StubSqlValidator((_, _) => []);
+
+        // 1. CrossEngineRunner dry-run gates for DECLARE* + SELECT:
+        //    - DECLARE + SELECT with SCRIPT passes and returns IncompleteScript=true and ResolvedLocation=null when Automatic & no dataset
+        //    - DECLARE + SELECT with INSERT or null statementType is rejected with READ_ONLY_VIOLATION
+        //    - Positionless dry-run error falls back to normalizedStart (startLine=10 -> Line=10)
+        //    - Direct DryRunBigQueryTargetWithLocationAsync call enforces static legacy SQL + read-only checks
+        {
+            var bq = new BigQuerySessionChecks.Bq();
+            var fake = bq.Fake();
+            string? dryStmt = "SCRIPT";
+            string? dryErr = null;
+            int dryErrStatus = 400;
+            string dryErrReason = "invalidQuery";
+
+            fake.On("POST", BaseUrl + "/jobs", req =>
+            {
+                var body = JsonNode.Parse(req.Body!)!.AsObject();
+                if (body["configuration"]?["dryRun"]?.GetValue<bool>() == true)
+                {
+                    bq.DryRuns.Enqueue(body);
+                    if (dryErr is not null)
+                        return new(dryErrStatus, BigQuerySessionChecks.Bq.Error(dryErrStatus, dryErr, dryErrReason));
+                    var q = new JsonObject { ["totalBytesProcessed"] = "512" };
+                    if (dryStmt is not null) q["statementType"] = dryStmt;
+                    return new(200, new JsonObject
+                    {
+                        ["kind"] = "bigquery#job",
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["location"] = "US" },
+                        ["configuration"] = new JsonObject { ["dryRun"] = true, ["jobType"] = "QUERY" },
+                        ["statistics"] = new JsonObject { ["totalBytesProcessed"] = "512", ["query"] = q },
+                        ["status"] = new JsonObject { ["state"] = "DONE" }
+                    }.ToJsonString());
+                }
+                return bq.InsertReply(req);
+            });
+
+            using var service = NewService(fake);
+            var autoConnId = await ConnectGoogleAsync(service, key, location: null, dataset: null);
+            var budget = service.Results.BeginQuery(Guid.NewGuid().ToString());
+            using var events = new QueryEventSink(null);
+            var messages = new QueryMessages(events.Message);
+            var target = MakeContext("bq-decl", autoConnId, "crossEngineReadOnly", "DECLARE x INT64 DEFAULT 1; SELECT x;", budget, messages, events, startLine: 10);
+            var cross = new CrossEngineRunner(service, okSql);
+
+            // DECLARE + SELECT with SCRIPT passes, does NOT pin "US" location, returns IncompleteScript=true.
+            var (okOut, okLoc, okInc) = await cross.DryRunBigQueryTargetWithLocationAsync(target, target.Sql, 10, CancellationToken.None);
+            check(okOut.Passed && okLoc is null && okInc,
+                $"DECLARE + SELECT with SCRIPT dry-run passes with ResolvedLocation=null and IncompleteScript=true: out={okOut}, loc={okLoc ?? "<null>"}, inc={okInc}");
+
+            // DECLARE + SELECT with INSERT or null statementType is rejected.
+            dryStmt = "INSERT";
+            var (insOut, _, _) = await cross.DryRunBigQueryTargetWithLocationAsync(target, target.Sql, 10, CancellationToken.None);
+            dryStmt = null;
+            var (nullOut, _, _) = await cross.DryRunBigQueryTargetWithLocationAsync(target, target.Sql, 10, CancellationToken.None);
+            check(!insOut.Passed && insOut.Error?.Code == "READ_ONLY_VIOLATION"
+                && !nullOut.Passed && nullOut.Error?.Code == "READ_ONLY_VIOLATION",
+                $"DECLARE + SELECT rejects INSERT or null dryRun statementType: ins={insOut.Error?.Code}, null={nullOut.Error?.Code}");
+
+            // Plain SELECT with SCRIPT is STILL rejected.
+            dryStmt = "SCRIPT";
+            var (plainScriptOut, _, _) = await cross.DryRunBigQueryTargetWithLocationAsync(target, "SELECT 1", 10, CancellationToken.None);
+            check(!plainScriptOut.Passed && plainScriptOut.Error?.Code == "READ_ONLY_VIOLATION",
+                $"Plain SELECT still rejects SCRIPT dryRun statementType: {plainScriptOut.Error}");
+
+            // Positionless dry-run error falls back to normalizedStart (10).
+            dryErr = "Not found: Table varia-alpha:sales.missing_tbl was not found in location US";
+            dryErrStatus = 404;
+            dryErrReason = "notFound";
+            var (poslessOut, _, _) = await cross.DryRunBigQueryTargetWithLocationAsync(target, target.Sql, 10, CancellationToken.None);
+            dryErr = null;
+            check(!poslessOut.Passed && poslessOut.Error is { Code: "SQL_ERROR", Line: 10 },
+                $"Positionless dry-run error falls back to normalizedStart=10: {poslessOut.Error}");
+
+            // Direct call enforces legacy SQL and static read-only check before hitting HTTP.
+            var dryBefore = bq.DryRuns.Count;
+            var (legOut, _, _) = await cross.DryRunBigQueryTargetWithLocationAsync(target, "#legacySQL\nSELECT 1", 7, CancellationToken.None);
+            var (mutOut, _, _) = await cross.DryRunBigQueryTargetWithLocationAsync(target, "DECLARE x INT64 DEFAULT 1;\nDELETE FROM ds.t WHERE TRUE;", 7, CancellationToken.None);
+            check(!legOut.Passed && legOut.Error is { Code: "LEGACY_SQL", Line: 7 }
+                && !mutOut.Passed && mutOut.Error is { Code: "READ_ONLY_VIOLATION", Line: 8 }
+                && bq.DryRuns.Count == dryBefore,
+                $"Direct DryRunBigQueryTargetWithLocationAsync enforces legacy SQL and static allowlist with 0 HTTP calls: leg={legOut.Error}, mut={mutOut.Error}");
+        }
+
+        // 2. Deferred NoteIncompleteDryRun: never emitted in PreflightAsync; emitted in ExecutePhase1Async right before job submission
+        //    with updated copy ("Dry run stopped at the first DDL, DECLARE, or control statement...").
+        //    Plus EXPRESSION-child skipping: child 1 (EXPRESSION) is skipped, child 2 (STATEMENT) lands at statementSlot=0 with #Name
+        //    and merges with SQL Server in ResultCombiner (Combined 2/2).
+        {
+            var bq = new BigQuerySessionChecks.Bq();
+            var fake = bq.Fake();
+            string? realJobLocation = "UNSET";
+            string? parentJobId = null;
+
+            fake.On("POST", BaseUrl + "/jobs", req =>
+            {
+                var body = JsonNode.Parse(req.Body!)!.AsObject();
+                if (body["configuration"]?["dryRun"]?.GetValue<bool>() == true)
+                {
+                    return new(200, new JsonObject
+                    {
+                        ["kind"] = "bigquery#job",
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["location"] = "US" },
+                        ["configuration"] = new JsonObject { ["dryRun"] = true, ["jobType"] = "QUERY" },
+                        ["statistics"] = new JsonObject
+                        {
+                            ["totalBytesProcessed"] = "0",
+                            ["query"] = new JsonObject { ["statementType"] = "SCRIPT", ["totalBytesProcessed"] = "0" }
+                        },
+                        ["status"] = new JsonObject { ["state"] = "DONE" }
+                    }.ToJsonString());
+                }
+                parentJobId = body["jobReference"]?["jobId"]?.GetValue<string>() ?? "ce-parent";
+                realJobLocation = body["jobReference"]?["location"]?.GetValue<string>();
+                return new(200, new JsonObject
+                {
+                    ["kind"] = "bigquery#job",
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = parentJobId, ["location"] = "US" },
+                    ["status"] = new JsonObject { ["state"] = "DONE" },
+                    ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "SCRIPT" }, ["numChildJobs"] = "3" }
+                }.ToJsonString());
+            });
+            fake.On("GET", BaseUrl + "/jobs/[^/]+", req => new(200, new JsonObject
+            {
+                ["kind"] = "bigquery#job",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = req.Uri.Segments[^1].TrimEnd('/'), ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "SCRIPT", ["totalBytesProcessed"] = "128" }, ["numChildJobs"] = "3" }
+            }.ToJsonString()));
+            fake.On("GET", BaseUrl + "/jobs", _ => new(200, new JsonObject
+            {
+                ["kind"] = "bigquery#jobList",
+                ["jobs"] = new JsonArray(
+                    // Child 1: DECLARE x DEFAULT (SELECT 1) -> EXPRESSION child with StatementType=SELECT! Must be skipped!
+                    new JsonObject
+                    {
+                        ["id"] = "varia-alpha:US.child_expr_1",
+                        ["state"] = "DONE",
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "child_expr_1", ["location"] = "US" },
+                        ["status"] = new JsonObject { ["state"] = "DONE" },
+                        ["statistics"] = new JsonObject
+                        {
+                            ["creationTime"] = "1001",
+                            ["parentJobId"] = parentJobId,
+                            ["query"] = new JsonObject { ["statementType"] = "SELECT" },
+                            ["scriptStatistics"] = new JsonObject
+                            {
+                                ["evaluationKind"] = "EXPRESSION",
+                                ["stackFrames"] = new JsonArray(new JsonObject { ["startLine"] = 1, ["startColumn"] = 28 })
+                            }
+                        }
+                    },
+                    // Child 2: STATEMENT_TYPE_UNSPECIFIED / DECLARE child (must NOT false-fail runtime audit!)
+                    new JsonObject
+                    {
+                        ["id"] = "varia-alpha:US.child_decl_2",
+                        ["state"] = "DONE",
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "child_decl_2", ["location"] = "US" },
+                        ["status"] = new JsonObject { ["state"] = "DONE" },
+                        ["statistics"] = new JsonObject
+                        {
+                            ["creationTime"] = "1002",
+                            ["parentJobId"] = parentJobId,
+                            ["query"] = new JsonObject { ["statementType"] = "STATEMENT_TYPE_UNSPECIFIED" },
+                            ["scriptStatistics"] = new JsonObject { ["evaluationKind"] = "STATEMENT" }
+                        }
+                    },
+                    // Child 3: The actual user SELECT (must bind #Name="Sales" and occupy statementSlot == 0!)
+                    new JsonObject
+                    {
+                        ["id"] = "varia-alpha:US.child_sel_3",
+                        ["state"] = "DONE",
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "child_sel_3", ["location"] = "US" },
+                        ["status"] = new JsonObject { ["state"] = "DONE" },
+                        ["statistics"] = new JsonObject
+                        {
+                            ["creationTime"] = "1003",
+                            ["parentJobId"] = parentJobId,
+                            ["query"] = new JsonObject { ["statementType"] = "SELECT" },
+                            ["scriptStatistics"] = new JsonObject
+                            {
+                                ["evaluationKind"] = "STATEMENT",
+                                ["stackFrames"] = new JsonArray(new JsonObject { ["startLine"] = 3, ["startColumn"] = 1 })
+                            }
+                        }
+                    })
+            }.ToJsonString()));
+            fake.On("GET", BaseUrl + "/queries/[^/]+", req =>
+            {
+                var id = req.Uri.Segments[^1].TrimEnd('/');
+                if (id == "child_sel_3")
+                {
+                    return new(200, new JsonObject
+                    {
+                        ["kind"] = "bigquery#getQueryResultsResponse",
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = id, ["location"] = "US" },
+                        ["jobComplete"] = true,
+                        ["totalRows"] = "1",
+                        ["schema"] = new JsonObject
+                        {
+                            ["fields"] = new JsonArray(
+                                new JsonObject { ["name"] = "a", ["type"] = "INT64" },
+                                new JsonObject { ["name"] = "b", ["type"] = "STRING" })
+                        },
+                        ["rows"] = new JsonArray(new JsonObject
+                        {
+                            ["f"] = new JsonArray(new JsonObject { ["v"] = "42" }, new JsonObject { ["v"] = "bq-row" })
+                        })
+                    }.ToJsonString());
+                }
+                return new(200, "{\"kind\":\"bigquery#getQueryResultsResponse\",\"jobComplete\":true,\"totalRows\":\"0\"}");
+            });
+
+            using var service = NewService(fake);
+            var connId = await ConnectGoogleAsync(service, key, location: null, dataset: null);
+            var runner = new BigQueryMultiRunner(service);
+            var budget = service.Results.BeginQuery(Guid.NewGuid().ToString());
+            using var events = new QueryEventSink(null);
+            var messages = new QueryMessages(events.Message);
+            var sql = "DECLARE x INT64 DEFAULT (SELECT 1);\n-- #Name=\"Sales\"\nSELECT a, b FROM t";
+            var ctx = MakeContext("bq-expr", connId, "crossEngineReadOnly", sql, budget, messages, events, preflightDryRun: true);
+
+            var pre = await runner.PreflightAsync([ctx], CancellationToken.None);
+            var preNotes = messages.Snapshot();
+            check(pre.Count == 1 && pre[0].Passed && preNotes.Count == 0,
+                $"PreflightAsync defers NoteIncompleteDryRun (no info messages leaked on preflight): passed={pre[0].Passed}, msgs={preNotes.Count}");
+
+            var phase1 = await runner.ExecutePhase1Async(ctx, CancellationToken.None);
+            var postNotes = messages.Snapshot().Select(m => m.Text).ToArray();
+            var hasUpdatedIncompleteNote = postNotes.Any(t => t == "Dry run stopped at the first DDL, DECLARE, or control statement; the actual bytes processed may be higher.");
+            var bqSet = phase1.Result.ResultSets.SingleOrDefault();
+            check(phase1.Result.Outcome.Status == "succeeded" && realJobLocation is null && hasUpdatedIncompleteNote
+                && bqSet is { StatementSlot: 0, ResultName: "Sales", RowsAvailable: 1 },
+                $"ExecutePhase1Async emits deferred NoteIncompleteDryRun, keeps location null, skips EXPRESSION child, binds #Name and slot=0: status={phase1.Result.Outcome.Status}, loc={realJobLocation ?? "<null>"}, note={hasUpdatedIncompleteNote}, sets={phase1.Result.ResultSets.Count}, slot={bqSet?.StatementSlot}, name={bqSet?.ResultName}");
+
+            // Combine SQL Server slot 0 + BigQuery child 2 slot 0 via ResultCombiner -> Combined (2/2).
+            var sqlSet = service.Results.Open(budget, 9, 1, 1, "rows",
+                [new("a", "int", "text"), new("b", "nvarchar(20)", "text")],
+                [WireKind.Text, WireKind.Text],
+                name: "Sales", targetKey: "sql-1", targetLabel: "SQL 1", targetProvider: Providers.SqlServer, statementSlot: 0)!;
+            var builder = sqlSet.BeginRow()!;
+            builder.AppendText("7");
+            builder.AppendText("sql-row");
+            sqlSet.TryCommitRow(0);
+            sqlSet.Seal();
+            sqlSet.Complete();
+            var combined = await new ResultCombiner().CombineAsync(service.Results, budget, [sqlSet, bqSet!], 10, 1, 1, "Sales", false, CancellationToken.None);
+            check(combined.Buffer is { RowsAvailable: 2, StatementSlot: 0, ResultName: "Sales" },
+                $"ResultCombiner merges SQL Server + BigQuery DECLARE EXPRESSION-filtered child cleanly: rows={combined.Buffer?.RowsAvailable}, slot={combined.Buffer?.StatementSlot}");
+        }
+
+        // 3. Runtime defense-in-depth audit in crossEngineReadOnly:
+        //    Throws READ_ONLY_VIOLATION and cancels parent job on DML, DDL, forbidden statement type, or >1 non-EXPRESSION SELECT child.
+        foreach (var (caseName, childrenJson) in new (string, JsonArray)[]
+        {
+            ("DML numDmlAffectedRows >= 0", new JsonArray(new JsonObject
+            {
+                ["id"] = "varia-alpha:US.bad_dml",
+                ["state"] = "DONE",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "bad_dml", ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "DECLARE", ["numDmlAffectedRows"] = "1" } }
+            })),
+            ("DDL ddlOperationPerformed non-empty", new JsonArray(new JsonObject
+            {
+                ["id"] = "varia-alpha:US.bad_ddl",
+                ["state"] = "DONE",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "bad_ddl", ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "CREATE_TABLE", ["ddlOperationPerformed"] = "CREATE" } }
+            })),
+            ("Forbidden SET statementType", new JsonArray(new JsonObject
+            {
+                ["id"] = "varia-alpha:US.bad_set",
+                ["state"] = "DONE",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "bad_set", ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "SET" } }
+            })),
+            ("More than 1 non-EXPRESSION SELECT child", new JsonArray(
+                new JsonObject
+                {
+                    ["id"] = "varia-alpha:US.sel_a",
+                    ["state"] = "DONE",
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "sel_a", ["location"] = "US" },
+                    ["status"] = new JsonObject { ["state"] = "DONE" },
+                    ["statistics"] = new JsonObject { ["creationTime"] = "1001", ["query"] = new JsonObject { ["statementType"] = "SELECT" } }
+                },
+                new JsonObject
+                {
+                    ["id"] = "varia-alpha:US.sel_b",
+                    ["state"] = "DONE",
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "sel_b", ["location"] = "US" },
+                    ["status"] = new JsonObject { ["state"] = "DONE" },
+                    ["statistics"] = new JsonObject { ["creationTime"] = "1002", ["query"] = new JsonObject { ["statementType"] = "SELECT" } }
+                }))
+        })
+        {
+            var bq = new BigQuerySessionChecks.Bq();
+            var fake = bq.Fake();
+            var pollCount = 0;
+            var cancelSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            fake.On("POST", BaseUrl + "/jobs", req =>
+            {
+                var body = JsonNode.Parse(req.Body!)!.AsObject();
+                var id = body["jobReference"]?["jobId"]?.GetValue<string>() ?? "audit-parent";
+                return new(200, new JsonObject
+                {
+                    ["kind"] = "bigquery#job",
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = id, ["location"] = "US" },
+                    ["status"] = new JsonObject { ["state"] = "RUNNING" }
+                }.ToJsonString());
+            });
+            fake.On("GET", BaseUrl + "/queries/[^/]+", req =>
+            {
+                var id = req.Uri.Segments[^1].TrimEnd('/');
+                if (id == "sel_a")
+                {
+                    return new(200, new JsonObject
+                    {
+                        ["kind"] = "bigquery#getQueryResultsResponse",
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = id, ["location"] = "US" },
+                        ["jobComplete"] = true,
+                        ["totalRows"] = "1",
+                        ["schema"] = new JsonObject { ["fields"] = new JsonArray(new JsonObject { ["name"] = "a", ["type"] = "INT64" }) },
+                        ["rows"] = new JsonArray(new JsonObject { ["f"] = new JsonArray(new JsonObject { ["v"] = "1" }) })
+                    }.ToJsonString());
+                }
+                // First poll returns jobComplete=false so incremental ChildrenAsync runs while parent job is still RUNNING!
+                var complete = Interlocked.Increment(ref pollCount) > 1;
+                return new(200, $"{{\"kind\":\"bigquery#getQueryResultsResponse\",\"jobComplete\":{(complete ? "true" : "false")},\"totalRows\":\"0\"}}");
+            });
+            fake.On("GET", BaseUrl + "/jobs", req =>
+            {
+                var parentId = HttpUtility.ParseQueryString(req.Uri.Query)["parentJobId"] ?? "audit-parent";
+                var cloned = childrenJson.DeepClone().AsArray();
+                foreach (var node in cloned)
+                {
+                    if (node is JsonObject obj && obj["statistics"] is JsonObject stats)
+                        stats["parentJobId"] = parentId;
+                }
+                return new(200, new JsonObject
+                {
+                    ["kind"] = "bigquery#jobList",
+                    ["jobs"] = cloned
+                }.ToJsonString());
+            });
+            fake.On("POST", BaseUrl + "/jobs/[^/]+/cancel", _ =>
+            {
+                cancelSeen.TrySetResult();
+                return new(200, "{\"kind\":\"bigquery#jobCancelResponse\",\"job\":{\"status\":{\"state\":\"DONE\"}}}");
+            });
+            fake.On("GET", BaseUrl + "/jobs/[^/]+", req => new(200, new JsonObject
+            {
+                ["kind"] = "bigquery#job",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = req.Uri.Segments[^1].TrimEnd('/'), ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "SCRIPT" } }
+            }.ToJsonString()));
+
+            using var service = NewService(fake);
+            var connId = await ConnectGoogleAsync(service, key, location: "US", dataset: "sales");
+            var runner = new BigQueryMultiRunner(service);
+            var budget = service.Results.BeginQuery(Guid.NewGuid().ToString());
+            using var events = new QueryEventSink(null);
+            var messages = new QueryMessages(events.Message);
+            var ctx = MakeContext("bq-audit", connId, "crossEngineReadOnly", "DECLARE x INT64 DEFAULT 1; SELECT x;", budget, messages, events);
+            var res = await runner.ExecutePhase1Async(ctx, CancellationToken.None);
+            var cancelled = await Task.WhenAny(cancelSeen.Task, Task.Delay(5000)) == cancelSeen.Task;
+            check(res.Result.Outcome.Status == "failed" && res.Result.Outcome.Error?.Code == "READ_ONLY_VIOLATION" && cancelled,
+                $"Runtime audit catches {caseName} with READ_ONLY_VIOLATION and cancels parent job: status={res.Result.Outcome.Status}, code={res.Result.Outcome.Error?.Code}, cancelled={cancelled}");
+        }
+
+        // 4. Cancelled Cross-Engine run skips MarkBigQueryIndexWhenDone even when SQL mentions `t.load` / `t.call`,
+        //    whereas a genuine READ_ONLY_VIOLATION on an unsettled job still triggers MarkBigQueryIndexWhenDone.
+        {
+            var bq = new BigQuerySessionChecks.Bq();
+            var fake = bq.Fake();
+            using var cancelCts = new CancellationTokenSource();
+            var getJobWatchHits = 0;
+
+            fake.On("POST", BaseUrl + "/jobs", req =>
+            {
+                var body = JsonNode.Parse(req.Body!)!.AsObject();
+                var id = body["jobReference"]?["jobId"]?.GetValue<string>() ?? "ce-cancel";
+                return new(200, new JsonObject
+                {
+                    ["kind"] = "bigquery#job",
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = id, ["location"] = "US" },
+                    ["status"] = new JsonObject { ["state"] = "RUNNING" }
+                }.ToJsonString());
+            });
+            fake.On("GET", BaseUrl + "/queries/[^/]+", _ =>
+            {
+                cancelCts.Cancel();
+                return new(200, "{\"kind\":\"bigquery#getQueryResultsResponse\",\"jobComplete\":false}");
+            });
+            fake.On("POST", BaseUrl + "/jobs/[^/]+/cancel", _ => new(200, "{\"kind\":\"bigquery#jobCancelResponse\",\"job\":{\"status\":{\"state\":\"DONE\"}}}"));
+            fake.On("GET", BaseUrl + "/jobs/[^/]+", req =>
+            {
+                Interlocked.Increment(ref getJobWatchHits);
+                return new(200, new JsonObject
+                {
+                    ["kind"] = "bigquery#job",
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = req.Uri.Segments[^1].TrimEnd('/'), ["location"] = "US" },
+                    ["status"] = new JsonObject { ["state"] = "RUNNING" }
+                }.ToJsonString());
+            });
+
+            using var service = NewService(fake);
+            service.IndexMarkPoll = TimeSpan.FromMilliseconds(10);
+            var connId = await ConnectGoogleAsync(service, key, location: "US", dataset: "sales");
+            var runner = new BigQueryMultiRunner(service);
+            var budget = service.Results.BeginQuery(Guid.NewGuid().ToString());
+            using var events = new QueryEventSink(null);
+            var messages = new QueryMessages(events.Message);
+            var ctx = MakeContext("bq-ce-cancel", connId, "crossEngineReadOnly", "SELECT t.load, t.call FROM ds.t", budget, messages, events) with
+            {
+                IsUserCancelled = () => true,
+                IsTimedOut = () => false
+            };
+            var res = await runner.ExecutePhase1Async(ctx, cancelCts.Token);
+            check(res.Result.Outcome.Status == "cancelled" && service.IndexMarkWatches == 0 && Volatile.Read(ref getJobWatchHits) == 0,
+                $"Cancelled Cross-Engine run with load/call column names skips MarkBigQueryIndexWhenDone: status={res.Result.Outcome.Status}, watches={service.IndexMarkWatches}, gets={getJobWatchHits}");
+        }
     }
 
     static async Task ResidenceAndRolledBackPreviewChecksAsync(Action<bool, string> check, JsonObject key)
