@@ -1252,6 +1252,42 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// catalog (contained-database users), and is cleared with the connection's other pools on disconnect.</summary>
     SqlConnection IExplorerHost.Connection(string connectionId, string? database) => PoolConnection(connectionId, database, ExplorerPool);
     private const string ExplorerPool = " - Object Explorer", ScriptingPool = " - Scripting", SearchPool = " - Object Search";
+    /// <summary>The object index's pooled sessions' lifetime (Load Balance Timeout): a session that comes back to the pool older is
+    /// closed rather than kept.</summary>
+    internal const int SearchPoolLifetimeSeconds = 900;
+
+    /// <summary>Whether <paramref name="pooled"/> is the object index's pool for a connection whose own program name is
+    /// <paramref name="application"/> (that name with the index's suffix, exactly), in <paramref name="database"/> when one is given:
+    /// the pools <see cref="IObjectSearchHost.ClearSearchPools"/> clears, and no other.</summary>
+    internal static bool IsSearchPool(string pooled, string application, string? database)
+    {
+        var builder = new SqlConnectionStringBuilder(pooled);
+        return string.Equals(builder.ApplicationName, Program(application, SearchPool), StringComparison.Ordinal)
+            && (database is null || string.Equals(builder.InitialCatalog, database, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private long searchPoolClears;
+    /// <summary>How many times the index's pools of a connected server were cleared (the live checks read it).</summary>
+    internal long SearchPoolClears => Interlocked.Read(ref searchPoolClears);
+
+    /// <summary>Clears the connection's object index pools: a full build, an explicit refresh, or a fingerprint whose permissions
+    /// changed, then reads on sessions that sign in again, with the login's token as it is now. Busy sessions are discarded when they
+    /// return. With <paramref name="database"/> (Azure SQL Database's pools, one per database) only that database's. SqlClient pools
+    /// by connection string, so another connection of this backend with the same settings (the same login) shares the pool and
+    /// signs in again too.</summary>
+    void IObjectSearchHost.ClearSearchPools(string connectionId, string? database)
+    {
+        if (!pools.TryGetValue(connectionId, out var used) || !connections.TryGetValue(connectionId, out var text)) return;
+        var application = new SqlConnectionStringBuilder(text).ApplicationName;
+        Interlocked.Increment(ref searchPoolClears);
+        foreach (var pooled in used.Keys)
+        {
+            if (!IsSearchPool(pooled, application, database)) continue;
+            using var connection = new SqlConnection(pooled);
+            if (entraPools.TryGetValue(connectionId, out var authentication)) authentication.Configure(connection);
+            SqlConnection.ClearPool(connection);
+        }
+    }
 
     ServerProfile IObjectSearchHost.Profile(string connectionId) => Profile(connectionId);
     /// <summary>The object index's own pool, so its reads never wait behind (or hold) Object Explorer's, under its own program name.</summary>
@@ -1303,6 +1339,10 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         var builder = new SqlConnectionStringBuilder(connectionString) { Pooling = true, CommandTimeout = 30 };
         if (!reconnect) builder.ConnectRetryCount = 0;
         builder.ApplicationName = Program(builder.ApplicationName, suffix);
+        // A pooled session keeps the Windows or Entra groups it signed in with (its roles are read again as it enters another
+        // database, so not on Azure SQL Database, in master or in a contained user's own; grants are read as they are): the index's are closed when they come back to the pool past 15 minutes, so a group change reaches its reads
+        // soon after, or at once on an explicit refresh.
+        if (suffix == SearchPool) builder.LoadBalanceTimeout = SearchPoolLifetimeSeconds;
         // Server scope (no database) keeps the connection's own database, which a contained user signs in to, until an action
         // freed that database (critic A5).
         if ((database ?? ServerScopeDatabase(connectionId)) is { } catalog) builder.InitialCatalog = catalog;

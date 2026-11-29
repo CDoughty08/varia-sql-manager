@@ -61,7 +61,7 @@ internal static class SearchFreshnessLiveChecks
             await Check(database);
             check(outcomes.GetValueOrDefault(database) == "kept", "Refresh's check of an unchanged database keeps its read (" + outcomes.GetValueOrDefault(database) + ")");
 
-            service.Search.ReloadFingerprint = _ => "SELECT 1/0;";
+            service.Search.ReloadFingerprint = (_, _) => "SELECT 1/0;";
             try
             {
                 await Run("CREATE TABLE dbo." + marker + "_late (id int);", "create a table");

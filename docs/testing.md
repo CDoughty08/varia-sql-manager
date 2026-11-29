@@ -31,6 +31,9 @@ rules.
     worker threads; docs/ipc.md's "Worker threads measured".
   - `--result-work-bench [--rows N] [--runs N] [--only name,name]`: a pivot's Distinct Count, Compare Results and a
     column's distinct values past the coded limit, stage by stage, on synthetic results (4,000,000 rows by default).
+  - `--index-verify-bench <server> <database> [runs]`: the object index's fingerprint, listing and post-read check on one
+    database, Integrated authentication, read only (docs/object-search.md's Cost of the checks; a database of 300,000
+    objects, such as a marked `VariaScratch_bench300k`).
   - Prefix `DOTNET_PROCESSOR_COUNT=n` to simulate a machine with fewer cores.
 
 ## Parallel sessions and the machine lock
@@ -172,8 +175,9 @@ npm run test:smoke:wsl -- --all
   action scratch-database checks (actions in their own `VariaScratch_…_act`), the script goldens in
   `tests/fixtures/scripting/`, and lets live vitest files create and drop a uniquely named, marked `varia_scratch_…`
   database (`tests/explorer-live.test.ts`, for graph and temporal tables); without it those are skipped. With it, `VARIA_TEST_SEARCH_RELOAD_ONLY=1` makes
-  `--live-suite Explorer` run only the Search Objects reload and freshness checks (`SearchReloadLiveChecks`,
-  `SearchFreshnessLiveChecks`), on their own scratch databases.
+  `--live-suite Explorer` run only the Search Objects reload, freshness and fingerprint hardening checks
+  (`SearchReloadLiveChecks`, `SearchFreshnessLiveChecks`, `SearchHardeningLiveChecks`), on their own scratch databases. The hardening checks' containment step runs only where the
+  server has `contained database authentication` on; neither CI's container nor the session hook turns it on, so it is skipped there.
 - **Rewriting fixtures.** `VARIA_UPDATE_SCRIPT_GOLDENS=1` rewrites the goldens whose manifest source is `varia`;
   `VARIA_UPDATE_ORDINAL_CASING=1` (offline) rewrites `src/shared/ordinal-casing.ts` from the runtime's casing.
 - **Shared servers.** Run live suites one at a time where you can. Runs sharing a server tolerate each other's scratch
