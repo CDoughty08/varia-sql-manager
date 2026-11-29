@@ -6,8 +6,9 @@ namespace Varia.Backend.MultiQuery;
 
 /// <summary>Strict AST allowlist validator for T-SQL in Cross-Engine Read-Only mode. Parses every batch in a single
 /// <see cref="ResultNames.OnParseThreadAsync{T}"/> call, fails closed on oversize/deeply-nested/syntax-error/comment-only/GO-n
-/// scripts, requires top-level statements to be <see cref="SelectStatement"/> with <c>Into == null</c>, and rejects
-/// mutating or external-access fragments anywhere in the subtree.</summary>
+/// scripts, allows top-level <see cref="SelectStatement"/> (<c>Into == null</c>) and scalar
+/// <see cref="DeclareVariableStatement"/> (non-cursor) statements with at least one <see cref="SelectStatement"/> per batch,
+/// and rejects mutating or external-access fragments anywhere in the subtree.</summary>
 internal sealed class ReadOnlySqlValidator : IReadOnlySqlValidator
 {
     private static readonly Regex InvalidScriptLine = new(@"^Line (\d+):", RegexOptions.CultureInvariant);
@@ -116,28 +117,96 @@ internal sealed class ReadOnlySqlValidator : IReadOnlySqlValidator
                 continue;
             }
 
-            foreach (var statement in statements)
+            var batchSelectCount = 0;
+            for (var statementIndex = 0; statementIndex < statements.Count; statementIndex++)
             {
-                if (statement is not SelectStatement select)
+                var statement = statements[statementIndex];
+                switch (statement)
                 {
-                    var (line, col, endLine, endCol) = SpanOf(statement, firstLine);
-                    var keyword = LeadingKeywordOf(statement);
-                    violations.Add(new ReadOnlySqlViolation(
-                        line, col, endLine, endCol, keyword,
-                        $"Line {line.ToString(CultureInfo.InvariantCulture)}: Only read-only SELECT statements are allowed in cross-engine mode ({keyword} is blocked)."));
-                    continue;
-                }
+                    case SelectStatement select:
+                    {
+                        batchSelectCount++;
+                        if (statementIndex > 0 && select.WithCtesAndXmlNamespaces is not null && !HasPrecedingSemicolon(select.WithCtesAndXmlNamespaces))
+                        {
+                            var (line, col, endLine, endCol) = SpanOf(select.WithCtesAndXmlNamespaces, firstLine);
+                            violations.Add(new ReadOnlySqlViolation(
+                                line, col, endLine, endCol, "SYNTAX",
+                                $"Line {line.ToString(CultureInfo.InvariantCulture)}: WITH must be preceded by a semicolon (;) after the previous statement."));
+                        }
 
-                if (select.Into is not null)
-                {
-                    var (line, col, endLine, endCol) = SpanOf(select.Into, firstLine);
-                    violations.Add(new ReadOnlySqlViolation(
-                        line, col, endLine, endCol, "SELECT INTO",
-                        $"Line {line.ToString(CultureInfo.InvariantCulture)}: SELECT INTO is not allowed in cross-engine read-only mode."));
-                }
+                        if (select.Into is not null)
+                        {
+                            var (line, col, endLine, endCol) = SpanOf(select.Into, firstLine);
+                            violations.Add(new ReadOnlySqlViolation(
+                                line, col, endLine, endCol, "SELECT INTO",
+                                $"Line {line.ToString(CultureInfo.InvariantCulture)}: SELECT INTO is not allowed in cross-engine read-only mode."));
+                        }
 
-                var visitor = new SubtreeVisitor(firstLine, violations);
-                select.Accept(visitor);
+                        var visitor = new SubtreeVisitor(firstLine, violations);
+                        select.Accept(visitor);
+                        break;
+                    }
+                    case DeclareTableVariableStatement:
+                    {
+                        var (line, col, endLine, endCol) = SpanOf(statement, firstLine);
+                        violations.Add(new ReadOnlySqlViolation(
+                            line, col, endLine, endCol, "DECLARE TABLE",
+                            $"Line {line.ToString(CultureInfo.InvariantCulture)}: Table variable declarations (DECLARE ... TABLE) are not allowed in cross-engine read-only mode."));
+                        break;
+                    }
+                    case DeclareCursorStatement:
+                    {
+                        var (line, col, endLine, endCol) = SpanOf(statement, firstLine);
+                        violations.Add(new ReadOnlySqlViolation(
+                            line, col, endLine, endCol, "CURSOR",
+                            $"Line {line.ToString(CultureInfo.InvariantCulture)}: DECLARE ... CURSOR is not allowed in cross-engine read-only mode."));
+                        break;
+                    }
+                    case DeclareVariableStatement declare:
+                    {
+                        foreach (var element in declare.Declarations)
+                        {
+                            if (element.VariableName?.Value is not { Length: > 1 } varName
+                                || !varName.StartsWith('@')
+                                || varName.StartsWith("@@", StringComparison.Ordinal))
+                            {
+                                var (line, col, endLine, endCol) = SpanOf(element, firstLine);
+                                violations.Add(new ReadOnlySqlViolation(
+                                    line, col, endLine, endCol, "DECLARE",
+                                    $"Line {line.ToString(CultureInfo.InvariantCulture)}: DECLARE variable names must start with a single '@' in cross-engine read-only mode."));
+                            }
+
+                            if (element.DataType is SqlDataTypeReference { SqlDataTypeOption: SqlDataTypeOption.Cursor })
+                            {
+                                var (line, col, endLine, endCol) = SpanOf(element, firstLine);
+                                violations.Add(new ReadOnlySqlViolation(
+                                    line, col, endLine, endCol, "CURSOR",
+                                    $"Line {line.ToString(CultureInfo.InvariantCulture)}: DECLARE ... CURSOR is not allowed in cross-engine read-only mode."));
+                            }
+                        }
+
+                        var visitor = new SubtreeVisitor(firstLine, violations);
+                        declare.Accept(visitor);
+                        break;
+                    }
+                    default:
+                    {
+                        var (line, col, endLine, endCol) = SpanOf(statement, firstLine);
+                        var keyword = LeadingKeywordOf(statement);
+                        violations.Add(new ReadOnlySqlViolation(
+                            line, col, endLine, endCol, keyword,
+                            $"Line {line.ToString(CultureInfo.InvariantCulture)}: Only read-only SELECT statements (with optional scalar DECLARE statements) are allowed in cross-engine mode ({keyword} is blocked)."));
+                        break;
+                    }
+                }
+            }
+
+            if (statements.Count > 0 && batchSelectCount == 0)
+            {
+                var (line, col, endLine, endCol) = SpanOf(statements[0], firstLine);
+                violations.Add(new ReadOnlySqlViolation(
+                    line, col, endLine, endCol, "EMPTY",
+                    $"Line {line.ToString(CultureInfo.InvariantCulture)}: Batch contains no executable SELECT statements. Cross-engine read-only mode requires at least one SELECT statement in each batch."));
             }
         }
 
@@ -193,6 +262,21 @@ internal sealed class ReadOnlySqlValidator : IReadOnlySqlValidator
         }
 
         return (line, col, endLine, endCol);
+    }
+
+    private static bool HasPrecedingSemicolon(TSqlFragment fragment)
+    {
+        var tokens = fragment.ScriptTokenStream;
+        if (tokens is null || fragment.FirstTokenIndex <= 0 || fragment.FirstTokenIndex >= tokens.Count)
+            return false;
+        for (var i = fragment.FirstTokenIndex - 1; i >= 0; i--)
+        {
+            var tokenType = tokens[i].TokenType;
+            if (tokenType is TSqlTokenType.WhiteSpace or TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment)
+                continue;
+            return tokenType == TSqlTokenType.Semicolon;
+        }
+        return false;
     }
 
     private static string LeadingKeywordOf(TSqlStatement statement)
