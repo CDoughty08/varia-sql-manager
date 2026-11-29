@@ -257,7 +257,7 @@ Each unit's table (`ObjectTable`) is laid out by the tiers the saved index will 
   was read in, and an owner is always a Names entry.
 - The texts are in three ranges: those a Names entry or fact names, then those only Children names, then those only
   Definitions names. A text both lower tiers name, and no name does, is held once in each lower range, each slot with its
-  own pool reference, and charged as a text of its own would be. A table loaded from a saved file keeps its entries laid
+  own pool reference and a charged slot of its own (the pool holds the string once). A table loaded from a saved file keeps its entries laid
   out but its texts in the file's order (`TextsTiered`).
 - **BigQuery's facts** are one 64-byte slot per Names entry (`BigQueryFactSlot`, nothing the collector follows): created,
   rows, bytes and listed (-1 for none), one flags byte (detailed, whole, columns cut, stale, text left out, unconfirmed,

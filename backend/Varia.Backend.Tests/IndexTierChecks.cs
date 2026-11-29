@@ -119,7 +119,7 @@ internal static class IndexTierChecks
     }
 
     /// <summary>A text a column and a definition both name, and no Names entry, is held in the Children range and in the
-    /// Definitions range, each slot with its own reference and charged as a text of its own would be.</summary>
+    /// Definitions range, each slot with its own reference and charged a slot of its own (the pool holds the string once).</summary>
     private static async Task Duplicates(Action<bool, string> check)
     {
         const string text = "orders_total";
