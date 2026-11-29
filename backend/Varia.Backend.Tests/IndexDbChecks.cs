@@ -386,6 +386,15 @@ internal static class IndexDbChecks
             check(host.BeginShutdown() && host.Configure(folder.Path, new IndexDbOptions()) == IndexDbHostState.Off, "shutdown is idempotent, and nothing opens after it");
         }
 
+        // An open that fails (a new file that refuses WAL) settles the host's state and lets go of the lock.
+        using (var folder = new Folder())
+        {
+            using var host = new IndexDbHost(new IndexCounter()) { WalAnswer = _ => "delete" };
+            var state = host.Configure(folder.Path, new IndexDbOptions());
+            using var other = new IndexDbLock(folder.Path);
+            check(state == IndexDbHostState.Unavailable && host.Db is null && other.TryAcquire(), "a failed open leaves the host unavailable, not damaged, and lets go of the lock: " + state + ", " + host.Lock?.State + ", " + other.State);
+        }
+
         // While the retry's open is in flight, a configure neither opens the store a second time nor lets go of the lock.
         using (var folder = new Folder())
         {
@@ -553,8 +562,32 @@ internal static class IndexDbChecks
             var (refused, _) = await afterClear.NextGenerationAsync().WaitAsync(TimeSpan.FromSeconds(30));
             await gaveUp.Task.WaitAsync(TimeSpan.FromSeconds(30));
             check(!refused && lastDb.GivenUp && afterClear.Ceiling == long.MaxValue, "a reservation that fails gives the store up for the session and hands out no generation under it");
+            check(!(await afterClear.NextGenerationAsync()).Ok, "generations stay refused after the give-up");
         }
         finally { lastDb.Shutdown(); }
+
+        // A reservation that stays busy (a tool outside Varia holds the write lock) gives up after its bounded retries.
+        using var busyFolder = new Folder();
+        var busyCounter = new IndexCounter();
+        var (_, busyOpened) = OpenIn(busyFolder, busyCounter);
+        var busyDb = Must(busyOpened);
+        try
+        {
+            var gave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await busyDb.WriteAsync(IndexDbWork.Swap, writer => { SQLitePCL.raw.sqlite3_busy_timeout(writer.Connection.Handle!, 10); return true; });
+            using var outside = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = busyDb.Path, Mode = SqliteOpenMode.ReadWrite, Pooling = false }.ToString());
+            outside.Open();
+            Exec(outside, "BEGIN IMMEDIATE");
+            for (var at = 0; at < IndexCounter.Range; at++) busyCounter.Next();
+            var watch = Stopwatch.StartNew();
+            var (ok, _) = await busyCounter.NextGenerationAsync().WaitAsync(TimeSpan.FromSeconds(120));
+            // The handler is set only now, after the give-up (as T-1b may be, the writer starting inside Open): it still hears of it.
+            if (Until(() => busyDb.GivenUp, 60_000)) busyDb.GaveUp = () => gave.TrySetResult();
+            var gaveUp = await Task.WhenAny(gave.Task, Task.Delay(TimeSpan.FromSeconds(20))) == gave.Task;
+            Exec(outside, "ROLLBACK");
+            check(!ok && gaveUp && busyDb.GivenUp, "a reservation still busy after its bounded retries gives the store up, never retrying forever, and a handler set after hears of it (" + watch.ElapsedMilliseconds + " ms)");
+        }
+        finally { busyDb.Shutdown(); }
     }
 
     // ---- Readers ----
@@ -592,8 +625,8 @@ internal static class IndexDbChecks
             var afterOne = await db.ReadAsync(IndexDbPool.Interactive, Count);
             var afterTwo = await db.ReadAsync(IndexDbPool.Interactive, Count);
             check(afterOne == before + 1 && afterTwo == afterOne, "each slice is its own read transaction, so a later slice on any reader sees every earlier commit");
-            var expired = await db.ReadAsync(IndexDbPool.Scan, slice => { var watch = Stopwatch.StartNew(); while (!slice.Expired && watch.Elapsed < TimeSpan.FromSeconds(5)) Thread.SpinWait(1000); return watch.Elapsed; });
-            check(expired >= IndexDb.SliceBudget - TimeSpan.FromMilliseconds(20) && expired < TimeSpan.FromSeconds(5), "a slice reports its 100 ms budget spent, so a scan pages by key and ends it");
+            var expired = await db.ReadAsync(IndexDbPool.Scan, slice => { var watch = Stopwatch.StartNew(); while (!slice.Expired && watch.Elapsed < TimeSpan.FromSeconds(5)) Thread.SpinWait(1000); return slice.Elapsed; });
+            check(expired >= IndexDb.SliceBudget && expired < TimeSpan.FromSeconds(5), "a slice reports its 100 ms budget spent, so a scan pages by key and ends it");
             // Readers are query_only: a write through one fails, as a value.
             IndexDbException? readOnly = null;
             try { await db.ReadAsync(IndexDbPool.Interactive, slice => { using var command = slice.Command("DELETE FROM units"); return command.ExecuteNonQuery(); }); }
@@ -676,6 +709,24 @@ internal static class IndexDbChecks
 
     private static async Task Damage(Action<bool, string> check)
     {
+        // Damage met before T-1b sets its handler (the writer starts inside Open) is reported once one is set, off the
+        // failing thread.
+        using (var folder = new Folder())
+        {
+            var (_, made) = OpenIn(folder);
+            var db = Must(made);
+            try
+            {
+                try { await db.WriteAsync<bool>(IndexDbWork.Swap, _ => throw new IndexDbException(IndexDbFailure.Damaged, "damaged for the check")); } catch (IndexDbException) { }
+                var reported = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var writerThread = -1;
+                await db.WriteAsync(IndexDbWork.Swap, _ => writerThread = Environment.CurrentManagedThreadId);
+                db.Damaged = () => reported.TrySetResult(Environment.CurrentManagedThreadId);
+                var on = await Task.WhenAny(reported.Task, Task.Delay(TimeSpan.FromSeconds(20))) == reported.Task ? reported.Task.Result : -1;
+                check(on > 0 && on != writerThread, "damage met before a handler is set is reported once one is, on the thread pool");
+            }
+            finally { db.Shutdown(); }
+        }
         using (var folder = new Folder())
         {
             File.WriteAllBytes(folder.File("index-0.db"), [.. Enumerable.Range(0, 8192).Select(at => (byte)(at * 7))]);
@@ -802,7 +853,7 @@ internal static class IndexDbChecks
             try { await running.WaitAsync(TimeSpan.FromSeconds(10)); } catch (IndexDbException error) { failure = error; }
             var ran = watch.Elapsed;
             check(released && failure?.Failure == IndexDbFailure.Interrupted && !storeLock.Held
-                && (kind == IndexDbWork.Vacuum ? db.WriterInterrupted == "checkpoint or vacuum" : db.WriterInterrupted == "past the grace" && ran >= IndexDb.WriterGrace - TimeSpan.FromMilliseconds(50)),
+                && (kind == IndexDbWork.Vacuum ? db.WriterInterrupted == "checkpoint or vacuum" && ran < IndexDb.WriterGrace : db.WriterInterrupted == "past the grace" && ran >= IndexDb.WriterGrace - TimeSpan.FromMilliseconds(50)),
                 kind == IndexDbWork.Vacuum ? "a vacuum step is interrupted at once at shutdown (" + ran.TotalMilliseconds + " ms)" : "the writer's transaction gets its 250 ms grace, then is interrupted and rolls back (" + ran.TotalMilliseconds + " ms)");
             using var next = new IndexDbLock(folder.Path);
             next.TryAcquire();

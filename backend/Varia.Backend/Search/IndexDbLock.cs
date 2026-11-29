@@ -54,12 +54,16 @@ internal sealed class IndexDbLock : IDisposable
     private static TaskCompletionSource<bool> NewSettled() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>One try that never blocks: true when this backend now holds the lock (or already did).</summary>
-    public bool TryAcquire()
+    public bool TryAcquire() => Take(null);
+
+    // The retry's try counts only when it takes the lock itself, and not once it was stopped: a configure that took it
+    // meanwhile owns the open.
+    private bool Take(CancellationToken? retryToken)
     {
         lock (gate)
         {
-            if (disposed) return false;
-            if (state == IndexDbLockState.Held) return true;
+            if (disposed || retryToken is { IsCancellationRequested: true }) return false;
+            if (state == IndexDbLockState.Held) return retryToken is null;
             if (!IndexDbFiles.Plain(path))
             {
                 state = IndexDbLockState.Refused;
@@ -136,7 +140,7 @@ internal sealed class IndexDbLock : IDisposable
                 await Task.Delay(delay, token).ConfigureAwait(false);
                 var slow = delay == SlowRetry;
                 if (!slow) backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, MostBackoff.Ticks));
-                if (TryAcquire())
+                if (Take(token))
                 {
                     Acquired?.Invoke();
                     return;

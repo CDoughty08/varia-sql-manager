@@ -136,7 +136,8 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
                     Settle(IndexDbHostState.Open, made);
                 }
             }
-            else if (!stopped && !moved)
+            // Not the holder: the lock was let go before this open began (a stale retry); nothing about the store changed.
+            else if (!stopped && !moved && result.Problem != IndexDbOpenProblem.NotHolder)
                 Settle(result.Problem switch
                 {
                     IndexDbOpenProblem.Damaged => IndexDbHostState.Damaged,
@@ -149,11 +150,14 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
         }
         // Outside the gate: a shutdown can take up to its limit. It releases the lock last (or keeps it past the limit).
         var released = true;
-        if (closeDb is not null && !(released = closeDb.Shutdown()))
+        if (closeDb is not null)
+        {
+            released = closeDb.Shutdown();
             // Past its limit the closed store keeps its lock (its writer may still run): the next configure must not let go of it.
-            lock (gate) if (ReferenceEquals(storeLock, heldLock)) storeLock = null;
+            if (!released) lock (gate) { if (ReferenceEquals(storeLock, heldLock)) storeLock = null; }
+        }
         // The store is not this backend's to use: let go, so the next configure (or another process) tries again.
-        else if (openedDb is null) heldLock.Release();
+        else if (openedDb is null && result.Problem != IndexDbOpenProblem.NotHolder) heldLock.Release();
         if (stopped && released) heldLock.Dispose();
         done.Set();
         if (openedDb is not null) Opened?.Invoke(openedDb);
@@ -180,13 +184,18 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
     {
         IndexDbLock? heldLock;
         Task<IndexDb?> task;
+        bool inFlight;
         lock (gate)
         {
             if (db is not null) return db;
-            if (state != IndexDbHostState.Waiting || storeLock is null) return null;
+            if (storeLock is null) return null;
             heldLock = storeLock;
             task = opened.Task;
+            // An open in flight (a configure's own, or the retry's) settles soon: wait for it rather than go store-less.
+            inFlight = opening is not null;
+            if (!inFlight && state != IndexDbHostState.Waiting) return null;
         }
+        if (inFlight) return await Bounded(task, heldLock, token).ConfigureAwait(false);
         if (!await heldLock.WaitAsync(token).ConfigureAwait(false))
         {
             lock (gate)
@@ -197,7 +206,14 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
             return null;
         }
         // Held: the retry's Acquired opens the store (or Configure did); wait for that open to settle.
-        return await task.WaitAsync(token).ConfigureAwait(false);
+        return await Bounded(task, heldLock, token).ConfigureAwait(false);
+    }
+
+    // An open discarded for a folder change never settles this task: the wait stays within the lock's own limit.
+    private static async Task<IndexDb?> Bounded(Task<IndexDb?> task, IndexDbLock heldLock, CancellationToken token)
+    {
+        try { return await task.WaitAsync(heldLock.WaitLimit, token).ConfigureAwait(false); }
+        catch (TimeoutException) { return null; }
     }
 
     /// <summary>

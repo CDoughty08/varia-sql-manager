@@ -125,7 +125,8 @@ internal sealed class IndexDb : IDisposable
     private long pagesSinceCheckpoint, pagesSinceTruncate;
     private bool checkpointQueued;
     private long checkpoints, truncates;
-    private int damaged;
+    private int damaged, damageReported, gaveUpReported;
+    private volatile Action? damagedHandler, gaveUpHandler;
 
     /// <summary>The counter's reservation for this store, one delegate so the counter can tell which store is attached.</summary>
     private readonly Func<long, Task<bool>> reservation;
@@ -163,10 +164,13 @@ internal sealed class IndexDb : IDisposable
     internal IndexDbWork? CurrentKind { get { lock (writeGate) return current?.Kind; } }
     internal IEnumerable<(IndexDbPool Pool, SqliteConnection Connection)> ReaderConnections => readers.SelectMany(pool => pool.Select(reader => (reader.Pool, reader.Connection)));
 
-    /// <summary>Runs once, on the thread that met it, when a statement reports SQLITE_CORRUPT or SQLITE_NOTADB (T-1b replaces the file).</summary>
-    public Action? Damaged { get; set; }
-    /// <summary>Runs once when the store gives up for the session.</summary>
-    public Action? GaveUp { get; set; }
+    /// <summary>
+    /// Runs once, on the thread pool, when a statement reports SQLITE_CORRUPT or SQLITE_NOTADB (T-1b replaces the file). Damage met
+    /// before a handler is set (the writer starts inside <see cref="Open"/>) is reported when one is.
+    /// </summary>
+    public Action? Damaged { get => damagedHandler; set { damagedHandler = value; FlushDamage(); } }
+    /// <summary>Runs once when the store gives up for the session, or at once when set after it did.</summary>
+    public Action? GaveUp { get => gaveUpHandler; set { gaveUpHandler = value; FlushGaveUp(); } }
     /// <summary>Set before <see cref="Shutdown"/> to delete the file once every connection has closed (a Clear pending at exit).</summary>
     public bool DeleteOnClose { get; set; }
 
@@ -582,6 +586,7 @@ internal sealed class IndexDb : IDisposable
     // Between transactions, outside any slot lock, so a swap's commit never runs a checkpoint.
     private void RunCheckpoint(bool truncate)
     {
+        var done = false;
         lock (writeGate)
         {
             // The idle TRUNCATE was chosen before the gate was let go; a shutdown that began since must not wait for it.
@@ -594,7 +599,8 @@ internal sealed class IndexDb : IDisposable
             // error: it isn't counted, and the next one retries.
             using var command = Command(writer, truncate ? IndexDbSql.CheckpointTruncate : IndexDbSql.CheckpointPassive);
             using var rows = command.ExecuteReader();
-            if (rows.Read() && rows.GetInt64(0) == 0) Interlocked.Increment(ref truncate ? ref truncates : ref checkpoints);
+            done = rows.Read() && rows.GetInt64(0) == 0;
+            if (done) Interlocked.Increment(ref truncate ? ref truncates : ref checkpoints);
         }
         catch (SqliteException error)
         {
@@ -606,7 +612,8 @@ internal sealed class IndexDb : IDisposable
             lock (writeGate)
             {
                 current = null;
-                if (truncate) pagesSinceTruncate = 0;
+                // A TRUNCATE a reader blocked stays due for the next idle moment (it waited its busy timeout first).
+                if (truncate) { if (done) pagesSinceTruncate = 0; }
                 else { pagesSinceCheckpoint = 0; checkpointQueued = false; }
                 // A passive checkpoint can't reset the file while reader slices run; the idle TRUNCATE does.
                 Monitor.PulseAll(writeGate);
@@ -617,7 +624,19 @@ internal sealed class IndexDb : IDisposable
     private void ReportDamage()
     {
         // Off this thread: it is inside a slice or a writer item, and a handler that closes the store would wait on itself.
-        if (Interlocked.Exchange(ref damaged, 1) == 0 && Damaged is { } report) ThreadPool.QueueUserWorkItem(_ => report());
+        Interlocked.Exchange(ref damaged, 1);
+        FlushDamage();
+    }
+
+    private void FlushDamage()
+    {
+        if (Volatile.Read(ref damaged) == 1 && damagedHandler is { } report && Interlocked.Exchange(ref damageReported, 1) == 0)
+            ThreadPool.QueueUserWorkItem(_ => report());
+    }
+
+    private void FlushGaveUp()
+    {
+        if (GivenUp && gaveUpHandler is { } report && Interlocked.Exchange(ref gaveUpReported, 1) == 0) report();
     }
 
     private async Task<bool> ReserveAsync(long ceiling)
@@ -659,7 +678,7 @@ internal sealed class IndexDb : IDisposable
             givenUp = true;
         }
         counter.Detach(reservation, gaveUp: true);
-        GaveUp?.Invoke();
+        FlushGaveUp();
     }
 
     // ---- Readers ----
@@ -678,7 +697,8 @@ internal sealed class IndexDb : IDisposable
     internal sealed class IndexDbSlice(SqliteConnection connection, long started)
     {
         public SqliteCommand Command(string text) => IndexDb.Command(connection, text);
-        public bool Expired => Stopwatch.GetElapsedTime(started) >= SliceBudget;
+        public bool Expired => Elapsed >= SliceBudget;
+        internal TimeSpan Elapsed => Stopwatch.GetElapsedTime(started);
     }
 
     /// <summary>
@@ -814,7 +834,7 @@ internal sealed class IndexDb : IDisposable
             // 5. Only now, since Windows refuses the delete while any connection has the file open.
             // Lower numbers DeleteBelow could not remove go too, or one would be the highest left and reopen as the store. If
             // anything stays, an empty sidecar past this number makes the next open start a new file above them all.
-            if (DeleteOnClose && IndexDbFiles.DeleteBelow(Folder, Number + 1) > 0)
+            if (DeleteOnClose && DeleteForClear() > 0)
                 IndexDbFiles.CreateEmpty(System.IO.Path.Combine(Folder, IndexDbFiles.Database(Number + 1) + "-journal"));
             if (Left() < TimeSpan.Zero) return released = false;
             // 6. The lock last.
@@ -824,6 +844,13 @@ internal sealed class IndexDb : IDisposable
     }
 
     private static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
+
+    // A folder that can't be listed counts as a delete that failed: the marker still goes down and the lock is still let go.
+    private int DeleteForClear()
+    {
+        try { return IndexDbFiles.DeleteBelow(Folder, Number + 1); }
+        catch (Exception error) when (IndexDbFiles.IsIo(error)) { return 1; }
+    }
 
     private static void Interrupt(Reader reader)
     {
