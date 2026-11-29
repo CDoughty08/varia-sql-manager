@@ -849,6 +849,24 @@ internal static partial class IndexFileChecks
             check(world.Empty && liveWorld.Empty && exact.Empty, "the loads without children give everything back");
         }
 
+        // K21: the bytes kept beside a unit (a SQL Server read's listing, Extra) are held whatever the load keeps, so a load without
+        // children charges them too, once.
+        {
+            var source = new World();
+            var unit = await Database(source);
+            var extra = new byte[777];
+            var file = Save(unit, IndexUnitKind.Database, Sealed, extra);
+            var world = new World();
+            var loaded = Load(world, file, IndexUnitKind.Database, Sealed, children: false);
+            check(loaded.Value is { } held && loaded.Extra is { Length: 777 }
+                && held.Bytes == held.Table.Count * IndexMemory.RecordBytes + held.Pooled.Length * IndexMemory.SlotBytes + extra.Length
+                && world.Budget.Used == held.Bytes + held.Pooled.Sum(StringPool.Cost),
+                "a load without children charges the bytes kept beside it (a listing) with what it keeps, once");
+            if (loaded.Value is not null) world.Connection.Abandon(loaded.Value);
+            source.Connection.Abandon(unit);
+            check(world.Empty && source.Empty, "and gives them back with it");
+        }
+
         // A read kept after it failed part way (KeepPartial): every row still waiting for its parent was charged and then left
         // out, so its charge is far above its content. It is saved with the most a load believes, and loads.
         {

@@ -1751,7 +1751,7 @@ come with screenshots for the owner, and T-5 and T-6 update a mock first.
 
 | Lane | Scope | Depends on | State |
 | --- | --- | --- | --- |
-| G-1 | Freshness, store and charge fixes: K1–K5, K20, K21 | — | Proposed |
+| G-1 | Freshness, store and charge fixes: K1–K5, K20, K21 | — | Done |
 | G-2 | Fingerprint hardening: K6–K12, with live checks on 2025; K11's aggregates benched on the 300k database first, before their plumbing, and the fingerprint's cost with them, with lengths cut from whole reads past 1 s; K8's `SearchPool` lifetime, and its pools cleared on an explicit refresh | — | Proposed |
 | G-3 | Script marks: K13, including procedure calls and `sp_executesql` in other databases, and quoted names with dots or `]]` (K14 is closed on `main`) | — | Proposed |
 | G-4 | Live version matrix: K15 | G-2 | Proposed |

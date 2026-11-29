@@ -201,7 +201,9 @@ internal static class IndexStoreChecks
             ("a short key", new("encrypted", folder.Path, 2048, Convert.ToBase64String(Key[..31]))), ("a long key", new("encrypted", folder.Path, 2048, Convert.ToBase64String([.. Key, 1]))),
             ("a key that is not base64", new("encrypted", folder.Path, 2048, new string('!', IndexStoreLimits.KeyChars))),
             ("a limit below the least", new("encrypted", folder.Path, IndexStoreLimits.MinDiskMiB - 1, key)), ("a limit above the most", new("encrypted", folder.Path, IndexStoreLimits.MaxDiskMiB + 1, key)),
-            ("no limit", new("encrypted", folder.Path, null, key)), ("a negative limit", new("encrypted", folder.Path, -2048, key))
+            ("no limit", new("encrypted", folder.Path, null, key)), ("a negative limit", new("encrypted", folder.Path, -2048, key)),
+            ("a key reset with clear text", new("clearText", folder.Path, 2048, key, KeyReset: true)), ("a key reset with saving off", new("disabled", folder.Path, 2048, KeyReset: true)),
+            ("a key reset that says false", new("encrypted", folder.Path, 2048, key, KeyReset: false))
         };
         foreach (var (what, args) in hostile)
             check(Refused(() => store.Configure(args)) && store.Status is null && !Directory.Exists(folder.Path), "the store refuses " + what + " before it touches anything");
@@ -212,6 +214,27 @@ internal static class IndexStoreChecks
         if (!OperatingSystem.IsWindows())
             check(File.GetUnixFileMode(folder.Path) == (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute), "the store's folder is the user's alone");
         store.Dispose();
+
+        // K4: main made a new key because the old one could no longer be read. The store's status (the Memory panel) and
+        // every index's status (the index line) say the saved indexes were reset, while the store is encrypted.
+        using (var service = new ObjectSearchService(new FreshnessChecks.ProfileHost()))
+        {
+            var plain = service.Store.Configure(new("encrypted", folder.Path, 2048, key));
+            var changes = service.Store.Changes;
+            var reset = service.Store.Configure(new("encrypted", folder.Path, 2048, key, KeyReset: true));
+            // A connection with no index yet, one holding a SQL Server index, and one holding a BigQuery index: each status branch.
+            var (id, sql, bigQuery) = (Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), Guid.NewGuid().ToString());
+            service.Held(sql).Put(new DatabaseIndex("Sales", ObjectTable.Of([new IndexedObject("table", "dbo", "Orders", "")]), 0, 0, 0));
+            service.TrackBigQuery(bigQuery);
+            bool?[] Resets() => [service.IndexStatus(new(id)).Status.KeyReset, service.IndexStatus(new(id), bigQuery: true).Status.KeyReset,
+                service.IndexStatus(new(sql)).Status.KeyReset, service.IndexStatus(new(bigQuery), bigQuery: true).Status.KeyReset];
+            check(plain.KeyReset is null && reset.KeyReset == true && service.Store.Status?.KeyReset == true && service.Store.Changes > changes
+                && service.IndexStatus(new(sql)).Status.State == "ready" && service.IndexStatus(new(bigQuery), bigQuery: true).Status.Provider == Providers.BigQuery
+                && Resets().All(value => value == true),
+                "a key reset shows in the store's status, moves the memory report, and shows in every index's status, held or not, on either engine");
+            service.Store.Configure(new("disabled", folder.Path, 2048));
+            check(service.Store.Status?.KeyReset is null && Resets().All(value => value is null), "and says nothing once the store no longer saves under that key");
+        }
 
         // A folder that is not a directory of its own: nothing is saved there, and nothing in it is deleted.
         using var blocked = new Folder();
@@ -675,6 +698,26 @@ internal static class IndexStoreChecks
                 && !loaded.ContainsKey("Queued") && queuedDump.Length > 0,
                 "a disconnect during a save gives the index's memory back at once, finishes the write in progress whole, and withdraws the save still queued");
             foreach (var load in loaded.Values) if (load.Value is { } value) again.Connection.Abandon(value);
+        }
+        // K5: the shared set's save, queued when its last connection releases it, is withdrawn (ResourceCatalog.Dropped), so the
+        // queue never keeps alive a set the budget no longer counts; the service wires its catalog to its store.
+        {
+            using var folder = new Folder();
+            using var store = await Open(folder);
+            var world = Connected(store);
+            world.Catalog.Dropped = store.ReleasedResource;
+            using var held = new Held(store);
+            world.Connection.Put(await IndexFileChecks.Database(world, name: "Writing"));
+            held.WaitEntered();
+            world.Connection.PutResource(await world.Catalog.AcquireAsync(IndexFileChecks.ResourceKey, _ => IndexFileChecks.ResourceObjects(world)));
+            world.Connection.Dispose();
+            var freed = world.Budget.Used;
+            held.Release();
+            await store.Idle();
+            check(freed == 0 && store.Counts is { Saved: 1, Failed: 0 } && folder.Units.Length == 1 && store.LoadResource(IndexFileChecks.ResourceKey, long.MaxValue).Value is null,
+                "a shared set released by its last connection while its save is queued has that save withdrawn: nothing of it is written");
+            using var search = new ObjectSearchService(new BigQueryIndexChecks.UnusedHost());
+            check(search.Resources.Dropped == (Action<ResourceSet>)search.Store.ReleasedResource, "the service's catalog tells its store of each set it drops");
         }
         // A stop during a save leaves the earlier file, and no temporary file.
         {
@@ -1211,6 +1254,21 @@ internal static class IndexStoreChecks
             && wire.Contains("\"store\":{\"mode\":\"encrypted\",\"files\":0,\"bytes\":0,\"limitBytes\":2147483648}", StringComparison.Ordinal)
             && !wire.Contains(key, StringComparison.Ordinal) && !wire.Contains(IndexStoreLimits.FolderName, StringComparison.Ordinal),
             "once configured, the index's memory event carries the store's mode, files, bytes and limit, and neither the key nor the folder");
+        // K4 on the wire: main's keyReset is read as it sends it, and the memory event carries it as the renderer reads it.
+        string Wire()
+        {
+            service.ReportIndexMemory();
+            lock (events) return events.OfType<IndexMemoryEvent>().LastOrDefault() is { } last ? JsonSerializer.Serialize(last, json) : "";
+        }
+        var reset = await Code("explorer.indexStore.configure", $$"""{"mode":"encrypted","folder":{{folderJson}},"limitMiB":2048,"key":"{{key}}","keyReset":true}""");
+        var resetWire = Wire();
+        var refused = await Code("explorer.indexStore.configure", $$"""{"mode":"encrypted","folder":{{folderJson}},"limitMiB":2048,"key":"{{key}}","keyReset":false}""");
+        var plain = await Code("explorer.indexStore.configure", $$"""{"mode":"encrypted","folder":{{folderJson}},"limitMiB":2048,"key":"{{key}}"}""");
+        await service.Search.Store.Idle();
+        var plainWire = Wire();
+        check(reset is null && resetWire.Contains("\"limitBytes\":2147483648,\"keyReset\":true}", StringComparison.Ordinal) && refused == "INVALID_PARAMS"
+            && plain is null && plainWire.Contains("\"limitBytes\":2147483648}", StringComparison.Ordinal) && !plainWire.Contains("keyReset", StringComparison.Ordinal),
+            "a configure with keyReset is read through the dispatch and its memory event carries keyReset, one with false is refused, and a plain one drops it");
         var world = Connected(service.Search.Store);
         world.Connection.Put(await IndexFileChecks.Database(world));
         await service.Search.Store.Idle();
