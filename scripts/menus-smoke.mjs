@@ -649,13 +649,13 @@ try {
   await expect.poll(clipboard).toBe(savedPath)
   console.log('Menus checks: query tab menus close other queries, save, copy the path, and open the folder.')
 
-  // 9. A panel's ⋯ button opens its menu: the moves that replaced the "Move…" list, Float, Close, and Panel Tabs. A click
+  // 9. A panel's ⋯ button opens its menu: the moves that replaced the "Move…" list, Move into New Window, Close, and Panel Tabs. A click
   // opens it as a pointer menu (no item active, access keys not underlined); Enter opens it with its first item focused
   // and access keys shown, and Escape returns to the button. The button says whether its menu is open.
   const panelMenu = menu('Panel tab')
   await expect(outputButton).toHaveAttribute('aria-expanded', 'false')
   await outputButton.click()
-  await expect.poll(() => menuItemNames(panelMenu)).toEqual(['Dock Left', 'Dock Right', 'Dock Top', 'Dock Bottom', 'Tab with Object Explorer', 'Tab with Query Editor', 'Tab with Messages', 'Tab with Execution Plan', 'Float', 'Move into New Window', 'Close', 'Show Panel Tabs'])
+  await expect.poll(() => menuItemNames(panelMenu)).toEqual(['Dock Left', 'Dock Right', 'Dock Top', 'Dock Bottom', 'Tab with Object Explorer', 'Tab with Query Editor', 'Tab with Messages', 'Tab with Execution Plan', 'Move into New Window', 'Close', 'Show Panel Tabs'])
   await expect(outputButton).toHaveAttribute('aria-expanded', 'true')
   await expect(activeMenuItem(page)).toHaveCount(0)
   await expect(page.locator(part.menuLayer)).toHaveAttribute('data-mnemonics', 'hidden')
@@ -670,7 +670,7 @@ try {
   await page.keyboard.press('Escape')
   await expect(outputButton).toBeFocused()
   // Show Panel Tabs brings the dock tabs back, and stays on for the rest of the suite. Panel tab menus replace
-  // Dockview's: Float, then Dock, then Close, by mouse and keyboard. Dockview moves the tab as it lays out each change, so
+  // Dockview's: dock moves, tabbing, popout, then Close, by mouse and keyboard. Dockview moves the tab as it lays out each change, so
   // right-clicks on it keep Playwright's checks: one without them can land on the editor.
   await outputButton.click()
   await panelMenu.getByRole('menuitemcheckbox', { name: 'Show Panel Tabs', exact: true }).click()
@@ -678,7 +678,7 @@ try {
   await expect.poll(() => nativeItem('window.togglePanelTabs')).toMatchObject({ checked: true })
   const rightClickOutputTab = () => outputTab.click({ button: 'right' })
   await rightClickOutputTab()
-  await expect.poll(() => menuItemNames(panelMenu)).toEqual(['Dock Left', 'Dock Right', 'Dock Top', 'Dock Bottom', 'Tab with Object Explorer', 'Tab with Query Editor', 'Tab with Messages', 'Tab with Execution Plan', 'Float', 'Move into New Window', 'Close', 'Show Panel Tabs'])
+  await expect.poll(() => menuItemNames(panelMenu)).toEqual(['Dock Left', 'Dock Right', 'Dock Top', 'Dock Bottom', 'Tab with Object Explorer', 'Tab with Query Editor', 'Tab with Messages', 'Tab with Execution Plan', 'Move into New Window', 'Close', 'Show Panel Tabs'])
   // The tab's outline shows on every side, although the output tab has splitters above it and to its left.
   const outlineShows = async () => page.locator('.dv-tab[data-menu-target]').evaluate((tab, menuBox) => {
     const box = tab.getBoundingClientRect(), style = getComputedStyle(tab), inset = -parseFloat(style.outlineOffset) - parseFloat(style.outlineWidth) + 0.5
@@ -714,12 +714,11 @@ try {
   await expect(panelMenu).toHaveCount(0)
   await resizeTo(contentSize)
   await rightClickOutputTab()
-  await panelMenu.getByRole('menuitem', { name: 'Float', exact: true }).click()
-  await expect(page.locator('.dv-floating-titlebar')).toHaveCount(1)
+  await panelMenu.getByRole('menuitem', { name: 'Dock Right', exact: true }).click()
+  await expect(page.locator('.dv-groupview').filter({ has: outputTab }).locator('[data-pane-tab]')).toHaveCount(1)
   await rightClickOutputTab()
-  await expect.poll(() => menuItemNames(panelMenu)).toEqual(['Dock Left', 'Dock Right', 'Dock Top', 'Dock Bottom', 'Tab with Object Explorer', 'Tab with Query Editor', 'Tab with Messages', 'Tab with Execution Plan', 'Dock', 'Move into New Window', 'Close', 'Show Panel Tabs'])
-  await panelMenu.getByRole('menuitem', { name: 'Dock', exact: true }).click()
-  await expect(page.locator('.dv-floating-titlebar')).toHaveCount(0)
+  await panelMenu.getByRole('menuitem', { name: 'Tab with Messages', exact: true }).click()
+  await expect(page.locator('.dv-groupview').filter({ has: outputTab }).locator('[data-pane-tab]')).toHaveCount(3)
   await settle()
   const outputDockTab = page.locator('.dv-tab').filter({ has: outputTab })
   await outputDockTab.focus()
@@ -735,7 +734,7 @@ try {
   await expect(outputTab).toBeVisible()
   await settle()
   expect(await page.locator('.dv-context-menu').count()).toBe(0)
-  console.log('Menus checks: panel ⋯ buttons and panel tab menus move, float, dock, and close panels, and show the tabs; a panel tab is outlined on every side under its menu, also when the menu opens above it in a 1024x700 window.')
+  console.log('Menus checks: panel ⋯ buttons and panel tab menus move, tab, and close panels, and show the tabs; a panel tab is outlined on every side under its menu, also when the menu opens above it in a 1024x700 window.')
 
   // 10. Text fields in a dialog have their own menu above the dialog; the title-bar menus stay closed there.
   await choose('File', 'Connect to Server…')

@@ -785,21 +785,7 @@ internal sealed partial class SqlService
     /// </summary>
     private async Task<string?> TabLocationAsync(BigQueryTabSession? session, BigQueryConnection connection, string? dataset, CancellationToken token)
     {
-        string? datasetLocation = null;
-        if (connection.Options.Location is null && dataset is not null && dataset != connection.Options.Dataset && !bigQuery.Environment.Emulator
-            && !connection.DatasetLocations.TryGetValue(dataset, out datasetLocation))
-        {
-            try
-            {
-                using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-                limit.CancelAfter(TimeSpan.FromSeconds(10));
-                var found = await bigQuery.MetadataAsync(connection, BqMethod.DatasetsGet, t => connection.Client.Service.Datasets.Get(connection.Options.Project, dataset).ExecuteAsync(t), limit.Token);
-                datasetLocation = KnownLocation(found.Location);
-                connection.DatasetLocations[dataset] = datasetLocation;
-            }
-            // The query's own failure says more than this lookup's (a missing dataset, a refused permission).
-            catch (Exception) when (!token.IsCancellationRequested) { datasetLocation = null; }
-        }
+        var datasetLocation = await bigQuery.ResolveDatasetLocationAsync(connection, dataset, token);
         if (session?.Id is not null && session.Location is { } sessionLocation)
         {
             if (datasetLocation is not null && !string.Equals(datasetLocation, sessionLocation, StringComparison.OrdinalIgnoreCase))

@@ -58,7 +58,9 @@ internal sealed record LoadedUnit(string Name, string? Dataset, ObjectTable Tabl
 ///           definition[n] | u32 modified[n]
 /// dates:    i32 n, each i32 entry | i64 ticks and kind
 /// details:  i32 types, typed, keys, key columns | ObjectDetails' arrays in its order
-/// facts:    (BigQuery) i32 n, each i32 entry | i64 created | u16 flags | its optional values; then descriptions and shard groups
+/// facts:    (BigQuery) i32 n (the Names entries), each u8 flags | i64 created, rows, bytes, listed | u64 digest | i64 detail fetch |
+///           i32 partitioning, clustering, signature (text ids, -1 for none); then i32 n, each i32 entry | text description (a
+///           table's or a column's); then i32 n, each i32 entry | text prefix | i32 count | text first | text last
 /// strings:  each, in id order: u8 use | i32 chars | UTF-16
 /// long:     each long definition, in id order: u8 use | i32 chars | i32 bytes | i32 frame bytes | the frame | padding up to
 ///           a sixty-fourth of its bytes; all in stored blocks (a load refuses a compressed block here)
@@ -86,8 +88,6 @@ internal static class IndexFileUnit
 {
     private const ushort ChildrenLeftOutFlag = 1, DefinitionsLeftOutFlag = 2, DetailedFlag = 4, FailedPartFlag = 8, CaseKnownFlag = 16, CaseSensitiveFlag = 32, DottedIFlag = 64,
         FactsFlag = 128, DatasetFlag = 256, UnitFlags = 511;
-    private const ushort FactDetailed = 1, FactWhole = 2, FactColumnsCut = 4, FactRows = 8, FactBytes = 16, FactListed = 32, FactPartitioning = 64, FactClustering = 128,
-        FactSignature = 256, FactStale = 512, FactTextLeftOut = 1024, FactDescription = 2048, FactFlags = 4095;
     private const byte EntryFlags = ObjectTable.SystemFlag | ObjectTable.CutFlag | ObjectTable.ChildFlag;
     private const byte OwnUses = (byte)(TextUse.Name | TextUse.Definition), Uses5 = 31;
     /// <summary>What a read's charge may exceed its content's by: rows it charged and then left out (a child whose parent the
@@ -100,7 +100,7 @@ internal static class IndexFileUnit
 
     /// <summary>Whether a read without children leaves a child of this kind out: the result sets <see cref="ObjectSearchSql.Batch"/>
     /// drops with them, and a BigQuery table's columns.</summary>
-    public static bool DetailChild(string kind) => kind is "column" or "index" or "statistic" or "parameter" or "bqColumn";
+    public static bool DetailChild(string kind) => IndexTiers.DetailChild(kind);
 
     private static IndexFileRefused Corrupt() => IndexFileContainer.Refused(IndexFileProblem.Corrupt);
     private static IndexFileRefused Budget() => IndexFileContainer.Refused(IndexFileProblem.Budget);
@@ -150,14 +150,19 @@ internal static class IndexFileUnit
     /// <summary>Every entry's references are in range and of the right form: a name and a schema are strings, a definition any
     /// text held (none at all in a unit read without definitions); only a definition is cut; a child's parent is not a child and
     /// has a schema; the table a history table is shown below has one too and is itself shown below none, so no walk from an
-    /// entry to its owner goes further than two steps; and a BigQuery dataset's children are its columns.</summary>
+    /// entry to its owner goes further than two steps; a BigQuery dataset's children are its columns; and the entries are laid out by
+    /// tier (<see cref="IndexTiers"/>): every Names entry before the first detail child.</summary>
     public static void CheckEntries<TForms>(ReadOnlySpan<ObjectEntry> entries, TForms forms, int shapeCount, bool[] detailShape, bool dataset, bool definitions)
         where TForms : struct, ITextForms
     {
+        var children = false;
         for (var at = 0; at < entries.Length; at++)
         {
             ref readonly var entry = ref entries[at];
             if ((entry.Flags & ~EntryFlags) != 0 || entry.Shape >= shapeCount) throw Corrupt();
+            var detail = (entry.Flags & ObjectTable.ChildFlag) != 0 && detailShape[entry.Shape];
+            if (children && !detail) throw Corrupt();
+            children |= detail;
             if (forms.Form(entry.Name) != ITextForms.String) throw Corrupt();
             if (entry.Schema != -1 && forms.Form(entry.Schema) != ITextForms.String) throw Corrupt();
             if (entry.Definition != -1 && (!definitions || forms.Form(entry.Definition) == ITextForms.None)) throw Corrupt();
@@ -214,10 +219,11 @@ internal static class IndexFileUnit
         }
     }
 
-    /// <summary>Each text's use, from the entries and the details that name it (which <see cref="CheckEntries"/> and
-    /// <see cref="CheckDetails"/> have passed), in the order a read names them: entry by entry, its name and schema, its
-    /// definition, then its type.</summary>
-    private static byte[] Uses(ReadOnlySpan<ObjectEntry> entries, bool[] detailShape, ObjectDetails.Parts? details, int texts)
+    /// <summary>Each text's use, from the entries, the details and the facts that name it (which <see cref="CheckEntries"/> and
+    /// <see cref="CheckDetails"/> have passed), in the order a read names them: each Names entry's name and schema, its facts'
+    /// texts, its definition and its type, then the same of each of its detail children in turn (a BigQuery read names a table's
+    /// columns right after the table, where the table holds them after every Names entry); then the types no entry is typed by.</summary>
+    private static byte[] Uses(ReadOnlySpan<ObjectEntry> entries, bool[] detailShape, ObjectDetails.Parts? details, int texts, BigQueryFactSlot[] facts)
     {
         var uses = new byte[texts];
         void Name(int id, bool detail)
@@ -235,15 +241,31 @@ internal static class IndexFileUnit
             uses[details!.TypeName[type]] |= (byte)TextUse.ChildName;
             if (details.TypeSchema[type] >= 0) uses[details.TypeSchema[type]] |= (byte)TextUse.ChildName;
         }
-        var typed = 0;
-        for (var at = 0; at < entries.Length; at++)
+        void Visit(ReadOnlySpan<ObjectEntry> entries, int at)
         {
             ref readonly var entry = ref entries[at];
             var detail = (entry.Flags & ObjectTable.ChildFlag) != 0 && detailShape[entry.Shape];
             Name(entry.Name, detail);
             if (entry.Schema >= 0) Name(entry.Schema, detail);
+            if (at < facts.Length && facts[at].Has(BigQueryFactFlags.Present))
+                foreach (var id in (ReadOnlySpan<int>)[facts[at].Partitioning, facts[at].Clustering, facts[at].Signature])
+                    if (id >= 0) Name(id, detail: false);
             if (entry.Definition >= 0) uses[entry.Definition] |= (byte)(detail ? TextUse.ChildDefinition : TextUse.Definition);
-            for (; details is not null && typed < details.TypedAt.Length && details.TypedAt[typed] <= at; typed++) Type(details.TypedType[typed]);
+            if (details is not null && Array.BinarySearch(details.TypedAt, at) is var typed and >= 0) Type(details.TypedType[typed]);
+        }
+        var names = 0;
+        while (names < entries.Length && !((entries[names].Flags & ObjectTable.ChildFlag) != 0 && detailShape[entries[names].Shape])) names++;
+        // The detail children by owner, each owner's in table order.
+        var first = new int[names + 1];
+        for (var at = names; at < entries.Length; at++) first[entries[at].Owner + 1]++;
+        for (var owner = 0; owner < names; owner++) first[owner + 1] += first[owner];
+        var byOwner = new int[entries.Length - names];
+        var next = first[..^1];
+        for (var at = names; at < entries.Length; at++) byOwner[next[entries[at].Owner]++] = at;
+        for (var at = 0; at < names; at++)
+        {
+            Visit(entries, at);
+            for (var child = first[at]; child < first[at + 1]; child++) Visit(entries, byOwner[child]);
         }
         // The types no entry is typed by (a SQL Server read lists every type of the database).
         for (var type = 0; details is not null && type < details.TypeName.Length; type++) Type(type);
@@ -263,10 +285,17 @@ internal static class IndexFileUnit
 
     /// <summary>What a read sets together: details carried from another generation, or whose text was left out for memory, are
     /// an object's whose details were read and are not whole; and a read without definitions leaves no text out for memory.</summary>
-    private static bool FactFits(in BigQueryObjectFacts fact, bool definitionsLeftOut) =>
-        !(fact.Stale || fact.TextLeftOut) || fact.Detailed && !fact.Whole && !(fact.TextLeftOut && definitionsLeftOut);
+    /// A slot that is not an object's holds nothing (<see cref="BigQueryFactSlot.Empty"/>).
+    private static bool FactFits(in BigQueryFactSlot fact, bool definitionsLeftOut) =>
+        !fact.Has(BigQueryFactFlags.Present) ? fact.Equals(BigQueryFactSlot.Empty)
+        : fact.Rows >= -1 && fact.Bytes >= -1 && fact.Listed >= -1 && fact.Partitioning >= -1 && fact.Clustering >= -1 && fact.Signature >= -1
+            && (!(fact.Has(BigQueryFactFlags.Stale) || fact.Has(BigQueryFactFlags.TextLeftOut))
+                || fact.Has(BigQueryFactFlags.Detailed) && !fact.Has(BigQueryFactFlags.Whole) && !(fact.Has(BigQueryFactFlags.TextLeftOut) && definitionsLeftOut));
+    /// <summary>Whether a description may be held at <paramref name="at"/>: a detail child's (a column's), or an object's (a
+    /// table's, held with its columns in the Children tier).</summary>
+    private static bool Describable(in ObjectEntry entry, int at, bool[] detailShape, ReadOnlySpan<BigQueryFactSlot> facts) =>
+        (entry.Flags & ObjectTable.ChildFlag) != 0 ? detailShape[entry.Shape] : at < facts.Length && facts[at].Has(BigQueryFactFlags.Present);
 
-    private static long FactBytesOf(in BigQueryObjectFacts fact) => BigQueryFacts.ObjectBytes + StringBytes(fact.Signature) + StringBytes(fact.Partitioning) + StringBytes(fact.Clustering) + StringBytes(fact.Description);
     private static long ShardBytesOf(Varia.Backend.BigQueryShardsDto group) => BigQueryFacts.ShardBytes + StringBytes(group.Prefix) + StringBytes(group.First) + StringBytes(group.Last);
     private static long DescriptionBytesOf(string description) => BigQueryFacts.DescriptionBytes + IndexMemory.StringBytes(description.Length);
     private static long StringBytes(string? value) => value is null ? 0 : IndexMemory.StringBytes(value.Length);
@@ -278,7 +307,7 @@ internal static class IndexFileUnit
     /// <param name="Order">The table's text for each id of the file, and <paramref name="Uses"/> its use.</param>
     /// <param name="Charge">The charge the header states: the unit's, kept within what a load believes.</param>
     internal sealed record Plan(int[] TextIds, int[] Order, byte[] Uses, int OwnStrings, int Strings, int OwnLong, long Charge, ObjectShapes.Shape[] Shapes, ushort[] ShapeIds,
-        int DetailEntries, ObjectDetails.Parts? Details, KeyValuePair<int, DateTime>[] Dates, KeyValuePair<int, BigQueryObjectFacts>[] Facts, KeyValuePair<int, string>[] Descriptions,
+        int DetailEntries, ObjectDetails.Parts? Details, KeyValuePair<int, DateTime>[] Dates, BigQueryFactSlot[] Facts, KeyValuePair<int, string>[] Descriptions,
         KeyValuePair<int, Varia.Backend.BigQueryShardsDto>[] Shards);
 
     /// <summary>Checks <paramref name="unit"/> against the format's limits and rules: refused as Limits or Unsupported, so that
@@ -326,10 +355,24 @@ internal static class IndexFileUnit
             var detailEntries = 0;
             foreach (ref readonly var entry in entries)
                 if ((entry.Flags & ObjectTable.ChildFlag) != 0 && detailShape[entry.Shape]) detailEntries++;
+            // BigQuery's facts: a slot for each Names entry, an object's only at an entry that is not a child, naming strings.
+            static bool Long(string? value) => value is { Length: > IndexFileLimits.FactChars };
+            var facts = unit.Facts?.Slots.ToArray() ?? [];
+            if (dataset && facts.Length != entries.Length - detailEntries) throw Corrupt();
+            for (var at = 0; at < facts.Length; at++)
+            {
+                ref readonly var fact = ref facts[at];
+                if (!FactFits(fact, unit.DefinitionsLeftOut) || fact.Has(BigQueryFactFlags.Present) && (entries[at].Flags & ObjectTable.ChildFlag) != 0) throw Corrupt();
+                foreach (var id in (ReadOnlySpan<int>)[fact.Partitioning, fact.Clustering, fact.Signature])
+                {
+                    if (id != -1 && forms.Form(id) != ITextForms.String) throw Corrupt();
+                    if (id != -1 && Long((string)texts[id]!)) throw Limits();
+                }
+            }
 
             // The file's text ids: the strings a read without children keeps, the other strings, the long definitions it
             // keeps, the others; each group in the table's order. A text the table gave back names nothing and is not written.
-            var uses = Uses(entries, detailShape, details, texts.Count);
+            var uses = Uses(entries, detailShape, details, texts.Count, facts);
             var textIds = new int[texts.Count];
             Span<int> groups = stackalloc int[4];
             int Group(int id) => texts[id] is string ? (uses[id] & OwnUses) != 0 ? 0 : 1 : (uses[id] & (byte)TextUse.Definition) != 0 ? 2 : 3;
@@ -358,20 +401,13 @@ internal static class IndexFileUnit
             if (elsewhere != dates.Length) throw Corrupt();
             foreach (var (at, _) in dates)
                 if ((uint)at >= (uint)entries.Length || entries[at].Modified != uint.MaxValue) throw Corrupt();
-            var facts = unit.Facts?.Objects.OrderBy(pair => pair.Key).ToArray() ?? [];
             var descriptions = unit.Facts?.Descriptions.OrderBy(pair => pair.Key).ToArray() ?? [];
             var shards = unit.Facts?.ShardGroups.OrderBy(pair => pair.Key).ToArray() ?? [];
             // A unit read without its children holds none of what a load without children leaves out.
             if (unit.ChildrenLeftOut && (detailEntries != 0 || details is not null || descriptions.Length != 0)) throw Corrupt();
-            static bool Long(string? value) => value is { Length: > IndexFileLimits.FactChars };
-            foreach (var (at, fact) in facts)
-            {
-                if ((uint)at >= (uint)entries.Length || (entries[at].Flags & ObjectTable.ChildFlag) != 0 || !FactFits(fact, unit.DefinitionsLeftOut)) throw Corrupt();
-                if (Long(fact.Signature) || Long(fact.Partitioning) || Long(fact.Clustering) || Long(fact.Description)) throw Limits();
-            }
             foreach (var (at, description) in descriptions)
             {
-                if ((uint)at >= (uint)entries.Length || (entries[at].Flags & ObjectTable.ChildFlag) == 0 || !detailShape[entries[at].Shape]) throw Corrupt();
+                if ((uint)at >= (uint)entries.Length || !Describable(entries[at], at, detailShape, facts)) throw Corrupt();
                 if (Long(description)) throw Limits();
             }
             foreach (var (at, group) in shards)
@@ -384,7 +420,7 @@ internal static class IndexFileUnit
             // What the content costs, as a load will work it out. A read's charge is that and what it charged for rows it then
             // left out: a charge below its content is no read's, and one far above it (a read that failed part way, with most
             // of its rows still waiting for their parent) is stated as the most a load believes.
-            var whole = entries.Length * IndexMemory.RecordBytes + order.Length * IndexMemory.SlotBytes + (table.Details?.Bytes ?? 0) + facts.Sum(pair => FactBytesOf(pair.Value))
+            var whole = entries.Length * IndexMemory.RecordBytes + order.Length * IndexMemory.SlotBytes + (table.Details?.Bytes ?? 0) + (dataset ? BigQueryFacts.Bytes(facts.Length) : 0)
                 + descriptions.Sum(pair => DescriptionBytesOf(pair.Value)) + shards.Sum(pair => ShardBytesOf(pair.Value));
             if (resource ? unit.Bytes != entries.Length * IndexMemory.RecordBytes + (table.Details?.Bytes ?? 0) : unit.Bytes < whole) throw Corrupt();
             var charge = resource ? unit.Bytes : Math.Min(unit.Bytes, 2 * whole + ChargeSlack);
@@ -496,21 +532,18 @@ internal static class IndexFileUnit
         if (unit.Facts is not null)
         {
             writer.Int32(plan.Facts.Length);
-            foreach (var (at, fact) in plan.Facts)
+            foreach (var fact in plan.Facts)
             {
-                writer.Int32(at);
+                writer.Byte((byte)fact.Flags);
                 writer.Int64(fact.Created);
-                writer.UInt16((ushort)((fact.Detailed ? FactDetailed : 0) | (fact.Whole ? FactWhole : 0) | (fact.ColumnsCut ? FactColumnsCut : 0) | (fact.Rows is not null ? FactRows : 0)
-                    | (fact.Bytes is not null ? FactBytes : 0) | (fact.Listed is not null ? FactListed : 0) | (fact.Partitioning is not null ? FactPartitioning : 0)
-                    | (fact.Clustering is not null ? FactClustering : 0) | (fact.Signature is not null ? FactSignature : 0) | (fact.Stale ? FactStale : 0) | (fact.TextLeftOut ? FactTextLeftOut : 0)
-                    | (fact.Description is not null ? FactDescription : 0)));
-                if (fact.Rows is { } rows) writer.Int64(rows);
-                if (fact.Bytes is { } bytes) writer.Int64(bytes);
-                if (fact.Listed is { } listed) writer.Int64(listed);
-                if (fact.Partitioning is { } partitioning) writer.Text(partitioning);
-                if (fact.Clustering is { } clustering) writer.Text(clustering);
-                if (fact.Signature is { } signature) writer.Text(signature);
-                if (fact.Description is { } description) writer.Text(description);
+                writer.Int64(fact.Rows);
+                writer.Int64(fact.Bytes);
+                writer.Int64(fact.Listed);
+                writer.Int64(unchecked((long)fact.Digest));
+                writer.Int64(fact.DetailFetch);
+                writer.Int32(Id(fact.Partitioning));
+                writer.Int32(Id(fact.Clustering));
+                writer.Int32(Id(fact.Signature));
             }
             writer.Int32(plan.Descriptions.Length);
             foreach (var (at, description) in plan.Descriptions)
@@ -627,7 +660,9 @@ internal static class IndexFileUnit
         /// details above their floor, the names above theirs). A read charges entry by
         /// entry and splits the share between names and details, lending between the parts once the budget refuses; a load
         /// charges section by section, so it does not follow the read's order but holds the share whole: it is never refused
-        /// where the read fits, and takes no more of the budget than the read.</summary>
+        /// where the read fits, and takes no more of the budget than the read but for a definition the read left out because names
+        /// listed before it had taken the room, which the load keeps above the same floor (its slot, and its text if the pool
+        /// lacks it).</summary>
         private bool TryCharge(long bytes, long keepFree, bool name)
         {
             if (bytes <= 0) return true;
@@ -870,6 +905,8 @@ internal static class IndexFileUnit
         var forms = children ? new FileForms(strings, textCount) : new FileForms(ownStrings, ownStrings + ownLong);
         // A file's text id as this load holds it: itself, or without children its place among the texts kept.
         int Text(int id) => children || id < ownStrings ? id : id >= strings && id - strings < ownLong ? ownStrings + (id - strings) : int.MinValue;
+        // A fact's text: a string of the file (a name, which a load without children keeps), where this load holds it.
+        int FactText(int id) => id == -1 ? -1 : (uint)id < (uint)strings && Text(id) is var held and >= 0 ? held : throw Corrupt();
 
         // Entries. The file states how many are detail children, so the entries this load keeps are charged before there is
         // anywhere to put them; their flags and shapes, which come first, then say which they are. Without children the
@@ -895,6 +932,8 @@ internal static class IndexFileUnit
                 var (entryFlags, shape) = (run[3 * at], BinaryPrimitives.ReadUInt16LittleEndian(run[(3 * at + 1)..]));
                 if (shape >= shapeCount) throw Corrupt();
                 var detail = (entryFlags & ObjectTable.ChildFlag) != 0 && detailShape[shape];
+                // The Names entries come first (IndexTiers), checked here since a load without children never holds the others.
+                if (!detail && details > 0) throw Corrupt();
                 if (detail) details++;
                 if (places is null) (entries[from + at].Flags, entries[from + at].Shape) = (entryFlags, shape);
                 else if (detail)
@@ -1012,37 +1051,31 @@ internal static class IndexFileUnit
         // What the content holds whole, for the charge the file states.
         var whole = count * IndexMemory.RecordBytes + detailBytes + textCount * IndexMemory.SlotBytes;
 
-        Dictionary<int, BigQueryObjectFacts>? objects = null;
+        BigQueryFactSlot[] slots = [];
         Dictionary<int, string>? descriptions = null;
         Dictionary<int, Varia.Backend.BigQueryShardsDto>? shards = null;
         if (dataset)
         {
-            var factCount = reader.Count(count, IndexFileProblem.Corrupt);
-            objects = [];
-            for (int item = 0, last = -1; item < factCount; item++)
+            // A slot for each Names entry, which come first in the file as in the table, so a slot's entry is the same in both.
+            // Charged whole, as names, as the read charges the array.
+            if (reader.Count(count, IndexFileProblem.Corrupt) != ownEntries) throw Corrupt();
+            // A slot is 61 bytes of the content to come.
+            reader.Backed(ownEntries * 61L);
+            whole += BigQueryFacts.Bytes(ownEntries);
+            account.Fact(BigQueryFacts.Bytes(ownEntries));
+            slots = new BigQueryFactSlot[ownEntries];
+            for (var at = 0; at < ownEntries; at++)
             {
-                if ((item & (Batch - 1)) == 0) token.ThrowIfCancellationRequested();
-                var (at, created, factFlags) = (reader.Int32(), reader.Int64(), reader.UInt16());
-                if (at <= last || at >= count || (factFlags & ~FactFlags) != 0) throw Corrupt();
-                last = at;
-                bool Stated(ushort flag) => (factFlags & flag) != 0;
-                long? rows = Stated(FactRows) ? reader.Int64() : null;
-                long? size = Stated(FactBytes) ? reader.Int64() : null;
-                long? listed = Stated(FactListed) ? reader.Int64() : null;
-                var partitioning = Stated(FactPartitioning) ? reader.Text(IndexFileLimits.FactChars) : null;
-                var clustering = Stated(FactClustering) ? reader.Text(IndexFileLimits.FactChars) : null;
-                var signature = Stated(FactSignature) ? reader.Text(IndexFileLimits.FactChars) : null;
-                var description = Stated(FactDescription) ? reader.Text(IndexFileLimits.FactChars) : null;
-                var fact = new BigQueryObjectFacts(created, Stated(FactDetailed), rows, size, partitioning, clustering, signature, Stated(FactWhole), Stated(FactColumnsCut), listed, Stated(FactStale), Stated(FactTextLeftOut), description);
-                if (!FactFits(fact, Has(DefinitionsLeftOutFlag))) throw Corrupt();
+                if ((at & (Batch - 1)) == 0) token.ThrowIfCancellationRequested();
+                var slot = new BigQueryFactSlot
+                {
+                    Flags = (BigQueryFactFlags)reader.Byte(), Created = reader.Int64(), Rows = reader.Int64(), Bytes = reader.Int64(), Listed = reader.Int64(),
+                    Digest = unchecked((ulong)reader.Int64()), DetailFetch = reader.Int64(), Partitioning = FactText(reader.Int32()), Clustering = FactText(reader.Int32()),
+                    Signature = FactText(reader.Int32())
+                };
                 // Facts are an object's, never a column's, so a load without children keeps them all.
-                if (Moved(at) < 0 || (entries[Moved(at)].Flags & ObjectTable.ChildFlag) != 0) throw Corrupt();
-                var cost = FactBytesOf(fact);
-                whole += cost;
-                // The object's facts are its name's; what pass 2 read of it (signature, layout) is a detail, as the read charges.
-                account.Fact(BigQueryFacts.ObjectBytes);
-                account.Details(cost - BigQueryFacts.ObjectBytes);
-                objects[Moved(at)] = fact;
+                if (!FactFits(slot, Has(DefinitionsLeftOutFlag)) || slot.Has(BigQueryFactFlags.Present) && (entries[at].Flags & ObjectTable.ChildFlag) != 0) throw Corrupt();
+                slots[at] = slot;
             }
             var descriptionCount = reader.Count(count, IndexFileProblem.Corrupt);
             if (Has(ChildrenLeftOutFlag) && descriptionCount != 0) throw Corrupt();
@@ -1054,8 +1087,8 @@ internal static class IndexFileUnit
                 if (at <= last || at >= count) throw Corrupt();
                 last = at;
                 var description = reader.Text(IndexFileLimits.FactChars);
-                // A description is a column's: it goes with the columns.
-                if (places is not null ? places.Of(at) >= 0 : (entries[at].Flags & ObjectTable.ChildFlag) == 0 || !detailShape[entries[at].Shape]) throw Corrupt();
+                // A description is a column's or a table's: the Children tier's, which goes with the columns.
+                if (places is not null ? places.Of(at) >= 0 && !(at < slots.Length && slots[at].Has(BigQueryFactFlags.Present)) : !Describable(entries[at], at, detailShape, slots)) throw Corrupt();
                 whole += DescriptionBytesOf(description);
                 if (!children) continue;
                 account.Description(DescriptionBytesOf(description));
@@ -1126,9 +1159,13 @@ internal static class IndexFileUnit
         reader.Plain(false);
 
         // The uses the file stated decided how each text was charged, so they must be the entries' own.
-        var uses = Uses(entries, detailShape, parts, held.Count);
+        var uses = Uses(entries, detailShape, parts, held.Count, slots);
         for (var id = 0; id < uses.Length; id++)
             if ((stated[id] & compared) != (uses[id] & compared)) throw Corrupt();
+        // A fact's text is clipped as a read clips it.
+        foreach (ref readonly var slot in slots.AsSpan())
+            foreach (var id in (ReadOnlySpan<int>)[slot.Partitioning, slot.Clustering, slot.Signature])
+                if (id >= 0 && ((string)held[id]!).Length > IndexFileLimits.FactChars) throw IndexFileContainer.Refused(IndexFileProblem.Limits);
         // Without children the uses a column would add are not known, so a name's length is checked where it is named.
         for (var at = 0; !children && at < entries.Length; at++)
             if (((string)held[entries[at].Name]!).Length > IndexFileLimits.NameTextChars || entries[at].Schema >= 0 && ((string)held[entries[at].Schema]!).Length > IndexFileLimits.NameTextChars)
@@ -1146,7 +1183,8 @@ internal static class IndexFileUnit
             modules--;
             leftOut++;
             // An object whose text the load left out is not whole: the next build reads it again (BigQueryReader).
-            if (objects is not null && objects.TryGetValue(at, out var fact)) objects[at] = fact with { Whole = false, TextLeftOut = fact.Detailed };
+            if (at < slots.Length && slots[at].Has(BigQueryFactFlags.Present))
+                slots[at].Flags = slots[at].Flags & ~(BigQueryFactFlags.Whole | BigQueryFactFlags.TextLeftOut) | (slots[at].Has(BigQueryFactFlags.Detailed) ? BigQueryFactFlags.TextLeftOut : 0);
         }
         (modules, cut) = (Math.Max(0, modules), Math.Max(0, cut));
         // Without children the counts were checked against the entries the file has, not the ones the load keeps: hold them
@@ -1167,7 +1205,7 @@ internal static class IndexFileUnit
         if (children && !resource) account.Rest(charge - whole);
 
         var table = ObjectTable.FromParts(entries, held.ToArray(), shapeList, dates, parts is null ? null : ObjectDetails.FromParts(parts));
-        return new(name, datasetName, table, dataset ? new BigQueryFacts(objects!, descriptions!, shards!) : null, modules, cut, leftOut, Has(ChildrenLeftOutFlag) || !children,
+        return new(name, datasetName, table, dataset ? new BigQueryFacts(table, slots, descriptions!, shards!) : null, modules, cut, leftOut, Has(ChildrenLeftOutFlag) || !children,
             Has(DefinitionsLeftOutFlag), Has(DetailedFlag) && children, Has(FailedPartFlag), Has(CaseKnownFlag) ? Has(CaseSensitiveFlag) : null, Has(DottedIFlag), key, extra);
     }
 }

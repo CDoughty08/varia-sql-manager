@@ -44,7 +44,8 @@ internal sealed class DatabaseIndex(string database, ObjectTable table, long byt
     /// <summary>The memory its records hold (<see cref="IndexMemory"/>), charged against the index's budget until the database is
     /// replaced or dropped. Its names and definitions are the pool's (<see cref="Pooled"/>).</summary>
     public long Bytes { get; } = bytes;
-    /// <summary>The distinct texts it holds a <see cref="StringPool"/> reference to, given back with it: a read's table's texts.</summary>
+    /// <summary>The texts it holds a <see cref="StringPool"/> reference to, given back with it: a read's table's texts, one reference
+    /// a slot, so a text the table holds in two ranges (<see cref="ObjectTable.Builder.Duplicated"/>) is here twice.</summary>
     public object[] Pooled { get; } = pooled ? [.. table.Texts.OfType<object>()] : [];
     /// <summary>The part of <see cref="Bytes"/> the read took from the share of the index it replaces (<see cref="CreditFrom"/>)
     /// rather than from the budget: the swap moves that share over instead of giving it back.</summary>

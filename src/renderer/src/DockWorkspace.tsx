@@ -1,6 +1,6 @@
 import { createContext, forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { DockviewDefaultTab, DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type FloatingGroupDragContext, type IDockviewPanelHeaderProps, type IDockviewPanelProps, type Position } from 'dockview-react'
+import { DockviewDefaultTab, DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type IDockviewPanelHeaderProps, type IDockviewPanelProps, type Position } from 'dockview-react'
 import { canPopOut, dockReference, emptyLayoutState, hidesHeader, isOutputPane, outputIndex, outputPaneIds, paneIds, paneTitles, parseWorkspaceLayout, withoutHeaderState, type LayoutLoad, type LayoutState, type OutputPaneId, type PaneId, type PopoutLayout, type PopoutPaneId, type WorkspaceLayout } from '../../shared/layouts'
 import { popoutLimits } from '../../shared/popouts'
 import type { ThemeType } from '../../shared/theme/types'
@@ -17,12 +17,12 @@ import PopoutFrame, { type PopoutCommands } from './popouts/PopoutFrame'
 import { placeHost } from './popouts/place'
 import { PopoutMoves } from './popouts/moves'
 import { paneDrag } from './popouts/drag'
-import { watchModals, windows } from './core/windows'
-import { focusToReturn, returnFocusTo } from './core/focus'
+import { requestFrame } from './core/windows'
+import { focusToReturn, focusWindowOf, returnFocusTo } from './core/focus'
 import { OutputYield } from './output-yield'
 
 interface PaneHosts { hosts: Record<PaneId, HTMLElement>; parking: RefObject<HTMLDivElement | null> }
-interface PaneCommands { close(id: PaneId): void; float(id: PaneId): void; toggle(id: PaneId): void; reveal(id: PaneId): void }
+interface PaneCommands { close(id: PaneId): void; reveal(id: PaneId): void }
 const PaneContext = createContext<PaneHosts | null>(null)
 const PaneCommandContext = createContext<PaneCommands | null>(null)
 // Whether the saved layout has been applied; until then the workspace has no panels, and none were closed.
@@ -38,10 +38,6 @@ function Pane({ api }: IDockviewPanelProps) {
   return <div className="dock-slot" ref={slot} />
 }
 const components = { workbench: Pane }
-// A floating panel may hang past the window's edges, as far as keeps this much of it, titlebar included, to grab.
-const floatingBounds = { minimumWidthWithinViewport: 120, minimumHeightWithinViewport: 60 }
-// Never past the top edge, where its titlebar would go: it hangs off the left, right and bottom only.
-const keepTitlebar = ({ proposed }: FloatingGroupDragContext) => ({ top: Math.max(0, proposed.top), left: proposed.left })
 // Dockview splits className, so `varia-dock` lands on its shell next to the theme class (see styles.css).
 const dockThemes = {
   dark: { ...themeDark, name: 'varia-dark', className: 'dockview-theme-dark varia-dock' },
@@ -62,18 +58,15 @@ function EmptyWorkspace() {
 }
 function PaneTab(props: IDockviewPanelHeaderProps) {
   const commands = useContext(PaneCommandContext)!, element = useRef<HTMLDivElement>(null)
-  const { results, documents, gestures } = useWorkbench()
-  // The tooltip names the gestures' modifiers: a remap re-renders it.
-  useServiceSnapshot(gestures)
+  const { results, documents } = useWorkbench()
   // An output panel's dock tab chosen by the user is the active query's view, as its toolbar tab is.
   const choose = () => { const id = props.api.id, tabId = documents.getSnapshot().activeId; if (isOutputPane(id) && tabId) results.setView(tabId, id) }
-  // The tab's menu (Float or Dock, and Close) replaces Dockview's own, which shows only when it has items.
-  const menuTarget = useMenuTarget<HTMLDivElement>(() => ({ kind: 'dockTab', pane: props.api.id as PaneId, floating: props.api.location.type === 'floating', popout: false }))
+  // The tab's menu replaces Dockview's own, which shows only when it has items.
+  const menuTarget = useMenuTarget<HTMLDivElement>(() => ({ kind: 'dockTab', pane: props.api.id as PaneId, popout: false }))
   const ref = useCallback((node: HTMLDivElement | null) => { element.current = node; menuTarget(node) }, [menuTarget])
   useEffect(() => { element.current?.querySelector('button')?.setAttribute('aria-label', 'Close ' + paneTitles[props.api.id as PaneId]) }, [props.api.id])
   return <div ref={ref} className="pane-tab" data-pane-tab={props.api.id} onClick={event => { if (!(event.target as HTMLElement).closest('button')) choose() }}><DockviewDefaultTab {...props}
-    closeActionOverride={() => commands.close(props.api.id as PaneId)} title={paneTabTitle(gestures)}
-    onDoubleClick={event => { if (gestures.matches('dock.toggleFloat', event) && !(event.target as HTMLElement).closest('button')) commands.toggle(props.api.id as PaneId) }} /></div>
+    closeActionOverride={() => commands.close(props.api.id as PaneId)} title={paneTabTitle()} /></div>
 }
 function value<T>(result: { ok: true; value: T } | { ok: false; error: string }): T { if (!result.ok) throw new Error(result.error); return result.value }
 const message = (error: unknown) => error instanceof Error ? error.message : 'The layout operation failed.'
@@ -87,9 +80,6 @@ export interface WorkspaceHandle {
   /** Closes a panel as its × does, remembering where it was docked. */
   close(id: PaneId): void
   location(id: PaneId): PaneLocation
-  float(id: PaneId): void
-  /** Returns a floating panel to where it was docked. */
-  dock(id: PaneId): void
   /** Moves a panel into a new OS window of its own (Move into New Window); the query editor stays in the main window. */
   moveToWindow(id: PaneId): void
   /** Docks a popped-out panel back in the main window, where it was before it popped out. */
@@ -197,7 +187,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
   function location(id: PaneId): PaneLocation {
     if (recordOf(id)) return 'window'
     const panel = apiRef.current?.getPanel(id)
-    return !panel ? 'closed' : panel.api.location.type === 'floating' ? 'floating' : 'grid'
+    return !panel ? 'closed' : 'grid'
   }
 
   // Popout windows (docs/popout-windows.md): each is the page's own same-origin about:blank child, so a panel's content
@@ -327,14 +317,13 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
     return { x: clampCoordinate(view.screenX), y: clampCoordinate(view.screenY), width: clampSize(view.innerWidth, popoutLimits.minWidth), height: clampSize(view.innerHeight, popoutLimits.minHeight) }
   }
 
-  function dock(id: PaneId) { if (location(id) === 'floating') toggle(id) }
   function dockAt(id: PaneId, side: DockSide) {
     if (recordOf(id)) moveToMainWindow(id)
     const api = apiRef.current, panel = api?.getPanel(id)
     if (!api || !panel) return
     const reference = dockReference(id, api.panels.map(item => ({ id: item.id, location: item.api.location.type, panel: item })))?.panel
     if (reference) { panel.api.moveTo({ group: reference.group, position: side }); return }
-    // Nothing else is docked: a group of its own at the grid's edge, leaving any panels it floated with behind.
+    // Nothing else is docked: a group of its own at the grid's edge.
     const group = api.addGroup({ direction: side === 'top' ? 'above' : side === 'bottom' ? 'below' : side })
     panel.api.moveTo({ group, position: 'center' })
   }
@@ -354,20 +343,6 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
       // Dockview caches the header's height for the content below it; relayout measures it again at once rather than a frame later.
       if (group.header.hidden !== hidden) { group.header.hidden = hidden; group.relayout() }
     }
-  }
-  function float(id: PaneId) { if (recordOf(id)) moveToMainWindow(id); rememberDock(id); const panel = apiRef.current?.getPanel(id); if (panel) apiRef.current!.addFloatingGroup(panel, { width: 520, height: 360, x: 60, y: 60 }) }
-  function toggle(id: PaneId) {
-    if (recordOf(id)) { moveToMainWindow(id); return }
-    const panel = apiRef.current?.getPanel(id)
-    if (!panel) { reveal(id); return }
-    if (panel.api.location.type === 'grid') { float(id); return }
-    const previous = returnLocations.current[id], reference = previous?.reference && apiRef.current?.getPanel(previous.reference)
-    if (previous?.edge) {
-      const group = apiRef.current!.addGroup({ direction: previous.position === 'top' ? 'above' : previous.position === 'bottom' ? 'below' : previous.position === 'center' ? 'right' : previous.position })
-      panel.api.moveTo({ group, position: 'center' })
-    } else if (reference?.api.location.type === 'grid') panel.api.moveTo({ group: reference.group, position: previous!.position, ...previous!.position === 'center' && previous!.index !== undefined ? { index: Math.min(previous!.index, reference.group.panels.length) } : {} })
-    else panel.group.api.moveTo({ position: id === 'explorer' ? 'left' : isOutputPane(id) ? 'bottom' : 'right' })
-    if (previous && previous.position !== 'center') panel.api.setSize({ width: previous.width, height: previous.height })
   }
   function reveal(id: PaneId, options?: { focus?: boolean; raise?: boolean; raiseInactive?: boolean }) {
     const api = apiRef.current
@@ -412,6 +387,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
     if (!panel.group.api.isVisible) panel.group.api.setVisible(true)
     if (api.hasMaximizedGroup()) api.exitMaximizedGroup()
     if (!panel.api.isActive) panel.api.setActive()
+    if (options?.focus || options?.raise) focusWindowOf(root.current)
     if (options?.focus) focusPane(id)
   }
   /** Moves focus into a pane unless it is already there: to its `data-pane-focus` element (the selected one first), else its first control. */
@@ -425,7 +401,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
       return host.contains(host.ownerDocument.activeElement)
     }
     // A panel that was closed mounts its content on a later frame.
-    if (!attempt()) requestAnimationFrame(() => { attempt() })
+    if (!attempt()) requestFrame(() => { attempt() })
   }
   /** Showing as `publishVisibility` means it: its tab selected in a visible group, not behind another maximized group. */
   function showing(api: DockviewApi, id: PaneId) {
@@ -545,7 +521,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
   useImperativeHandle(ref, () => ({ manage, flush: async closingNow => { if (closingNow) { cancelTimer(); closing.current = true } await flush() }, closeCancelled, reset: () => {
     if (!defaultRef.current) return
     try { apply(defaultRef.current) } catch (error) { setError(message(error)) }
-  }, reveal, close, location, float, dock, moveToWindow, moveToMainWindow: id => moveToMainWindow(id), dockAt, tabWith, revealOutput, toggleOutput, yieldOutput }))
+  }, reveal, close, location, moveToWindow, moveToMainWindow: id => moveToMainWindow(id), dockAt, tabWith, revealOutput, toggleOutput, yieldOutput }))
   /** Showing: open, its tab selected in a visible group, and not behind another maximized group. */
   function publishVisibility(api: DockviewApi) {
     const where = (id: PaneId): PaneLocation => location(id)
@@ -586,10 +562,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
       places.keep(new Set(popoutsRef.current.map(record => record.id)))
       if (moved) changed()
     }, 1000)
-    // Dialogs over the main window (not dialog windows): one opened from a popout brings the main window to the front, or the popout would
-    // look frozen behind it while the dialog holds the keyboard.
-    const raise = watchModals(document, () => { if (windows.active() !== window) window.focus() })
-    return () => { clearInterval(poll); raise.dispose() }
+    return () => { clearInterval(poll) }
   }, [anyPopout])
   useEffect(() => { if (apiRef.current) syncHeaders(apiRef.current) }, [panelTabs])
   useEffect(() => {
@@ -631,7 +604,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
       syncHeaders(api)
       publishVisibility(api)
       const workbenchElement = root.current!
-      guides.current = new DockingGuides(api, workbenchElement, ids => ids.forEach(id => rememberDock(id as PaneId)), error => setError(message(error)), workbench.gestures, (ids, at) => popOut(ids, at),
+      guides.current = new DockingGuides(api, workbenchElement, error => setError(message(error)), (ids, at) => popOut(ids, at),
         () => workbenchElement.classList.remove('dock-dragging'))
       api.updateOptions({ dropPositionResolver: guides.current })
       // The editor groups are a Dockview of their own inside the editor panel, whose drop targets would hide the editor
@@ -682,7 +655,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
     try { await work() } catch (error) { setDialogError(message(error)) } finally { setBusy(false) }
   }
   // Pane commands only read refs, so stable identities keep dockview from re-applying options on every render.
-  const paneCommands = useMemo<PaneCommands>(() => ({ close, float, toggle, reveal }), [])
+  const paneCommands = useMemo<PaneCommands>(() => ({ close, reveal }), [])
   const popoutCommands = useMemo<PopoutCommands>(() => ({ select: selectInWindow, moveToMain: id => moveToMainWindow(id), close: id => close(id), dragEnded: () => guides.current?.dragLeave() }), [])
   return <>
     {error && <div className="global-error layout-error" role="alert"><span>{error}</span><button aria-label="Dismiss layout error" onClick={() => setError('')}><Icon name="close" /></button></div>}
@@ -690,8 +663,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
       <div hidden ref={parking} />
       {paneIds.map(id => createPortal(panes[id], paneHosts.hosts[id], id))}
       <div className="workbench" ref={root}><DockviewReact className="dock-workbench" theme={dockThemes[themeType]} components={components} defaultTabComponent={PaneTab} watermarkComponent={EmptyWorkspace}
-        defaultRenderer="always" floatingGroupBounds={floatingBounds} transformFloatingGroupDrag={keepTitlebar} floatingGroupDragHandle="titlebar"
-        dndStrategy="pointer" proportionalLayout={false} onReady={onReady} /></div>
+        defaultRenderer="always" disableFloatingGroups dndStrategy="pointer" proportionalLayout={false} onReady={onReady} /></div>
       {popouts.map(record => createPortal(<PopoutFrame view={record} hosts={paneHosts.hosts} parking={parking.current} commands={popoutCommands} />, record.root, record.id))}
     </RestoredContext.Provider></PaneCommandContext.Provider></PaneContext.Provider>
     {showManager && <div className="modal-backdrop" onKeyDown={event => {
@@ -705,7 +677,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
     }}>
       <section ref={dialog} className="layout-dialog" role="dialog" aria-modal="true" aria-labelledby="layout-title">
         <div className="dialog-heading"><h2 id="layout-title">Workspace layouts</h2><button aria-label="Close layout manager" disabled={busy} onClick={() => setShowManager(false)}><Icon name="close" /></button></div>
-        <p className="field-note">Drag panel headers to dock or tab them together. Splitters and floating panels resize by dragging their edges. Your current layout is remembered automatically.</p>
+        <p className="field-note">Drag panel headers to dock or tab them together. Splitters resize by dragging their edges. Your current layout is remembered automatically.</p>
         <label htmlFor="layout-name">Layout name</label>
         <div className="layout-row"><input id="layout-name" autoFocus maxLength={64} value={name} placeholder="e.g. Query analysis" disabled={busy} onChange={event => setName(event.target.value)} />
           <button className="primary" disabled={busy || !name.trim()} onClick={() => void action(async () => {

@@ -212,7 +212,8 @@ internal static partial class BigQueryIndexChecks
         {
             var typed = table.Typed(at);
             return string.Join("|", table.Kind(at), table.Subtype(at), table.ParentName(at), table.Name(at), typed?.TypeName, typed?.Ordinal, typed is { } value ? value.Flags.ToString() : null,
-                read.Facts?.Description(at), table.Definition(at), table.DefinitionCut(at), read.Facts?.Of(at)?.Detailed);
+                // Columns' descriptions only: the billed bulk path reads no table's (BigQueryDetail.Bulk).
+                table.Kind(at) == "bqColumn" ? read.Facts?.Description(at) : null, table.Definition(at), table.DefinitionCut(at), read.Facts?.Of(at)?.Detailed);
         }).Order(StringComparer.Ordinal)];
     }
 

@@ -1,7 +1,7 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeMenuItem, backendReady, dockShell, documentTabs, editorText as editorTextOf, movePane, openMenus, paneTab, part, searchBox, statusBar, themeNotice, toolbar, queryBarButton, queryDatabase, queryServer, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
+import { activeMenuItem, backendReady, dockShell, documentTabs, editorText as editorTextOf, openMenus, paneTab, part, searchBox, statusBar, themeNotice, toolbar, queryBarButton, queryDatabase, queryServer, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
 import { glyphConditions, glyphSizes, glyphUse } from '../src/shared/theme/metrics.ts'
 
 await mkdir('artifacts', { recursive: true })
@@ -216,14 +216,6 @@ try {
   }))))
   console.log('Theme checks: the font stacks are the ones drawn, the editor has no ligatures, and icons sit on the 16 px grid.')
 
-  // Floating groups live outside .dock-workbench; they used to fall back to Dockview's own grey.
-  await movePane(page, 'results', 'float')
-  await expect(page.locator('.dv-floating-titlebar')).toHaveCount(1)
-  expect(await backgroundOf('.dv-floating-titlebar')).toBe('rgb(17, 19, 23)')
-  await menu('layout.reset')
-  await expect(page.locator('.dv-floating-titlebar')).toHaveCount(0)
-  console.log('Theme checks: floating groups use the theme colors.')
-
   // Panels alone in their group hide their dock tabs; Window › Panel Tabs shows them, for the focus ring checks here and below.
   await menu('window.togglePanelTabs')
   await expect(paneTab(page, 'explorer')).toBeVisible()
@@ -422,7 +414,7 @@ try {
   expect((await themeState()).active.type).toBe(system.dark ? 'dark' : 'light')
   await expect.poll(async () => (await appearance())?.mode).toBe('system')
   expect(failures).toEqual([])
-  console.log('Theme checks passed: fresh-profile Dark, floating groups, live Light switch with native chrome, custom and injected themes, fallback after restart, Create Custom Theme, and Follow System.')
+  console.log('Theme checks passed: fresh-profile Dark, live Light switch with native chrome, custom and injected themes, fallback after restart, Create Custom Theme, and Follow System.')
 } catch (error) {
   await page?.screenshot({ path: resolve('artifacts', 'theme-failure.png') }).catch(() => {})
   console.log(await diagnostics().catch(reason => 'Diagnostics failed: ' + reason))

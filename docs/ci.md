@@ -50,7 +50,7 @@ the Measurements below with the new baseline.
 - **SQL language services** run 100% in-process in the .NET backend (ScriptDom + Search Objects `IndexLookup`) with
   zero external language-server runtime. Packaged smoke and AppImage inspection verify zero legacy `sqltools-service`
   files are bundled and exercise completion offline. Live group 1 tests schema completion, hover, and diagnostics
-  against its container. Linux smoke shard 3 exercises real Monaco completion and hover in split and floating editors
+  against its container. Linux smoke shard 3 exercises real Monaco completion and hover in split editor groups
   against SQL Server 2022 with SQL Login (focus return from a panel's OS popout, targeted cache refresh, docking back),
   reusing that shard's server, build and display, with a five-minute deadline.
 - **Suites that share a launch instead of adding a job.** The language widget suite also checks hover and suggestion

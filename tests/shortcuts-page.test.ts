@@ -523,10 +523,10 @@ describe('Shortcuts page', () => {
   it('keeps one tab stop on a gesture row when a search names only a gesture', async () => {
     // #294
     await render()
-    await search('Float While Dragging')
+    await search('Insert Server Name')
     expect(host.querySelectorAll('tr[data-row]:not(.shortcuts-gesture)')).toHaveLength(0)
     const tabbable = [...host.querySelectorAll<HTMLElement>('tr[data-row]')].filter(item => item.tabIndex === 0)
-    expect(tabbable.map(item => item.textContent)).toEqual([expect.stringContaining('Float While Dragging')])
+    expect(tabbable.map(item => item.textContent)).toEqual([expect.stringContaining('Insert Server Name')])
     // A command row, once one matches, holds the stop again.
     await search('file.saveAs')
     expect([...host.querySelectorAll<HTMLElement>('tr.shortcuts-gesture')].every(item => item.tabIndex === -1)).toBe(true)

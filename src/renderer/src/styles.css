@@ -144,7 +144,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 }
 .toolbar-context select { width: 100%; }
 .workbench { flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
-/* Dockview puts its theme class on the shell, which also hosts floating groups; two classes outrank its theme rules. */
+/* Dockview puts its theme class on the shell; two classes outrank its theme rules. */
 .varia-dock.dockview-theme-dark, .varia-dock.dockview-theme-light {
   --dv-group-view-background-color: var(--varia-dock-background);
   --dv-tabs-and-actions-container-background-color: var(--varia-editorGroupHeader-tabsBackground);
@@ -175,7 +175,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .varia-dock .dv-tab:focus-visible::after, .varia-dock .dv-tab:has(:focus-visible)::after { outline-color: var(--varia-focusBorder) !important; }
 /* The 4 px sashes between groups paint over a tab's outer 2 px, so a tab's menu outline is drawn inside them. */
 .varia-dock .dv-tab[data-menu-target] { outline-offset: -3px; }
-.dock-workbench { --dv-paneview-header-height: 28px; --dv-tabs-and-actions-container-height: 28px; --dv-tab-font-size: var(--varia-size-xs); --dv-floating-titlebar-height: 16px; }
+.dock-workbench { --dv-paneview-header-height: 28px; --dv-tabs-and-actions-container-height: 28px; --dv-tab-font-size: var(--varia-size-xs); }
 .dock-pane { width: 100%; height: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .dock-slot { width: 100%; height: 100%; overflow: hidden; }
 .dock-empty { height: 100%; }
@@ -212,6 +212,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .popout-header .popout-dock { align-self: center; margin-right: var(--varia-space-1); }
 .popout-content { flex: 1; min-height: 0; position: relative; }
 .popout-slot[hidden] { display: none; }
+.query-popout-header { justify-content: space-between; align-items: center; padding: 0 0 0 var(--varia-space-3); gap: var(--varia-space-2); }
+.query-popout-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-xs); color: var(--varia-tab-inactiveForeground); }
+.query-popout-workspace { min-width: 0; display: flex; flex-direction: column; }
 .docking-guides[hidden], .docking-preview[hidden] { display: none; }
 .docking-guide-cell { position: fixed; display: grid; place-items: center; background: var(--varia-dock-guideBackground); color: var(--varia-dock-guideForeground); border: 1px solid var(--varia-dock-guideBorder); box-shadow: var(--varia-shadow-menu) var(--varia-dock-guideShadow); }
 .docking-guide-cell.active { background: var(--varia-dock-guideActiveBackground); border-color: var(--varia-dock-guideActiveBorder); box-shadow: 0 0 0 2px var(--varia-dock-guideActiveRing); }
@@ -405,7 +408,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Use the workbench focus colour for text drags and Object Explorer drops. */
 .monaco-editor .lines-content .dnd-target { border-right: 2px solid var(--varia-focusBorder); }
 /* Only the widgets take input; the document-level host never covers the panels underneath it. Keep it below menus,
-   dialogs and the palette, above Dockview's floating groups. Monaco owns widget sizing and viewport placement. */
+   dialogs and the palette. Monaco owns widget sizing and viewport placement. */
 .editor-overflow-widgets.monaco-editor { position: fixed; inset: 0; z-index: 16000; background: transparent; pointer-events: none; }
 .editor-overflow-widgets > div > * { pointer-events: auto; }
 /* A bookmark in the indicator (glyph) margin: Edit › Bookmarks. */
@@ -768,7 +771,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .shell-failure-actions [role="status"] { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 .shell-failure-details { margin: 0; padding: 12px; max-height: 50vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font: var(--varia-size-sm)/1.5 var(--varia-font-mono); background: var(--varia-panel-background); color: var(--varia-foreground); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); }
 .shell-failure-details:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
-/* Peek (PeekCard): a non-modal card beside Object Explorer, above the workbench and its floating groups, below toasts. */
+/* Peek (PeekCard): a non-modal card beside Object Explorer, above the workbench, below toasts. */
 .peek-card { position: fixed; z-index: 13000; display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .peek-card:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .peek-head { display: flex; flex-shrink: 0; align-items: center; gap: var(--varia-space-2); height: var(--varia-bar); padding: 0 var(--varia-space-1) 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-editorWidget-border); }
@@ -838,7 +841,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
    workbench panel dragged over them passes through to the editor panel's own drop targets. */
 .editor-groups-root { flex: 1; position: relative; min-height: 0; min-width: 0; }
 .workbench.dock-dragging .editor-groups-root { pointer-events: none; }
-.editor-groups-dock { --dv-tabs-and-actions-container-height: var(--varia-documentTab); --dv-tab-font-size: var(--varia-size-sm); --dv-floating-titlebar-height: 16px; }
+.editor-groups-dock { --dv-tabs-and-actions-container-height: var(--varia-documentTab); --dv-tab-font-size: var(--varia-size-sm); }
 .editor-groups .dv-tabs-and-actions-container { background: var(--varia-documentTabs-background); }
 .editor-groups .dv-tab { padding: 0; background: none; }
 .editor-groups .query-shelves-header { align-items: flex-start; }
@@ -863,7 +866,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .query-tab .tab-select > .tab-icon { display: none; }
   .query-tab .tab-swatch-stack .tab-swatch:nth-child(n+3) { display: none; }
 }
-/* Tiny floating groups reserve the second line for the complete SID; the environment remains in the tab's description. */
+/* Narrow split groups reserve the second line for the complete SID; the environment remains in the tab's description. */
 @container (width < 140px) {
   .query-tab .environment-tag[data-place="tab"] { display: none; }
   .query-tab .tab-swatch-stack { display: none; }
@@ -2031,6 +2034,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .query-status .query-status-segments { margin-left: 0; }
 /* The editor's facts are short and keep their size: the query's facts give way (and ellipsize) first. */
 .status-bar > .editor-status { position: relative; display: flex; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; margin: 0 var(--varia-space-2); }
+.status-bar.query-popout-footer > .query-status { margin-left: 0; }
+.status-bar.query-popout-footer > .status-environment + .query-status { margin-left: 8px; }
+.status-bar.query-popout-footer > .editor-status { margin-right: 0; }
 .editor-status-group { display: flex; align-items: center; gap: var(--varia-space-2); }
 .editor-status-group + .editor-status-group::before { content: ''; width: 1px; height: 12px; background: var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
 .editor-status-position { display: flex; gap: 8px; }

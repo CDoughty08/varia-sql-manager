@@ -3,8 +3,8 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 
 export type PaneVisibility = Readonly<Record<PaneId, boolean>>
-/** Where a panel is: docked in the grid, floating inside the window, in a window of its own (a popout), or closed. */
-export type PaneLocation = 'grid' | 'floating' | 'window' | 'closed'
+/** Where a panel is: docked in the grid, in a window of its own (a popout), or closed. */
+export type PaneLocation = 'grid' | 'window' | 'closed'
 /** For each open output panel, the output panels in its group in tab order (itself included); a closed one has none. */
 export type OutputPeers = Readonly<Record<OutputPaneId, readonly OutputPaneId[]>>
 
@@ -23,7 +23,7 @@ class OutputPeerStore extends SnapshotStore<OutputPeers> {
 
 /**
  * Which panels are showing, as the dock workspace reports it; context keys and the pane toggles read it. Where each
- * panel is (docked, floating, in a popout window or closed) is kept beside it, notifying only when a panel moves into or
+ * panel is (docked, in a popout window or closed) is kept beside it, notifying only when a panel moves into or
  * out of a popout window, which decides whether the main window's minimizing pauses its live views; a panel's ⋯ menu
  * reads the rest when it opens.
  */

@@ -24,8 +24,8 @@ internal static class MultiQuerySqlChecks
 
     /// <summary>Live SQL Server multi-query checks against VARIA_TEST_SQL_SERVER using only ephemeral session-local
     /// temp objects: parallel fire-and-forget + autoCombine + results.combine, sequential stop-on-first-error,
-    /// duplicate-physical-server self-deadlock pre-flight guard, and coordinated transaction commit &amp; rollback with
-    /// rolledBackPreview.</summary>
+    /// duplicate-physical-server self-deadlock pre-flight guard, coordinated transaction commit &amp; rollback with
+    /// rolledBackPreview, and crossEngineReadOnly scalar DECLARE execution and rejection.</summary>
     public static async Task RunLiveAsync(Action<bool, string> check, SqlService service, ConnectionInfo primary,
         Func<string, ConnectOptions> live, JsonSerializerOptions json)
     {
@@ -110,6 +110,40 @@ internal static class MultiQuerySqlChecks
                 && LiveResultChecks.RowsOf(service.Results, previewSet) is [["99"]],
                 "live coordinated transaction rollback on batch error marks streamed SELECT result sets as rolledBackPreview");
 
+            // 6. Cross-Engine read-only mode executes scalar DECLARE + SELECT and rejects DECLARE-only.
+            {
+                var roSessionId = Guid.NewGuid().ToString();
+                try
+                {
+                    var roRunner = new SqlServerMultiRunner(service);
+                    var roBudget = service.Results.BeginQuery(roSessionId);
+                    using var roEvents = new QueryEventSink(null);
+                    var roMessages = new QueryMessages(roEvents.Message);
+                    var roQuota = new MultiQueryQuota(10, SqlService.MaxSummaryDescriptorBytes);
+                    MultiTargetContext MakeRoCtx(string key, string sql) => new(
+                        Guid.NewGuid().ToString(), roSessionId, "crossEngineReadOnly", false,
+                        t1 with { TargetKey = key }, Providers.SqlServer, sql, 1, 1, 100, 10, 15, false, false, null, null, null, null,
+                        roQuota, () => false, roBudget, roMessages, roEvents, ReadOnlyValidated: false);
+
+                    var roOk = await roRunner.ExecutePhase1Async(MakeRoCtx("ro-ok",
+                        "DECLARE @x INT = 10, @tag NVARCHAR(20) = N'ok';\nSELECT @x * 4 + 2 AS Answer, @tag AS Tag;"), CancellationToken.None);
+                    var roSet = roOk.Result.ResultSets.SingleOrDefault(set => set.Kind == "rows");
+                    check(roOk.Result.Outcome.Status == "succeeded" && roSet is not null
+                        && LiveResultChecks.RowsOf(service.Results, roSet.Describe()) is [["42", "ok"]],
+                        "live crossEngineReadOnly executes scalar DECLARE + SELECT and returns expected rows");
+
+                    var roBlocked = await roRunner.ExecutePhase1Async(MakeRoCtx("ro-blocked",
+                        "DECLARE @x INT = 10;"), CancellationToken.None);
+                    check(roBlocked.Result.Outcome.Status == "failed" && roBlocked.Result.Outcome.Error?.Code == "READ_ONLY_VIOLATION"
+                        && roRunner.ActiveEphemeralConnections == 0,
+                        "live crossEngineReadOnly rejects DECLARE-only batch with READ_ONLY_VIOLATION");
+                }
+                finally
+                {
+                    service.Results.ReleaseSession(roSessionId);
+                }
+            }
+
             check(service.ActiveEphemeralSqlConnections == 0,
                 "live multi-query executions release every ephemeral SQL Server connection on completion");
         }
@@ -143,13 +177,13 @@ internal static class MultiQuerySqlChecks
             ("CREATE TABLE", "CREATE TABLE dbo.T (id int);"),
             ("DROP TABLE", "DROP TABLE dbo.T;"),
             ("EXEC", "EXEC sp_who2;"),
-            ("DECLARE", "DECLARE @x int = 1; SELECT @x;"),
             ("SET", "SET NOCOUNT ON; SELECT 1;"),
             ("BEGIN TRAN", "BEGIN TRANSACTION; SELECT 1;")
         })
         {
             var violations = await validator.ValidateTSqlAsync(sql, 1, CancellationToken.None);
-            check(violations.Count > 0, $"ReadOnlySqlValidator rejects top-level {name}");
+            check(violations.Count > 0 && violations[0].Message.Contains("scalar DECLARE", StringComparison.OrdinalIgnoreCase),
+                $"ReadOnlySqlValidator rejects top-level {name} with updated scalar DECLARE copy");
         }
 
         // SELECT INTO (top-level and with CTE).
@@ -249,6 +283,140 @@ internal static class MultiQuerySqlChecks
         var mapped = await validator.ValidateTSqlAsync("SELECT 1;\nGO\n-- comment\nSELECT @x = 42;", 10, CancellationToken.None);
         check(mapped.Count == 1 && mapped[0].Line == 13 && mapped[0].Keyword == "SELECT_ASSIGNMENT",
             $"ReadOnlySqlValidator maps batch + fragment StartLine accurately (got line {(mapped.Count > 0 ? mapped[0].Line : -1)})");
+
+        // Scalar DECLARE + SELECT allowlist (Design §4 T-SQL matrix).
+        foreach (var (name, sql) in new[]
+        {
+            ("semicolon DECLARE + SELECT", "DECLARE @x INT = 10; SELECT @x;"),
+            ("semicolon-less DECLARE + SELECT", "DECLARE @x INT = 10\nSELECT @x"),
+            ("semicolon-less DECLARE + parenthesized SELECT", "DECLARE @x INT = 10\n(SELECT @x)"),
+            ("uninitialized DECLARE + parenthesized SELECT", "DECLARE @x INT\n(SELECT @x)"),
+            ("uninitialized DECLARE + SELECT", "DECLARE @x INT\nSELECT @x"),
+            ("DECLARE with optional AS", "DECLARE @x AS INT = 10; SELECT @x;"),
+            ("DECLARE + semicolon + CTE SELECT", "DECLARE @x INT = 1; WITH cte AS (SELECT @x AS v) SELECT v FROM cte;"),
+            ("DECLARE + comment + ;WITH CTE SELECT", "DECLARE @x INT = 1\n-- comment\n;WITH cte AS (SELECT @x AS v) SELECT v FROM cte;"),
+            ("SELECT then DECLARE then SELECT", "SELECT a FROM dbo.Orders\nDECLARE @x INT = 2\nSELECT @x"),
+            ("SELECT then multi-var DECLARE then SELECT", "SELECT 1\nDECLARE @x INT = 2, @y INT = 3\nSELECT @x, @y"),
+            ("CASE initializer + parenthesized SELECT", "DECLARE @x INT = CASE WHEN 1=1 THEN 1 ELSE 2 END\n(SELECT @x)"),
+            ("NULL initializer + parenthesized SELECT", "DECLARE @x INT = NULL\n(SELECT @x)"),
+            ("scalar function subquery initializer", "DECLARE @x INT = ABS((SELECT 1))\nSELECT @x"),
+            ("ANSI DOUBLE PRECISION", "DECLARE @d DOUBLE PRECISION = 1.5; SELECT @d;"),
+            ("ANSI NATIONAL CHARACTER VARYING", "DECLARE @s NATIONAL CHARACTER VARYING(100) = N'abc'; SELECT @s;"),
+            ("schema-qualified UDT", "DECLARE @id dbo.OrderId = 42; SELECT @id;"),
+            ("bracketed schema-qualified UDT", "DECLARE @id [dbo].[OrderId] = 42; SELECT @id;"),
+            ("bracketed UDT name", "DECLARE @id dbo.[OrderId] = 42; SELECT @id;"),
+            ("non-sys bracketed CURSOR/TABLE UDTs", "DECLARE @c dbo.[CURSOR], @t dbo.[TABLE]; SELECT @c, @t;"),
+            ("XML(CONTENT ...) schema collection", "DECLARE @doc XML(CONTENT [dbo].[MySchema]); SELECT @doc;"),
+            ("VECTOR(1536)", "DECLARE @v VECTOR(1536); SELECT @v;"),
+            ("VECTOR(1536, float32)", "DECLARE @v VECTOR(1536, float32); SELECT @v;"),
+            ("VECTOR(1536, float16)", "DECLARE @v VECTOR(1536, float16); SELECT @v;"),
+            ("ODBC date literal + parenthesized SELECT", "DECLARE @x DATE = {d '2026-01-01'}\n(SELECT @x)"),
+            ("ODBC fn literal + parenthesized SELECT", "DECLARE @x INT = {fn ABS(-1)}\n(SELECT @x)"),
+            ("UDT property + parenthesized SELECT", "DECLARE @u dbo.MyUdt, @x INT = @u.Prop\n(SELECT @x)"),
+            ("subquery initializer with INNER MERGE JOIN", "DECLARE @m INT = (SELECT TOP 1 a.Id FROM dbo.A a INNER MERGE JOIN dbo.B b ON a.Id = b.Id); SELECT @m;"),
+            ("subquery initializer with OFFSET FETCH NEXT", "DECLARE @f INT = (SELECT a.Id FROM dbo.A a ORDER BY a.Id OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY); SELECT @f;"),
+            ("subquery initializer with CASE END", "DECLARE @c INT = (SELECT CASE WHEN 1 = 1 THEN 10 ELSE 20 END); SELECT @c;"),
+            ("multi-batch DECLARE + SELECT", "DECLARE @a INT = 1; SELECT @a;\nGO\nDECLARE @b INT = 2; SELECT @b;")
+        })
+        {
+            var violations = await validator.ValidateTSqlAsync(sql, 1, CancellationToken.None);
+            check(violations.Count == 0,
+                $"ReadOnlySqlValidator allows scalar DECLARE ({name}){(violations.Count > 0 ? ": " + violations[0].Message : "")}");
+        }
+
+        // Scalar DECLARE reject matrix (Design §4 T-SQL).
+        var declareOnly = await validator.ValidateTSqlAsync("DECLARE @x INT = 1;", 1, CancellationToken.None);
+        check(declareOnly.Count == 1 && declareOnly[0].Keyword == "EMPTY"
+            && declareOnly[0].Message.Contains("Batch contains no executable SELECT statements", StringComparison.Ordinal),
+            "ReadOnlySqlValidator rejects DECLARE-only batch");
+
+        var declareGoSelect = await validator.ValidateTSqlAsync("DECLARE @x INT = 1;\nGO\nSELECT 1;", 1, CancellationToken.None);
+        check(declareGoSelect.Count == 1 && declareGoSelect[0].Keyword == "EMPTY" && declareGoSelect[0].Line == 1,
+            "ReadOnlySqlValidator rejects DECLARE-only first batch before GO SELECT");
+
+        var declareGoSelectOffset = await validator.ValidateTSqlAsync("-- lead\nDECLARE @x INT = 1;\nGO\nSELECT 1;", 10, CancellationToken.None);
+        check(declareGoSelectOffset.Count == 1 && declareGoSelectOffset[0].Keyword == "EMPTY" && declareGoSelectOffset[0].Line == 11,
+            $"ReadOnlySqlValidator maps startLine for DECLARE-only batch (got line {(declareGoSelectOffset.Count > 0 ? declareGoSelectOffset[0].Line : -1)})");
+
+        var selectGoDeclare = await validator.ValidateTSqlAsync("SELECT 1;\nGO\nDECLARE @x INT = 1;", 1, CancellationToken.None);
+        check(selectGoDeclare.Count == 1 && selectGoDeclare[0].Keyword == "EMPTY" && selectGoDeclare[0].Line == 3,
+            "ReadOnlySqlValidator rejects DECLARE-only second batch after GO");
+
+        var subqueryOnlyDeclare = await validator.ValidateTSqlAsync("DECLARE @x INT = (SELECT 1);", 1, CancellationToken.None);
+        check(subqueryOnlyDeclare.Count == 1 && subqueryOnlyDeclare[0].Keyword == "EMPTY",
+            "ReadOnlySqlValidator rejects subquery-only DECLARE with no top-level SELECT");
+
+        var declareTable = await validator.ValidateTSqlAsync("DECLARE @t TABLE (id INT); SELECT * FROM @t;", 1, CancellationToken.None);
+        check(declareTable.Count == 1 && declareTable[0].Keyword == "DECLARE TABLE"
+            && declareTable[0].Message.Contains("TABLE", StringComparison.OrdinalIgnoreCase),
+            "ReadOnlySqlValidator rejects DECLARE @t TABLE with clear message");
+
+        var declareCursorStmt = await validator.ValidateTSqlAsync("DECLARE c CURSOR FOR SELECT 1; SELECT 1;", 1, CancellationToken.None);
+        check(declareCursorStmt.Count == 1 && declareCursorStmt[0].Keyword == "CURSOR"
+            && declareCursorStmt[0].Message.Contains("DECLARE ... CURSOR", StringComparison.Ordinal),
+            "ReadOnlySqlValidator rejects DECLARE c CURSOR FOR SELECT 1");
+
+        var declareCursorVar = await validator.ValidateTSqlAsync("DECLARE @c CURSOR; SELECT 1;", 1, CancellationToken.None);
+        check(declareCursorVar.Count == 1 && declareCursorVar[0].Keyword == "CURSOR"
+            && declareCursorVar[0].Message.Contains("DECLARE ... CURSOR", StringComparison.Ordinal),
+            "ReadOnlySqlValidator rejects DECLARE @c CURSOR");
+
+        var declareMixedCursor = await validator.ValidateTSqlAsync("DECLARE @a INT = 1, @c CURSOR; SELECT @a;", 1, CancellationToken.None);
+        check(declareMixedCursor.Count == 1 && declareMixedCursor[0].Keyword == "CURSOR"
+            && declareMixedCursor[0].Message.Contains("DECLARE ... CURSOR", StringComparison.Ordinal),
+            "ReadOnlySqlValidator rejects multi-var DECLARE containing @c CURSOR");
+
+        foreach (var (name, sql, expectedKeyword) in new[]
+        {
+            ("NEXT VALUE FOR in initializer", "DECLARE @x INT = NEXT VALUE FOR dbo.Seq; SELECT @x;", "NEXT VALUE FOR"),
+            ("OPENROWSET in initializer", "DECLARE @x INT = (SELECT TOP 1 a FROM OPENROWSET('SQLNCLI', 'Server=x;', 'SELECT 1 AS a')); SELECT @x;", "OPENROWSET"),
+            ("OPENQUERY in initializer", "DECLARE @x INT = (SELECT TOP 1 a FROM OPENQUERY(LinkedSrv, 'SELECT 1 AS a')); SELECT @x;", "OPENQUERY"),
+            ("OPENDATASOURCE in initializer", "DECLARE @x INT = (SELECT TOP 1 a FROM OPENDATASOURCE('MSOLEDBSQL', 'Data Source=srv').master.dbo.spt_values); SELECT @x;", "OPENDATASOURCE"),
+            ("OPENXML in initializer", "DECLARE @x INT = (SELECT TOP 1 id FROM OPENXML(@doc, '/root/row', 1) WITH (id int)); SELECT @x;", "OPENXML"),
+            ("INVOKE_EXTERNAL_API in initializer", "DECLARE @r NVARCHAR(MAX) = INVOKE_EXTERNAL_API('MySet', 'MyFn', 1); SELECT @r;", "INVOKE_EXTERNAL_API"),
+            ("sys.INVOKE_EXTERNAL_API in initializer", "DECLARE @r NVARCHAR(MAX) = sys.INVOKE_EXTERNAL_API('MySet', 'MyFn', 1); SELECT @r;", "INVOKE_EXTERNAL_API"),
+            ("AI_GENERATE_EMBEDDINGS in initializer", "DECLARE @e VECTOR(1536) = AI_GENERATE_EMBEDDINGS(N'hello' USE MODEL MyModel); SELECT @e;", "EXTERNAL_AI_CALL"),
+            ("AI_GENERATE_RESPONSE in initializer", "DECLARE @s NVARCHAR(MAX) = AI_GENERATE_RESPONSE(N'hi'); SELECT @s;", "EXTERNAL_AI_CALL"),
+            ("SELECT @x = 2 after DECLARE", "DECLARE @x INT = 1\nSELECT @x = 2", "SELECT_ASSIGNMENT"),
+            ("SET @x = 2 after DECLARE", "DECLARE @x INT = 1; SET @x = 2; SELECT @x;", "SET"),
+            ("DELETE after DECLARE", "DECLARE @x INT = 1\nDELETE FROM dbo.T\nSELECT @x", "DELETE"),
+            ("empty initializer", "DECLARE @x INT = ; SELECT 1;", "SYNTAX"),
+            ("double-at variable", "DECLARE @@x INT = 1; SELECT 1;", "DECLARE"),
+            ("multi-var double-at variable", "DECLARE @a INT = 1, @@b INT = 2; SELECT @a;", "DECLARE"),
+            ("missing semicolon before WITH (uninitialized)", "DECLARE @x INT\nWITH cte AS (SELECT 1 AS v) SELECT * FROM cte", "SYNTAX"),
+            ("missing semicolon before WITH (initialized)", "DECLARE @x INT = 1\nWITH cte AS (SELECT @x AS v) SELECT * FROM cte", "SYNTAX"),
+            ("missing semicolon before WITH after SELECT", "SELECT 1\nWITH cte AS (SELECT 1 AS v) SELECT * FROM cte", "SYNTAX"),
+            ("bracketed CURSOR type", "DECLARE @x [CURSOR]; SELECT 1;", "CURSOR"),
+            ("quoted CURSOR type", "DECLARE @x \"CURSOR\"; SELECT 1;", "CURSOR"),
+            ("sys.[CURSOR] type", "DECLARE @x sys.[CURSOR]; SELECT 1;", "CURSOR"),
+            ("[sys].[CURSOR] type", "DECLARE @x [sys].[CURSOR]; SELECT 1;", "CURSOR"),
+            ("bracketed TABLE type", "DECLARE @x [TABLE]; SELECT 1;", "DECLARE TABLE"),
+            ("quoted TABLE type", "DECLARE @x \"TABLE\"; SELECT 1;", "DECLARE TABLE"),
+            ("sys.[TABLE] type", "DECLARE @x sys.[TABLE]; SELECT 1;", "DECLARE TABLE"),
+            ("[sys].[TABLE] type", "DECLARE @x [sys].[TABLE]; SELECT 1;", "DECLARE TABLE"),
+            ("invalid NATIONAL VARCHAR", "DECLARE @s NATIONAL VARCHAR(10); SELECT @s;", "SYNTAX"),
+            ("invalid NATIONAL NVARCHAR", "DECLARE @s NATIONAL NVARCHAR(10); SELECT @s;", "SYNTAX"),
+            ("invalid NATIONAL NCHAR", "DECLARE @s NATIONAL NCHAR(10); SELECT @s;", "SYNTAX"),
+            ("invalid NATIONAL BINARY", "DECLARE @s NATIONAL BINARY(10); SELECT @s;", "SYNTAX"),
+            ("invalid VARCHAR VARYING", "DECLARE @s VARCHAR VARYING(10); SELECT @s;", "SYNTAX"),
+            ("invalid NVARCHAR VARYING", "DECLARE @s NVARCHAR VARYING(10); SELECT @s;", "SYNTAX")
+        })
+        {
+            var violations = await validator.ValidateTSqlAsync(sql, 1, CancellationToken.None);
+            check(violations.Any(v => v.Keyword == expectedKeyword),
+                $"ReadOnlySqlValidator rejects {name} with {expectedKeyword} (got {(violations.Count > 0 ? violations[0].Keyword : "none")})");
+        }
+
+        foreach (var (name, sql) in new[]
+        {
+            ("parenthesized SELECT assignment after DECLARE", "DECLARE @x INT\n(SELECT @x = 1)\nSELECT 1"),
+            ("SELECT assignment inside DECLARE subquery", "DECLARE @x INT = (SELECT @y = 1); SELECT @x;"),
+            ("composable DML inside DECLARE subquery", "DECLARE @x INT = (SELECT TOP 1 Id FROM (DELETE FROM dbo.T OUTPUT DELETED.Id) AS d); SELECT @x;")
+        })
+        {
+            var violations = await validator.ValidateTSqlAsync(sql, 1, CancellationToken.None);
+            check(violations.Count > 0, $"ReadOnlySqlValidator rejects {name}");
+        }
     }
 
     private static async Task SqlServerPreflightAndProbeChecksAsync(Action<bool, string> check)

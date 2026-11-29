@@ -49,14 +49,15 @@ internal struct ObjectEntry
 
 /// <summary>
 /// One database's (or the server's, or the resource database's) objects, packed: an array of <see cref="ObjectEntry"/> and the
-/// distinct texts they name, each once. A database read's texts are the <see cref="StringPool"/>'s copies, so the text array is
-/// also the set of pool references the read holds. Read only once built; a search reads it from any thread.
+/// texts they name, each once but for a text both lower tiers name (held in each range, <see cref="Builder.Duplicated"/>). A
+/// database read's texts are the <see cref="StringPool"/>'s copies, one reference a slot, so the text array is also the
+/// pool references the read holds. Read only once built; a search reads it from any thread.
 /// </summary>
 internal sealed class ObjectTable
 {
     public const byte SystemFlag = 1, CutFlag = 2, ChildFlag = 4, RemovedFlag = 128;
 
-    public static readonly ObjectTable Empty = new([], [], ObjectShapes.Snapshot, null, null);
+    public static readonly ObjectTable Empty = new([], [], ObjectShapes.Snapshot, null, null, 0, 0, 0);
 
     private readonly ObjectEntry[] entries;
     private readonly object?[] texts;
@@ -64,14 +65,29 @@ internal sealed class ObjectTable
     private readonly Dictionary<int, DateTime>? dates;
     private readonly ObjectDetails? details;
 
-    private ObjectTable(ObjectEntry[] entries, object?[] texts, ObjectShapes.Shape[] shapes, Dictionary<int, DateTime>? dates, ObjectDetails? details)
+    private ObjectTable(ObjectEntry[] entries, object?[] texts, ObjectShapes.Shape[] shapes, Dictionary<int, DateTime>? dates, ObjectDetails? details, int namesCount,
+        int nameTexts, int childTexts)
     {
         this.entries = entries;
         this.texts = texts;
         this.shapes = shapes;
         this.dates = dates;
         this.details = details;
+        NamesCount = namesCount;
+        NameTextCount = nameTexts;
+        ChildTextEnd = childTexts;
     }
+
+    /// <summary>The Names tier's entries are <c>[0, NamesCount)</c>, the detail children <c>[NamesCount, Count)</c>
+    /// (<see cref="IndexTiers"/>): what BigQuery's facts are indexed by.</summary>
+    public int NamesCount { get; }
+    /// <summary>The texts Names names are <c>[0, NameTextCount)</c>, those only Children names <c>[NameTextCount, ChildTextEnd)</c>,
+    /// those only Definitions names the rest; -1 when the texts are not laid out by tier (<see cref="TextsTiered"/>).</summary>
+    public int NameTextCount { get; }
+    public int ChildTextEnd { get; }
+    /// <summary>Whether the texts are in their tiers' ranges: a table a builder made. One loaded from a file keeps the file's order
+    /// until the store writes the tiers' (docs/index-tiering-plan.md, T-1b); its entries are laid out by tier either way.</summary>
+    public bool TextsTiered => NameTextCount >= 0;
 
     /// <summary>The editor metadata (types, index and key columns), or null where the read kept no children.</summary>
     public ObjectDetails? Details => details;
@@ -83,8 +99,13 @@ internal sealed class ObjectTable
 
     /// <summary>A table of parts <see cref="IndexFile"/> loaded and checked (<see cref="IndexFileUnit"/>): the arrays are the
     /// table's from here on. Its shapes are its own, by the ids its entries carry, not the process's.</summary>
-    internal static ObjectTable FromParts(ObjectEntry[] entries, object?[] texts, ObjectShapes.Shape[] shapes, Dictionary<int, DateTime>? dates, ObjectDetails? details) =>
-        new(entries, texts, shapes, dates, details);
+    /// <para>The loader has checked that the Names entries come first (<see cref="IndexTiers"/>).</para>
+    internal static ObjectTable FromParts(ObjectEntry[] entries, object?[] texts, ObjectShapes.Shape[] shapes, Dictionary<int, DateTime>? dates, ObjectDetails? details)
+    {
+        var names = 0;
+        while (names < entries.Length && !IndexTiers.IsDetail(entries[names], shapes)) names++;
+        return new(entries, texts, shapes, dates, details, names, -1, -1);
+    }
 
     /// <summary>The type of the column, parameter or scalar function at <paramref name="at"/>, or null.</summary>
     public TypedDetail? Typed(int at) => details?.Typed(at, texts);
@@ -96,7 +117,7 @@ internal sealed class ObjectTable
     public int Referenced(int at) => details?.Referenced(at) ?? -1;
 
     public int Count => entries.Length;
-    /// <summary>The distinct texts the entries name: strings, and <see cref="PackedText"/>s for long definitions (null where one was
+    /// <summary>The texts the entries name, one slot each (a text in two ranges has two): strings, and <see cref="PackedText"/>s for long definitions (null where one was
     /// given back, see <see cref="WithTexts"/>).</summary>
     public IReadOnlyList<object?> Texts => texts;
     /// <summary>The shapes the entries' ids index (for a per-search lookup such as which kinds a search keeps).</summary>
@@ -170,7 +191,7 @@ internal sealed class ObjectTable
             if (copy[at].Name >= 0 && swap[copy[at].Name] is null || copy[at].Schema >= 0 && swap[copy[at].Schema] is null) throw new ArgumentException("A name has no text.");
             if (copy[at].Definition >= 0 && swap[copy[at].Definition] is null) { copy[at].Definition = -1; copy[at].Flags &= unchecked((byte)~CutFlag); }
         }
-        return new(copy, swap, shapes, dates, details);
+        return new(copy, swap, shapes, dates, details, NamesCount, NameTextCount, ChildTextEnd);
     }
 
     /// <summary>For each text, whether an entry names it as a name or schema (as against only as a definition).</summary>
@@ -261,11 +282,24 @@ internal sealed class ObjectTable
         private Dictionary<int, DateTime>? dates;
         private ObjectDetails.Builder? details;
         private int removed;
-        /// <summary>The last <see cref="Build"/>'s renumbering (-1 for a removed entry), null when it removed none.</summary>
-        private int[]? built;
+        /// <summary>The last <see cref="Build"/>'s renumbering of entries (-1 for a removed entry) and of the texts that are names.</summary>
+        private int[]? built, builtTexts;
+        /// <summary>Texts the Names tier names beside its entries' names and schemas: BigQuery's facts (<see cref="NameText"/>).</summary>
+        private readonly List<int> nameTexts = [];
 
         /// <summary>The entry <paramref name="at"/> became in the table the last <see cref="Build"/> made, or -1 when it was left out.</summary>
         public int BuiltAt(int at) => built is null ? at : built[at];
+
+        /// <summary>The id the name text <paramref name="id"/> (an entry's, a type's or one <see cref="NameText"/> marked) took in the
+        /// table the last <see cref="Build"/> made.</summary>
+        public int BuiltText(int id) => builtTexts is null ? id : builtTexts[id];
+
+        /// <summary>Marks the text <paramref name="id"/> as one the Names tier names though no entry does (an object's facts).</summary>
+        public void NameText(int id) => nameTexts.Add(id);
+
+        /// <summary>The texts the last <see cref="Build"/> holds twice, once in the Children range and once in the Definitions range:
+        /// a pooled read takes a second reference to each, since each slot gives one back.</summary>
+        public IReadOnlyList<object> Duplicated { get; private set; } = [];
 
         public int Count { get; private set; }
         /// <summary>Every text that took an id, in id order.</summary>
@@ -368,30 +402,78 @@ internal sealed class ObjectTable
             removed++;
         }
 
-        /// <summary>The table, without removed entries (or entries whose owner was removed), its owners renumbered.</summary>
+        /// <summary>The table, without removed entries (or entries whose owner was removed), laid out by tier (<see cref="IndexTiers"/>):
+        /// a stable partition puts the Names entries first and the detail children after them, each in the order added, and the
+        /// texts are numbered in their tiers' ranges. Owners, dates and details follow; <see cref="BuiltAt"/> and <see cref="BuiltText"/>
+        /// map what the caller kept by the old numbers (BigQuery's facts, descriptions and shards, a listing's entries).</summary>
         public ObjectTable Build()
         {
             // An owner removed after its child was attached takes the child with it (a child's own owner is never a child).
             for (var pass = 0; pass < 2 && removed > 0; pass++)
                 for (var at = 0; at < Count; at++)
                     if (!Removed(at) && entries[at].Owner >= 0 && Removed(entries[at].Owner)) Remove(at);
-            var map = removed == 0 ? null : new int[Count];
+            var shapes = ObjectShapes.Snapshot;
+            var names = 0;
+            for (var at = 0; at < Count; at++)
+                if (!Removed(at) && !IndexTiers.IsDetail(entries[at], shapes)) names++;
+            var map = new int[Count];
             var kept = new ObjectEntry[Count - removed];
             Dictionary<int, DateTime>? keptDates = null;
-            for (int at = 0, to = 0; at < Count; at++)
+            for (int at = 0, name = 0, child = names; at < Count; at++)
             {
-                if (Removed(at)) { if (map is not null) map[at] = -1; continue; }
-                if (map is not null) map[at] = to;
+                if (Removed(at)) { map[at] = -1; continue; }
+                var to = map[at] = IndexTiers.IsDetail(entries[at], shapes) ? child++ : name++;
                 kept[to] = entries[at];
                 if (kept[to].Modified == uint.MaxValue) (keptDates ??= [])[to] = dates![at];
-                to++;
             }
-            if (map is not null)
-                for (var at = 0; at < kept.Length; at++)
-                    if (kept[at].Owner >= 0) kept[at].Owner = map[kept[at].Owner];
-            var keptDetails = details?.Build(at => Removed(at) ? -1 : map is null ? at : map[at]);
+            for (var at = 0; at < kept.Length; at++)
+                if (kept[at].Owner >= 0) kept[at].Owner = map[kept[at].Owner];
+
+            // The texts' tiers, by the old ids, then their numbers: Names' range, then Children's, then Definitions', each in the
+            // order the texts were added. A text Children and Definitions both name and Names does not takes a number in each.
+            var tiers = new IndexTier[texts.Count];
+            IndexTiers.MarkNames(kept.AsSpan(0, names), nameTexts, tiers);
+            IndexTiers.MarkChildren(kept.AsSpan(names), details?.TextIds(), tiers);
+            IndexTiers.MarkDefinitions(kept, tiers);
+            var ranges = new IndexTier[texts.Count];
+            int nameEnd = 0, childOnly = 0, definitionOnly = 0;
+            for (var id = 0; id < texts.Count; id++)
+            {
+                ranges[id] = IndexTiers.Range(tiers[id], texts[id] is PackedText);
+                if (ranges[id] == IndexTier.Names) nameEnd++;
+                else if (ranges[id] == IndexTier.Children) childOnly++;
+                if (ranges[id] != IndexTier.Names && (ranges[id] == IndexTier.Definitions || (tiers[id] & IndexTier.Definitions) != 0)) definitionOnly++;
+            }
+            var childEnd = nameEnd + childOnly;
+            var textMap = new int[texts.Count];
+            var definitionMap = new int[texts.Count];
+            var laid = new object?[childEnd + definitionOnly];
+            var duplicated = new List<object>();
+            for (int id = 0, nextName = 0, nextChild = nameEnd, nextDefinition = childEnd; id < texts.Count; id++)
+            {
+                textMap[id] = definitionMap[id] = -1;
+                if (ranges[id] == IndexTier.Names) textMap[id] = definitionMap[id] = nextName++;
+                else
+                {
+                    if (ranges[id] == IndexTier.Children) textMap[id] = nextChild++;
+                    if (ranges[id] == IndexTier.Definitions || (tiers[id] & IndexTier.Definitions) != 0) definitionMap[id] = nextDefinition++;
+                    if (textMap[id] >= 0 && definitionMap[id] >= 0) duplicated.Add(texts[id]!);
+                }
+                if (textMap[id] >= 0) laid[textMap[id]] = texts[id];
+                if (definitionMap[id] >= 0) laid[definitionMap[id]] = texts[id];
+            }
+            for (var at = 0; at < kept.Length; at++)
+            {
+                ref var entry = ref kept[at];
+                entry.Name = textMap[entry.Name];
+                if (entry.Schema >= 0) entry.Schema = textMap[entry.Schema];
+                if (entry.Definition >= 0) entry.Definition = definitionMap[entry.Definition];
+            }
+            var keptDetails = details?.Build(at => map[at], id => textMap[id]);
             built = map;
-            return new(kept, [.. texts], ObjectShapes.Snapshot, keptDates, keptDetails);
+            builtTexts = textMap;
+            Duplicated = duplicated;
+            return new(kept, laid, shapes, keptDates, keptDetails, names, nameEnd, childEnd);
         }
 
         /// <summary>Forgets every entry and text (after the read handed them over or gave them back).</summary>
@@ -404,7 +486,9 @@ internal sealed class ObjectTable
             dates = null;
             details = null;
             removed = 0;
-            built = null;
+            built = builtTexts = null;
+            nameTexts.Clear();
+            Duplicated = [];
             Count = 0;
         }
     }

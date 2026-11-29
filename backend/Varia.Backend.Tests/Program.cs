@@ -20,6 +20,12 @@ if (args is [SearchBench.Argument])
     SearchBench.Run();
     return;
 }
+// The Names tier's bytes per object (docs/index-tiering-plan.md, D1), run by hand: measures only, no checks.
+if (args is [IndexNamesBench.Argument, ..])
+{
+    await IndexNamesBench.RunAsync(args);
+    return;
+}
 // tests/bench/search.bench.ts: measures only, no checks.
 if (args is [IndexFileBench.Argument])
 {
@@ -191,7 +197,8 @@ if (args is ["--sql-reload-checks"])
 if (args is ["--index-file-checks"])
 {
     await IndexFileChecks.RunAsync(Check);
-    Console.WriteLine("Passed " + passed + " index file checks.");
+    await IndexTierChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index file and tier checks.");
     return;
 }
 // Writes the index file format's committed files (Fixtures/IndexFile) for the current format version: only when it changes.
@@ -599,6 +606,7 @@ if (liveGroup is null)
         ("Peek", () => PeekChecks.RunAsync(Check)),
         ("Search", Sync(() => SearchChecks.Run(Check))),
         ("IndexFile", () => IndexFileChecks.RunAsync(Check)),
+        ("IndexTier", () => IndexTierChecks.RunAsync(Check)),
         ("IndexStore", () => IndexStoreChecks.RunAsync(Check)),
         ("IndexDb", () => IndexDbChecks.RunAsync(Check)),
         ("BigQueryReload", () => BigQueryReloadChecks.RunAsync(Check)),

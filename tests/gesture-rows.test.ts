@@ -36,10 +36,10 @@ describe('gesture rows', () => {
     // macOS's Control+click is a right-click there only.
     expect(ids(rows)).not.toContain('grid.secondaryClick')
     expect(ids(gestureRows(draft(), 'darwin', ''))).toContain('grid.secondaryClick')
-    const float = rows.find(row => row.id === 'dock.floatWhileDragging')!
-    expect([float.label, float.source, float.changed, float.options.map(option => option.label)]).toEqual(['Ctrl+Drag', 'default', false, ['Ctrl', 'Alt', 'Off']])
-    const toggle = gestureRows(draft(), 'darwin', '').find(row => row.id === 'dock.toggleFloat')!
-    expect([toggle.label, toggle.options.map(option => option.label), toggle.keyboard]).toEqual(['⌘ Double-click', ['⌘', '⌥', '⇧', 'None'], ['pane.float', 'pane.dock']])
+    const drop = rows.find(row => row.id === 'explorer.dropServerName')!
+    expect([drop.label, drop.source, drop.changed, drop.options.map(option => option.label)]).toEqual(['Ctrl+Drag', 'default', false, ['Ctrl', 'Alt', 'Shift', 'Off']])
+    const ret = gestureRows(draft(), 'darwin', '').find(row => row.id === 'popout.returnToMain')!
+    expect([ret.label, ret.options.map(option => option.label), ret.keyboard]).toEqual(['⌘ Double-click', ['⌘', '⌥', '⇧', 'None'], ['pane.moveToMainWindow', 'editor.moveToMainWindow']])
     const fit = rows.find(row => row.id === 'grid.fitColumn')!
     expect([fit.source, fit.options, fit.locked, fit.keyboard]).toEqual(['builtin', [], 'Double-clicking a column border fits it, as in SSMS; Fit Column in the grid menu also works from the keyboard.', ['output.fitColumn']])
     const rename = rows.find(row => row.id === 'documentTabs.rename')!
@@ -51,28 +51,28 @@ describe('gesture rows', () => {
     expect(gestureRows(draft(), 'darwin', '', { multiCursorModifier: 'ctrlCmd' }).at(-1)).toMatchObject({ label: '⌘ Click', changed: true })
   })
   it("keep the fields the All view reads, with the stub's names", () => {
-    const float = gestureRows(draft({ 'dock.floatWhileDragging': 'alt' }), 'win32', '').find(row => row.id === 'dock.floatWhileDragging')!
-    expect({ id: float.id, title: float.title, label: float.label, scopeTitle: float.scopeTitle, kind: float.kind, changed: float.changed, locked: float.locked })
-      .toEqual({ id: 'dock.floatWhileDragging', title: 'Float While Dragging', label: 'Alt+Drag', scopeTitle: 'Panels and Editor Tabs', kind: 'modifier', changed: true, locked: undefined })
+    const drop = gestureRows(draft({ 'explorer.dropServerName': 'alt' }), 'win32', '').find(row => row.id === 'explorer.dropServerName')!
+    expect({ id: drop.id, title: drop.title, label: drop.label, scopeTitle: drop.scopeTitle, kind: drop.kind, changed: drop.changed, locked: drop.locked })
+      .toEqual({ id: 'explorer.dropServerName', title: 'Insert Server Name', label: 'Alt+Drag', scopeTitle: 'SQL Query Editor', kind: 'modifier', changed: true, locked: undefined })
   })
   it('follow edits to the draft, which keeps only changes, and reset per row', () => {
-    let file = setGesture(draft({ 'later.gesture': 'alt' }), 'dock.floatWhileDragging', ['alt'], 'linux')
+    let file = setGesture(draft({ 'later.gesture': 'alt' }), 'explorer.dropServerName', ['alt'], 'linux')
     file = setGesture(file, 'explorer.peekHover', null, 'linux')
-    expect(file.gestures).toEqual({ 'later.gesture': 'alt', 'dock.floatWhileDragging': 'alt', 'explorer.peekHover': 'off' })
+    expect(file.gestures).toEqual({ 'later.gesture': 'alt', 'explorer.dropServerName': 'alt', 'explorer.peekHover': 'off' })
     const rows = gestureRows(file, 'linux', '')
-    expect(rows.find(row => row.id === 'dock.floatWhileDragging')).toMatchObject({ label: 'Alt+Drag', currentToken: 'alt', source: 'user', changed: true, problems: [expect.objectContaining({ code: 'linuxAlt', severity: 'warning' })] })
+    expect(rows.find(row => row.id === 'explorer.dropServerName')).toMatchObject({ label: 'Alt+Drag', currentToken: 'alt', source: 'user', changed: true, problems: [expect.objectContaining({ code: 'linuxAlt', severity: 'warning' })] })
     expect(rows.find(row => row.id === 'explorer.peekHover')).toMatchObject({ label: 'Off', currentToken: 'off', changed: true })
-    file = setGesture(file, 'dock.floatWhileDragging', undefined, 'linux')
+    file = setGesture(file, 'explorer.dropServerName', undefined, 'linux')
     expect(file.gestures).toEqual({ 'later.gesture': 'alt', 'explorer.peekHover': 'off' })
     // The rest of the draft is untouched.
     expect({ ...file, gestures: {} }).toEqual({ ...emptyShortcutFile, gestures: {} })
   })
   it('filter by words and the page\'s tokens', () => {
-    const file = draft({ 'dock.floatWhileDragging': 'alt' })
-    expect(ids(gestureRows(file, 'win32', 'float'))).toEqual(['dock.floatWhileDragging', 'dock.toggleFloat', 'dock.dragFloatingTitleBar'])
+    const file = draft({ 'explorer.dropServerName': 'alt' })
+    expect(ids(gestureRows(file, 'win32', 'popout'))).toEqual(['popout.returnToMain'])
     expect(ids(gestureRows(file, 'win32', 'GRID  Fit'))).toEqual(['grid.fitColumn'])
-    expect(ids(gestureRows(file, 'win32', '@modified'))).toEqual(['dock.floatWhileDragging'])
-    expect(ids(gestureRows(file, 'win32', '@source:fixed shift'))).toEqual(['grid.extendSelection', 'dock.dragFloatingTitleBar'])
+    expect(ids(gestureRows(file, 'win32', '@modified'))).toEqual(['explorer.dropServerName'])
+    expect(ids(gestureRows(file, 'win32', '@source:fixed shift'))).toEqual(['grid.extendSelection'])
     // Keyboard commands are searchable: Peek on Hover's keyboard path is Peek.
     expect(ids(gestureRows(file, 'win32', 'object explorer peek'))).toEqual(['explorer.peekHover', 'explorer.openPeekTab'])
     expect(gestureRows(file, 'win32', '@kind:keyboard')).toEqual([])
@@ -82,11 +82,11 @@ describe('gesture rows', () => {
 
 describe('gesture rows follow the page', () => {
   it('read search tokens as the Shortcuts page does: prefixes, scopes, and unknown tokens filter nothing', () => {
-    const file = draft({ 'dock.floatWhileDragging': 'alt', 'explorer.peekHover': 'off' })
+    const file = draft({ 'explorer.dropServerName': 'alt', 'explorer.peekHover': 'off' })
     const all = gestureRows(file, 'win32', '').length
     for (const query of ['@kind:', '@kind:m', '@kind:mo', '@kind:mouse', '@conflict', '@whatever:x']) expect(gestureRows(file, 'win32', query), query).toHaveLength(all)
     expect(gestureRows(file, 'win32', '@kind:k')).toEqual([])
-    expect(ids(gestureRows(file, 'win32', '@source:u'))).toEqual(['explorer.peekHover', 'dock.floatWhileDragging'])
+    expect(ids(gestureRows(file, 'win32', '@source:u'))).toEqual(['explorer.peekHover', 'explorer.dropServerName'])
     expect(ids(gestureRows(file, 'win32', '@scope:grid'))).toEqual(['grid.addToSelection', 'grid.addSortKey', 'output.profilePeekHover', 'grid.extendSelection', 'grid.fitColumn', 'resultTabs.scroll'])
     // Scope ids match too, as the page's `@scope:editor` does for keyboard rows (case-folded, like every token).
     expect(ids(gestureRows(file, 'win32', '@scope:resultsgrid'))).toEqual(['grid.addToSelection', 'grid.addSortKey', 'output.profilePeekHover', 'grid.extendSelection', 'grid.fitColumn', 'resultTabs.scroll'])
@@ -94,9 +94,9 @@ describe('gesture rows follow the page', () => {
     expect(ids(gestureRows(file, 'win32', '@scope:queryeditor', { multiCursorModifier: 'alt' }))).toEqual(['editor.peekHover', 'explorer.dropServerName', 'editor.goToDefinition', 'editor.wheelZoom', 'textEditor.multiCursorModifier'])
     expect(ids(gestureRows(file, 'win32', '@scope:messages'))).toEqual(['messages.revealError'])
     expect(ids(gestureRows(file, 'win32', '@unbound'))).toEqual(['explorer.peekHover'])
-    expect(ids(gestureRows(file, 'win32', '@command:pane.dock'))).toEqual(['dock.toggleFloat'])
+    expect(ids(gestureRows(file, 'win32', '@command:pane.moveToMainWindow'))).toEqual(['popout.returnToMain'])
     // Problems: Alt on Linux warns.
-    expect(ids(gestureRows(file, 'linux', '@conflicts'))).toEqual(['dock.floatWhileDragging'])
+    expect(ids(gestureRows(file, 'linux', '@conflicts'))).toEqual(['explorer.dropServerName'])
   })
   it('read only the first shortcutSearchChars characters of the search, as the page does', () => {
     const all = gestureRows(draft(), 'win32', '').length
@@ -112,13 +112,13 @@ describe('gesture rows follow the page', () => {
     expect(ids(gestureRows(draft(), 'win32', '@source:fixed'))).toContain('documentTabs.rename')
   })
   it('show a choice only another platform offers as a change that Reset removes', () => {
-    // ⌘ is macOS's own choice for Toggle Docking; a hand-edited file can carry it to Windows.
-    const file = draft({ 'dock.toggleFloat': 'meta' })
-    const row = gestureRows(file, 'win32', '').find(entry => entry.id === 'dock.toggleFloat')!
+    // ⌘ is macOS's own choice for Move Back into Main Window; a hand-edited file can carry it to Windows.
+    const file = draft({ 'popout.returnToMain': 'meta' })
+    const row = gestureRows(file, 'win32', '').find(entry => entry.id === 'popout.returnToMain')!
     expect(row).toMatchObject({ label: 'Ctrl+Double-click', currentToken: 'ctrl', changed: true, otherPlatform: true })
-    expect(setGesture(file, 'dock.toggleFloat', undefined, 'win32').gestures).toEqual({})
+    expect(setGesture(file, 'popout.returnToMain', undefined, 'win32').gestures).toEqual({})
     // On macOS it is the default, which the file never needs: it applies, and nothing is flagged.
-    expect(gestureRows(file, 'darwin', '').find(entry => entry.id === 'dock.toggleFloat')).not.toHaveProperty('otherPlatform')
+    expect(gestureRows(file, 'darwin', '').find(entry => entry.id === 'popout.returnToMain')).not.toHaveProperty('otherPlatform')
   })
   it('label keyboard paths from the draft, so a key changed on the page shows before OK', () => {
     const peek = (file: ShortcutFile) => gestureRows(file, 'win32', '').find(row => row.id === 'explorer.peekHover')!.keys
@@ -132,20 +132,20 @@ describe('MouseView', () => {
   const render = (props: Partial<Parameters<typeof MouseView>[0]> = {}) =>
     renderToStaticMarkup(createElement(MouseView, { draft: draft(), onChange: () => {}, platform: 'linux', search: '', ...props }))
   it('draws a dropdown per remappable row, locks fixed rows with their reason, and links the editor setting', () => {
-    const html = render({ draft: draft({ 'dock.floatWhileDragging': 'alt' }), onOpenPage: () => {} })
-    expect(html).toContain('aria-label="Float While Dragging: modifier"')
+    const html = render({ draft: draft({ 'explorer.dropServerName': 'alt' }), onOpenPage: () => {} })
+    expect(html).toContain('aria-label="Insert Server Name: modifier"')
     expect(html).toMatch(/<option value="alt" selected="">Alt<\/option>/)
     expect(html).toContain('<option value="off">Off</option>')
     expect(html).toContain('Many Linux desktops move the window on Alt+drag')
-    expect(html).toContain('aria-label="Reset Float While Dragging to Ctrl"')
+    expect(html).toContain('aria-label="Reset Insert Server Name to Ctrl"')
     expect(html).toContain('Shift extends a selection everywhere')
     expect(html).toContain('data-icon="lock"')
     expect(html).not.toContain('aria-label="Rename Tab: modifier"')
     // The linked setting shows its saved value and opens its page.
     expect(html).toContain('Ctrl+Click · <button type="button" class="mouse-link">Text Editor › General</button>')
     expect(html).toContain('Keyboard: Peek <span class="keybinding" role="img" aria-label="Alt+F12">')
-    // Float has no key of its own (its context menu reaches it): the title alone.
-    expect(html).toContain('<span class="mouse-keyboard" id="mouse-dock-floatWhileDragging-keyboard">Keyboard: Float, Float Editor</span>')
+    // Copy Name has no key of its own (Object Explorer's context menu reaches it): the title alone.
+    expect(html).toContain('<span class="mouse-keyboard" id="mouse-explorer-dropServerName-keyboard">Keyboard: Copy Name</span>')
   })
   it('keeps the row header to the title and reads the details with the dropdown', () => {
     const html = render()
@@ -154,13 +154,13 @@ describe('MouseView', () => {
     expect(html).toContain('<span class="mouse-about" id="mouse-explorer-peekHover-about">Peeks the object')
   })
   it('reads the other-platform note and the keyboard path with the dropdown, and shows the id in the details', () => {
-    const html = render({ draft: draft({ 'dock.toggleFloat': 'meta' }), platform: 'win32' })
-    const describedBy = /<select id="mouse-dock-toggleFloat"[^>]*aria-describedby="([^"]+)"/.exec(html)?.[1].split(' ') ?? []
+    const html = render({ draft: draft({ 'popout.returnToMain': 'meta' }), platform: 'win32' })
+    const describedBy = /<select id="mouse-popout-returnToMain"[^>]*aria-describedby="([^"]+)"/.exec(html)?.[1].split(' ') ?? []
     const spans = new Map([...html.matchAll(/<span class="[^"]*" id="([^"]+)">((?:(?!<span class="mouse-).)*)/g)].map(match => [match[1], match[2]]))
-    expect(describedBy).toEqual(['mouse-dock-toggleFloat-about', 'mouse-dock-toggleFloat-other', 'mouse-dock-toggleFloat-keyboard'])
-    expect(spans.get('mouse-dock-toggleFloat-other')).toContain('only another platform offers')
-    expect(spans.get('mouse-dock-toggleFloat-keyboard')).toContain('Keyboard: Float')
-    expect(html).toContain('<span class="mouse-about mouse-id">Id: <code>dock.toggleFloat</code></span>')
+    expect(describedBy).toEqual(['mouse-popout-returnToMain-about', 'mouse-popout-returnToMain-other', 'mouse-popout-returnToMain-keyboard'])
+    expect(spans.get('mouse-popout-returnToMain-other')).toContain('only another platform offers')
+    expect(spans.get('mouse-popout-returnToMain-keyboard')).toContain('Keyboard: Move Back into Main Window')
+    expect(html).toContain('<span class="mouse-about mouse-id">Id: <code>popout.returnToMain</code></span>')
     // A row with neither names only its description.
     expect(html).toContain('aria-describedby="mouse-grid-addToSelection-about"')
   })

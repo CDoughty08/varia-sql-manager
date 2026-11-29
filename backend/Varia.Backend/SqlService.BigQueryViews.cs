@@ -201,6 +201,10 @@ internal sealed partial class SqlService
         }
         BigQueryEstimate estimate;
         try { estimate = await bigQuery.EstimateAsync(connection, sql, token, dataset, plan.Parameters, window.Location); }
+        catch (RequestException error) when (plan.Kind == "rerun" && ShouldAddDeclareRerunHint(error, window, plan.Kind))
+        {
+            throw WithDeclareRerunHint(error, window, plan.Kind);
+        }
         // A table that is not there is a value list's, unless the result's own expired since the check above. A rerun's
         // missing table is its statement's, which BigQuery's own words name.
         catch (RequestException error) when (plan.Kind != "rerun" && error.Code is "SQL_ERROR" or "NOT_FOUND" && error.Message.StartsWith("Not found: Table", StringComparison.Ordinal))
@@ -320,6 +324,8 @@ internal sealed partial class SqlService
                     queryArgs = queryArgs with { Sql = statement, Dataset = from, NoDefaultDataset = from is null };
                     dataset = from;
                     if (session) messages.Add(RerunOutsideSession);
+                    if (plan.Kind == "rerun" && window.Child && GoogleSqlScanner.HasTopLevelDeclare(window.Args.Sql))
+                        messages.Add(RerunWithoutDeclareVariables);
                 }
                 var job = new Job
                 {
@@ -458,7 +464,9 @@ internal sealed partial class SqlService
             }
             else
             {
-                var mapped = error as RequestException ?? await RemoteFailureAsync(error, connection, window, created, cap, prices, plan.Lists, kind);
+                var mapped = error is RequestException requestError
+                    ? WithDeclareRerunHint(requestError, window, kind)
+                    : await RemoteFailureAsync(error, connection, window, created, cap, prices, plan.Lists, kind);
                 status = "failed";
                 messages.Add(mapped.Message, MessageKind.Error);
                 failure = new(mapped.Code, mapped.Message.Length > 16384 ? mapped.Message[..16384] + "…" : mapped.Message, 1, 1);
@@ -477,6 +485,16 @@ internal sealed partial class SqlService
             Job: summary ?? (created ? new BigQueryJobSummary(project, jobId, location) : null));
     }
 
+    private static bool ShouldAddDeclareRerunHint(RequestException mapped, BigQueryWindow window, string kind) =>
+        kind == "rerun" && window.Child && mapped.Code == "SQL_ERROR"
+        && mapped.Message.Contains("Unrecognized name", StringComparison.OrdinalIgnoreCase)
+        && GoogleSqlScanner.HasTopLevelDeclare(window.Args.Sql);
+
+    private static RequestException WithDeclareRerunHint(RequestException mapped, BigQueryWindow window, string kind) =>
+        ShouldAddDeclareRerunHint(mapped, window, kind)
+            ? new RequestException(mapped.Code, mapped.Message + " " + RerunDeclareVariableHint)
+            : mapped;
+
     /// <summary>A derived query's failure: an expired result table (or value list) as REMOTE_EXPIRED, an ORDER BY BigQuery had
     /// no resources for with a pointer to filtering first, anything else as Execute reports it.</summary>
     private async Task<RequestException> RemoteFailureAsync(Exception error, BigQueryConnection connection, BigQueryWindow window, bool created, long? cap, bool prices, bool lists,
@@ -484,7 +502,7 @@ internal sealed partial class SqlService
     {
         var mapped = await BigQueryFailureAsync(error, connection, created, cap, prices, CancellationToken.None);
         // A rerun reads its statement's tables, not the expired result table: BigQuery's own words name what is missing.
-        if (kind == "rerun") return mapped;
+        if (kind == "rerun") return WithDeclareRerunHint(mapped, window, kind);
         if (kind is "view" or "distinct" && error is BigQueryJobException job && job.Errors.Concat([job.Result]).Any(entry => entry.Reason == "resourcesExceeded"))
             return new RequestException(mapped.Code, mapped.Message + " Filter the result first, so BigQuery sorts fewer rows.");
         if (NotFound(error) || (error is BigQueryJobException missing && missing.Errors.Concat([missing.Result]).Any(entry => entry.Reason == "notFound")))

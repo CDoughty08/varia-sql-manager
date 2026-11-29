@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (475)
+## Commands (473)
 
 ### File
 
@@ -123,8 +123,8 @@ keys it uses are listed below.
 | Join All Editor Groups | `editor.joinGroups` | — | — | — | `multipleEditorGroups` | Window › Join All Editor Groups |
 | Increase Tab Stack Height | `editor.increaseTabRows` | — | — | — | `hasActiveDocument` | Query tab context menu › Increase Tab Stack Height |
 | Decrease Tab Stack Height | `editor.decreaseTabRows` | — | — | — | `hasActiveDocument` | Query tab context menu › Decrease Tab Stack Height |
-| Float Editor | `editor.float` | — | — | — | `hasActiveDocument` | Query tab context menu › Float |
-| Dock Editor | `editor.dock` | — | — | — | `hasActiveDocument` | Query tab context menu › Dock |
+| Move Editor into New Window | `editor.moveToNewWindow` | — | — | — | `hasActiveDocument` | Query tab context menu › Move into New Window |
+| Move Editor Back into Main Window | `editor.moveToMainWindow` | — | — | — | `hasActiveDocument` | Query tab context menu › Move Back into Main Window |
 | Toggle Word Wrap | `editor.toggleWordWrap` | Alt+Z | Alt+Z | — | Always; checked when `editorWordWrap` | Edit › Advanced › Word Wrap |
 | View White Space | `editor.toggleWhitespace` | — | — | — | Always; checked when `editorWhitespace` | Edit › Advanced › View White Space |
 | Toggle Line Numbers | `editor.toggleLineNumbers` | — | — | — | Always; checked when `editorLineNumbers` | — |
@@ -143,8 +143,6 @@ keys it uses are listed below.
 | Tab with Results (not in the palette) | `pane.tabWithResults` | — | — | — | Always | Panel tab context menu › Tab with Results; Object Explorer header › More actions › Tab with Results |
 | Tab with Messages (not in the palette) | `pane.tabWithMessages` | — | — | — | Always | Panel tab context menu › Tab with Messages; Object Explorer header › More actions › Tab with Messages |
 | Tab with Execution Plan (not in the palette) | `pane.tabWithPlan` | — | — | — | Always | Panel tab context menu › Tab with Execution Plan; Object Explorer header › More actions › Tab with Execution Plan |
-| Float (not in the palette) | `pane.float` | — | — | — | Always | Panel tab context menu › Float; Object Explorer header › More actions › Float |
-| Dock (not in the palette) | `pane.dock` | — | — | — | Always | Panel tab context menu › Dock; Object Explorer header › More actions › Dock |
 | Move into New Window (not in the palette) | `pane.moveToNewWindow` | — | — | — | Always | Panel tab context menu › Move into New Window; Object Explorer header › More actions › Move into New Window |
 | Move Back into Main Window (not in the palette) | `pane.moveToMainWindow` | — | — | — | Always | Panel tab context menu › Move Back into Main Window; Object Explorer header › More actions › Move Back into Main Window |
 | Close (not in the palette) | `pane.close` | — | — | — | Always | Panel tab context menu › Close; Object Explorer header › More actions › Close |
@@ -1060,8 +1058,8 @@ Right-click a query tab, or press Shift+F10 or the context-menu key on a focused
 | `5_groups` | Split Do**w**n | `editor.splitDown` | Always |
 | `5_groups` | Move to Ne**x**t Group | `editor.moveToNextGroup` | Always |
 | `5_groups` | Mo**v**e to Previous Group | `editor.moveToPreviousGroup` | Always |
-| `5_groups` | **F**loat | `editor.float` | `!documentTabFloating` |
-| `5_groups` | Doc**k** | `editor.dock` | `documentTabFloating` |
+| `5_groups` | **M**ove into New Window | `editor.moveToNewWindow` | Always |
+| `5_groups` | Move Bac**k** into Main Window | `editor.moveToMainWindow` | `documentTabPopout` |
 
 #### Query Output context menu (`output.context`)
 
@@ -1151,8 +1149,6 @@ Right-click a panel's tab (Object Explorer, Query editor, or Query output), or p
 | `0_tab` | Tab with Res**u**lts | `pane.tabWithResults` | `pane != 'results'` |
 | `0_tab` | Tab with **M**essages | `pane.tabWithMessages` | `pane != 'messages'` |
 | `0_tab` | Tab with E**x**ecution Plan | `pane.tabWithPlan` | `pane != 'plan'` |
-| `1_dock` | **F**loat | `pane.float` | `!paneFloating` |
-| `1_dock` | **D**ock | `pane.dock` | `paneFloating` |
 | `1_dock` | Move into New **W**indow | `pane.moveToNewWindow` | `pane != 'editor' && !panePopout` |
 | `1_dock` | Move B**a**ck into Main Window | `pane.moveToMainWindow` | `panePopout` |
 | `2_close` | **C**lose | `pane.close` | Always |
@@ -1249,8 +1245,6 @@ Click the ⋯ button at the end of the Object Explorer header, or press Enter or
 | `3_tab` | Tab with Res**u**lts | `pane.tabWithResults` | Always |
 | `3_tab` | Tab with **M**essages | `pane.tabWithMessages` | Always |
 | `3_tab` | Tab with E**x**ecution Plan | `pane.tabWithPlan` | Always |
-| `4_dock` | **F**loat | `pane.float` | `!explorerToolsFloating` |
-| `4_dock` | Doc**k** | `pane.dock` | `explorerToolsFloating` |
 | `4_dock` | Move into New **W**indow | `pane.moveToNewWindow` | `!explorerToolsPopout` |
 | `4_dock` | Move Back into Main **W**indow | `pane.moveToMainWindow` | `explorerToolsPopout` |
 | `5_close` | **C**lose | `pane.close` | Always |
@@ -1371,7 +1365,7 @@ Right-click a step in a job document's Steps › Flow view, which selects it, or
 | --- | --- | --- | --- |
 | step types | One item per step type the server offers (T-SQL, PowerShell, CmdExec, SSIS…) | `agentJob.addStepAfter` | Always |
 
-## Context keys (217)
+## Context keys (215)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1469,8 +1463,8 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `activeDocumentIsMultiServer` | boolean | state | The active document targets two or more servers (Same-Engine Multi-Server or Cross-Engine SELECT). |
 | `activeDocumentCrossFile` | boolean | state | The active document is a Cross-Engine SELECT tab in single-file view, where Transact-SQL and GoogleSQL share one editor. |
 | `multipleDocuments` | boolean | state | Two or more queries are open. |
-| `multipleEditorGroups` | boolean | state | The query editor shows two or more editor groups (split or floating). |
-| `activeDocumentFloating` | boolean | state | The active document's editor group floats over the editor area. |
+| `multipleEditorGroups` | boolean | state | The query editor shows two or more editor groups (split or across OS query windows). |
+| `activeDocumentPopout` | boolean | state | The active document is in a separate OS query window (Move Editor into New Window). |
 | `documentBusy` | boolean | state | A document task is in progress: opening, saving, or closing a query, or changing its connection. |
 | `hasConnection` | boolean | state | At least one server is connected (lost connections do not count). |
 | `activeDocumentConnected` | boolean | state | The active query's server is connected and its connection was not lost. |
@@ -1582,12 +1576,10 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `outputLiveRows` | `'session'`, `''` | target | What the rows of the live view's grid the menu is for are: 'session' for an Activity Monitor pane of sessions (Details and Kill Process act on its active row), else ''. |
 | `outputLiveSortable` | boolean | target | The live view's grid the menu is for sorts (its table is a snapshot, not a log that keeps arrival order). |
 | `pane` | `'explorer'`, `'editor'`, `'results'`, `'messages'`, `'plan'`, `'statistics'`, `''` | target | The panel the menu is for (from its tab or its ⋯ button): Object Explorer, the query editor, Results, Messages, Execution plan, or Client Statistics. |
-| `paneFloating` | boolean | target | The panel the menu is for is floating. |
 | `panePopout` | boolean | target | The panel the menu is for is in a window of its own (Move into New Window). |
 | `explorerToolsLost` | boolean | target | The selected Object Explorer server in the ⋯ menu is disconnected or lost. |
-| `explorerToolsFloating` | boolean | target | Object Explorer is floating when its ⋯ menu opens. |
 | `explorerToolsPopout` | boolean | target | Object Explorer is in a window of its own when its ⋯ menu opens. |
-| `documentTabFloating` | boolean | target | The document tab the menu is for is in a floating editor group. |
+| `documentTabPopout` | boolean | target | The document tab the menu is for is in a separate OS query window. |
 | `searchHitSchema` | boolean | target | The Search Objects result the menu is for is in a schema (itself, or its parent for a column, key or trigger), so it has schema-qualified and fully qualified names. |
 | `searchHitBigQuery` | boolean | target | The Search Objects result the menu is for is a BigQuery object, whose full name is its backtick-quoted path rather than a bracketed one. |
 | `resultsGridComparison` | boolean | state | The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is. |

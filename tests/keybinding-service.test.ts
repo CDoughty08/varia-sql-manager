@@ -363,7 +363,7 @@ describe('keybinding dispatch', () => {
       expect(press(letter('u', 'win32')).consumed, type).toBe(true)
     }
     expect(ran()).toEqual(['query.changeDatabase', 'query.changeDatabase'])
-    // Monaco 0.57 moves focus to its IME text area after Ctrl+K; focus moving within the editor keeps the chord.
+    // Monaco 0.58 moves focus to its IME text area after Ctrl+K; focus moving within the editor keeps the chord.
     press(letter('k', 'win32'))
     listeners.get('focusout')!({ type: 'focusout', relatedTarget: editorNode } as unknown as Event)
     expect(press(letter('u', 'win32')).consumed).toBe(false)

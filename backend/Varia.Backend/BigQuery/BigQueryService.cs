@@ -440,7 +440,8 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         // An expired session estimates as a new one would (Execute starts one and says so), without the old temp tables.
         catch (Exception error) when (session is { } held && !token.IsCancellationRequested && SessionGone(error, held.Id))
         {
-            return await EstimateAsync(connection, sql, token, dataset, parameters, location);
+            var fallbackLocation = location ?? await ResolveDatasetLocationAsync(connection, dataset, token);
+            return await EstimateAsync(connection, sql, token, dataset, parameters, fallbackLocation);
         }
         catch (Exception error) { failure = BigQueryErrors.Map(error, connection.Options.Project, token: token); }
         if (failure is not RequestException { Code: "NOT_FOUND" } missing) throw failure;
@@ -465,8 +466,41 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         // The tab's session when it already has one on this handle: read, never created (an estimate starts no session). A dry
         // run is not a job, so it does not wait in the session's queue.
         (string Id, string? Location)? session = args.SessionId is { } sessionId && FindSession(sessionId) is { Id: { } id } held && held.Connection == connection ? (id, held.Location) : null;
-        var estimate = await EstimateAsync(connection, args.Sql, token, args.NoDefaultDataset ? null : args.Dataset ?? connection.Options.Dataset, session: session);
+        var resolvedDataset = args.NoDefaultDataset ? null : args.Dataset ?? connection.Options.Dataset;
+        string? location = null;
+        if (session is null && connection.Options.Location is null && resolvedDataset is not null
+            && !string.Equals(resolvedDataset, connection.Options.Dataset, StringComparison.Ordinal))
+        {
+            location = await ResolveDatasetLocationAsync(connection, resolvedDataset, token);
+        }
+        var estimate = await EstimateAsync(connection, args.Sql, token, resolvedDataset, location: location, session: session);
         return new(estimate.BytesProcessed, estimate.Incomplete, estimate.StatementType, estimate.Faked);
+    }
+
+    /// <summary>Resolves a dataset's BigQuery location (cached per connection on <see cref="BigQueryConnection.DatasetLocations"/>)
+    /// when the connection's location is Automatic and the dataset differs from the connection's default dataset.</summary>
+    internal async Task<string?> ResolveDatasetLocationAsync(BigQueryConnection connection, string? dataset, CancellationToken token)
+    {
+        if (connection.Options.Location is not null || dataset is null
+            || string.Equals(dataset, connection.Options.Dataset, StringComparison.Ordinal) || environment.Emulator)
+            return null;
+        if (connection.DatasetLocations.TryGetValue(dataset, out var cached))
+            return cached;
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(TimeSpan.FromSeconds(10));
+            var found = await MetadataAsync(connection, BqMethod.DatasetsGet,
+                t => connection.Client.Service.Datasets.Get(connection.Options.Project, dataset).ExecuteAsync(t), limit.Token);
+            var datasetLocation = found.Location is { Length: > 0 and <= BigQueryLimits.Location } loc && BigQueryLimits.LocationId().IsMatch(loc) ? loc : null;
+            connection.DatasetLocations[dataset] = datasetLocation;
+            return datasetLocation;
+        }
+        // The query's own failure says more than this lookup's (a missing dataset, a refused permission).
+        catch (Exception) when (!token.IsCancellationRequested)
+        {
+            return null;
+        }
     }
 
     /// <summary>Google's text for a table, view, routine, model or dataset the query names that does not exist (without the
