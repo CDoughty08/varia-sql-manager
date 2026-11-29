@@ -392,7 +392,7 @@ internal static class EditorLookup
                 var facts = BigQueryLookup.Facts(entry);
                 var ds = lookup.Dataset(hit.Project, hit.Dataset);
                 return new LanguageLookupItem(entry.Name, entry.Kind, entry.Subtype, Detail: facts?.Signature,
-                    Description: details ? facts?.Description : null, Shards: BigQueryLookup.Shards(entry),
+                    Description: details ? BigQueryLookup.Description(entry) : null, Shards: BigQueryLookup.Shards(entry),
                     Tier: hit.Tier, NamesOnly: hit.NamesOnly ? true : null,
                     Partial: !IsDetailed(lookup, ds, entry, facts) || facts?.ColumnsCut == true ? true : null,
                     Rows: SafeCount(facts?.Rows), Bytes: SafeCount(facts?.Bytes),
@@ -439,7 +439,7 @@ internal static class EditorLookup
                 {
                     var facts = BigQueryLookup.Facts(entry);
                     return new LanguageLookupItem(entry.Name, entry.Kind, entry.Subtype, Detail: facts?.Signature,
-                        Description: details ? facts?.Description : null, Shards: BigQueryLookup.Shards(entry),
+                        Description: details ? BigQueryLookup.Description(entry) : null, Shards: BigQueryLookup.Shards(entry),
                         Partial: !IsDetailed(lookup, dataset, entry, facts) || facts?.ColumnsCut == true ? true : null,
                         Rows: SafeCount(facts?.Rows), Bytes: SafeCount(facts?.Bytes),
                         Partitioning: facts?.Partitioning, Clustering: facts?.Clustering);
@@ -461,7 +461,7 @@ internal static class EditorLookup
                 var facts = BigQueryLookup.Facts(entry);
                 var detailed = IsDetailed(lookup, dataset, entry, facts);
                 var shown = new LanguageLookupObject(entry.Name, entry.Kind, entry.Subtype, detailed, SafeCount(facts?.Rows), SafeCount(facts?.Bytes), facts?.Partitioning, facts?.Clustering,
-                    facts?.Signature, BigQueryLookup.Shards(entry), facts?.ColumnsCut == true ? true : null, entry.Table.Modified(entry.At), facts?.Description);
+                    facts?.Signature, BigQueryLookup.Shards(entry), facts?.ColumnsCut == true ? true : null, entry.Table.Modified(entry.At), BigQueryLookup.Description(entry));
                 var details = request.Details == true;
                 var columns = lookup.Columns(entry).Where(column => Keeps(column.Name));
                 var resolvedPath = new List<string> { dataset.Project, dataset.Dataset, entry.Name };
