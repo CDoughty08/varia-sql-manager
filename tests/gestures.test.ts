@@ -49,7 +49,7 @@ describe('gesture catalogue', () => {
       if (gesture.kind === 'pointerCommand') expect(gesture.keyboard?.length, `${id} needs a keyboard equivalent`).toBeGreaterThan(0)
       for (const platform of platforms) {
         if (!gesture.keyboard?.length) continue
-        // Commands that act on the pointed-at item may split by state (Float or Dock); together they must be reachable.
+        // Commands that act on the pointed-at item may have multiple variants; together they must be reachable.
         expect(gesture.keyboard.every(command => keyboardReachable(command, platform)), `${id} on ${platform}: ${gesture.keyboard.join(', ')}`).toBe(true)
       }
     }
@@ -77,18 +77,18 @@ describe('gesture labels', () => {
     expect(gesturePhrase('doubleClick', [], 'win32')).toBe('double-click')
   })
   it('builds the tooltips that mention a gesture from the catalogue', () => {
-    expect(paneTabTitle(new GestureService('win32'))).toBe('Drag to dock; Ctrl-drag to float; Ctrl-double-click to toggle docking')
-    expect(paneTabTitle(new GestureService('darwin'))).toBe('Drag to dock; Command-drag to float; Command-double-click to toggle docking')
+    expect(paneTabTitle()).toBe('Drag to dock')
     expect(popoutTabTitle(new GestureService('linux'))).toBe('Drag onto the main window to dock it there; Ctrl-double-click to move it back')
+    expect(popoutTabTitle(new GestureService('darwin'))).toBe('Drag onto the main window to dock it there; Command-double-click to move it back')
     // A remap reaches the tooltip.
     const remapped = new GestureService('win32')
-    remapped.setModifiers(new Map([['dock.floatWhileDragging', ['alt']], ['dock.toggleFloat', ['shift']]]))
-    expect(paneTabTitle(remapped)).toBe('Drag to dock; Alt-drag to float; Shift-double-click to toggle docking')
+    remapped.setModifiers(new Map([['popout.returnToMain', ['shift']]]))
+    expect(popoutTabTitle(remapped)).toBe('Drag onto the main window to dock it there; Shift-double-click to move it back')
   })
   it('keeps docs/gestures.md in sync', async () => {
     const docs = renderGestureDocs()
     for (const id of gestureIds) expect(docs, id).toContain(`| \`${id}\` |`)
-    expect(docs).toContain('| Toggle Docking | `dock.toggleFloat` | Floats a docked panel, or docks a floating one. | Command | Ctrl+Double-click a panel tab | Ctrl+Double-click a panel tab | ⌘ Double-click a panel tab | Choose: Ctrl / ⌘, Alt / ⌥, Shift / ⇧, None | Float (`pane.float`), Dock (`pane.dock`) |')
+    expect(docs).toContain('| Move Back into Main Window | `popout.returnToMain` | Docks a popout window\'s panel back into the main window. | Command | Ctrl+Double-click a popout tab | Ctrl+Double-click a popout tab | ⌘ Double-click a popout tab | Choose: Ctrl / ⌘, Alt / ⌥, Shift / ⇧, None | Move Back into Main Window (`pane.moveToMainWindow`) |')
     expect(docs).toContain('Choose: Ctrl / ⌘, Shift / ⇧, Off')
     await expect(docs).toMatchFileSnapshot('../docs/gestures.md')
   })
@@ -117,11 +117,7 @@ describe('GestureService', () => {
       'editor.peekHover': (event, platform) => !!(platform === 'darwin' ? event.metaKey : event.ctrlKey),
       // New with the column profile's peek: Ctrl+hover (⌘+hover) on the panel shows only the selected columns while held.
       'output.profilePeekHover': (event, platform) => !!(platform === 'darwin' ? event.metaKey : event.ctrlKey),
-      // macOS: ⌘, since Control+press is a right-click there (the tab's menu opened instead of the drag starting).
-      'dock.floatWhileDragging': (event, platform) => !!(platform === 'darwin' ? event.metaKey : event.ctrlKey),
-      'dock.dragFloatingTitleBar': event => !!event.shiftKey,
       // Except on macOS, where Control+double-click never arrived (Control+click is a right-click): ⌘ instead.
-      'dock.toggleFloat': (event, platform) => !!(platform === 'darwin' ? event.metaKey : event.ctrlKey),
       'popout.returnToMain': (event, platform) => !!(platform === 'darwin' ? event.metaKey : event.ctrlKey),
       // New with dragging a server onto a query: the modifier inserts its name instead (⌥, macOS's copy modifier).
       'explorer.dropServerName': (event, platform) => !!(platform === 'darwin' ? event.altKey : event.ctrlKey),
@@ -139,21 +135,21 @@ describe('GestureService', () => {
   })
   it('follows a remap, turns a gesture off, and tracks its modifier key mid-drag', () => {
     const service = new GestureService('darwin')
-    expect(service.isModifierKey('dock.floatWhileDragging', 'Meta')).toBe(true)
-    expect(service.isModifierKey('dock.floatWhileDragging', 'Control')).toBe(false)
+    expect(service.isModifierKey('popout.returnToMain', 'Meta')).toBe(true)
+    expect(service.isModifierKey('popout.returnToMain', 'Control')).toBe(false)
     expect(service.isModifierKey('explorer.peekHover', 'Meta')).toBe(true)
-    service.setModifiers(new Map([['dock.floatWhileDragging', ['alt']], ['explorer.peekHover', null]]))
-    expect(service.matches('dock.floatWhileDragging', { altKey: true })).toBe(true)
-    expect(service.matches('dock.floatWhileDragging', { ctrlKey: true })).toBe(false)
-    expect(service.isModifierKey('dock.floatWhileDragging', 'Alt')).toBe(true)
+    service.setModifiers(new Map([['explorer.dropServerName', ['shift']], ['explorer.peekHover', null]]))
+    expect(service.matches('explorer.dropServerName', { shiftKey: true })).toBe(true)
+    expect(service.matches('explorer.dropServerName', { altKey: true })).toBe(false)
+    expect(service.isModifierKey('explorer.dropServerName', 'Shift')).toBe(true)
     expect(service.matches('explorer.peekHover', { metaKey: true, ctrlKey: true, altKey: true, shiftKey: true })).toBe(false)
-    expect([service.label('explorer.peekHover'), service.label('dock.floatWhileDragging')]).toEqual(['Off', '⌥ Drag'])
+    expect([service.label('explorer.peekHover'), service.label('explorer.dropServerName')]).toEqual(['Off', '⇧ Drag'])
     // Locked gestures and modifier sets a gesture does not offer keep their defaults; only modifier gestures turn off.
-    service.setModifiers(new Map([['grid.secondaryClick', []], ['explorer.peekHover', ['alt']], ['dock.toggleFloat', null], ['grid.addToSelection', ['alt']]]))
+    service.setModifiers(new Map([['grid.secondaryClick', []], ['explorer.peekHover', ['alt']], ['popout.returnToMain', null], ['grid.addToSelection', ['alt']]]))
     expect(service.matches('grid.secondaryClick', {})).toBe(false)
     expect(service.matches('grid.secondaryClick', { ctrlKey: true })).toBe(true)
     expect(service.matches('explorer.peekHover', { altKey: true })).toBe(false)
-    expect(service.matches('dock.toggleFloat', { metaKey: true })).toBe(true)
+    expect(service.matches('popout.returnToMain', { metaKey: true })).toBe(true)
     expect(service.matches('grid.addToSelection', { altKey: true })).toBe(true)
     // Ids left out return to their defaults.
     service.setModifiers(new Map())

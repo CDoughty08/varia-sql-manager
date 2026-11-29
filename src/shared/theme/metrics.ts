@@ -44,7 +44,7 @@ export const radii = {
  */
 export const shadows = {
   menu: { y: 4, blur: 12, use: 'Menus, tooltips, drop-down lists, docking guides.' },
-  popover: { y: 8, blur: 24, use: 'The command palette, pickers, floating dock groups.' },
+  popover: { y: 8, blur: 24, use: 'The command palette, pickers, Peek cards.' },
   dialog: { y: 16, blur: 48, use: 'Modal dialogs.' }
 } as const
 

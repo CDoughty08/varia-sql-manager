@@ -108,17 +108,6 @@ async function done() { await page.getByRole('button', { name: 'Done', exact: tr
 async function menu(id) { await application.evaluate(({ Menu }, id) => Menu.getApplicationMenu().getMenuItemById(id).click(), id) }
 async function windowPane(id) { await menu('window.' + id) }
 const x = async id => (await pane(id).boundingBox()).x
-/** Drags a locator from near its left end, which stays in the window while the rest of it hangs past the edge. */
-/** Moves a floating group by its titlebar, holding Ctrl so the move never ends on a docking guide (small windows put one
- * under almost every point). */
-async function dragStart(locator, dx, dy) {
-  const box = await locator.boundingBox()
-  const x = box.x + 20, y = box.y + box.height / 2
-  await page.mouse.move(x, y); await page.keyboard.down('Control'); await page.mouse.down()
-  // Dockview starts the drag on the first move and measures from there: a 1 px nudge keeps the whole distance.
-  await page.mouse.move(x + 1, y)
-  await page.mouse.move(x + dx, y + dy, { steps: 5 }); await page.mouse.up(); await page.keyboard.up('Control')
-}
 async function aimGuide(source, destination, position, scope = 'panel') {
   // Dockview finishes laying out a moved or redocked panel over the next frames; the drag starts where its tab ends up.
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
@@ -229,39 +218,8 @@ try {
   await expect.poll(async () => await x('explorer') > await x('editor')).toBe(true)
   await expect(page.locator(part.dockingGuides)).toBeHidden()
   console.log('Layout checks: pointer docking passed.')
-  // Results floats alone; Messages and Execution plan stay docked.
-  await movePane(page, 'results', 'float')
-  await expect(page.locator('.dv-floating-titlebar')).toHaveCount(1)
-  await expect.poll(() => page.locator('.dv-resize-container').filter({ has: paneTab(page, 'messages') }).count()).toBe(0)
-  // The floating container appears before its next-frame content resize.
-  await expect.poll(async () => (await pane('results').boundingBox()).width).toBeLessThan(600)
-  const floatingWidth = (await pane('results').boundingBox()).width
-  await drag(page.locator('.dv-resize-handle-right'), 60, 0)
-  await expect.poll(async () => (await pane('results').boundingBox()).width).toBeGreaterThan(floatingWidth + 40)
-  const floatingX = (await pane('results').boundingBox()).x
-  await drag(page.locator('.dv-floating-titlebar'), 35, 25)
-  await expect.poll(async () => (await pane('results').boundingBox()).x).toBeGreaterThan(floatingX + 20)
-  // It hangs past the window's right edge, keeping a part to grab; past the top it stops, so its titlebar stays in reach.
-  const windowWidth = await page.evaluate(() => window.innerWidth), titlebar = page.locator('.dv-floating-titlebar')
-  await dragStart(titlebar, windowWidth, 0)
-  await expect.poll(async () => { const box = await pane('results').boundingBox(); return box.x + box.width }).toBeGreaterThan(windowWidth + 40)
-  const hanging = await pane('results').boundingBox()
-  expect(hanging.x).toBeLessThan(windowWidth - 60)
-  await dragStart(titlebar, 0, -2000)
-  await expect.poll(async () => (await titlebar.boundingBox()).y - (await page.locator(part.workbench).boundingBox()).y).toBeGreaterThanOrEqual(-1)
-  // Back inside, aiming its right edge at three quarters of the window, so it fits whatever the window's width (CI's
-  // Windows runners show 1024 px).
-  const out = await pane('results').boundingBox()
-  await dragStart(titlebar, Math.round(windowWidth * 0.75 - out.x - out.width), 120)
-  await expect(titlebar).toHaveCount(1)
-  await expect.poll(async () => { const box = await pane('results').boundingBox(); return box.x + box.width }).toBeLessThan(windowWidth)
-  await page.screenshot({ path: resolve('artifacts', 'floating-off-edge.png') })
-  await aimGuide(page.locator('.dv-floating-titlebar'), 'editor', 'left')
-  await page.mouse.up()
-  await expect(page.locator('.dv-floating-titlebar')).toHaveCount(0)
-  await expect.poll(async () => (await pane('results').boundingBox()).x - (await pane('editor').boundingBox()).x).toBeLessThan(0)
-  await movePane(page, 'results', 'float')
-  console.log('Layout checks: floating movement and resizing, past the window\'s edge too, passed.')
+  await movePane(page, 'results', 'left')
+  await expect.poll(async () => await x('results') < await x('editor')).toBe(true)
 
   await manage()
   const malformedPath = resolve('artifacts', 'invalid.varia-layout.json')
@@ -269,11 +227,12 @@ try {
   await dialogs({ openPath: malformedPath })
   await page.getByRole('button', { name: 'Import layout…', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('alert')).toContainText('Invalid or unsupported')
-  await expect(page.locator('.dv-floating-titlebar')).toHaveCount(1)
+  await expect.poll(async () => await x('results') < await x('editor')).toBe(true)
   await dialogs({ openPath: exportedPath })
   await page.getByRole('button', { name: 'Import layout…', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('status')).toContainText('imported')
-  await expect(page.locator('.dv-floating-titlebar')).toHaveCount(0)
+  await expect.poll(async () => (await pane('results').boundingBox()).y > (await pane('editor').boundingBox()).y).toBe(true)
+  await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
   await expect.poll(async () => (await pane('explorer').boundingBox()).width).toBeCloseTo(resizedWidth, 0)
   await done()
   console.log('Layout checks: import and invalid-file recovery passed.')
@@ -310,35 +269,7 @@ try {
   await expect.poll(text).not.toBe(typed)
   await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('edit.redo').click())
   await expect.poll(text).toBe(typed)
-  // Ctrl-drag floats even when passing over a docking target.
-  const explorerHeader = await paneTab(page, 'explorer').boundingBox(), destination = await pane('editor').boundingBox()
-  await page.mouse.move(explorerHeader.x + 20, explorerHeader.y + explorerHeader.height / 2); await page.keyboard.down('Control'); await page.mouse.down()
-  await page.mouse.move(destination.x + destination.width / 2, destination.y + destination.height / 2, { steps: 5 })
-  await expect(page.locator(part.dockingGuides)).toBeHidden()
-  await page.mouse.up(); await page.keyboard.up('Control')
-  await expect(page.locator('.dv-floating-titlebar')).toHaveCount(1)
-  await paneTab(page, 'explorer').dblclick({ modifiers: ['Control'] })
-  await expect(page.locator('.dv-floating-titlebar')).toHaveCount(0)
-  // A remapped float modifier (Shortcuts › Mouse) applies once saved: the tab's tooltip names it and Alt-drag floats.
-  const floatTooltip = paneTab(page, 'explorer').locator('[title^="Drag to dock"]')
-  await expect(floatTooltip).toHaveAttribute('title', 'Drag to dock; Ctrl-drag to float; Ctrl-double-click to toggle docking')
-  const saveGestures = gestures => page.evaluate(async gestures => {
-    const current = await window.varia.shortcuts.get()
-    if (!current.ok) throw new Error(current.error)
-    const saved = await window.varia.shortcuts.save({ ...current.value.file, gestures }, current.value.revision)
-    if (!saved.ok) throw new Error(saved.error)
-  }, gestures)
-  await saveGestures({ 'dock.floatWhileDragging': 'alt' })
-  await expect(floatTooltip).toHaveAttribute('title', 'Drag to dock; Alt-drag to float; Ctrl-double-click to toggle docking')
-  await page.mouse.move(explorerHeader.x + 20, explorerHeader.y + explorerHeader.height / 2); await page.keyboard.down('Alt'); await page.mouse.down()
-  await page.mouse.move(destination.x + destination.width / 2, destination.y + destination.height / 2, { steps: 5 })
-  await expect(page.locator(part.dockingGuides)).toBeHidden()
-  await page.mouse.up(); await page.keyboard.up('Alt')
-  await expect(page.locator('.dv-floating-titlebar')).toHaveCount(1)
-  await paneTab(page, 'explorer').dblclick({ modifiers: ['Control'] })
-  await expect(page.locator('.dv-floating-titlebar')).toHaveCount(0)
-  await saveGestures({})
-  await expect(floatTooltip).toHaveAttribute('title', 'Drag to dock; Ctrl-drag to float; Ctrl-double-click to toggle docking')
+  await expect(paneTab(page, 'explorer').locator('[title^="Drag to dock"]')).toHaveAttribute('title', 'Drag to dock')
   // Outer cells split the entire workspace, not just the hovered destination.
   await aimGuide(paneTab(page, 'explorer'), 'editor', 'left', 'workspace')
   await page.mouse.up()
@@ -347,52 +278,59 @@ try {
   await expect(layoutError(page)).toHaveCount(0)
   console.log('Layout checks: tab grouping, named load, and Monaco undo preservation passed.')
   await movePane(page, 'explorer', 'right')
-  await movePane(page, 'results', 'float')
-  await manage(); await page.getByLabel('Layout name', { exact: true }).fill('Floating analysis')
+  await movePane(page, 'results', 'left')
+  await manage(); await page.getByLabel('Layout name', { exact: true }).fill('Split analysis')
   await page.getByRole('button', { name: 'Save layout', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('status')).toContainText('Layout saved.')
   await done()
   await page.screenshot({ path: resolve('artifacts', 'docked-workspace.png') })
   await application.close()
   const remembered = await preferences()
-  expect(remembered.current.floatingGroups).toHaveLength(1)
+  expect(remembered.current.floatingGroups).toBeUndefined()
   expect(remembered.version).toBe(3)
-  expect(remembered.saved.map(layout => layout.name)).toEqual(['Legacy', 'Analysis', 'Floating analysis'])
+  expect(remembered.saved.map(layout => layout.name)).toEqual(['Legacy', 'Analysis', 'Split analysis'])
   expect(JSON.stringify(remembered)).not.toContain('SELECT 42')
   console.log('Layout checks: normal exit flushed current and named layouts.')
 
   application = await electron.launch(launchOptions)
   await ready()
-  await expect(page.locator('.dv-floating-titlebar')).toHaveCount(1)
-  expect((await pane('explorer').boundingBox()).x).toBeGreaterThan((await pane('editor').boundingBox()).x)
+  await expect(page.locator('.dv-floating-titlebar')).toHaveCount(0)
+  expect(await x('explorer')).toBeGreaterThan(await x('editor'))
+  expect(await x('results')).toBeLessThan(await x('editor'))
   await manage()
-  expect(await page.getByLabel('Saved layouts', { exact: true }).locator('option').allTextContents()).toEqual(['Choose a layout', 'Legacy', 'Analysis', 'Floating analysis'])
+  expect(await page.getByLabel('Saved layouts', { exact: true }).locator('option').allTextContents()).toEqual(['Choose a layout', 'Legacy', 'Analysis', 'Split analysis'])
   await page.getByRole('button', { name: 'Reset default layout', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('status')).toContainText('Default layout restored.')
   await done()
   await expect(page.locator('.dv-floating-titlebar')).toHaveCount(0)
-  expect((await pane('explorer').boundingBox()).x).toBeLessThan((await pane('editor').boundingBox()).x)
+  expect(await x('explorer')).toBeLessThan(await x('editor'))
+  expect((await pane('results').boundingBox()).y).toBeGreaterThan((await pane('editor').boundingBox()).y)
   await expect(layoutError(page)).toHaveCount(0)
-  // Dock Left beside a floating panel docks in the window's grid, not in the floating window; a floating panel's ⋯ menu
-  // offers Dock in place of Float, and docks it.
-  // Panel content renders in an overlay above its group, so a floating window is known by the dock tab it holds.
-  const floating = id => page.locator('.dv-resize-container').filter({ has: paneTab(page, id) }).count()
-  await movePane(page, 'explorer', 'float')
-  await expect.poll(() => floating('explorer')).toBe(1)
-  await movePane(page, 'editor', 'left')
-  await expect.poll(async () => [await floating('editor'), await floating('explorer')]).toEqual([0, 1])
-  await expect(pane('editor')).toBeVisible()
-  await expect.poll(async () => await x('editor') < await x('results')).toBe(true)
-  await paneMenuButton(page, 'explorer').click()
-  await expect(page.getByRole('menu').getByRole('menuitem', { name: 'Float', exact: true })).toHaveCount(0)
-  await page.getByRole('menu').getByRole('menuitem', { name: 'Dock', exact: true }).click()
-  await expect.poll(() => floating('explorer')).toBe(0)
+  // Legacy floatingGroups in an imported layout fold into the docked grid with zero quarantine or alert.
+  const legacyFloatingLayout = structuredClone(exported)
+  const removeResultsFromOutput = node => {
+    if (node.type === 'leaf' && node.data?.views?.includes('results')) {
+      node.data.views = node.data.views.filter(view => view !== 'results')
+      if (node.data.activeView === 'results') node.data.activeView = node.data.views[0]
+    } else if (Array.isArray(node.data)) node.data.forEach(removeResultsFromOutput)
+  }
+  removeResultsFromOutput(legacyFloatingLayout.layout.grid.root)
+  legacyFloatingLayout.layout.floatingGroups = [{ data: { id: 'legacy-fg', views: ['results'], activeView: 'results' }, position: { left: 120, top: 80, width: 420, height: 280 } }]
+  const legacyFloatingPath = resolve('artifacts', 'legacy-floating.varia-layout.json')
+  await writeFile(legacyFloatingPath, JSON.stringify(legacyFloatingLayout))
+  await manage()
+  await dialogs({ openPath: legacyFloatingPath })
+  await page.getByRole('button', { name: 'Import layout…', exact: true }).click()
+  await expect(page.getByRole('dialog').getByRole('status')).toContainText('imported')
+  await done()
   await expect(page.locator('.dv-floating-titlebar')).toHaveCount(0)
+  await expect(pane('results')).toBeVisible()
+  await expect(layoutError(page)).toHaveCount(0)
   await manage()
   await page.getByRole('button', { name: 'Reset default layout', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('status')).toContainText('Default layout restored.')
   await done()
-  console.log('Layout checks: Dock at a side never lands in a floating window, and a floating panel docks through its ⋯ menu.')
+  console.log('Layout checks: docked split layouts persist across restarts, and legacy floatingGroups fold into the grid on import.')
   // A window-level release or interrupted workspace drag must restore the nested editor's pointer input.
   for (const signal of ['pointerup', 'pointercancel', 'blur', 'Escape', 'missed-release']) {
     const before = [await x('explorer'), await x('editor')]
@@ -471,7 +409,7 @@ try {
   await page.screenshot({ path: resolve('artifacts', 'default-dock-layout.png') })
   await application.close()
   await windowStateChecks()
-  console.log('Layout checks passed: splitters, nine-cell docking guides and previews, local/whole-workspace splits, tab drops, plain floating-titlebar redocking, Ctrl-drag and Ctrl-double-click, close/reopen without losing Monaco undo, named layouts, file round trips and invalid import recovery, closed-panel and empty-workspace restart persistence, Window recovery, selection rules, and reset.')
+  console.log('Layout checks passed: splitters, nine-cell docking guides and previews, local/whole-workspace splits, tab drops, close/reopen without losing Monaco undo, named layouts, docked split persistence, file round trips, legacy floating-layout import and invalid import recovery, closed-panel and empty-workspace restart persistence, Window recovery, selection rules, and reset.')
 } catch (error) {
   if (page) {
     await page.screenshot({ path: resolve('artifacts', 'layout-failure.png') }).catch(() => {})

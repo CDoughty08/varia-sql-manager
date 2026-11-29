@@ -851,15 +851,6 @@ export const commandCatalog = {
     title: 'Decrease Tab Stack Height', category: 'View', keywords: ['tab', 'rows', 'shelf', 'stack'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
     menus: [{ menu: 'documentTab.context', group: '4_stack', order: 2, mnemonic: 't' }]
   },
-  // A floating group stays over the editor area; documents do not move into windows of their own (docs/editor-groups.md).
-  'editor.float': {
-    title: 'Float Editor', category: 'View', keywords: ['group', 'undock', 'tab'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
-    menus: [{ menu: 'documentTab.context', group: '5_groups', order: 5, title: 'Float', mnemonic: 'f', when: '!documentTabFloating' }]
-  },
-  'editor.dock': {
-    title: 'Dock Editor', category: 'View', keywords: ['group', 'float', 'tab'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
-    menus: [{ menu: 'documentTab.context', group: '5_groups', order: 6, title: 'Dock', mnemonic: 'k', when: 'documentTabFloating' }]
-  },
   // Edit › Advanced › Word Wrap, where SSMS has it.
   'editor.toggleWordWrap': {
     title: 'Toggle Word Wrap', category: 'View', icon: 'word-wrap', toggled: 'editorWordWrap', providers: both,
@@ -1568,8 +1559,6 @@ export const commandCatalog = {
   'pane.tabWithResults': { title: 'Tab with Results', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 3, mnemonic: 'u', when: "pane != 'results'" }, { menu: 'explorer.tools', group: '3_tab', order: 2, mnemonic: 'u' }], providers: both },
   'pane.tabWithMessages': { title: 'Tab with Messages', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 4, mnemonic: 'm', when: "pane != 'messages'" }, { menu: 'explorer.tools', group: '3_tab', order: 3, mnemonic: 'm' }], providers: both },
   'pane.tabWithPlan': { title: 'Tab with Execution Plan', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 5, mnemonic: 'x', when: "pane != 'plan'" }, { menu: 'explorer.tools', group: '3_tab', order: 4, mnemonic: 'x' }] },
-  'pane.float': { title: 'Float', category: 'View', icon: 'multiple-windows', palette: false, menus: [{ menu: 'dockTab.context', group: '1_dock', order: 1, mnemonic: 'f', when: '!paneFloating' }, { menu: 'explorer.tools', group: '4_dock', order: 1, mnemonic: 'f', when: '!explorerToolsFloating' }], providers: both },
-  'pane.dock': { title: 'Dock', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '1_dock', order: 2, mnemonic: 'd', when: 'paneFloating' }, { menu: 'explorer.tools', group: '4_dock', order: 2, mnemonic: 'k', when: 'explorerToolsFloating' }], providers: both },
   // A panel in an OS window of its own, as VS Code's Move Editor into New Window (docs/popout-windows.md). The query
   // editor stays in the main window. Dragging a panel's tab out of the window does the same; dragging the popout's tab
   // onto the main window, or closing the popout, docks it back.

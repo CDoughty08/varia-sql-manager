@@ -14,24 +14,24 @@ describe('menu targets', () => {
     const hitObject = { kind: 'table', database: 'd', schema: 'dbo', name: 'Orders' } as const
     const targets: MenuTarget[] = [
       { kind: 'editor', tabId: 't1' }, { kind: 'explorer', node: { id: 7, lost: false, kind: 'table', connectionId: 'c', label: 's.n', ref: { type: 'object', object: { kind: 'table', database: 'd', schema: 's', name: 'n' } } } },
-      { kind: 'explorerTools', pane: 'explorer', floating: false, popout: false }, { kind: 'tableDesigner', tabId: 't4' },
-      { kind: 'documentTab', tabId: 't2' }, { kind: 'output', tabId: 't3', view: 'messages', selectedText: '', element: element('div').dom }, { kind: 'dockTab', pane: 'results', floating: true, popout: false }, input, { kind: 'ssisOperations', tabId: 't5' }, { kind: 'jobHistory', tabId: 't7' },
+      { kind: 'explorerTools', pane: 'explorer', popout: false }, { kind: 'tableDesigner', tabId: 't4' },
+      { kind: 'documentTab', tabId: 't2' }, { kind: 'output', tabId: 't3', view: 'messages', selectedText: '', element: element('div').dom }, { kind: 'dockTab', pane: 'results', popout: true }, input, { kind: 'ssisOperations', tabId: 't5' }, { kind: 'jobHistory', tabId: 't7' },
       { kind: 'searchHit', searchId: 's', index: 0, hit: { object: hitObject, folder: 'tables', label: 'dbo.Orders' }, pane: false, node: { lost: false, kind: 'table', connectionId: 'c', label: 'dbo.Orders', ref: { type: 'object', object: hitObject } }, state: { explorerScriptTitle: 'table' } },
       { kind: 'resultsTools', tabId: 't6' }, { kind: 'peekProperties', text: 'x' }, { kind: 'planOutline' }, { kind: 'planProperties', facts: [] }, { kind: 'jobActivity', tabId: 't8' },
       { kind: 'agentStep', tabId: 't9', key: 's1' }
     ]
     expect(targets.map(target => menuForTarget[target.kind])).toEqual(contextMenuIds)
-    const none = { explorerNode: '', explorerServerLost: false, explorerMultiSelected: false, explorerSameEngineMultiple: false, explorerFolderFilterable: false, explorerFolderFiltered: false, explorerFolder: '', explorerFolderInsertable: false, explorerNodeNameless: false, explorerNodePeekable: false, explorerNodeDependencies: false, explorerNodeStatus: '', explorerServerEngine: '', explorerServerLinux: false, explorerProvider: '', explorerBigQueryProjectRole: '', agentRole: '', outputView: '', outputGridTransposable: false, outputGridBare: false, outputLiveFilterable: false, outputLiveRows: '', outputLiveSortable: false, pane: '', paneFloating: false, panePopout: false, explorerToolsLost: false, explorerToolsFloating: false, explorerToolsPopout: false, documentTabFloating: false, searchHitSchema: false, searchHitBigQuery: false, outputGridComparison: false }
-    expect(targets.map(targetKeys)).toEqual([none, { ...none, explorerNode: 'table', explorerNodePeekable: true, explorerNodeDependencies: true, explorerProvider: 'sqlserver' }, none, none, none, { ...none, outputView: 'messages' }, { ...none, pane: 'results', paneFloating: true }, none, none, none, { ...none, searchHitSchema: true }, none, none, none, none, none, none])
+    const none = { explorerNode: '', explorerServerLost: false, explorerMultiSelected: false, explorerSameEngineMultiple: false, explorerFolderFilterable: false, explorerFolderFiltered: false, explorerFolder: '', explorerFolderInsertable: false, explorerNodeNameless: false, explorerNodePeekable: false, explorerNodeDependencies: false, explorerNodeStatus: '', explorerServerEngine: '', explorerServerLinux: false, explorerProvider: '', explorerBigQueryProjectRole: '', agentRole: '', outputView: '', outputGridTransposable: false, outputGridBare: false, outputLiveFilterable: false, outputLiveRows: '', outputLiveSortable: false, pane: '', panePopout: false, explorerToolsLost: false, explorerToolsPopout: false, searchHitSchema: false, searchHitBigQuery: false, outputGridComparison: false }
+    expect(targets.map(targetKeys)).toEqual([none, { ...none, explorerNode: 'table', explorerNodePeekable: true, explorerNodeDependencies: true, explorerProvider: 'sqlserver' }, none, none, none, { ...none, outputView: 'messages' }, { ...none, pane: 'results', panePopout: true }, none, none, none, { ...none, searchHitSchema: true }, none, none, none, none, none, none])
     expect(targetKeys(undefined)).toEqual(none)
     // The empty area below the servers, and a server lost with its backend generation.
     expect(targetKeys({ kind: 'explorer' })).toEqual({ ...none, explorerNode: 'background' })
     const lost = { id: 1, lost: true, kind: 'server', connectionId: 'c', label: 'c', ref: { type: 'object', object: { kind: 'server' } } } as const
     expect(targetKeys({ kind: 'explorer', node: lost })).toEqual({ ...none, explorerProvider: 'sqlserver', explorerNode: 'server', explorerServerLost: true })
-    expect(targetKeys({ kind: 'explorerTools', pane: 'explorer', floating: true, popout: false, node: lost })).toEqual({ ...none, explorerToolsLost: true, explorerToolsFloating: true })
+    expect(targetKeys({ kind: 'explorerTools', pane: 'explorer', popout: true, node: lost })).toEqual({ ...none, explorerToolsLost: true, explorerToolsPopout: true })
     const multiServer = { id: 1, lost: false, kind: 'server', connectionId: 'c', label: 'c', multiSelected: true, sameEngineMultiple: true, ref: { type: 'object', object: { kind: 'server' } } } as const
     expect(targetKeys({ kind: 'explorer', node: multiServer })).toEqual({ ...none, explorerProvider: 'sqlserver', explorerNode: 'server', explorerMultiSelected: true, explorerSameEngineMultiple: true })
-    expect(targetKeys({ kind: 'explorerTools', pane: 'explorer', floating: false, popout: false, node: multiServer })).toEqual(none)
+    expect(targetKeys({ kind: 'explorerTools', pane: 'explorer', popout: false, node: multiServer })).toEqual(none)
     // Peek's menu item follows the Peek catalogue: a login peeks, a user does not.
     const principal = (kind: 'login' | 'user') => ({ id: 4, lost: false, kind, connectionId: 'c', label: 'p', ref: { type: 'object', object: kind === 'login' ? { kind, name: 'p' } : { kind, database: 'd', name: 'p' } } } as const)
     expect(targetKeys({ kind: 'explorer', node: principal('login') }).explorerNodePeekable).toBe(true)
@@ -41,10 +41,8 @@ describe('menu targets', () => {
     expect(targetKeys({ kind: 'explorer', node: principal('login') }).explorerNodeNameless).toBe(false)
     expect(targetKeys({ kind: 'explorer', node: agentRow('agentJob') }).explorerNodeNameless).toBe(false)
     expect(targetKeys({ kind: 'explorer', node: agentRow('agentErrorLog') }).explorerNodeNameless).toBe(true)
-    expect(targetKeys({ kind: 'dockTab', pane: 'editor', floating: false, popout: false }).paneFloating).toBe(false)
-    expect(targetKeys({ kind: 'dockTab', pane: 'results', floating: false, popout: true }).panePopout).toBe(true)
-    // A document tab in a floating editor group offers Dock rather than Float.
-    expect(targetKeys({ kind: 'documentTab', tabId: 't2', floating: true })).toEqual({ ...none, documentTabFloating: true })
+    expect(targetKeys({ kind: 'dockTab', pane: 'editor', popout: false }).panePopout).toBe(false)
+    expect(targetKeys({ kind: 'dockTab', pane: 'results', popout: true }).panePopout).toBe(true)
     // Folders Filter Settings can narrow, with or without a filter; folders that list nothing to filter.
     const folder = (id: 'tables' | 'programmability', filtered?: boolean) => ({ id: 2, lost: false, kind: 'folder', folder: id, connectionId: 'c', label: id, ref: { type: 'folder', owner: { kind: 'database', name: 'd' }, folder: id }, ...(filtered ? { filtered } : {}) } as const)
     // explorerFolder names the folder, so only Tables offers New › Table….
@@ -121,7 +119,7 @@ describe('menu target service', () => {
     const elements = page()
     const service = new MenuTargetService({ editor: () => ({ container: dom(elements.editor), tabId }), commandEnabled: () => true })
     service.register(dom(elements.queryTab), registered => ({ kind: 'documentTab', tabId: (registered as unknown as FakeElement).dataset.tabId }))
-    service.register(dom(elements.paneTab), () => ({ kind: 'dockTab', pane: 'results', floating: false, popout: false }))
+    service.register(dom(elements.paneTab), () => ({ kind: 'dockTab', pane: 'results', popout: false }))
     return { service, ...elements }
   }
   it('finds the document tab of an editor group from the Dockview tab element around it (Shift+F10)', () => {
@@ -164,7 +162,7 @@ describe('menu target service', () => {
   })
   it('resolves panel tabs inside Dockview\'s tab element, from the tab and from keyboard focus on it', () => {
     const { service, paneTitle, paneClose, dvTab } = setup()
-    const expected = { target: { kind: 'dockTab', pane: 'results', floating: false, popout: false }, element: dvTab, mark: dvTab }
+    const expected = { target: { kind: 'dockTab', pane: 'results', popout: false }, element: dvTab, mark: dvTab }
     expect(service.targetFor(dom(paneTitle))).toEqual({ ...expected, focus: dvTab })
     expect(service.targetFor(dom(paneClose))).toEqual({ ...expected, focus: paneClose })
     expect(service.targetFor(dom(dvTab))).toEqual({ ...expected, focus: dvTab })

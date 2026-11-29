@@ -44,6 +44,7 @@ import { GridView } from './grid/GridView'
 import { mountTestLocalGrid, rerenderTestLocalGrid, unmountTestLocalGrid } from './grid/test-local-grid'
 import { serverFilesTestHook } from './server-files/test-hook'
 import { restoreTestHook } from './restore/test-hook'
+import { popoutTestHook } from './popouts/test-hook'
 import 'dockview-react/dist/styles/dockview.css'
 import './styles.css'
 
@@ -93,6 +94,8 @@ export async function start(root: Root): Promise<void> {
       __variaServerFiles: serverFilesTestHook(workbench.serverFiles, workbench.connections),
       // Restore Database on the first live connection, without Object Explorer (object-actions-smoke.mjs).
       __variaRestore: restoreTestHook(workbench.restore, workbench.connections),
+      // Temporary PR 1 multi-window popout smoke hook (scripts/popout-smoke.mjs); replaced in PR 2.
+      __variaPopoutTest: popoutTestHook(workbench),
       // Live views on the synthetic source, charts and grids of them, the SSIS tree's views, and the window's visibility
       // (live-smoke.mjs, chart-smoke.mjs, live-grid-smoke.mjs, electron-smoke.mjs).
       __variaLive: liveTestHooks(workbench.live, workbench.documents, workbench.panes, (handle, probe, table, state) => mountTestGrid(workbench, handle, probe, table, state), container => {

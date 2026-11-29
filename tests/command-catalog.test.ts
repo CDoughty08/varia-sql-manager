@@ -86,13 +86,13 @@ function showTogether(menu: MenuId, ...clauses: (string | undefined)[]): boolean
 describe('command catalogue', () => {
   it('lets keys on a focused tab name it only to the query tab menu’s commands', () => {
     // Close, Rename and the moves act on the focused tab, as its menu would; Execute and the rest follow the shown query.
-    for (const id of ['file.close', 'file.save', 'document.rename', 'editor.splitRight', 'editor.float', 'editor.increaseTabRows', 'editor.decreaseTabRows'] as const) expect(actsOnTab(id)).toBe(true)
+    for (const id of ['file.close', 'file.save', 'document.rename', 'editor.splitRight', 'editor.increaseTabRows', 'editor.decreaseTabRows'] as const) expect(actsOnTab(id)).toBe(true)
     for (const id of ['query.execute', 'file.new'] as const) expect(actsOnTab(id)).toBe(false)
   })
   it('is the renderer\'s command id type', () => {
     expectTypeOf<CommandId>().toEqualTypeOf<RendererCommandId>()
     // Includes generated Script As commands and internal lifecycle commands.
-    expect(commandIds).toHaveLength(475)
+    expect(commandIds).toHaveLength(471)
     expect(commandIds.filter(id => id.startsWith('explorer.script') && id.includes('To'))).toEqual([...scriptCommandIds])
   })
   it('has a handler for every command once all contributions have run', () => {
@@ -272,14 +272,14 @@ describe('context keys', () => {
     expect(Object.getPrototypeOf(record)).toBeNull()
     expect(Object.keys(record).sort()).toEqual([...contextKeyNames].sort())
     expect(record).toMatchObject({ isMac: true, isWindows: false, isLinux: false, queryRunning: true, activePanel: 'explorer', editorFocus: false })
-    expect(contextRecord('win32')).toMatchObject({ isWindows: true, activePanel: '', hasActiveDocument: false, explorerNode: '', outputView: '', paneFloating: false })
-    expect(contextRecord('linux', { explorerNode: 'table', paneFloating: true })).toMatchObject({ explorerNode: 'table', outputView: '', paneFloating: true })
+    expect(contextRecord('win32')).toMatchObject({ isWindows: true, activePanel: '', hasActiveDocument: false, explorerNode: '', outputView: '' })
+    expect(contextRecord('linux', { explorerNode: 'table', panePopout: true })).toMatchObject({ explorerNode: 'table', outputView: '', panePopout: true })
     expect(Object.hasOwn(contextRecord('linux', { notARealKey: true } as Partial<ContextKeys>), 'notARealKey')).toBe(false)
     expect(contextRecord('darwin', { isMac: false })).toMatchObject({ isMac: false, isWindows: false, isLinux: false })
     expect(contextRecord('darwin')).toMatchObject({ isMac: true, isWindows: false, isLinux: false })
     expect(keysOfScope('target')).toEqual([
       'explorerNode', 'explorerServerLost', 'explorerMultiSelected', 'explorerSameEngineMultiple', 'explorerFolderFilterable', 'explorerFolderFiltered', 'explorerFolder', 'explorerNodePeekable', 'explorerNodeDependencies', 'explorerFolderInsertable', 'explorerNodeNameless', 'explorerNodeStatus', 'explorerServerEngine', 'explorerServerLinux', 'explorerProvider', 'explorerBigQueryProjectRole', 'agentRole',
-      'outputView', 'outputGridTransposable', 'outputGridBare', 'outputLiveFilterable', 'outputLiveRows', 'outputLiveSortable', 'pane', 'paneFloating', 'panePopout', 'explorerToolsLost', 'explorerToolsFloating', 'explorerToolsPopout', 'documentTabFloating', 'searchHitSchema', 'searchHitBigQuery', 'outputGridComparison'
+      'outputView', 'outputGridTransposable', 'outputGridBare', 'outputLiveFilterable', 'outputLiveRows', 'outputLiveSortable', 'pane', 'panePopout', 'explorerToolsLost', 'explorerToolsPopout', 'searchHitSchema', 'searchHitBigQuery', 'outputGridComparison'
     ])
     expect(isContextKey('__proto__')).toBe(false)
     expect(isContextKey('constructor')).toBe(false)

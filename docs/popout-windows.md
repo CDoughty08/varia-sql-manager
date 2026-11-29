@@ -146,7 +146,7 @@ is quarantined and the default place used; a file that cannot be read is never o
 
 - **The query editor stays in the main window.** Monaco binds its DOM, focus, clipboard, IME, accessibility and worker
   plumbing to the window it was created in; moving its element to another document breaks input and measuring. Single
-  documents likewise split and float within the editor area (docs/editor-groups.md) but do not pop out.
+  documents likewise split and stack within the editor area (docs/editor-groups.md) but do not pop out.
 - Toasts, and dialogs other than Options and About, render in the main window (such a dialog brings it to the front).
 - Live charts draw on the main window's animation frames.
 - Object Explorer's status views in a minimized popout keep sampling: only the main window's minimizing is reported.

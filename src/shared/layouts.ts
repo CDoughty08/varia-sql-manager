@@ -134,6 +134,39 @@ function bounded(value: unknown, bytes: number) {
   visit(value, 0)
   if (JSON.stringify(value)?.length > bytes) throw new Error('Layout data exceeds its size limit.')
 }
+const flip = (value: 'HORIZONTAL' | 'VERTICAL') => value === 'HORIZONTAL' ? 'VERTICAL' : 'HORIZONTAL'
+const positiveSize = (value: number | undefined): number | undefined => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+const finiteSize = (value: number | undefined): number | undefined => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+function populateGridSizes(root: Extract<Node, { type: 'branch' }>, width: number, height: number, orientation: 'HORIZONTAL' | 'VERTICAL', orientationChanged: boolean): Extract<Node, { type: 'branch' }> {
+  const effectiveWidth = positiveSize(width) ?? 800
+  const effectiveHeight = positiveSize(height) ?? 600
+  const rootOrthoSize = (!orientationChanged ? positiveSize(root.size) : undefined) ?? (orientation === 'VERTICAL' ? effectiveWidth : effectiveHeight)
+  const rootSplitSize = orientation === 'VERTICAL' ? effectiveHeight : effectiveWidth
+  const sizeBranch = (branch: Extract<Node, { type: 'branch' }>, splitSize: number, orthoSize: number): Extract<Node, { type: 'branch' }> => {
+    const visible = branch.data.map(child => child.visible !== false)
+    const explicit = branch.data.map((child, i) => visible[i] ? positiveSize(child.size) : finiteSize(child.size))
+    const unsizedVisible = explicit.filter((size, i) => visible[i] && size === undefined).length
+    let base = 0, extra = 0
+    if (unsizedVisible > 0) {
+      const used = explicit.reduce<number>((sum, size, i) => sum + (visible[i] && size !== undefined ? size : 0), 0)
+      const visibleCount = visible.filter(Boolean).length
+      const remaining = splitSize - used
+      const budget = remaining >= unsizedVisible ? remaining : Math.max(unsizedVisible, Math.round(splitSize / Math.max(1, visibleCount)) * unsizedVisible)
+      base = Math.floor(budget / unsizedVisible)
+      extra = budget - base * unsizedVisible
+    }
+    const hiddenFallback = Math.max(1, Math.round(splitSize / Math.max(1, branch.data.length)))
+    let nth = 0
+    const data = branch.data.map((child, i) => {
+      const childSize = explicit[i] ?? (visible[i] ? (nth++ < extra ? base + 1 : base) : hiddenFallback)
+      if (child.type === 'leaf') return { ...child, size: childSize }
+      const childOrtho = positiveSize(childSize) ?? orthoSize
+      return sizeBranch(child, orthoSize, childOrtho)
+    })
+    return { ...branch, data, size: orthoSize }
+  }
+  return sizeBranch(root, rootSplitSize, rootOrthoSize)
+}
 export function parseWorkspaceLayout(value: unknown): WorkspaceLayout {
   bounded(value, maxLayoutFileBytes)
   // Dockview emits optional properties with undefined values; persisted JSON omits them.
@@ -143,7 +176,42 @@ export function parseWorkspaceLayout(value: unknown): WorkspaceLayout {
     const issue = parsed.error.issues[0]
     throw new Error('Invalid or unsupported workspace layout' + (issue.path.length ? ' at ' + issue.path.join('.') : '') + ': ' + issue.message)
   }
-  return JSON.parse(JSON.stringify(parsed.data)) as WorkspaceLayout
+  const { floatingGroups, ...normalized } = parsed.data
+  if (normalized.grid.root.type === 'branch') {
+    const initialOrientation = normalized.grid.orientation
+    let orientation = initialOrientation
+    let rootNode: Extract<Node, { type: 'branch' }> = normalized.grid.root
+    if (floatingGroups?.length) {
+      let rootData: Node[] = [...rootNode.data]
+      for (const floating of floatingGroups) {
+        if (floating.data) {
+          rootData.push({ type: 'leaf', data: floating.data })
+          continue
+        }
+        const fg = floating.grid!
+        if (fg.root.type !== 'branch' || fg.root.data.length === 0) continue
+        if (fg.orientation === orientation) {
+          rootData.push(...fg.root.data)
+        } else if (fg.root.data.length === 1 && fg.root.data[0].type === 'leaf') {
+          const leaf = { ...fg.root.data[0] }
+          delete leaf.size
+          rootData.push(leaf)
+        } else if (fg.root.data.length === 1 && fg.root.data[0].type === 'branch') {
+          rootData.push(...fg.root.data[0].data)
+        } else {
+          rootData.push({ type: 'branch', data: fg.root.data })
+        }
+      }
+      while (rootData.length === 1 && rootData[0].type === 'branch') {
+        rootData = rootData[0].data
+        orientation = flip(orientation)
+      }
+      rootNode = { ...rootNode, data: rootData }
+    }
+    const sizedRoot = populateGridSizes(rootNode, normalized.grid.width, normalized.grid.height, orientation, orientation !== initialOrientation)
+    normalized.grid = { ...normalized.grid, orientation, root: sizedRoot }
+  }
+  return JSON.parse(JSON.stringify(normalized)) as WorkspaceLayout
 }
 const legacyPaneIds: ReadonlySet<unknown> = new Set(['explorer', 'editor', 'output'])
 /**
@@ -209,8 +277,7 @@ export function hidesHeader(group: { readonly location: string; readonly panels:
 }
 /**
  * The panel a ⋯ menu's Dock Left/Right/Top/Bottom docks `id` beside: the editor (the explorer, for the editor), else any
- * other panel, as long as it is docked in the grid; beside a floating panel the move would split the floating window
- * instead. Undefined when no other panel is docked: `id` then goes to the grid's own edge.
+ * other panel, as long as it is docked in the grid. Undefined when no other panel is docked: `id` then goes to the grid's own edge.
  */
 export function dockReference<T extends { readonly id: string; readonly location: string }>(id: PaneId, panels: readonly T[]): T | undefined {
   const docked = panels.filter(panel => panel.id !== id && panel.location === 'grid')

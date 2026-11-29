@@ -36,7 +36,7 @@ export interface QueryEditorUse {
  */
 export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorOptions' | 'panes'> & Partial<Pick<Workbench, 'gestures' | 'commands' | 'editorPeek'>>, container: HTMLElement, use: QueryEditorUse = {}): QueryEditorInstance {
   const readOnly = use.readOnly
-  // Dockview clips panel contents and floats create stacking contexts. Keep Monaco's widgets in the document that
+  // Dockview clips panel contents and creates stacking contexts. Keep Monaco's widgets in the document that
   // owns this editor, outside those ancestors; fixed positioning lets Monaco constrain them to the window's edges.
   const overflow = container.ownerDocument.createElement('div')
   overflow.className = 'monaco-editor editor-overflow-widgets'
@@ -83,7 +83,8 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
   const options = workbench.editorOptions.bindEditor(instance)
   // The external host needs Monaco's current theme/high-contrast classes too, including after a new model replaces
   // its view. Observe just that view's class attribute, never the editor's changing text DOM.
-  const classes = new MutationObserver(() => syncClasses())
+  const Observer = container.ownerDocument.defaultView?.MutationObserver ?? MutationObserver
+  const classes = new Observer(() => syncClasses())
   const syncClasses = () => { overflow.className = `${instance.getDomNode()?.className ?? 'monaco-editor'} editor-overflow-widgets` }
   const watchClasses = () => {
     classes.disconnect()
@@ -96,8 +97,9 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
   // Closing or tabbing away from the outer Query Editor keeps its inner groups mounted. The body-level host must
   // follow that pane too, since it no longer inherits the editor container's visibility.
   let visible = true
-  const syncVisibility = () => { overflow.hidden = !visible || (use.inEditorPane !== false && !workbench.panes.getSnapshot().editor) }
-  const visibility = workbench.panes.subscribe(syncVisibility)
+  const inMainDocument = typeof document === 'undefined' || container.ownerDocument === document
+  const syncVisibility = () => { overflow.hidden = !visible || (use.inEditorPane !== false && inMainDocument && !workbench.panes.getSnapshot().editor) }
+  const visibility = use.inEditorPane !== false && inMainDocument ? workbench.panes.subscribe(syncVisibility) : undefined
   syncVisibility()
   // Object Explorer rows dropped on the editor insert their names, where it takes text.
   const drop = readOnly ? undefined : bindExplorerDrop(instance)
@@ -107,7 +109,7 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
   // inside the card, whose Esc closes it and puts focus back where the peek came from.
   const card = workbench.editorPeek && !use.contextKey ? bindPeekCardKey(instance, workbench.editorPeek) : undefined
   return { instance, contains: target => container.contains(target) || overflow.contains(target), setVisible: value => { visible = value; syncVisibility() },
-    dispose: () => { visibility(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); overflow.remove() } }
+    dispose: () => { visibility?.(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); overflow.remove() } }
 }
 
 /** Monaco's Ctrl+hover definition link (`GotoDefinitionAtPositionEditorContribution.ID`). */
