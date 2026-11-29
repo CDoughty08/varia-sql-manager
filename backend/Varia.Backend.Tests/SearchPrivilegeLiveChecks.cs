@@ -139,8 +139,9 @@ internal static class SearchPrivilegeLiveChecks
 
             // The administrator's index of the same database holds what the login may not see: the fixture is not merely empty.
             await Session(connectionId);
-            check(Names(connectionId, marker + "_proc") is ["procedure:lo.usp_hidden"] && Names(connectionId, marker + "_view") is ["view:lo.v_orders"],
-                "an administrator's index of the same database holds the procedure and both definitions");
+            check(Names(connectionId, marker + "_proc") is ["procedure:lo.usp_hidden"] && Names(connectionId, marker + "_view") is ["view:lo.v_orders"]
+                && Names(connectionId, "tt_lo").Any(hit => hit.StartsWith("tableType:", StringComparison.Ordinal)),
+                "an administrator's index of the same database holds the procedure, both definitions and the table type (" + string.Join(", ", Names(connectionId, "tt_lo")) + ")");
 
             await Session(low);
             check(Outcome(database) == "unchanged" && Outcome("master") == "unchanged" && Outcome("msdb") == "unchanged",
@@ -184,8 +185,10 @@ internal static class SearchPrivilegeLiveChecks
                 + Outcome(database) + "; " + shown.Count(name => Fixture.Any(item => item.Name == name)) + " fixture objects shown; " + Mismatch(low, shown) + ")");
             await Run("REVOKE VIEW DEFINITION FROM r_mid;", "revoke the deny");
             await Session(low);
-            check(Outcome(database) == "permissions" && Names(low, "Orders").Contains("table:lo.Orders") && !unverified.ContainsKey(database) && Names(low, marker + "_view").Count == 0 && Names(low, marker + "_proc").Count == 0,
-                "revoking the deny is read whole again, verified, still without definitions (" + Outcome(database) + ")");
+            shown = await Shown();
+            check(Outcome(database) == "permissions" && Mismatch(low, shown) is "" && Fixture.All(item => shown.Contains(item.Name) == item.Visible) && !unverified.ContainsKey(database)
+                && Names(low, marker + "_view").Count == 0 && Names(low, marker + "_proc").Count == 0,
+                "revoking the deny is read whole again, verified, with what the login sees again and still without definitions (" + Outcome(database) + "; " + Mismatch(low, shown) + ")");
 
             // VIEW DEFINITION granted on the view (an explicit refresh, as Object Explorer's Refresh sends): its text becomes searchable.
             await Run("GRANT VIEW DEFINITION ON OBJECT::lo.v_orders TO r_mid;", "grant VIEW DEFINITION on the view");

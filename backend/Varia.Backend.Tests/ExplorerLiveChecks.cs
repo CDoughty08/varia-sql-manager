@@ -75,7 +75,7 @@ internal static class ExplorerLiveChecks
         var major = int.Parse(info.ServerVersion.Split('.')[0]);
         if (Environment.GetEnvironmentVariable("VARIA_TEST_SEARCH_RELOAD_ONLY") == "1" && Environment.GetEnvironmentVariable("VARIA_TEST_SQL_SCRATCH") == "1")
         {
-            // Only the saved-index reload and freshness checks, on their own scratch databases (docs/testing.md, Scratch).
+            // Only the saved-index reload, freshness, hardening and low-privilege checks, on their own scratch databases (docs/testing.md, Scratch).
             var only = "VariaScratch_" + DateTime.UtcNow.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture) + "_" + Guid.NewGuid().ToString("N")[..8];
             await SearchReloadLiveChecks.RunAsync(check, service, info.Id, (text, database) => Sql(text, database), only);
             await SearchFreshnessLiveChecks.RunAsync(check, service, info.Id, (text, database) => Sql(text, database), only, live);

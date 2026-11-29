@@ -451,7 +451,7 @@ database's catalog can run:
   database whole too, on sessions that sign in again. The fingerprint reads committed catalog rows (it waits on DDL still
   open). It counts only what the login may see, so DDL on objects hidden from it re-reads nothing; a login that reads
   through db_datareader alone sees tables, views and synonyms but no procedure, function or sequence, and no definition,
-  and a database-wide DENY VIEW DEFINITION hides every object. The live checks hold this on SQL Server 2017, 2019, 2022
+  and a database-wide DENY VIEW DEFINITION hides every object of the database (the shared system objects stay). The live checks hold this on SQL Server 2017, 2019, 2022
   and 2025 ([testing.md](testing.md#version-matrix)).
 - **Post-read check.** A read is saved with its fingerprint only when one taken after it is the same and the read
   matches the committed catalog: the summed hashes of the objects it holds (kept and read again) are the fingerprint's,

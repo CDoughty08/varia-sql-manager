@@ -125,7 +125,7 @@ npm run test:live:matrix -- --all
 - Each container (`varia-matrix-<version>`, the image's `-latest` tag) listens on its own loopback port, 14300 plus the
   version's last two digits, with Agent on, and the checks run with scratch and Agent on. Each run makes a new sa
   password, which reaches the containers and the checks only through the environment and is never printed. The run
-  removes the containers when it ends; `--keep` leaves them, `--serial` runs one version at a time, `--no-build` reuses
+  removes the containers when it ends; `--keep` leaves them, `--serial` runs the checks one version at a time (every container still starts first), `--no-build` reuses
   the last Release build.
 - On Linux or macOS it needs Docker or Podman (`VARIA_CONTAINER_ENGINE` picks one). On Windows it runs itself inside WSL:
   it snapshots the worktree into the clone as `npm run test:smoke:wsl` does (`fetch` only, no `npm ci` or

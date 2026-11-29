@@ -110,22 +110,35 @@ function engine() {
   throw new Error(wanted ? `${wanted} does not answer.` : 'Neither docker nor podman answers: install one (Podman runs rootless in WSL).')
 }
 
-/** Waits until sqlcmd inside the container signs in (the 2017 image has only the older tools). */
-async function ready(tool, version, env, timeoutMs = 300_000) {
-  const name = containerOf(version)
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    for (const sqlcmd of ['/opt/mssql-tools18/bin/sqlcmd', '/opt/mssql-tools/bin/sqlcmd']) {
-      const probe = spawnSync(tool, ['exec', '-e', 'SQLCMDPASSWORD', name, sqlcmd, '-C', '-S', 'localhost', '-U', 'sa', '-Q', 'SET NOCOUNT ON; SELECT 1;', '-b', '-o', '/dev/null'],
-        { stdio: 'ignore', env: { ...env, SQLCMDPASSWORD: env.MSSQL_SA_PASSWORD } })
-      if (probe.status === 0) return
-    }
-    const state = spawnSync(tool, ['inspect', '-f', '{{.State.Running}}', name], { encoding: 'utf8' }).stdout?.trim()
-    if (state === 'false') break
-    await sleep(2000)
+/**
+ * Polls until `signsIn` answers true ('up'), the container stops running ('exited'), the deadline passes ('timeout'), or
+ * `stop.stopped` is set because another version failed and the containers are going ('stopped'), so no loop outlives its run.
+ */
+export async function poll({ signsIn, running, stop, timeoutMs, wait = sleep, now = () => Date.now() }) {
+  const deadline = now() + timeoutMs
+  while (now() < deadline) {
+    if (stop.stopped) return 'stopped'
+    if (signsIn()) return 'up'
+    if (running() === false) return 'exited'
+    await wait(2000)
   }
+  return stop.stopped ? 'stopped' : 'timeout'
+}
+
+/** Waits until sqlcmd inside the container signs in (the 2017 image has only the older tools). */
+async function ready(tool, version, env, stop, timeoutMs = 300_000) {
+  const name = containerOf(version)
+  const signsIn = () => ['/opt/mssql-tools18/bin/sqlcmd', '/opt/mssql-tools/bin/sqlcmd'].some(sqlcmd =>
+    spawnSync(tool, ['exec', '-e', 'SQLCMDPASSWORD', name, sqlcmd, '-C', '-S', 'localhost', '-U', 'sa', '-Q', 'SET NOCOUNT ON; SELECT 1;', '-b', '-o', '/dev/null'],
+      { stdio: 'ignore', env: { ...env, SQLCMDPASSWORD: env.MSSQL_SA_PASSWORD } }).status === 0)
+  const running = () => {
+    const state = spawnSync(tool, ['inspect', '-f', '{{.State.Running}}', name], { encoding: 'utf8' }).stdout?.trim()
+    return state === 'false' ? false : null
+  }
+  const outcome = await poll({ signsIn, running, stop, timeoutMs })
+  if (outcome === 'up' || outcome === 'stopped') return
   spawnSync(tool, ['logs', '--tail', '40', name], { stdio: 'inherit' })
-  throw new Error(`SQL Server ${version} did not come up within ${timeoutMs / 1000} s.`)
+  throw new Error(outcome === 'exited' ? `SQL Server ${version}'s container stopped before it came up.` : `SQL Server ${version} did not come up within ${timeoutMs / 1000} s.`)
 }
 
 /** Runs the checks against one version, each line prefixed with it; resolves its exit code and seconds. */
@@ -135,6 +148,8 @@ function check(version, options, env) {
     const child = spawn('dotnet', ['run', '--no-build', '--project', 'backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj', '--configuration', 'Release', '--', ...testArgs(options)],
       { env, stdio: ['ignore', 'pipe', 'pipe'] })
     const prefix = stream => {
+      // Decoded as one stream, so a character split across two chunks stays whole.
+      stream.setEncoding('utf8')
       let rest = ''
       stream.on('data', chunk => {
         const lines = (rest + chunk).split('\n')
@@ -170,7 +185,8 @@ async function linux(options) {
       say('Building the Release checks')
       execFileSync('dotnet', ['build', 'backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj', '--configuration', 'Release', '--nologo', '-v', 'q'], { stdio: 'inherit' })
     }
-    await Promise.all(options.versions.map(version => ready(tool, version, env)))
+    const stop = { stopped: false }
+    try { await Promise.all(options.versions.map(version => ready(tool, version, env, stop).catch(error => { stop.stopped = true; throw error }))) } finally { stop.stopped = true }
     say(`Ready: SQL Server ${options.versions.join(', ')}. Running ${options.all ? 'every live suite' : options.suites.join(', ')}`)
     const base = { ...process.env }
     delete base.MSSQL_SA_PASSWORD

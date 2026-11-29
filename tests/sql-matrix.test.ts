@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { containerOf, defaultSuites, defaultVersions, images, parseArgs, password, portOf, runArgs, testArgs, testEnv } from '../scripts/sql-matrix.mjs'
+import { containerOf, defaultSuites, defaultVersions, images, parseArgs, password, poll, portOf, runArgs, testArgs, testEnv } from '../scripts/sql-matrix.mjs'
 
 // CI's live job runs SQL Server 2022 only; scripts/sql-matrix.mjs runs the live suites on 2017, 2019 and 2022 containers
 // (docs/testing.md, Version matrix), with a password made for the run that no argument or output carries.
@@ -65,5 +65,26 @@ describe('sql-matrix', () => {
     ])
     expect(source).toMatch(/const env = \{ \.\.\.process\.env \}\n\s+delete env\.VARIA_LOCK_HELD\n\s+const own = await acquire\('exclusive', \{ label: 'sql-matrix containers', env,/)
     expect(source).toMatch(/try \{\n\s+if \(options\.inWsl\) return await linux\(options\)/)
+  })
+
+  it('stops waiting for a container once another version failed, as soon as it stopped, or at its deadline', async () => {
+    let clock = 0
+    const wait = async (ms: number) => { clock += ms }
+    const now = () => clock
+    const stop = { stopped: false }
+    let probes = 0
+    // Another version fails after two probes: this loop ends at its next turn instead of running out its 300 s.
+    const stopped = await poll({ signsIn: () => { if (++probes === 2) stop.stopped = true; return false }, running: () => null, stop, timeoutMs: 300_000, wait, now })
+    expect([stopped, probes, clock]).toEqual(['stopped', 2, 4000])
+    expect(await poll({ signsIn: () => false, running: () => false, stop: { stopped: false }, timeoutMs: 300_000, wait, now })).toBe('exited')
+    clock = 0
+    expect(await poll({ signsIn: () => false, running: () => null, stop: { stopped: false }, timeoutMs: 10_000, wait, now })).toBe('timeout')
+    expect(clock).toBe(10_000)
+    let tries = 0
+    expect(await poll({ signsIn: () => ++tries === 3, running: () => null, stop: { stopped: false }, timeoutMs: 300_000, wait, now })).toBe('up')
+  })
+
+  it('decodes each check process\'s output as one stream, so a character split across two chunks stays whole', () => {
+    expect(readFileSync('scripts/sql-matrix.mjs', 'utf8')).toMatch(/const prefix = stream => \{\n(\s+\/\/[^\n]*\n)?\s+stream\.setEncoding\('utf8'\)/)
   })
 })
