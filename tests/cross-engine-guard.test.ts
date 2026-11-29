@@ -268,6 +268,94 @@ describe('Cross-Engine read-only guard evaluation', () => {
     expect(declareOnlyFile.bqViolations).toHaveLength(1)
     expect(declareOnlyFile.bqViolations[0]).toMatchObject({ line: 4, keyword: 'DECLARE', dialect: 'bigquery' })
   })
+
+  it('allows T-SQL scalar DECLARE + BigQuery DECLARE in Split and File views and maps T-SQL DECLARE violations to exact file line numbers', () => {
+    const tsqlDeclareQuery = 'DECLARE @target_store INT = 10;\nDECLARE @since_date DATE = DATEADD(DAY, -30, CAST(GETDATE() AS DATE));\nSELECT OrderId FROM dbo.Orders WHERE StoreNbr = @target_store AND OrderDate >= @since_date;'
+    const bqDeclareQuery = 'DECLARE target_store INT64 DEFAULT 10;\nDECLARE since_date DATE DEFAULT DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY);\nSELECT order_id FROM `sales_prod.orders` WHERE store_nbr = target_store AND order_date >= since_date;'
+
+    const cleanSplit = evaluateCrossEngineGuard({
+      crossView: 'split',
+      primaryText: tsqlDeclareQuery,
+      secondaryText: bqDeclareQuery
+    })
+    expect(cleanSplit.sqlViolations).toEqual([])
+    expect(cleanSplit.bqViolations).toEqual([])
+
+    const cleanFile = evaluateCrossEngineGuard({
+      crossView: 'file',
+      primaryText: serializeCrossEngineSql(tsqlDeclareQuery, bqDeclareQuery)
+    })
+    expect(cleanFile.parseError).toBeUndefined()
+    expect(cleanFile.sqlViolations).toEqual([])
+    expect(cleanFile.bqViolations).toEqual([])
+
+    // Line 1: -- #Dialect="sqlserver"
+    // Line 2: DECLARE @x INT = 1;
+    // Line 3: SELECT @x = 2;
+    // Line 4: -- #Dialect="bigquery"
+    // Line 5: DECLARE x INT64 DEFAULT 1;
+    // Line 6: SELECT x;
+    const assignFile = evaluateCrossEngineGuard({
+      crossView: 'file',
+      primaryText: serializeCrossEngineSql(
+        'DECLARE @x INT = 1;\nSELECT @x = 2;',
+        'DECLARE x INT64 DEFAULT 1;\nSELECT x;'
+      )
+    })
+    expect(assignFile.bqViolations).toEqual([])
+    expect(assignFile.sqlViolations).toHaveLength(1)
+    expect(assignFile.sqlViolations[0]).toMatchObject({ line: 3, keyword: 'SELECT_ASSIGN', dialect: 'sqlserver' })
+
+    // Line 1: -- #Dialect="bigquery"
+    // Line 2: DECLARE x INT64 DEFAULT 1;
+    // Line 3: SELECT x;
+    // Line 4: -- #Dialect="sqlserver"
+    // Line 5: DECLARE @x INT = 1
+    // Line 6: WITH cte AS (SELECT @x AS v) SELECT * FROM cte
+    const bqFirstWithFile = evaluateCrossEngineGuard({
+      crossView: 'file',
+      primaryText: [
+        '-- #Dialect="bigquery"',
+        'DECLARE x INT64 DEFAULT 1;',
+        'SELECT x;',
+        '-- #Dialect="sqlserver"',
+        'DECLARE @x INT = 1',
+        'WITH cte AS (SELECT @x AS v) SELECT * FROM cte'
+      ].join('\n')
+    })
+    expect(bqFirstWithFile.bqViolations).toEqual([])
+    expect(bqFirstWithFile.sqlViolations).toHaveLength(1)
+    expect(bqFirstWithFile.sqlViolations[0]).toMatchObject({ line: 6, keyword: 'WITH', dialect: 'sqlserver' })
+
+    // Line 1: -- #Dialect="sqlserver"
+    // Line 2: SELECT 1;
+    // Line 3: DECLARE @t TABLE (id INT);
+    // Line 4: SELECT * FROM @t;
+    // Line 5: -- #Dialect="bigquery"
+    // Line 6: SELECT 1;
+    const tableVarFile = evaluateCrossEngineGuard({
+      crossView: 'file',
+      primaryText: serializeCrossEngineSql(
+        'SELECT 1;\nDECLARE @t TABLE (id INT);\nSELECT * FROM @t;',
+        'SELECT 1;'
+      )
+    })
+    expect(tableVarFile.bqViolations).toEqual([])
+    expect(tableVarFile.sqlViolations).toHaveLength(1)
+    expect(tableVarFile.sqlViolations[0]).toMatchObject({ line: 3, column: 12, keyword: 'TABLE', dialect: 'sqlserver' })
+
+    // Line 1: -- #Dialect="sqlserver"
+    // Line 2: DECLARE @x INT = 1;
+    // Line 3: -- #Dialect="bigquery"
+    // Line 4: SELECT 1;
+    const declOnlyFile = evaluateCrossEngineGuard({
+      crossView: 'file',
+      primaryText: serializeCrossEngineSql('DECLARE @x INT = 1;', 'SELECT 1;')
+    })
+    expect(declOnlyFile.bqViolations).toEqual([])
+    expect(declOnlyFile.sqlViolations).toHaveLength(1)
+    expect(declOnlyFile.sqlViolations[0]).toMatchObject({ line: 2, keyword: 'DECLARE', dialect: 'sqlserver' })
+  })
 })
 
 describe('CrossEngineEditor surface', () => {
