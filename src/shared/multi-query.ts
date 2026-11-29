@@ -3003,13 +3003,343 @@ function checkTSqlReadOnly(sql: string): ReadOnlyViolation[] {
   return violations
 }
 
+const bqMaxTypeDepth = 16
+
+const bqDeclarePlainScalarTypes = new Set([
+  'BOOL', 'BOOLEAN', 'INT64', 'INT', 'SMALLINT', 'INTEGER', 'BIGINT', 'TINYINT', 'BYTEINT',
+  'FLOAT64', 'DATE', 'DATETIME', 'TIME', 'TIMESTAMP', 'INTERVAL', 'GEOGRAPHY', 'JSON'
+])
+
+const bqDeclareNumericTypes = new Set(['NUMERIC', 'DECIMAL', 'BIGNUMERIC', 'BIGDECIMAL'])
+
+const bqDeclareReservedBlocked = new Set(['CREATE', 'MERGE', 'SET'])
+
+const bqDeclareNonReservedStarters = new Set([
+  'DECLARE', 'INSERT', 'UPDATE', 'DELETE', 'ALTER', 'DROP', 'UNDROP', 'TRUNCATE',
+  'CALL', 'EXECUTE', 'EXPORT', 'LOAD', 'GRANT', 'REVOKE', 'COMMIT', 'ROLLBACK',
+  'BEGIN', 'ASSERT', 'RAISE', 'WHILE', 'LOOP', 'REPEAT', 'RETURN', 'LEAVE', 'ITERATE'
+])
+
+const bqDeclareExprContinuingKeywords = new Set([
+  'AND', 'OR', 'NOT', 'IS', 'IN', 'LIKE', 'ESCAPE', 'BETWEEN',
+  'CASE', 'WHEN', 'THEN', 'ELSE', 'AS', 'INTERVAL',
+  'CAST', 'SAFE_CAST', 'EXTRACT',
+  'DATE', 'DATETIME', 'TIME', 'TIMESTAMP', 'NUMERIC', 'BIGNUMERIC', 'JSON',
+  'RANGE', 'STRUCT', 'ARRAY'
+])
+
+const bqExportTargets = new Set(['DATA', 'MODEL', 'TABLE'])
+const bqDropTargets = new Set([
+  'TABLE', 'VIEW', 'SCHEMA', 'FUNCTION', 'PROCEDURE', 'MODEL', 'SNAPSHOT', 'MATERIALIZED',
+  'EXTERNAL', 'ROW', 'SEARCH', 'VECTOR', 'INDEX', 'RESERVATION', 'CAPACITY', 'ASSIGNMENT', 'ALL'
+])
+const bqAlterTargets = new Set([
+  'TABLE', 'SCHEMA', 'VIEW', 'MODEL', 'MATERIALIZED', 'PROJECT', 'ORGANIZATION', 'RESERVATION', 'BI_CAPACITY', 'ALL'
+])
+const bqUndropTargets = new Set(['SCHEMA', 'TABLE'])
+
+function isBqTypeInteger(tok: BqSigToken | undefined, min: number): boolean {
+  if (!tok || tok.token.kind !== 'number' || !/^[0-9]+$/.test(tok.text)) return false
+  const value = Number(tok.text)
+  return Number.isSafeInteger(value) && value >= min
+}
+
+function parseBigQueryType(
+  stmt: readonly BqSigToken[],
+  pos: number,
+  depth: number
+): { readonly ok: true; readonly next: number } | { readonly ok: false; readonly token: BqSigToken; readonly message: string } {
+  const fallbackTok = stmt[Math.min(pos, stmt.length - 1)]!
+  if (depth > bqMaxTypeDepth) {
+    return { ok: false, token: fallbackTok, message: 'BigQuery DECLARE type nesting exceeds the supported depth limit.' }
+  }
+  const tok = stmt[pos]
+  if (!tok || tok.token.kind !== 'word') {
+    const label = tok ? tok.text : 'end of statement'
+    return { ok: false, token: fallbackTok, message: `Invalid type in BigQuery DECLARE statement (found ${label}).` }
+  }
+  const typeName = tok.upper
+
+  if (bqDeclarePlainScalarTypes.has(typeName)) {
+    return { ok: true, next: pos + 1 }
+  }
+
+  if (typeName === 'STRING' || typeName === 'BYTES') {
+    let next = pos + 1
+    if (stmt[next]?.token.kind === 'punctuation' && stmt[next]!.text === '(') {
+      if (!isBqTypeInteger(stmt[next + 1], 1) || stmt[next + 2]?.token.kind !== 'punctuation' || stmt[next + 2]!.text !== ')') {
+        return { ok: false, token: stmt[next + 1] ?? stmt[next]!, message: `Invalid ${typeName} length parameter in BigQuery DECLARE statement.` }
+      }
+      next += 3
+    }
+    if (typeName === 'STRING' && stmt[next]?.token.kind === 'word' && stmt[next]!.upper === 'COLLATE') {
+      if (stmt[next + 1]?.token.kind !== 'string') {
+        return { ok: false, token: stmt[next + 1] ?? stmt[next]!, message: 'Expected a collation string literal after COLLATE in BigQuery DECLARE statement.' }
+      }
+      next += 2
+    }
+    return { ok: true, next }
+  }
+
+  if (bqDeclareNumericTypes.has(typeName)) {
+    let next = pos + 1
+    if (stmt[next]?.token.kind === 'punctuation' && stmt[next]!.text === '(') {
+      if (!isBqTypeInteger(stmt[next + 1], 1)) {
+        return { ok: false, token: stmt[next + 1] ?? stmt[next]!, message: `Invalid ${typeName} precision in BigQuery DECLARE statement.` }
+      }
+      next += 2
+      if (stmt[next]?.token.kind === 'punctuation' && stmt[next]!.text === ',') {
+        if (!isBqTypeInteger(stmt[next + 1], 0)) {
+          return { ok: false, token: stmt[next + 1] ?? stmt[next]!, message: `Invalid ${typeName} scale in BigQuery DECLARE statement.` }
+        }
+        next += 2
+      }
+      if (stmt[next]?.token.kind !== 'punctuation' || stmt[next]!.text !== ')') {
+        return { ok: false, token: stmt[next] ?? stmt[stmt.length - 1]!, message: `Expected ')' in ${typeName} type parameter in BigQuery DECLARE statement.` }
+      }
+      next++
+    }
+    return { ok: true, next }
+  }
+
+  if (typeName === 'ARRAY' || typeName === 'RANGE') {
+    if (stmt[pos + 1]?.token.kind !== 'punctuation' || stmt[pos + 1]!.text !== '<') {
+      return { ok: false, token: stmt[pos + 1] ?? stmt[stmt.length - 1]!, message: `Expected '<' after ${typeName} in BigQuery DECLARE statement.` }
+    }
+    const inner = parseBigQueryType(stmt, pos + 2, depth + 1)
+    if (!inner.ok) return inner
+    if (stmt[inner.next]?.token.kind !== 'punctuation' || stmt[inner.next]!.text !== '>') {
+      return { ok: false, token: stmt[inner.next] ?? stmt[stmt.length - 1]!, message: `Expected '>' to close ${typeName} type in BigQuery DECLARE statement.` }
+    }
+    return { ok: true, next: inner.next + 1 }
+  }
+
+  if (typeName === 'STRUCT') {
+    if (stmt[pos + 1]?.token.kind !== 'punctuation' || stmt[pos + 1]!.text !== '<') {
+      return { ok: false, token: stmt[pos + 1] ?? stmt[stmt.length - 1]!, message: "Expected '<' after STRUCT in BigQuery DECLARE statement." }
+    }
+    let next = pos + 2
+    if (stmt[next]?.token.kind === 'punctuation' && stmt[next]!.text === '>') {
+      return { ok: true, next: next + 1 }
+    }
+    while (true) {
+      const fieldTok = stmt[next]
+      if (!fieldTok) {
+        return { ok: false, token: stmt[stmt.length - 1]!, message: "Unterminated STRUCT type in BigQuery DECLARE statement." }
+      }
+      const isFieldName = fieldTok.token.kind === 'word' || fieldTok.token.kind === 'quotedIdentifier'
+      const after = stmt[next + 1]
+      const afterIsUnnamedContinuation = after === undefined
+        || (after.token.kind === 'punctuation' && (after.text === ',' || after.text === '>' || after.text === '<' || after.text === '('))
+        || (after.token.kind === 'word' && after.upper === 'COLLATE')
+      if (isFieldName && !afterIsUnnamedContinuation) {
+        next++
+      }
+      const fieldType = parseBigQueryType(stmt, next, depth + 1)
+      if (!fieldType.ok) return fieldType
+      next = fieldType.next
+      if (stmt[next]?.token.kind === 'punctuation' && stmt[next]!.text === ',') {
+        next++
+        continue
+      }
+      if (stmt[next]?.token.kind === 'punctuation' && stmt[next]!.text === '>') {
+        return { ok: true, next: next + 1 }
+      }
+      return { ok: false, token: stmt[next] ?? stmt[stmt.length - 1]!, message: "Expected ',' or '>' in STRUCT type in BigQuery DECLARE statement." }
+    }
+  }
+
+  return { ok: false, token: tok, message: `Unsupported type '${tok.text}' in BigQuery DECLARE statement.` }
+}
+
+function isBqTwoWordStatementPair(upper: string, nextUpper: string): boolean {
+  if (!nextUpper) return false
+  if (upper === 'INSERT' && nextUpper === 'INTO') return true
+  if (upper === 'DELETE' && nextUpper === 'FROM') return true
+  if (upper === 'EXECUTE' && nextUpper === 'IMMEDIATE') return true
+  if (upper === 'EXPORT' && bqExportTargets.has(nextUpper)) return true
+  if (upper === 'LOAD' && nextUpper === 'DATA') return true
+  if (upper === 'DROP' && bqDropTargets.has(nextUpper)) return true
+  if (upper === 'ALTER' && bqAlterTargets.has(nextUpper)) return true
+  if (upper === 'UNDROP' && bqUndropTargets.has(nextUpper)) return true
+  if (upper === 'TRUNCATE' && nextUpper === 'TABLE') return true
+  if ((upper === 'BEGIN' || upper === 'COMMIT' || upper === 'ROLLBACK') && nextUpper === 'TRANSACTION') return true
+  return false
+}
+
+function isBqPostOperandBoundary(stmt: readonly BqSigToken[], idx: number): boolean {
+  if (idx <= 0) return false
+  const prev = stmt[idx - 1]!
+  const kind = prev.token.kind
+  if (kind === 'number' || kind === 'string' || kind === 'quotedIdentifier' || kind === 'parameter' || kind === 'systemVariable') {
+    return true
+  }
+  if (kind === 'punctuation' && (prev.text === ')' || prev.text === ']')) {
+    return true
+  }
+  if (kind === 'word') {
+    const prevAfterDot = idx >= 2 && stmt[idx - 2]!.token.kind === 'punctuation' && stmt[idx - 2]!.text === '.'
+    if (prevAfterDot) return true
+    if (prev.upper === 'FROM' && idx >= 2) {
+      const beforePrev = stmt[idx - 2]!
+      const beforePrevAfterDot = idx >= 3 && stmt[idx - 3]!.token.kind === 'punctuation' && stmt[idx - 3]!.text === '.'
+      if (beforePrev.token.kind === 'word' && !beforePrevAfterDot && beforePrev.upper === 'DISTINCT') {
+        return false
+      }
+    }
+    return prev.upper !== 'DEFAULT' && !bqDeclareExprContinuingKeywords.has(prev.upper)
+  }
+  return false
+}
+
+function isBqDeclareVarName(tok: BqSigToken | undefined): boolean {
+  if (!tok) return false
+  if (tok.token.kind === 'quotedIdentifier') return true
+  return tok.token.kind === 'word' && tok.upper !== 'DEFAULT'
+}
+
+function validateBigQueryDeclareStatement(stmt: readonly BqSigToken[], starts: readonly number[]): ReadOnlyViolation | undefined {
+  const makeViolation = (tok: BqSigToken, keyword: string, message: string): ReadOnlyViolation => ({
+    ...spanAt(starts, tok.token.start, tok.token.end),
+    keyword,
+    message
+  })
+
+  let pos = 1
+  if (!isBqDeclareVarName(stmt[pos])) {
+    const bad = stmt[pos] ?? stmt[0]!
+    return makeViolation(bad, 'DECLARE', 'Invalid variable name in BigQuery DECLARE statement.')
+  }
+  if (stmt[pos + 1]?.token.kind === 'punctuation' && stmt[pos + 1]!.text === ':') {
+    return makeViolation(stmt[pos + 1]!, ':', 'Statement labels are not allowed in Cross-Engine BigQuery DECLARE statements.')
+  }
+  pos++
+  while (pos < stmt.length && stmt[pos]!.token.kind === 'punctuation' && stmt[pos]!.text === ',') {
+    pos++
+    if (!isBqDeclareVarName(stmt[pos])) {
+      const bad = stmt[pos] ?? stmt[pos - 1]!
+      return makeViolation(bad, 'DECLARE', 'Invalid variable name in BigQuery DECLARE statement.')
+    }
+    if (stmt[pos + 1]?.token.kind === 'punctuation' && stmt[pos + 1]!.text === ':') {
+      return makeViolation(stmt[pos + 1]!, ':', 'Statement labels are not allowed in Cross-Engine BigQuery DECLARE statements.')
+    }
+    pos++
+  }
+
+  if (pos >= stmt.length) {
+    return makeViolation(stmt[stmt.length - 1]!, 'DECLARE', 'BigQuery DECLARE statement must specify a type or DEFAULT expression.')
+  }
+
+  // Optional <type> clause when current token is not DEFAULT.
+  if (!(stmt[pos]!.token.kind === 'word' && stmt[pos]!.upper === 'DEFAULT')) {
+    const parsedType = parseBigQueryType(stmt, pos, 0)
+    if (!parsedType.ok) {
+      return makeViolation(parsedType.token, 'DECLARE', parsedType.message)
+    }
+    pos = parsedType.next
+    if (pos < stmt.length && !(stmt[pos]!.token.kind === 'word' && stmt[pos]!.upper === 'DEFAULT')) {
+      const bad = stmt[pos]!
+      const kw = bad.token.kind === 'word' ? bad.upper : bad.text
+      return makeViolation(bad, kw, `Unexpected token '${bad.text}' after type in BigQuery DECLARE statement; expected DEFAULT or ';'.`)
+    }
+  }
+
+  // Optional DEFAULT <expr> clause.
+  if (pos < stmt.length) {
+    const defaultTok = stmt[pos]!
+    const exprStart = pos + 1
+    if (exprStart >= stmt.length) {
+      return makeViolation(defaultTok, 'DEFAULT', 'BigQuery DECLARE DEFAULT requires an initializer expression.')
+    }
+    let stackDepth = 0
+    for (let i = exprStart; i < stmt.length; i++) {
+      const cur = stmt[i]!
+      if (cur.token.kind === 'punctuation') {
+        if (cur.text === '(' || cur.text === '[') {
+          stackDepth++
+          continue
+        }
+        if (cur.text === ')' || cur.text === ']') {
+          if (stackDepth > 0) stackDepth--
+          continue
+        }
+      }
+      if (stackDepth > 0) continue
+      if (cur.token.kind !== 'word') continue
+      const prev = stmt[i - 1]
+      if (prev?.token.kind === 'punctuation' && prev.text === '.') continue
+      const next = stmt[i + 1]
+      const nextIsOpenParen = next?.token.kind === 'punctuation' && next.text === '('
+      if (bqDeclareReservedBlocked.has(cur.upper) || (cur.upper === 'IF' && !nextIsOpenParen)) {
+        return makeViolation(cur, cur.upper, `${cur.upper} is not allowed in a Cross-Engine BigQuery DECLARE DEFAULT expression.`)
+      }
+      if (bqDeclareNonReservedStarters.has(cur.upper)) {
+        const nextUpper = next?.token.kind === 'word' ? next.upper : ''
+        if (isBqTwoWordStatementPair(cur.upper, nextUpper)) {
+          return makeViolation(cur, `${cur.upper} ${nextUpper}`, `${cur.upper} ${nextUpper} is not allowed in Cross-Engine BigQuery mode.`)
+        }
+        if (!nextIsOpenParen && isBqPostOperandBoundary(stmt, i)) {
+          return makeViolation(cur, cur.upper, `${cur.upper} is not allowed in a Cross-Engine BigQuery DECLARE DEFAULT expression.`)
+        }
+      }
+    }
+  }
+
+  return undefined
+}
+
 function checkBigQueryReadOnly(sql: string): ReadOnlyViolation[] {
   const starts = lineStarts(sql)
   const rawTokens = scanGoogleSql(sql)
+  const violations: ReadOnlyViolation[] = []
+  const pushViolation = (startOffset: number, endOffset: number, keyword: string, message: string) => {
+    const span = spanAt(starts, startOffset, endOffset)
+    violations.push({ ...span, keyword, message })
+  }
+
+  // Step 1: Strict fail-closed lexing, printable ASCII punctuation check, single delimiter stack, and no nested `;`.
   const sig: BqSigToken[] = []
+  const delimStack: { readonly ch: '(' | '['; readonly token: GoogleSqlToken }[] = []
   for (const token of rawTokens) {
-    if (token.kind === 'whitespace' || token.kind === 'comment') continue
+    if (token.kind === 'whitespace') continue
+    if (token.kind === 'comment') {
+      if (token.open === true && sql.startsWith('/*', token.start)) {
+        pushViolation(token.start, token.end, '/*', 'Unterminated block comment is not allowed in Cross-Engine BigQuery mode.')
+        return violations
+      }
+      continue
+    }
+    if (token.kind === 'string' && token.open === true) {
+      pushViolation(token.start, token.end, 'UNTERMINATED_STRING', 'Unterminated string literal is not allowed in Cross-Engine BigQuery mode.')
+      return violations
+    }
+    if (token.kind === 'quotedIdentifier' && token.open === true) {
+      pushViolation(token.start, token.end, 'UNTERMINATED_IDENTIFIER', 'Unterminated quoted identifier is not allowed in Cross-Engine BigQuery mode.')
+      return violations
+    }
+
     const text = sql.slice(token.start, token.end)
+    if (token.kind === 'punctuation') {
+      const code = text.charCodeAt(0)
+      if (text.length !== 1 || code < 0x21 || code > 0x7e) {
+        pushViolation(token.start, token.end, text, 'Unexpected character in Cross-Engine BigQuery statement.')
+        return violations
+      }
+      if (text === '(' || text === '[') {
+        delimStack.push({ ch: text, token })
+      } else if (text === ')' || text === ']') {
+        const expected = text === ')' ? '(' : '['
+        const top = delimStack.pop()
+        if (!top || top.ch !== expected) {
+          pushViolation(token.start, token.end, text, `Unmatched '${text}' in Cross-Engine BigQuery statement.`)
+          return violations
+        }
+      } else if (text === ';' && delimStack.length > 0) {
+        pushViolation(token.start, token.end, ';', 'Unexpected semicolon inside parentheses or brackets in Cross-Engine BigQuery mode.')
+        return violations
+      }
+    }
+
     sig.push({
       token,
       text,
@@ -3018,21 +3348,23 @@ function checkBigQueryReadOnly(sql: string): ReadOnlyViolation[] {
     })
   }
 
-  const violations: ReadOnlyViolation[] = []
-  const pushViolation = (startOffset: number, endOffset: number, keyword: string, message: string) => {
-    const span = spanAt(starts, startOffset, endOffset)
-    violations.push({ ...span, keyword, message })
+  if (delimStack.length > 0) {
+    const unclosed = delimStack[delimStack.length - 1]!
+    pushViolation(unclosed.token.start, unclosed.token.end, unclosed.ch, `Unclosed '${unclosed.ch}' in Cross-Engine BigQuery statement.`)
+    return violations
   }
 
-  // Split into statements by `;` (GoogleSQL requires `;` between statements and forbids DML/DDL/procedural blocks inside SELECT/WITH).
+  // Step 2: Strict empty-statement rejection (only a single optional trailing `;` after the final statement is permitted).
   const statements: BqSigToken[][] = []
   let current: BqSigToken[] = []
   for (const t of sig) {
-    if (t.text === ';') {
-      if (current.length > 0) {
-        statements.push(current)
-        current = []
+    if (t.token.kind === 'punctuation' && t.text === ';') {
+      if (current.length === 0) {
+        pushViolation(t.token.start, t.token.end, ';', 'Empty statements and extra semicolons are not allowed in Cross-Engine BigQuery mode.')
+        return violations
       }
+      statements.push(current)
+      current = []
     } else {
       current.push(t)
     }
@@ -3041,33 +3373,52 @@ function checkBigQueryReadOnly(sql: string): ReadOnlyViolation[] {
 
   if (statements.length === 0) return violations
 
-  const firstStmt = statements[0]!
+  // Step 3: Validate zero or more leading DECLARE statements.
+  let sIdx = 0
+  while (sIdx < statements.length && statements[sIdx]![0]!.token.kind === 'word' && statements[sIdx]![0]!.upper === 'DECLARE') {
+    const declareViolation = validateBigQueryDeclareStatement(statements[sIdx]!, starts)
+    if (declareViolation) {
+      violations.push(declareViolation)
+      return violations
+    }
+    sIdx++
+  }
+
+  if (sIdx === statements.length) {
+    const firstDecl = statements[0]![0]!
+    pushViolation(firstDecl.token.start, firstDecl.token.end, 'DECLARE', 'Cross-Engine BigQuery requires a SELECT or WITH statement after DECLARE.')
+    return violations
+  }
+
+  // Step 4: Validate the single SELECT / WITH ... SELECT statement.
+  const queryStmt = statements[sIdx]!
   let firstIdx = 0
-  while (firstIdx < firstStmt.length && firstStmt[firstIdx]!.text === '(') firstIdx++
-  const first = firstStmt[firstIdx]
+  while (firstIdx < queryStmt.length && queryStmt[firstIdx]!.token.kind === 'punctuation' && queryStmt[firstIdx]!.text === '(') firstIdx++
+  const first = queryStmt[firstIdx]
   if (!first) {
-    const openTok = firstStmt[0]!
-    pushViolation(openTok.token.start, openTok.token.end, openTok.text, `Only a single SELECT or WITH statement is allowed in Cross-Engine BigQuery mode (found ${openTok.text}).`)
+    const openTok = queryStmt[0]!
+    pushViolation(openTok.token.start, openTok.token.end, openTok.text, `Only a single SELECT or WITH statement (with optional leading DECLARE statements) is allowed in Cross-Engine BigQuery mode (found ${openTok.text}).`)
   } else if (first.token.kind !== 'word' || (first.upper !== 'SELECT' && first.upper !== 'WITH')) {
     const kw = first.token.kind === 'word' ? first.upper : first.text
-    pushViolation(first.token.start, first.token.end, kw, `Only a single SELECT or WITH statement is allowed in Cross-Engine BigQuery mode (found ${kw}).`)
+    pushViolation(first.token.start, first.token.end, kw, `Only a single SELECT or WITH statement (with optional leading DECLARE statements) is allowed in Cross-Engine BigQuery mode (found ${kw}).`)
   } else if (first.upper === 'WITH') {
-    const resolved = resolveBigQueryWithMain(firstStmt, firstIdx)
+    const resolved = resolveBigQueryWithMain(queryStmt, firstIdx)
     if (resolved.verb !== 'SELECT') {
       const targetTok = resolved.token ?? first
-      pushViolation(targetTok.token.start, targetTok.token.end, resolved.verb, `Only a single SELECT or WITH ... SELECT statement is allowed in Cross-Engine BigQuery mode (found ${resolved.verb}).`)
+      pushViolation(targetTok.token.start, targetTok.token.end, resolved.verb, `Only a single SELECT or WITH ... SELECT statement (with optional leading DECLARE statements) is allowed in Cross-Engine BigQuery mode (found ${resolved.verb}).`)
     }
   }
 
-  for (let sIdx = 1; sIdx < statements.length; sIdx++) {
-    const extra = statements[sIdx]![0]!
-    pushViolation(extra.token.start, extra.token.end, 'MULTI_STATEMENT', 'Cross-Engine BigQuery supports a single SELECT or WITH statement only.')
+  for (let extraIdx = sIdx + 1; extraIdx < statements.length; extraIdx++) {
+    const extra = statements[extraIdx]![0]!
+    pushViolation(extra.token.start, extra.token.end, 'MULTI_STATEMENT', 'Cross-Engine BigQuery supports optional leading DECLARE statements followed by a single SELECT or WITH statement.')
   }
 
   return violations
 }
 
 export function checkCrossEngineReadOnly(sql: string, dialect: ProviderId): ReadOnlyViolation[] {
+  if (dialect === 'bigquery') return checkBigQueryReadOnly(sql)
   if (!hasExecutableSql(sql, dialect)) return []
-  return dialect === 'bigquery' ? checkBigQueryReadOnly(sql) : checkTSqlReadOnly(sql)
+  return checkTSqlReadOnly(sql)
 }

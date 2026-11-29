@@ -220,6 +220,54 @@ describe('Cross-Engine read-only guard evaluation', () => {
     const malformed = evaluateCrossEngineGuard({ crossView: 'file', primaryText: 'SELECT 1;' })
     expect(malformed.parseError).toBeTruthy()
   })
+
+  it('allows BigQuery DECLARE* + SELECT in Split and File views and maps DECLARE violations to exact file line numbers', () => {
+    const cleanSplit = evaluateCrossEngineGuard({
+      crossView: 'split',
+      primaryText: 'SELECT 1 AS store_nbr;',
+      secondaryText: 'DECLARE target_store INT64 DEFAULT 10;\nSELECT target_store AS store_nbr;'
+    })
+    expect(cleanSplit.sqlViolations).toEqual([])
+    expect(cleanSplit.bqViolations).toEqual([])
+
+    const cleanFile = evaluateCrossEngineGuard({
+      crossView: 'file',
+      primaryText: serializeCrossEngineSql(
+        'SELECT 1 AS store_nbr;',
+        'DECLARE target_store INT64 DEFAULT 10;\nSELECT target_store AS store_nbr;'
+      )
+    })
+    expect(cleanFile.parseError).toBeUndefined()
+    expect(cleanFile.sqlViolations).toEqual([])
+    expect(cleanFile.bqViolations).toEqual([])
+
+    // Line 1: -- #Dialect="sqlserver"
+    // Line 2: SELECT 1;
+    // Line 3: -- #Dialect="bigquery"
+    // Line 4: DECLARE target_store INT64 DEFAULT 10;
+    // Line 5: DELETE FROM sales_dw.orders WHERE store_nbr = target_store;
+    const blockedFile = evaluateCrossEngineGuard({
+      crossView: 'file',
+      primaryText: serializeCrossEngineSql(
+        'SELECT 1;',
+        'DECLARE target_store INT64 DEFAULT 10;\nDELETE FROM sales_dw.orders WHERE store_nbr = target_store;'
+      )
+    })
+    expect(blockedFile.sqlViolations).toEqual([])
+    expect(blockedFile.bqViolations).toHaveLength(1)
+    expect(blockedFile.bqViolations[0]).toMatchObject({ line: 5, keyword: 'DELETE', dialect: 'bigquery' })
+
+    // Line 1: -- #Dialect="sqlserver"
+    // Line 2: SELECT 1;
+    // Line 3: -- #Dialect="bigquery"
+    // Line 4: DECLARE target_store INT64 DEFAULT 10;
+    const declareOnlyFile = evaluateCrossEngineGuard({
+      crossView: 'file',
+      primaryText: serializeCrossEngineSql('SELECT 1;', 'DECLARE target_store INT64 DEFAULT 10;')
+    })
+    expect(declareOnlyFile.bqViolations).toHaveLength(1)
+    expect(declareOnlyFile.bqViolations[0]).toMatchObject({ line: 4, keyword: 'DECLARE', dialect: 'bigquery' })
+  })
 })
 
 describe('CrossEngineEditor surface', () => {
