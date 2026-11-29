@@ -15,7 +15,7 @@ internal static class IndexTierChecks
     {
         await SqlServer(check);
         BigQuery(check);
-        Duplicates(check);
+        await Duplicates(check);
         Slots(check);
         Kinds(check);
     }
@@ -101,7 +101,7 @@ internal static class IndexTierChecks
 
     /// <summary>A text a column and a definition both name, and no Names entry, is held in the Children range and in the
     /// Definitions range, each slot with its own reference and charged as a text of its own would be.</summary>
-    private static void Duplicates(Action<bool, string> check)
+    private static async Task Duplicates(Action<bool, string> check)
     {
         const string text = "orders_total";
         List<BigQueryEntry> Entries(bool shared) =>
@@ -123,6 +123,19 @@ internal static class IndexTierChecks
         world.Connection.Abandon(unit);
         alone.Connection.Abandon(apart);
         check(world.Empty && alone.Empty, "and dropping it gives both references back");
+
+        // SQL Server: a read whose column is named as a default's text is, charged the same as a column of its own name.
+        var (shared, own) = (new World(), new World());
+        var sql = await Database(shared, sharedColumn: "((0))");
+        var other = await Database(own, sharedColumn: "((1))");
+        var sqlTable = sql.Table;
+        var copies = Enumerable.Range(0, sqlTable.Texts.Count).Where(id => sqlTable.Texts[id] is "((0))").ToList();
+        check(IndexTiers.Problem(sqlTable) is null && copies.Count == 2 && copies[0] >= sqlTable.NameTextCount && copies[0] < sqlTable.ChildTextEnd && copies[1] >= sqlTable.ChildTextEnd
+            && shared.Pool.Stats.References == Slots(sqlTable) && sql.Bytes == other.Bytes && sql.Pooled.Length == other.Pooled.Length,
+            $"a SQL Server read holds a text a column and a definition share in each lower range, with a reference and a charged slot each: at {string.Join(", ", copies)}, {shared.Pool.Stats.References} references for {Slots(sqlTable)} slots, {sql.Bytes} bytes against {other.Bytes}");
+        shared.Connection.Abandon(sql);
+        own.Connection.Abandon(other);
+        check(shared.Empty && own.Empty, "and dropping the SQL Server read gives both references back");
 
         // SQL Server: a builder's table with the same sharing, built directly.
         var builder = new ObjectTable.Builder();

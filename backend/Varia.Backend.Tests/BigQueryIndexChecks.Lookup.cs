@@ -175,6 +175,11 @@ internal static partial class BigQueryIndexChecks
         check(blankDesc.Description is null && longDesc.Description == longDescText && BigQueryReader.Weight(longDesc) > BigQueryReader.Weight(emptyDesc)
             && BigQueryReader.Weight(emptyStrings) == 0,
             "FromTable normalizes empty descriptions to null and Weight ignores empty strings while accounting for table descriptions");
+        // Signatures and layout are the names' facts (pooled, charged as names), not a detail's weight; holding one in place of
+        // another still needs them no longer.
+        var laidOut = emptyDesc with { Partitioning = "DAY on _PARTITIONTIME", Clustering = "customer_id", Signature = "(x INT64)" };
+        check(BigQueryReader.Weight(laidOut) == BigQueryReader.Weight(emptyDesc) && BigQueryReader.SameShape(emptyDesc, laidOut) && !BigQueryReader.SameShape(laidOut, emptyDesc),
+            "Weight leaves out a detail's signature and layout, which are names, and SameShape still refuses a detail whose facts grew");
         var descEntry = new BigQueryEntry("bqView", "bqViews", null, "v", 1, null, Detail: longDesc);
         var plainEntry = descEntry with { Detail = longDesc with { Description = null } };
         var baseLimits = new ObjectIndexLimits { MemoryBytes = 64_000, NamesReserveBytes = 0 };

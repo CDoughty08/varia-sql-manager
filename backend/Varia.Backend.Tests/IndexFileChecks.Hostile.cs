@@ -683,6 +683,30 @@ internal static partial class IndexFileChecks
                         raw.Texts[slot.Signature >= 0 ? slot.Signature : slot.Partitioning] = new string('s', IndexFileLimits.FactChars + 1);
                     }, IndexFileProblem.Limits);
                     Refused("a description longer than the format allows", raw => raw.Descriptions[0] = (raw.Descriptions[0].At, new string('d', IndexFileLimits.FactChars + 1)), IndexFileProblem.Limits);
+                    // A fact naming a text only a column names, its uses stated as the file's (not as a name): a load without children
+                    // holds no such text, and one with them would charge it as a detail where the read charged it as a name.
+                    Refused("a fact naming a column's name", raw =>
+                    {
+                        var named = raw.Entries.Where(entry => (entry.Flags & ObjectTable.ChildFlag) == 0).SelectMany(entry => new[] { entry.Name, entry.Schema }).ToHashSet();
+                        foreach (var slot in raw.Facts!) named.UnionWith([slot.Partitioning, slot.Clustering, slot.Signature]);
+                        Slot(raw).Signature = raw.Entries.First(entry => (entry.Flags & ObjectTable.ChildFlag) != 0 && !named.Contains(entry.Name)).Name;
+                    }, retag: false);
+                    // What the tiering lanes set (the digest, the last detail fetch, unconfirmed and put back) survives a save and a load.
+                    {
+                        cases++;
+                        var raw = Raw.Of(unit);
+                        var at = Object(raw);
+                        ref var slot = ref Slot(raw);
+                        (slot.Digest, slot.DetailFetch) = (0xFEEDFACECAFEBEEF, 1_700_000_009_999);
+                        slot.Flags |= BigQueryFactFlags.Unconfirmed | BigQueryFactFlags.PutBack;
+                        foreach (var children in new[] { true, false })
+                        {
+                            // Try gives the load back once it has answered; its facts stay readable.
+                            var loaded = Try(raw, null, children);
+                            if (loaded.Value?.Facts?.Of(at) is not { Digest: 0xFEEDFACECAFEBEEF, DetailFetch: 1_700_000_009_999, Unconfirmed: true, PutBack: true })
+                                failures.Add($"{kind} a fact's digest, detail fetch, unconfirmed and put back (children {children}): {loaded.Problem}, {loaded.Value?.Facts?.Of(at)}");
+                        }
+                    }
                 }
                 // A BigQuery read holds no text that nothing names.
                 if (kind == IndexUnitKind.Dataset) Refused("a text nothing names", raw => raw.Texts.Add("unnamed"));

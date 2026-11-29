@@ -106,7 +106,7 @@ The detail is in object-search.md. These are the facts the lanes depend on.
     SQL Server mark leaves the file alone, and a BigQuery whole-project mark (DDL whose targets are unknown) marks
     every dataset of the project.
 - **Files.** One file per unit, readable only whole and in order: a 52-byte clear prefix with a per-file salt, a sealed
-  header, then AES-256-GCM chunks of 256 KiB with zstd per 1 MiB block (`IndexFileContainer.Version = 2`, HKDF labels
+  header, then AES-256-GCM chunks of 256 KiB with zstd per 1 MiB block (`IndexFileContainer.Version = 3`, HKDF labels
   "v1"). Writes go through a temp file and `File.Replace`, one at a time on one BelowNormal thread, each flushed to the
   device. A BigQuery dataset is written twice, after pass 1 and after pass 2. The opening sweep and `Store.List` each
   open every file's header, and a load touches each file's modified time.

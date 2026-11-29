@@ -596,23 +596,26 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
         return text[..cut] + "…";
     }
 
-    /// <summary>What a detail's own records cost a read (its columns with their descriptions, its signature and layout): not its
-    /// texts, which the pool holds, nor the type and text slots a dataset's objects share. What tells a detail that grew from
-    /// one that did not.</summary>
+    /// <summary>What a detail's own records cost a read's details (its columns and its table's and columns' descriptions): not
+    /// its texts, which the pool holds, nor its signature and layout, which are the names' facts, nor the type and text slots a
+    /// dataset's objects share. What tells a detail that grew from one that did not.</summary>
     internal static long Weight(BigQueryDetail detail)
     {
-        static long Text(string? value) => value is { Length: > 0 } ? IndexMemory.StringBytes(Math.Min(value.Length, BigQueryIndexLimits.FactChars)) : 0;
-        var bytes = Text(detail.Signature) + Text(detail.Partitioning) + Text(detail.Clustering) + Text(detail.Description);
+        var bytes = Described(detail.Description);
         foreach (var column in detail.Columns)
-            bytes += IndexMemory.RecordBytes + IndexMemory.TypedBytes + (column.Description is { Length: > 0 } text ? BigQueryFacts.DescriptionBytes + Text(text) : 0);
+            bytes += IndexMemory.RecordBytes + IndexMemory.TypedBytes + Described(column.Description);
         return bytes;
     }
 
+    private static long Clipped(string? value) => value is { Length: > 0 } ? IndexMemory.StringBytes(Math.Min(value.Length, BigQueryIndexLimits.FactChars)) : 0;
+    private static long Described(string? value) => value is { Length: > 0 } ? BigQueryFacts.DescriptionBytes + Clipped(value) : 0;
+
     /// <summary>Whether <paramref name="fresh"/> has the columns <paramref name="held"/> has (paths, types, order) and weighs no
-    /// more: holding it in place of the other takes no new text and no more room.</summary>
+    /// more, its signature and layout included: holding it in place of the other takes no new text and no more room.</summary>
     internal static bool SameShape(BigQueryDetail fresh, BigQueryDetail held)
     {
-        if (fresh.Columns.Count != held.Columns.Count || Weight(fresh) > Weight(held)) return false;
+        static long Facts(BigQueryDetail detail) => Clipped(detail.Signature) + Clipped(detail.Partitioning) + Clipped(detail.Clustering);
+        if (fresh.Columns.Count != held.Columns.Count || Weight(fresh) + Facts(fresh) > Weight(held) + Facts(held)) return false;
         for (var at = 0; at < fresh.Columns.Count; at++)
             if (fresh.Columns[at].Path != held.Columns[at].Path || fresh.Columns[at].Type != held.Columns[at].Type || fresh.Columns[at].Record != held.Columns[at].Record) return false;
         return true;

@@ -99,7 +99,7 @@ internal static partial class IndexFileChecks
     /// a database trigger, a plan guide, and definitions: short, shared by two constraints, long (packed), cut at the limit,
     /// long with an unpaired surrogate (kept as a string), a computed column's. The collation is Turkish, case ignored.
     /// </summary>
-    internal static SearchCostChecks.Batch DatabaseBatch(bool children, bool definitions, int extraTables = 0)
+    internal static SearchCostChecks.Batch DatabaseBatch(bool children, bool definitions, int extraTables = 0, string? sharedColumn = null)
     {
         object?[] Object(int id, string name, string type, int parent = 0, byte variant = 0, int? current = null, DateTime? modified = null) =>
             [id, "dbo", name, type, modified ?? At, parent, false, variant, current];
@@ -142,6 +142,8 @@ internal static partial class IndexFileChecks
             };
             for (var extra = 0; extra < extraTables; extra++)
                 for (var column = 1; column <= 4; column++) columns.Add(Column(1000 + extra, "extra_column_" + extra + "_" + column, column, 231, 100, 0, 0, true));
+            // A column named as a definition is (a default's text), so one text is a child's name and a definition, and no name.
+            if (sharedColumn is not null) columns.Add(Column(10, sharedColumn, 7, 56, 4, 10, 0, true));
             var columnTypes = new List<(string, Type)>
             {
                 ("id", typeof(int)), ("name", typeof(string)), ("column", typeof(int)), ("type", typeof(int)), ("length", typeof(short)), ("precision", typeof(byte)), ("scale", typeof(byte)),
@@ -173,9 +175,9 @@ internal static partial class IndexFileChecks
         return new SearchCostChecks.Batch([.. sets]);
     }
 
-    internal static async Task<DatabaseIndex> Database(World world, bool children = true, bool definitions = true, DatabaseIndex? credit = null, int extraTables = 0, string name = "Sales")
+    internal static async Task<DatabaseIndex> Database(World world, bool children = true, bool definitions = true, DatabaseIndex? credit = null, int extraTables = 0, string name = "Sales", string? sharedColumn = null)
     {
-        var read = await new DatabaseReader(name, world.Limits, world.Pool, credit).ReadAsync(DatabaseBatch(children, definitions, extraTables), definitions, CancellationToken.None, children)
+        var read = await new DatabaseReader(name, world.Limits, world.Pool, credit).ReadAsync(DatabaseBatch(children, definitions, extraTables, sharedColumn), definitions, CancellationToken.None, children)
             ?? throw new InvalidOperationException("The checks' database did not fit.");
         read.ChildrenLeftOut = !children;
         return read;
@@ -943,7 +945,8 @@ internal static partial class IndexFileChecks
         // BigQuery: a dataset with its columns replacing its read without them (a share that is almost all names), with room
         // above the names' floor and none above the details'. A read charges entry by entry, so its first columns borrow the
         // names' part and its later names go to the budget; a load charges section by section and holds the share whole, so
-        // wherever the read fits the load fits, taking no more of the budget.
+        // wherever the read fits the load fits, taking no more of the budget but for the slot of a definition the read left out
+        // because names listed before it had taken the room.
         {
             var source = new World();
             var unit = Dataset(source, DatasetEntries());
