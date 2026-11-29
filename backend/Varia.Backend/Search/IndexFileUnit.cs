@@ -660,8 +660,9 @@ internal static class IndexFileUnit
         /// details above their floor, the names above theirs). A read charges entry by
         /// entry and splits the share between names and details, lending between the parts once the budget refuses; a load
         /// charges section by section, so it does not follow the read's order but holds the share whole: it is never refused
-        /// where the read fits, and takes no more of the budget than the read but for the slot of a text the read left out because
-        /// names listed before it had taken the room.</summary>
+        /// where the read fits, and takes no more of the budget than the read but for a definition the read left out because names
+        /// listed before it had taken the room, which the load keeps above the same floor (its slot, and its text if the pool
+        /// lacks it).</summary>
         private bool TryCharge(long bytes, long keepFree, bool name)
         {
             if (bytes <= 0) return true;

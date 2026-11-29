@@ -49,8 +49,9 @@ internal struct ObjectEntry
 
 /// <summary>
 /// One database's (or the server's, or the resource database's) objects, packed: an array of <see cref="ObjectEntry"/> and the
-/// distinct texts they name, each once. A database read's texts are the <see cref="StringPool"/>'s copies, so the text array is
-/// also the set of pool references the read holds. Read only once built; a search reads it from any thread.
+/// texts they name, each once but for a text both lower tiers name (held in each range, <see cref="Builder.Duplicated"/>). A
+/// database read's texts are the <see cref="StringPool"/>'s copies, one reference a slot, so the text array is also the
+/// pool references the read holds. Read only once built; a search reads it from any thread.
 /// </summary>
 internal sealed class ObjectTable
 {
@@ -116,7 +117,7 @@ internal sealed class ObjectTable
     public int Referenced(int at) => details?.Referenced(at) ?? -1;
 
     public int Count => entries.Length;
-    /// <summary>The distinct texts the entries name: strings, and <see cref="PackedText"/>s for long definitions (null where one was
+    /// <summary>The texts the entries name, one slot each (a text in two ranges has two): strings, and <see cref="PackedText"/>s for long definitions (null where one was
     /// given back, see <see cref="WithTexts"/>).</summary>
     public IReadOnlyList<object?> Texts => texts;
     /// <summary>The shapes the entries' ids index (for a per-search lookup such as which kinds a search keeps).</summary>

@@ -271,8 +271,9 @@ Each unit's table (`ObjectTable`) is laid out by the tiers the saved index will 
   outgrows 64.
 - What the Names tier costs, measured by `--index-names-bench` (records, text slots, pooled names and BigQuery's facts):
   about 173 bytes an object on a 300,000-object SQL Server database named as applications name objects, and 210 to
-  225 bytes on fake BigQuery projects with every name distinct. Half of the default 512 MiB limit holds over a million
-  objects of either.
+  225 bytes on fake BigQuery projects with every name distinct; a date-sharded group adds its prefix and first and last
+  shard names (about 490 bytes an object where every table is one). Half of the default 512 MiB limit holds about 1.5M
+  SQL Server objects, 1.2M BigQuery objects, or 0.55M date-sharded groups.
 
 ### Limits
 

@@ -945,8 +945,8 @@ internal static partial class IndexFileChecks
         // BigQuery: a dataset with its columns replacing its read without them (a share that is almost all names), with room
         // above the names' floor and none above the details'. A read charges entry by entry, so its first columns borrow the
         // names' part and its later names go to the budget; a load charges section by section and holds the share whole, so
-        // wherever the read fits the load fits, taking no more of the budget but for the slot of a definition the read left out
-        // because names listed before it had taken the room.
+        // wherever the read fits the load fits, taking no more of the budget but for a definition the read left out because names
+        // listed before it had taken the room (here every text is pooled, so its slot; otherwise its text too, above the floor).
         {
             var source = new World();
             var unit = Dataset(source, DatasetEntries());

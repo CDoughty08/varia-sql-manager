@@ -120,6 +120,7 @@ internal static class IndexTierChecks
             && table.Entries[child].Name == held[0] && table.Entries[view].Definition == held[1] && ReferenceEquals(table.Texts[held[0]], table.Texts[held[1]])
             && world.Pool.Stats.References == Slots(table) && unit.Bytes == apart.Bytes,
             $"a text a column and a definition name is held in each lower range with a reference and a charged slot each: at {string.Join(", ", held)} of ranges {table.NameTextCount}/{table.ChildTextEnd}/{table.Texts.Count}, {world.Pool.Stats.References} references for {Slots(table)} slots, {unit.Bytes} bytes against {apart.Bytes} with a text of its own");
+        RoundTrip(check, unit, IndexUnitKind.Dataset, "a BigQuery dataset");
         world.Connection.Abandon(unit);
         alone.Connection.Abandon(apart);
         check(world.Empty && alone.Empty, "and dropping it gives both references back");
@@ -133,6 +134,7 @@ internal static class IndexTierChecks
         check(IndexTiers.Problem(sqlTable) is null && copies.Count == 2 && copies[0] >= sqlTable.NameTextCount && copies[0] < sqlTable.ChildTextEnd && copies[1] >= sqlTable.ChildTextEnd
             && shared.Pool.Stats.References == Slots(sqlTable) && sql.Bytes == other.Bytes && sql.Pooled.Length == other.Pooled.Length,
             $"a SQL Server read holds a text a column and a definition share in each lower range, with a reference and a charged slot each: at {string.Join(", ", copies)}, {shared.Pool.Stats.References} references for {Slots(sqlTable)} slots, {sql.Bytes} bytes against {other.Bytes}");
+        RoundTrip(check, sql, IndexUnitKind.Database, "a SQL Server database");
         shared.Connection.Abandon(sql);
         own.Connection.Abandon(other);
         check(shared.Empty && own.Empty, "and dropping the SQL Server read gives both references back");
@@ -152,6 +154,24 @@ internal static class IndexTierChecks
         check(IndexTiers.Problem(built) is null && builder.Duplicated.Count == 1 && built.Texts.Count(held => held is string s && s == text) == 2
             && built.NamesCount == 2 && Name(built, builder.BuiltAt(column)) == text && builder.BuiltAt(v) == 1 && builder.BuiltAt(column) == 2,
             $"a built table holds a text a column and a definition share in both lower ranges, and maps entries past the moved column: {IndexTiers.Problem(built)}, {builder.Duplicated.Count} duplicated");
+    }
+
+    /// <summary>A unit holding a duplicated text, saved and loaded into an empty world, with and without children: the load holds
+    /// a reference for each slot it keeps and charges what the read did, and gives every one back.</summary>
+    private static void RoundTrip(Action<bool, string> check, DatabaseIndex unit, IndexUnitKind kind, string what)
+    {
+        var file = Save(unit, kind, IndexFileProtection.Encrypted(TestKey));
+        foreach (var children in new[] { true, false })
+        {
+            var world = new World();
+            var loaded = Load(world, file, kind, IndexFileProtection.Encrypted(TestKey), children: children);
+            var back = loaded.Value;
+            check(back is not null && IndexTiers.Problem(back.Table, back.Facts) is null && world.Pool.Stats.References == Slots(back.Table)
+                && (!children || back.Bytes == unit.Bytes && back.Pooled.Length == unit.Pooled.Length && back.Table.Texts.Count == unit.Table.Texts.Count),
+                $"{what} holding a text in two ranges loads (children {children}) with a reference for each slot it keeps: {loaded.Problem}, {back?.Bytes} bytes against {unit.Bytes}, {world.Pool.Stats.References} references for {(back is null ? 0 : Slots(back.Table))} slots");
+            if (back is not null) world.Connection.Abandon(back);
+            check(world.Empty, $"and {what} loaded (children {children}) gives every reference back");
+        }
     }
 
     private static void Slots(Action<bool, string> check)

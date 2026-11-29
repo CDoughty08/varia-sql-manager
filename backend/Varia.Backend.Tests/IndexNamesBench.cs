@@ -43,13 +43,13 @@ internal static class IndexNamesBench
         return (table.NamesCount * IndexMemory.RecordBytes, table.NameTextCount * IndexMemory.SlotBytes, texts);
     }
 
-    private static void Print(string name, long objects, long records, long slots, long texts, long facts, double ms)
+    private static void Print(string name, long objects, long records, long slots, long texts, long facts, long shards, double ms)
     {
-        var total = records + slots + texts + facts;
+        var total = records + slots + texts + facts + shards;
         var perObject = objects == 0 ? 0 : (double)total / objects;
         Console.WriteLine(JsonSerializer.Serialize(new
         {
-            name, objects, records, slots, texts, facts, total, bytesPerObject = Math.Round(perObject, 1),
+            name, objects, records, slots, texts, facts, shards, total, bytesPerObject = Math.Round(perObject, 1),
             objectsInCap = perObject == 0 ? 0 : (long)(NamesCap / perObject), ms = Math.Round(ms)
         }));
     }
@@ -107,7 +107,7 @@ internal static class IndexNamesBench
         var problem = IndexTiers.Problem(unit.Table);
         if (problem is not null) throw new InvalidOperationException("The bench's table is not laid out by tier: " + problem);
         var (records, slots, texts) = Names(unit.Table, new HashSet<object>(ReferenceEqualityComparer.Instance));
-        Print("sqlserver synthetic 300k-object database (names as applications name them)", unit.Table.NamesCount, records, slots, texts, 0, watch.Elapsed.TotalMilliseconds);
+        Print("sqlserver synthetic 300k-object database (names as applications name them)", unit.Table.NamesCount, records, slots, texts, 0, 0, watch.Elapsed.TotalMilliseconds);
     }
 
     private static async Task SqlServerAsync(string server, string database)
@@ -129,18 +129,18 @@ internal static class IndexNamesBench
         var problem = IndexTiers.Problem(table);
         if (problem is not null) throw new InvalidOperationException("The database's table is not laid out by tier: " + problem);
         var (records, slots, texts) = Names(table, new HashSet<object>(ReferenceEqualityComparer.Instance));
-        Print("sqlserver " + database + " (" + (table.Count - table.NamesCount).ToString(CultureInfo.InvariantCulture) + " detail children)", table.NamesCount, records, slots, texts, 0, watch.Elapsed.TotalMilliseconds);
+        Print("sqlserver " + database + " (" + (table.Count - table.NamesCount).ToString(CultureInfo.InvariantCulture) + " detail children)", table.NamesCount, records, slots, texts, 0, 0, watch.Elapsed.TotalMilliseconds);
     }
 
     /// <summary>A fake project of <paramref name="datasets"/> datasets of <paramref name="objects"/> objects each, read with columns:
     /// tables with layout (partitioning and clustering, which repeat across tables) and descriptions, views, and a share of routines
-    /// with signatures.</summary>
+    /// with signatures; in the sharded project, its tables are date-sharded groups (charged as names with their prefix and shards).</summary>
     private static void BigQuery(string name, int datasets, int objects, double routines)
     {
         var limits = new ObjectIndexLimits { MemoryBytes = 8L << 30, NamesReserveBytes = 1L << 30, DefinitionChars = 2000 };
         var pool = new StringPool(new IndexBudget(limits.MemoryBytes));
         var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
-        var (count, records, slots, texts, facts) = (0L, 0L, 0L, 0L, 0L);
+        var (count, records, slots, texts, facts, shards) = (0L, 0L, 0L, 0L, 0L, 0L);
         var watch = Stopwatch.StartNew();
         var held = new List<DatabaseIndex>();
         string[] partitionings = ["DAY on _PARTITIONTIME", "DAY on event_date", "MONTH on created_at", "RANGE on bucket"];
@@ -162,8 +162,15 @@ internal static class IndexNamesBench
                 else if (at % 10 == 9)
                     entries.Add(new BigQueryEntry("bqView", "bqViews", null, "v_orders_by_region" + suffix + at.ToString("D5", CultureInfo.InvariantCulture), created, null,
                         Detail: new BigQueryDetail(null, created, null, columns)));
+                else if (name == "sharded events")
+                {
+                    // A date-sharded group listed as its newest shard, with its group (prefix, count, first and last shard).
+                    var prefix = "events" + suffix + at.ToString("D5", CultureInfo.InvariantCulture) + "_";
+                    entries.Add(new BigQueryEntry("bqTable", "bqTables", null, prefix + "20261130", created, null, Shards: new Varia.Backend.BigQueryShardsDto(prefix, 61, prefix + "20261001", prefix + "20261130"),
+                        Detail: new BigQueryDetail(null, created, null, columns, Rows: 1_000_000 + at, Bytes: 64_000_000 + at, Description: "One day of storefront events.")));
+                }
                 else
-                    entries.Add(new BigQueryEntry("bqTable", "bqTables", null, (name == "sharded events" ? "events" : "fct_orders") + suffix + at.ToString("D5", CultureInfo.InvariantCulture), created, null,
+                    entries.Add(new BigQueryEntry("bqTable", "bqTables", null, "fct_orders" + suffix + at.ToString("D5", CultureInfo.InvariantCulture), created, null,
                         Detail: new BigQueryDetail(null, created, null, columns, Rows: 1_000_000 + at, Bytes: 64_000_000 + at, Partitioning: partitionings[at % partitionings.Length],
                             Clustering: clusterings[at % clusterings.Length], Description: "Orders placed through the storefront, one row per order.")));
             }
@@ -172,11 +179,12 @@ internal static class IndexNamesBench
             var problem = IndexTiers.Problem(unit.Table, unit.Facts);
             if (problem is not null) throw new InvalidOperationException("The dataset's table is not laid out by tier: " + problem);
             var (r, s, t) = Names(unit.Table, seen);
-            (count, records, slots, texts, facts) = (count + unit.Table.NamesCount, records + r, slots + s, texts + t, facts + unit.Facts!.SlotsBytes);
+            var groups = unit.Facts!.ShardGroups.Values.Sum(group => BigQueryFacts.ShardBytes + IndexMemory.StringBytes(group.Prefix.Length) + IndexMemory.StringBytes(group.First.Length) + IndexMemory.StringBytes(group.Last.Length));
+            (count, records, slots, texts, facts, shards) = (count + unit.Table.NamesCount, records + r, slots + s, texts + t, facts + unit.Facts.SlotsBytes, shards + groups);
             held.Add(unit);
         }
         watch.Stop();
-        Print("bigquery " + name + " (" + datasets.ToString(CultureInfo.InvariantCulture) + " datasets of " + objects.ToString(CultureInfo.InvariantCulture) + ")", count, records, slots, texts, facts, watch.Elapsed.TotalMilliseconds);
+        Print("bigquery " + name + " (" + datasets.ToString(CultureInfo.InvariantCulture) + " datasets of " + objects.ToString(CultureInfo.InvariantCulture) + ")", count, records, slots, texts, facts, shards, watch.Elapsed.TotalMilliseconds);
         GC.KeepAlive(held);
     }
 }

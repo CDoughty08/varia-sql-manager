@@ -515,10 +515,13 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
             var table = objects.Build();
             // A text both a column and a definition name, and no object, is held in the Children range and in the Definitions
             // range, each slot with its own reference (the pool's second costs nothing), so either tier can go alone.
+            // Charged past the details' floor if it must, as SQL Server's read does: no entry is at fault for a few slots that
+            // only the whole read's layout reveals, so refusing here would send the last entry read back for nothing.
             var duplicated = objects.Duplicated;
             if (duplicated.Count > 0)
             {
-                ChargeDetail(duplicated.Count * IndexMemory.SlotBytes);
+                var slotBytes = duplicated.Count * IndexMemory.SlotBytes;
+                if (!TryCharge(slotBytes, detailsFloor)) { budget.Force(slotBytes); taken += slotBytes; }
                 foreach (var text in duplicated) pool.TryAcquire(text, force: true);
             }
             // The table numbers its entries and texts by tier: the facts, descriptions and shards follow them.
