@@ -455,7 +455,7 @@ and BigQuery's background re-read is scheduled by the backend.
   server's own objects and Agent's. Bracketed and quoted names are names (`[My.Db].dbo.T` names `My.Db`, `[a]]b]` is
   `a]b`), and a name the index holds or listed only in another case is matched without case (both, if two differ only
   by case). A procedure named first in a batch runs as `EXEC` would, and counts as a call. DDL after several `USE`s with
-  no change between them (`IF … USE A ELSE USE B`) marks each of their databases, DDL in a batch after a `USE`'s also
+  no change between them (`IF … USE A ELSE USE B`) marks each of their databases (in a batch with `IF`, `WHILE` or a block, where the script was before them too), DDL in a batch after a `USE`'s also
   marks where the script was before it (a `USE` that fails ends only its own batch; only a line's own `GO` separates
   batches), the database the session ended in is marked too when the scan did not follow it there, and a script over
   a million characters marks where it started and ended and the server's own objects. Object actions and Table Designer mark their object's database; an

@@ -161,8 +161,13 @@ internal static class FreshnessChecks
         Expect("USE Ops\nGO\nCREATE TABLE t (id int)\nGO\nUSE Sales", "Ops|Sales", "DDL in a batch after the USE's marks where the script was before it too (a failed USE ends only its batch)");
         Expect("DROP TABLE go, Ops.dbo.t", "Ops|Sales", "a table named go mid-line is no batch separator");
         Expect("CREATE TABLE t (id int)\n  go 2 -- twice\nSELECT * FROM Ops.dbo.x", "Sales", "GO with a count and a comment on its own line is one");
-        Expect("IF DB_ID('A') IS NOT NULL USE A ELSE USE B\nCREATE TABLE dbo.t (i int)\nGO\nUSE C\nCREATE TABLE dbo.u (i int)", "A|B|C",
-            "DDL after a USE control flow chose marks each database it may have chosen", ended: "C");
+        Expect("IF DB_ID('A') IS NOT NULL USE A ELSE USE B\nCREATE TABLE dbo.t (i int)\nGO\nUSE C\nCREATE TABLE dbo.u (i int)", "A|B|C|Sales",
+            "DDL after a USE control flow chose marks each database it may have chosen, and where the script was before", ended: "C");
+        Expect("IF @x = 1 USE Ops;\nCREATE TABLE dbo.t (id int);\nUSE Reports", "Ops|Sales", "a USE an IF may skip leaves where the script was a candidate", ended: "Reports");
+        Expect("IF DB_ID('A') IS NOT NULL USE A ELSE USE B\nGO\nCREATE TABLE dbo.t (i int)\nGO\nUSE Sales", "A|B|Sales", "a USE control flow chose outlasts GO");
+        Expect("BEGIN TRAN; USE Ops; CREATE TABLE t (id int)", "Ops", "BEGIN TRAN is no control flow", ended: "Ops");
+        Expect("PRINT 'start'\nGO /* deploy */\nOps.dbo.usp_deploy", "Ops|Sales", "GO beside a block comment separates batches");
+        Expect("PRINT 'x' /* a\n b */ GO\nOps.dbo.usp_deploy", "Ops|Sales", "GO after a block comment that ends on its line separates batches");
         Expect("Ops.dbo.usp_deploy @x = 1", "Ops|Sales", "a procedure named first in a batch runs as EXEC would, and marks its database");
         Expect("SELECT 1\nGO\n[usp_deploy]", "Sales", "a bracketed procedure first in a later batch likewise");
         Expect("CREATE TABLE t (id int); USE Ops", "Ops", "DDL in a script that began somewhere unknown marks where it ended", started: null, ended: "Ops");

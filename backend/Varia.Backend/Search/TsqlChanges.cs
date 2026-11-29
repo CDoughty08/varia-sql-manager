@@ -130,9 +130,12 @@ internal static class TsqlChanges
         private int batch, useBatch;
         private string? beforeUse;
         private bool switched;
-        // The databases USE switched to since the last change in this batch: a USE that control flow chose (IF … USE A ELSE USE B)
-        // may be any of them, so the next change marks them all.
-        private readonly List<string> usedSince = [];
+        // The databases USE switched to since the last change (a switch outlasts GO): a USE that control flow chose (IF … USE A
+        // ELSE USE B) may be any of them, so the next change marks them all; and in a batch with control flow, where the script was
+        // before the first of them too, which a USE that IF skipped leaves current (null: where it began, unknown).
+        private readonly List<string?> usedSince = [];
+        // The batch has IF, ELSE, WHILE or a BEGIN block before this point.
+        private bool control;
         // No token of the lexer's yet on this line (GO counts only as a line's first word).
         private bool lineStart = true;
         public string? Current = started is { Length: > 0 } ? started : null;
@@ -168,11 +171,15 @@ internal static class TsqlChanges
                 if (token.Go && single)
                 {
                     batch++;
-                    usedSince.Clear();
+                    control = false;
                     changing = false; intoPending = false; renaming = false; batchStart = true; previous = null;
                     continue;
                 }
                 if (word is not null && word.Equals("USE", StringComparison.OrdinalIgnoreCase) && Use()) { changing = false; intoPending = false; renaming = false; previous = null; continue; }
+                if (word is not null && (word.Equals("IF", StringComparison.OrdinalIgnoreCase) || word.Equals("ELSE", StringComparison.OrdinalIgnoreCase)
+                    || word.Equals("WHILE", StringComparison.OrdinalIgnoreCase)
+                    || word.Equals("BEGIN", StringComparison.OrdinalIgnoreCase) && !(Peek(0).Is("TRAN") || Peek(0).Is("TRANSACTION") || Peek(0).Is("DISTRIBUTED"))))
+                    control = true;
                 var change = false;
                 // Ops.dbo.usp_deploy, or [usp_deploy], first in a batch: SQL Server runs it as EXEC would.
                 if (batchStart && (!single || token.Kind == Kind.Quoted)) change = true;
@@ -239,6 +246,7 @@ internal static class TsqlChanges
                 if (!switched || useBatch != batch) beforeUse = Current;
                 switched = true;
                 useBatch = batch;
+                if (control && usedSince.Count == 0) usedSince.Add(Current);
                 Current = text;
                 usedSince.Add(text);
             }
@@ -354,7 +362,12 @@ internal static class TsqlChanges
                     {
                         if (sql[at] == '/' && at + 1 < n && sql[at + 1] == '*') { depth++; at += 2; }
                         else if (sql[at] == '*' && at + 1 < n && sql[at + 1] == '/') { depth--; at += 2; if (depth == 0) break; }
-                        else at++;
+                        else
+                        {
+                            // A comment that runs past a line's end leaves its last line with no token before it.
+                            if (sql[at] == '\n') lineStart = true;
+                            at++;
+                        }
                     }
                     continue;
                 }
@@ -424,10 +437,30 @@ internal static class TsqlChanges
         {
             var n = sql.Length;
             var i = from;
-            while (i < n && sql[i] is ' ' or '\t') i++;
-            while (i < n && char.IsAsciiDigit(sql[i])) i++;
-            while (i < n && sql[i] is ' ' or '\t' or '\r') i++;
-            return i >= n || sql[i] == '\n' || sql[i] == '-' && i + 1 < n && sql[i + 1] == '-';
+            var count = false;
+            while (true)
+            {
+                while (i < n && sql[i] is ' ' or '\t' or '\r') i++;
+                if (i + 1 < n && sql[i] == '/' && sql[i + 1] == '*')
+                {
+                    // A block comment beside GO is blanked as the splitter blanks it (it nests, and may end on a later line).
+                    var depth = 0;
+                    while (i < n)
+                    {
+                        if (sql[i] == '/' && i + 1 < n && sql[i + 1] == '*') { depth++; i += 2; }
+                        else if (sql[i] == '*' && i + 1 < n && sql[i + 1] == '/') { depth--; i += 2; if (depth == 0) break; }
+                        else i++;
+                    }
+                    continue;
+                }
+                if (!count && i < n && char.IsAsciiDigit(sql[i]))
+                {
+                    while (i < n && char.IsAsciiDigit(sql[i])) i++;
+                    count = true;
+                    continue;
+                }
+                return i >= n || sql[i] == '\n' || sql[i] == '-' && i + 1 < n && sql[i + 1] == '-';
+            }
         }
     }
 }

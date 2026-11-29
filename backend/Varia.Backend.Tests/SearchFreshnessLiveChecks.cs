@@ -115,7 +115,7 @@ internal static class SearchFreshnessLiveChecks
                 var cross = await sql("CREATE TABLE " + Bracket(created) + ".dbo." + marker + "_cross (id int);", database);
                 check(cross.Error is null && service.Search.SqlStaleOf(connectionId).Contains(created), "DDL that names another database by three parts marks it: " + cross.Error);
                 await Check();
-                check(Found(marker + "_cross") == 1, "the next check reads the other database's new table");
+                check(Found(marker + "_cross") == 1 && !service.Search.SqlStaleOf(connectionId).Contains(database), "the next check reads the other database's new table, and spends the start database's mark");
                 // Spelled in another case only where the server's names compare without case (its collation), as most do.
                 var collation = await sql("SELECT CONVERT(nvarchar(128), SERVERPROPERTY('Collation'));", "master");
                 check(collation.Error is null && collation.Sets is [[[string, ..], ..], ..], "the freshness checks read the server's collation: " + collation.Error);
