@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error The script is plain JavaScript without declarations.
 import { lockedPackages } from '../scripts/package-licenses.mjs'
@@ -9,11 +11,13 @@ const lock = JSON.parse(readFileSync('backend/Varia.Backend/packages.lock.json',
 
 /** Licenses any backend package may carry; anything else needs a named, reviewed exception below. */
 const allowed = new Set(['MIT', 'Apache-2.0', 'BSD-3-Clause'])
-/** Reviewed exceptions: SqlClient's native SNI ships under Microsoft's own license file; K4os's LZ4 and xxHash (which
+/** Reviewed exceptions: SqlClient's native SNI ships under Microsoft's own license file; SourceGear's SQLite package (the
+ * native e_sqlite3 the saved index uses) ships a license file saying SQLite is public domain; K4os's LZ4 and xxHash (which
  * Apache.Arrow.Compression brings) are MIT but name it only by URL. */
 const lz4 = 'https://github.com/MiloszKrajewski/K4os.Compression.LZ4/blob/master/LICENSE?raw=true'
 const exceptions = new Map([
   ['Microsoft.Data.SqlClient.SNI.runtime', 'file:LICENSE.txt'],
+  ['SQLite', 'file:LICENSE.txt'],
   ['K4os.Compression.LZ4', lz4],
   ['K4os.Compression.LZ4.Streams', lz4],
   ['K4os.Hash.xxHash', 'https://raw.githubusercontent.com/MiloszKrajewski/K4os.Hash.xxHash/master/LICENSE']
@@ -26,6 +30,15 @@ describe('backend package licenses', () => {
   it('allows only permissive licenses, and names each exception', () => {
     expect(inventory.filter(entry => !allowed.has(entry.license) && exceptions.get(entry.id) !== entry.license)).toEqual([])
     for (const id of exceptions.keys()) expect(inventory.some(entry => entry.id === id), id).toBe(true)
+  })
+  it('keeps the saved index on Microsoft.Data.Sqlite and SQLitePCLRaw, with SQLite itself public domain', () => {
+    const sqlite = inventory.filter(entry => /sqlite/i.test(entry.id))
+    expect(sqlite.map(entry => entry.id).sort()).toEqual(['Microsoft.Data.Sqlite.Core', 'SQLite', 'SQLitePCLRaw.bundle_e_sqlite3', 'SQLitePCLRaw.config.e_sqlite3', 'SQLitePCLRaw.core', 'SQLitePCLRaw.provider.e_sqlite3'])
+    expect(sqlite.filter(entry => entry.id !== 'SQLite').every(entry => entry.license === 'MIT' || entry.license === 'Apache-2.0')).toBe(true)
+    // The SQLite package's own license file, read from the NuGet cache when a restore has put it there.
+    const version = inventory.find(entry => entry.id === 'SQLite')!.version
+    const file = join(process.env.NUGET_PACKAGES || join(homedir(), '.nuget', 'packages'), 'sqlite', version, 'LICENSE.txt')
+    if (existsSync(file)) expect(readFileSync(file, 'utf8')).toMatch(/SQLite is Public Domain/)
   })
   it('keeps BigQuery on Google\'s Apache-2.0 client libraries', () => {
     const google = inventory.filter(entry => entry.id.startsWith('Google.'))

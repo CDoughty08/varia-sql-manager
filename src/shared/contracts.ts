@@ -178,6 +178,8 @@ export interface BackendHealth {
   platform: string
   smoVersion: string
   sqlClientVersion: string
+  /** SQLite's `sqlite3_libversion()` from the backend's native e_sqlite3; absent when the library did not load. */
+  sqliteVersion?: string
 }
 export interface QueryOptions {
   connectionId: string

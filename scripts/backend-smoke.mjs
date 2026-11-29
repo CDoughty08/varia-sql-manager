@@ -102,6 +102,8 @@ try {
   const health = await page.evaluate(() => window.varia.health())
   expect(health.ok && health.value.protocolVersion).toBe(2)
   expect(health.ok && health.value.smoVersion).toMatch(/^\d+\./)
+  // SQLite's native library loaded (on Linux too, through the WSL smoke).
+  expect(health.ok && health.value.sqliteVersion).toMatch(/^3\.\d+\.\d+/)
   const first = await ready(1)
   const pushed = await page.evaluate(() => window.varia.getBackendState())
   expect(pushed).toEqual({ ok: true, value: first.state })

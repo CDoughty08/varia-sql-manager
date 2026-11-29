@@ -134,6 +134,9 @@ internal sealed class IndexStore : IDisposable
     /// another folder, or saving turned on again): whoever holds reads announces them again, so a read held before main had
     /// configured the store, or saved under a key that is gone, is saved now rather than at its next build.</summary>
     internal Action? Opened { get; set; }
+    /// <summary>The SQLite store's lifetime (lock and database, D16 and D18), with the backend's one counter. Nothing configures it
+    /// yet: T-1b moves the saved index onto it. Its shutdown already runs first in <see cref="BeginShutdown"/>.</summary>
+    internal IndexDbHost Db { get; } = new(new IndexCounter());
     /// <summary>A check's hook: called on the writing thread as a save is about to write, with the file's name.</summary>
     internal Action<string>? Saving { get; set; }
     /// <summary>How a file is deleted (the checks make one undeletable).</summary>
@@ -293,7 +296,7 @@ internal sealed class IndexStore : IDisposable
         catch (Exception error) when (IsIo(error)) { return false; }
     }
 
-    private static bool RealFolder(string folder)
+    internal static bool RealFolder(string folder)
     {
         try
         {
@@ -971,11 +974,16 @@ internal sealed class IndexStore : IDisposable
         catch (Exception error) when (IsIo(error)) { return false; }
     }
 
+    /// <summary>The old backend lets go of the SQLite store first (D18), before requests are cancelled and anything drains.</summary>
+    public void BeginShutdown() => Db.BeginShutdown();
+
     /// <summary>Stops the store: nothing queued is written, and the write in progress is cancelled, which leaves the earlier
     /// file or none. The deletions queued are done first; then it waits a moment for that write to clear its temporary file
     /// away, never for a save to finish.</summary>
+
     public void Dispose()
     {
+        Db.Dispose();
         Thread? thread;
         Open? at;
         List<DeleteWork> deleting;

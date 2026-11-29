@@ -18,7 +18,7 @@ rules.
   it for a change that can behave differently on Linux (window state, menus, clipboard, file paths) before pushing.
 - `dotnet run --project backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj --configuration Release -- --live-group 1/3`
   runs one CI live group (no offline checks; needs `VARIA_TEST_SQL_SERVER`); `-- --live-suite <Name>` runs one live
-  suite (names in `LiveGroups.Suites`). `backend-sidecar.test.ts` and `*-live.test.ts` start the
+  suite (names in `LiveGroups.Suites`), and `-- --index-db-checks` runs only the saved index's SQLite store suite (`IndexDbChecks`; on Linux it needs glibc 2.34, the store's floor, below which the backend runs store-less and `health` reports no `sqliteVersion`). `backend-sidecar.test.ts` and `*-live.test.ts` start the
   Release backend: build it first with `npm run check` or `npm run backend:test`.
 - Benchmarks, not part of `check`: `npm run bench` (node harness, Release backend), `npm run bench:e2e [-- --live]`,
   `npm run bench:grid [-- --live]` and `npm run bench:startup` (Electron, need `out/`). `node scripts/check-bench.mjs

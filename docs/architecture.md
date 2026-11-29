@@ -706,6 +706,23 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   `RoutineRead`), and the backend's one background re-read per connection (`SweepAsync`) gets details through the same
   limited `IBigQueryIndexSource`, one at a time, paused while a build runs and stopped on `Forget`. A change to a held
   read goes through `ConnectionIndex.Put` like any read, so it is saved.
+- **The saved index's SQLite store** (`IndexDb`, `IndexDbSql`, `IndexDbLock`, `IndexDbHost`, `IndexCounter`; D16 and D18 of
+  docs/index-tiering-plan.md, which the file-per-unit `IndexStore` above moves onto in T-1b; nothing configures it
+  yet). Every statement is a constant of `IndexDbSql` with values only as `@name` parameters, checked by
+  `IndexDbSql.Lint` (no literals, positional or `$`/`:` parameters, comments, `ATTACH`, extensions or several statements
+  in one text); a query meant for the partial index `units_scope` repeats `generation IS NOT NULL` as text, and
+  `IndexDbChecks` runs `EXPLAIN QUERY PLAN` on each. One backend writes it, under an exclusive OS lock on
+  `SearchIndex/store.lock`; configure only tries the lock, a retry covers a restart, and `SqlService.BeginShutdown` lets
+  go first (`IndexDb.Shutdown`: reader statements interrupted under their handle guards, the writer's transaction
+  finished or interrupted past 250 ms, queued marks committed, connections closed with checkpoint on close off, a
+  pending delete, then the lock, all within 1 s or the lock is kept). Fixed connections with `Pooling=False`: one writer
+  thread whose queue runs counter reservations and swaps first, every transaction `BEGIN IMMEDIATE` with bounded busy
+  retries, and three reader pools of two (scan, interactive, background), each read one synchronous slice in its own
+  transaction so no snapshot outlives it. Every connection pins `cache_size` and `mmap_size = 0`; a new file gets
+  `page_size` and `auto_vacuum` before WAL and its first table, read back after. Its files are numbered
+  `index-<n>.db` over every sidecar, link-checked, and 0600 on Unix. `SQLitePCL.Batteries_V2.Init()` runs once at start
+  (`IndexDbNative`), and `system.health` reports `sqlite3_libversion()`; a native that won't load (Linux older than
+  glibc 2.34, which `build/backend-check.cjs` holds the bundled one to) leaves the backend store-less, never failing.
 - **Script As.** Verbs, titles, URN types and preflight ids live only in `src/shared/scripting/catalog.ts`, options only in
   `options.ts` (regenerate `docs/scripting.md` and embedded `Scripting/scripting-catalog.json`). Its own pool
   (`READ COMMITTED`, `LOCK_TIMEOUT 10000`, database context restored before pooling); SMO only through `ScriptPipeline`
