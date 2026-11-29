@@ -8,6 +8,8 @@ import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { ProviderId } from '../../../shared/providers'
 import { afterClose, documentInfo, isCustomKind, isQueryDocument, queryLanguages, type CustomDocumentKind, type MultiDocumentTarget, type QueryDocument } from '../documents'
 import { EventBus } from '../core/events'
+import { focusWindowOf } from '../core/focus'
+import { mainDocument } from '../core/windows'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import { gridLimits } from '../grid/constants'
@@ -476,11 +478,12 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   /** Focus to the active document's visible view, or wait until its editor group renders it. */
   focusActive(): void {
     const id = this.getSnapshot().activeId, provider = this.provider(id)
-    if (provider) { provider.focus(id); return }
+    if (provider) { focusWindowOf(mainDocument()); provider.focus(id); return }
     if (this.textFocus) { this.pendingFocus = this.textFocus(id) ? '' : id; return }
     const editor = this.boundEditor, targetModel = this.activeModel(id)
     if (editor && targetModel && editor.getModel() === targetModel && (this.follower === editor || this.secondaryFollower === editor || this.shown.get(editor)?.id === id)) {
       this.pendingFocus = ''
+      focusWindowOf(editor.getContainerDomNode?.())
       editor.focus()
     } else this.pendingFocus = id
   }
@@ -595,8 +598,11 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   /** Where a new tab on `connectionId` starts when nothing names a database: SQL Server's in master, BigQuery's with no
    *  default dataset. */
   defaultDatabase(connectionId: string | undefined): string { return connectionId && this.options.provider?.(connectionId) === 'bigquery' ? '' : 'master' }
-  newQuery(sql = '', name?: string, connectionId = this.active?.connectionId, database?: string, unsaved = false): QueryDocument {
-    return this.create(name ?? `SQLQuery${++this.queryCounter}.sql`, sql, database ?? (this.active?.database || this.defaultDatabase(connectionId)), connectionId, unsaved)
+  newQuery(sql = '', name?: string, connectionId: string | null = this.active?.connectionId ?? null, database?: string, unsaved = false): QueryDocument {
+    const conn = connectionId ?? undefined
+    const inheritActiveDb = connectionId === undefined || (conn !== undefined && conn === this.active?.connectionId)
+    const db = database ?? (inheritActiveDb ? (this.active?.database || this.defaultDatabase(conn)) : this.defaultDatabase(conn))
+    return this.create(name ?? `SQLQuery${++this.queryCounter}.sql`, sql, db, conn, unsaved)
   }
   /** `eol` is an opened file's line ending: the model takes it, normalizing a file whose line endings were mixed. */
   create(name: string, sql: string, database: string, connectionId?: string, unsaved = false, file?: QueryDocument['file'], eol?: LineEnding): QueryDocument {
@@ -855,11 +861,17 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     if (!shown) return
     const entry = this.entries.get(shown.id)
     if (!entry) return
-    if (shown.pane === 'secondary') {
-      if (entry.secondaryModel && instance.getModel() === entry.secondaryModel) entry.secondaryViewState = instance.saveViewState()
-    } else if (instance.getModel() === entry.model) {
-      entry.viewState = instance.saveViewState()
-    }
+    try {
+      if (shown.pane === 'secondary') {
+        if (entry.secondaryModel && instance.getModel() === entry.secondaryModel) {
+          const state = instance.saveViewState()
+          if (state) entry.secondaryViewState = state
+        }
+      } else if (instance.getModel() === entry.model) {
+        const state = instance.saveViewState()
+        if (state) entry.viewState = state
+      }
+    } catch { /* Editor DOM may already belong to a closing child window. */ }
   }
   /** Matching is an editor option: on while the setting is and the document is not a large value. It changes before the
    *  model does, so it never runs over a large value. */
@@ -972,10 +984,26 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   /** The editor no longer shows documents (its group closed): where it was is kept, and it lets go of the model. */
   releaseEditor(instance: editor.IStandaloneCodeEditor): void {
     if (!this.shown.has(instance)) return
-    this.rememberView(instance)
-    instance.setModel(null)
-    this.shown.delete(instance)
-    this.matching.delete(instance)
+    try {
+      this.rememberView(instance)
+      try { instance.setModel(null) } catch { /* Closing child window may already have torn down Monaco DOM. */ }
+    } finally {
+      this.shown.delete(instance)
+      this.matching.delete(instance)
+    }
+  }
+  /**
+   * Saves view states and detaches every mounted editor currently displaying `id` (primary and Cross-Engine secondary)
+   * before moving the document across OS windows so old-window unmount cleanup cannot overwrite saved view states.
+   */
+  detachDocument(id: string): void {
+    if (!id || this.disposed) return
+    for (const [instance, shown] of [...this.shown]) {
+      if (shown.id !== id) continue
+      this.rememberView(instance)
+      this.shown.set(instance, { id: '', pane: shown.pane })
+      try { instance.setModel(null) } catch { /* Closing popout window may already have torn down Monaco DOM. */ }
+    }
   }
   /** The editor showing document `id` (matching the active pane's model when `pane` is omitted), if one does. */
   editorOf(id: string, pane?: 'primary' | 'secondary'): editor.IStandaloneCodeEditor | undefined {
@@ -1218,7 +1246,9 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     this.textFocus = undefined
     this.customs.clear()
     this.contentListeners.clear()
-    for (const instance of this.shown.keys()) instance.setModel(null)
+    for (const instance of this.shown.keys()) {
+      try { instance.setModel(null) } catch { /* Closing child window may already have torn down Monaco DOM. */ }
+    }
     this.shown.clear()
     this.follower = undefined
     this.secondaryFollower = undefined

@@ -1,5 +1,5 @@
 import { canPopOut, outputPaneIds, type PaneId } from '../../../shared/layouts'
-import { isElement } from '../core/focus'
+import { focusWindowOf, isElement, pendingFocusedWindow } from '../core/focus'
 import { modalOpen } from '../core/modal'
 import { windows } from '../core/windows'
 import type { CommandArgs, Disposable } from '../core/types'
@@ -38,9 +38,6 @@ export interface ShellHost {
   /** Closes a panel as its × button does: its content and state are kept for when it is shown again. */
   closePane(pane: PaneId): void
   paneLocation(pane: PaneId): PaneLocation
-  floatPane(pane: PaneId): void
-  /** Returns a floating panel to where it was docked. */
-  dockPane(pane: PaneId): void
   /** Docks a panel at a side of the query editor (of Object Explorer, for the editor itself), as the old Move list did. */
   dockPaneAt(pane: PaneId, side: DockSide): void
   /** Moves a panel into another panel's group, as a tab beside it. */
@@ -60,18 +57,26 @@ export type DockSide = 'left' | 'right' | 'top' | 'bottom'
 function edit(documents: Workbench['documents'], command: 'undo' | 'redo', args?: CommandArgs): void {
   // The menu has put focus back in the field, which may be one of the editor's find inputs.
   // In the window the user is in: a popout's fields are in its own document.
-  const surface = windows.activeDocument() ?? document
-  if (inputOf(args)) { surface.execCommand(command); return }
-  const focused = surface.activeElement, modal = modalOpen()
-  const textInput = isElement(focused) && (focused.matches('input, textarea') || focused.isContentEditable)
-  if (textInput && !focused.closest('.monaco-editor')) {
-    if (!modal || focused.closest('[aria-modal="true"]')) surface.execCommand(command)
-    return
+  const input = inputOf(args)
+  if (input) { (input.element.ownerDocument ?? document).execCommand(command); return }
+  const surface = pendingFocusedWindow()?.document ?? windows.activeDocument() ?? document
+  const modal = modalOpen() || !!surface.querySelector?.('[aria-modal="true"]')
+  if (args?.target?.kind !== 'editor') {
+    const focused = surface.activeElement
+    const textInput = isElement(focused) && (focused.matches('input, textarea') || focused.isContentEditable)
+    if (textInput && !focused.closest('.monaco-editor')) {
+      if (!modal || focused.closest('[aria-modal="true"]')) surface.execCommand(command)
+      return
+    }
   }
   // A table designer has no text to undo: its fields undo their own text above.
-  if (modal || !documents.getSnapshot().documents.length || documents.isCustom(documents.getSnapshot().activeId)) return
-  documents.boundEditor?.focus()
-  documents.boundEditor?.trigger('menu', command, null)
+  const targetId = args?.target?.kind === 'editor' ? args.target.tabId : documents.getSnapshot().activeId
+  if (modal || !documents.getSnapshot().documents.length || documents.isCustom(targetId)) return
+  const editor = (args?.target?.kind === 'editor' ? documents.editorOf?.(targetId) : undefined) ?? documents.boundEditor
+  if (!editor || editor.getContainerDomNode?.()?.ownerDocument?.querySelector?.('[aria-modal="true"]')) return
+  focusWindowOf(editor.getContainerDomNode?.())
+  editor.focus()
+  editor.trigger('menu', command, null)
 }
 
 const paneOf = (args?: CommandArgs): PaneId | undefined => args?.target?.kind === 'dockTab' || args?.target?.kind === 'explorerTools' ? args.target.pane : undefined
@@ -82,7 +87,7 @@ const onPane = (action: (pane: PaneId) => void) => (args?: CommandArgs) => { con
  * main's exit flow (which waits for that subscription) always finds a `window.close` handler. The panel commands act on
  * the panel whose tab menu runs them.
  */
-export function shellContribution({ commands, documents, files, quickInput, connections, shellOptions, longRuns, startupReconnect }: Pick<Workbench, 'commands' | 'documents' | 'files' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns' | 'startupReconnect'>, host: ShellHost): Disposable {
+export function shellContribution({ commands, documents, files, quickInput, connections, shellOptions, longRuns, startupReconnect, editorGroups }: Pick<Workbench, 'commands' | 'documents' | 'files' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns' | 'startupReconnect'> & Partial<Pick<Workbench, 'editorGroups'>>, host: ShellHost): Disposable {
   const located = (args: CommandArgs | undefined, location: PaneLocation) => { const pane = paneOf(args); return !!pane && host.paneLocation(pane) === location }
   const open = (args: CommandArgs | undefined) => { const pane = paneOf(args); return !!pane && host.paneLocation(pane) !== 'closed' }
   const dockAt = (side: DockSide) => ({ when: open, run: onPane(pane => host.dockPaneAt(pane, side)) })
@@ -142,7 +147,11 @@ export function shellContribution({ commands, documents, files, quickInput, conn
     // Reveal keeps it in its hits, and brings a popout window that holds Object Explorer to the top without activating it.
     commands.register('window.explorer', { run: args => host.reveal('explorer', args?.keepFocus ? { raiseInactive: true } : { focus: true }) }),
     // The box asks for focus itself once shown, as revealing a hidden pane mounts it on a later render.
-    commands.register('window.editor', { run: () => host.reveal('editor') }),
+    commands.register('window.editor', { run: () => {
+      const activeId = documents.getSnapshot().activeId
+      if (!editorGroups?.isPoppedOut(activeId)) host.reveal('editor', { focus: true, raise: true })
+      if (activeId) documents.focusActive()
+    } }),
     // A panel in a popout window: its window comes to the front.
     commands.register('window.results', { run: () => host.reveal('results', { raise: true }) }),
     commands.register('window.messages', { run: () => host.reveal('messages', { raise: true }) }),
@@ -156,7 +165,7 @@ export function shellContribution({ commands, documents, files, quickInput, conn
     // that last had focus, else the first grid, else Messages).
     commands.register('window.switchPane', { run: () => {
       if (typeof document !== 'undefined' && windows.activeElement()?.closest(outputPaneIds.map(id => `[data-pane="${id}"]`).join())) {
-        host.reveal('editor')
+        if (!editorGroups?.isPoppedOut(documents.getSnapshot().activeId)) host.reveal('editor', { focus: true, raise: true })
         documents.focusActive()
         return
       }
@@ -203,9 +212,7 @@ export function shellContribution({ commands, documents, files, quickInput, conn
     }),
     commands.register('connection.removeFromExplorer', remove),
     commands.register('connection.removeLost', remove),
-    commands.register('pane.float', { when: args => located(args, 'grid'), run: onPane(pane => host.floatPane(pane)) }),
-    commands.register('pane.dock', { when: args => located(args, 'floating'), run: onPane(pane => host.dockPane(pane)) }),
-    commands.register('pane.moveToNewWindow', { when: args => { const pane = paneOf(args); return !!pane && canPopOut(pane) && (located(args, 'grid') || located(args, 'floating')) }, run: onPane(pane => host.movePaneToWindow(pane)) }),
+    commands.register('pane.moveToNewWindow', { when: args => { const pane = paneOf(args); return !!pane && canPopOut(pane) && located(args, 'grid') }, run: onPane(pane => host.movePaneToWindow(pane)) }),
     commands.register('pane.moveToMainWindow', { when: args => located(args, 'window'), run: onPane(pane => host.movePaneToMainWindow(pane)) }),
     commands.register('pane.close', { when: args => !!paneOf(args) && !located(args, 'closed'), run: onPane(pane => host.closePane(pane)) }),
     commands.register('pane.dockLeft', dockAt('left')),

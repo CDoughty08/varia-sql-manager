@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
+import type * as Monaco from 'monaco-editor'
 import type { ApiResult, MultiQueryOptions, QueryMultiResult, VariaApi } from '../src/shared/contracts'
 import type { BigQueryDryRunResult } from '../src/shared/bigquery/dry-run'
 import { serializeCrossEngineSql } from '../src/shared/multi-query'
 import { defaultSettings, type SettingKey, type SettingsValues } from '../src/shared/settings/catalog'
+import { BigQueryCostService, costOptOut } from '../src/renderer/src/services/bigquery-cost'
 import { CostPromptService } from '../src/renderer/src/services/bigquery-cost-prompt'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import {
@@ -1488,5 +1490,221 @@ describe('executeMultiTab: pre-dispatch revalidation and queued cost prompt moot
     expect(await executeMultiTab(crossTab.id, h.deps)).toEqual({ status: 'refused', reason: 'targetsChanged' })
     expect(h.dontAskCalls).toHaveLength(0)
     expect(h.executeMultiCalls).toHaveLength(0)
+  })
+
+  it('allows BigQuery DECLARE* + SELECT through Cross-Engine guard and tracks per-tab incompleteWarnings across Split/File toggles, target changes, tab close, and threshold prompts', async () => {
+    const s1 = sqlConnection(1)
+    let b1 = bqConnection(1, { generation: 1 })
+    const b2 = bqConnection(2, { generation: 1 })
+    const docs = documentFixture()
+    const conns = new Map<string, LiveConnection>([[s1.id, s1], [b1.id, b1], [b2.id, b2]])
+    const connListeners = new Set<() => void>()
+    const settingValues: SettingsValues = { ...defaultSettings, 'queryExecution.bigQuery.costThreshold': 10 }
+    const dryRuns = new Map<string, BigQueryDryRunResult>([
+      [b1.id, { bytesProcessed: 0, incomplete: 'script', statementType: 'SCRIPT' }],
+      [b2.id, { bytesProcessed: 0, incomplete: 'script', statementType: 'SCRIPT' }]
+    ])
+
+    const costService = new BigQueryCostService({
+      api: { bigQueryDryRun: vi.fn(async () => ({ ok: true as const, value: { bytesProcessed: 0, incomplete: 'script' as const } })) },
+      documents: docs.documents,
+      connections: {
+        get: id => conns.get(id),
+        isLive: id => conns.has(id),
+        subscribe: listener => { connListeners.add(listener); return () => connListeners.delete(listener) }
+      },
+      settings: {
+        get: <K extends SettingKey>(key: K) => settingValues[key],
+        subscribe: () => () => {},
+        choose: async () => {}
+      },
+      events: { subscribe: () => ({ dispose() {} }) },
+      monaco: { MarkerSeverity: { Error: 8 } as typeof Monaco.MarkerSeverity, editor: { setModelMarkers: vi.fn() } },
+      ask: vi.fn(async () => ({ run: true })),
+      optOut: costOptOut({ loadConnectionLibrary: async () => ({ ok: false, error: 'none' }), setBigQueryCostPrompt: async () => ({ ok: true, value: true }) })
+    })
+
+    const costPrompts = new CostPromptService()
+    const multiExecutePrompts = new MultiExecutePromptService()
+    let nextAnswer: { readonly run: boolean; readonly dontAskAgain?: boolean } = { run: true }
+    const singleAskSpy = vi.spyOn(costPrompts, 'ask').mockImplementation(async (_req, _sig, _still, onAnswer) => {
+      onAnswer?.(nextAnswer)
+      return nextAnswer
+    })
+    const multiAskSpy = vi.spyOn(costPrompts, 'askMulti').mockImplementation(async (_req, _sig, _still, onAnswer) => {
+      onAnswer?.(nextAnswer)
+      return nextAnswer
+    })
+    const executeMulti = vi.fn(async () => {})
+    const refuseReadOnly = vi.fn()
+    const dontAsk = vi.fn(async () => {})
+    const disableIncompleteWarning = vi.fn(async () => {})
+
+    const deps: MultiExecuteDeps = {
+      documents: docs.documents,
+      connections: { get: id => conns.get(id), isLive: id => conns.has(id) },
+      queries: { isRunning: () => false, executeMulti, refuseReadOnly },
+      settings: { get: <K extends SettingKey>(key: K) => settingValues[key] },
+      api: {
+        bigQueryDryRun: vi.fn<VariaApi['bigQueryDryRun']>(async req => {
+          const cid = 'connectionId' in req ? req.connectionId : ''
+          return { ok: true, value: dryRuns.get(cid) ?? { bytesProcessed: 0 } }
+        })
+      },
+      optOut: { asks: () => true, refresh: async () => {}, dontAsk, threshold: () => undefined },
+      costPrompts,
+      multiExecutePrompts,
+      notify: vi.fn(),
+      disableIncompleteWarning,
+      incompleteWarnings: costService.incompleteWarnings
+    }
+
+    const crossTab = docs.documents.openMultiQuery({
+      mode: 'cross',
+      sql: 'SELECT 1 AS store_nbr;',
+      bigQuerySql: 'DECLARE target_store INT64 DEFAULT 10;\nSELECT target_store AS store_nbr;',
+      targets: [
+        { targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: b1.targetId, connectionId: b1.id, database: 'analytics', enabled: true, provider: 'bigquery' }
+      ]
+    })
+
+    // 1. Cancelling the incomplete warning does NOT mark it confirmed.
+    nextAnswer = { run: false }
+    expect(await executeMultiTab(crossTab.id, deps)).toEqual({ status: 'cancelled' })
+    expect(multiAskSpy).toHaveBeenCalledTimes(1)
+    expect(multiAskSpy.mock.calls[0]![0].projects[0]!.prompt).toEqual({ kind: 'incomplete', bytes: 0, reason: 'script' })
+
+    // 2. Confirming Run marks the tab + target signature; 2nd F5 suppresses the incomplete prompt.
+    nextAnswer = { run: true }
+    expect(await executeMultiTab(crossTab.id, deps)).toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 2 })
+    expect(multiAskSpy).toHaveBeenCalledTimes(2)
+    expect(refuseReadOnly).not.toHaveBeenCalled()
+
+    expect(await executeMultiTab(crossTab.id, deps)).toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 2 })
+    expect(multiAskSpy).toHaveBeenCalledTimes(2)
+
+    // 3. Survives Split <-> File view toggles without re-prompting.
+    expect(docs.documents.setCrossView(crossTab.id, 'file')).toEqual({ ok: true })
+    expect(await executeMultiTab(crossTab.id, deps)).toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 2 })
+    expect(multiAskSpy).toHaveBeenCalledTimes(2)
+    expect(docs.documents.setCrossView(crossTab.id, 'split')).toEqual({ ok: true })
+    expect(await executeMultiTab(crossTab.id, deps)).toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 2 })
+    expect(multiAskSpy).toHaveBeenCalledTimes(2)
+
+    // 4. Adding a 2nd BigQuery target resets the signature and prompts once for the new target set.
+    docs.documents.setMultiTargets(crossTab.id, [
+      { targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+      { targetId: b1.targetId, connectionId: b1.id, database: 'analytics', enabled: true, provider: 'bigquery' },
+      { targetId: b2.targetId, connectionId: b2.id, database: 'analytics', enabled: true, provider: 'bigquery' }
+    ])
+    expect(await executeMultiTab(crossTab.id, deps)).toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 3 })
+    expect(multiAskSpy).toHaveBeenCalledTimes(3)
+    expect(await executeMultiTab(crossTab.id, deps)).toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 3 })
+    expect(multiAskSpy).toHaveBeenCalledTimes(3)
+
+    // 4b. Target-order independence: reordering [B1, B2] -> [B2, B1] produces the same signature and does NOT re-prompt.
+    docs.documents.setMultiTargets(crossTab.id, [
+      { targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+      { targetId: b2.targetId, connectionId: b2.id, database: 'analytics', enabled: true, provider: 'bigquery' },
+      { targetId: b1.targetId, connectionId: b1.id, database: 'analytics', enabled: true, provider: 'bigquery' }
+    ])
+    expect(await executeMultiTab(crossTab.id, deps)).toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 3 })
+    expect(multiAskSpy).toHaveBeenCalledTimes(3)
+    // Restore [S1, B1, B2] ordering for subsequent target-index updates.
+    docs.documents.setMultiTargets(crossTab.id, [
+      { targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+      { targetId: b1.targetId, connectionId: b1.id, database: 'analytics', enabled: true, provider: 'bigquery' },
+      { targetId: b2.targetId, connectionId: b2.id, database: 'analytics', enabled: true, provider: 'bigquery' }
+    ])
+
+    // 5. Changing a BigQuery target's dataset resets the signature and prompts again, including '' / undefined transitions.
+    docs.documents.updateMultiTarget(crossTab.id, 1, { database: 'warehouse' })
+    expect(await executeMultiTab(crossTab.id, deps)).toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 3 })
+    expect(multiAskSpy).toHaveBeenCalledTimes(4)
+
+    docs.documents.updateMultiTarget(crossTab.id, 1, { database: '' })
+    expect(await executeMultiTab(crossTab.id, deps)).toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 3 })
+    expect(multiAskSpy).toHaveBeenCalledTimes(5)
+    // Transitioning '' -> undefined (no default dataset) keeps the same normalized signature (no re-prompt).
+    docs.documents.updateMultiTarget(crossTab.id, 1, { database: undefined as unknown as string })
+    expect(await executeMultiTab(crossTab.id, deps)).toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 3 })
+    expect(multiAskSpy).toHaveBeenCalledTimes(5)
+    // Transitioning back from undefined/'' to 'warehouse' resets the signature and prompts once.
+    docs.documents.updateMultiTarget(crossTab.id, 1, { database: 'warehouse' })
+    expect(await executeMultiTab(crossTab.id, deps)).toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 3 })
+    expect(multiAskSpy).toHaveBeenCalledTimes(6)
+
+    // 6. Reconnecting a BigQuery target (generation bump) resets the signature and prompts again.
+    b1 = bqConnection(1, { generation: 2 })
+    conns.set(b1.id, b1)
+    connListeners.forEach(listener => listener())
+    expect(await executeMultiTab(crossTab.id, deps)).toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 3 })
+    expect(multiAskSpy).toHaveBeenCalledTimes(7)
+
+    // 7. Threshold prompts are NEVER suppressed even after incomplete warning was confirmed for this target set.
+    dryRuns.set(b1.id, { bytesProcessed: 25 * GiB, incomplete: 'script' })
+    expect(await executeMultiTab(crossTab.id, deps)).toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 3 })
+    expect(multiAskSpy).toHaveBeenCalledTimes(8)
+    expect(multiAskSpy.mock.calls[7]![0].projects).toHaveLength(1)
+    expect(multiAskSpy.mock.calls[7]![0].projects[0]).toMatchObject({ connectionId: b1.id, prompt: { kind: 'threshold', bytes: 25 * GiB } })
+
+    // 7b. Mixed threshold (B1) + incomplete (B2) with dontAskAgain opts out only threshold project B1 (not global incomplete setting)
+    //     and marks incompleteWarnings for the new signature so subsequent incomplete-only runs stay suppressed.
+    docs.documents.updateMultiTarget(crossTab.id, 2, { database: 'analytics_v2' })
+    nextAnswer = { run: true, dontAskAgain: true }
+    expect(await executeMultiTab(crossTab.id, deps)).toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 3 })
+    expect(multiAskSpy).toHaveBeenCalledTimes(9)
+    expect(multiAskSpy.mock.calls[8]![0].projects).toHaveLength(2)
+    expect(multiAskSpy.mock.calls[8]![0].projects[0]).toMatchObject({ connectionId: b1.id, prompt: { kind: 'threshold', bytes: 25 * GiB } })
+    expect(multiAskSpy.mock.calls[8]![0].projects[1]).toMatchObject({ connectionId: b2.id, prompt: { kind: 'incomplete', bytes: 0, reason: 'script' } })
+    expect(dontAsk).toHaveBeenCalledTimes(1)
+    expect(dontAsk).toHaveBeenCalledWith(b1)
+    expect(disableIncompleteWarning).not.toHaveBeenCalled()
+    nextAnswer = { run: true }
+    dryRuns.set(b1.id, { bytesProcessed: 0, incomplete: 'script' })
+    expect(await executeMultiTab(crossTab.id, deps)).toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 3 })
+    expect(multiAskSpy).toHaveBeenCalledTimes(9)
+
+    // 8. Closing the tab prunes its incompleteWarnings entry via BigQueryCostService.reconcile().
+    const savedSignature = `${b1.id}:2:warehouse|${b2.id}:1:analytics_v2`
+    expect(costService.incompleteWarnings.has(crossTab.id, savedSignature)).toBe(true)
+    docs.documents.close(crossTab.id)
+    expect(costService.incompleteWarnings.has(crossTab.id, savedSignature)).toBe(false)
+
+    // 9. 1-target same-engine BigQuery shortcut also suppresses repeat incomplete warnings, resets on dataset change, and never suppresses threshold.
+    dryRuns.set(b1.id, { bytesProcessed: 0, incomplete: 'script' })
+    const singleBqTab = docs.documents.openMultiQuery({
+      mode: 'same',
+      provider: 'bigquery',
+      sql: 'DECLARE x INT64 DEFAULT 1;\nSELECT x;',
+      targets: [{ targetId: b1.targetId, connectionId: b1.id, database: 'analytics', enabled: true, provider: 'bigquery' }]
+    })
+    expect(await executeMultiTab(singleBqTab.id, deps)).toEqual({ status: 'executed', mode: 'fireAndForget', targetCount: 1, skippedDialog: true })
+    expect(singleAskSpy).toHaveBeenCalledTimes(1)
+    expect(singleAskSpy.mock.calls[0]![0].prompt).toEqual({ kind: 'incomplete', bytes: 0, reason: 'script' })
+
+    // Second F5 suppresses incomplete warning.
+    expect(await executeMultiTab(singleBqTab.id, deps)).toEqual({ status: 'executed', mode: 'fireAndForget', targetCount: 1, skippedDialog: true })
+    expect(singleAskSpy).toHaveBeenCalledTimes(1)
+
+    // Dataset change resets and prompts again.
+    docs.documents.updateMultiTarget(singleBqTab.id, 0, { database: 'staging_ds' })
+    expect(await executeMultiTab(singleBqTab.id, deps)).toEqual({ status: 'executed', mode: 'fireAndForget', targetCount: 1, skippedDialog: true })
+    expect(singleAskSpy).toHaveBeenCalledTimes(2)
+
+    // Threshold prompt is still shown even with incompleteWarnings marked.
+    dryRuns.set(b1.id, { bytesProcessed: 20 * GiB, incomplete: 'script' })
+    expect(await executeMultiTab(singleBqTab.id, deps)).toEqual({ status: 'executed', mode: 'fireAndForget', targetCount: 1, skippedDialog: true })
+    expect(singleAskSpy).toHaveBeenCalledTimes(3)
+    expect(singleAskSpy.mock.calls[2]![0].prompt).toEqual({ kind: 'threshold', bytes: 20 * GiB })
+
+    // dispose() clears all entries.
+    const singleSig = `${b1.id}:2:staging_ds`
+    expect(costService.incompleteWarnings.has(singleBqTab.id, singleSig)).toBe(true)
+    costService.dispose()
+    expect(costService.incompleteWarnings.has(singleBqTab.id, singleSig)).toBe(false)
+    costPrompts.dispose()
+    multiExecutePrompts.dispose()
   })
 })

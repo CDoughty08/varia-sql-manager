@@ -33,9 +33,10 @@ export function databaseItems(databases: readonly DatabaseInfo[], datasets = fal
 export const noDefaultDataset = '<no default dataset>'
 
 export function queryContribution(
-  { commands, queries, documents, connections, targets, quickInput, events, backend, settings, costOptOut, costPrompts, multiExecutePrompts, notifications }:
+  { commands, queries, documents, connections, targets, quickInput, events, backend, settings, costOptOut, costPrompts, multiExecutePrompts, notifications, bigQueryCost }:
     Pick<Workbench, 'commands' | 'queries' | 'documents' | 'connections' | 'targets' | 'quickInput' | 'events' | 'backend'>
-    & Partial<Pick<Workbench, 'settings' | 'costOptOut' | 'costPrompts' | 'multiExecutePrompts' | 'notifications'>>,
+    & Partial<Pick<Workbench, 'settings' | 'costOptOut' | 'costPrompts' | 'multiExecutePrompts' | 'notifications'>>
+    & { readonly bigQueryCost?: Pick<Workbench['bigQueryCost'], 'getSnapshot'> & Partial<Pick<Workbench['bigQueryCost'], 'incompleteWarnings'>> },
   api: Pick<VariaApi, 'databases'> & Partial<Pick<VariaApi, 'bigQueryDryRun'>>
 ): Disposable {
   const targetTab = (tabId?: string) => tabId ? documents.get(tabId) : documents.active
@@ -82,7 +83,8 @@ export function queryContribution(
             costPrompts,
             multiExecutePrompts,
             notify: (message, severity = 'warning') => { notifications?.notify({ severity, message }) },
-            disableIncompleteWarning: () => settings.choose('queryExecution.bigQuery.incompleteEstimateWarning', false)
+            disableIncompleteWarning: () => settings.choose('queryExecution.bigQuery.incompleteEstimateWarning', false),
+            ...bigQueryCost?.incompleteWarnings ? { incompleteWarnings: bigQueryCost.incompleteWarnings } : {}
           }, signal).finally(() => {
             if (activeMultiGates.get(tab.id) === signal) activeMultiGates.delete(tab.id)
             queries.endMultiGate(tab.id, true, signal)

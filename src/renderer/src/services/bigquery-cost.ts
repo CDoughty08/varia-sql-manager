@@ -199,10 +199,25 @@ export interface BigQueryCostDeps {
  * Editor › GoogleSQL turns it on. Nothing blocks by default: a dry run that fails leaves Execute to run and report the
  * query's own error, and the cap is the hard guard.
  */
+/** Per-tab incomplete-estimate warning memory keyed by sorted BigQuery target signature (`connectionId:generation:dataset`). */
+export interface IncompleteWarningStore {
+  has(tabId: string, signature: string): boolean
+  mark(tabId: string, signature: string): void
+}
+
 export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> implements Disposable {
   private readonly entries = new Map<string, Entry>()
+  private readonly multiIncompleteWarned = new Map<string, string>()
   private readonly subscriptions: (() => void)[] = []
   private disposed = false
+
+  /** Decoupled per-tab incomplete-estimate warning memory for multi-target and Cross-Engine BigQuery runs. */
+  readonly incompleteWarnings: IncompleteWarningStore = {
+    has: (tabId, signature) => this.multiIncompleteWarned.get(tabId) === signature,
+    mark: (tabId, signature) => {
+      if (!this.disposed) this.multiIncompleteWarned.set(tabId, signature)
+    }
+  }
   constructor(private readonly deps: BigQueryCostDeps) {
     super(new Map())
     const reconcile = () => this.reconcile()
@@ -243,8 +258,10 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
 
   private reconcile(): void {
     if (this.disposed) return
+    const allDocumentIds = new Set<string>()
     const open = new Set<string>()
     for (const document of this.deps.documents.getSnapshot().documents) {
+      allDocumentIds.add(document.id)
       const model = this.deps.documents.modelFor?.(document.id, 'bigquery') ?? this.deps.documents.getModel(document.id)
       const connection = this.connection(document.id)
       if (!connection || !model || model.isDisposed()) continue
@@ -267,6 +284,9 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       if (!this.deps.settings.get('textEditor.googleSql.dryRunDiagnostics')) { clearTimeout(entry.timer); entry.timer = undefined; entry.again = false }
     }
     for (const entry of [...this.entries.values()]) if (!open.has(entry.id)) this.remove(entry)
+    for (const tabId of [...this.multiIncompleteWarned.keys()]) {
+      if (!allDocumentIds.has(tabId)) this.multiIncompleteWarned.delete(tabId)
+    }
   }
 
   private reset(entry: Entry): void {
@@ -569,6 +589,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     this.disposed = true
     this.subscriptions.forEach(unsubscribe => unsubscribe())
     for (const entry of [...this.entries.values()]) this.remove(entry)
+    this.multiIncompleteWarned.clear()
     this.clearListeners()
   }
 }

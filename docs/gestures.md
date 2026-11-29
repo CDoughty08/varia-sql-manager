@@ -8,7 +8,7 @@ matches; a gesture matches when all of its modifiers are held. "Modifier" gestur
 pointing; "Command" gestures run a command that the keyboard also reaches; "Fixed" gestures belong to the platform,
 Chromium, or a library and cannot be remapped. "Choices" are the modifiers the Shortcuts page will offer.
 
-## Gestures (30)
+## Gestures (27)
 
 ### Global
 
@@ -54,19 +54,11 @@ Chromium, or a library and cannot be remapped. "Choices" are the modifiers the S
 | Reorder Servers | `explorer.reorderServer` | Dropping a server above or below another server, or below the last row, moves it where its line shows; the order is kept for the next start. | Fixed | Drag a server | Drag a server | Drag a server | Locked: Dragging is the pointer's way to reorder; Move Up and Move Down in the server's menu do the same from the keyboard. | Move Up (`explorer.moveServerUp`), Move Down (`explorer.moveServerDown`) |
 | Move Query to Server (also Document Tabs) | `explorer.moveQueryToServer` | Dropping a server or database on a query's tab or editor moves the query there, as Change Connection does; on a tab strip's empty space it opens a new query. | Fixed | Drag a server or database | Drag a server or database | Drag a server or database | Locked: Dragging is the pointer's way to move a query; Change Connection does the same from the keyboard. | — |
 
-### Panels and Editor Tabs
-
-| Gesture | Id | What it does | Kind | Windows | Linux | macOS | Choices or lock | Keyboard |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Float While Dragging | `dock.floatWhileDragging` | Holding the modifier while dragging a tab floats it instead of docking it on a guide. | Modifier | Ctrl+Drag a tab | Ctrl+Drag a tab | ⌘ Drag a tab | Choose: Ctrl / ⌘, Alt / ⌥, Off | Float (`pane.float`), Float Editor (`editor.float`) |
-| Drag Floating Panel | `dock.dragFloatingTitleBar` | Shift-dragging a floating panel's title bar hands the drag to Dockview instead of Varia's docking guides. | Fixed | Shift+Drag a floating title bar | Shift+Drag a floating title bar | ⇧ Drag a floating title bar | Locked: Dockview's own gesture. | — |
-| Toggle Docking | `dock.toggleFloat` | Floats a docked panel, or docks a floating one. | Command | Ctrl+Double-click a panel tab | Ctrl+Double-click a panel tab | ⌘ Double-click a panel tab | Choose: Ctrl / ⌘, Alt / ⌥, Shift / ⇧, None | Float (`pane.float`), Dock (`pane.dock`) |
-
 ### Popout Windows
 
 | Gesture | Id | What it does | Kind | Windows | Linux | macOS | Choices or lock | Keyboard |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Move Back into Main Window | `popout.returnToMain` | Docks a popout window's panel back into the main window. | Command | Ctrl+Double-click a popout tab | Ctrl+Double-click a popout tab | ⌘ Double-click a popout tab | Choose: Ctrl / ⌘, Alt / ⌥, Shift / ⇧, None | Move Back into Main Window (`pane.moveToMainWindow`) |
+| Move Back into Main Window | `popout.returnToMain` | Docks a popout window's panel back into the main window. | Command | Ctrl+Double-click a popout tab | Ctrl+Double-click a popout tab | ⌘ Double-click a popout tab | Choose: Ctrl / ⌘, Alt / ⌥, Shift / ⇧, None | Move Back into Main Window (`pane.moveToMainWindow`), Move Editor Back into Main Window (`editor.moveToMainWindow`) |
 
 ### Document Tabs
 

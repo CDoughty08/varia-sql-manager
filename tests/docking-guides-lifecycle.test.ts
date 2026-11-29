@@ -2,7 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DockviewApi, DockviewGroupPanel, IDockviewPanel, PositionResolverArgs } from 'dockview-react'
 import { DockingGuides } from '../src/renderer/src/docking-guides'
-import { GestureService } from '../src/renderer/src/core/gestures'
 
 const cleanups: (() => void)[] = []
 beforeEach(() => vi.useFakeTimers())
@@ -20,13 +19,13 @@ function fixture() {
   let willShow: Parameters<DockviewApi['onWillShowOverlay']>[0] = () => {}
   const disposable = () => ({ dispose() {} })
   const api = {
-    groups: [group], getPanel: () => source, addFloatingGroup: vi.fn(), addGroup: vi.fn(() => group), updateOptions: vi.fn(),
+    groups: [group], getPanel: () => source, addGroup: vi.fn(() => group), updateOptions: vi.fn(),
     onWillDragPanel: (listener: typeof dragPanel) => { dragPanel = listener; return disposable() },
     onWillDragGroup: disposable, onWillShowOverlay: (listener: typeof willShow) => { willShow = listener; return disposable() },
     onWillDrop: (listener: typeof willDrop) => { willDrop = listener; return disposable() }
   }
-  const beforeFloat = vi.fn(), failed = vi.fn(), ended = vi.fn()
-  const guides = new DockingGuides(api as unknown as DockviewApi, root, beforeFloat, failed, new GestureService('win32'), undefined, ended)
+  const failed = vi.fn(), popOut = vi.fn(() => false), ended = vi.fn()
+  const guides = new DockingGuides(api as unknown as DockviewApi, root, failed, popOut, ended)
   cleanups.push(() => { guides.dispose(); root.remove() })
   const layer = document.querySelector<HTMLElement>('.docking-guides')!
   const preview = layer.querySelector<HTMLElement>('.docking-preview')!
@@ -43,11 +42,11 @@ function fixture() {
     return preventDefault
   }
   const resolve = () => guides.resolve({ event: pointer('pointerup', 0), zones: new Set(['center']), x: 400, y: 276, width: 800, height: 576 } as PositionResolverArgs)
-  return { root, group, source, moveTo, guides, api, beforeFloat, failed, ended, layer, preview, pointer, start, drop, overlay, resolve }
+  return { root, group, source, moveTo, guides, api, failed, popOut, ended, layer, preview, pointer, start, drop, overlay, resolve }
 }
 
 describe('docking guide drag cleanup', () => {
-  it.each(['pointermove', 'keyup'])('keeps the compass hidden when %s arrives between release and the deferred drop cleanup', signal => {
+  it('keeps the compass hidden when pointermove arrives between release and the deferred drop cleanup', () => {
     const f = fixture()
     f.start()
     expect(f.layer.hidden).toBe(false)
@@ -55,8 +54,7 @@ describe('docking guide drag cleanup', () => {
     f.root.dispatchEvent(f.pointer('pointerup', 0))
     // Dockview still needs the resolver until its window-level release handler commits the drop.
     expect(f.resolve()).toEqual({ position: 'center', edge: false })
-    if (signal === 'pointermove') f.root.dispatchEvent(f.pointer('pointermove', 0))
-    else document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control', bubbles: true }))
+    f.root.dispatchEvent(f.pointer('pointermove', 0))
     expect(f.layer.hidden).toBe(true)
     expect(f.preview.hidden).toBe(true)
     f.drop()
@@ -64,7 +62,7 @@ describe('docking guide drag cleanup', () => {
     expect(f.layer.hidden).toBe(true)
     expect(f.preview.hidden).toBe(true)
     expect(f.resolve()).toBeNull()
-    expect(f.api.addFloatingGroup).not.toHaveBeenCalled()
+    expect(f.popOut).not.toHaveBeenCalled()
   })
 
   it('hears a release targeted at the window, as Dockview does', () => {
@@ -76,7 +74,7 @@ describe('docking guide drag cleanup', () => {
     expect(f.layer.hidden).toBe(true)
     f.root.dispatchEvent(f.pointer('pointermove'))
     expect(f.layer.hidden).toBe(true)
-    expect(f.api.addFloatingGroup).not.toHaveBeenCalled()
+    expect(f.popOut).not.toHaveBeenCalled()
   })
 
   it('clears an abandoned drag when the next pointer move has no button held', () => {
@@ -87,10 +85,11 @@ describe('docking guide drag cleanup', () => {
     expect(f.resolve()).toBeNull()
     expect(f.preview.hidden).toBe(true)
     vi.runAllTimers()
-    expect(f.beforeFloat).not.toHaveBeenCalled()
+    expect(f.popOut).not.toHaveBeenCalled()
+    expect(f.moveTo).not.toHaveBeenCalled()
   })
 
-  it.each(['pointercancel', 'blur', 'Escape'])('cancels on %s without floating the tab or showing the compass again', signal => {
+  it.each(['pointercancel', 'blur', 'Escape'])('cancels on %s without popping out or moving the tab or showing the compass again', signal => {
     const f = fixture()
     f.start()
     if (signal === 'Escape') document.dispatchEvent(new KeyboardEvent('keydown', { key: signal, bubbles: true }))
@@ -99,7 +98,8 @@ describe('docking guide drag cleanup', () => {
     vi.runAllTimers()
     expect(f.layer.hidden).toBe(true)
     expect(f.resolve()).toBeNull()
-    expect(f.beforeFloat).not.toHaveBeenCalled()
+    expect(f.popOut).not.toHaveBeenCalled()
+    expect(f.moveTo).not.toHaveBeenCalled()
     expect(f.ended).toHaveBeenCalledOnce()
     // Dockview can still deliver a queued native drop after our drag was cancelled.
     expect(f.overlay()).toHaveBeenCalledOnce()
@@ -114,25 +114,36 @@ describe('docking guide drag cleanup', () => {
     vi.runAllTimers()
     expect(f.layer.hidden).toBe(false)
     expect(f.resolve()).toEqual({ position: 'center', edge: false })
-    expect(f.api.addFloatingGroup).not.toHaveBeenCalled()
+    expect(f.popOut).not.toHaveBeenCalled()
   })
 
-  it('floats an undocked tab once after release and clears the overlay', () => {
+  it('leaves an undocked tab in place when released inside the window and clears the overlay', () => {
     const f = fixture()
     f.start(200, 200)
     f.root.dispatchEvent(f.pointer('pointerup', 0, 200, 200))
-    expect(f.api.addFloatingGroup).not.toHaveBeenCalled()
     vi.runAllTimers()
-    expect(f.api.addFloatingGroup).toHaveBeenCalledOnce()
+    expect(f.moveTo).not.toHaveBeenCalled()
+    expect(f.popOut).not.toHaveBeenCalled()
+    expect(f.layer.hidden).toBe(true)
+    expect(f.failed).not.toHaveBeenCalled()
+  })
+
+  it('pops out an undocked tab once after release outside the window and clears the overlay', () => {
+    const f = fixture()
+    f.start(200, 200)
+    f.root.dispatchEvent(f.pointer('pointerup', 0, -20, -20))
+    expect(f.popOut).not.toHaveBeenCalled()
+    vi.runAllTimers()
+    expect(f.popOut).toHaveBeenCalledOnce()
     expect(f.layer.hidden).toBe(true)
     expect(f.failed).not.toHaveBeenCalled()
   })
 
   it('clears the overlay even when the fallback move fails', () => {
-    const f = fixture(), error = new Error('Cannot float')
-    f.api.addFloatingGroup.mockImplementation(() => { throw error })
+    const f = fixture(), error = new Error('Cannot pop out')
+    f.popOut.mockImplementation(() => { throw error })
     f.start(200, 200)
-    f.root.dispatchEvent(f.pointer('pointerup', 0, 200, 200))
+    f.root.dispatchEvent(f.pointer('pointerup', 0, -20, -20))
     vi.runAllTimers()
     expect(f.failed).toHaveBeenCalledWith(error)
     expect(f.layer.hidden).toBe(true)
@@ -142,16 +153,17 @@ describe('docking guide drag cleanup', () => {
   it('disposes a pending release without running a fallback move', () => {
     const f = fixture()
     f.start()
-    f.root.dispatchEvent(f.pointer('pointerup', 0))
+    f.root.dispatchEvent(f.pointer('pointerup', 0, -20, -20))
     f.guides.dispose()
     vi.runAllTimers()
     expect(document.querySelector('.docking-guides')).toBeNull()
-    expect(f.api.addFloatingGroup).not.toHaveBeenCalled()
+    expect(f.popOut).not.toHaveBeenCalled()
+    expect(f.moveTo).not.toHaveBeenCalled()
   })
 
   it.each(['content', 'tab'])('rejects an overlapping source’s %s target and docks into the group shown by the compass', kind => {
     const f = fixture()
-    const covering = { element: f.root, panels: [f.source], api: { location: { type: 'floating' }, isVisible: true } } as unknown as DockviewGroupPanel
+    const covering = { element: f.root, panels: [f.source], api: { location: { type: 'grid' }, isVisible: true } } as unknown as DockviewGroupPanel
     f.group.panels.splice(0, 1)
     f.api.groups.push(covering)
     f.start()
@@ -160,7 +172,7 @@ describe('docking guide drag cleanup', () => {
     expect(f.drop(covering, kind)).toHaveBeenCalledOnce()
     vi.runAllTimers()
     expect(f.moveTo).toHaveBeenCalledExactlyOnceWith({ group: f.group, position: 'center' })
-    expect(f.api.addFloatingGroup).not.toHaveBeenCalled()
+    expect(f.popOut).not.toHaveBeenCalled()
     expect(f.layer.hidden).toBe(true)
     expect(f.preview.hidden).toBe(true)
   })
@@ -173,7 +185,7 @@ describe('docking guide drag cleanup', () => {
     expect(f.drop()).not.toHaveBeenCalled()
     vi.runAllTimers()
     expect(f.moveTo).not.toHaveBeenCalled()
-    expect(f.api.addFloatingGroup).not.toHaveBeenCalled()
+    expect(f.popOut).not.toHaveBeenCalled()
   })
 
   it('docks at the workspace edge when an overlap prevents Dockview from receiving the guide drop', () => {
@@ -183,7 +195,7 @@ describe('docking guide drag cleanup', () => {
     vi.runAllTimers()
     expect(f.api.addGroup).toHaveBeenCalledExactlyOnceWith({ direction: 'right' })
     expect(f.moveTo).toHaveBeenCalledExactlyOnceWith({ group: f.group, position: 'center' })
-    expect(f.api.addFloatingGroup).not.toHaveBeenCalled()
+    expect(f.popOut).not.toHaveBeenCalled()
   })
 
   it.each(['pointermove', 'pointerup', 'pointercancel'])('ignores %s from a different pointer while a tab is held', type => {
@@ -193,7 +205,7 @@ describe('docking guide drag cleanup', () => {
     vi.runAllTimers()
     expect(f.layer.hidden).toBe(false)
     expect(f.moveTo).not.toHaveBeenCalled()
-    expect(f.api.addFloatingGroup).not.toHaveBeenCalled()
+    expect(f.popOut).not.toHaveBeenCalled()
   })
 
   it('uses the release point instead of a stale guide hit when no final move was delivered', () => {
@@ -203,7 +215,7 @@ describe('docking guide drag cleanup', () => {
     expect(f.drop(f.group, 'content', 'center', 200, 200)).toHaveBeenCalledOnce()
     vi.runAllTimers()
     expect(f.moveTo).not.toHaveBeenCalled()
-    expect(f.api.addFloatingGroup).toHaveBeenCalledOnce()
+    expect(f.popOut).not.toHaveBeenCalled()
   })
 
   it('rejects Dockview’s stale side when the release lands on a different guide', () => {
@@ -213,7 +225,7 @@ describe('docking guide drag cleanup', () => {
     expect(f.drop(f.group, 'content', 'right')).toHaveBeenCalledOnce()
     vi.runAllTimers()
     expect(f.moveTo).toHaveBeenCalledExactlyOnceWith({ group: f.group, position: 'center' })
-    expect(f.api.addFloatingGroup).not.toHaveBeenCalled()
+    expect(f.popOut).not.toHaveBeenCalled()
   })
 
   it('notifies the workspace after Dockview handles the release, and on a missed-release recovery', () => {
@@ -230,15 +242,14 @@ describe('docking guide drag cleanup', () => {
     expect(f.ended).toHaveBeenCalledTimes(2)
   })
 
-  it('uses the visible floating destination after an older window is brought in front of a newer one', () => {
+  it('picks the frontmost destination reported by elementsFromPoint', () => {
     const f = fixture()
     const upperElement = document.createElement('div'), lowerElement = document.createElement('div')
     f.root.append(upperElement, lowerElement)
     upperElement.getBoundingClientRect = lowerElement.getBoundingClientRect = f.root.getBoundingClientRect
-    const upper = { element: upperElement, panels: [{ id: 'upper' }], api: { location: { type: 'floating' }, isVisible: true } } as unknown as DockviewGroupPanel
-    const lower = { element: lowerElement, panels: [{ id: 'lower' }], api: { location: { type: 'floating' }, isVisible: true } } as unknown as DockviewGroupPanel
+    const upper = { element: upperElement, panels: [{ id: 'upper' }], api: { location: { type: 'grid' }, isVisible: true } } as unknown as DockviewGroupPanel
+    const lower = { element: lowerElement, panels: [{ id: 'lower' }], api: { location: { type: 'grid' }, isVisible: true } } as unknown as DockviewGroupPanel
     f.api.groups.push(upper, lower)
-    // Dockview raises a focused window's z-index without changing the groups' creation order.
     const original = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
     Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [upperElement, lowerElement, f.root] })
     cleanups.push(() => { if (original) Object.defineProperty(document, 'elementsFromPoint', original); else Reflect.deleteProperty(document, 'elementsFromPoint') })

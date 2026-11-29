@@ -67,7 +67,7 @@ type Results = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'addSet' | 'di
  *  Table's filters by itself (the checks that do not ask for it). */
 export interface PivotFollowHost {
   layout(): ResultsLayout
-  /** Whether the Results panel is showing (docked and selected in its group, floating or popped out). */
+  /** Whether the Results panel is showing (docked and selected in its group, or popped out). */
   resultsShowing(): boolean
   /** Called when either changes. */
   onLayout(listener: () => void): () => void

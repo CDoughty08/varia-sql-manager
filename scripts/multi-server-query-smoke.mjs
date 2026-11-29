@@ -2,7 +2,7 @@
 // Object Explorer multi-select + engine-homogeneity lock, MultiTargetPopover + Apply database to all,
 // MultiExecuteDialog (SQL Server Coordinated Transaction + BigQuery inline dry-run cost breakdown),
 // composited results (Summary, Combined live grid, Messages server filter pills), 1-target shortcut,
-// and Cross-Engine Dual-Dialect Split / -- #Dialect File sync + Layer 2 Read-Only Guard + execution.
+// and Cross-Engine Dual-Dialect Split / -- #Dialect File sync + Layer 2 Read-Only Guard + dual-pane DECLARE + execution.
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
@@ -131,6 +131,9 @@ try {
           return ok({ bytesProcessed: 0 })
         case 'bigquery.dryRun': {
           const info = byConnId.get(params.connectionId)
+          if (typeof params.sql === 'string' && /^\s*DECLARE\b/i.test(params.sql)) {
+            return ok({ bytesProcessed: 0, statementType: 'SCRIPT', incomplete: 'script' })
+          }
           const bytes = info?.key === 'bq-analytics-01' ? Math.round(14.6 * GiB) : Math.round(2.4 * GiB)
           return ok({ bytesProcessed: bytes })
         }
@@ -401,6 +404,50 @@ try {
   expect(lastCross.targets.map(t => t.label)).toEqual(expect.arrayContaining(['prod-sql-east-01', 'bq-analytics-01']))
   expect(lastCross.scripts?.sqlserver).toContain('SELECT TOP 5 1 AS Id;')
   expect(lastCross.scripts?.bigquery).toContain('SELECT 1 AS Id LIMIT 5;')
+
+  // 7. Cross-Engine dual-pane DECLARE parity + BigQuery incomplete-estimate prompt (once per target set).
+  const bqGuardStrip = crossEngineGuardStrip(bqPane)
+  await setEditorValue('DECLARE @t TABLE (Id INT);\nSELECT * FROM @t;', sqlPane)
+  await expect(guardStrip).toBeVisible()
+  await setEditorValue('DECLARE store INT64 DEFAULT 10;', bqPane)
+  await expect(bqGuardStrip).toBeVisible()
+
+  await setEditorValue('DECLARE @store INT = 10;\nSELECT TOP 5 @store AS Id;', sqlPane)
+  await setEditorValue('DECLARE store INT64 DEFAULT 10;\nSELECT store AS Id LIMIT 5;', bqPane)
+  await expect(guardStrip).toHaveCount(0)
+  await expect(bqGuardStrip).toHaveCount(0)
+
+  const callsBeforeDeclare = await application.evaluate(() => globalThis.__multiSmokeCalls.length)
+  await queryBarButton(page, 'Execute').click()
+  const incompleteDialog = page.getByRole('alertdialog', { name: 'Run across 2 BigQuery projects?', exact: true })
+  await expect(incompleteDialog).toBeVisible()
+  await expect(incompleteDialog).toContainText('bq-analytics-01')
+  await expect(incompleteDialog).toContainText('bq-warehouse-02')
+  await expect(incompleteDialog).toContainText('may be low')
+  await expect(incompleteDialog).toContainText('DECLARE')
+  await incompleteDialog.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(incompleteDialog).toHaveCount(0)
+  await expect.poll(() => application.evaluate(() => globalThis.__multiSmokeCalls.length)).toBe(callsBeforeDeclare + 1)
+  await expect(queryBarButton(page, 'Execute')).toBeEnabled()
+  await expect(crossSummary).toBeVisible()
+  await expect(crossSummary).toContainText('Completed')
+  const firstDeclare = await application.evaluate(() => globalThis.__multiSmokeCalls.at(-1))
+  expect(firstDeclare.mode).toBe('crossEngineReadOnly')
+  expect(firstDeclare.scripts?.sqlserver).toContain('DECLARE @store INT = 10;')
+  expect(firstDeclare.scripts?.sqlserver).toContain('SELECT TOP 5 @store AS Id;')
+  expect(firstDeclare.scripts?.bigquery).toContain('DECLARE store INT64 DEFAULT 10;')
+  expect(firstDeclare.scripts?.bigquery).toContain('SELECT store AS Id LIMIT 5;')
+
+  // Second Execute on the same BigQuery target set suppresses the incomplete-estimate prompt and dispatches cleanly.
+  await queryBarButton(page, 'Execute').click()
+  await expect.poll(() => application.evaluate(() => globalThis.__multiSmokeCalls.length)).toBe(callsBeforeDeclare + 2)
+  await expect(incompleteDialog).toHaveCount(0)
+  await expect(queryBarButton(page, 'Execute')).toBeEnabled()
+  await expect(crossSummary).toContainText('Completed')
+  const secondDeclare = await application.evaluate(() => globalThis.__multiSmokeCalls.at(-1))
+  expect(secondDeclare.mode).toBe('crossEngineReadOnly')
+  expect(secondDeclare.scripts?.sqlserver).toContain('DECLARE @store INT = 10;')
+  expect(secondDeclare.scripts?.bigquery).toContain('DECLARE store INT64 DEFAULT 10;')
 
   expect(await application.evaluate(() => globalThis.__multiSmokeUnhandled)).toEqual([])
   expect(failures).toEqual([])

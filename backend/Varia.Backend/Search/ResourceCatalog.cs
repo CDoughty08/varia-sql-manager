@@ -185,7 +185,7 @@ internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = nu
         pool.Release(set.Table.Texts);
     }
 
-    /// <summary>The set with each distinct text swapped for the pool's copy, one reference per set: names are taken whatever the
+    /// <summary>The set with each text swapped for the pool's copy, one reference a slot: names are taken whatever the
     /// budget holds, and a definition the budget refuses is left out and counted as cut.</summary>
     private ResourceSet Share(ResourceKey key, ObjectTable table, int alreadyLeftOut)
     {

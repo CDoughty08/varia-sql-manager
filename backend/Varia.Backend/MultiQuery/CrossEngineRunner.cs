@@ -17,8 +17,9 @@ internal sealed record CrossEnginePreflightResult(
 /// <summary>
 /// Cross-Engine (<c>crossEngineReadOnly</c>) pre-flight validator (docs/multi-server-query.md).
 /// Combines <see cref="IReadOnlySqlValidator"/> (T-SQL AST allowlist with <c>startLines?.Sqlserver ?? 1</c>) with
-/// BigQuery's <see cref="GoogleSqlScanner.IsReadOnlySelect"/> allowlist and free <c>dryRun: true</c> through
-/// <see cref="BigQueryService.MetadataAsync"/> asserting <c>estimate.Faked || estimate.StatementType == "SELECT"</c>,
+/// BigQuery's <see cref="GoogleSqlScanner.InspectReadOnlySelect"/> allowlist and free <c>dryRun: true</c> through
+/// <see cref="BigQueryService.MetadataAsync"/> asserting <c>estimate.Faked || estimate.StatementType == "SELECT"</c>
+/// (or <c>"SCRIPT"</c> when <c>HasDeclarePrefix</c> is certified),
 /// rewriting BigQuery error positions via <see cref="SqlService.EditorPositions"/> with <c>startLines?.Bigquery ?? 1, 1</c>.
 /// Any violation stops pre-flight with <c>READ_ONLY_VIOLATION</c> and zero queries executed.
 /// </summary>
@@ -131,17 +132,24 @@ internal sealed class CrossEngineRunner(SqlService service, IReadOnlySqlValidato
         return null;
     }
 
-    internal async Task<(MultiTargetPreflightOutcome Outcome, string? ResolvedLocation)> DryRunBigQueryTargetWithLocationAsync(
+    internal async Task<(MultiTargetPreflightOutcome Outcome, string? ResolvedLocation, bool IncompleteScript)> DryRunBigQueryTargetWithLocationAsync(
         MultiTargetContext target,
         string bigQuerySql,
         int bigQueryStartLine,
         CancellationToken token)
     {
         var normalizedStart = Math.Max(1, bigQueryStartLine);
+        if (BigQueryErrors.IsLegacySql(bigQuerySql))
+            return (new(target.Target.TargetKey, false, new MultiTargetError("LEGACY_SQL", BigQueryErrors.LegacySql, Line: normalizedStart)), null, false);
+
+        var inspection = GoogleSqlScanner.InspectReadOnlySelect(bigQuerySql);
+        if (!inspection.Allowed)
+            return (new(target.Target.TargetKey, false, new MultiTargetError("READ_ONLY_VIOLATION", inspection.Message, Line: OffsetLine(normalizedStart, inspection.Line))), null, false);
+
         var connection = bigQuery.Find(target.Target.ConnectionId);
         using var lease = connection?.Lease();
         if (connection is null || lease is null)
-            return (new(target.Target.TargetKey, false, new MultiTargetError("NOT_CONNECTED", "The BigQuery connection is no longer open.")), null);
+            return (new(target.Target.TargetKey, false, new MultiTargetError("NOT_CONNECTED", "The BigQuery connection is no longer open.")), null, false);
 
         var dataset = target.Target.NoDefaultDataset ? null : target.Target.Dataset ?? connection.Options.Dataset;
         var location = await service.ResolveBigQueryLocationAsync(connection, dataset, token);
@@ -158,25 +166,28 @@ internal sealed class CrossEngineRunner(SqlService service, IReadOnlySqlValidato
         catch (RequestException error)
         {
             var rewritten = SqlService.EditorPositions(error.Message, normalizedStart, 1, out var line);
-            return (new(target.Target.TargetKey, false, new MultiTargetError(error.Code, rewritten, Line: line)), null);
+            return (new(target.Target.TargetKey, false, new MultiTargetError(error.Code, rewritten, Line: line ?? normalizedStart)), null, false);
         }
         catch (Exception error)
         {
             var mapped = BigQueryErrors.Map(error, connection.Options.Project, token: token) as RequestException
                 ?? new RequestException("BACKEND_ERROR", "Dry run failed: " + BigQueryErrors.Sanitize(error.Message));
             var rewritten = SqlService.EditorPositions(mapped.Message, normalizedStart, 1, out var line);
-            return (new(target.Target.TargetKey, false, new MultiTargetError(mapped.Code, rewritten, Line: line)), null);
+            return (new(target.Target.TargetKey, false, new MultiTargetError(mapped.Code, rewritten, Line: line ?? normalizedStart)), null, false);
         }
 
-        if (!estimate.Faked && !string.Equals(estimate.StatementType, "SELECT", StringComparison.Ordinal))
+        var expectedType = inspection.HasDeclarePrefix ? "SCRIPT" : "SELECT";
+        if (!estimate.Faked && !string.Equals(estimate.StatementType, expectedType, StringComparison.Ordinal))
         {
-            return (new(target.Target.TargetKey, false, new MultiTargetError(
-                "READ_ONLY_VIOLATION",
-                $"Cross-Engine BigQuery requires a single SELECT statement (BigQuery reported {estimate.StatementType ?? "unknown"}).",
-                Line: normalizedStart)), null);
+            var detail = inspection.HasDeclarePrefix
+                ? $"Cross-Engine BigQuery expected a DECLARE + SELECT script (BigQuery reported {estimate.StatementType ?? "unknown"})."
+                : $"Cross-Engine BigQuery requires a single SELECT statement (BigQuery reported {estimate.StatementType ?? "unknown"}).";
+            return (new(target.Target.TargetKey, false, new MultiTargetError("READ_ONLY_VIOLATION", detail, Line: normalizedStart)), null, false);
         }
 
-        return (new(target.Target.TargetKey, true, EstimatedBytes: estimate.BytesProcessed), location ?? estimate.Location);
+        var resolvedLocation = location ?? (estimate.StatementType != "SCRIPT" ? estimate.Location : null);
+        var incompleteScript = string.Equals(estimate.Incomplete, "script", StringComparison.Ordinal);
+        return (new(target.Target.TargetKey, true, EstimatedBytes: estimate.BytesProcessed), resolvedLocation, incompleteScript);
     }
 
     private static int OffsetLine(int startLine, int relativeLine)

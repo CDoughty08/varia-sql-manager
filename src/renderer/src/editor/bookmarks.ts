@@ -1,4 +1,5 @@
 import type { EventBus } from '../core/events'
+import { focusWindowOf } from '../core/focus'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import type { TextRange } from './text-ops'
@@ -18,6 +19,7 @@ export interface BookmarkEditor {
   getPosition(): { readonly lineNumber: number; readonly column: number } | null
   setPosition(position: { lineNumber: number; column: number }): void
   revealLineInCenterIfOutsideViewport(lineNumber: number): void
+  getContainerDomNode?(): HTMLElement
   focus(): void
 }
 export interface BookmarkDocumentRef {
@@ -181,6 +183,7 @@ export class BookmarkService extends SnapshotStore<BookmarkSnapshot> implements 
       entry[pane] = { model, ids: [...ids, id] }
     }
     this.changed()
+    focusWindowOf(editor.getContainerDomNode?.())
     editor.focus()
   }
   private panesOf(tabId: string): readonly BookmarkPane[] {
@@ -235,6 +238,7 @@ export class BookmarkService extends SnapshotStore<BookmarkSnapshot> implements 
     }
     editor.setPosition({ lineNumber, column: 1 })
     editor.revealLineInCenterIfOutsideViewport(lineNumber)
+    focusWindowOf(editor.getContainerDomNode?.())
     editor.focus()
   }
   /** Removes every bookmark in every open document and pane. */

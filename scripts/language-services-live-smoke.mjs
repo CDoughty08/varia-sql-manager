@@ -1,5 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
-import { activeDocumentName, backendReady, connectDialogWindow, documentTab, editorGroupForDocument, editorGroups, editorText, editorTextbox, floatingEditorGroups, movePane, dockPopoutBack, popoutDockButton, popoutTabs, queryDatabase, queryServer, submitConnect, suggestionOption, toolbarButton } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, connectDialogWindow, documentTab, editorGroupForDocument, editorGroups, editorText, editorTextbox, movePane, dockPopoutBack, popoutDockButton, popoutTabs, queryDatabase, queryServer, submitConnect, suggestionOption, toolbarButton } from './fixtures/ui.mjs'
 import { mkdir, mkdtemp } from 'node:fs/promises'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -121,11 +121,6 @@ async function context(scope, connectionId, database) {
   await expect(queryServer(scope)).toHaveValue(connectionId)
   await expect(queryDatabase(scope)).toHaveValue(database)
 }
-async function moveEditor(name, action) {
-  await documentTab(page, name).focus()
-  await page.keyboard.press('Shift+F10')
-  await page.getByRole('menu', { name: 'Query tab', exact: true }).getByRole('menuitem', { name: action, exact: true }).click()
-}
 
 try {
   const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profile }
@@ -162,29 +157,18 @@ try {
   await context(page, first.connectionId, 'master')
   console.log('Live language UI: both split editors display database-specific completion and hover after switching focus.')
 
-  // Floating editor groups remain in this window; Results is the supported OS popout exercised below.
-  await moveEditor(second.tab, 'Float')
-  await expect(floatingEditorGroups(page)).toHaveCount(1)
-  const floating = editorGroupForDocument(page, second.tab)
-  await suggest(page, floating, msdb)
-  await context(page, second.connectionId, 'msdb')
-  await hover(page, floating, 'SELECT j.job'.length, 'job_id', 'uniqueidentifier')
-  const beforeRefresh = (await editorText(floating)).replaceAll('\u00a0', ' ')
+  // Editor groups remain docked in this window; Results is the supported OS popout exercised below.
+  await editorTextbox(secondGroup).focus()
+  const beforeRefresh = (await editorText(secondGroup)).replaceAll('\u00a0', ' ')
   const marker = await page.evaluate(() => globalThis.__languageRefreshPage = crypto.randomUUID())
   await page.keyboard.press(`${mod}+Shift+R`)
-  await expect.poll(async () => (await editorText(floating)).replaceAll('\u00a0', ' ')).toBe(beforeRefresh)
+  await expect.poll(async () => (await editorText(secondGroup)).replaceAll('\u00a0', ' ')).toBe(beforeRefresh)
   expect(await page.evaluate(() => globalThis.__languageRefreshPage)).toBe(marker)
-  await suggest(page, floating, msdb)
-  await hover(page, floating, 'SELECT j.job'.length, 'job_id', 'uniqueidentifier')
-  console.log('Live language UI: real completion and hover work in a floating editor, including cache refresh without changing SQL or reloading.')
+  await suggest(page, secondGroup, msdb)
+  await context(page, second.connectionId, 'msdb')
+  await hover(page, secondGroup, 'SELECT j.job'.length, 'job_id', 'uniqueidentifier')
+  console.log('Live language UI: real completion and hover work in a split editor, including cache refresh without changing SQL or reloading.')
 
-  await moveEditor(second.tab, 'Dock')
-  await expect(floatingEditorGroups(page)).toHaveCount(0)
-  if (await editorGroups(page).count() === 1) {
-    await documentTab(page, second.tab).click()
-    await editorTextbox(page).focus()
-    await page.keyboard.press(`${mod}+\\`)
-  }
   await expect(editorGroups(page)).toHaveCount(2)
   const opened = application.waitForEvent('window', { timeout: 30000 })
   await movePane(page, 'results', 'window')

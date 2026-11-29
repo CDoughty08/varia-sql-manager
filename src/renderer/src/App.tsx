@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { BackendHealth, BackendState, ProviderConnectionOptions } from '../../shared/contracts'
-import type { ConnectionDetailField, ConnectionDetails, ConnectionTarget } from '../../shared/connection-targets'
+import type { ConnectionDetailField, ConnectionDetails } from '../../shared/connection-targets'
 import { isCommandId } from '../../shared/commands/catalog'
 import { shellContribution, type ShellHost } from './contributions/shell'
 import { isLiveConnection } from './services/connection-availability'
@@ -39,25 +39,24 @@ import ConnectDialog from './ConnectDialog'
 import { busyRequestNotice, nextConnectReconnecting, planConnectRequest, type ConnectIncomingRequest, type ConnectRequestTrigger } from './connect-form'
 import ConnectionDetailsDialog from './ConnectionDetailsDialog'
 import DisconnectDialog from './disconnect/DisconnectDialog'
-import { detailsOf, type ConnectionAttempt, type LiveConnection, type TargetConnectionInfo } from './services/connections'
+import { detailsOf, type ConnectionAttempt, type TargetConnectionInfo } from './services/connections'
 import { executePendingQuery, finishConnectionDetails, needsDetailsConfirmation, whenConnectionDocumentsIdle, withChangedDetails, yieldReviewToClose, type OpenedConnection } from './services/connection-opening'
 import { acceptConnectionReceipt } from './services/connection-receipts'
 import { focusWhenDrawn } from './core/modal'
 import { nextFrame } from './core/frame'
+import { watchModals, windows } from './core/windows'
+import { statusBarAppearance } from './status-bar-appearance'
 import EnvironmentDialog from './EnvironmentDialog'
 import EnvironmentTag from './EnvironmentTag'
-import { environmentPreset, environmentTag } from '../../shared/environments'
-import { resolveMultiTargets } from './MultiTargetPopover'
+import { environmentTag } from '../../shared/environments'
 import ThemeNotice from './ThemeNotice'
 import QuickInput from './quickinput/QuickInput'
 import PeekCard from './explorer/PeekCard'
 import MenuLayer from './menus/MenuLayer'
 import Toasts from './kit/Toasts'
 import { connectionDefaults } from '../../shared/connections'
-import { connectionPresets } from '../../shared/theme/connection-colors'
 
-const redPresetColor = connectionPresets.find(preset => preset.name === 'red')!.stored
-const purplePresetColor = connectionPresets.find(preset => preset.name === 'purple')!.stored
+export { statusBarAppearance }
 
 const emptyTab: QueryTab = { id: '', name: '', dirty: false, savedVersionId: null, database: 'master' }
 function errorText(error: unknown): string { return error instanceof Error ? error.message : 'The operation failed.' }
@@ -76,37 +75,6 @@ function useStableCallback<A extends unknown[], R>(callback: (...args: A) => R):
   const latest = useRef(callback)
   latest.current = callback
   return useCallback((...args: A) => latest.current(...args), [])
-}
-
-/** Computes the default window status bar's accent color and PROD environment tag for single- or multi-target tabs. */
-export function statusBarAppearance(
-  tab: Pick<QueryTab, 'multiMode' | 'multiTargets'>,
-  connection: Pick<LiveConnection, 'color' | 'displayName' | 'server' | 'options'> | undefined,
-  connections: readonly LiveConnection[],
-  rememberedTargets: readonly ConnectionTarget[]
-): { readonly accentColor?: string; readonly environment?: string; readonly environmentAbout?: string } {
-  if (!tab.multiMode) {
-    return {
-      accentColor: connection?.color,
-      environment: connection?.options.environment,
-      environmentAbout: connection?.displayName || connection?.server
-    }
-  }
-  const multiEnabled = resolveMultiTargets(tab, connections, rememberedTargets).filter(item => item.target.enabled)
-  const prodTargets = multiEnabled.filter(item => environmentPreset(item.environment) === 'Production')
-  const prodTarget = prodTargets[0]
-  const accentColor = prodTarget
-    ? (prodTarget.color ?? redPresetColor)
-    : tab.multiMode === 'cross'
-      ? purplePresetColor
-      : multiEnabled.find(item => item.color)?.color
-  return {
-    accentColor,
-    environment: prodTargets.length > 0 ? 'Production' : undefined,
-    environmentAbout: prodTargets.length > 0
-      ? `${prodTargets.length} Production ${prodTargets.length === 1 ? 'target' : 'targets'}`
-      : undefined
-  }
 }
 
 /** Whether a live reconnect target may reattach to `tab` (never hijacks multi-target tabs or tabs with no targetId). */
@@ -176,7 +144,14 @@ export default function App() {
   const isCustom = isCustomKind(activeKind)
   const queryInSplit = useServiceSelector(workbench.editorGroups, ({ groups }) => groups.length > 1
     && groups.some(group => group.active && isQueryDocument(documents.get(group.active))))
-  const windowTitle = active.id ? `${active.dirty ? '* ' : ''}${active.name} — Varia SQL Manager` : 'Varia SQL Manager'
+  const mainTitleTabId = useServiceSelector(workbench.editorGroups, snapshot => {
+    if (!snapshot.groups.some(group => !!group.windowId)) return activeId
+    const mainGroups = snapshot.groups.filter(group => !group.windowId)
+    const current = mainGroups.find(group => group.id === snapshot.activeGroup) ?? mainGroups.find(group => group.activeInWindow) ?? mainGroups[0]
+    return current?.active ?? current?.documents[0] ?? ''
+  })
+  const mainTitleTab = mainTitleTabId ? tabs.find(tab => tab.id === mainTitleTabId) : undefined
+  const windowTitle = mainTitleTab?.id ? `${mainTitleTab.dirty ? '* ' : ''}${mainTitleTab.name} — Varia SQL Manager` : 'Varia SQL Manager'
   const connection = connections.find(value => value.id === active.connectionId)
   // Disconnecting is no longer live: the output panes and status bar must not offer it as connected meanwhile.
   const liveConnection = isLiveConnection(connection) ? connection : undefined
@@ -265,8 +240,6 @@ export default function App() {
     editEnvironment: id => setEnvironmentFor(id),
     closePane: pane => workspaceRef.current?.close(pane),
     paneLocation: pane => workspaceRef.current?.location(pane) ?? 'closed',
-    floatPane: pane => workspaceRef.current?.float(pane),
-    dockPane: pane => workspaceRef.current?.dock(pane),
     dockPaneAt: (pane, side) => workspaceRef.current?.dockAt(pane, side),
     tabPaneWith: (pane, other) => workspaceRef.current?.tabWith(pane, other),
     movePaneToWindow: pane => workspaceRef.current?.moveToWindow(pane),
@@ -295,7 +268,8 @@ export default function App() {
       if ((event.type === 'query.started' || event.type === 'query.finished') && event.tabId === documents.getSnapshot().activeId) workspaceRef.current?.revealOutput(activeOutputView())
       if (event.type === 'query.outputSelected' && event.tabId === documents.getSnapshot().activeId) workspaceRef.current?.revealOutput(event.view)
       if (event.type === 'query.estimateStarted' && event.tabId === documents.getSnapshot().activeId) workspaceRef.current?.revealOutput('plan')
-      if (event.type === 'documents.activated' || event.type === 'documents.closed') workspaceRef.current?.reveal('editor')
+      if (event.type === 'documents.activated' && !workbench.editorGroups.isPoppedOut(event.tabId)) workspaceRef.current?.reveal('editor')
+      if (event.type === 'documents.closed' && !workbench.editorGroups.isPoppedOut(documents.getSnapshot().activeId)) workspaceRef.current?.reveal('editor')
       // Execute on a query with no connection: connect first, as SSMS does, then run it.
       if (event.type === 'query.connectRequested') {
         const tab = documents.get(event.tabId), remembered = tab?.targetId ? workbench.connections.get(tab.targetId) : undefined
@@ -313,6 +287,12 @@ export default function App() {
   useEffect(() => {
     document.title = windowTitle
   }, [windowTitle])
+  // Dialogs over the main window (MultiExecuteDialog, BigQueryCostPrompt, Disconnect, Recovery, etc.): one opened while
+  // working in any popout (panel or OS query window) brings the main window to the front so the popout never looks frozen.
+  useEffect(() => {
+    const raise = watchModals(document, () => { if (windows.active() !== window) window.focus() })
+    return () => raise.dispose()
+  }, [])
   async function connected(info: TargetConnectionInfo, chosen: ProviderConnectionOptions, preference: ConnectionDetails['autoReconnect'], attempt: ConnectionAttempt, requestId: string, signal: AbortSignal, changedDetails: readonly ConnectionDetailField[] = []) {
     let adopted = false
     const opened = await acceptConnectionReceipt({ api: window.varia, connections: workbench.connections, info, options: chosen, details: detailsOf(chosen, preference), attempt, requestId,
@@ -439,7 +419,7 @@ export default function App() {
     <CreateCatalogDialog />
     <DependenciesDialog />
     <ServerFilePicker />
-    {editorDialogs.goToLine && <GoToLineDialog request={editorDialogs.goToLine} />}
+    {editorDialogs.goToLine && <GoToLineDialog key={editorDialogs.goToLineSeq ?? editorDialogs.goToLine.tabId} request={editorDialogs.goToLine} />}
     <LoadSampleDialog />
     <BigQueryCostPrompt />
     <MultiExecuteDialog service={workbench.multiExecutePrompts} />

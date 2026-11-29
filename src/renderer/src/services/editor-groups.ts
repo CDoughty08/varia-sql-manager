@@ -1,35 +1,39 @@
 import type { EditorGroupNode, EditorGroupsLayout, EditorTabRows } from '../../../shared/editor-groups'
 import { editorGroupLimits } from '../../../shared/editor-groups'
+import { isTextDocument } from '../documents'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import type { DocumentService } from './documents'
 
-/** One editor group: its documents in tab order, the one it shows, and whether it floats. */
-export interface EditorGroupInfo { readonly id: string; readonly documents: readonly string[]; readonly active?: string; readonly floating: boolean }
-/** The editor groups in order (the grid's, then the floating ones), and the active one; '' while there is none. */
+/** One editor group: its documents in tab order, the one it shows, the OS query window holding it, and whether it is its window's active group. */
+export interface EditorGroupInfo { readonly id: string; readonly documents: readonly string[]; readonly active?: string; readonly windowId?: string; readonly activeInWindow?: boolean }
+/** The editor groups in order across Main and OS query windows, and the active one; '' while there is none. */
 export interface EditorGroupSnapshot { readonly groups: readonly EditorGroupInfo[]; readonly activeGroup: string }
 export type SplitDirection = 'right' | 'down'
-/** Where a document goes: into a group (at a tab's place), into a new group beside one, or floating, or back into the grid. */
+/** Where a document goes: into a group (at a tab's place), into a new group beside one, or across OS query windows. */
 export type EditorMove =
   | { readonly group: string; readonly index?: number }
   | { readonly split: SplitDirection | 'left' | 'up'; readonly beside: string }
-  | { readonly float: true }
-  | { readonly dock: true }
+  | { readonly popOut: true; readonly wholeGroup?: boolean; readonly at?: { readonly x: number; readonly y: number } }
+  | { readonly moveToWindow: string; readonly group?: string; readonly position?: 'center' | 'left' | 'right' | 'top' | 'bottom'; readonly index?: number }
+  | { readonly moveToMain: true; readonly group?: string; readonly position?: 'center' | 'left' | 'right' | 'top' | 'bottom'; readonly index?: number }
 
-/** What the editor area (EditorArea's Dockview) does for the service; it publishes its groups with `publish`. */
+/** What the editor area (Main + OS query windows) does for the service; it publishes its groups with `update`. */
 export interface EditorGroupHost {
   move(id: string, to: EditorMove): void
-  /** Makes a group active and moves focus into what it shows. */
+  /** Makes a group active and moves focus into what it shows, foregrounding its OS window when needed. */
   focusGroup(group: string): void
-  /** Every document into the first group, in order (Join All Editor Groups). */
-  join(): void
+  /** Every document in `windowId` (undefined for Main, or active window when omitted) into its first group, in order. */
+  join(windowId?: string): void
+  /** Docks every OS query popout window back into the main window. */
+  moveAllToMain?(): void
   /** The groups as hot exit keeps them, each document by `place(id)`. */
   capture(place: (id: string) => number | undefined): EditorGroupsLayout | undefined
   /** Arranges the open documents as `layout` says, each place's document by `id(place)`. */
   restore(layout: EditorGroupsLayout, id: (place: number) => string | undefined): void
-  /** The document whose tab has focus, if one does. */
+  /** The document whose tab has focus across any window, if one does. */
   focusedDocument(): string | undefined
-  /** Moves keyboard focus to a document's native tab after it is activated. */
+  /** Moves keyboard focus to a document's native tab after it is activated, foregrounding its OS window when needed. */
   focusTab(id: string): void
 }
 
@@ -52,7 +56,18 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
   private readonly savedTabRows = new Map<string, EditorTabRows>()
   /** A layout to restore once the editor area is there, with how to name each place's document. */
   private pending?: { layout: EditorGroupsLayout; id: (place: number) => string | undefined }
+  /** Scoped destination group while `file.new { editorGroup }` synchronously creates a new document. */
+  private nextGroup?: string
   constructor(private readonly documents: Pick<DocumentService, 'getSnapshot' | 'move' | 'get'>) { super({ groups: [], activeGroup: '' }) }
+
+  /** Runs `run` with `groupId` marked as the destination group for any document opened synchronously inside it. */
+  withTargetGroup<T>(groupId: string, run: () => T): T {
+    const previous = this.nextGroup
+    this.nextGroup = groupId
+    try { return run() } finally { this.nextGroup = previous }
+  }
+  /** The explicit target group requested for a synchronously opening document, if any. */
+  pendingTargetGroup(): string | undefined { return this.nextGroup }
 
   /** The editor area: it does the moves from now on, and a restore waiting for it happens now. */
   attach(host: EditorGroupHost): Disposable {
@@ -73,9 +88,20 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
     const snapshot = this.getSnapshot()
     if (snapshot.groups.length || this.host) return snapshot
     const { documents, activeId } = this.documents.getSnapshot()
-    return documents.length ? { groups: [{ id: 'g1', documents: documents.map(document => document.id), active: activeId || undefined, floating: false }], activeGroup: 'g1' } : snapshot
+    return documents.length ? { groups: [{ id: 'g1', documents: documents.map(document => document.id), active: activeId || undefined }], activeGroup: 'g1' } : snapshot
   }
   groupOf(id: string): EditorGroupInfo | undefined { return groupOf(this.view(), id) }
+  /** The OS query popout window ID holding document `id`, or undefined when it is in the main window. */
+  windowOf(id: string): string | undefined { return this.groupOf(id)?.windowId }
+  /** Whether document `id` currently lives in an OS query popout window. */
+  isPoppedOut(id: string): boolean { return !!this.windowOf(id) }
+  /** Number of distinct open OS query popout windows. */
+  windowCount(): number { return new Set(this.view().groups.map(group => group.windowId).filter((id): id is string => !!id)).size }
+  /** All editor groups belonging to `windowId` (`undefined` for the main window). */
+  groupsInWindow(windowId: string | undefined): readonly EditorGroupInfo[] {
+    const target = windowId || undefined
+    return this.view().groups.filter(group => (group.windowId || undefined) === target)
+  }
   get count(): number { return this.view().groups.length }
 
   /** The group's tab layout supplies the keyboard equivalent of Control+wheel. */
@@ -128,30 +154,76 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
     const order = this.documents.getSnapshot().documents.map(document => document.id)
     this.documents.move(id, order.indexOf(group.documents[index]))
   }
-  /** Whether Split Editor can move the document into a new group: its group keeps another tab, and the cap allows one more. */
+  /** Whether Split Editor can move the document into a new group: its group keeps another tab, and its window's cap allows one more. */
   canSplit(id: string): boolean {
     const group = this.groupOf(id)
-    return !!this.host && !!group && group.documents.length > 1 && this.count < editorGroupLimits.groups
+    return !!this.host && !!group && group.documents.length > 1
+      && this.groupsInWindow(group.windowId).length < editorGroupLimits.groups
+      && this.count < editorGroupLimits.maxTotalGroups
   }
   /** Split Editor Right and Down: the document moves into a new group beside its own (one view per document). */
   split(id: string, direction: SplitDirection): void {
     const group = this.groupOf(id)
     if (this.canSplit(id) && group) this.host!.move(id, { split: direction, beside: group.id })
   }
+  /** Whether Move Editor into New Window can pop `id` out: text document under the 16-window and 64-total-group caps, in Main or in a multi-tab popout. */
+  canPopOut(id: string, options?: { readonly wholeGroup?: boolean }): boolean {
+    const document = this.documents.get(id), group = this.groupOf(id)
+    if (!this.host || !group || !isTextDocument(document) || this.windowCount() >= editorGroupLimits.windows) return false
+    if (options?.wholeGroup && !group.documents.every(docId => isTextDocument(this.documents.get(docId)))) return false
+    const addsGroup = !options?.wholeGroup && group.documents.length > 1
+    if (addsGroup && this.count >= editorGroupLimits.maxTotalGroups) return false
+    if (!group.windowId) return true
+    const windowDocs = this.groupsInWindow(group.windowId).reduce((sum, item) => sum + item.documents.length, 0)
+    return windowDocs > (options?.wholeGroup ? group.documents.length : 1)
+  }
+  /** Moves `id` (or its whole split group when `wholeGroup` is true) into a new OS query popout window. */
+  popOut(id: string, options?: { readonly wholeGroup?: boolean; readonly at?: { readonly x: number; readonly y: number } }): void {
+    if (!this.canPopOut(id, options)) return
+    this.host!.move(id, { popOut: true, ...options })
+  }
+  /** Moves a popped-out document back into the main window. */
+  moveToMainWindow(id: string, drop?: { readonly group?: string; readonly position?: 'center' | 'left' | 'right' | 'top' | 'bottom'; readonly index?: number }): void {
+    if (!this.host || !this.isPoppedOut(id)) return
+    const splitDrop = drop?.position && drop.position !== 'center'
+    const normalized = splitDrop && (this.groupsInWindow(undefined).length >= editorGroupLimits.groups || this.count >= editorGroupLimits.maxTotalGroups)
+      ? { ...drop, position: 'center' as const } : drop
+    this.host.move(id, { moveToMain: true, ...normalized })
+  }
+  /** Moves a text document into an existing OS query popout window. */
+  moveToWindow(id: string, targetWindowId: string, drop?: { readonly group?: string; readonly position?: 'center' | 'left' | 'right' | 'top' | 'bottom'; readonly index?: number }): void {
+    const document = this.documents.get(id)
+    if (!this.host || !targetWindowId || !isTextDocument(document)) return
+    const splitDrop = drop?.position && drop.position !== 'center'
+    const normalized = splitDrop && (this.groupsInWindow(targetWindowId).length >= editorGroupLimits.groups || this.count >= editorGroupLimits.maxTotalGroups)
+      ? { ...drop, position: 'center' as const } : drop
+    this.host.move(id, { moveToWindow: targetWindowId, ...normalized })
+  }
+  /** Docks every OS query popout window back into the main window. */
+  moveAllToMainWindow(): void { this.host?.moveAllToMain?.() }
+  /** Candidate groups `id` may move across with Move to Next/Previous Group: custom documents stay in Main Window. */
+  private moveGroupsFor(id: string, view: EditorGroupSnapshot): EditorGroupSnapshot {
+    const document = this.documents.get(id)
+    if (document && !isTextDocument(document)) {
+      const mainGroups = view.groups.filter(group => !group.windowId)
+      return { groups: mainGroups, activeGroup: view.activeGroup }
+    }
+    return view
+  }
   /** Whether Move Editor into Next (or Previous) Group can move the document: a group is there, or one can open after it. */
   canMoveToGroup(id: string, delta: 1 | -1): boolean {
-    const view = this.view(), group = groupOf(view, id)
+    const view = this.moveGroupsFor(id, this.view()), group = groupOf(view, id)
     if (!this.host || !group) return false
     return !!neighbour(view, group.id, delta) || (delta === 1 && this.canSplit(id))
   }
   /** Moves the document into the next or previous group, as its last tab, where it shows; past the last group, into a new one on the right. */
   moveToGroup(id: string, delta: 1 | -1): void {
     if (!this.canMoveToGroup(id, delta)) return
-    const view = this.view(), group = groupOf(view, id)!, target = neighbour(view, group.id, delta)
+    const view = this.moveGroupsFor(id, this.view()), group = groupOf(view, id)!, target = neighbour(view, group.id, delta)
     if (target) this.host!.move(id, { group: target.id })
     else this.split(id, 'right')
   }
-  /** Focus Next and Previous Editor Group, wrapping around. */
+  /** Focus Next and Previous Editor Group, wrapping around across splits and OS query windows. */
   focusGroup(delta: 1 | -1): void {
     const view = this.view(), index = view.groups.findIndex(group => group.id === view.activeGroup)
     if (!this.host || view.groups.length < 2) return
@@ -165,31 +237,36 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
   focusedDocument(): string | undefined { return this.host?.focusedDocument() }
   /** Query cycling that began in a tab keeps focus in the selected tab's strip. */
   focusTab(id: string): void { if (this.documents.get(id)) this.host?.focusTab(id) }
-  isFloating(id: string): boolean { return !!this.groupOf(id)?.floating }
-  /**
-   * Whether Float Editor can move the document into a floating group: it is docked, the grid keeps another document (a
-   * floating query over an empty editor area would sit on "No open queries"), and the cap allows one more group.
-   */
-  canFloat(id: string): boolean {
-    const view = this.view(), group = groupOf(view, id)
-    if (!this.host || !group || group.floating || this.count >= editorGroupLimits.groups) return false
-    return group.documents.length > 1 || view.groups.some(other => other !== group && !other.floating && other.documents.length > 0)
-  }
   /**
    * The document that shows when `closing`, the active one, closes: the next tab in its own group (the one before at the
-   * strip's end), as VS Code does; undefined when it is its group's only document, so DocumentService's order decides.
+   * strip's end), else the active tab of the nearest sibling split group in the same window so closing a split in a
+   * popout never jumps focus out to another OS window; undefined when it is its window's last document.
    */
   successor(closing: string): string | undefined {
-    const documents = this.groupOf(closing)?.documents ?? [], index = documents.indexOf(closing)
-    if (!this.host || index < 0 || documents.length < 2) return undefined
-    return documents[index + 1] ?? documents[index - 1]
+    const group = this.groupOf(closing)
+    const documents = group?.documents ?? [], index = documents.indexOf(closing)
+    if (!this.host || !group || index < 0) return undefined
+    if (documents.length >= 2) return documents[index + 1] ?? documents[index - 1]
+    if (!group.windowId && this.windowCount() === 0) return undefined
+    const siblings = this.groupsInWindow(group.windowId)
+    const groupIndex = siblings.findIndex(item => item.id === group.id)
+    const sibling = siblings[groupIndex + 1] ?? siblings[groupIndex - 1]
+    return sibling && sibling.id !== group.id ? (sibling.active ?? sibling.documents[0]) : undefined
   }
-  /** Float Editor: the document moves into a floating group of its own over the editor area. */
-  float(id: string): void { if (this.canFloat(id)) this.host!.move(id, { float: true }) }
-  /** Dock Editor: a floating document goes back into the grid. */
-  dock(id: string): void { if (this.host && this.isFloating(id)) this.host.move(id, { dock: true }) }
-  /** Join All Editor Groups. */
-  join(): void { if (this.host && this.count > 1) this.host.join() }
+  private activeWindowForJoin(): { readonly windowId?: string } | undefined {
+    if (!this.host) return undefined
+    const view = this.view()
+    const active = view.groups.find(group => group.id === view.activeGroup) ?? view.groups[0]
+    if (!active || this.groupsInWindow(active.windowId).length <= 1) return undefined
+    return { windowId: active.windowId }
+  }
+  /** Whether Join All Editor Groups can join splits in the active window. */
+  canJoin(): boolean { return this.activeWindowForJoin() !== undefined }
+  /** Join All Editor Groups (scoped to the active window). */
+  join(): void {
+    const target = this.activeWindowForJoin()
+    if (target) this.host!.join(target.windowId)
+  }
 
   /** The groups as hot exit keeps them; an ordinary single group needs only the documents' order. */
   capture(place: (id: string) => number | undefined): EditorGroupsLayout | undefined {
@@ -202,8 +279,7 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
       if (node.tabRows && (node.tabRows.pinned !== 1 || node.tabRows.unpinned !== 1)) hasRows = true
     }
     visit(layout.root)
-    for (const floating of layout.floating ?? []) visit(floating.root)
-    return groups > 1 || hasRows || layout.floating?.length ? layout : undefined
+    return groups > 1 || hasRows ? layout : undefined
   }
   /** Arranges the reopened documents as hot exit kept them, now or once the editor area is there. */
   restore(layout: EditorGroupsLayout, id: (place: number) => string | undefined): void {
@@ -214,7 +290,7 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
 }
 
 function sameGroup(a: EditorGroupInfo, b: EditorGroupInfo): boolean {
-  return a.id === b.id && a.active === b.active && a.floating === b.floating && a.documents.length === b.documents.length && a.documents.every((id, index) => id === b.documents[index])
+  return a.id === b.id && a.active === b.active && a.windowId === b.windowId && a.activeInWindow === b.activeInWindow && a.documents.length === b.documents.length && a.documents.every((id, index) => id === b.documents[index])
 }
 
 function normalizedTabRows(rows: EditorTabRows): EditorTabRows {
