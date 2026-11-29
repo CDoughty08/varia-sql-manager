@@ -7,7 +7,7 @@ const files = (directory: string): string[] => readdirSync(directory, { withFile
 /** The renderer modules allowed their own keydown or keyup listener, and why. */
 const allowed: Readonly<Record<string, string>> = {
   'src/core/keybindings.ts': 'the workbench dispatcher, which routes keys to the menus first',
-  'src/docking-guides.ts': 'tracks Ctrl during a panel drag; it dispatches no command'
+  'src/docking-guides.ts': 'cancels an active panel drag on Escape; it dispatches no command'
 }
 
 describe('keyboard lint', () => {

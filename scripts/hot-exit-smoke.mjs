@@ -9,7 +9,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
-import { activeDocumentName, activeGroupEditorText, backendReady, connectDialogWindow, documentTab, documentTabs, editorGroups, editorGroupTabs, editorTextbox, floatingEditorGroups, gridCell, menubar, outputStatus, pinDocumentButton, queryStatus, quickInputBox, quickInputRows, resultGrid, selectOpenDocument, submitConnect, tabNameBox, tabShelfRows, toolbarButton, unsavedMark } from './fixtures/ui.mjs'
+import { activeDocumentName, activeGroupEditorText, backendReady, connectDialogWindow, documentTab, documentTabs, editorGroups, editorGroupTabs, editorTextbox, gridCell, menubar, outputStatus, pinDocumentButton, queryStatus, quickInputBox, quickInputRows, resultGrid, selectOpenDocument, submitConnect, tabNameBox, tabShelfRows, toolbarButton, unsavedMark } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'hot-exit-profile-'))
@@ -91,7 +91,7 @@ const typeInNew = async text => {
   await editorTextbox(page).focus()
   await page.keyboard.insertText(text)
 }
-// Keyboard access also reaches tabs in shelf overflow or beneath floating groups on Windows CI's small display.
+// Keyboard access also reaches tabs in shelf overflow on Windows CI's small display.
 const tabMenuItem = async (tab, name) => {
   await documentTab(page, tab).focus()
   await expect(documentTab(page, tab)).toBeFocused()
@@ -250,39 +250,57 @@ try {
 
   expect(await prompts()).toEqual([])
 
-  // Every query floating: the grid keeps an empty group, which a quit leaves out, and a relaunch brings the floating
-  // groups back as they were. The grid's last query moves into the first floating group (Move to Next Group).
-  for (const tab of ['Welcome', 'Orders report', 'Month end', 'SQLQuery4.sql']) await tabMenuItem(tab, 'Float')
-  await expect(floatingEditorGroups(page)).toHaveCount(4)
-  await documentTab(page, 'Totals').focus()
+  // Multi-orientation splits and Move to Next Group survive a relaunch, legacy floating groups fold into the grid on
+  // load without error, and Join All Editor Groups collapses them into one group.
+  await tabMenuItem('Month end', 'Split Down')
+  await tabMenuItem('SQLQuery4.sql', 'Split Right')
+  await documentTab(page, 'Welcome').focus()
   await page.keyboard.press('Control+Alt+ArrowRight')
-  await expect(page.getByText('All open queries float', { exact: true })).toBeVisible()
-  await expect(floatingEditorGroups(page)).toHaveCount(4)
-  await quit('keeping the floating groups')
-  const floating = JSON.parse(await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8')).groups
-  expect(floating.root.children).toEqual([])
-  expect(floating.floating.map(group => group.root.views.length).sort()).toEqual([1, 1, 1, 2])
+  await expect(editorGroups(page)).toHaveCount(4)
+  await quit('keeping the multi-split groups')
+  const splitGroups = JSON.parse(await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8')).groups
+  expect(splitGroups.floating).toBeUndefined()
+  const leafCounts = node => node.type === 'leaf' ? [node.views.length] : node.children.flatMap(leafCounts)
+  expect(leafCounts(splitGroups.root).sort()).toEqual([1, 1, 1, 2])
   await launch([])
-  await expect(floatingEditorGroups(page)).toHaveCount(4)
-  await expect(page.getByText('All open queries float', { exact: true })).toBeVisible()
+  await expect(editorGroups(page)).toHaveCount(4)
   await expect(page.getByText('The editor groups could not be restored', { exact: false })).toHaveCount(0)
   expect((await tabNames()).sort()).toEqual(['Month end', 'Orders report', 'SQLQuery4.sql', 'Totals', 'Welcome'])
-  // Join All Editor Groups docks every query in the restored grid's empty group, leaving no other group behind.
+  await quit('preparing legacy floating groups migration check')
+  const legacyPath = join(profile, 'WorkbenchSession', 'session.json')
+  const legacySession = JSON.parse(await readFile(legacyPath, 'utf8'))
+  legacySession.groups = {
+    root: { type: 'branch', children: [] },
+    orientation: 'HORIZONTAL',
+    width: 800,
+    height: 500,
+    floating: [
+      { root: { type: 'leaf', views: [0], active: 0 }, position: { left: 20, top: 20, width: 320, height: 220 } },
+      { root: { type: 'leaf', views: [1, 2, 3, 4], active: 4 }, position: { left: 80, top: 60, width: 360, height: 240 } }
+    ],
+    activeGroup: 1
+  }
+  await writeFile(legacyPath, JSON.stringify(legacySession))
+  await launch([])
+  await expect(editorGroups(page)).toHaveCount(2)
+  await expect(page.locator('.dv-floating-titlebar')).toHaveCount(0)
+  await expect(page.getByText('The editor groups could not be restored', { exact: false })).toHaveCount(0)
+  expect(await groupNames(0)).toEqual(['Totals'])
+  expect((await groupNames(1)).sort()).toEqual(['Month end', 'Orders report', 'SQLQuery4.sql', 'Welcome'])
   await page.keyboard.press('F1')
   await quickInputBox(page).fill('>Join All Editor Groups')
   await expect(quickInputRows(page).filter({ hasText: 'Join All Editor Groups' })).toBeVisible()
   await quickInputBox(page).press('Enter')
-  await expect(floatingEditorGroups(page)).toHaveCount(0)
   await expect(editorGroups(page)).toHaveCount(1)
-  await expect(page.getByText('All open queries float', { exact: true })).toHaveCount(0)
   expect((await tabNames())[0]).toBe('Totals')
   await resizeContent(application, page, 1024, 960)
   if (await tabShelfRows(editorGroups(page).first()) === '1') await tabMenuItem('Welcome', 'Increase Tab Stack Height')
   await expect.poll(() => tabShelfRows(editorGroups(page).first())).toBe('2')
-  console.log('Hot exit checks: every query floating survives a relaunch, and joining them leaves no empty group.')
+  console.log('Hot exit checks: multi-split editor groups and legacy floating groups survive or fold on relaunch, and joining them leaves one group.')
   // A canceled reload leaves the page intact. With startup restore On, an accepted reload reopens all eligible tabs.
   await selectOpenDocument(page, 'Orders report')
   await pinDocumentButton(page, 'Orders report').click()
+  await expect(pinDocumentButton(page, 'Orders report', true)).toBeVisible()
   await page.evaluate(() => window.__variaRecovery.flush())
   const reload = async () => {
     await page.keyboard.press('F1')

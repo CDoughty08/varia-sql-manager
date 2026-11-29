@@ -4,17 +4,15 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import type { DocumentService } from './documents'
 
-/** One editor group: its documents in tab order, the one it shows, and whether it floats. */
-export interface EditorGroupInfo { readonly id: string; readonly documents: readonly string[]; readonly active?: string; readonly floating: boolean }
-/** The editor groups in order (the grid's, then the floating ones), and the active one; '' while there is none. */
+/** One editor group: its documents in tab order, and the one it shows. */
+export interface EditorGroupInfo { readonly id: string; readonly documents: readonly string[]; readonly active?: string }
+/** The editor groups in order, and the active one; '' while there is none. */
 export interface EditorGroupSnapshot { readonly groups: readonly EditorGroupInfo[]; readonly activeGroup: string }
 export type SplitDirection = 'right' | 'down'
-/** Where a document goes: into a group (at a tab's place), into a new group beside one, or floating, or back into the grid. */
+/** Where a document goes: into a group (at a tab's place), or into a new group beside one. */
 export type EditorMove =
   | { readonly group: string; readonly index?: number }
   | { readonly split: SplitDirection | 'left' | 'up'; readonly beside: string }
-  | { readonly float: true }
-  | { readonly dock: true }
 
 /** What the editor area (EditorArea's Dockview) does for the service; it publishes its groups with `publish`. */
 export interface EditorGroupHost {
@@ -73,7 +71,7 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
     const snapshot = this.getSnapshot()
     if (snapshot.groups.length || this.host) return snapshot
     const { documents, activeId } = this.documents.getSnapshot()
-    return documents.length ? { groups: [{ id: 'g1', documents: documents.map(document => document.id), active: activeId || undefined, floating: false }], activeGroup: 'g1' } : snapshot
+    return documents.length ? { groups: [{ id: 'g1', documents: documents.map(document => document.id), active: activeId || undefined }], activeGroup: 'g1' } : snapshot
   }
   groupOf(id: string): EditorGroupInfo | undefined { return groupOf(this.view(), id) }
   get count(): number { return this.view().groups.length }
@@ -165,16 +163,6 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
   focusedDocument(): string | undefined { return this.host?.focusedDocument() }
   /** Query cycling that began in a tab keeps focus in the selected tab's strip. */
   focusTab(id: string): void { if (this.documents.get(id)) this.host?.focusTab(id) }
-  isFloating(id: string): boolean { return !!this.groupOf(id)?.floating }
-  /**
-   * Whether Float Editor can move the document into a floating group: it is docked, the grid keeps another document (a
-   * floating query over an empty editor area would sit on "No open queries"), and the cap allows one more group.
-   */
-  canFloat(id: string): boolean {
-    const view = this.view(), group = groupOf(view, id)
-    if (!this.host || !group || group.floating || this.count >= editorGroupLimits.groups) return false
-    return group.documents.length > 1 || view.groups.some(other => other !== group && !other.floating && other.documents.length > 0)
-  }
   /**
    * The document that shows when `closing`, the active one, closes: the next tab in its own group (the one before at the
    * strip's end), as VS Code does; undefined when it is its group's only document, so DocumentService's order decides.
@@ -184,10 +172,6 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
     if (!this.host || index < 0 || documents.length < 2) return undefined
     return documents[index + 1] ?? documents[index - 1]
   }
-  /** Float Editor: the document moves into a floating group of its own over the editor area. */
-  float(id: string): void { if (this.canFloat(id)) this.host!.move(id, { float: true }) }
-  /** Dock Editor: a floating document goes back into the grid. */
-  dock(id: string): void { if (this.host && this.isFloating(id)) this.host.move(id, { dock: true }) }
   /** Join All Editor Groups. */
   join(): void { if (this.host && this.count > 1) this.host.join() }
 
@@ -202,8 +186,7 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
       if (node.tabRows && (node.tabRows.pinned !== 1 || node.tabRows.unpinned !== 1)) hasRows = true
     }
     visit(layout.root)
-    for (const floating of layout.floating ?? []) visit(floating.root)
-    return groups > 1 || hasRows || layout.floating?.length ? layout : undefined
+    return groups > 1 || hasRows ? layout : undefined
   }
   /** Arranges the reopened documents as hot exit kept them, now or once the editor area is there. */
   restore(layout: EditorGroupsLayout, id: (place: number) => string | undefined): void {
@@ -214,7 +197,7 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
 }
 
 function sameGroup(a: EditorGroupInfo, b: EditorGroupInfo): boolean {
-  return a.id === b.id && a.active === b.active && a.floating === b.floating && a.documents.length === b.documents.length && a.documents.every((id, index) => id === b.documents[index])
+  return a.id === b.id && a.active === b.active && a.documents.length === b.documents.length && a.documents.every((id, index) => id === b.documents[index])
 }
 
 function normalizedTabRows(rows: EditorTabRows): EditorTabRows {

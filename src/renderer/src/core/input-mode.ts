@@ -1,4 +1,4 @@
-// INS/OVR. Monaco 0.57 types over text in overtype mode, but its mode has no public setter and no command, so this is
+// INS/OVR. Monaco 0.58 types over text in overtype mode, but its mode has no public setter and no command, so this is
 // the one file that reaches into Monaco's InputMode. Every editor shares the mode, as Visual Studio's Insert key does.
 import { InputMode } from 'monaco-editor/editor/common/inputMode.js'
 import { SnapshotStore } from './store'

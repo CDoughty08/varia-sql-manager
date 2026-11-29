@@ -1,7 +1,7 @@
 # Editor groups
 
 The query editor panel holds the open documents in editor groups, as VS Code does: each group has its own tab strip and
-Monaco editor, and groups split side by side, stack, or float over the editor area.
+Monaco editor, and groups split side by side or stack inside the editor area.
 
 ## In the editor
 
@@ -25,7 +25,7 @@ Monaco editor, and groups split side by side, stack, or float over the editor ar
 - **Documents without query output.** Activity Monitor, Properties, Table Designer, New Database, the SSIS pages and
   values opened from the results have no query output, so while one is active the Results, Messages and Execution plan
   panels docked below the editor hide and it fills the area. They come back at their size when a query is active.
-  While a query shows in another editor group the panels stay. Output panels you moved elsewhere, floated or put in their
+  While a query shows in another editor group the panels stay. Output panels you moved elsewhere or put in their
   own window stay where they are, as do panels with another panel docked below or beside them. **Window › Results** or
   **Toggle Results Pane** (Ctrl+R) shows the docked panels over such documents until a query is active again.
 - **Status bar.** Click **Ln/Col** to go to a line, or **INS/OVR** to switch between insert and overtype mode.
@@ -49,8 +49,8 @@ Monaco editor, and groups split side by side, stack, or float over the editor ar
   the shown document even when a closing menu put focus on another tab.
 - **One view per document.** A document is in exactly one group; Split Editor moves it into a new group, so its group
   must keep another tab. Two views of one model are not supported.
-- **Order.** `DocumentService` lists open documents and the active one, ordered by the grid's groups, then floating ones,
-  each in tab order. Ctrl+Tab, hot exit and AutoRecover keep that order.
+- **Order.** `DocumentService` lists open documents and the active one, ordered by the grid's groups, each in tab order.
+  Ctrl+Tab, hot exit and AutoRecover keep that order.
 - **Service.** `EditorGroupService` (`src/renderer/src/services/editor-groups.ts`) publishes the groups
   (`EditorGroupSnapshot`) and carries commands' moves to the editor area, the source of truth. Without an editor area
   (unit tests) the documents form one group.
@@ -69,9 +69,10 @@ Monaco editor, and groups split side by side, stack, or float over the editor ar
 ## Moving documents
 
 Drag a tab along a strip to reorder, onto another strip to move, onto the docking compass (the workspace's SSMS-style
-guides over the group under the pointer) to tab into that group or split it. Shift+click acts as a plain click: Dockview's
-own Shift-press float is turned off, and a Shift-drag is an ordinary drag. The drag stays inside
-the window. While a workspace panel is dragged, the editor area ignores the pointer so the workspace's guides answer.
+guides over the group under the pointer) to tab into that group or split it. In-window floating is disabled: Shift+click
+acts as a plain click, a Shift-drag is an ordinary drag, and drags stay inside the window (releasing away from the
+guides leaves the tab in its group). While a workspace panel is dragged, the editor area ignores the pointer so the
+workspace's guides answer.
 
 Commands (`src/shared/commands/catalog.ts`; Ctrl+1–9 pick query tabs as a browser's do, Go to Query 1 to 8 and Go to
 Last Query, or results while focus is in the results pane):
@@ -85,7 +86,6 @@ Last Query, or results while focus is in the results pane):
 | Focus Next Editor Group | Ctrl+K Ctrl+Right | Cmd+K Cmd+Right | palette |
 | Focus Previous Editor Group | Ctrl+K Ctrl+Left | Cmd+K Cmd+Left | palette |
 | Join All Editor Groups | | | Window menu |
-| Float Editor / Dock Editor | | | tab menu |
 
 - Move Left and Move Right (Ctrl+Shift+PageUp/PageDown) move a tab within its strip. Move Editor into Next Group past the
   last group opens a new group on the right. Split Editor needs another tab in the group; the palette's greyed row says
@@ -115,19 +115,11 @@ Last Query, or results while focus is in the results pane):
   omitting a query larger than the budget. Value and custom tabs are excluded; the history ends when the workbench window
   closes.
 
-## Floating and popouts
+## Popouts
 
-- Float Editor puts a document in a floating group over the editor area (inside the main window) with its own strip and
-  editor; Dock Editor puts it back. Float Editor never floats the only docked document, but dragging the grid's last tab
-  onto a floating group, or releasing it away from the guides (Float While Dragging too), leaves every document floating;
-  the grid then keeps an empty group saying the open queries float, with Dock query, until another grid group shows a
-  document or no document is left. At the 16-group cap there is no room for that group, so a floating group docks
-  instead, with a warning. Hot exit keeps such a layout as an empty grid plus its floating groups.
-- A floating group moves by its title bar. A Shift-press inside a floated document (a query's text, a document's grid or
-  plan) is that document's own, as when docked, so Shift+click extends a selection there instead of moving the float.
 - Documents do not pop out into OS windows: Monaco binds its DOM, focus, IME, clipboard and workers to the window that
   created it (docs/popout-windows.md, *Limits*). The tab menu has no Move to New Window, and dragging a tab out of the
-  window floats it instead.
+  window leaves it in its group.
 
 ## Persistence
 
@@ -139,6 +131,16 @@ Last Query, or results while focus is in the results pane):
 - Each group's requested pinned and unpinned stack heights are saved, including a single group with nondefault heights. A
   wider group or fewer tabs may use fewer rows without discarding the preference. An ordinary single group is not kept:
   document order already describes it.
-- Workspace layouts (`workspace-layouts.json`) arrange the workspace's panels; the editor groups live inside the "Query
-  editor" panel and need no migration.
+- **Legacy session migration.** `editorGroupsLayoutSchema` (`src/shared/editor-groups.ts`) still accepts optional legacy
+  `floating` groups in pre-upgrade `session.json` files without quarantining them. On load, `remapEditorGroups` and
+  `restoreEditorGroups` fold kept floating leaves and split branches into `root.children` after the grid's groups
+  (preserving tab order, `tabRows` and `activeGroup`, stripping the floating box root `size`, splicing branch children
+  when split orientation matches the grid root, unwrapping single-branch roots and populating finite positive node
+  sizes), and omit `floating` on save.
+- Workspace layouts (`workspace-layouts.json` and exported layout files, `src/shared/layouts.ts`) arrange the
+  workspace's panels; the editor groups live inside the "Query editor" panel. `parseWorkspaceLayout` (and
+  `migrateLayoutV1` for version 1 layouts) still accepts optional legacy `floatingGroups` without quarantining the file,
+  folds single or split floating panel groups into `grid.root.data` (splicing matching-orientation splits, unwrapping
+  single-branch roots, preserving group IDs and `activeGroup` and populating finite positive node sizes), and omits
+  `floatingGroups` from normalized output.
 - Custom documents are not kept by hot exit, so their places in the groups are not either.

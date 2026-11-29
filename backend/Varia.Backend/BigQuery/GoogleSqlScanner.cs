@@ -3,6 +3,10 @@ namespace Varia.Backend.BigQuery;
 /// <summary>A GoogleSQL statement that cannot execute inside a coordinated BigQuery multi-statement transaction.</summary>
 internal sealed record BigQueryTransactionBlocker(int Line, string Keyword, string Message);
 
+/// <summary>Outcome of checking a GoogleSQL script against the Cross-Engine read-only allowlist
+/// (<c>DECLARE* + single (SELECT | WITH ... SELECT)</c>).</summary>
+internal sealed record BigQueryReadOnlyInspection(bool Allowed, bool HasDeclarePrefix, int Line, string Message);
+
 /// <summary>A top-level GoogleSQL statement's span (in the submitted SQL text), its 1-based start line, start column and
 /// end line in the submitted SQL text (matching BigQuery's <c>statistics.scriptStatistics.stackFrames</c>), its 1-based
 /// editor line, its result-set class and the label Messages names it by.</summary>
@@ -110,48 +114,869 @@ internal static class GoogleSqlScanner
     /// changed no object, so the index marks nothing for it.</summary>
     public static bool MayChangeObjects(string sql) => Tokens(sql).Any(token => token.Kind == Kind.Word && ObjectWords.Contains(sql.Substring(token.Start, token.Length)));
 
-    /// <summary>Whether <paramref name="sql"/> is a single read-only <c>SELECT</c> or <c>WITH ... SELECT</c> statement
-    /// (allowing parenthesized queries and trailing semicolons, rejecting multi-statement scripts and non-SELECT/WITH statements).</summary>
+    /// <summary>Whether <paramref name="sql"/> is a read-only <c>DECLARE* + single (SELECT | WITH ... SELECT)</c> script
+    /// (allowing parenthesized queries and a single optional trailing semicolon, rejecting empty statements, multi-SELECT
+    /// scripts, and non-SELECT/WITH statements).</summary>
     public static bool IsReadOnlySelect(string sql) => InspectReadOnlySelect(sql).Allowed;
 
-    /// <summary>Checks <paramref name="sql"/> against the Cross-Engine single-statement SELECT/WITH allowlist and returns
-    /// the 1-based line and reason of the first violation, if any.</summary>
-    internal static (bool Allowed, int Line, string Message) InspectReadOnlySelect(string sql)
+    /// <summary>Whether <paramref name="sql"/> contains a top-level <c>DECLARE</c> statement (including inside
+    /// leading <c>BEGIN ... END</c> blocks or labeled blocks, used for windowed script-child rerun notices and hints).</summary>
+    public static bool HasTopLevelDeclare(string sql)
     {
-        var tokens = Tokens(sql);
-        var statements = SplitStatements(tokens);
-        if (statements.Count == 0)
-            return (false, 1, "Cross-Engine BigQuery requires a single SELECT or WITH statement.");
-        var firstStmt = statements[0];
-        var firstIdx = 0;
-        while (firstIdx < firstStmt.Count && firstStmt[firstIdx].Kind == Kind.Open) firstIdx++;
-        if (firstIdx >= firstStmt.Count)
+        foreach (var stmt in SplitStatements(Tokens(sql)))
         {
-            var openTok = firstStmt[0];
-            return (false, LineOf(sql, openTok.Start), "Only a single SELECT or WITH statement is allowed in Cross-Engine BigQuery mode.");
-        }
-        var first = firstStmt[firstIdx];
-        if (first.Kind != Kind.Word || !(Is(sql, first, "SELECT") || Is(sql, first, "WITH")))
-        {
-            var kw = first.Kind == Kind.Word ? sql.Substring(first.Start, first.Length).ToUpperInvariant() : sql.Substring(first.Start, first.Length);
-            return (false, LineOf(sql, first.Start), $"Only a single SELECT or WITH statement is allowed in Cross-Engine BigQuery mode (found {kw}).");
-        }
-        if (Is(sql, first, "WITH"))
-        {
-            var (verb, verbIndex) = ResolveWithMain(sql, firstStmt, firstIdx);
-            if (!string.Equals(verb, "SELECT", StringComparison.OrdinalIgnoreCase))
+            var idx = 0;
+            while (idx < stmt.Count)
             {
-                var targetTok = verbIndex >= 0 && verbIndex < firstStmt.Count ? firstStmt[verbIndex] : first;
-                return (false, LineOf(sql, targetTok.Start), $"Only a single SELECT or WITH ... SELECT statement is allowed in Cross-Engine BigQuery mode (found {verb}).");
+                if (idx + 1 < stmt.Count && IsLabelToken(sql, stmt[idx]) && IsChar(sql, stmt[idx + 1], ':'))
+                {
+                    idx += 2;
+                    continue;
+                }
+                if (stmt[idx].Kind == Kind.Word && Is(sql, stmt[idx], "BEGIN"))
+                {
+                    var hasNext = idx + 1 < stmt.Count;
+                    var nextIsTx = hasNext && stmt[idx + 1].Kind == Kind.Word
+                        && (Is(sql, stmt[idx + 1], "TRANSACTION") || Is(sql, stmt[idx + 1], "TRAN"))
+                        && !(idx + 2 < stmt.Count && IsChar(sql, stmt[idx + 2], ':'));
+                    if (hasNext && !nextIsTx)
+                    {
+                        idx++;
+                        continue;
+                    }
+                }
+                break;
+            }
+            if (idx < stmt.Count && stmt[idx].Kind == Kind.Word && Is(sql, stmt[idx], "DECLARE"))
+                return true;
+        }
+        return false;
+    }
+
+    enum StrictKind : byte
+    {
+        Word,
+        QuotedIdentifier,
+        String,
+        Number,
+        Parameter,
+        SystemVariable,
+        OpenParen,
+        CloseParen,
+        OpenBracket,
+        CloseBracket,
+        Semicolon,
+        Other
+    }
+
+    readonly record struct StrictToken(StrictKind Kind, int Depth, int Start, int Length);
+
+    const int MaxGoogleSqlTypeDepth = 16;
+
+    static readonly HashSet<string> PlainScalarTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "BOOL", "BOOLEAN", "INT64", "INT", "SMALLINT", "INTEGER", "BIGINT", "TINYINT", "BYTEINT",
+        "FLOAT64", "DATE", "DATETIME", "TIME", "TIMESTAMP", "INTERVAL", "GEOGRAPHY", "JSON"
+    };
+
+    static readonly HashSet<string> DeclareContextualStarters = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "DECLARE", "INSERT", "UPDATE", "DELETE", "ALTER", "DROP", "UNDROP", "TRUNCATE",
+        "CALL", "EXECUTE", "EXPORT", "LOAD", "GRANT", "REVOKE", "COMMIT", "ROLLBACK",
+        "BEGIN", "ASSERT", "RAISE", "WHILE", "LOOP", "REPEAT", "RETURN", "LEAVE", "ITERATE"
+    };
+
+    static readonly HashSet<string> DeclareContinuingKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "DEFAULT", "AND", "OR", "NOT", "IS", "IN", "LIKE", "ESCAPE", "BETWEEN",
+        "CASE", "WHEN", "THEN", "ELSE", "AS", "INTERVAL", "CAST", "SAFE_CAST", "EXTRACT",
+        "DATE", "DATETIME", "TIME", "TIMESTAMP", "NUMERIC", "BIGNUMERIC", "JSON", "RANGE", "STRUCT", "ARRAY"
+    };
+
+    /// <summary>Checks <paramref name="sql"/> against the Cross-Engine read-only allowlist
+    /// (<c>DECLARE* + single (SELECT | WITH ... SELECT)</c>) using strict fail-closed lexing and returns
+    /// whether it is allowed, whether it starts with <c>DECLARE</c>, and the 1-based line and reason of the first violation.</summary>
+    internal static BigQueryReadOnlyInspection InspectReadOnlySelect(string sql)
+    {
+        if (!TryTokenizeStrict(sql, out var tokens, out var lexLine, out var lexMessage))
+            return new(false, false, lexLine, lexMessage);
+
+        if (tokens.Count == 0)
+            return new(false, false, 1, "Cross-Engine BigQuery requires a single SELECT or WITH statement.");
+
+        // Split on top-level semicolons while forbidding empty statements anywhere except a single optional trailing ';'.
+        var statements = new List<List<StrictToken>>();
+        var current = new List<StrictToken>();
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var tok = tokens[i];
+            if (tok.Kind == StrictKind.Semicolon)
+            {
+                if (current.Count == 0)
+                    return new(false, false, LineOf(sql, tok.Start), "Cross-Engine BigQuery does not allow empty statements or extra semicolons.");
+                statements.Add(current);
+                current = [];
+            }
+            else
+            {
+                current.Add(tok);
             }
         }
-        if (statements.Count > 1)
+        if (current.Count > 0) statements.Add(current);
+
+        // Count and validate leading bare DECLARE statements.
+        var declareCount = 0;
+        while (declareCount < statements.Count
+            && statements[declareCount][0].Kind == StrictKind.Word
+            && IsStrict(sql, statements[declareCount][0], "DECLARE"))
         {
-            var extra = statements[1][0];
-            return (false, LineOf(sql, extra.Start), "Cross-Engine BigQuery supports a single SELECT or WITH statement only.");
+            declareCount++;
         }
-        return (true, 1, "");
+
+        var hasDeclarePrefix = declareCount > 0;
+        if (hasDeclarePrefix && declareCount == statements.Count)
+        {
+            // Validate the DECLARE statements first if malformed, otherwise report the missing SELECT.
+            for (var i = 0; i < declareCount; i++)
+            {
+                if (!ValidateDeclareStatement(sql, statements[i], out var errLine, out var errMsg))
+                    return new(false, true, errLine, errMsg);
+            }
+            return new(false, true, LineOf(sql, statements[0][0].Start),
+                "Cross-Engine BigQuery requires a SELECT or WITH statement after DECLARE.");
+        }
+
+        for (var i = 0; i < declareCount; i++)
+        {
+            if (!ValidateDeclareStatement(sql, statements[i], out var errLine, out var errMsg))
+                return new(false, true, errLine, errMsg);
+        }
+
+        // Validate the single SELECT / WITH ... SELECT statement following optional DECLAREs.
+        var selectStmt = statements[declareCount];
+        if (!ValidateReadOnlySelectStatement(sql, selectStmt, out var selectErrLine, out var selectErrMsg))
+            return new(false, hasDeclarePrefix, selectErrLine, selectErrMsg);
+
+        if (declareCount + 1 < statements.Count)
+        {
+            var extra = statements[declareCount + 1][0];
+            return new(false, hasDeclarePrefix, LineOf(sql, extra.Start),
+                "Cross-Engine BigQuery supports a single SELECT or WITH statement only.");
+        }
+
+        return new(true, hasDeclarePrefix, 1, "");
     }
+
+    static bool ValidateReadOnlySelectStatement(string sql, List<StrictToken> stmt, out int errorLine, out string errorMessage)
+    {
+        var firstIdx = 0;
+        while (firstIdx < stmt.Count && stmt[firstIdx].Kind == StrictKind.OpenParen) firstIdx++;
+        if (firstIdx >= stmt.Count)
+        {
+            errorLine = LineOf(sql, stmt[0].Start);
+            errorMessage = "Only a single SELECT or WITH statement is allowed in Cross-Engine BigQuery mode.";
+            return false;
+        }
+        var first = stmt[firstIdx];
+        if (first.Kind != StrictKind.Word || !(IsStrict(sql, first, "SELECT") || IsStrict(sql, first, "WITH")))
+        {
+            var kw = first.Kind == StrictKind.Word ? sql.Substring(first.Start, first.Length).ToUpperInvariant() : sql.Substring(first.Start, first.Length);
+            errorLine = LineOf(sql, first.Start);
+            errorMessage = $"Only a single SELECT or WITH statement is allowed in Cross-Engine BigQuery mode (found {kw}).";
+            return false;
+        }
+        if (IsStrict(sql, first, "WITH"))
+        {
+            var (verb, verbIndex) = ResolveWithMainStrict(sql, stmt, firstIdx);
+            if (!string.Equals(verb, "SELECT", StringComparison.OrdinalIgnoreCase))
+            {
+                var targetTok = verbIndex >= 0 && verbIndex < stmt.Count ? stmt[verbIndex] : first;
+                errorLine = LineOf(sql, targetTok.Start);
+                errorMessage = $"Only a single SELECT or WITH ... SELECT statement is allowed in Cross-Engine BigQuery mode (found {verb}).";
+                return false;
+            }
+        }
+        errorLine = 1;
+        errorMessage = "";
+        return true;
+    }
+
+    static bool ValidateDeclareStatement(string sql, List<StrictToken> stmt, out int errorLine, out string errorMessage)
+    {
+        var len = stmt.Count;
+        var pos = 1;
+        if (pos >= len)
+        {
+            errorLine = LineOf(sql, stmt[0].Start);
+            errorMessage = "DECLARE statement is missing a variable name.";
+            return false;
+        }
+
+        // 1. Variable name list: ident [, ident ...]
+        while (true)
+        {
+            if (pos >= len)
+            {
+                errorLine = LineOf(sql, stmt[^1].Start);
+                errorMessage = "DECLARE statement is missing a variable name after ','.";
+                return false;
+            }
+            var nameTok = stmt[pos];
+            var validName = nameTok.Kind == StrictKind.QuotedIdentifier
+                || (nameTok.Kind == StrictKind.Word && !IsStrict(sql, nameTok, "DEFAULT"));
+            if (!validName)
+            {
+                errorLine = LineOf(sql, nameTok.Start);
+                errorMessage = "Invalid variable name in DECLARE statement.";
+                return false;
+            }
+            if (pos + 1 < len && IsStrictChar(sql, stmt[pos + 1], ':'))
+            {
+                errorLine = LineOf(sql, stmt[pos + 1].Start);
+                errorMessage = "Labels are not allowed in Cross-Engine BigQuery DECLARE statements.";
+                return false;
+            }
+            pos++;
+            if (pos < len && IsStrictChar(sql, stmt[pos], ','))
+            {
+                pos++;
+                continue;
+            }
+            break;
+        }
+
+        if (pos >= len)
+        {
+            errorLine = LineOf(sql, stmt[^1].Start);
+            errorMessage = "DECLARE statement requires a type or DEFAULT expression.";
+            return false;
+        }
+
+        // 2. Optional <type> clause when current token is not DEFAULT.
+        if (!(stmt[pos].Kind == StrictKind.Word && IsStrict(sql, stmt[pos], "DEFAULT")))
+        {
+            if (!TryParseGoogleSqlType(sql, stmt, ref pos, depth: 0, out var typeErrTok, out var typeErrMsg))
+            {
+                errorLine = LineOf(sql, typeErrTok.Start);
+                errorMessage = typeErrMsg;
+                return false;
+            }
+            // Strict terminator after <type>: must either end or have DEFAULT next.
+            if (pos < len && !(stmt[pos].Kind == StrictKind.Word && IsStrict(sql, stmt[pos], "DEFAULT")))
+            {
+                errorLine = LineOf(sql, stmt[pos].Start);
+                errorMessage = "Unexpected token after type in DECLARE statement; expected DEFAULT or ';'.";
+                return false;
+            }
+        }
+
+        // 3. Optional DEFAULT <expr> clause.
+        if (pos == len)
+        {
+            errorLine = 1;
+            errorMessage = "";
+            return true;
+        }
+
+        // Consume DEFAULT keyword.
+        pos++;
+        if (pos >= len)
+        {
+            errorLine = LineOf(sql, stmt[^1].Start);
+            errorMessage = "DECLARE DEFAULT clause is missing an expression.";
+            return false;
+        }
+
+        for (var i = pos; i < len; i++)
+        {
+            var tok = stmt[i];
+            if (tok.Depth != 0 || tok.Kind != StrictKind.Word) continue;
+            if (IsStrictQualifiedWord(sql, stmt, i)) continue;
+
+            var upper = sql.Substring(tok.Start, tok.Length).ToUpperInvariant();
+            if (upper is "CREATE" or "MERGE" or "SET")
+            {
+                errorLine = LineOf(sql, tok.Start);
+                errorMessage = $"{upper} is not allowed in a Cross-Engine BigQuery DECLARE DEFAULT expression.";
+                return false;
+            }
+            if (upper == "IF" && !(i + 1 < len && stmt[i + 1].Kind == StrictKind.OpenParen))
+            {
+                errorLine = LineOf(sql, tok.Start);
+                errorMessage = "IF statement is not allowed in a Cross-Engine BigQuery DECLARE DEFAULT expression.";
+                return false;
+            }
+            if (DeclareContextualStarters.Contains(upper))
+            {
+                if (i + 1 < len && stmt[i + 1].Kind == StrictKind.Word
+                    && IsUnambiguousStatementPair(upper, sql.Substring(stmt[i + 1].Start, stmt[i + 1].Length).ToUpperInvariant()))
+                {
+                    errorLine = LineOf(sql, tok.Start);
+                    errorMessage = $"{upper} {sql.Substring(stmt[i + 1].Start, stmt[i + 1].Length).ToUpperInvariant()} is not allowed in a Cross-Engine BigQuery DECLARE DEFAULT expression.";
+                    return false;
+                }
+                var followedByParen = i + 1 < len && stmt[i + 1].Kind == StrictKind.OpenParen;
+                if (!followedByParen && IsPostOperandPrev(sql, stmt, i - 1))
+                {
+                    errorLine = LineOf(sql, tok.Start);
+                    errorMessage = $"Unexpected statement keyword {upper} in a Cross-Engine BigQuery DECLARE DEFAULT expression.";
+                    return false;
+                }
+            }
+        }
+
+        errorLine = 1;
+        errorMessage = "";
+        return true;
+    }
+
+    static bool IsUnambiguousStatementPair(string firstUpper, string secondUpper) => (firstUpper, secondUpper) switch
+    {
+        ("INSERT", "INTO") => true,
+        ("DELETE", "FROM") => true,
+        ("EXECUTE", "IMMEDIATE") => true,
+        ("EXPORT", "DATA" or "MODEL" or "TABLE") => true,
+        ("LOAD", "DATA") => true,
+        ("DROP", "TABLE" or "VIEW" or "SCHEMA" or "FUNCTION" or "PROCEDURE" or "MODEL" or "SNAPSHOT" or "MATERIALIZED" or "EXTERNAL" or "ROW" or "SEARCH" or "VECTOR" or "INDEX" or "RESERVATION" or "CAPACITY" or "ASSIGNMENT" or "ALL") => true,
+        ("ALTER", "TABLE" or "SCHEMA" or "VIEW" or "MODEL" or "MATERIALIZED" or "PROJECT" or "ORGANIZATION" or "RESERVATION" or "BI_CAPACITY" or "ALL") => true,
+        ("UNDROP", "SCHEMA" or "TABLE") => true,
+        ("TRUNCATE", "TABLE") => true,
+        ("BEGIN" or "COMMIT" or "ROLLBACK", "TRANSACTION") => true,
+        _ => false
+    };
+
+    static bool IsPostOperandPrev(string sql, List<StrictToken> stmt, int prevIndex)
+    {
+        var prev = stmt[prevIndex];
+        if (prev.Kind is StrictKind.Number or StrictKind.String or StrictKind.QuotedIdentifier
+            or StrictKind.Parameter or StrictKind.SystemVariable or StrictKind.CloseParen or StrictKind.CloseBracket)
+            return true;
+        if (prev.Kind == StrictKind.Word)
+        {
+            if (IsStrictQualifiedWord(sql, stmt, prevIndex)) return true;
+            if (IsStrict(sql, prev, "FROM") && prevIndex > 0
+                && stmt[prevIndex - 1].Kind == StrictKind.Word
+                && !IsStrictQualifiedWord(sql, stmt, prevIndex - 1)
+                && IsStrict(sql, stmt[prevIndex - 1], "DISTINCT"))
+                return false;
+            return !DeclareContinuingKeywords.Contains(sql.Substring(prev.Start, prev.Length));
+        }
+        return false;
+    }
+
+    static bool TryParseGoogleSqlType(string sql, List<StrictToken> stmt, ref int pos, int depth, out StrictToken errTok, out string errMsg)
+    {
+        if (depth > MaxGoogleSqlTypeDepth)
+        {
+            errTok = stmt[Math.Min(pos, stmt.Count - 1)];
+            errMsg = "Type nesting depth in DECLARE exceeds the supported limit.";
+            return false;
+        }
+        if (pos >= stmt.Count || stmt[pos].Kind != StrictKind.Word)
+        {
+            errTok = stmt[Math.Min(pos, stmt.Count - 1)];
+            errMsg = "Expected a GoogleSQL type name in DECLARE statement.";
+            return false;
+        }
+
+        var typeTok = stmt[pos++];
+        var typeName = sql.Substring(typeTok.Start, typeTok.Length).ToUpperInvariant();
+
+        if (PlainScalarTypes.Contains(typeName))
+        {
+            errTok = default;
+            errMsg = "";
+            return true;
+        }
+
+        if (typeName is "STRING" or "BYTES")
+        {
+            if (pos < stmt.Count && stmt[pos].Kind == StrictKind.OpenParen)
+            {
+                pos++;
+                if (pos >= stmt.Count || !IsPositiveInt(sql, stmt[pos]))
+                {
+                    errTok = stmt[Math.Min(pos, stmt.Count - 1)];
+                    errMsg = $"Expected a positive integer length for {typeName}(n) in DECLARE statement.";
+                    return false;
+                }
+                pos++;
+                if (pos >= stmt.Count || stmt[pos].Kind != StrictKind.CloseParen)
+                {
+                    errTok = stmt[Math.Min(pos, stmt.Count - 1)];
+                    errMsg = $"Expected ')' after {typeName}(n) length in DECLARE statement.";
+                    return false;
+                }
+                pos++;
+            }
+            if (typeName == "STRING" && pos < stmt.Count && stmt[pos].Kind == StrictKind.Word && IsStrict(sql, stmt[pos], "COLLATE"))
+            {
+                pos++;
+                if (pos >= stmt.Count || stmt[pos].Kind != StrictKind.String)
+                {
+                    errTok = stmt[Math.Min(pos, stmt.Count - 1)];
+                    errMsg = "Expected a collation string literal after COLLATE in DECLARE statement.";
+                    return false;
+                }
+                pos++;
+            }
+            errTok = default;
+            errMsg = "";
+            return true;
+        }
+
+        if (typeName is "NUMERIC" or "DECIMAL" or "BIGNUMERIC" or "BIGDECIMAL")
+        {
+            if (pos < stmt.Count && stmt[pos].Kind == StrictKind.OpenParen)
+            {
+                pos++;
+                if (pos >= stmt.Count || !IsPositiveInt(sql, stmt[pos]))
+                {
+                    errTok = stmt[Math.Min(pos, stmt.Count - 1)];
+                    errMsg = $"Expected a positive integer precision for {typeName} in DECLARE statement.";
+                    return false;
+                }
+                pos++;
+                if (pos < stmt.Count && IsStrictChar(sql, stmt[pos], ','))
+                {
+                    pos++;
+                    if (pos >= stmt.Count || !IsNonNegativeInt(sql, stmt[pos]))
+                    {
+                        errTok = stmt[Math.Min(pos, stmt.Count - 1)];
+                        errMsg = $"Expected a non-negative integer scale for {typeName} in DECLARE statement.";
+                        return false;
+                    }
+                    pos++;
+                }
+                if (pos >= stmt.Count || stmt[pos].Kind != StrictKind.CloseParen)
+                {
+                    errTok = stmt[Math.Min(pos, stmt.Count - 1)];
+                    errMsg = $"Expected ')' after {typeName} parameters in DECLARE statement.";
+                    return false;
+                }
+                pos++;
+            }
+            errTok = default;
+            errMsg = "";
+            return true;
+        }
+
+        if (typeName is "ARRAY" or "RANGE")
+        {
+            if (pos >= stmt.Count || !IsStrictChar(sql, stmt[pos], '<'))
+            {
+                errTok = stmt[Math.Min(pos, stmt.Count - 1)];
+                errMsg = $"Expected '<' after {typeName} in DECLARE statement.";
+                return false;
+            }
+            pos++;
+            if (!TryParseGoogleSqlType(sql, stmt, ref pos, depth + 1, out errTok, out errMsg))
+                return false;
+            if (pos >= stmt.Count || !IsStrictChar(sql, stmt[pos], '>'))
+            {
+                errTok = stmt[Math.Min(pos, stmt.Count - 1)];
+                errMsg = $"Expected '>' to close {typeName} type in DECLARE statement.";
+                return false;
+            }
+            pos++;
+            errTok = default;
+            errMsg = "";
+            return true;
+        }
+
+        if (typeName == "STRUCT")
+        {
+            if (pos >= stmt.Count || !IsStrictChar(sql, stmt[pos], '<'))
+            {
+                errTok = stmt[Math.Min(pos, stmt.Count - 1)];
+                errMsg = "Expected '<' after STRUCT in DECLARE statement.";
+                return false;
+            }
+            pos++;
+            if (pos < stmt.Count && IsStrictChar(sql, stmt[pos], '>'))
+            {
+                pos++;
+                errTok = default;
+                errMsg = "";
+                return true;
+            }
+            while (true)
+            {
+                if (pos >= stmt.Count)
+                {
+                    errTok = stmt[^1];
+                    errMsg = "Unclosed STRUCT type in DECLARE statement.";
+                    return false;
+                }
+                var cur = stmt[pos];
+                var isNamedField = cur.Kind is StrictKind.Word or StrictKind.QuotedIdentifier
+                    && pos + 1 < stmt.Count
+                    && !IsStrictChar(sql, stmt[pos + 1], ',')
+                    && !IsStrictChar(sql, stmt[pos + 1], '>')
+                    && !IsStrictChar(sql, stmt[pos + 1], '<')
+                    && stmt[pos + 1].Kind != StrictKind.OpenParen
+                    && !(stmt[pos + 1].Kind == StrictKind.Word && IsStrict(sql, stmt[pos + 1], "COLLATE"));
+                if (isNamedField) pos++;
+                if (!TryParseGoogleSqlType(sql, stmt, ref pos, depth + 1, out errTok, out errMsg))
+                    return false;
+                if (pos < stmt.Count && IsStrictChar(sql, stmt[pos], ','))
+                {
+                    pos++;
+                    continue;
+                }
+                if (pos < stmt.Count && IsStrictChar(sql, stmt[pos], '>'))
+                {
+                    pos++;
+                    errTok = default;
+                    errMsg = "";
+                    return true;
+                }
+                errTok = stmt[Math.Min(pos, stmt.Count - 1)];
+                errMsg = "Expected ',' or '>' in STRUCT type in DECLARE statement.";
+                return false;
+            }
+        }
+
+        errTok = typeTok;
+        errMsg = $"Unsupported or invalid type '{typeName}' in DECLARE statement.";
+        return false;
+    }
+
+    const long MaxSafeTypeParamInt = 9_007_199_254_740_991L;
+
+    static bool IsNonNegativeInt(string sql, StrictToken tok) =>
+        tok.Kind == StrictKind.Number && tok.Length > 0
+        && long.TryParse(sql.AsSpan(tok.Start, tok.Length), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var value)
+        && value >= 0 && value <= MaxSafeTypeParamInt;
+
+    static bool IsPositiveInt(string sql, StrictToken tok) =>
+        tok.Kind == StrictKind.Number && tok.Length > 0
+        && long.TryParse(sql.AsSpan(tok.Start, tok.Length), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var value)
+        && value >= 1 && value <= MaxSafeTypeParamInt;
+
+    static bool TryTokenizeStrict(string sql, out List<StrictToken> tokens, out int errorLine, out string errorMessage)
+    {
+        tokens = [];
+        var stack = new Stack<(char Char, int Offset)>();
+        var i = 0;
+        var n = sql.Length;
+        while (i < n)
+        {
+            var c = sql[i];
+            if (IsStrictSpace(c)) { i++; continue; }
+            if (c == '#' || (c == '-' && i + 1 < n && sql[i + 1] == '-'))
+            {
+                while (i < n && sql[i] != '\n' && sql[i] != '\r') i++;
+                continue;
+            }
+            if (c == '/' && i + 1 < n && sql[i + 1] == '*')
+            {
+                var end = sql.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                if (end < 0)
+                {
+                    errorLine = LineOf(sql, i);
+                    errorMessage = "Cross-Engine BigQuery rejected an unclosed block comment.";
+                    return false;
+                }
+                i = end + 2;
+                continue;
+            }
+            if (c == '`')
+            {
+                var start = i;
+                if (!TryScanStrictQuoted(sql, i, '`', triple: false, out var end))
+                {
+                    errorLine = LineOf(sql, start);
+                    errorMessage = "Cross-Engine BigQuery rejected an unclosed or invalid backtick identifier.";
+                    return false;
+                }
+                tokens.Add(new(StrictKind.QuotedIdentifier, stack.Count, start, end - start));
+                i = end;
+                continue;
+            }
+            if (c is '\'' or '"')
+            {
+                var start = i;
+                var triple = i + 2 < n && sql[i + 1] == c && sql[i + 2] == c;
+                if (!TryScanStrictQuoted(sql, i, c, triple, out var end))
+                {
+                    errorLine = LineOf(sql, start);
+                    errorMessage = "Cross-Engine BigQuery rejected an unclosed or invalid string literal.";
+                    return false;
+                }
+                tokens.Add(new(StrictKind.String, stack.Count, start, end - start));
+                i = end;
+                continue;
+            }
+            if (char.IsAsciiLetter(c) || c == '_')
+            {
+                var start = i;
+                while (i < n && (char.IsAsciiLetterOrDigit(sql[i]) || sql[i] == '_')) i++;
+                if (i < n && sql[i] is '\'' or '"' && i - start <= 2 && IsPrefix(sql.AsSpan(start, i - start)))
+                {
+                    var quote = sql[i];
+                    var triple = i + 2 < n && sql[i + 1] == quote && sql[i + 2] == quote;
+                    if (!TryScanStrictQuoted(sql, i, quote, triple, out var end))
+                    {
+                        errorLine = LineOf(sql, start);
+                        errorMessage = "Cross-Engine BigQuery rejected an unclosed or invalid string literal.";
+                        return false;
+                    }
+                    tokens.Add(new(StrictKind.String, stack.Count, start, end - start));
+                    i = end;
+                    continue;
+                }
+                tokens.Add(new(StrictKind.Word, stack.Count, start, i - start));
+                continue;
+            }
+            if (c == '0' && i + 1 < n && sql[i + 1] is 'x' or 'X' && i + 2 < n && char.IsAsciiHexDigit(sql[i + 2]))
+            {
+                var start = i;
+                i += 2;
+                while (i < n && char.IsAsciiHexDigit(sql[i])) i++;
+                tokens.Add(new(StrictKind.Number, stack.Count, start, i - start));
+                continue;
+            }
+            if (char.IsAsciiDigit(c) || (c == '.' && i + 1 < n && char.IsAsciiDigit(sql[i + 1])))
+            {
+                var start = i;
+                if (c == '.')
+                {
+                    i++;
+                    while (i < n && char.IsAsciiDigit(sql[i])) i++;
+                }
+                else
+                {
+                    while (i < n && char.IsAsciiDigit(sql[i])) i++;
+                    if (i < n && sql[i] == '.')
+                    {
+                        i++;
+                        while (i < n && char.IsAsciiDigit(sql[i])) i++;
+                    }
+                }
+                if (i < n && sql[i] is 'e' or 'E')
+                {
+                    var exp = i + 1;
+                    if (exp < n && sql[exp] is '+' or '-') exp++;
+                    if (exp < n && char.IsAsciiDigit(sql[exp]))
+                    {
+                        i = exp;
+                        while (i < n && char.IsAsciiDigit(sql[i])) i++;
+                    }
+                }
+                tokens.Add(new(StrictKind.Number, stack.Count, start, i - start));
+                continue;
+            }
+            if (c == '@' && i + 1 < n && sql[i + 1] == '@' && i + 2 < n && (char.IsAsciiLetter(sql[i + 2]) || sql[i + 2] == '_'))
+            {
+                var start = i;
+                i += 3;
+                while (i < n && (char.IsAsciiLetterOrDigit(sql[i]) || sql[i] == '_'
+                    || (sql[i] == '.' && i + 1 < n && (char.IsAsciiLetter(sql[i + 1]) || sql[i + 1] == '_'))))
+                    i++;
+                tokens.Add(new(StrictKind.SystemVariable, stack.Count, start, i - start));
+                continue;
+            }
+            if (c == '@' && i + 1 < n && (char.IsAsciiLetter(sql[i + 1]) || sql[i + 1] == '_'))
+            {
+                var start = i;
+                i += 2;
+                while (i < n && (char.IsAsciiLetterOrDigit(sql[i]) || sql[i] == '_')) i++;
+                tokens.Add(new(StrictKind.Parameter, stack.Count, start, i - start));
+                continue;
+            }
+            if (c == '(')
+            {
+                tokens.Add(new(StrictKind.OpenParen, stack.Count, i, 1));
+                stack.Push(('(', i));
+                i++;
+                continue;
+            }
+            if (c == '[')
+            {
+                tokens.Add(new(StrictKind.OpenBracket, stack.Count, i, 1));
+                stack.Push(('[', i));
+                i++;
+                continue;
+            }
+            if (c == ')')
+            {
+                if (stack.Count == 0 || stack.Pop().Char != '(')
+                {
+                    errorLine = LineOf(sql, i);
+                    errorMessage = "Cross-Engine BigQuery rejected an unmatched ')'.";
+                    return false;
+                }
+                tokens.Add(new(StrictKind.CloseParen, stack.Count, i, 1));
+                i++;
+                continue;
+            }
+            if (c == ']')
+            {
+                if (stack.Count == 0 || stack.Pop().Char != '[')
+                {
+                    errorLine = LineOf(sql, i);
+                    errorMessage = "Cross-Engine BigQuery rejected an unmatched ']'.";
+                    return false;
+                }
+                tokens.Add(new(StrictKind.CloseBracket, stack.Count, i, 1));
+                i++;
+                continue;
+            }
+            if (c == ';')
+            {
+                if (stack.Count > 0)
+                {
+                    errorLine = LineOf(sql, i);
+                    errorMessage = "Cross-Engine BigQuery rejected a semicolon inside parentheses or brackets.";
+                    return false;
+                }
+                tokens.Add(new(StrictKind.Semicolon, 0, i, 1));
+                i++;
+                continue;
+            }
+            if (c < 0x21 || c > 0x7E)
+            {
+                errorLine = LineOf(sql, i);
+                errorMessage = "Cross-Engine BigQuery rejected an unsupported character outside printable ASCII.";
+                return false;
+            }
+            tokens.Add(new(StrictKind.Other, stack.Count, i, 1));
+            i++;
+        }
+
+        if (stack.Count > 0)
+        {
+            var (unclosed, offset) = stack.Peek();
+            errorLine = LineOf(sql, offset);
+            errorMessage = $"Cross-Engine BigQuery rejected an unclosed '{unclosed}'.";
+            return false;
+        }
+
+        errorLine = 1;
+        errorMessage = "";
+        return true;
+    }
+
+    static bool IsStrictSpace(char c) => c is ' ' or '\t' or '\r' or '\n' or '\f' or '\v' or '\u00A0' or '\uFEFF';
+
+    static bool TryScanStrictQuoted(string sql, int quoteAt, char quote, bool triple, out int end)
+    {
+        var n = sql.Length;
+        var i = quoteAt + (triple ? 3 : 1);
+        while (i < n)
+        {
+            var c = sql[i];
+            if (c == '\\')
+            {
+                if (i + 1 >= n) { end = n; return false; }
+                var next = sql[i + 1];
+                if (!triple && next is '\r' or '\n') { end = i + 1; return false; }
+                if (triple && next == '\r' && i + 2 < n && sql[i + 2] == '\n') i += 3;
+                else i += 2;
+                continue;
+            }
+            if (!triple && c is '\r' or '\n') { end = i; return false; }
+            if (c == quote)
+            {
+                if (!triple) { end = i + 1; return true; }
+                if (i + 2 < n && sql[i + 1] == quote && sql[i + 2] == quote) { end = i + 3; return true; }
+            }
+            i++;
+        }
+        end = n;
+        return false;
+    }
+
+    static (string Verb, int Index) ResolveWithMainStrict(string sql, List<StrictToken> tokens, int startIdx)
+    {
+        var cursor = startIdx;
+        while (cursor < tokens.Count)
+        {
+            var scan = cursor + 1;
+            if (scan < tokens.Count && tokens[scan].Kind == StrictKind.Word && IsStrict(sql, tokens[scan], "RECURSIVE")) scan++;
+            var depth = 0;
+            var seenCteBody = false;
+            var prevZeroUpper = "";
+            var prevZeroChar = '\0';
+            var prevZeroIsWord = false;
+            var descended = false;
+            while (scan < tokens.Count)
+            {
+                var t = tokens[scan];
+                if (t.Kind == StrictKind.OpenParen)
+                {
+                    if (depth == 0 && seenCteBody && prevZeroChar != ',' && prevZeroUpper != "AS" && !prevZeroIsWord)
+                    {
+                        var peek = scan + 1;
+                        while (peek < tokens.Count && tokens[peek].Kind == StrictKind.OpenParen) peek++;
+                        if (peek < tokens.Count)
+                        {
+                            var inner = tokens[peek];
+                            if (inner.Kind == StrictKind.Word && IsStrict(sql, inner, "SELECT")) return ("SELECT", peek);
+                            if (inner.Kind == StrictKind.Word && IsStrict(sql, inner, "WITH"))
+                            {
+                                cursor = peek;
+                                descended = true;
+                                break;
+                            }
+                            return (inner.Kind == StrictKind.Word ? sql.Substring(inner.Start, inner.Length).ToUpperInvariant() : sql.Substring(inner.Start, inner.Length), peek);
+                        }
+                    }
+                    depth++;
+                }
+                else if (t.Kind == StrictKind.CloseParen)
+                {
+                    if (depth > 0)
+                    {
+                        depth--;
+                        if (depth == 0)
+                        {
+                            seenCteBody = true;
+                            prevZeroChar = ')';
+                            prevZeroUpper = "";
+                            prevZeroIsWord = false;
+                        }
+                    }
+                }
+                else if (depth == 0 && !IsStrictQualifiedWord(sql, tokens, scan))
+                {
+                    if (t.Kind == StrictKind.Semicolon) break;
+                    if (seenCteBody && prevZeroChar != ',' && !IsStrictChar(sql, t, ','))
+                    {
+                        var word = t.Kind == StrictKind.Word ? sql.Substring(t.Start, t.Length).ToUpperInvariant() : sql.Substring(t.Start, t.Length);
+                        return (word, scan);
+                    }
+                    // Skip CTE name before AS (e.g. `WITH update AS (...) SELECT ...`).
+                    if (scan + 2 < tokens.Count && tokens[scan + 1].Kind == StrictKind.Word && IsStrict(sql, tokens[scan + 1], "AS") && tokens[scan + 2].Kind == StrictKind.OpenParen)
+                    {
+                        scan += 2;
+                        prevZeroUpper = "AS";
+                        prevZeroChar = '\0';
+                        prevZeroIsWord = true;
+                        continue;
+                    }
+                    if (t.Kind == StrictKind.Word && (IsStrict(sql, t, "SELECT") || IsStrict(sql, t, "INSERT") || IsStrict(sql, t, "UPDATE") || IsStrict(sql, t, "DELETE") || IsStrict(sql, t, "MERGE")))
+                        return (sql.Substring(t.Start, t.Length).ToUpperInvariant(), scan);
+                    prevZeroIsWord = t.Kind == StrictKind.Word;
+                    prevZeroUpper = prevZeroIsWord ? sql.Substring(t.Start, t.Length).ToUpperInvariant() : "";
+                    prevZeroChar = t.Kind == StrictKind.Other && t.Length == 1 ? sql[t.Start] : '\0';
+                }
+                scan++;
+            }
+            if (!descended) break;
+        }
+        return ("WITH", startIdx);
+    }
+
+    static bool IsStrict(string sql, StrictToken token, string word) =>
+        token.Length == word.Length && string.Compare(sql, token.Start, word, 0, word.Length, StringComparison.OrdinalIgnoreCase) == 0;
+
+    static bool IsStrictChar(string sql, StrictToken token, char c) =>
+        token.Kind == StrictKind.Other && token.Length == 1 && sql[token.Start] == c;
+
+    static bool IsStrictQualifiedWord(string sql, List<StrictToken> tokens, int idx) =>
+        idx > 0 && IsStrictChar(sql, tokens[idx - 1], '.');
 
     static readonly HashSet<string> ScriptStarterWords = new(StringComparer.OrdinalIgnoreCase)
     {

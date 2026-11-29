@@ -3,16 +3,16 @@ import type { SerializedDockview } from 'dockview-react'
 
 /**
  * Editor groups (docs/editor-groups.md): the query editor panel holds the open documents in groups, each with its own tab
- * strip and editor, split side by side or floating, as VS Code's editor groups are. Hot exit keeps their arrangement with
+ * strip and editor, split side by side, as VS Code's editor groups are. Hot exit keeps their arrangement with
  * the documents it keeps, by each document's place in the kept list (`EditorGroupsLayout`): Dockview's own layout names
  * panels by document id, and ids do not outlive the process.
  */
 export const editorGroupLimits = {
-  /** Groups at once, floating ones included; a split that would make more is refused. */
+  /** Groups at once; a split that would make more is refused. */
   groups: 16,
   /** Splits within splits. */
   depth: 8,
-  /** Nodes of the grid and of the floating groups together. */
+  /** Nodes of the grid. */
   nodes: 48,
   /** Kept documents (`sessionLimits.documents`), the highest place a group may name. */
   documents: 64
@@ -121,15 +121,30 @@ export function remapEditorGroups(layout: EditorGroupsLayout, map: (place: numbe
   // The grid's root stays a split; one split inside it becomes the root, turned the other way.
   let orientation = layout.orientation
   let rootChildren = layout.root.type === 'branch' ? children(layout.root) : [node(layout.root)].filter((item): item is EditorGroupNode => !!item)
-  if (rootChildren.length === 1 && rootChildren[0].type === 'branch') { rootChildren = [...rootChildren[0].children]; orientation = flip(orientation) }
+  for (const item of layout.floating ?? []) {
+    // Strip root size so a collapsed floating group does not inherit the floating window's box size.
+    const source: EditorGroupNode = item.root.type === 'branch'
+      ? { type: 'branch', children: item.root.children }
+      : { type: 'leaf', views: item.root.views, ...item.root.active !== undefined ? { active: item.root.active } : {}, ...item.root.tabRows ? { tabRows: item.root.tabRows } : {} }
+    const next = node(source)
+    if (!next) continue
+    if (next.type === 'leaf') { rootChildren.push(next); continue }
+    let branch = next
+    let itemOrientation = item.orientation ?? 'HORIZONTAL'
+    while (branch.children.length === 1 && branch.children[0].type === 'branch') {
+      branch = branch.children[0]
+      itemOrientation = flip(itemOrientation)
+    }
+    if (itemOrientation === orientation) rootChildren.push(...branch.children)
+    else rootChildren.push(branch)
+  }
+  while (rootChildren.length === 1 && rootChildren[0].type === 'branch') {
+    rootChildren = [...rootChildren[0].children]
+    orientation = flip(orientation)
+  }
   const root: EditorGroupNode = { type: 'branch', children: rootChildren }
-  const floating = (layout.floating ?? []).flatMap((item): EditorFloatingGroup[] => {
-    const next = node(item.root)
-    if (!next) return []
-    return [next.type === 'leaf' ? { root: next, position: item.position } : { root: next, orientation: item.orientation ?? 'HORIZONTAL', position: item.position }]
-  })
   if (!kept) return undefined
-  return { root, orientation, width: layout.width, height: layout.height, ...floating.length ? { floating } : {}, activeGroup: active ?? 0 }
+  return { root, orientation, width: layout.width, height: layout.height, activeGroup: active ?? 0 }
 }
 
 type DockGrid = SerializedDockview['grid']
@@ -154,19 +169,9 @@ export function captureEditorGroups(json: SerializedDockview, place: (id: string
   }
   const node = (value: DockNode): EditorGroupNode => isLeaf(value) ? group(value.data, value.size)
     : { type: 'branch', children: (value.data as DockNode[]).map(node), ...value.size !== undefined ? { size: value.size } : {} }
-  const position = (box: { left?: number; top?: number; right?: number; bottom?: number; width: number; height: number }) => ({
-    left: Math.round(box.left ?? Math.max(0, json.grid.width - (box.right ?? 0) - box.width)), top: Math.round(box.top ?? Math.max(0, json.grid.height - (box.bottom ?? 0) - box.height)),
-    width: Math.round(box.width), height: Math.round(box.height)
-  })
-  // The grid's groups are numbered before the floating ones, as the active group's place counts them.
   const root = node(json.grid.root)
-  const floating = (json.floatingGroups ?? []).map(item => {
-    const value = item as { data?: DockGroup; grid?: DockGrid; position: Parameters<typeof position>[0] }
-    if (value.data) return { root: group(value.data), position: position(value.position) }
-    return value.grid ? { root: node(value.grid.root), orientation: value.grid.orientation as EditorGroupOrientation, position: position(value.position) } : undefined
-  }).filter((item): item is EditorFloatingGroup => !!item)
   const captured: EditorGroupsLayout = { root, orientation: json.grid.orientation as EditorGroupOrientation, width: json.grid.width, height: json.grid.height,
-    ...floating.length ? { floating } : {}, ...activeGroup !== undefined ? { activeGroup } : {} }
+    ...activeGroup !== undefined ? { activeGroup } : {} }
   // Pruned through the same rules as a remap, so empty groups go.
   return remapEditorGroups(captured, view => view)
 }
@@ -191,13 +196,30 @@ export function restoreEditorGroups<P extends { id: string }>(layout: EditorGrou
     for (const view of views) panels[view] = panel(view)
     return { id: groupId, views, ...value.active !== undefined ? { activeView: ids.get(value.active)! } : {} }
   }
-  const node = (value: EditorGroupNode): DockNode => value.type === 'leaf'
-    ? { type: 'leaf', data: group(value), ...value.size !== undefined ? { size: value.size } : {} } as DockNode
-    : { type: 'branch', data: value.children.map(node), ...value.size !== undefined ? { size: value.size } : {} } as DockNode
-  const root = node(pruned.root)
-  const floatingGroups = (pruned.floating ?? []).map(item => item.root.type === 'leaf'
-    ? { data: group(item.root), position: item.position }
-    : { grid: { root: node(item.root), width: item.position.width, height: item.position.height, orientation: item.orientation ?? 'HORIZONTAL' }, position: item.position })
-  return { grid: { root, width: pruned.width, height: pruned.height, orientation: pruned.orientation }, panels, ...activeGroup ? { activeGroup } : {},
-    ...floatingGroups.length ? { floatingGroups } : {} } as unknown as SerializedDockview
+  const positive = (value: number | undefined): number | undefined => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+  const childSizes = (children: readonly EditorGroupNode[], splitSize: number): number[] => {
+    const explicit = children.map(child => positive(child.size))
+    const unsized = explicit.filter(size => size === undefined).length
+    if (!unsized) return explicit as number[]
+    const used = explicit.reduce<number>((sum, size) => sum + (size ?? 0), 0)
+    const remaining = splitSize - used
+    const budget = remaining >= unsized ? remaining : Math.max(unsized, Math.round(splitSize / children.length) * unsized)
+    const base = Math.floor(budget / unsized), extra = budget - base * unsized
+    let nth = 0
+    return explicit.map(size => size ?? (nth++ < extra ? base + 1 : base))
+  }
+  const branch = (value: Extract<EditorGroupNode, { type: 'branch' }>, splitSize: number, orthoSize: number): DockNode => {
+    const sizes = childSizes(value.children, splitSize)
+    const data = value.children.map((child, i) => child.type === 'leaf'
+      ? { type: 'leaf', data: group(child), size: sizes[i] } as DockNode
+      : branch(child, orthoSize, sizes[i]))
+    return { type: 'branch', data, size: orthoSize } as DockNode
+  }
+  const width = positive(pruned.width) ?? 800, height = positive(pruned.height) ?? 600
+  const rootOrthoSize = pruned.orientation === 'VERTICAL' ? width : height
+  const rootSplitSize = pruned.orientation === 'VERTICAL' ? height : width
+  const root = pruned.root.type === 'branch'
+    ? branch(pruned.root, rootSplitSize, rootOrthoSize)
+    : { type: 'leaf', data: group(pruned.root), size: rootSplitSize } as DockNode
+  return { grid: { root, width, height, orientation: pruned.orientation }, panels, ...activeGroup ? { activeGroup } : {} } as unknown as SerializedDockview
 }

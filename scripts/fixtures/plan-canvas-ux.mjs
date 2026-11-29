@@ -1,4 +1,4 @@
-import { planCanvas, planViewer, documentTabs, floatingEditorGroups } from './ui.mjs'
+import { planCanvas, planViewer, documentTabs, editorGroups } from './ui.mjs'
 import { resizeContent } from './window-resize.mjs'
 import { resolve } from 'node:path'
 
@@ -78,13 +78,15 @@ export async function checkCanvasUx({ application, page, expect }) {
   await resizeContent(application, page, 1200, 850)
   const tab = documentTabs(page).getByRole('tab', { name: 'diagnostics.sqlplan', exact: true })
   await tab.click({ button: 'right' }); await page.getByRole('menu', { name: 'Query tab', exact: true }).getByRole('menuitem', { name: 'Split Right', exact: true }).click()
+  await expect(editorGroups(page)).toHaveCount(2)
   await expect(canvas.locator('canvas')).toHaveCount(1)
-  await tab.click({ button: 'right' }); await page.getByRole('menu', { name: 'Query tab', exact: true }).getByRole('menuitem', { name: 'Float', exact: true }).click()
-  await expect(floatingEditorGroups(page)).toHaveCount(1)
   await expect(selected()).toContainText('Index Seek')
   await expect(outlineSize()).toHaveAttribute('aria-valuenow', '236')
-  await tab.click({ button: 'right' }); await page.getByRole('menu', { name: 'Query tab', exact: true }).getByRole('menuitem', { name: 'Dock', exact: true }).click()
-  await expect(floatingEditorGroups(page)).toHaveCount(0)
+  await tab.click({ button: 'right' }); await page.getByRole('menu', { name: 'Query tab', exact: true }).getByRole('menuitem', { name: 'Move to Previous Group', exact: true }).click()
+  await expect(editorGroups(page)).toHaveCount(1)
+  await expect(canvas.locator('canvas')).toHaveCount(1)
+  await expect(selected()).toContainText('Index Seek')
+  await expect(outlineSize()).toHaveAttribute('aria-valuenow', '236')
   // Restore defaults for the caller and other assertions in the same isolated launch.
   await outlineSize().focus(); await page.keyboard.press('ArrowLeft')
   await propertiesSize().focus(); await page.keyboard.press('ArrowLeft')
@@ -92,5 +94,5 @@ export async function checkCanvasUx({ application, page, expect }) {
   await button('Outline').click(); await button('Properties').click(); await button('Fit batch').click()
   await page.screenshot({ path: resolve('artifacts/plan-canvas-ux.png') })
   await button('Outline').click(); await button('Properties').click()
-  console.log('Canvas UX: collapse/search reveal, XML targeting, SQL, minimap keyboard/pointer, persisted splitters, ARIA, forced colors, small window, split and floating document.')
+  console.log('Canvas UX: collapse/search reveal, XML targeting, SQL, minimap keyboard/pointer, persisted splitters, ARIA, forced colors, small window, and split document.')
 }
