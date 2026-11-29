@@ -172,6 +172,17 @@ internal static class SearchFreshnessLiveChecks
                 SqlConnection.ClearAllPools();
                 await sql("IF DB_ID(N'" + created.Replace("'", "''") + "') IS NOT NULL BEGIN ALTER DATABASE " + Bracket(created) + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE " + Bracket(created) + "; END", "master");
             }
+
+            // K17's capture hook (VARIA_TEST_FINGERPRINT_FAILS, which the explorer smoke's live slice sets): a build whose every fingerprint fails
+            // holds each database it reads as not verified, and the status counts them all; with the fingerprint back, the next
+            // build verifies them again.
+            service.Search.ReloadFingerprint = ObjectSearchService.TestFingerprint(hooks: true, "1") ?? ObjectSearchSql.Fingerprint;
+            var failing = await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString()), CancellationToken.None);
+            check(ObjectSearchService.TestFingerprint(hooks: true, "1") is not null && failing.Status is { State: "ready", Unverified: { } unverified, Indexed: > 0 } && unverified == failing.Status.Indexed,
+                "the capture hook's failing fingerprint leaves every database a build reads not verified (" + failing.Status.Unverified + " of " + failing.Status.Indexed + ")");
+            service.Search.ReloadFingerprint = ObjectSearchSql.Fingerprint;
+            var verified = await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString()), CancellationToken.None);
+            check(verified.Status is { State: "ready", Unverified: null }, "with the fingerprint back, the next build verifies every database (" + verified.Status.Unverified + ")");
         }
         finally
         {

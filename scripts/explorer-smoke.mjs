@@ -2597,6 +2597,11 @@ try {
     // Databases is listed before the database exists, so F5 adds its row while the rows already there keep theirs.
     await expandExplorerPath(page, server, 'Databases', wait)
     const systemRow = await (await explorerRow(page, server, 'Databases', 'System Databases', wait)).getAttribute('id')
+    const palette = async title => {
+      await page.keyboard.press('F1')
+      await page.keyboard.type(title)
+      await quickInput(page).getByRole('option', { name: new RegExp('^Object Explorer: ' + title) }).click()
+    }
     try {
       created = true
       await run(`CREATE DATABASE [${name}];\nEXEC [${name}].sys.sp_addextendedproperty @name = N'varia.scratch', @value = 1;`, 'created')
@@ -2635,11 +2640,6 @@ try {
       // The profile this launch runs on (step 13d moved to a fresh one).
       const home = env.VARIA_TEST_USER_DATA, storeFolder = join(home, 'SearchIndex')
       const storeFiles = async () => (await readdir(storeFolder).catch(() => [])).filter(file => !file.startsWith('.'))
-      const palette = async title => {
-        await page.keyboard.press('F1')
-        await page.keyboard.type(title)
-        await quickInput(page).getByRole('option', { name: new RegExp('^Object Explorer: ' + title) }).click()
-      }
       const queryTab = await activeDocumentName(page)
       await select(server)
       await palette('Rebuild Search Index')
@@ -2689,6 +2689,40 @@ try {
     } finally {
       // Object Explorer's pool holds no database open, so nothing it did blocks the drop.
       if (created) await run(`USE master;\nIF DB_ID(N'${name}') IS NOT NULL\nBEGIN\n  ALTER DATABASE [${name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;\n  DROP DATABASE [${name}];\nEND`, 'dropped')
+    }
+
+    // The capture hook (docs/testing.md, Smoke hooks): a backend started with VARIA_TEST_FINGERPRINT_FAILS=1, which it honours only
+    // with its test hooks, fails every database's fingerprint, so a real build holds each database it reads as not verified. The
+    // Search Objects tab's index line says how many, and Object Explorer's band, which hides a healthy index's line, shows it.
+    await application.close()
+    application = undefined
+    env.VARIA_TEST_FINGERPRINT_FAILS = '1'
+    try {
+      await launch()
+      await connect(process.env.VARIA_TEST_SQL_SERVER)
+      await expect(serverRows(page).first()).toBeVisible(wait)
+      await select(await explorerLabel(serverRows(page).first()).textContent())
+      await palette('Rebuild Search Index')
+      await palette('Search Objects…')
+      await expect(objectSearchBox(page)).toBeFocused()
+      const notVerified = / · [\d,]+ databases? not verified/
+      await expect(objectSearchIndexLines(page).first()).toHaveText(notVerified, { timeout: 120000 })
+      const unverified = /[\d,]+ databases? not verified/.exec(await objectSearchIndexLines(page).first().textContent())?.[0]
+      for (const mode of ['light', 'dark']) {
+        await page.evaluate(value => window.varia.setThemePreference({ mode: value }), mode)
+        await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe(mode)
+        await page.screenshot({ path: resolve('artifacts', `explorer-search-unverified-tab-${mode}.png`) })
+      }
+      await searchBox().fill('spt_values')
+      await expect(explorerSearchIndexLine(page)).toHaveText(notVerified, wait)
+      for (const mode of ['light', 'dark']) {
+        await page.evaluate(value => window.varia.setThemePreference({ mode: value }), mode)
+        await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe(mode)
+        await page.screenshot({ path: resolve('artifacts', `explorer-search-unverified-band-${mode}.png`) })
+      }
+      console.log(`Object Explorer checks: with the capture hook failing every fingerprint, a real build's index line says ${unverified}, in the Search Objects tab and in Object Explorer's band, with Dark and Light screenshots.`)
+    } finally {
+      delete env.VARIA_TEST_FINGERPRINT_FAILS
     }
   } else console.log('Object Explorer checks: the live slice was skipped (it needs VARIA_TEST_SQL_SERVER and VARIA_TEST_SQL_SCRATCH=1).')
 

@@ -24,6 +24,7 @@ internal static class FreshnessChecks
         ScriptMarks(check);
         SqlMarks(check);
         Skips(check);
+        CaptureHook(check);
         SqlDue(check);
         ServerDue(check);
         await Registered(check);
@@ -255,6 +256,17 @@ internal static class FreshnessChecks
         check(ObjectSearchService.CheckList(names, ["SALES", "OPS", "Gone"], name => name == "New").SequenceEqual(["Sales", "ops", "Ops", "New"])
             && ObjectSearchService.CheckList(names, ["Ops"], _ => false).SequenceEqual(["Ops"]),
             "a check reads a target the list names only in another case as each name it matches, an exact target as itself, and each new database");
+    }
+
+    /// <summary>K17's capture hook fails the fingerprint only in a backend started with its test hooks, and only when set to 1.</summary>
+    private static void CaptureHook(Action<bool, string> check)
+    {
+        var render = new SqlRender(17, false);
+        check(ObjectSearchService.TestFingerprint(hooks: true, "1") is { } failing && failing(render) == ObjectSearchService.FailingFingerprint
+            && ObjectSearchService.FailingFingerprintVariable == "VARIA_TEST_FINGERPRINT_FAILS", "the capture hook swaps in the failing fingerprint when the test hooks are on");
+        check(ObjectSearchService.TestFingerprint(hooks: false, "1") is null && ObjectSearchService.TestFingerprint(hooks: true, null) is null
+            && ObjectSearchService.TestFingerprint(hooks: true, "0") is null && ObjectSearchService.TestFingerprint(hooks: true, "true") is null,
+            "the capture hook stays off without the test hooks, and for any value but 1");
     }
 
     private static void Skips(Action<bool, string> check)

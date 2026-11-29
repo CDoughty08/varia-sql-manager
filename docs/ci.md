@@ -180,6 +180,8 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
 - `VARIA_TEST_SLOW_MS=<ms>` prints each offline or live .NET check reached later than that after the previous one
   (offline suites then run in one lane).
 - `offline-stress.mjs` strips the SQL and Entra variables, so its copies never run live suites against a shared server.
+  Each copy has 1,500 s (`--deadline`; five copies on three CPUs took up to 400 s each, measured 2026-11-29), and its suite
+  watchdog waits half of that: contended five ways, IndexFile's 40 s took over the CI watchdog's 3 minutes.
 - Tests pin package.yml's packaged checks against ref or event conditions, bench-desktop.yml's steps and timeouts, the
   check's wide and build layouts, ci.yml's stated job count, and the fixtures that start the Release backend.
 
