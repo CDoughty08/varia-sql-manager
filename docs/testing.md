@@ -145,9 +145,9 @@ from start to exit:
 
 | Version | Query and Explorer |
 | --- | --- |
-| 2017 | 105 s |
-| 2019 | 110 s |
-| 2022 | 121 s |
+| 2017 | 118 s |
+| 2019 | 120 s |
+| 2022 | 130 s |
 
 ## Environment
 
