@@ -344,8 +344,10 @@ index](#reloading-a-sql-server-index)).
   store** opts in to saving in clear text there: the names of your servers' objects and the text of their procedures,
   functions and views are then readable by any program or person that can read your files. Passwords, connection
   strings and tokens are never part of an index. Unencrypted blocks carry a SHA-256 against damage only. Turning the
-  option off again, or a key store coming back, deletes the unencrypted store; an encrypted store found while there is
-  no key store is kept, for when the key store is back.
+  option off again, or a key store coming back, deletes the unencrypted store. With the option off, an encrypted store
+  found while there is no key store is kept, for when the key store is back. With it on, an encrypted store found then
+  is deleted and the index is saved again in clear text, so a key store that answers only on some launches means a
+  rebuild at each change.
 - **Whose unit it is.** A unit's row id and its scope are keyed hashes, never a server's, database's, project's,
   dataset's, login's or principal's name, so the database's clear columns (how many units, their sizes, their block
   counts, and when each was saved and used) say nothing about your servers.
@@ -387,9 +389,10 @@ index](#reloading-a-sql-server-index)).
   (a connection restored at startup may build before the app has told the backend where the saved index lives; saving
   turned on again; a new key) is saved then, without a rebuild.
 - **Bounds.** **Saved index disk limit** (`objectExplorer.search.diskLimitMiB`, 2,048 MiB by default, 64 to 262,144)
-  is the most the store's units take. A save that would pass it is refused: its unit stays whole in memory, and is
-  saved by a later build once there is room. A unit whose names alone would take more than half the largest limit is
-  never saved.
+  is the most the store's units take. A save that would pass it is refused: its unit stays whole in memory, the copy
+  saved before it is deleted (a restart reads that unit from the server again), and a later build saves it once there
+  is room. Lowering the limit deletes nothing already saved. A unit whose names alone would take more than half the
+  largest **Index memory limit** (`objectExplorer.search.memoryLimitMiB` at 16,384 MiB, so 8 GiB) is never saved.
 - **Files in the folder.** Only `index-<n>.db` with its `-wal` and `-shm`, `store.lock`, and `damaged-index.db` (below)
   are the store's; each is checked to be a regular file, never a link, before it is opened or deleted, and nothing else
   in the folder is touched, except development builds' files: their `.vidx` units, the `.vidx.<hex>.tmp` files their
@@ -420,7 +423,7 @@ index](#reloading-a-sql-server-index)).
   deleted once the store saves again in that session.
 - **Where it shows.** The Memory panel's Search Indexer row has a **Saved on disk** line: the saved units and their
   size against the limit, and Encrypted, Not encrypted (your choice in Options), Off in Options, Off: this system has no
-  key store, Unavailable when the folder cannot be used, Paused while another Varia process uses it, Off until restart
+  key store, Unavailable when the folder cannot be used, Paused while another process uses it, Off until restart
   after a second damaged file or a write that kept failing (Damage, above), or Off when the database engine did not load (Platforms, above)
   ([status-bar-memory.md](status-bar-memory.md)), and below it that the saved indexes were reset when a new key was made
   this run (Encryption, above).
@@ -531,7 +534,8 @@ database's catalog can run:
 | Limit | Value |
 |---|---|
 | Disk space (a save that would pass it is refused) | 2,048 MiB by default, 64 to 262,144 MiB (`objectExplorer.search.diskLimitMiB`) |
-| One file | 4 GiB |
+| One unit's names (a save past it is refused) | 8 GiB, half the largest index memory limit |
+| One block | about 256 KiB of names, at most 4 MiB of anything else |
 
 ### Cost of the checks
 

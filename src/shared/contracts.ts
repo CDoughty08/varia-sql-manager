@@ -477,7 +477,7 @@ export interface IndexMemoryDetail {
 }
 /** How the saved Search Objects index stands (docs/object-search.md, Saved index): encrypted under the key main holds,
  *  unencrypted by the user's choice where the system has no key store, turned off in Options, off because there is no key
- *  store, unavailable because its folder cannot be used, paused while another Varia process holds the store, off for the
+ *  store, unavailable because its folder cannot be used, paused while another process holds the store, off for the
  *  session after a second damaged file, or off because the store's SQLite engine could not load on this system. */
 export type IndexStoreMode = 'encrypted' | 'clearText' | 'disabled' | 'noKeyStore' | 'unavailable' | 'heldElsewhere' | 'damaged' | 'noEngine'
 /** The saved index as the Memory panel shows it: the units it holds (files, a name kept from the file-per-unit store), their

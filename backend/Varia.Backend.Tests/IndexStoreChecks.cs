@@ -56,6 +56,12 @@ internal static class IndexStoreChecks
         await SlotBound(check);
         await Paging(check);
         await NamesShare(check);
+        await CommitMarks(check);
+        await MarkedRows(check);
+        await SeedFailures(check);
+        await EpochNames(check);
+        await HeaderAdmission(check);
+        await LowerLimit(check);
         await Dispatch(check);
     }
 
@@ -348,9 +354,10 @@ internal static class IndexStoreChecks
         var waiting = second.Configure(Args(folder));
         var refusedClear = false;
         try { await second.ClearAsync(); }
-        catch (RequestException error) { refusedClear = error.Code == "NOT_READY"; }
+        // The holder may be a tool or a hung process, not a closing window: the refusal says only that another process has it.
+        catch (RequestException error) { refusedClear = error.Code == "NOT_READY" && error.Message.Contains("another process is using them", StringComparison.Ordinal) && !error.Message.Contains("closing", StringComparison.Ordinal); }
         check(waiting.Mode == "heldElsewhere" && !second.Saves && refusedClear && first.Status is { Mode: "encrypted" },
-            "a second process's store, while the first holds the lock, says heldElsewhere, saves nothing, and refuses Clear as a value");
+            "a second process's store, while the first holds the lock, says heldElsewhere, saves nothing, and refuses Clear as a value saying another process is using it");
         var second2 = second.Db.WaitAsync();
         await second2;
         check(second.Status is { Mode: "heldElsewhere" }, "past the wait it is still held elsewhere, and store-less");
@@ -1721,6 +1728,187 @@ internal static class IndexStoreChecks
         // The reservation (the figures' sum) can't cover the block, so it is not read: the load reads it later, charged then.
         check(listed.Count == 1 && (inline is null || share >= inline.Length) && budget.Used == 0,
             $"a unit whose clear names figure understates its inline block never holds the block for less than it is ({share} of {block.Length}, {inline?.Length})");
+        world.Connection.Dispose();
+    }
+
+    // ---- Marks at the swap's commit, marked rows, failed seeds ----
+
+    private static DatabaseIndex Dataset(IndexStore store, World world, List<BigQueryEntry> entries, string project, string dataset)
+    {
+        var seen = store.StaleSeq;
+        var read = IndexFileChecks.Dataset(world, entries);
+        return new DatabaseIndex(project, read.Table, read.Bytes, read.Modules, read.Cut) { Dataset = dataset, Facts = read.Facts, StaleSeen = seen };
+    }
+
+    /// <summary>A DDL mark that lands after a save's encode, while its swap waits to commit, drops the save there (Generations,
+    /// Checked again at the commit): a dataset's own mark and its project's.</summary>
+    private static async Task CommitMarks(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var scope = IndexStoreScope.BigQuery("bigquery:user:committing@example.com")!;
+        var world = Connected(store, scope);
+        var entries = IndexFileChecks.DatasetEntries();
+        var swaps = 0;
+        store.Swapped = _ => Interlocked.Increment(ref swaps);
+        void MarkAtCommit(string? dataset)
+        {
+            var armed = 1;
+            store.Committing = _ => { if (Interlocked.Exchange(ref armed, 0) == 1) store.MarkStale(scope, "proj", dataset); };
+        }
+        MarkAtCommit("ds");
+        var (saved, skipped) = (store.Counts.Saved, store.Counts.Skipped);
+        store.Save(scope, IndexUnitKind.Dataset, Dataset(store, world, entries, "proj", "ds"));
+        await store.Idle();
+        check(swaps == 0 && store.Counts.Saved == saved && store.Counts.Skipped == skipped + 1 && folder.Units == 0 && folder.Hints == 1 && folder.Blocks == 0
+            && store.Admission == (0, 0), "a dataset's mark that lands after its save's encode drops the save at the swap's commit: nothing pre-DDL is ever current, and its blocks go");
+        store.Committing = null;
+        store.Save(scope, IndexUnitKind.Dataset, Dataset(store, world, entries, "proj", "other"));
+        await store.Idle();
+        var before = Volatile.Read(ref swaps);
+        MarkAtCommit(null);
+        (saved, skipped) = (store.Counts.Saved, store.Counts.Skipped);
+        store.Save(scope, IndexUnitKind.Dataset, Dataset(store, world, entries, "proj", "other"));
+        await store.Idle();
+        store.Committing = null;
+        store.Swapped = null;
+        check(before == 1 && swaps == 1 && store.Counts.Saved == saved && store.Counts.Skipped == skipped + 1 && folder.Units == 0
+            && store.Find(scope, IndexUnitKind.Dataset, "proj", "other") is null && store.Admission == (0, 0),
+            "a whole project's mark that lands as a dataset's swap waits drops it too, and the generation saved before is marked");
+        world.Connection.Dispose();
+    }
+
+    /// <summary>A generation at or below its row's last mark is marked (Generations): never listed or found, and its row becomes a hint row.</summary>
+    private static async Task MarkedRows(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var scope = IndexStoreScope.BigQuery("bigquery:user:marked-rows@example.com")!;
+        using (var store = await Open(folder))
+        {
+            var world = Connected(store, scope);
+            var entries = IndexFileChecks.DatasetEntries();
+            store.Save(scope, IndexUnitKind.Dataset, Dataset(store, world, entries, "proj", "ds"));
+            store.Save(scope, IndexUnitKind.Dataset, Dataset(store, world, entries, "proj", "kept"));
+            await store.Idle();
+            world.Connection.Dispose();
+        }
+        var listing = folder.Scalar("SELECT MIN(listing_seq) FROM units");
+        var marked = Convert.ToHexStringLower(folder.Query(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT id FROM units WHERE rowid = (SELECT MIN(rowid) FROM units)";
+            return (byte[])command.ExecuteScalar()!;
+        }));
+        Exec(folder, "UPDATE units SET last_mark = listing_seq WHERE rowid = (SELECT MIN(rowid) FROM units)");
+        using var reopened = await Open(folder);
+        var listed = reopened.List(scope);
+        var found = reopened.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is not null || reopened.Find(scope, IndexUnitKind.Dataset, "proj", "kept") is not null;
+        await reopened.Idle();
+        check(listing > 0 && listed.Count == 1 && listed[0].Name != marked && found && folder.Units == 1 && folder.Hints == 1 && !folder.UnitNames.Contains(marked),
+            "a generation at or below its row's last mark is never listed or found as current, and its row becomes the hint row the mark should have left");
+    }
+
+    /// <summary>A mark whose slot's seed read fails is queued again like one whose write fails: neither a dataset's mark nor the
+    /// rest of a project's is lost.</summary>
+    private static async Task SeedFailures(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var scope = IndexStoreScope.BigQuery("bigquery:user:seeding@example.com")!;
+        var entries = IndexFileChecks.DatasetEntries();
+        using (var first = await Open(folder))
+        {
+            var world = Connected(first, scope);
+            foreach (var dataset in new[] { "one", "two", "three" }) first.Save(scope, IndexUnitKind.Dataset, Dataset(first, world, entries, "proj", dataset));
+            await first.Idle();
+            world.Connection.Dispose();
+        }
+        // A new session: no slot is seeded, so each mark reads its row first.
+        using var store = await Open(folder);
+        var failures = 1;
+        store.Seeding = _ => { if (Interlocked.Decrement(ref failures) >= 0) throw new IndexDbException(IndexDbFailure.Io, "failing for the check"); };
+        store.MarkStale(scope, "proj", "one");
+        await store.Idle();
+        check(store.Counts.Failed == 1 && folder.Hints == 1 && store.Find(scope, IndexUnitKind.Dataset, "proj", "one") is null && store.Status is { Mode: "encrypted" },
+            "a dataset's mark whose seed read fails once is queued again and written");
+        Interlocked.Exchange(ref failures, 1);
+        store.MarkStale(scope, "proj", null);
+        await store.Idle();
+        store.Seeding = null;
+        check(store.Counts.Failed == 2 && folder.Units == 0 && folder.Hints == 3 && store.Status is { Mode: "encrypted" },
+            "a project's mark whose seed read fails for one dataset still marks every dataset of the project");
+    }
+
+    /// <summary>An epoch that ends gives back startup's names reservations and drops the sealed Names blocks they paid for.</summary>
+    private static async Task EpochNames(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var world = Connected(store);
+        world.Connection.Put(await Read(store, world));
+        await store.Idle();
+        var budget = new World().Budget;
+        store.Budget = budget;
+        var listed = store.List(Scope());
+        var held = listed.SingleOrDefault() is { NamesBlock: not null, Hold.Bytes: > 0 } && budget.Used > 0;
+        await store.ClearAsync();
+        await store.Idle();
+        check(held && listed.Single().NamesBlock is null && listed.Single().Hold is { Bytes: 0 } && budget.Used == 0,
+            "a Clear while listed units hold startup's names reservations gives each back and drops its sealed Names block with it");
+        world.Connection.Dispose();
+    }
+
+    /// <summary>A save's sealed header counts against the disk limit: blocks that just fit and a header past it are refused.</summary>
+    private static async Task HeaderAdmission(Action<bool, string> check)
+    {
+        long stored, header;
+        using (var measured = new Folder())
+        using (var store = await Open(measured))
+        {
+            var world = Connected(store);
+            world.Connection.Put(await Read(store, world));
+            await store.Idle();
+            (stored, header) = (measured.Scalar("SELECT stored_bytes FROM units"), measured.Scalar("SELECT octet_length(header) FROM units"));
+            world.Connection.Dispose();
+        }
+        using var folder = new Folder();
+        using var limited = await Open(folder);
+        limited.LimitForChecks = stored - header;
+        var again = Connected(limited);
+        again.Connection.Put(await Read(limited, again));
+        await limited.Idle();
+        check(header > 0 && limited.Counts is { Refused: 1, Saved: 0 } && folder.Units == 0 && folder.Scalar("SELECT too_large FROM units") == 1
+            && folder.Scalar("SELECT last_bytes FROM units") == stored && folder.Blocks == 0 && limited.Status is { Bytes: 0 } && limited.Admission == (0, 0),
+            "a save whose blocks just fit the disk limit and whose header does not is refused, so the store never passes the limit");
+        again.Connection.Dispose();
+    }
+
+    /// <summary>Lowering the disk limit (the same folder, mode and key) deletes nothing already saved: only later saves meet it.</summary>
+    private static async Task LowerLimit(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var world = Connected(store);
+        var sales = await Read(store, world);
+        world.Connection.Put(sales);
+        world.Connection.Put(await Read(store, world, name: "Other"));
+        await store.Idle();
+        var (files, units, bytes) = (folder.Databases, folder.Units, store.Status!.Bytes);
+        var replaced = 0;
+        store.Applying = _ => Interlocked.Increment(ref replaced);
+        var lowered = store.Configure(Args(folder, limitMiB: IndexStoreLimits.MinDiskMiB));
+        await store.Idle();
+        store.Applying = null;
+        check(replaced == 0 && units == 2 && folder.Databases.SequenceEqual(files) && folder.Units == 2 && lowered is { Files: 2 } && lowered.Bytes == bytes
+            && lowered.LimitBytes == IndexStoreLimits.MinDiskMiB * 1024L * 1024 && store.Find(Scope(), IndexUnitKind.Database, Database) is not null
+            && store.Find(Scope(), IndexUnitKind.Database, "Other") is not null,
+            "lowering the disk limit keeps the store's file and every unit saved in it, and still finds them");
+        // Below what is stored: nothing saved goes, and the next larger save is refused with a too-large hint row.
+        store.LimitForChecks = bytes - 1;
+        world.Connection.Put(await Read(store, world, credit: sales, extraTables: 200));
+        await store.Idle();
+        check(store.Counts.Refused == 1 && folder.Units == 1 && store.Find(Scope(), IndexUnitKind.Database, "Other") is not null
+            && folder.Scalar("SELECT COUNT(*) FROM units WHERE too_large = 1 AND generation IS NULL") == 1,
+            "past a lowered limit the units saved stay, and a larger save is refused with a too-large hint row");
         world.Connection.Dispose();
     }
 
