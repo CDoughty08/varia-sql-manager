@@ -270,7 +270,8 @@ internal sealed class IndexDb : IDisposable
             try { IndexDbFiles.DeleteBelow(folder, number); } catch (Exception error) when (IndexDbFiles.IsIo(error)) { }
             return new(db, IndexDbOpenProblem.None, number, created);
         }
-        catch (Exception error) when (error is SqliteException or IndexDbException || IndexDbFiles.IsIo(error) || error is InvalidOperationException)
+        // Anything else a bad file can throw (a meta value of the wrong type) closes what was opened too.
+        catch (Exception error) when (error is not OutOfMemoryException)
         {
             // Numbers past the first ceiling may have queued a reservation on the writer that never started: detach first, so
             // its failure can't give the counter up, then fail it.

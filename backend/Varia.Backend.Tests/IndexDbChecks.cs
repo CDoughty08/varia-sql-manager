@@ -736,8 +736,10 @@ internal static class IndexDbChecks
                 var tried = first && Until(() => store.TruncateTries >= 2);
                 var spaced = gap.Elapsed >= IndexDb.TruncateBackoff - TimeSpan.FromMilliseconds(50);
                 var tries = store.TruncateTries;
+                // Read before the reader lets go: the try in flight could then finish.
+                var noneYet = store.Truncates == 0;
                 Exec(outside, "COMMIT");
-                check(tried && spaced && tries <= 10 && store.Truncates == 0 && Until(() => store.Truncates >= 1), "an idle TRUNCATE a reader blocks backs off (" + tries + " tries) and runs once the reader lets go");
+                check(tried && spaced && tries <= 10 && noneYet && Until(() => store.Truncates >= 1), "an idle TRUNCATE a reader blocks backs off (" + tries + " tries) and runs once the reader lets go");
             }
             finally { store.Shutdown(); }
         }
