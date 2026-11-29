@@ -432,7 +432,8 @@ internal static class FreshnessChecks
     }
 
     /// <summary>K2: each entry point that runs DDL through actions.execute marks what it may have changed: an object action (a
-    /// table's rename) its database, Table Designer's save (a new table, a table's properties) its database, a database's own
+    /// table's rename) its database, Table Designer's save of a table's properties its database and of a new table its database
+    /// and the server's objects (it targets the database, as a database's own actions do), a database's own
     /// Properties the server's objects and the database, and an Agent job's action the server's objects. Each request fails (no
     /// connection offline), and still marks: a failure part way may have run DDL.</summary>
     private static async Task ActionMarks(Action<bool, string> check)
@@ -451,7 +452,7 @@ internal static class FreshnessChecks
         var table = new ObjectRefDto("table", Database: "Sales", Schema: "dbo", Name: "Orders");
         check(await Marks(table, "rename") is ["Sales"], "an object action (a table's rename) marks the table's database");
         check(await Marks(new("database", Name: "Sales"), "createTable") is [var server, "Sales"] && server == ObjectSearchService.ServerScope,
-            "Table Designer's new table marks its database");
+            "Table Designer's new table marks its database, and the server's objects, as an action on a database does");
         check(await Marks(table, "tableProperties") is ["Sales"], "Table Designer's save of a table's properties marks its database");
         check(await Marks(new("database", Name: "Ops"), "properties") is [var own, "Ops"] && own == ObjectSearchService.ServerScope,
             "a database's Properties marks the server's objects (the list of databases) and the database");

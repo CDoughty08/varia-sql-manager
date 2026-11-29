@@ -1254,6 +1254,21 @@ internal static class IndexStoreChecks
             && wire.Contains("\"store\":{\"mode\":\"encrypted\",\"files\":0,\"bytes\":0,\"limitBytes\":2147483648}", StringComparison.Ordinal)
             && !wire.Contains(key, StringComparison.Ordinal) && !wire.Contains(IndexStoreLimits.FolderName, StringComparison.Ordinal),
             "once configured, the index's memory event carries the store's mode, files, bytes and limit, and neither the key nor the folder");
+        // K4 on the wire: main's keyReset is read as it sends it, and the memory event carries it as the renderer reads it.
+        string Wire()
+        {
+            service.ReportIndexMemory();
+            lock (events) return events.OfType<IndexMemoryEvent>().LastOrDefault() is { } last ? JsonSerializer.Serialize(last, json) : "";
+        }
+        var reset = await Code("explorer.indexStore.configure", $$"""{"mode":"encrypted","folder":{{folderJson}},"limitMiB":2048,"key":"{{key}}","keyReset":true}""");
+        var resetWire = Wire();
+        var refused = await Code("explorer.indexStore.configure", $$"""{"mode":"encrypted","folder":{{folderJson}},"limitMiB":2048,"key":"{{key}}","keyReset":false}""");
+        var plain = await Code("explorer.indexStore.configure", $$"""{"mode":"encrypted","folder":{{folderJson}},"limitMiB":2048,"key":"{{key}}"}""");
+        await service.Search.Store.Idle();
+        var plainWire = Wire();
+        check(reset is null && resetWire.Contains("\"limitBytes\":2147483648,\"keyReset\":true}", StringComparison.Ordinal) && refused == "INVALID_PARAMS"
+            && plain is null && plainWire.Contains("\"limitBytes\":2147483648}", StringComparison.Ordinal) && !plainWire.Contains("keyReset", StringComparison.Ordinal),
+            "a configure with keyReset is read through the dispatch and its memory event carries keyReset, one with false is refused, and a plain one drops it");
         var world = Connected(service.Search.Store);
         world.Connection.Put(await IndexFileChecks.Database(world));
         await service.Search.Store.Idle();

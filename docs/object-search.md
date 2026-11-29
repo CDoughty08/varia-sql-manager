@@ -286,9 +286,11 @@ index](#reloading-a-sql-server-index)).
   opens, or the file no longer parses, that file is set aside, a new key is made, and the files written under the old key
   are deleted by the sweep. The index line and the Memory panel then say, for the rest of the run, that the saved indexes
   were reset because their key could no longer be read: a key store that refused to decrypt for a while looks the same,
-  since the system does not say why. The file set aside (`search-index-key.json.invalid-<id>.json`, beside it) can be restored by hand
-  while Varia is closed: delete the new `search-index-key.json`, then rename the one set aside to that name. That brings
-  back the key, for a key store that opens it again, but not the indexes already deleted, which the next builds save again.
+  since the system does not say why. When the key store no longer opened it, the file set aside
+  (`search-index-key.json.invalid-<id>.json`, beside it) can be restored by hand while Varia is closed: delete the new
+  `search-index-key.json`, then rename the one set aside to that name. That brings back the key, for a key store that
+  opens it again, but not the indexes already deleted, which the next builds save again. A file set aside because it did
+  not parse cannot be restored: it would only be set aside again.
 - **No key store.** Where the system has none (Linux without GNOME Keyring or KWallet), nothing is saved, and Options
   says so beside the settings. A keyring that is there but not reachable yet (locked, or a prompt nobody has answered)
   is not taken for none: nothing is saved or deleted meanwhile, and Varia asks it again a little later. Nor does
