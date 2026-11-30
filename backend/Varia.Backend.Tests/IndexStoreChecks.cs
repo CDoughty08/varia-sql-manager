@@ -3611,6 +3611,43 @@ internal static class IndexStoreChecks
                 && !service.Search.Store.IsFlagged(bqScope, IndexUnitKind.Dataset, "varia-alpha", "sales"),
                 $"cross-connection BigQuery DDL mark preserves ForceSave when Pass 2 supersedes Pass 1 (reflagged={reflagged}, flaggedAfter={flaggedAfterCrossConnDdl}, files={service.Search.Store.Status!.Files})");
         }
+
+        // Round 3 Low #1: Flagged Server and Agent units are skipped without ForceSave and retried/cleared with ForceSave = true.
+        using (var folder = new Folder())
+        using (var store = await Open(folder))
+        {
+            var rng = new Random(91);
+            var bigDef = new char[12000];
+            for (var c = 0; c < bigDef.Length; c++) bigDef[c] = (char)rng.Next(33, 126);
+            var bigServerTable = ObjectTable.Of([new IndexedObject("login", "Logins", "", "sa", Definition: new string(bigDef))]);
+            var bigAgentTable = ObjectTable.Of([new IndexedObject("job", "Jobs", "", "Nightly", Definition: new string(bigDef))]);
+            var smallServerTable = ObjectTable.Of([new IndexedObject("login", "Logins", "", "sa")]);
+            var smallAgentTable = ObjectTable.Of([new IndexedObject("job", "Jobs", "", "Nightly")]);
+            static long ChargeOf(ObjectTable t) => t.Count * IndexMemory.RecordBytes + t.Texts.Count * IndexMemory.SlotBytes;
+
+            store.LimitForChecks = 4096;
+            var world = Connected(store);
+            world.Connection.PutServer(new DatabaseIndex("", bigServerTable, ChargeOf(bigServerTable), 1, 0) { Number = store.ReadNumber() });
+            world.Connection.PutAgent(new DatabaseIndex("msdb", bigAgentTable, ChargeOf(bigAgentTable), 1, 0) { Number = store.ReadNumber() });
+            await store.Idle();
+            var flaggedBoth = store.IsFlagged(Scope(), IndexUnitKind.Server, "") && store.IsFlagged(Scope(), IndexUnitKind.Agent, "msdb");
+
+            // Non-forced shrunk reads are skipped while flagged.
+            world.Connection.PutServer(new DatabaseIndex("", smallServerTable, ChargeOf(smallServerTable), 0, 0) { Number = store.ReadNumber() });
+            world.Connection.PutAgent(new DatabaseIndex("msdb", smallAgentTable, ChargeOf(smallAgentTable), 0, 0) { Number = store.ReadNumber() });
+            await store.Idle();
+            var stillFlagged = store.IsFlagged(Scope(), IndexUnitKind.Server, "") && store.IsFlagged(Scope(), IndexUnitKind.Agent, "msdb") && store.Status!.Files == 0;
+
+            // Forced reads (CheckAll or ServerScope DDL mark) retry and clear too_large on both Server and Agent.
+            world.Connection.PutServer(new DatabaseIndex("", smallServerTable, ChargeOf(smallServerTable), 0, 0) { Number = store.ReadNumber(), ForceSave = true });
+            world.Connection.PutAgent(new DatabaseIndex("msdb", smallAgentTable, ChargeOf(smallAgentTable), 0, 0) { Number = store.ReadNumber(), ForceSave = true });
+            await store.Idle();
+            check(flaggedBoth && stillFlagged
+                && !store.IsFlagged(Scope(), IndexUnitKind.Server, "") && !store.IsFlagged(Scope(), IndexUnitKind.Agent, "msdb")
+                && store.Status!.Files == 2,
+                $"flagged Server and Agent units skip non-forced saves and clear too_large when ForceSave is set (flaggedBoth={flaggedBoth}, stillFlagged={stillFlagged}, files={store.Status!.Files})");
+            world.Connection.Dispose();
+        }
     }
 }
 

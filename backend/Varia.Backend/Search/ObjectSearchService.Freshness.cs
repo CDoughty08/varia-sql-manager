@@ -395,7 +395,8 @@ internal sealed partial class ObjectSearchService
             state.Index.Keep(listed);
             if (targets.Contains(ServerScope))
             {
-                var serverSkip = await ReadServerAsync(args.ConnectionId, state, !explorer.Cloud, definitions, source.Token);
+                var forceServer = forceAll || forcedTargets.Contains(ServerScope);
+                var serverSkip = await ReadServerAsync(args.ConnectionId, state, !explorer.Cloud, definitions, source.Token, forceServer);
                 // This read's outcome replaces the earlier reads' (never added to them, so the list stays bounded).
                 lock (state.Gate)
                 {
@@ -404,7 +405,7 @@ internal sealed partial class ObjectSearchService
                     if (serverSkip is not null) state.Skipped.Add(SkipList.Server, serverSkip);
                 }
                 // Agent's objects are the server's too (a job an object action changed).
-                if (explorer.Agent is { } platform && await ReadAgentAsync(args.ConnectionId, state, Varia.Backend.Agent.AgentCatalog.Current.Offers("alerts", platform), source.Token) is { } agentSkip)
+                if (explorer.Agent is { } platform && await ReadAgentAsync(args.ConnectionId, state, Varia.Backend.Agent.AgentCatalog.Current.Offers("alerts", platform), source.Token, forceServer) is { } agentSkip)
                     lock (state.Gate) state.Skipped.Add(SkipList.Agent, agentSkip);
                 Spend(ServerScope, checkedNow: serverSkip is null);
             }
