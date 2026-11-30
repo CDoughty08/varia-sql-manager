@@ -2669,7 +2669,7 @@ try {
       expect(savedBytes).toBeGreaterThan(64 * 1024)
       // The Memory panel's Saved on disk line counts the units saved, and says they are encrypted.
       await memoryIndicator(page).click()
-      await expect(memorySaved(page)).toHaveText(/^Saved on disk[1-9][\d,]* units? · .+ \/ [\d,]+ MBEncrypted$/, wait)
+      await expect(memorySaved(page)).toHaveText(/^Saved on disk[1-9][\d,]* units? · .+ \/ [\d,]+ MBEncryptedStored .+ · Pages in use .+ · File .+$/, wait)
       const units = /^Saved on disk([\d,]+) unit/.exec(await memorySaved(page).textContent() ?? '')?.[1]
       await page.keyboard.press('Escape')
       // The key is on disk only as the key store's ciphertext, in main's own file, and nowhere in the store's folder.
@@ -2684,7 +2684,7 @@ try {
         return databaseFamily(files, number).length === 0 && databaseNumber(files) > number && files.includes('store.lock') && files.every(file => storeFile.test(file)) || files.join(' ')
       }, wait).toBe(true)
       await memoryIndicator(page).click()
-      await expect(memorySaved(page)).toHaveText(/^Saved on disk0 units · 0 MB \/ [\d,]+ MBEncrypted$/, wait)
+      await expect(memorySaved(page)).toHaveText(/^Saved on disk0 units · 0 MB \/ [\d,]+ MBEncryptedStored 0 MB · Pages in use .+ · File .+$/, wait)
       await page.keyboard.press('Escape')
       // Back to the query, which the cleanup below runs in.
       await documentTabs(page).getByRole('tab', { name: queryTab }).click()

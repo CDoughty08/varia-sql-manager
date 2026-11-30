@@ -159,6 +159,8 @@ internal sealed class DatabaseIndex(string database, ObjectTable table, long byt
     /// <summary>Whether holding the read queues its save. False (set before it is held) for a read its builder knows no file
     /// may stand for, and for one the store loaded, whose file it already is (until a new file replaces it: announced, it is saved).</summary>
     public bool SaveWhenHeld { get; set; } = true;
+    /// <summary>Ctrl+Shift+R or a DDL mark's one read: retries a unit flagged <c>too_large</c> or <c>names_too_large</c> on disk.</summary>
+    public bool ForceSave { get; set; }
     /// <summary>A BigQuery dataset's: the store's stale count as its read began (<see cref="IndexStore.StaleSeq"/>). DDL that
     /// marks the dataset stale after it, from any connection of the principal, keeps the read from being saved. MaxValue: not
     /// checked.</summary>
@@ -414,11 +416,37 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
     private ResourceSet? resource;
     private DatabaseIndex? server;
     private DatabaseIndex? agent;
+    private IndexStoreSink? sink;
     public bool Disposed { get; private set; }
     /// <summary>Told of every read this index holds and of every unit it drops as gone (<see cref="IndexStoreSink"/>), under the
     /// index's gate so the store hears of a unit's reads in the order they were held; null while nothing is saved for the
     /// connection (no store, or no server and account established for it).</summary>
-    public IndexStoreSink? Sink { get; set; }
+    public IndexStoreSink? Sink
+    {
+        get { lock (gate) return sink; }
+        set
+        {
+            lock (gate)
+            {
+                if (ReferenceEquals(sink, value)) return;
+                if (sink is { } prev)
+                {
+                    foreach (var db in databases.Values) prev.Unhold(db);
+                    if (server is not null) prev.Unhold(IndexUnitKind.Server, server);
+                    if (agent is not null) prev.Unhold(IndexUnitKind.Agent, agent);
+                    if (resource is not null) prev.UnholdResource(resource.Key);
+                }
+                sink = value;
+                if (value is not null && !Disposed)
+                {
+                    foreach (var db in databases.Values) value.Hold(db);
+                    if (server is not null) value.Hold(IndexUnitKind.Server, server);
+                    if (agent is not null) value.Hold(IndexUnitKind.Agent, agent);
+                    if (resource is not null) value.HoldResource(resource.Key);
+                }
+            }
+        }
+    }
 
     public IReadOnlyCollection<DatabaseIndex> Databases { get { lock (gate) return [.. databases.Values]; } }
     public ResourceSet? Resource { get { lock (gate) return resource; } }
@@ -450,9 +478,16 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         {
             Unlisted(value);
             if (Disposed) { Drop(value, value.Bytes - value.Credited); return; }
-            Settle(agent, value);
+            var prev = agent;
+            Settle(prev, value);
             agent = value;
-            Sink?.Held(IndexUnitKind.Agent, value);
+            if (prev is null) sink?.Hold(IndexUnitKind.Agent, value);
+            else if (prev.Database != value.Database || prev.Dataset != value.Dataset)
+            {
+                sink?.Unhold(IndexUnitKind.Agent, prev);
+                sink?.Hold(IndexUnitKind.Agent, value);
+            }
+            sink?.Held(IndexUnitKind.Agent, value);
         }
     }
 
@@ -463,9 +498,16 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         {
             Unlisted(value);
             if (Disposed) { Drop(value, value.Bytes - value.Credited); return; }
-            Settle(server, value);
+            var prev = server;
+            Settle(prev, value);
             server = value;
-            Sink?.Held(IndexUnitKind.Server, value);
+            if (prev is null) sink?.Hold(IndexUnitKind.Server, value);
+            else if (prev.Database != value.Database || prev.Dataset != value.Dataset)
+            {
+                sink?.Unhold(IndexUnitKind.Server, prev);
+                sink?.Hold(IndexUnitKind.Server, value);
+            }
+            sink?.Held(IndexUnitKind.Server, value);
         }
     }
 
@@ -563,9 +605,15 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         {
             // A disconnected index keeps nothing, and the same set put again gives back its second reference.
             if (Disposed || ReferenceEquals(resource, value)) drop = value;
-            else { drop = resource; resource = value; }
+            else
+            {
+                drop = resource;
+                if (drop is not null) sink?.UnholdResource(drop.Key);
+                resource = value;
+                if (value is not null) sink?.HoldResource(value.Key);
+            }
             // The set held again counts as used: the store saves it once and marks its file after that.
-            if (!Disposed && value is not null) Sink?.HeldResource(value);
+            if (!Disposed && value is not null) sink?.HeldResource(value);
         }
         if (drop is not null) resources?.Release(drop);
     }
@@ -576,13 +624,13 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
     {
         lock (gate)
         {
-            if (Disposed || Sink is not { } sink) return;
+            if (Disposed || sink is not { } active) return;
             // Announced, not held: a read the store loaded is saved too, since its file may be the one just replaced.
             foreach (var value in databases.Values)
-                if (current(value)) sink.Announced(value);
-            if (server is not null) sink.Announced(IndexUnitKind.Server, server);
-            if (agent is not null) sink.Announced(IndexUnitKind.Agent, agent);
-            if (resource is not null) sink.HeldResource(resource);
+                if (current(value)) active.Announced(value);
+            if (server is not null) active.Announced(IndexUnitKind.Server, server);
+            if (agent is not null) active.Announced(IndexUnitKind.Agent, agent);
+            if (resource is not null) active.HeldResource(resource);
         }
     }
 
@@ -598,7 +646,13 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
             databases.Remove(value.Key, out var old);
             Settle(old, value);
             databases[value.Key] = value;
-            Sink?.Held(value);
+            if (old is null) sink?.Hold(value);
+            else if (old.Database != value.Database || old.Dataset != value.Dataset)
+            {
+                sink?.Unhold(old);
+                sink?.Hold(value);
+            }
+            sink?.Held(value);
         }
     }
 
@@ -611,8 +665,9 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
             foreach (var (key, value) in databases.Where(pair => !keep(pair.Value)).ToList())
                 if (databases.Remove(key, out var old))
                 {
+                    sink?.Unhold(old);
                     Drop(old, old.Bytes);
-                    if (gone) Sink?.Gone(old);
+                    if (gone) sink?.Gone(old);
                 }
     }
 
@@ -629,8 +684,9 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
             foreach (var name in databases.Keys.Where(name => !names.Contains(name)).ToList())
                 if (databases.Remove(name, out var old))
                 {
+                    sink?.Unhold(old);
                     Drop(old, old.Bytes);
-                    Sink?.Gone(old);
+                    sink?.Gone(old);
                 }
     }
 
@@ -640,13 +696,14 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         lock (gate)
         {
             Disposed = true;
-            foreach (var value in databases.Values) Drop(value, value.Bytes);
+            foreach (var value in databases.Values) { sink?.Unhold(value); Drop(value, value.Bytes); }
             databases = new(StringComparer.Ordinal);
-            if (server is not null) Drop(server, server.Bytes);
+            if (server is not null) { sink?.Unhold(IndexUnitKind.Server, server); Drop(server, server.Bytes); }
             server = null;
-            if (agent is not null) Drop(agent, agent.Bytes);
+            if (agent is not null) { sink?.Unhold(IndexUnitKind.Agent, agent); Drop(agent, agent.Bytes); }
             agent = null;
             old = resource;
+            if (old is not null) sink?.UnholdResource(old.Key);
             resource = null;
         }
         if (old is not null) resources?.Release(old);
@@ -894,7 +951,7 @@ internal static class IndexSearch
     /// -1 when only its definition did, whose first match it then carries). The scan keeps at most the candidate cap of these;
     /// labels are built only for the kept ones, and results (match counts, previews, dates) only for the best `limit`.</summary>
     private readonly record struct Candidate(int Rank, int Score, string? Database, ObjectTable Table, int At, int From, int Length, bool Approximate, int DefinitionAt, int DefinitionLength,
-        BigQueryFacts? Facts = null);
+        BigQueryFacts? Facts = null, int SourceIndex = -1);
 
     public static ObjectSearchResult Run(ConnectionIndex index, SearchQuery query, SearchMatcher matcher, ObjectIndexLimits limits, ObjectIndexStatus status, CancellationToken token)
     {
@@ -910,18 +967,19 @@ internal static class IndexSearch
         // Long definitions are packed: each is unpacked into this search's own buffers as it is read.
         var scratch = new PackedText.Scratch();
         var databases = index.Databases.OrderBy(value => value.Database, StringComparer.OrdinalIgnoreCase).ThenBy(value => value.Dataset ?? "", StringComparer.OrdinalIgnoreCase).ToList();
-        var sources = new List<(string? Database, ObjectTable Table, BigQueryFacts? Facts)>();
-        if (query.Database is null && index.Server is { } server) sources.Add((null, server.Table, null));
-        if (query.Database is null && index.Agent is { } agent) sources.Add((null, agent.Table, null));
+        var sources = new List<(string? Database, ObjectTable Table, BigQueryFacts? Facts, IndexUnitKind Kind, DatabaseIndex? Unit, ResourceSet? Resource)>();
+        if (query.Database is null && index.Server is { } server) sources.Add((null, server.Table, null, IndexUnitKind.Server, server, null));
+        if (query.Database is null && index.Agent is { } agent) sources.Add((null, agent.Table, null, IndexUnitKind.Agent, agent, null));
         // A BigQuery search narrowed to a project or dataset keeps only its reads (a dataset's leaves out the project's own entry).
         sources.AddRange(databases.Where(value => (query.Database is null || string.Equals(value.Database, query.Database, StringComparison.Ordinal))
                 && (query.Project is null || string.Equals(value.Database, query.Project, StringComparison.Ordinal))
                 && (query.Dataset is null || string.Equals(value.Dataset, query.Dataset, StringComparison.Ordinal)))
-            .Select(value => ((string?)value.Database, value.Table, value.Facts)));
+            .Select(value => ((string?)value.Database, value.Table, value.Facts, value.Dataset is null ? IndexUnitKind.Database : IndexUnitKind.Dataset, (DatabaseIndex?)value, (ResourceSet?)null)));
         if (index.Resource is { } resource)
-            sources.Add((query.Database ?? databases.FirstOrDefault(value => value.Database == "master")?.Database ?? databases.FirstOrDefault()?.Database ?? "master", resource.Table, null));
-        foreach (var (name, table, facts) in sources)
+            sources.Add((query.Database ?? databases.FirstOrDefault(value => value.Database == "master")?.Database ?? databases.FirstOrDefault()?.Database ?? "master", resource.Table, null, IndexUnitKind.Resource, null, resource));
+        for (var sourceIndex = 0; sourceIndex < sources.Count; sourceIndex++)
         {
+            var (name, table, facts, _, _, _) = sources[sourceIndex];
             // Which of the table's shapes the search's kinds keep, worked out once per table rather than once per object.
             var kept = query.Kinds is null ? null : table.Shapes.Select(query.Keeps).ToArray();
             for (var at = 0; at < table.Count; at++)
@@ -937,7 +995,7 @@ internal static class IndexSearch
                 }
                 if (kept is not null && !kept[table.ShapeOf(at)]) continue;
                 if (!Match(name, table, at, query, matcher, fuzzy, dotted, scratch, out var candidate)) continue;
-                if (facts is not null) candidate = candidate with { Facts = facts };
+                candidate = candidate with { Facts = facts ?? candidate.Facts, SourceIndex = sourceIndex };
                 total++;
                 var key = (candidate.Rank, candidate.Score, table.System(at));
                 if (found.Count < limits.Candidates) found.Enqueue(candidate, key);
@@ -960,11 +1018,19 @@ internal static class IndexSearch
         var hits = new List<ObjectSearchHit>(Math.Min(query.Limit, found.Count));
         var late = watch.Elapsed > limits.SearchBudget;
         var stopped = false;
+        var sink = index.Sink;
+        HashSet<int>? usedSources = null;
         foreach (var (candidate, label) in best)
         {
             token.ThrowIfCancellationRequested();
             late = late || watch.Elapsed > limits.SearchBudget;
             hits.Add(Build(candidate, label, query, matcher, limits, watch, token, scratch, ref late, ref stopped));
+            if (sink is not null && candidate.SourceIndex >= 0 && (usedSources ??= []).Add(candidate.SourceIndex))
+            {
+                var (_, _, _, kind, unit, res) = sources[candidate.SourceIndex];
+                if (res is not null) sink.UsedResource(res.Key);
+                else if (unit is not null) sink.Used(kind, unit.Database, unit.Dataset);
+            }
         }
         return new(hits, total, partial || stopped, watch.ElapsedMilliseconds, status);
     }

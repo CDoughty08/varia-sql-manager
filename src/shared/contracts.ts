@@ -486,7 +486,7 @@ export type IndexStoreConfigureMode = typeof indexStoreConfigureModes[number]
 /** The saved index as the Memory panel shows it: the units it holds (files, a name kept from the file-per-unit store), their
  *  bytes, and the disk limit, and keyReset
  *  when the saved indexes were reset this run because their key could no longer be read. Never a path, a key or a name. */
-export interface IndexStoreStatus { mode: IndexStoreMode; files: number; bytes: number; limitBytes: number; keyReset?: true }
+export interface IndexStoreStatus { mode: IndexStoreMode; files: number; bytes: number; limitBytes: number; keyReset?: true; pagesBytes?: number; fileBytes?: number }
 /** explorer.indexStore.clear: the units the cleared store held, their bytes, and kept (always 0: a file that can't be deleted
  *  goes at the next open). */
 export interface IndexStoreCleared { files: number; bytes: number; kept: number }

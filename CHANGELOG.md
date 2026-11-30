@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### New and improved
+
+- **Saved Search Objects indexes work as a use-driven disk cache:** Search hits, editor lookups, and loads now batch use timestamps into `unit_use` (at most every 30 seconds and on shutdown), and saves that would pass **Saved index disk limit** (counted over stored, in-flight, and pending-delete bytes as well as database pages in use) sweep in one short transaction—removing 30-day-unused unheld units with their `unit_use` rows, then pushing out unheld LRU units and 10-minute-idle held units to hint rows—before deleting freed blocks in batches, returning freed pages via `PRAGMA incremental_vacuum` in small background steps, and shrinking the database and WAL files on idle `TRUNCATE` checkpoints. Units larger than the disk limit or past the 8 GiB names bound are flagged (`too_large` / `names_too_large`), skipped by ordinary saves and age-based checks (counted as unverified in the index line), retried only by `Ctrl+Shift+R` (or Object Explorer's Refresh) or a DDL mark's one read, and cleared when saved, expired, cleared, or (for `too_large`) when the disk limit grows. The Memory panel's **Saved on disk** section now shows stored bytes, pages in use, and the database file's size ([Search Objects](docs/object-search.md#saved-index), [Memory panel](docs/status-bar-memory.md)).
+
 ## [0.10.0] - 2026-11-29
 
 Google BigQuery beside SQL Server, SQL Server Agent in full, queries across several servers and engines, built\-in IntelliSense with Microsoft Entra ID, search indexes that survive a restart, queries in their own windows, and redesigned Peek, Properties and comparisons\.

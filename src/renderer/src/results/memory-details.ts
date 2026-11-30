@@ -165,6 +165,8 @@ export interface IndexStoreLine {
   /** "1,204 units · 312 MB / 2,048 MB", only while the store saves: each figure in its own unit, as the status bar shows
    *  bytes, since what is saved is usually a small part of the limit. */
   readonly usage?: string
+  /** "Stored 312 MB · Pages in use 350 MB · File 410 MB", only while the store saves and reports page/file sizes. */
+  readonly disk?: string
   readonly state: string
   /** The saved indexes were reset this run because their key could no longer be read (the key store no longer opened it, or its file did not parse). */
   readonly reset?: string
@@ -184,7 +186,12 @@ const storeStates: Readonly<Record<IndexStoreMode, Pick<IndexStoreLine, 'icon' |
 export function indexStoreLine(store: IndexStoreStatus): IndexStoreLine {
   const saves = store.mode === 'encrypted' || store.mode === 'clearText'
   const bytes = (value: number) => value <= 0 ? '0 MB' : formatBytes(value)
+  const diskParts = saves && (store.pagesBytes !== undefined || store.fileBytes !== undefined)
+    ? [`Stored ${bytes(store.bytes)}`, ...store.pagesBytes !== undefined ? [`Pages in use ${bytes(store.pagesBytes)}`] : [],
+      ...store.fileBytes !== undefined ? [`File ${bytes(store.fileBytes)}`] : []]
+    : undefined
   return { mode: store.mode, ...storeStates[store.mode], ...saves ? { usage: `${plural(store.files, 'unit', 'units')} · ${bytes(store.bytes)} / ${bytes(store.limitBytes)}` } : {},
+    ...diskParts ? { disk: diskParts.join(' · ') } : {},
     ...store.keyReset && store.mode === 'encrypted' ? { reset: indexKeyResetText + '.' } : {} }
 }
 

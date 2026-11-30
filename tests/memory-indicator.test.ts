@@ -222,6 +222,13 @@ describe('the saved index in the Memory panel', () => {
       reset: 'Saved indexes were reset because their key could no longer be read.' })
     expect(indexStoreLine(store({ mode: 'disabled', keyReset: true }))).not.toHaveProperty('reset')
   })
+  it('shows stored bytes, pages in use and file size when reported while saving', () => {
+    expect(indexStoreLine(store({ pagesBytes: 350 * MB, fileBytes: 410 * MB }))).toEqual({
+      mode: 'encrypted', icon: 'lock', state: 'Encrypted', usage: '1,204 units · 312 MB / 2,048 MB',
+      disk: 'Stored 312 MB · Pages in use 350 MB · File 410 MB'
+    })
+    expect(indexStoreLine(store({ mode: 'disabled', pagesBytes: 350 * MB, fileBytes: 410 * MB }))).not.toHaveProperty('disk')
+  })
   it('follows the store an index event carries, publishes only when a figure changes, and forgets it with the backend', () => {
     const listeners = new Set<(memory: MemoryReport) => void>()
     const service = new MemoryUsageService({ onMemory: listener => { listeners.add(listener); return { dispose: () => listeners.delete(listener) } } }, 'index')
@@ -237,10 +244,14 @@ describe('the saved index in the Memory panel', () => {
     push({ usedBytes: 8 * MB, globalBytes: 512 * MB, generation: 1, seq: 3, store: store({ files: 1205 }) })
     expect(changes).toBe(2)
     expect(service.getSnapshot().store?.files).toBe(1205)
-    // A key reset alone is a change too.
+    // A key reset alone is a change too, and so are pages in use and file size.
     push({ usedBytes: 8 * MB, globalBytes: 512 * MB, generation: 1, seq: 4, store: store({ files: 1205, keyReset: true }) })
     expect(changes).toBe(3)
     expect(service.getSnapshot().store?.keyReset).toBe(true)
+    push({ usedBytes: 8 * MB, globalBytes: 512 * MB, generation: 1, seq: 5, store: store({ files: 1205, keyReset: true, pagesBytes: 350 * MB, fileBytes: 410 * MB }) })
+    expect(changes).toBe(4)
+    expect(service.getSnapshot().store?.pagesBytes).toBe(350 * MB)
+    expect(service.getSnapshot().store?.fileBytes).toBe(410 * MB)
     // An event from a backend main has not configured yet carries no store, and none is shown.
     push({ usedBytes: 0, globalBytes: 512 * MB, generation: 2, seq: 1 })
     expect(service.getSnapshot().store).toBeUndefined()
@@ -268,7 +279,11 @@ describe('the saved index in the Memory panel', () => {
     // A key reset says so below the line, as a note.
     await act(async () => { mounted.indexMemory.update({ usedBytes: 32 * MB, globalBytes: 512 * MB, generation: 1, seq: ++seq, store: store({ keyReset: true }) }) })
     expect(row().querySelector('.memory-store [role="note"]')?.textContent).toBe('Saved indexes were reset because their key could no longer be read.')
+    // Stored bytes, pages in use and file size appear on a second line when reported.
+    await act(async () => { mounted.indexMemory.update({ usedBytes: 32 * MB, globalBytes: 512 * MB, generation: 1, seq: ++seq, store: store({ pagesBytes: 350 * MB, fileBytes: 410 * MB }) }) })
+    expect(row().querySelector('.memory-store-disk')?.textContent).toBe('Stored 312 MB · Pages in use 350 MB · File 410 MB')
     await act(async () => { mounted.indexMemory.update({ usedBytes: 32 * MB, globalBytes: 512 * MB, generation: 1, seq: ++seq, store: store() }) })
+    expect(row().querySelector('.memory-store-disk')).toBeNull()
     expect(row().querySelector('.memory-store [role="note"]')).toBeNull()
   })
   it('draws the line with theme tokens only', () => {

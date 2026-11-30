@@ -338,7 +338,7 @@ Notes:
    full path of at most 2,048 characters whose last part is `SearchIndex`; `limitMiB` is 64 to 262,144; `key` is 32
    bytes in base64 (44 characters), present exactly when the mode is `encrypted` (the files' key) or `clearText` (a
    value that only names files). Anything else is `INVALID_PARAMS`, checked in zod (`indexStoreConfigureSchema`) and in
-   C# (`IndexStore.Configure`). It answers the store's status `{ mode, files, bytes, limitBytes }`, where `mode` may
+   C# (`IndexStore.Configure`). It answers the store's status `{ mode, files, bytes, limitBytes, keyReset?, pagesBytes?, fileBytes? }`, where `mode` may
    also be `unavailable` (the folder cannot be used). The request is sensitive (its frame is zeroed once written). Main
    sends it, one in flight, as each generation becomes ready, when one of the three `objectExplorer.search` saving
    settings changes, and after each successful settings read (`IndexStoreConfig`). It sends nothing (the backend then
@@ -992,7 +992,7 @@ authoritative; a query's events after it are ignored.
 | type | Emitted |
 | --- | --- |
 | `results.memory` | Checked once a second, and after `results.close` and `results.setMemoryLimit` before their answers; reports the first sample and any change of use or of the global figure. A query summary's `budget` counts as a report and shares this sequence (so an older summary can be discarded); as it has no `detail`, the next check after one always sends, and main keeps the last event's `detail` until then |
-| `explorer.index.memory` | Checked once a second and after a disconnect drops a connection's index; reports the first sample, changes in the shared index budget's use (a fall below the last walk's figure waits for the next walk, at the first check 5 s after the last) or in its limit (`globalBytes`, which a build's `memoryLimitMiB` sets), a build's end, a disconnect and a finished search (whose time `detail` carries), and a change in the saved index's figures. Once main has configured the saved index it also carries `store` (`indexStoreStatusSchema`): `{ mode, files, bytes, limitBytes }`, never a path, a key or a name. Own sequence |
+| `explorer.index.memory` | Checked once a second and after a disconnect drops a connection's index; reports the first sample, changes in the shared index budget's use (a fall below the last walk's figure waits for the next walk, at the first check 5 s after the last) or in its limit (`globalBytes`, which a build's `memoryLimitMiB` sets), a build's end, a disconnect and a finished search (whose time `detail` carries), and a change in the saved index's figures. Once main has configured the saved index it also carries `store` (`indexStoreStatusSchema`): `{ mode, files, bytes, limitBytes, keyReset?, pagesBytes?, fileBytes? }`, where `pagesBytes` (`(page_count - freelist_count) * page_size`) and `fileBytes` (the database file's size on disk, `index-<n>.db` alone: its `-wal` file is outside the limit) appear while saving, and never a path, a key or a name. Own sequence |
 
 Both are droppable; a refused sample consumes no sequence number and stays eligible. Main pairs each sequence with the
 generation, keeps the latest per feature, and replays both when a results port opens.
