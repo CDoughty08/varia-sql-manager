@@ -110,7 +110,8 @@ internal static class IndexUnitCodecChecks
                 account.Credited > 0 ? account.Credit : null, pooled: true, readAt: summary.ReadAt)
             {
                 Dataset = unit.Dataset, Facts = unit.Facts, LeftOut = unit.LeftOut, ChildrenLeftOut = unit.ChildrenLeftOut, DefinitionsLeftOut = unit.DefinitionsLeftOut,
-                Detailed = unit.Detailed, FailedPart = unit.FailedPart, CaseSensitive = unit.CaseSensitive, DottedI = unit.DottedI, NameBytes = account.NameBytes, Loaded = true
+                Detailed = unit.Detailed, FailedPart = unit.FailedPart, CaseSensitive = unit.CaseSensitive, DottedI = unit.DottedI, NameBytes = account.NameBytes, Loaded = true,
+                NeededBytes = summary.NeededBytes
             };
             return new(index, IndexFileProblem.None, unit.Extra, account);
         }

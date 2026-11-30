@@ -29,12 +29,12 @@ internal enum TextUse : byte
 /// the flags a read may still change read once, so the file is one consistent picture of it.</summary>
 internal sealed record IndexUnit(IndexUnitKind Kind, string Name, string? Dataset, ObjectTable Table, BigQueryFacts? Facts, int Modules, int Cut, int LeftOut, long Bytes,
     DateTime ReadAt, bool ChildrenLeftOut = false, bool DefinitionsLeftOut = false, bool Detailed = false, bool FailedPart = false, bool? CaseSensitive = null, bool DottedI = false,
-    ResourceKey? Resource = null)
+    ResourceKey? Resource = null, long NeededBytes = 0)
 {
     public IndexProvider Provider => IndexFileUnit.ProviderOf(Kind);
 
     public static IndexUnit Of(DatabaseIndex read, IndexUnitKind kind) => new(kind, read.Database, read.Dataset, read.Table, read.Facts, read.Modules, read.Cut, read.LeftOut, read.Bytes,
-        read.ReadAt, read.ChildrenLeftOut, read.DefinitionsLeftOut, read.Detailed, read.FailedPart, read.CaseSensitive, read.DottedI);
+        read.ReadAt, read.ChildrenLeftOut, read.DefinitionsLeftOut, read.Detailed, read.FailedPart, read.CaseSensitive, read.DottedI, NeededBytes: read.NeededBytes);
 
     public static IndexUnit Of(ResourceSet set, DateTime readAt) => new(IndexUnitKind.Resource, set.Key.Version, null, set.Table, null, set.Modules, set.Cut, set.LeftOut, set.Bytes,
         readAt, DefinitionsLeftOut: !set.Key.Definitions, Resource: set.Key);
@@ -642,14 +642,27 @@ internal static class IndexFileUnit
         private long namesCharged, detailsCharged, namesOnBudget, detailsOnBudget;
         // BigQuery: what the pool charged the budget for names the load took (texts it did not hold yet).
         private long namesPooled;
+        // Tracks whether each acquired text was acquired as Names-tier (so Abandon and untiered loads release exact NamesRefs).
+        private readonly Segments<bool> acquiredNames = new();
+        private readonly Segments<object?> acquiredValues = new();
 
         /// <summary>Takes a text from the pool. A BigQuery replacement's detail is checked as its charges are: as if it came
         /// before the names the budget holds for this load.</summary>
-        private object? Acquire(object value, long keepFree, bool name)
+        private object? Acquire(object value, long keepFree, bool name, bool namesTier)
         {
             if (bigQuery && !name && shareBytes > 0) keepFree = Math.Max(namesFloor, keepFree - namesOnBudget - namesPooled);
-            var acquired = pool.TryAcquire(value, keepFree, out var charged);
+            var acquired = pool.TryAcquire(value, keepFree, out var charged, namesTier: namesTier);
             if (bigQuery && name) namesPooled += charged;
+            return acquired;
+        }
+
+        private object? RecordAcquired(object? acquired, bool namesTier)
+        {
+            if (acquired is not null)
+            {
+                acquiredValues.Add(acquired);
+                acquiredNames.Add(namesTier);
+            }
             return acquired;
         }
 
@@ -709,22 +722,25 @@ internal static class IndexFileUnit
             // then left out (a child whose parent the login cannot see): taken as a name is, though the load does without it
             // when it does not fit.
             var name = (use & (TextUse.Name | TextUse.DetailFirst)) == TextUse.Name || use == TextUse.None && value is string;
+            // Names-tier pooling: incremented ONLY for Names texts (even when DetailFirst), never Children or Definitions.
+            var namesTier = (use & TextUse.Name) != 0 || use == TextUse.None && value is string;
             // A definition gives way to names.
             var keepFree = !bigQuery ? needed || name ? 0 : limits.NamesReserveBytes : name ? namesFloor : needed ? detailsFloor : Math.Max(detailsFloor, limits.NamesReserveBytes);
             if (needed)
             {
                 if (!Charge(IndexMemory.SlotBytes, name)) throw Budget();
-                return Acquire(value, keepFree, name) ?? throw Budget();
+                return RecordAcquired(Acquire(value, keepFree, name, namesTier), namesTier) ?? throw Budget();
             }
             // A text that may be left out is held, with its slot, while both fit where a read keeps them. Otherwise it is left
             // out, as a read leaves it; its place in the table stays, empty, since the entries name their texts by place, and
             // is charged as a name's is.
             var pooledBefore = namesPooled;
-            var acquired = Acquire(value, keepFree, name);
+            var acquired = Acquire(value, keepFree, name, namesTier);
             if (acquired is not null)
             {
-                if (bigQuery && name ? TryChargeName(IndexMemory.SlotBytes) : TryCharge(IndexMemory.SlotBytes, keepFree, name: false)) return acquired;
-                pool.Release([acquired]);
+                if (bigQuery && name ? TryChargeName(IndexMemory.SlotBytes) : TryCharge(IndexMemory.SlotBytes, keepFree, name: false))
+                    return RecordAcquired(acquired, namesTier);
+                pool.Release([acquired], namesTier: namesTier);
                 namesPooled = pooledBefore;
             }
             if (!Charge(IndexMemory.SlotBytes, name: true)) throw Budget();
@@ -758,10 +774,34 @@ internal static class IndexFileUnit
             if (!Charge(bytes, name: true)) throw Budget();
         }
 
+        /// <summary>Partitions acquired texts into Names-tier first then non-Names-tier for legacy untiered <see cref="IndexFile.Load"/>.</summary>
+        public (object[] Pooled, int NamesCount) PartitionPooled()
+        {
+            var names = new List<object>();
+            var others = new List<object>();
+            for (var i = 0; i < acquiredValues.Count; i++)
+            {
+                if (acquiredValues[i] is not { } value) continue;
+                if (acquiredNames[i]) names.Add(value);
+                else others.Add(value);
+            }
+            var namesCount = names.Count;
+            names.AddRange(others);
+            return ([.. names], namesCount);
+        }
+
         /// <summary>Gives back what a refused load took; the share it would have replaced stays with its owner.</summary>
         public void Abandon(IEnumerable<object?> held)
         {
-            pool.Release(held);
+            if (acquiredValues.Count > 0)
+            {
+                var (all, namesCount) = PartitionPooled();
+                pool.Release(all.AsSpan(), namesCount);
+            }
+            else
+            {
+                pool.Release(held);
+            }
             budget.Release(Taken);
             Taken = Credited = NameBytes = creditLeft = namesCharged = detailsCharged = namesOnBudget = detailsOnBudget = namesPooled = 0;
         }

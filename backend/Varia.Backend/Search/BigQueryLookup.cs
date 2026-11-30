@@ -27,6 +27,8 @@ internal sealed class BigQueryLookup
     private readonly HashSet<(string Project, string Dataset)> hydratedOnlyDatasets;
     private readonly Dictionary<string, string?> externalIgnoreCase = new(StringComparer.OrdinalIgnoreCase);
     private readonly Action? arraysBuilt;
+    private readonly Action<DatabaseIndex>? onUsed;
+    private HashSet<string>? markedUsed;
     private readonly Dictionary<string, Dictionary<string, DatabaseIndex>> reads = new(StringComparer.Ordinal);
     private readonly HashSet<string> projectSet;
     private readonly Dictionary<string, string?> projectIgnoreCase = new(StringComparer.OrdinalIgnoreCase);
@@ -40,16 +42,22 @@ internal sealed class BigQueryLookup
     private readonly HashSet<string> projectsWithUnreadDatasetSkip = new(StringComparer.Ordinal);
     private readonly bool building, built;
     private readonly string? phase;
+    private readonly IndexLedger? ledger;
+    private readonly IndexReservation? reservation;
 
     internal BigQueryLookup(string billing, IReadOnlyList<string> extras, IEnumerable<DatabaseIndex> held, IEnumerable<string>? namesOnly, IEnumerable<ObjectIndexSkip> skips,
         bool building, bool built, IndexBudget budget, Action? arraysBuilt = null, IEnumerable<string>? partialProjects = null,
         IReadOnlyDictionary<string, ObjectIndexSkip>? projectListingSkips = null, IReadOnlyDictionary<(string Project, string Dataset), ObjectIndexSkip>? datasetSkips = null,
         long keepFree = 0, IEnumerable<string>? starredProjects = null, IEnumerable<string>? recentProjects = null, string? phase = null,
-        IEnumerable<string>? externalHydratedProjects = null, IEnumerable<(string Project, string Dataset)>? hydratedOnlyDatasets = null)
+        IEnumerable<string>? externalHydratedProjects = null, IEnumerable<(string Project, string Dataset)>? hydratedOnlyDatasets = null,
+        IndexLedger? ledger = null, IndexReservation? reservation = null, Action<DatabaseIndex>? onUsed = null)
     {
         this.billing = billing;
         this.phase = phase;
         this.keepFree = keepFree;
+        this.ledger = ledger;
+        this.reservation = reservation;
+        this.onUsed = onUsed;
         var starredList = (starredProjects ?? []).Where(project => !string.IsNullOrEmpty(project) && project != billing).Distinct(StringComparer.Ordinal).ToList();
         this.starred = new HashSet<string>(starredList, StringComparer.Ordinal);
         this.externalHydrated = new HashSet<string>(externalHydratedProjects ?? [], StringComparer.Ordinal);
@@ -224,7 +232,10 @@ internal sealed class BigQueryLookup
                     ?? skips.LastOrDefault(item => item.Project == known && item.Database != "" && string.Equals(item.Database, name, StringComparison.OrdinalIgnoreCase))
                 : null);
         if (read is not null)
+        {
+            MarkUsed(read);
             return new(known, name, read.ChildrenLeftOut || namesOnly.Contains(known) || hydratedOnlyDatasets.Contains((known, name)) || own is not null ? LookupState.Partial : LookupState.Ready, read, own);
+        }
         var skip = own ?? projectListingSkips.GetValueOrDefault(known) ?? skips.LastOrDefault(item => item.Project == known && item.Database == "");
         if (skip is not null) return new(known, own?.Database ?? name, LookupState.Skipped, null, skip);
         if (partialProjects.Contains(known))
@@ -278,6 +289,7 @@ internal sealed class BigQueryLookup
 
         bool ScanDataset(int tierRank, int remaining, string project, string dsName, DatabaseIndex read, int pIdx, bool alreadyTruncated)
         {
+            Touch(read, IndexLedgerTier.Names);
             var table = read.Table;
             var tierLabel = ProjectTier(project);
             var isRecent = recent.Contains(project);
@@ -398,7 +410,15 @@ internal sealed class BigQueryLookup
         }
 
         truncated = anyTruncated;
+        if (onUsed is not null)
+            foreach (var hit in results)
+                if (hit.Entry.Source is { } source) MarkUsed(source);
         return results;
+    }
+
+    private void MarkUsed(DatabaseIndex read)
+    {
+        if (onUsed is not null && (markedUsed ??= new(StringComparer.Ordinal)).Add(read.Key)) onUsed(read);
     }
 
     private bool TierHasAnyObject(int tierRank, Dictionary<string, DatabaseIndex>? billingRead, string? resolvedDefault)
@@ -455,10 +475,16 @@ internal sealed class BigQueryLookup
 
     private static char FoldAscii(char c) => c is >= 'A' and <= 'Z' ? (char)(c | 0x20) : char.ToLowerInvariant(c);
 
+    private void Touch(DatabaseIndex? read, IndexLedgerTier tiers)
+    {
+        if (read is not null) read.Recency.Touch(tiers, ledger?.NextTick() ?? IndexClock.Next());
+    }
+
     /// <summary>A dataset's objects (tables, views, materialized views, external tables, routines and models), in entry order.</summary>
     public IEnumerable<LookupObject> Objects(BigQueryLookupDataset dataset)
     {
         if (dataset.Held is not { } read) yield break;
+        Touch(read, IndexLedgerTier.Names);
         var table = read.Table;
         for (var at = 0; at < table.Count; at++)
             if (table.Parent(at) < 0 && table.Kind(at) != "bqDataset") yield return new(dataset.Project, table, at, read);
@@ -470,8 +496,9 @@ internal sealed class BigQueryLookup
     public LookupObject? Object(BigQueryLookupDataset dataset, string name)
     {
         if (dataset.Held is not { } read) return null;
+        Touch(read, IndexLedgerTier.Names);
         var table = read.Table;
-        var named = (read.Lookup(budget, arraysBuilt, keepFree) is { } lookup ? lookup.Named(name) : TableLookup.ScanNamed(table, name)).Where(at => table.Kind(at) != "bqDataset").ToList();
+        var named = (read.Lookup(budget, arraysBuilt, keepFree, reservation) is { } lookup ? lookup.Named(name) : TableLookup.ScanNamed(table, name)).Where(at => table.Kind(at) != "bqDataset").ToList();
         var exact = named.Where(at => table.Name(at) == name).ToList();
         var at = exact.Count > 0 ? exact[0] : named.Count == 1 ? named[0] : -1;
         if (at >= 0) return new(dataset.Project, table, at, read);
@@ -571,8 +598,9 @@ internal sealed class BigQueryLookup
     /// <summary>A table's columns and nested fields by path (address, address.city), depth first in schema order, with their types.</summary>
     public IReadOnlyList<LookupColumn> Columns(LookupObject owner)
     {
+        Touch(owner.Source, IndexLedgerTier.Names | IndexLedgerTier.Children);
         var table = owner.Table;
-        var children = owner.Source?.Lookup(budget, arraysBuilt, keepFree) is { } lookup ? lookup.Children(owner.At) : TableLookup.ScanChildren(table, owner.At);
+        var children = owner.Source?.Lookup(budget, arraysBuilt, keepFree, reservation) is { } lookup ? lookup.Children(owner.At) : TableLookup.ScanChildren(table, owner.At);
         return [.. children.Where(at => table.Kind(at) == "bqColumn")
             .Select(at => new LookupColumn(owner with { At = at }, table.Name(at), table.Typed(at)?.Ordinal ?? 0, table.Typed(at)))
             .OrderBy(column => column.Ordinal).ThenBy(column => column.Entry.At)];

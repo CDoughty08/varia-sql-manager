@@ -45,7 +45,8 @@ internal sealed record SavedUnit(IndexUnitKind Kind, string Database, string? Da
 }
 
 /// <summary>What the store's work has come to (the checks read it): never a name or a path.</summary>
-internal readonly record struct IndexStoreCounts(long Saved, long Failed, long Deleted, long Skipped, long Sweeps, long Refused = 0, long Damaged = 0);
+internal readonly record struct IndexStoreCounts(long Saved, long Failed, long Deleted, long Skipped, long Sweeps, long Refused = 0, long Damaged = 0,
+    long PushedOut = 0, long Expired = 0, long Vacuums = 0);
 
 /// <summary>
 /// The Search Objects index on disk (docs/object-search.md, Saved index): one SQLite database (<see cref="IndexDb"/>) in the folder
@@ -75,12 +76,32 @@ internal sealed class IndexStore : IDisposable
         public bool Saves => Keys is not null;
     }
 
+    /// <summary>Tracks one queued save (or batch) in <see cref="QueuedWriteBytes"/> and invokes its completion callback
+    /// (such as releasing the read-alone slot) exactly once when the write finishes, is refused, skipped, replaced, or dropped.</summary>
+    private sealed class SaveTracker(IndexStore store, long queueBytes, Action? onComplete)
+    {
+        private int done;
+        public long QueueBytes { get; } = queueBytes;
+        public void Complete()
+        {
+            if (Interlocked.Exchange(ref done, 1) != 0) return;
+            if (QueueBytes > 0) Interlocked.Add(ref store.queuedWriteBytes, -QueueBytes);
+            onComplete?.Invoke();
+            if (QueueBytes > 0) store.WriteQueueChanged?.Invoke();
+        }
+    }
+
     private abstract record Work(long Epoch);
     /// <summary>A unit's save. <paramref name="TouchFirst"/>: a shared set this store saved already, which is only marked used,
     /// and saved again when its row has no generation. <paramref name="Number"/> is the read's number (0: taken before the
-    /// store was configured), <paramref name="BuiltOn"/> the slot version of the copy it was built on (-1: none).</summary>
-    private sealed record SaveWork(long Epoch, string Name, IndexUnitKind Kind, DatabaseIndex? Read, ResourceSet? Set, byte[] UnitId, byte[] ScopeId, byte[] Sync, byte[] Extra,
-        IndexStoreScope? Scope, long Number, int BuiltOn, bool TouchFirst = false) : Work(Epoch);
+    /// store was configured), <paramref name="BuiltOn"/> the slot version of the copy it was built on (-1: none).
+    /// <paramref name="Extra"/> is streamed directly without copying (K22).
+    /// <paramref name="ForceSave"/>: Ctrl+Shift+R or a DDL mark's one read, which retries a flagged unit.
+    /// <paramref name="Reoffer"/>: a re-offer (T-3a-2), which preserves recorded <c>used_at</c> and never pushes out held units.</summary>
+    private sealed record SaveWork(long Epoch, string Name, IndexUnitKind Kind, DatabaseIndex? Read, ResourceSet? Set, byte[] UnitId, byte[] ScopeId, byte[] Sync, ReadOnlyMemory<byte> Extra,
+        IndexStoreScope? Scope, long Number, int BuiltOn, bool TouchFirst = false, SaveTracker? Tracker = null, bool ForceSave = false, bool Reoffer = false) : Work(Epoch);
+    /// <summary>A batch of BigQuery pass-1 datasets flushed together with shared block and swap transactions (D14).</summary>
+    private sealed record BatchSaveWork(long Epoch, IReadOnlyList<SaveWork> Items, SaveTracker? Tracker = null) : Work(Epoch);
     /// <summary>A whole project's DDL mark (each of its datasets' rows in the scope), or with <paramref name="Whole"/> every row of
     /// the store. <paramref name="Attempt"/> counts the times its read failed (<see cref="MarkAttempts"/>).</summary>
     private sealed record DropProjectWork(long Epoch, IndexStoreScope Scope, string Project, long Mark, bool Whole = false, int Attempt = 0) : Work(Epoch);
@@ -91,9 +112,13 @@ internal sealed class IndexStore : IDisposable
     private sealed record MarkWork(long Epoch, string Name, byte[] UnitId, byte[] ScopeId, long Mark, int Attempt = 0, bool Carried = false) : Work(Epoch);
     /// <summary>A generation found damaged (a block or header failing authentication, or a clear figure its header contradicts).</summary>
     private sealed record DamageWork(long Epoch, string Name, byte[] UnitId, byte[] ScopeId, long Generation) : Work(Epoch);
-    /// <summary>A store just opened: the orphan pass below the counter's value at open, the legacy files, the tally.</summary>
+    /// <summary>A store just opened: the orphan pass below the counter's value at open, the 30-day removal, the legacy files, the tally.</summary>
     private sealed record OpenWork(long Epoch, long Below) : Work(Epoch);
     private sealed record UseWork(long Epoch) : Work(Epoch);
+    /// <summary>Disk limit grew: clear the <c>too_large</c> flag on every row (never <c>names_too_large</c>).</summary>
+    private sealed record ClearTooLargeWork(long Epoch) : Work(Epoch);
+    /// <summary>An explicit 30-day expiry sweep (for tests).</summary>
+    private sealed record SweepWork(long Epoch) : Work(Epoch);
 
     /// <summary>A unit's slot (Generations): seeded from its row, moved by every save, mark and drop the coordinator takes. A slot
     /// outlives its file (Slots across a new file): an ended epoch keeps its numbers and version, sets it to no generation and no
@@ -104,8 +129,14 @@ internal sealed class IndexStore : IDisposable
         public long? Generation;
         public bool HasBlocks;
         public long StoredBytes;
+        public long LastBytes;
+        public bool TooLarge, NamesTooLarge;
         public long Listing, Applied, LastMark, DroppedAt;
         public int Version;
+        /// <summary>Whether a save or sweep currently holds this unit's write turn.</summary>
+        public bool TurnHeld;
+        /// <summary>Active pins (a save in flight, a sweep transaction) that keep the slot from being trimmed.</summary>
+        public int PinCount;
         /// <summary>Seeded from the current file's row; false for a slot carried from an ended epoch, or a mark's placeholder.</summary>
         public bool Seeded;
         /// <summary>The version when the slot last crossed to a new file: versions made before count as none for a number-0 read.</summary>
@@ -115,6 +146,8 @@ internal sealed class IndexStore : IDisposable
         /// <summary>The unit's scope id, once a mark has named it (a carried mark's hint row needs it).</summary>
         public byte[]? ScopeId;
     }
+
+    private readonly record struct HeldKey(string ScopeHex, IndexUnitKind Kind, string Database, string? Dataset, ResourceKey? Resource);
 
     /// <summary>A generation's blocks waiting to be deleted, and what they store.</summary>
     private sealed record Pending(byte[] UnitId, long Generation, long Bytes);
@@ -141,6 +174,12 @@ internal sealed class IndexStore : IDisposable
     internal const int DeleteRows = 256;
     /// <summary>How often the use times are written (one batch of upserts).</summary>
     internal static TimeSpan UseEvery { get; set; } = TimeSpan.FromSeconds(30);
+    /// <summary>Unheld units unused for this long are removed outright (with their <c>unit_use</c> rows).</summary>
+    internal static TimeSpan UnusedAfter { get; set; } = TimeSpan.FromDays(IndexStoreLimits.UnusedDays);
+    /// <summary>Held units used within this window are never pushed out for disk space.</summary>
+    internal static TimeSpan HeldGrace { get; set; } = TimeSpan.FromMinutes(10);
+    /// <summary>How many sweep passes admission runs when page-in-use fragmentation requires another pass after deferred deletes finish.</summary>
+    private const int MaxSweepPasses = 4;
     /// <summary>How many times a mark whose write failed (or a project mark whose read failed) is queued again before the store is
     /// given up for the session, as for a failed counter reservation, so a mark is never lost.</summary>
     internal const int MarkAttempts = 3;
@@ -169,6 +208,11 @@ internal sealed class IndexStore : IDisposable
     private readonly Dictionary<string, Work> pending = new(StringComparer.Ordinal);
     private readonly Queue<string> order = new();
     private readonly Queue<string> deletions = new();
+    private readonly Queue<BatchSaveWork> batchQueue = new();
+    /// <summary>Refcounted unit names present in <see cref="batchQueue"/> (guarded by <see cref="gate"/> so <see cref="TrimSlotsLocked"/> and <see cref="Settled"/> see queued batches).</summary>
+    private readonly Dictionary<string, int> queuedBatchNames = new(StringComparer.Ordinal);
+    /// <summary>Unit names in the currently executing <see cref="BatchSaveWork"/> (guarded by <see cref="gate"/>).</summary>
+    private HashSet<string>? currentBatchNames;
     private readonly Queue<Work> controls = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly ConditionalWeakTable<ResourceSet, object> savedSets = [];
@@ -180,8 +224,15 @@ internal sealed class IndexStore : IDisposable
     private bool laterOverflow;
     private sealed record LaterDrop(IndexStoreScope Scope, IndexUnitKind Kind, string Database, string? Dataset, bool Project, long Mark);
     private readonly Dictionary<string, Slot> slots = new(StringComparer.Ordinal);
+    private readonly Dictionary<HeldKey, (IndexStoreScope Scope, int Count)> heldUnits = [];
+    private readonly Dictionary<string, (bool TooLarge, bool NamesTooLarge)> flagged = new(StringComparer.Ordinal);
     private readonly Queue<Pending> deferred = new();
     private readonly Dictionary<string, (byte[] UnitId, long Ticks)> uses = new(StringComparer.Ordinal);
+    private bool useQueued;
+    /// <summary>Monotonic count of disk-limit increases; <c>clearTooLargeVersion &gt; clearedTooLargeVersion</c> means rows may
+    /// still hold <c>too_large</c> from before the latest growth, so the next clear or refusal transaction clears them first.</summary>
+    private long clearTooLargeVersion;
+    private long clearedTooLargeVersion;
     /// <summary>Each listing's units that hold a names reservation not yet given back: when the epoch ends or the store stops each
     /// gives back its share and drops its sealed Names block with it, so no ciphertext outlives its charge.</summary>
     private readonly HashSet<List<SavedUnit>> holds = new(ReferenceEqualityComparer.Instance);
@@ -209,6 +260,7 @@ internal sealed class IndexStore : IDisposable
     private string? currentName;
     private string? dropping;
     private DropProjectWork? runningDrop;
+    private Work? runningUrgent;
     private CancellationTokenSource? currentStop;
     private Thread? worker;
     private TaskCompletionSource idle = Completed();
@@ -220,9 +272,13 @@ internal sealed class IndexStore : IDisposable
     /// (a key, a mode, saving turned on again) that came in meanwhile still announces.</summary>
     private long quietOpen = -1;
     private int files;
-    private long bytes, pendingBytes, inFlightBytes;
+    private long bytes, pendingBytes, inFlightBytes, pagesInUse, fileBytes, freelistPages;
+    private bool vacuumPending;
     private long changes;
-    private long saved, failed, deleted, skipped, sweeps, refused, damaged;
+    private long saved, failed, deleted, skipped, sweeps, refused, damaged, pushedOut, expired, vacuums;
+    private long queuedWriteBytes;
+    private long pass1BatchedSaves, pass1BatchTransactions, datasetsWrittenTwice;
+    private long limitForChecks = long.MaxValue;
     private Timer? useTimer;
 
     private static TaskCompletionSource Completed()
@@ -246,6 +302,14 @@ internal sealed class IndexStore : IDisposable
     internal IndexDbHost Db { get; }
     /// <summary>The index budget startup's names reservation is taken from; none: startup reads headers alone.</summary>
     internal IndexBudget? Budget { get; set; }
+    /// <summary>Memory held by queued and in-flight non-read-alone saves (counted against the write-queue cap).</summary>
+    internal long QueuedWriteBytes => Math.Max(0, Interlocked.Read(ref queuedWriteBytes));
+    /// <summary>Called outside the store's lock when <see cref="QueuedWriteBytes"/> drops (wakes waiting build readers).</summary>
+    internal Action? WriteQueueChanged { get; set; }
+    /// <summary>Pass-1 datasets committed via shared batch transactions, and how many batch swap transactions ran (D14).</summary>
+    internal (long BatchedSaves, long BatchTransactions) BatchCounts => (Interlocked.Read(ref pass1BatchedSaves), Interlocked.Read(ref pass1BatchTransactions));
+    /// <summary>How many BigQuery datasets committed a pass-1 save and then a pass-2 save in the same build (D14).</summary>
+    internal long DatasetsWrittenTwice => Interlocked.Read(ref datasetsWrittenTwice);
     /// <summary>A check's hook: called on the writing thread as a save is about to write, with the unit's name.</summary>
     internal Action<string>? Saving { get; set; }
     /// <summary>A check's hook: called on the writing thread once a swap's transaction has committed, before it is counted.</summary>
@@ -256,8 +320,34 @@ internal sealed class IndexStore : IDisposable
     internal Action<string>? Seeding { get; set; }
     /// <summary>A check's hook: called on the writing thread as a DDL mark is about to write, with the unit's name.</summary>
     internal Action<string>? Marking { get; set; }
-    /// <summary>A check's lower disk limit, so a refusal is met without writing the least limit's 64 MiB.</summary>
-    internal long LimitForChecks { get; set; } = long.MaxValue;
+    /// <summary>Test seam: queues a <see cref="DamageWork"/> item for <paramref name="unit"/> on the active open epoch.</summary>
+    internal void QueueDamageForTests(SavedUnit unit)
+    {
+        lock (gate)
+        {
+            if (open is { Saves: true } at)
+                Queue(at, unit.Name, new DamageWork(at.Epoch, unit.Name, unit.Identity, unit.ScopeId, unit.Generation));
+        }
+    }
+
+    /// <summary>A check's lower disk limit, so a refusal is met without writing the least limit's 64 MiB. Growing it clears <c>too_large</c>.</summary>
+    internal long LimitForChecks
+    {
+        get => Volatile.Read(ref limitForChecks);
+        set
+        {
+            lock (gate)
+            {
+                var before = limitForChecks;
+                limitForChecks = value;
+                if (value > before && before < long.MaxValue && open is { Saves: true } at) ClearTooLargeLocked(at.Epoch);
+            }
+        }
+    }
+    /// <summary>A check's hook: called inside a sweep's transaction just before it commits (for injecting failures or inspecting held turns).</summary>
+    internal Action? Sweeping { get; set; }
+    /// <summary>A check's hook: called on the writing thread as an <c>incremental_vacuum</c> step is about to run.</summary>
+    internal Action? Vacuuming { get; set; }
     /// <summary>A check's stand-in for whether SQLite's native library loaded (the status reads noEngine when it did not).</summary>
     internal bool? EngineForChecks { get; set; }
     /// <summary>A check's stand-in for a folder that can't be used at configure (an I/O error, a link put in its place).</summary>
@@ -279,9 +369,11 @@ internal sealed class IndexStore : IDisposable
 
     public long Changes => Interlocked.Read(ref changes);
     internal IndexStoreCounts Counts => new(Interlocked.Read(ref saved), Interlocked.Read(ref failed), Interlocked.Read(ref deleted), Interlocked.Read(ref skipped),
-        Interlocked.Read(ref sweeps), Interlocked.Read(ref refused), Interlocked.Read(ref damaged));
+        Interlocked.Read(ref sweeps), Interlocked.Read(ref refused), Interlocked.Read(ref damaged), Interlocked.Read(ref pushedOut), Interlocked.Read(ref expired), Interlocked.Read(ref vacuums));
     /// <summary>What the disk limit counts beside the current generations: blocks written by saves in flight, and blocks waiting for deletion.</summary>
     internal (long InFlight, long PendingDelete) Admission { get { lock (gate) return (inFlightBytes, pendingBytes); } }
+    /// <summary>Current held unit count in memory (for the checks).</summary>
+    internal int HeldCount { get { lock (gate) return heldUnits.Count; } }
 
     /// <summary>The store as the Memory panel shows it; null until main has configured it. A saving mode reads heldElsewhere while
     /// another process holds the store, damaged once the store is given up for the session (a second damaged file, a counter
@@ -293,9 +385,9 @@ internal sealed class IndexStore : IDisposable
         {
             Open? at;
             int count;
-            long total;
+            long total, pages, file;
             bool reset;
-            lock (gate) (at, count, total, reset) = (open, files, bytes, keyReset);
+            lock (gate) (at, count, total, pages, file, reset) = (open, files, bytes, pagesInUse, fileBytes, keyReset);
             if (at is null) return null;
             var mode = ModeName(at.Mode);
             if (at.Saves)
@@ -311,7 +403,9 @@ internal sealed class IndexStore : IDisposable
                     _ => mode
                 };
             }
-            return new(mode, count, total, at.LimitBytes, reset && at.Mode == IndexStoreMode.Encrypted ? true : null);
+            var saving = mode is "encrypted" or "clearText";
+            return new(mode, count, total, at.LimitBytes, reset && at.Mode == IndexStoreMode.Encrypted ? true : null,
+                saving ? pages : null, saving ? file : null);
         }
     }
 
@@ -372,6 +466,7 @@ internal sealed class IndexStore : IDisposable
         if (!Prepare(folder) || FolderFails) mode = IndexStoreMode.Unavailable;
         Open? before, next, same = null;
         long mine;
+        List<SaveTracker>? ended = null;
         lock (gate)
         {
             if (disposed) return new(ModeName(IndexStoreMode.Unavailable), 0, 0, limit);
@@ -386,11 +481,12 @@ internal sealed class IndexStore : IDisposable
             {
                 if (current.LimitBytes != limit) Interlocked.Increment(ref changes);
                 open = same = current with { LimitBytes = limit };
+                if (saves && limit > current.LimitBytes) ClearTooLargeLocked(current.Epoch);
                 next = null;
             }
             else
             {
-                EndEpochLocked();
+                ended = EndEpochLocked();
                 // Slots are keyed by unit ids made under the names key: under another key they name no unit, so they go.
                 if (saves && mode != IndexStoreMode.Unavailable && !CryptographicOperations.FixedTimeEquals(slotsKey, key))
                 {
@@ -404,6 +500,7 @@ internal sealed class IndexStore : IDisposable
                 Interlocked.Increment(ref changes);
             }
         }
+        CompleteTrackers(ended);
         if (next is not null) Apply(before, next, mine);
         else if (same is { Saves: true }) TryLockAgain(same, mine);
         return Status!;
@@ -426,10 +523,17 @@ internal sealed class IndexStore : IDisposable
     /// go. The slots stay, at no generation and no blocks, keeping their numbers and versions (Slots across a new file). Project
     /// marks queued are remembered for the next saving epoch; a unit's queued deletion or mark makes that epoch's open mark every
     /// row (its name stands only under the key it was made under).</summary>
-    private void EndEpochLocked()
+    private List<SaveTracker> EndEpochLocked()
     {
+        var complete = new List<SaveTracker>();
         foreach (var work in pending.Values)
+        {
             if (work is DeleteWork or MarkWork) laterOverflow = true;
+            else if (work is SaveWork { Tracker: { } tracker }) complete.Add(tracker);
+        }
+        while (batchQueue.TryDequeue(out var batch))
+            if (batch.Tracker is { } tracker) complete.Add(tracker);
+        queuedBatchNames.Clear();
         foreach (var work in controls)
             if (work is DropProjectWork { Whole: false } drop) Remember(new(drop.Scope, IndexUnitKind.Dataset, drop.Project, null, Project: true, drop.Mark));
             else if (work is DropProjectWork { Whole: true } or MarkWork) laterOverflow = true;
@@ -440,16 +544,28 @@ internal sealed class IndexStore : IDisposable
         controls.Clear();
         savedSets.Clear();
         foreach (var slot in slots.Values)
-            (slot.Row, slot.Generation, slot.HasBlocks, slot.StoredBytes, slot.Seeded, slot.VersionAt) = (false, null, false, 0, false, slot.Version);
+            (slot.Row, slot.Generation, slot.HasBlocks, slot.StoredBytes, slot.LastBytes, slot.TooLarge, slot.NamesTooLarge, slot.TurnHeld, slot.PinCount, slot.Seeded, slot.VersionAt) =
+                (false, null, false, 0, 0, false, false, false, 0, false, slot.Version);
+        flagged.Clear();
+        clearedTooLargeVersion = clearTooLargeVersion;
         deferred.Clear();
         uses.Clear();
-        (pendingBytes, inFlightBytes) = (0, 0);
+        useQueued = false;
+        (pendingBytes, inFlightBytes, pagesInUse, fileBytes, freelistPages) = (0, 0, 0, 0, 0);
+        vacuumPending = false;
         foreach (var list in holds) ReleaseNames(list);
         holds.Clear();
         try { currentStop?.Cancel(); } catch (ObjectDisposedException) { }
         epochDb = null;
         if (epochOpened.Task.IsCompleted) epochOpened = new(TaskCreationOptions.RunContinuationsAsynchronously);
         epochs++;
+        return complete;
+    }
+
+    private static void CompleteTrackers(List<SaveTracker>? trackers)
+    {
+        if (trackers is null) return;
+        foreach (var tracker in trackers) tracker.Complete();
     }
 
     private static IndexDbOptions Options(Open at) => at.Mode switch
@@ -502,6 +618,7 @@ internal sealed class IndexStore : IDisposable
     private void DbOpened(IndexDb db)
     {
         bool announce;
+        List<SaveTracker>? ended = null;
         lock (gate)
         {
             if (disposed || open is not { Saves: true } at) return;
@@ -513,17 +630,19 @@ internal sealed class IndexStore : IDisposable
             // it ends, and the slots are seeded again from this one.
             if (epochDb is not null && !ReferenceEquals(epochDb, db))
             {
-                EndEpochLocked();
+                ended = EndEpochLocked();
                 open = at = at with { Epoch = epochs };
                 (files, bytes) = (0, 0);
             }
             epochDb = db;
             epochOpened.TrySetResult();
             db.Damaged = () => _ = Task.Run(() => DamagedFile(db));
+            db.Truncated = () => RefreshFileSize(at, db);
             Control(new OpenWork(at.Epoch, Db.Counter.Value));
             DropRemembered(at);
             announce = quietOpen != configs;
         }
+        CompleteTrackers(ended);
         if (announce) Opened?.Invoke();
     }
 
@@ -541,14 +660,16 @@ internal sealed class IndexStore : IDisposable
         lock (hostTurn)
         {
             Open at;
+            List<SaveTracker> ended;
             lock (gate)
             {
                 if (disposed || open is not { Saves: true } current || !ReferenceEquals(Db.Db, db) || !ReferenceEquals(epochDb, db)) return;
-                EndEpochLocked();
+                ended = EndEpochLocked();
                 open = at = current with { Epoch = epochs };
                 (files, bytes) = (0, 0);
                 Interlocked.Increment(ref damaged);
             }
+            CompleteTrackers(ended);
             Replacing?.Invoke();
             Db.Replace(Options(at), IndexDbClose.MoveAside);
         }
@@ -645,17 +766,217 @@ internal sealed class IndexStore : IDisposable
     private static string NameOf(byte[] unitId) => Convert.ToHexStringLower(unitId);
 
     /// <summary>Queues <paramref name="read"/>'s save as a unit of <paramref name="scope"/>, in place of any save or deletion
-    /// queued for the same unit. A read whose own sync state is past <see cref="IndexStoreLimits.SyncBytes"/> is not saved.</summary>
-    public void Save(IndexStoreScope scope, IndexUnitKind kind, DatabaseIndex read)
+    /// queued for the same unit. A read whose own sync state is past <see cref="IndexStoreLimits.SyncBytes"/> is not saved.
+    /// <paramref name="onComplete"/> (if given) fires once when the write finishes, is refused, skipped, replaced, or dropped.</summary>
+    public void Save(IndexStoreScope scope, IndexUnitKind kind, DatabaseIndex read, Action? onComplete = null, bool readAlone = false, bool reoffer = false)
     {
-        if (kind == IndexUnitKind.Resource || read.Sync.Length > IndexStoreLimits.SyncBytes || Active() is not { } at) return;
-        if (read.Database.Length > IndexFileLimits.NameChars || read.Dataset is { Length: > IndexFileLimits.NameChars }) return;
+        if (kind == IndexUnitKind.Resource || read.Sync.Length > IndexStoreLimits.SyncBytes || Active() is not { } at
+            || read.Database.Length > IndexFileLimits.NameChars || read.Dataset is { Length: > IndexFileLimits.NameChars })
+        {
+            onComplete?.Invoke();
+            return;
+        }
         var (scopeId, unitId) = Ids(at, scope, kind, read.Database, read.Dataset);
         // A BigQuery read's number is its stale count as it began (StaleSeen), which pass 2 carries from pass 1.
         var number = kind == IndexUnitKind.Dataset ? read.StaleSeen : read.Number;
         var name = NameOf(unitId);
-        Queue(at, name, new SaveWork(at.Epoch, name, kind, read, null, unitId, scopeId, IndexStoreNames.Sync(read.Database, read.Dataset, read.Sync.Span), read.Extra.ToArray(), scope,
-            number, read.BuiltOnVersion));
+        // Read-alone saves count against their own bound until their slot is released, never in the write-queue cap (D4).
+        var queueBytes = readAlone ? 0 : Math.Max(0, read.QueueBytes > 0 ? read.QueueBytes : read.Bytes);
+        var tracker = queueBytes > 0 || onComplete is not null ? new SaveTracker(this, queueBytes, onComplete) : null;
+        if (queueBytes > 0) Interlocked.Add(ref queuedWriteBytes, queueBytes);
+        Queue(at, name, new SaveWork(at.Epoch, name, kind, read, null, unitId, scopeId, IndexStoreNames.Sync(read.Database, read.Dataset, read.Sync.Span), read.Extra, scope,
+            number, read.BuiltOnVersion, Tracker: tracker, ForceSave: read.ForceSave, Reoffer: reoffer));
+    }
+
+    /// <summary>Queues a batch of BigQuery pass-1 datasets (up to 100) to flush with shared block and swap transactions (D14).
+    /// Datasets whose turn is taken or that the disk refuses are handled alone. <paramref name="onComplete"/> fires once the
+    /// whole batch has finished or been abandoned.</summary>
+    public void SaveBatch(IndexStoreScope scope, IReadOnlyList<DatabaseIndex> reads, Action? onComplete = null)
+    {
+        if (reads.Count == 0 || scope.Provider != IndexProvider.BigQuery || Active() is not { } at)
+        {
+            onComplete?.Invoke();
+            return;
+        }
+        var items = new List<SaveWork>(reads.Count);
+        long totalQueueBytes = 0;
+        foreach (var read in reads)
+        {
+            if (read.Dataset is null || read.Sync.Length > IndexStoreLimits.SyncBytes || read.Database.Length > IndexFileLimits.NameChars || read.Dataset.Length > IndexFileLimits.NameChars)
+                continue;
+            var (scopeId, unitId) = Ids(at, scope, IndexUnitKind.Dataset, read.Database, read.Dataset);
+            var name = NameOf(unitId);
+            items.Add(new SaveWork(at.Epoch, name, IndexUnitKind.Dataset, read, null, unitId, scopeId, IndexStoreNames.Sync(read.Database, read.Dataset, read.Sync.Span), read.Extra, scope,
+                read.StaleSeen, read.BuiltOnVersion, ForceSave: read.ForceSave));
+            totalQueueBytes += Math.Max(0, read.QueueBytes > 0 ? read.QueueBytes : read.Bytes);
+        }
+        if (items.Count == 0)
+        {
+            onComplete?.Invoke();
+            return;
+        }
+        var tracker = totalQueueBytes > 0 || onComplete is not null ? new SaveTracker(this, totalQueueBytes, onComplete) : null;
+        if (totalQueueBytes > 0) Interlocked.Add(ref queuedWriteBytes, totalQueueBytes);
+        bool accepted;
+        lock (gate)
+        {
+            accepted = !disposed && open is not null && open.Epoch == at.Epoch;
+            if (accepted)
+            {
+                batchQueue.Enqueue(new BatchSaveWork(at.Epoch, items, tracker));
+                foreach (var item in items)
+                    queuedBatchNames[item.Name] = queuedBatchNames.TryGetValue(item.Name, out var count) ? count + 1 : 1;
+                Wake();
+            }
+        }
+        if (!accepted) tracker?.Complete();
+    }
+
+    internal void Hold(IndexStoreScope scope, IndexUnitKind kind, string database, string? dataset)
+    {
+        if (kind == IndexUnitKind.Resource) return;
+        var key = new HeldKey(Convert.ToHexStringLower(scope.Seed), kind, database, dataset, null);
+        lock (gate)
+            heldUnits[key] = heldUnits.TryGetValue(key, out var existing) ? (scope, existing.Count + 1) : (scope, 1);
+    }
+
+    internal void Unhold(IndexStoreScope scope, IndexUnitKind kind, string database, string? dataset)
+    {
+        if (kind == IndexUnitKind.Resource) return;
+        var key = new HeldKey(Convert.ToHexStringLower(scope.Seed), kind, database, dataset, null);
+        lock (gate)
+        {
+            if (!heldUnits.TryGetValue(key, out var existing)) return;
+            if (existing.Count <= 1) heldUnits.Remove(key);
+            else heldUnits[key] = (existing.Scope, existing.Count - 1);
+        }
+    }
+
+    internal void HoldResource(ResourceKey resource)
+    {
+        var key = new HeldKey("", IndexUnitKind.Resource, "", null, resource);
+        lock (gate)
+            heldUnits[key] = heldUnits.TryGetValue(key, out var existing) ? (existing.Scope, existing.Count + 1) : (IndexStoreScope.Resource, 1);
+    }
+
+    internal void UnholdResource(ResourceKey resource)
+    {
+        var key = new HeldKey("", IndexUnitKind.Resource, "", null, resource);
+        lock (gate)
+        {
+            if (!heldUnits.TryGetValue(key, out var existing)) return;
+            if (existing.Count <= 1) heldUnits.Remove(key);
+            else heldUnits[key] = (existing.Scope, existing.Count - 1);
+        }
+    }
+
+    private (List<byte[]> Ids, HashSet<string> Names) HeldUnitIds(Open at)
+    {
+        List<(HeldKey Key, IndexStoreScope Scope)> snapshot;
+        lock (gate) snapshot = [.. heldUnits.Select(pair => (pair.Key, pair.Value.Scope))];
+        var ids = new List<byte[]>(snapshot.Count);
+        var names = new HashSet<string>(snapshot.Count, StringComparer.Ordinal);
+        if (snapshot.Count == 0 || at.Keys is not { } keys) return (ids, names);
+        var scopeIds = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        byte[]? resourceScopeId = null;
+        foreach (var (key, scope) in snapshot)
+        {
+            byte[] unitId;
+            if (key.Kind == IndexUnitKind.Resource && key.Resource is { } res)
+            {
+                resourceScopeId ??= IndexStoreNames.ScopeId(keys.Names, IndexStoreScope.Resource);
+                unitId = IndexStoreNames.UnitId(keys.Names, resourceScopeId, res);
+            }
+            else
+            {
+                if (!scopeIds.TryGetValue(key.ScopeHex, out var scopeId))
+                    scopeIds[key.ScopeHex] = scopeId = IndexStoreNames.ScopeId(keys.Names, scope);
+                unitId = IndexStoreNames.UnitId(keys.Names, scopeId, key.Kind, key.Database, key.Dataset);
+            }
+            if (names.Add(NameOf(unitId))) ids.Add(unitId);
+        }
+        return (ids, names);
+    }
+
+    /// <summary>Marks a unit used now (batched into <c>unit_use</c> at most every 30 s): for search hits and lookups.</summary>
+    public void MarkUsed(IndexStoreScope scope, IndexUnitKind kind, string database, string? dataset = null)
+    {
+        if (kind == IndexUnitKind.Resource || Current() is not var (at, _)) return;
+        var (_, unitId) = Ids(at, scope, kind, database, dataset);
+        Used(at, NameOf(unitId), unitId);
+    }
+
+    /// <summary>Marks a shared resource set used now.</summary>
+    public void MarkResourceUsed(ResourceKey key)
+    {
+        if (Current() is not var (at, _)) return;
+        var (_, unitId) = Ids(at, key);
+        Used(at, NameOf(unitId), unitId);
+    }
+
+    /// <summary>Whether the unit currently carries <c>too_large</c> or <c>names_too_large</c> on disk.</summary>
+    public bool IsFlagged(IndexStoreScope scope, IndexUnitKind kind, string database, string? dataset = null)
+    {
+        if (kind == IndexUnitKind.Resource) return false;
+        Open? at;
+        lock (gate)
+        {
+            if (flagged.Count == 0 || CurrentLocked() is not { } cur) return false;
+            at = cur.At;
+        }
+        var (_, unitId) = Ids(at, scope, kind, database, dataset);
+        var name = NameOf(unitId);
+        lock (gate) return open?.Epoch == at.Epoch && flagged.ContainsKey(name);
+    }
+
+    private void SetFlaggedLocked(string name, bool tooLarge, bool namesTooLarge)
+    {
+        if (tooLarge || namesTooLarge) flagged[name] = (tooLarge, namesTooLarge);
+        else flagged.Remove(name);
+    }
+
+    /// <summary>The disk limit grew: <c>too_large</c> clears in memory now and on every row by a writer item. Until that clear
+    /// commits (or a refusal transaction runs it ahead of recording a new <c>too_large</c>), the version stays ahead so an open or
+    /// in-flight save clears old flags first and never has a new-limit flag wiped afterwards.</summary>
+    private void ClearTooLargeLocked(long epoch)
+    {
+        clearTooLargeVersion++;
+        ClearTooLargeInMemoryLocked();
+        if (CurrentLocked() is { At: var at } && at.Epoch == epoch) Control(new ClearTooLargeWork(epoch));
+    }
+
+    /// <summary>Queues a 30-day expiry sweep now (for the checks).</summary>
+    internal void TriggerSweep()
+    {
+        lock (gate)
+            if (!disposed && open is { Saves: true } at) Control(new SweepWork(at.Epoch));
+    }
+
+    /// <summary>Takes a unit's write turn and pins its slot until disposed (for the checks).</summary>
+    internal IDisposable? TryTakeTurnForChecks(string name)
+    {
+        lock (gate)
+        {
+            var slot = SlotLocked(name);
+            if (slot.TurnHeld) return null;
+            slot.TurnHeld = true;
+            slot.PinCount++;
+            return new TurnRelease(this, slot);
+        }
+    }
+
+    private sealed class TurnRelease(IndexStore store, Slot slot) : IDisposable
+    {
+        private int released;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref released, 1) != 0) return;
+            lock (store.gate)
+            {
+                slot.TurnHeld = false;
+                slot.PinCount = Math.Max(0, slot.PinCount - 1);
+            }
+        }
     }
 
     /// <summary>A number for a BigQuery read as it begins (<see cref="DatabaseIndex.StaleSeen"/>): DDL marks take numbers from the
@@ -671,6 +992,7 @@ internal sealed class IndexStore : IDisposable
     {
         if (scope.Provider != IndexProvider.BigQuery) return;
         var mark = Db.Counter.Next();
+        List<SaveTracker>? dropped = null;
         lock (gate)
         {
             if (staleMarks.Count >= MaxStaleMarks && !staleMarks.ContainsKey(StaleKey(scope, project, dataset)))
@@ -680,13 +1002,13 @@ internal sealed class IndexStore : IDisposable
             }
             staleMarks[StaleKey(scope, project, dataset)] = mark;
             foreach (var (name, work) in pending.Where(pair => pair.Value is SaveWork { Read: { } read, Scope: { } of } && Stale(of, read)).ToList())
-                Unqueue(name, work);
-            if (disposed) return;
+                if (Unqueue(name, work) is { } tracker) (dropped ??= []).Add(tracker);
+            if (disposed) goto Done;
             // Store-less, or between an epoch's end and its new file's open: remembered, and written as that file opens.
             if (CurrentLocked()?.At is not { } at)
             {
                 Remember(new(scope, IndexUnitKind.Dataset, project, dataset, Project: dataset is null, mark));
-                return;
+                goto Done;
             }
             if (dataset is null) Control(new DropProjectWork(at.Epoch, scope, project, mark));
             else
@@ -698,10 +1020,12 @@ internal sealed class IndexStore : IDisposable
                 var slot = SlotLocked(name);
                 slot.LastMark = Math.Max(slot.LastMark, mark);
                 slot.ScopeId ??= scopeId;
-                QueueLocked(at, name, new MarkWork(at.Epoch, name, unitId, scopeId, mark));
+                if (QueueLocked(at, name, new MarkWork(at.Epoch, name, unitId, scopeId, mark)) is { } replaced) (dropped ??= []).Add(replaced);
                 TrimSlotsLocked();
             }
         }
+        Done:
+        CompleteTrackers(dropped);
     }
 
     public bool MarkedSince(IndexStoreScope scope, DatabaseIndex read)
@@ -719,20 +1043,29 @@ internal sealed class IndexStore : IDisposable
 
     public void Released(DatabaseIndex read)
     {
+        SaveTracker? dropped = null;
         lock (gate)
-            if (queuedSaves.TryGetValue(read, out var name) && pending.TryGetValue(name, out var work)) Unqueue(name, work);
+            if (queuedSaves.TryGetValue(read, out var name) && pending.TryGetValue(name, out var work)) dropped = Unqueue(name, work);
+        dropped?.Complete();
     }
 
     public void ReleasedResource(ResourceSet set)
     {
+        SaveTracker? dropped = null;
         lock (gate)
-            if (queuedSaves.TryGetValue(set, out var name) && pending.TryGetValue(name, out var work)) Unqueue(name, work);
+            if (queuedSaves.TryGetValue(set, out var name) && pending.TryGetValue(name, out var work)) dropped = Unqueue(name, work);
+        dropped?.Complete();
     }
 
-    private void Unqueue(string name, Work work)
+    private SaveTracker? Unqueue(string name, Work work)
     {
         pending.Remove(name);
-        if (work is SaveWork save && (save.Read ?? (object?)save.Set) is { } holder) queuedSaves.Remove(holder);
+        if (work is SaveWork save)
+        {
+            if ((save.Read ?? (object?)save.Set) is { } holder) queuedSaves.Remove(holder);
+            return save.Tracker;
+        }
+        return null;
     }
 
     /// <summary>Queues the shared resource set's save, once per set: a set already saved by this store is only marked used.</summary>
@@ -742,7 +1075,7 @@ internal sealed class IndexStore : IDisposable
         var (scopeId, unitId) = Ids(at, set.Key);
         var name = NameOf(unitId);
         // A set has no source to be raced by: each save takes a fresh number.
-        Queue(at, name, new SaveWork(at.Epoch, name, IndexUnitKind.Resource, null, set, unitId, scopeId, IndexStoreNames.Sync("", null, []), [], null, Db.Counter.Next(), -1,
+        Queue(at, name, new SaveWork(at.Epoch, name, IndexUnitKind.Resource, null, set, unitId, scopeId, IndexStoreNames.Sync("", null, []), ReadOnlyMemory<byte>.Empty, null, Db.Counter.Next(), -1,
             TouchFirst: savedSets.TryGetValue(set, out _)));
     }
 
@@ -766,8 +1099,9 @@ internal sealed class IndexStore : IDisposable
             // begun before it is refused even if its save comes before the deletion is written, or a new file is made first.
             var slot = SlotLocked(name);
             slot.DroppedAt = Math.Max(slot.DroppedAt, number);
-            QueueLocked(at, name, new DeleteWork(at.Epoch, name, unitId, number));
+            var replaced = QueueLocked(at, name, new DeleteWork(at.Epoch, name, unitId, number));
             TrimSlotsLocked();
+            if (replaced is not null) _ = Task.Run(replaced.Complete);
         }
     }
 
@@ -807,32 +1141,37 @@ internal sealed class IndexStore : IDisposable
 
     private void Queue(Open at, string name, Work work)
     {
-        lock (gate) QueueLocked(at, name, work);
+        SaveTracker? dropped;
+        lock (gate) dropped = QueueLocked(at, name, work);
+        dropped?.Complete();
     }
 
-    private void QueueLocked(Open at, string name, Work work)
+    private SaveTracker? QueueLocked(Open at, string name, Work work)
     {
-        if (disposed || open is null || open.Epoch != at.Epoch) return;
-        if (work is SaveWork { Read: { } read, Scope: { } scope } && Stale(scope, read)) return;
+        if (disposed || open is null || open.Epoch != at.Epoch) return work is SaveWork s0 ? s0.Tracker : null;
+        if (work is SaveWork { Read: { } read, Scope: { } scope } s1 && Stale(scope, read)) return s1.Tracker;
         var queued = pending.TryGetValue(name, out var earlier);
-        if (work is SaveWork { TouchFirst: true } && (queued || currentName == name)) return;
+        if (work is SaveWork { TouchFirst: true } s2 && (queued || currentName == name)) return s2.Tracker;
         // Damage found by a read never displaces what is queued for the unit: a save or deletion of it supersedes the damage.
-        if (work is DamageWork && queued) return;
+        if (work is DamageWork && queued) return null;
         // Nor does a save begun before the queued deletion (or with no number to tell): the deletion still has to be written, and
         // the coordinator would refuse the save once it had been.
         if (earlier is DeleteWork deletion && work is SaveWork older && Begun(older.Number, 0) <= deletion.Number)
         {
             Interlocked.Increment(ref skipped);
-            return;
+            return older.Tracker;
         }
-        if (queued) Unqueue(name, earlier!);
+        SaveTracker? replaced = null;
+        if (queued) replaced = Unqueue(name, earlier!);
         else order.Enqueue(name);
         if (work is DeleteWork or MarkWork or DamageWork) deletions.Enqueue(name);
+        if (work is DeleteWork) uses.Remove(name);
         pending[name] = work;
         if (work is SaveWork save && (save.Read ?? (object?)save.Set) is { } holder) queuedSaves[holder] = name;
         // The unit being written is no longer the one to keep: stop it, and this entry takes its place.
         if (currentName == name && work is not DamageWork) try { currentStop?.Cancel(); } catch (ObjectDisposedException) { }
         Wake();
+        return replaced;
     }
 
     private void Control(Work work)
@@ -854,7 +1193,11 @@ internal sealed class IndexStore : IDisposable
     private void UseTick()
     {
         lock (gate)
-            if (!disposed && open is { Saves: true } at && uses.Count > 0) Control(new UseWork(at.Epoch));
+            if (!disposed && open is { Saves: true } at && uses.Count > 0 && !useQueued)
+            {
+                useQueued = true;
+                Control(new UseWork(at.Epoch));
+            }
     }
 
     /// <summary>Writes the use times now rather than at the next tick (the checks and the benches).</summary>
@@ -874,7 +1217,10 @@ internal sealed class IndexStore : IDisposable
             Open? at;
             IndexDb? db;
             Pending? deleting = null;
+            var vacuuming = false;
             CancellationTokenSource? stop = null;
+            List<SaveTracker>? droppedOnTake = null;
+            TaskCompletionSource? doneIdle = null;
             lock (gate)
             {
                 // Only the epoch's own database: an item taken before the replacement opened writes nothing (its epoch has ended).
@@ -885,33 +1231,65 @@ internal sealed class IndexStore : IDisposable
                     // go of its read as it takes it (a dropped read held here is memory the budget no longer counts, and a later
                     // Released of it would withdraw a newer save of the unit).
                     while (work is null && deletions.TryDequeue(out var urgent))
-                        if (pending.Remove(urgent, out work)) work = Taken(work);
+                        if (pending.Remove(urgent, out work)) work = Taken(work, ref droppedOnTake);
+                    if (work is null && batchQueue.TryDequeue(out var batch))
+                    {
+                        work = batch;
+                        var activeNames = new HashSet<string>(batch.Items.Count, StringComparer.Ordinal);
+                        foreach (var item in batch.Items)
+                        {
+                            activeNames.Add(item.Name);
+                            if (queuedBatchNames.TryGetValue(item.Name, out var c))
+                            {
+                                if (c <= 1) queuedBatchNames.Remove(item.Name);
+                                else queuedBatchNames[item.Name] = c - 1;
+                            }
+                        }
+                        currentBatchNames = activeNames;
+                    }
                     while (work is null && order.TryDequeue(out var name))
-                        if (pending.Remove(name, out work)) work = Taken(work);
-                    if (work is null) deferred.TryDequeue(out deleting);
+                        if (pending.Remove(name, out work)) work = Taken(work, ref droppedOnTake);
+                    if (work is null && !deferred.TryDequeue(out deleting) && vacuumPending && db is not null && at is { Saves: true })
+                    {
+                        vacuumPending = false;
+                        vacuuming = true;
+                    }
                 }
-                if (work is null && deleting is null)
+                if (work is null && deleting is null && !vacuuming)
                 {
                     worker = null;
-                    idle.TrySetResult();
-                    return;
+                    doneIdle = idle;
                 }
-                stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                currentStop = stop;
-                currentName = work switch { SaveWork s => s.Name, DeleteWork d => d.Name, MarkWork m => m.Name, DamageWork h => h.Name, _ => null };
-                if (work is DropProjectWork drop) (dropping, runningDrop) = (StaleKey(drop.Scope, drop.Project, null), drop);
+                else
+                {
+                    stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                    currentStop = stop;
+                    currentName = work switch { SaveWork s => s.Name, DeleteWork d => d.Name, MarkWork m => m.Name, DamageWork h => h.Name, _ => null };
+                    if (work is DeleteWork or MarkWork or DamageWork) runningUrgent = work;
+                    if (work is DropProjectWork drop) (dropping, runningDrop) = (StaleKey(drop.Scope, drop.Project, null), drop);
+                }
+            }
+            CompleteTrackers(droppedOnTake);
+            if (doneIdle is not null || stop is null)
+            {
+                doneIdle?.TrySetResult();
+                return;
             }
             try
             {
                 if (db is not null && at is not null && at.Saves)
                 {
-                    if (deleting is not null) DeleteStep(at, db, deleting);
+                    if (deleting is not null) DeleteStep(at, db, deleting, requeueOnMore: true);
+                    else if (vacuuming) VacuumStep(at, db);
                     else if (work!.Epoch == at.Epoch)
                         switch (work)
                         {
                             case OpenWork opened: Opening(at, db, opened); break;
+                            case ClearTooLargeWork: ClearTooLarge(at, db); break;
+                            case SweepWork: SweepPass(at, db, spacePass: false, more: 0, incoming: null, token: stop.Token); break;
                             case UseWork: WriteUses(at, db); break;
                             case SaveWork save: Write(at, db, save, stop.Token); break;
+                            case BatchSaveWork batch: WriteBatch(at, db, batch, stop.Token); break;
                             case DeleteWork delete: Remove(at, db, delete); break;
                             case MarkWork mark: MarkUnit(at, db, mark.Name, mark.UnitId, mark.ScopeId, mark.Mark, mark.Attempt, mark.Carried); break;
                             case DamageWork hurt: Damage(at, db, hurt); break;
@@ -925,19 +1303,26 @@ internal sealed class IndexStore : IDisposable
             catch (Exception) { Interlocked.Increment(ref failed); }
             finally
             {
-                lock (gate) (currentName, currentStop, dropping, runningDrop) = (null, null, null, null);
+                lock (gate) (currentName, currentBatchNames, currentStop, dropping, runningDrop, runningUrgent) = (null, null, null, null, null, null);
                 stop.Dispose();
+                if (work is SaveWork { Tracker: { } saveTracker }) saveTracker.Complete();
+                else if (work is BatchSaveWork { Tracker: { } batchTracker }) batchTracker.Complete();
             }
         }
     }
 
     /// <summary>A queued item as the writer takes it (under the gate): a save's read is no longer the store's to hold, and a save
     /// a DDL mark has made stale since it was queued is dropped.</summary>
-    private Work? Taken(Work? work)
+    private Work? Taken(Work? work, ref List<SaveTracker>? dropped)
     {
         if (work is not SaveWork save) return work;
         if ((save.Read ?? (object?)save.Set) is { } holder) queuedSaves.Remove(holder);
-        return save is { Read: { } read, Scope: { } scope } && Stale(scope, read) ? null : work;
+        if (save is { Read: { } read, Scope: { } scope } && Stale(scope, read))
+        {
+            if (save.Tracker is { } tracker) (dropped ??= []).Add(tracker);
+            return null;
+        }
+        return work;
     }
 
     /// <summary>Reads the store holds for queued saves (for the checks).</summary>
@@ -979,7 +1364,8 @@ internal sealed class IndexStore : IDisposable
         foreach (var (name, slot) in slots.ToList())
         {
             if (slots.Count <= target) break;
-            if (!slot.Seeded || name == keep || name == currentName || pending.ContainsKey(name) || busy.Contains(name)) continue;
+            if (!slot.Seeded || slot.PinCount > 0 || slot.TurnHeld || name == keep || name == currentName || pending.ContainsKey(name) || busy.Contains(name)
+                || queuedBatchNames.ContainsKey(name) || (currentBatchNames is not null && currentBatchNames.Contains(name))) continue;
             versionFloor = Math.Max(versionFloor, slot.Version + 1);
             if (!slot.Row && slot.DroppedAt > 0) Interlocked.Exchange(ref droppedFloor, Math.Max(droppedFloor, slot.DroppedAt));
             slots.Remove(name);
@@ -1003,6 +1389,9 @@ internal sealed class IndexStore : IDisposable
             seeded.Generation = reader.IsDBNull(0) ? null : reader.GetInt64(0);
             seeded.HasBlocks = seeded.Generation is not null;
             seeded.StoredBytes = Math.Clamp(reader.GetInt64(3), 0, MostStoredBytes);
+            seeded.LastBytes = Math.Clamp(reader.GetInt64(4), 0, MostStoredBytes);
+            seeded.TooLarge = reader.GetInt64(6) != 0;
+            seeded.NamesTooLarge = reader.GetInt64(7) != 0;
             (seeded.Listing, seeded.Applied, seeded.LastMark, seeded.DroppedAt) = (reader.GetInt64(8), reader.GetInt64(9), reader.GetInt64(10), reader.GetInt64(11));
             return seeded;
         });
@@ -1013,7 +1402,9 @@ internal sealed class IndexStore : IDisposable
             TrimSlotsLocked(keep: name);
             if (slot.Seeded) return slot;
             // A slot carried from an ended epoch, or a mark's placeholder: the row's generation, and the higher of each number.
-            (slot.Row, slot.Generation, slot.HasBlocks, slot.StoredBytes) = (row.Row, row.Generation, row.HasBlocks, row.StoredBytes);
+            (slot.Row, slot.Generation, slot.HasBlocks, slot.StoredBytes, slot.LastBytes, slot.TooLarge, slot.NamesTooLarge) =
+                (row.Row, row.Generation, row.HasBlocks, row.StoredBytes, row.LastBytes, row.TooLarge, row.NamesTooLarge);
+            SetFlaggedLocked(name, slot.TooLarge, slot.NamesTooLarge);
             slot.Listing = Math.Max(slot.Listing, row.Listing);
             slot.Applied = Math.Max(slot.Applied, row.Applied);
             slot.LastMark = Math.Max(slot.LastMark, row.LastMark);
@@ -1069,21 +1460,555 @@ internal sealed class IndexStore : IDisposable
     // ---- Writing ----
 
     /// <summary>A batch the disk limit refused; <see cref="Needed"/> is what the unit had reached with it (a lower bound of its size).</summary>
-    private sealed class Refusal(long needed) : Exception
+    private sealed class Refusal(long needed, bool tooLarge, bool refusedInTx = false) : Exception
     {
         public long Needed { get; } = needed;
+        public bool TooLarge { get; } = tooLarge;
+        public bool RefusedInTx { get; } = refusedInTx;
     }
 
-    /// <summary>Whether <paramref name="more"/> sealed bytes still fit the disk limit with what is stored, in flight and pending deletion.</summary>
-    private bool Admit(Open at, long more)
+    private readonly record struct AdmitContext(SaveWork Work, Slot Slot, long Number, bool InsertOnly, long? Expected);
+    private readonly record struct AdmitOutcome(bool Admitted, bool RefusedInTx, bool TooLarge);
+    private readonly record struct SweepRow(string Name, byte[] UnitId, long? Generation, long StoredBytes, long LastBytes, long Listing, long Applied, long LastMark, long DroppedAt);
+
+    /// <summary>The database file's size on disk (<c>index-&lt;n&gt;.db</c> alone: the <c>-wal</c> file is outside the limit, and
+    /// the idle checkpoint truncates it).</summary>
+    private static long MeasureFileBytes(IndexDb db, long fallback)
+    {
+        try
+        {
+            var main = new FileInfo(db.Path);
+            return main.Exists && main.Length > 0 ? main.Length : fallback;
+        }
+        catch (Exception error) when (IsIo(error)) { return fallback; }
+    }
+
+    private void UpdateSpace(Open at, IndexDb db, long pageCount, long freelistCount, bool measureFile)
+    {
+        var inUse = Math.Max(0, pageCount - freelistCount) * db.PageSize;
+        var file = measureFile ? MeasureFileBytes(db, pageCount * db.PageSize) : -1L;
+        var changed = false;
+        lock (gate)
+        {
+            if (open?.Epoch != at.Epoch) return;
+            if (pagesInUse != inUse) { pagesInUse = inUse; changed = true; }
+            freelistPages = Math.Max(0, freelistCount);
+            if (file >= 0 && fileBytes != file) { fileBytes = file; changed = true; }
+        }
+        if (changed) Interlocked.Increment(ref changes);
+    }
+
+    private void RefreshFileSize(Open at, IndexDb db)
+    {
+        try
+        {
+            var (pageCount, freelistCount) = db.Read(IndexDbPool.Background, slice => slice.PageStats());
+            UpdateSpace(at, db, pageCount, freelistCount, measureFile: true);
+        }
+        catch (Exception error) when (Abandoned(error) || error is IndexDbException || IsIo(error)) { }
+    }
+
+    /// <summary>Clears <c>too_large</c> on every row when a limit growth has not yet cleared them, then (once committed) in memory.
+    /// If a refusal transaction already cleared rows for the latest growth ahead of writing a new-limit flag, this is a no-op.</summary>
+    private void ClearTooLarge(Open at, IndexDb db)
+    {
+        long target;
+        lock (gate)
+        {
+            Fence(at);
+            if (clearTooLargeVersion <= clearedTooLargeVersion) return;
+            target = clearTooLargeVersion;
+        }
+        db.WriteAsync(IndexDbWork.Mark, writer =>
+        {
+            Fence(at);
+            return writer.Transaction(() =>
+            {
+                using var command = writer.Command(IndexDbSql.ClearTooLarge);
+                return command.ExecuteNonQuery();
+            });
+        }).GetAwaiter().GetResult();
+        lock (gate)
+        {
+            if (open?.Epoch != at.Epoch) return;
+            if (target > clearedTooLargeVersion) clearedTooLargeVersion = target;
+            ClearTooLargeInMemoryLocked();
+        }
+    }
+
+    private void ClearTooLargeInMemoryLocked()
+    {
+        foreach (var slot in slots.Values) slot.TooLarge = false;
+        foreach (var (name, flags) in flagged.ToList())
+            if (flags.NamesTooLarge) flagged[name] = (false, true);
+            else flagged.Remove(name);
+    }
+
+    /// <summary>The disk limit's one test (Size), shared by admission and the sweep so they never disagree: the payload (stored
+    /// bytes less those a sweep removed, plus writes in flight and blocks waiting for deletion) and, when pages are enforced, the
+    /// pages in use less what the sweep removed, each with the new bytes.</summary>
+    internal static bool Fits(long limit, long stored, long pending, long inFlight, long pages, bool enforcePages, long removed, long more) =>
+        Math.Max(0, stored - removed) + pending + inFlight + more <= limit
+        && (!enforcePages || Math.Max(0, pages - removed) + more <= limit);
+
+    /// <summary>Whether pages in use are held to the limit too: only a limit that holds the schema's own pages (16) is compared with
+    /// them, so the checks' tiny limits test the payload alone. Every limit Options allows (64 MiB up) is.</summary>
+    private static bool EnforcesPages(long limit, IndexDb db) => limit >= db.PageSize * 16L;
+
+    /// <summary>Whether <paramref name="more"/> sealed bytes fit the disk limit. Blocks already waiting for deletion are deleted
+    /// first (bounded steps) and pages measured again; only then does the sweep run, which makes room (its blocks deleted the
+    /// same way before the next try) or refuses the save in its own transaction.</summary>
+    private AdmitOutcome Admit(Open at, IndexDb db, long more, long unitBytesBefore, AdmitContext incoming, CancellationToken token)
+    {
+        var totalUnitSoFar = unitBytesBefore + more;
+        bool TryTake()
+        {
+            lock (gate)
+            {
+                Fence(at);
+                var limit = Math.Min(open!.LimitBytes, LimitForChecks);
+                if (!Fits(limit, bytes, pendingBytes, inFlightBytes, pagesInUse, EnforcesPages(limit, db), 0, more)) return false;
+                inFlightBytes += more;
+                return true;
+            }
+        }
+        var admitted = new AdmitOutcome(Admitted: true, RefusedInTx: false, TooLarge: false);
+        for (var pass = 0; ; pass++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (TryTake()) return admitted;
+            if (DrainDeferred(at, db, token) && TryTake()) return admitted;
+            if (pass >= MaxSweepPasses) break;
+            var (refusedInTx, tooLarge, madeRoom) = SweepPass(at, db, spacePass: true, more, totalUnitSoFar, incoming, countSweep: true, token);
+            if (refusedInTx) return new(Admitted: false, RefusedInTx: true, TooLarge: tooLarge);
+            if (!madeRoom)
+            {
+                if (TryTake()) return admitted;
+                break;
+            }
+        }
+        lock (gate)
+        {
+            Fence(at);
+            return new(Admitted: false, RefusedInTx: false, TooLarge: totalUnitSoFar > Math.Min(open!.LimitBytes, LimitForChecks));
+        }
+    }
+
+    /// <summary>Fast-path admission for batched pass-1 saves: takes room only if it already fits payload and pages without sweeping;
+    /// otherwise the caller drains deferred deletes and falls back to single-unit <see cref="Write"/>, which runs <see cref="SweepPass"/>.</summary>
+    private bool TryAdmitFast(Open at, IndexDb db, long more)
     {
         lock (gate)
         {
             Fence(at);
-            if (bytes + pendingBytes + inFlightBytes + more > Math.Min(open!.LimitBytes, LimitForChecks)) return false;
+            var limit = Math.Min(open!.LimitBytes, LimitForChecks);
+            if (!Fits(limit, bytes, pendingBytes, inFlightBytes, pagesInUse, EnforcesPages(limit, db), 0, more)) return false;
             inFlightBytes += more;
             return true;
         }
+    }
+
+    /// <summary>Deletes every block waiting for deletion now, in the deferred path's bounded steps (each its own short transaction),
+    /// so admission measures what is left rather than refusing for blocks about to go. True when it deleted anything.</summary>
+    private bool DrainDeferred(Open at, IndexDb db, CancellationToken token)
+    {
+        var any = false;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            Pending? next;
+            lock (gate)
+            {
+                Fence(at);
+                if (!deferred.TryDequeue(out next)) return any;
+            }
+            any = true;
+            try
+            {
+                while (DeleteStep(at, db, next, requeueOnMore: false)) token.ThrowIfCancellationRequested();
+            }
+            catch (Exception error) when (Abandoned(error))
+            {
+                // Still counted as pending: back in the queue for the writer's own deferred path (an ended epoch resets it all).
+                lock (gate)
+                    if (!disposed && open?.Epoch == at.Epoch) deferred.Enqueue(next);
+                throw;
+            }
+            catch (Exception)
+            {
+                // The step stopped counting these blocks (DeleteStep); the next open's orphan pass deletes them.
+                Interlocked.Increment(ref failed);
+                return any;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Runs one disk cache sweep in a single short transaction on the writer thread (D3):
+    /// <list type="number">
+    /// <item>unheld units unused for 30 days (live and hint rows, by the later of <c>used_at</c> and <c>saved_at</c>): removed outright with their <c>unit_use</c> rows;</item>
+    /// <item>unheld live units, least recently used first (pushed out to hint rows);</item>
+    /// <item>held live units unused for 10 minutes, least recently used first (pushed out to hint rows; skipped for re-offers).</item>
+    /// </list>
+    /// For every unit the sweep would expire or push out, it try-takes the unit's write turn and pins its slot until the transaction ends,
+    /// updating slots only after commit. When <paramref name="spacePass"/> cannot make room, it refuses the incoming save in the same transaction.
+    /// </summary>
+    private (bool RefusedInTx, bool TooLarge, bool MadeRoom) SweepPass(Open at, IndexDb db, bool spacePass, long more, long totalUnitSoFar = 0, AdmitContext? incoming = null,
+        bool countSweep = true, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (spacePass) WriteUses(at, db);
+        var (heldIds, heldNames) = HeldUnitIds(at);
+        var now = Clock().Ticks;
+        var expiredCutoff = now - UnusedAfter.Ticks;
+        var heldCutoff = now - HeldGrace.Ticks;
+        var pinned = new List<Slot>();
+        // Slots TryPin made for units that had none: a placeholder the sweep does not then change is dropped again once unpinned,
+        // so sweeping over thousands of rows never leaves a slot a unit (unseeded slots are never trimmed).
+        var created = new List<(string Name, Slot Slot)>();
+        var actuallyExpired = new List<SweepRow>();
+        var actuallyPushed = new List<SweepRow>();
+        var refusedInTx = false;
+        var incomingTooLarge = false;
+        var incomingHintWrote = false;
+        var incomingListing = 0L;
+        var incomingApplied = 0L;
+        var incomingStaleSkip = false;
+        var clearTarget = 0L;
+        long postPages = 0, postFreelist = 0;
+
+        bool TryPin(string name, out Slot? slot)
+        {
+            lock (gate)
+            {
+                Fence(at);
+                var made = !slots.ContainsKey(name);
+                var s = SlotLocked(name);
+                if (made) created.Add((name, s));
+                if (s.TurnHeld) { slot = null; return false; }
+                s.TurnHeld = true;
+                s.PinCount++;
+                pinned.Add(s);
+                slot = s;
+                return true;
+            }
+        }
+
+        var committed = false;
+        try
+        {
+            db.WriteAsync(IndexDbWork.Sweep, writer =>
+            {
+                Fence(at);
+                return writer.Transaction(() =>
+                {
+                    using (var create = writer.Command(IndexDbSql.CreateHeldTemp)) create.ExecuteNonQuery();
+                    using (var clear = writer.Command(IndexDbSql.ClearHeldTemp)) clear.ExecuteNonQuery();
+                    if (heldIds.Count > 0)
+                    {
+                        using var insert = writer.Command(IndexDbSql.InsertHeldTemp);
+                        var pUnit = insert.Parameters.Add("@unit", SqliteType.Blob);
+                        foreach (var id in heldIds)
+                        {
+                            pUnit.Value = id;
+                            insert.ExecuteNonQuery();
+                        }
+                    }
+
+                    // Snapshot recent in-memory uses that arrived since WriteUses, and current counts under gate.
+                    Dictionary<string, long> recentUses;
+                    long limit, curBytes, curPending, curInFlight;
+                    lock (gate)
+                    {
+                        Fence(at);
+                        limit = Math.Min(open!.LimitBytes, LimitForChecks);
+                        (curBytes, curPending, curInFlight) = (bytes, pendingBytes, inFlightBytes);
+                        recentUses = uses.Count == 0 ? [] : uses.ToDictionary(pair => pair.Key, pair => pair.Value.Ticks, StringComparer.Ordinal);
+                        if (clearTooLargeVersion > clearedTooLargeVersion) clearTarget = clearTooLargeVersion;
+                    }
+                    // If the disk limit grew while this write was already running, clear old too_large rows first inside this
+                    // transaction so a new-limit refusal written below is preserved and the queued ClearTooLargeWork becomes a no-op.
+                    if (clearTarget > 0)
+                    {
+                        using var clearFlags = writer.Command(IndexDbSql.ClearTooLarge);
+                        clearFlags.ExecuteNonQuery();
+                    }
+                    var (pageCount, freelistCount) = writer.PageStats();
+                    var pagesNow = Math.Max(0, pageCount - freelistCount) * db.PageSize;
+                    var enforcePages = EnforcesPages(limit, db);
+
+                    bool Fits(long removed) => IndexStore.Fits(limit, curBytes, curPending, curInFlight, pagesNow, enforcePages, removed, more);
+
+                    var removedBytes = 0L;
+                    var seenNames = new HashSet<string>(StringComparer.Ordinal);
+
+                    // Pass (a): unheld units unused for 30 days (live and hint rows) — removed outright with their unit_use rows.
+                    var expiredCandidates = new List<SweepRow>();
+                    using (var cmd = writer.Command(IndexDbSql.SweepExpired))
+                    {
+                        cmd.Parameters.AddWithValue("@cutoff", expiredCutoff);
+                        cmd.Parameters.AddWithValue("@integer", IndexDbSql.IntegerType);
+                        cmd.Parameters.AddWithValue("@mostId", (long)IdBytes);
+                        using var reader = cmd.ExecuteReader();
+                        while (reader.Read())
+                        {
+                            var unitId = Blob(reader, 0);
+                            if (unitId is null) continue;
+                            var name = NameOf(unitId);
+                            if (heldNames.Contains(name)) continue;
+                            if (recentUses.TryGetValue(name, out var memTicks) && memTicks > expiredCutoff) continue;
+                            long? gen = reader.IsDBNull(1) ? null : reader.GetFieldType(1) == typeof(long) ? reader.GetInt64(1) : null;
+                            if (!reader.IsDBNull(1) && gen is null) continue;
+                            var stored = Math.Clamp(reader.GetInt64(2), 0, MostStoredBytes);
+                            expiredCandidates.Add(new(name, unitId, gen, stored, stored, reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6)));
+                        }
+                    }
+                    foreach (var row in expiredCandidates)
+                    {
+                        if (!TryPin(row.Name, out _)) continue;
+                        seenNames.Add(row.Name);
+                        using var delUnit = writer.Command(IndexDbSql.DeleteUnitIf);
+                        delUnit.Parameters.AddWithValue("@id", row.UnitId);
+                        delUnit.Parameters.AddWithValue("@replaced", row.Generation is { } g ? g : DBNull.Value);
+                        if (delUnit.ExecuteNonQuery() != 1) continue;
+                        using var delUse = writer.Command(IndexDbSql.DeleteUse);
+                        delUse.Parameters.AddWithValue("@id", row.UnitId);
+                        delUse.ExecuteNonQuery();
+                        actuallyExpired.Add(row);
+                        if (row.Generation is not null) removedBytes += row.StoredBytes;
+                    }
+                    // The open's (or an explicit) sweep also drops use rows no unit row has left (an earlier build's unguarded upsert).
+                    if (!spacePass)
+                        using (var orphans = writer.Command(IndexDbSql.DeleteOrphanUses)) orphans.ExecuteNonQuery();
+
+                    // Pass (b) & (c): only when admitting a save and it still doesn't fit.
+                    if (spacePass && incoming is { } inc && !Fits(removedBytes))
+                    {
+                        // Payload-only feasibility (with all stored bytes gone): even when sparse B-tree pages exceed curBytes,
+                        // evicting all live units collapses those pages once DrainDeferred deletes their blocks.
+                        var canEverFitPayload = curPending + curInFlight + more <= limit && totalUnitSoFar <= limit;
+                        var pushCandidates = new List<SweepRow>();
+                        var plannedRemoved = removedBytes;
+
+                        if (canEverFitPayload)
+                        {
+                            // Pass (b): unheld live units, least recently used first.
+                            using (var cmd = writer.Command(IndexDbSql.SweepUnheld))
+                            {
+                                cmd.Parameters.AddWithValue("@integer", IndexDbSql.IntegerType);
+                                cmd.Parameters.AddWithValue("@mostId", (long)IdBytes);
+                                using var reader = cmd.ExecuteReader();
+                                while (!Fits(plannedRemoved) && reader.Read())
+                                {
+                                    var unitId = Blob(reader, 0);
+                                    if (unitId is null) continue;
+                                    var name = NameOf(unitId);
+                                    if (seenNames.Contains(name) || heldNames.Contains(name)) continue;
+                                    if (!TryPin(name, out _)) continue;
+                                    seenNames.Add(name);
+                                    var gen = reader.GetInt64(1);
+                                    var stored = Math.Clamp(reader.GetInt64(2), 0, MostStoredBytes);
+                                    var last = Math.Clamp(reader.GetInt64(3), 0, MostStoredBytes);
+                                    pushCandidates.Add(new(name, unitId, gen, stored, Math.Max(last, stored), reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7)));
+                                    plannedRemoved += stored;
+                                }
+                            }
+
+                            // Pass (c): held live units unused for 10 minutes, least recently used first (never for re-offers).
+                            if (!Fits(plannedRemoved) && !inc.Work.Reoffer)
+                            {
+                                using var cmd = writer.Command(IndexDbSql.SweepHeld);
+                                cmd.Parameters.AddWithValue("@cutoff", heldCutoff);
+                                cmd.Parameters.AddWithValue("@integer", IndexDbSql.IntegerType);
+                                cmd.Parameters.AddWithValue("@mostId", (long)IdBytes);
+                                using var reader = cmd.ExecuteReader();
+                                while (!Fits(plannedRemoved) && reader.Read())
+                                {
+                                    var unitId = Blob(reader, 0);
+                                    if (unitId is null) continue;
+                                    var name = NameOf(unitId);
+                                    if (seenNames.Contains(name)) continue;
+                                    if (recentUses.TryGetValue(name, out var memTicks) && memTicks > heldCutoff) continue;
+                                    if (!TryPin(name, out _)) continue;
+                                    seenNames.Add(name);
+                                    var gen = reader.GetInt64(1);
+                                    var stored = Math.Clamp(reader.GetInt64(2), 0, MostStoredBytes);
+                                    var last = Math.Clamp(reader.GetInt64(3), 0, MostStoredBytes);
+                                    pushCandidates.Add(new(name, unitId, gen, stored, Math.Max(last, stored), reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7)));
+                                    plannedRemoved += stored;
+                                }
+                            }
+                        }
+
+                        var allLiveCleared = curBytes > 0 && plannedRemoved >= curBytes;
+                        if (canEverFitPayload && (Fits(plannedRemoved) || allLiveCleared))
+                        {
+                            foreach (var row in pushCandidates)
+                            {
+                                using var push = writer.Command(IndexDbSql.PushOutUnit);
+                                push.Parameters.AddWithValue("@id", row.UnitId);
+                                push.Parameters.AddWithValue("@replaced", row.Generation!.Value);
+                                push.Parameters.AddWithValue("@now", now);
+                                if (push.ExecuteNonQuery() == 1) actuallyPushed.Add(row);
+                            }
+                        }
+                        else
+                        {
+                            // Refuse the incoming save in this same transaction, leaving a hint row (never evicting live units for nothing).
+                            refusedInTx = true;
+                            incomingTooLarge = totalUnitSoFar > limit;
+                            long mark, droppedAt;
+                            lock (gate)
+                            {
+                                Fence(at);
+                                if (inc.Slot.LastMark > 0 && Begun(inc.Work.Number, inc.Number) <= inc.Slot.LastMark
+                                    || inc.Work is { Read: { } held, Scope: { } of } && Stale(of, held))
+                                {
+                                    incomingStaleSkip = true;
+                                    mark = inc.Slot.LastMark;
+                                    droppedAt = inc.Slot.DroppedAt;
+                                }
+                                else
+                                {
+                                    incomingListing = Math.Max(inc.Slot.Listing, inc.Number);
+                                    incomingApplied = Math.Max(inc.Slot.Applied, inc.Number);
+                                    mark = inc.Slot.LastMark;
+                                    droppedAt = inc.Slot.DroppedAt;
+                                }
+                            }
+                            if (!incomingStaleSkip)
+                            {
+                                using var hint = writer.Command(inc.InsertOnly ? IndexDbSql.HintFirst : IndexDbSql.Hint);
+                                var p = hint.Parameters;
+                                p.AddWithValue("@id", inc.Work.UnitId);
+                                p.AddWithValue("@scope", inc.Work.ScopeId);
+                                p.AddWithValue("@lastBytes", totalUnitSoFar);
+                                p.AddWithValue("@now", now);
+                                p.AddWithValue("@tooLarge", incomingTooLarge ? 1L : 0L);
+                                p.AddWithValue("@namesTooLarge", 0L);
+                                p.AddWithValue("@listing", incomingListing);
+                                p.AddWithValue("@applied", incomingApplied);
+                                p.AddWithValue("@mark", mark);
+                                p.AddWithValue("@droppedAt", droppedAt);
+                                if (!inc.InsertOnly) p.AddWithValue("@replaced", inc.Expected is { } r ? r : DBNull.Value);
+                                incomingHintWrote = hint.ExecuteNonQuery() == 1;
+                            }
+                        }
+                    }
+
+                    Sweeping?.Invoke();
+                    using (var clear = writer.Command(IndexDbSql.ClearHeldTemp)) clear.ExecuteNonQuery();
+                    (postPages, postFreelist) = writer.PageStats();
+                    var touched = actuallyExpired.Count + actuallyPushed.Count + (incomingHintWrote ? 1 : 0);
+                    if (touched > 0) writer.Wrote(touched * 256L);
+                    return true;
+                });
+            }).GetAwaiter().GetResult();
+            committed = true;
+        }
+        finally
+        {
+            // Slots move only once the transaction committed, and under the same lock that gives the turns and pins back, so no
+            // other thread sees a pinned unit's slot half moved, nor one trimmed between its unpin and its update.
+            lock (gate)
+            {
+                if (committed && open?.Epoch == at.Epoch) ApplySweepLocked();
+                foreach (var s in pinned)
+                {
+                    s.TurnHeld = false;
+                    s.PinCount = Math.Max(0, s.PinCount - 1);
+                }
+                foreach (var (name, s) in created)
+                    if (!s.Seeded && s.PinCount == 0 && !s.TurnHeld && s.LastMark == 0 && s.DroppedAt == 0 && s.ScopeId is null
+                        && slots.TryGetValue(name, out var current) && ReferenceEquals(current, s))
+                        slots.Remove(name);
+                if (committed) TrimSlotsLocked();
+            }
+        }
+
+        // Under the gate, after commit: the slots, counts and flags move, and what the sweep removed waits for the deferred path
+        // (admission deletes it before its next try).
+        void ApplySweepLocked()
+        {
+            if (clearTarget > 0)
+            {
+                if (clearTarget > clearedTooLargeVersion) clearedTooLargeVersion = clearTarget;
+                ClearTooLargeInMemoryLocked();
+            }
+            foreach (var row in actuallyExpired)
+            {
+                var s = SlotLocked(row.Name);
+                var stored = s.Seeded && s.Generation is not null ? s.StoredBytes : row.StoredBytes;
+                if (row.Generation is { } gen)
+                {
+                    Defer(new Pending(row.UnitId, gen, stored));
+                    files = Math.Max(0, files - 1);
+                    bytes = Math.Max(0, bytes - stored);
+                }
+                // The row's state is known exactly now (gone), so the slot counts as seeded from this file and can be trimmed.
+                (s.Row, s.Generation, s.HasBlocks, s.StoredBytes, s.LastBytes, s.TooLarge, s.NamesTooLarge) = (false, null, false, 0, 0, false, false);
+                s.Listing = Math.Max(s.Listing, row.Listing);
+                s.Applied = Math.Max(s.Applied, row.Applied);
+                s.LastMark = Math.Max(s.LastMark, row.LastMark);
+                s.DroppedAt = Math.Max(s.DroppedAt, row.DroppedAt);
+                s.SeededMark = row.LastMark;
+                s.Seeded = true;
+                s.Version++;
+                flagged.Remove(row.Name);
+                uses.Remove(row.Name);
+            }
+            foreach (var row in actuallyPushed)
+            {
+                var s = SlotLocked(row.Name);
+                var stored = s.Seeded && s.Generation is not null ? s.StoredBytes : row.StoredBytes;
+                Defer(new Pending(row.UnitId, row.Generation!.Value, stored));
+                files = Math.Max(0, files - 1);
+                bytes = Math.Max(0, bytes - stored);
+                // A hint row now, its numbers and flags as the row keeps them.
+                (s.Row, s.Generation, s.HasBlocks, s.StoredBytes) = (true, null, false, 0);
+                s.LastBytes = Math.Max(s.LastBytes, row.LastBytes);
+                s.Listing = Math.Max(s.Listing, row.Listing);
+                s.Applied = Math.Max(s.Applied, row.Applied);
+                s.LastMark = Math.Max(s.LastMark, row.LastMark);
+                s.DroppedAt = Math.Max(s.DroppedAt, row.DroppedAt);
+                s.SeededMark = row.LastMark;
+                s.Seeded = true;
+                s.Version++;
+            }
+            if (refusedInTx && incoming is { } inc && !incomingStaleSkip)
+            {
+                if (incomingHintWrote)
+                {
+                    if (inc.Slot.Generation is { } old)
+                    {
+                        Defer(new Pending(inc.Work.UnitId, old, inc.Slot.StoredBytes));
+                        files = Math.Max(0, files - 1);
+                        bytes = Math.Max(0, bytes - inc.Slot.StoredBytes);
+                    }
+                    inc.Slot.Row = true;
+                    inc.Slot.Generation = null;
+                    inc.Slot.HasBlocks = false;
+                    inc.Slot.StoredBytes = 0;
+                    inc.Slot.LastBytes = totalUnitSoFar;
+                    if (incomingTooLarge) inc.Slot.TooLarge = true;
+                    inc.Slot.Listing = incomingListing;
+                    inc.Slot.Applied = incomingApplied;
+                    inc.Slot.Version++;
+                    SetFlaggedLocked(inc.Work.Name, inc.Slot.TooLarge, inc.Slot.NamesTooLarge);
+                }
+                else inc.Slot.Seeded = false;
+            }
+        }
+
+        if (committed)
+        {
+            if (actuallyExpired.Count > 0) Interlocked.Add(ref expired, actuallyExpired.Count);
+            if (actuallyPushed.Count > 0) Interlocked.Add(ref pushedOut, actuallyPushed.Count);
+            if (actuallyExpired.Count > 0 || actuallyPushed.Count > 0 || incomingHintWrote) Interlocked.Increment(ref changes);
+        }
+        if (countSweep) Interlocked.Increment(ref sweeps);
+        UpdateSpace(at, db, postPages, postFreelist, measureFile: true);
+        return (refusedInTx, incomingTooLarge, actuallyExpired.Count > 0 || actuallyPushed.Count > 0);
     }
 
     /// <summary>
@@ -1092,7 +2017,7 @@ internal sealed class IndexStore : IDisposable
     /// block waits here until a second one arrives (then both are parts) or the encode ends (<see cref="Finish"/>).
     /// </summary>
     private sealed class BlockSink(IndexStore store, IndexDb db, Open at, byte[] unitId, byte[] scopeId, long generation, IndexStoreKeys.Generation seal,
-        CancellationToken token) : IIndexBlockSink
+        AdmitContext incoming, CancellationToken token) : IIndexBlockSink
     {
         private readonly List<(IndexSection Section, int Number, byte[] Block, bool Inline)> batch = [];
         private long batchBytes;
@@ -1137,14 +2062,15 @@ internal sealed class IndexStore : IDisposable
         public void Flush()
         {
             if (batch.Count == 0) return;
-            if (!store.Admit(at, batchBytes)) throw new Refusal(Bytes + batchBytes);
+            var outcome = store.Admit(at, db, batchBytes, Bytes, incoming, token);
+            if (!outcome.Admitted) throw new Refusal(Bytes + batchBytes, outcome.TooLarge, outcome.RefusedInTx);
             var rows = batch.ToArray();
             var size = batchBytes;
             batch.Clear();
             batchBytes = 0;
             // Counted as written from here: a batch that fails part way leaves at most these blocks, which the orphan path deletes.
             Bytes += size;
-            db.WriteAsync(IndexDbWork.Blocks, writer =>
+            var (pageCount, freelistCount) = db.WriteAsync(IndexDbWork.Blocks, writer =>
             {
                 store.Fence(at);
                 return writer.Transaction(() =>
@@ -1162,9 +2088,10 @@ internal sealed class IndexStore : IDisposable
                         command.ExecuteNonQuery();
                     }
                     writer.Wrote(size);
-                    return true;
+                    return writer.PageStats();
                 });
             }).GetAwaiter().GetResult();
+            store.UpdateSpace(at, db, pageCount, freelistCount, measureFile: false);
         }
     }
 
@@ -1196,6 +2123,12 @@ internal sealed class IndexStore : IDisposable
             Used(at, work.Name, work.UnitId);
             return;
         }
+        // A flagged unit (too_large or names_too_large) is not written again except by Ctrl+Shift+R or a DDL mark's one read.
+        if ((slot.TooLarge || slot.NamesTooLarge) && !work.ForceSave)
+        {
+            Interlocked.Increment(ref skipped);
+            return;
+        }
         var number = Counted(work.Number);
         // Read now, on the writer, after any save of the base read before it: the base's version is set by then.
         var builtOn = work.Read?.BuiltOn is { Value: >= 0 and var based } ? based : work.BuiltOn;
@@ -1205,25 +2138,47 @@ internal sealed class IndexStore : IDisposable
             Interlocked.Increment(ref skipped);
             return;
         }
-        Saving?.Invoke(work.Name);
-        var unit = work.Set is { } set ? IndexUnit.Of(set, set.ReadAt) : IndexUnit.Of(work.Read!, work.Kind);
-        var plan = IndexUnitCodec.Prepare(unit, work.Extra.Length);
-        var expected = slot.Generation;
-        // Past startup's bound: refused with a flag of its own, so startup never meets a figure above it.
-        if (plan.Summary.NamesBytes > NamesBound)
+        lock (gate)
         {
-            Refuse(at, db, work, slot, number, tooLarge: false, namesTooLarge: true, lastBytes: 0);
-            return;
+            Fence(at);
+            if (slot.TurnHeld)
+            {
+                Interlocked.Increment(ref skipped);
+                return;
+            }
+            slot.TurnHeld = true;
+            slot.PinCount++;
         }
-        // From here until the swap, startup knows a row may yet move to a generation this high (a listing reads such rows again).
-        lock (gate) writingFrom = Db.Counter.Value + 1;
         try
         {
-            Swapping(at, db, work, slot, unit, plan, number, insertOnly, expected, token);
+            Saving?.Invoke(work.Name);
+            var unit = work.Set is { } set ? IndexUnit.Of(set, set.ReadAt) : IndexUnit.Of(work.Read!, work.Kind);
+            var plan = IndexUnitCodec.Prepare(unit, work.Extra.Length);
+            var expected = slot.Generation;
+            // Past startup's bound: refused with a flag of its own, so startup never meets a figure above it.
+            if (plan.Summary.NamesBytes > NamesBound)
+            {
+                Refuse(at, db, work, slot, number, insertOnly, tooLarge: false, namesTooLarge: true, lastBytes: 0);
+                return;
+            }
+            // From here until the swap, startup knows a row may yet move to a generation this high (a listing reads such rows again).
+            lock (gate) writingFrom = Db.Counter.Value + 1;
+            try
+            {
+                Swapping(at, db, work, slot, unit, plan, number, insertOnly, expected, token);
+            }
+            finally
+            {
+                lock (gate) (writingFrom, swapping) = (null, false);
+            }
         }
         finally
         {
-            lock (gate) (writingFrom, swapping) = (null, false);
+            lock (gate)
+            {
+                slot.TurnHeld = false;
+                slot.PinCount = Math.Max(0, slot.PinCount - 1);
+            }
         }
     }
 
@@ -1233,43 +2188,50 @@ internal sealed class IndexStore : IDisposable
         if (!ok) { Interlocked.Increment(ref failed); return; }
         var salt = IndexStoreKeys.NewSalt();
         var seal = at.Keys!.For(db.StoreId, work.UnitId, generation, salt);
-        var sink = new BlockSink(this, db, at, work.UnitId, work.ScopeId, generation, seal, token);
+        var incoming = new AdmitContext(work, slot, number, insertOnly, expected);
+        var sink = new BlockSink(this, db, at, work.UnitId, work.ScopeId, generation, seal, incoming, token);
         IndexUnitSummary summary;
         try
         {
-            summary = IndexUnitCodec.Encode(unit, plan, work.Extra, sink, token);
+            summary = IndexUnitCodec.Encode(unit, plan, work.Extra.Span, sink, token);
             sink.Finish();
         }
         catch (Exception error)
         {
             Settle(at, sink.Bytes, sink.Bytes > 0 ? new Pending(work.UnitId, generation, sink.Bytes) : null);
-            if (error is Refusal refusal) { Refuse(at, db, work, slot, number, tooLarge: true, namesTooLarge: false, lastBytes: refusal.Needed); return; }
+            if (error is Refusal refusal)
+            {
+                if (refusal.RefusedInTx) Interlocked.Increment(ref refused);
+                else Refuse(at, db, work, slot, number, insertOnly, tooLarge: refusal.TooLarge, namesTooLarge: false, lastBytes: refusal.Needed);
+                return;
+            }
             throw;
         }
         var header = seal.SealHeader(HeaderPayload(summary, work.Sync));
         var stored = sink.Bytes + header.Length;
         // The header counts against the disk limit as the blocks do: a save whose blocks just fit is still refused for it.
-        bool admitted;
-        try { admitted = Admit(at, header.Length); }
+        AdmitOutcome admitted;
+        try { admitted = Admit(at, db, header.Length, sink.Bytes, incoming, token); }
         catch (Exception)
         {
             Settle(at, sink.Bytes, new Pending(work.UnitId, generation, sink.Bytes));
             throw;
         }
-        if (!admitted)
+        if (!admitted.Admitted)
         {
             Settle(at, sink.Bytes, new Pending(work.UnitId, generation, sink.Bytes));
-            Refuse(at, db, work, slot, number, tooLarge: true, namesTooLarge: false, lastBytes: stored);
+            if (admitted.RefusedInTx) Interlocked.Increment(ref refused);
+            else Refuse(at, db, work, slot, number, insertOnly, tooLarge: admitted.TooLarge, namesTooLarge: false, lastBytes: stored);
             return;
         }
         Committing?.Invoke(work.Name);
         var now = Clock().Ticks;
-        long changed;
+        long changed, pageCount, freelistCount;
         // From here until it is counted, the row may have moved already: a listing that ends meanwhile reads again.
         lock (gate) swapping = true;
         try
         {
-            changed = db.WriteAsync(IndexDbWork.Swap, writer =>
+            (changed, pageCount, freelistCount) = db.WriteAsync(IndexDbWork.Swap, writer =>
             {
                 Fence(at);
                 return writer.Transaction(() =>
@@ -1282,7 +2244,7 @@ internal sealed class IndexStore : IDisposable
                         // Marks are recorded under the gate, so one that lands after this check is written by its own item,
                         // which follows on this thread and replaces the generation this swap makes.
                         if (disposed || open?.Epoch != at.Epoch || epochDb is null) throw new OperationCanceledException();
-                        if (slot.LastMark > 0 && Begun(work.Number, number) <= slot.LastMark || work is { Read: { } held, Scope: { } of } && Stale(of, held)) return -1L;
+                        if (slot.LastMark > 0 && Begun(work.Number, number) <= slot.LastMark || work is { Read: { } held, Scope: { } of } && Stale(of, held)) return (-1L, 0L, 0L);
                         mark = slot.LastMark;
                     }
                     using var command = writer.Command(insertOnly ? IndexDbSql.InsertFirst : IndexDbSql.Swap);
@@ -1301,7 +2263,7 @@ internal sealed class IndexStore : IDisposable
                     p.AddWithValue("@droppedAt", 0L);
                     if (!insertOnly) p.AddWithValue("@expected", expected is { } e ? e : DBNull.Value);
                     var rows = command.ExecuteNonQuery();
-                    if (rows == 1)
+                    if (rows == 1 && !work.Reoffer)
                     {
                         using var use = writer.Command(IndexDbSql.Used);
                         use.Parameters.AddWithValue("@unit", work.UnitId);
@@ -1309,7 +2271,8 @@ internal sealed class IndexStore : IDisposable
                         use.ExecuteNonQuery();
                     }
                     writer.Wrote(header.Length + 256);
-                    return (long)rows;
+                    var (pages, free) = writer.PageStats();
+                    return ((long)rows, pages, free);
                 });
             }).GetAwaiter().GetResult();
         }
@@ -1348,16 +2311,429 @@ internal sealed class IndexStore : IDisposable
             slot.Generation = generation;
             slot.HasBlocks = true;
             slot.StoredBytes = stored;
+            slot.LastBytes = stored;
+            slot.TooLarge = false;
+            slot.NamesTooLarge = false;
+            flagged.Remove(work.Name);
             slot.Listing = Math.Max(slot.Listing, number);
             slot.Applied = Math.Max(slot.Applied, number);
             slot.Version++;
             slot.DroppedAt = 0;
-            if (work.Read is { } read) read.Version = slot.Version;
+            if (work.Read is { } read)
+            {
+                read.Version = slot.Version;
+                if (read.IsPass1) read.VersionCell.Pass1Saved = true;
+                else if (work.Kind == IndexUnitKind.Dataset && read.BuiltOn is { Pass1Saved: true }) Interlocked.Increment(ref datasetsWrittenTwice);
+            }
             if (work.Set is { } savedSet) savedSets.AddOrUpdate(savedSet, savedSet);
-            uses.Remove(work.Name);
+            if (!work.Reoffer) uses.Remove(work.Name);
         }
+        UpdateSpace(at, db, pageCount, freelistCount, measureFile: true);
         Interlocked.Increment(ref saved);
         Interlocked.Increment(ref changes);
+    }
+
+    private sealed class BatchEntry(SaveWork work, Slot slot, IndexUnit unit, IndexUnitCodec.Plan plan, long number, bool insertOnly, long? expected)
+    {
+        public SaveWork Work { get; } = work;
+        public Slot Slot { get; } = slot;
+        public IndexUnit Unit { get; } = unit;
+        public IndexUnitCodec.Plan Plan { get; } = plan;
+        public long Number { get; } = number;
+        public bool InsertOnly { get; } = insertOnly;
+        public long? Expected { get; } = expected;
+        public long Generation;
+        public byte[] Salt = [];
+        public IndexStoreKeys.Generation? Seal;
+        public IndexUnitSummary? Summary;
+        public byte[]? Header;
+        public long FlushedBytes;
+        public long BufferedBytes;
+        public bool HeaderAdmitted;
+    }
+
+    /// <summary>Accumulates sealed blocks across up to 100 pass-1 datasets and writes them in shared <see cref="BatchBytes"/>
+    /// transactions (D14). Each entry tracks its flushed and buffered bytes so a disk-limit refusal settles only written blocks
+    /// and hands refused/remaining entries off to be saved individually.</summary>
+    private sealed class BatchBlockSink(IndexStore store, IndexDb db, Open at, CancellationToken token) : IIndexBlockSink
+    {
+        private readonly List<(BatchEntry Owner, IndexSection Section, int Number, byte[] Block, bool Inline)> batch = [];
+        private long batchBytes;
+        private BatchEntry? current;
+        private byte[]? firstName;
+
+        public void BeginUnit(BatchEntry entry)
+        {
+            current = entry;
+            firstName = null;
+        }
+
+        public void Block(IndexSection section, int number, ReadOnlySpan<byte> payload)
+        {
+            token.ThrowIfCancellationRequested();
+            var owner = current!;
+            var sealedBlock = owner.Seal!.SealBlock(section, number, payload);
+            if (section == IndexSection.Names && number == 0)
+            {
+                firstName = sealedBlock;
+                return;
+            }
+            if (section == IndexSection.Names && firstName is { } held)
+            {
+                firstName = null;
+                Add(owner, IndexSection.Names, 0, held, inline: false);
+            }
+            Add(owner, section, number, sealedBlock, inline: false);
+        }
+
+        public void EndUnit()
+        {
+            if (firstName is { } lone)
+            {
+                firstName = null;
+                Add(current!, IndexSection.Names, 0, lone, inline: true);
+            }
+            current = null;
+        }
+
+        private void Add(BatchEntry owner, IndexSection section, int number, byte[] sealedBlock, bool inline)
+        {
+            batch.Add((owner, section, number, sealedBlock, inline));
+            owner.BufferedBytes += sealedBlock.Length;
+            batchBytes += sealedBlock.Length;
+            if (batchBytes >= BatchBytes) Flush();
+        }
+
+        public void ClearUnflushed()
+        {
+            foreach (var (owner, _, _, _, _) in batch) owner.BufferedBytes = 0;
+            batch.Clear();
+            batchBytes = 0;
+            firstName = null;
+            current = null;
+        }
+
+        public void Flush()
+        {
+            if (batch.Count == 0) return;
+            if (!store.TryAdmitFast(at, db, batchBytes)) throw new Refusal(batchBytes, tooLarge: false);
+            var rows = batch.ToArray();
+            var size = batchBytes;
+            batch.Clear();
+            batchBytes = 0;
+            foreach (var (owner, _, _, block, _) in rows)
+            {
+                owner.FlushedBytes += block.Length;
+                owner.BufferedBytes = Math.Max(0, owner.BufferedBytes - block.Length);
+            }
+            db.WriteAsync(IndexDbWork.Blocks, writer =>
+            {
+                store.Fence(at);
+                return writer.Transaction(() =>
+                {
+                    foreach (var (owner, section, number, block, inline) in rows)
+                    {
+                        var text = section == IndexSection.ChildNames ? IndexDbSql.InsertChildNames : inline ? IndexDbSql.InsertNamesBlock : IndexDbSql.InsertPart;
+                        using var command = writer.Command(text);
+                        command.Parameters.AddWithValue("@unit", owner.Work.UnitId);
+                        command.Parameters.AddWithValue("@generation", owner.Generation);
+                        command.Parameters.AddWithValue("@block", block);
+                        if (text == IndexDbSql.InsertChildNames) command.Parameters.AddWithValue("@scope", owner.Work.ScopeId);
+                        if (text != IndexDbSql.InsertNamesBlock) command.Parameters.AddWithValue("@number", (long)number);
+                        if (text == IndexDbSql.InsertPart) command.Parameters.AddWithValue("@section", (long)section);
+                        command.ExecuteNonQuery();
+                    }
+                    writer.Wrote(size);
+                    return true;
+                });
+            }).GetAwaiter().GetResult();
+        }
+    }
+
+    /// <summary>Writes a batch of BigQuery pass-1 datasets using shared block transactions and one shared swap transaction (D14).
+    /// Any dataset the disk refuses or whose turn is taken is handled alone through <see cref="Write"/>.</summary>
+    private void WriteBatch(Open at, IndexDb db, BatchSaveWork batch, CancellationToken token)
+    {
+        var ready = new List<BatchEntry>(batch.Items.Count);
+        var alone = new List<SaveWork>();
+        var seenNames = new HashSet<string>(StringComparer.Ordinal);
+        var needDrainOrphans = false;
+        try
+        {
+            foreach (var item in batch.Items)
+            {
+                token.ThrowIfCancellationRequested();
+                Fence(at);
+                bool skip;
+                lock (gate)
+                    skip = (pending.TryGetValue(item.Name, out var queuedWork) && queuedWork is not DamageWork)
+                        || item is { Read: { } r, Scope: { } s } && Stale(s, r);
+                if (skip) { Interlocked.Increment(ref skipped); continue; }
+                if (!seenNames.Add(item.Name)) { alone.Add(item); continue; }
+                var slot = SlotFor(at, db, item.Name, item.UnitId);
+                if ((slot.TooLarge || slot.NamesTooLarge) && !item.ForceSave) { Interlocked.Increment(ref skipped); continue; }
+                var number = Counted(item.Number);
+                var builtOn = item.Read?.BuiltOn is { Value: >= 0 and var based } ? based : item.BuiltOn;
+                var (accept, insertOnly) = Accept(slot, number, item.Number, builtOn, bigQuery: true);
+                if (!accept) { Interlocked.Increment(ref skipped); continue; }
+                var unit = IndexUnit.Of(item.Read!, item.Kind);
+                var plan = IndexUnitCodec.Prepare(unit, item.Extra.Length);
+                if (plan.Summary.NamesBytes > NamesBound) { alone.Add(item); continue; }
+                bool tookTurn;
+                lock (gate)
+                {
+                    Fence(at);
+                    tookTurn = !slot.TurnHeld;
+                    if (tookTurn)
+                    {
+                        slot.TurnHeld = true;
+                        slot.PinCount++;
+                    }
+                }
+                if (!tookTurn) { alone.Add(item); continue; }
+                ready.Add(new BatchEntry(item, slot, unit, plan, number, insertOnly, slot.Generation));
+            }
+
+            if (ready.Count > 0)
+            {
+                lock (gate) writingFrom = Db.Counter.Value + 1;
+                var sink = new BatchBlockSink(this, db, at, token);
+                var encoded = new List<BatchEntry>(ready.Count);
+                BatchEntry? current = null;
+                var failedIndex = 0;
+                var refused = false;
+                try
+                {
+                    for (var i = 0; i < ready.Count; i++)
+                    {
+                        failedIndex = i;
+                        var entry = ready[i];
+                        current = entry;
+                        var (ok, generation) = Db.Counter.NextGenerationAsync(token).GetAwaiter().GetResult();
+                        if (!ok) { Interlocked.Increment(ref failed); alone.Add(entry.Work); current = null; continue; }
+                        entry.Generation = generation;
+                        entry.Salt = IndexStoreKeys.NewSalt();
+                        entry.Seal = at.Keys!.For(db.StoreId, entry.Work.UnitId, generation, entry.Salt);
+                        Saving?.Invoke(entry.Work.Name);
+                        sink.BeginUnit(entry);
+                        entry.Summary = IndexUnitCodec.Encode(entry.Unit, entry.Plan, entry.Work.Extra.Span, sink, token);
+                        sink.EndUnit();
+                        encoded.Add(entry);
+                        current = null;
+                    }
+                    if (encoded.Count > 0) sink.Flush();
+                }
+                catch (Refusal)
+                {
+                    sink.ClearUnflushed();
+                    // Settle every flushed block and drain orphans before retrying alone so pendingBytes cannot starve retries.
+                    foreach (var prior in encoded)
+                        if (prior.FlushedBytes > 0) { Settle(at, prior.FlushedBytes, new Pending(prior.Work.UnitId, prior.Generation, prior.FlushedBytes)); needDrainOrphans = true; }
+                    if (current is { FlushedBytes: > 0 }) { Settle(at, current.FlushedBytes, new Pending(current.Work.UnitId, current.Generation, current.FlushedBytes)); needDrainOrphans = true; }
+                    foreach (var prior in encoded) alone.Add(prior.Work);
+                    if (current is not null)
+                        for (var rest = failedIndex; rest < ready.Count; rest++) alone.Add(ready[rest].Work);
+                    encoded.Clear();
+                    refused = true;
+                }
+                catch
+                {
+                    sink.ClearUnflushed();
+                    foreach (var prior in encoded)
+                        if (prior.FlushedBytes > 0) Settle(at, prior.FlushedBytes, new Pending(prior.Work.UnitId, prior.Generation, prior.FlushedBytes));
+                    if (current is { FlushedBytes: > 0 }) Settle(at, current.FlushedBytes, new Pending(current.Work.UnitId, current.Generation, current.FlushedBytes));
+                    throw;
+                }
+
+                // Admit headers and commit all ready swaps in ONE shared transaction.
+                var swapReady = new List<BatchEntry>(encoded.Count);
+                if (!refused)
+                {
+                    for (var i = 0; i < encoded.Count; i++)
+                    {
+                        var entry = encoded[i];
+                        entry.Header = entry.Seal!.SealHeader(HeaderPayload(entry.Summary!, entry.Work.Sync));
+                        bool admitted;
+                        try { admitted = TryAdmitFast(at, db, entry.Header.Length); }
+                        catch
+                        {
+                            foreach (var prior in swapReady)
+                                Settle(at, prior.FlushedBytes + prior.Header!.Length, prior.FlushedBytes > 0 ? new Pending(prior.Work.UnitId, prior.Generation, prior.FlushedBytes) : null);
+                            for (var rest = i; rest < encoded.Count; rest++)
+                            {
+                                var rem = encoded[rest];
+                                if (rem.FlushedBytes > 0) Settle(at, rem.FlushedBytes, new Pending(rem.Work.UnitId, rem.Generation, rem.FlushedBytes));
+                            }
+                            throw;
+                        }
+                        if (!admitted)
+                        {
+                            Settle(at, entry.FlushedBytes, entry.FlushedBytes > 0 ? new Pending(entry.Work.UnitId, entry.Generation, entry.FlushedBytes) : null);
+                            if (entry.FlushedBytes > 0) needDrainOrphans = true;
+                            alone.Add(entry.Work);
+                            continue;
+                        }
+                        entry.HeaderAdmitted = true;
+                        swapReady.Add(entry);
+                    }
+                }
+
+                if (swapReady.Count > 0)
+                {
+                    var now = Clock().Ticks;
+                    var results = new long[swapReady.Count];
+                    long pageCount, freelistCount;
+                    lock (gate) swapping = true;
+                    try
+                    {
+                        (pageCount, freelistCount) = db.WriteAsync(IndexDbWork.Swap, writer =>
+                        {
+                            Fence(at);
+                            return writer.Transaction(() =>
+                            {
+                                long wrote = 0;
+                                for (var i = 0; i < swapReady.Count; i++)
+                                {
+                                    var entry = swapReady[i];
+                                    long mark;
+                                    lock (gate)
+                                    {
+                                        if (disposed || open?.Epoch != at.Epoch || epochDb is null) throw new OperationCanceledException();
+                                        if (entry.Slot.LastMark > 0 && Begun(entry.Work.Number, entry.Number) <= entry.Slot.LastMark
+                                            || entry.Work is { Read: { } held, Scope: { } of } && Stale(of, held))
+                                        {
+                                            results[i] = -1;
+                                            continue;
+                                        }
+                                        mark = entry.Slot.LastMark;
+                                    }
+                                    var stored = entry.FlushedBytes + entry.Header!.Length;
+                                    using var command = writer.Command(entry.InsertOnly ? IndexDbSql.InsertFirst : IndexDbSql.Swap);
+                                    var p = command.Parameters;
+                                    p.AddWithValue("@id", entry.Work.UnitId);
+                                    p.AddWithValue("@scope", entry.Work.ScopeId);
+                                    p.AddWithValue("@generation", entry.Generation);
+                                    p.AddWithValue("@salt", entry.Salt);
+                                    p.AddWithValue("@header", entry.Header);
+                                    p.AddWithValue("@stored", stored);
+                                    p.AddWithValue("@namesBytes", Math.Max(0, Math.Min(entry.Summary!.NamesBytes, NamesBound)));
+                                    p.AddWithValue("@now", now);
+                                    p.AddWithValue("@listing", Math.Max(entry.Slot.Listing, entry.Number));
+                                    p.AddWithValue("@applied", Math.Max(entry.Slot.Applied, entry.Number));
+                                    p.AddWithValue("@mark", mark);
+                                    p.AddWithValue("@droppedAt", 0L);
+                                    if (!entry.InsertOnly) p.AddWithValue("@expected", entry.Expected is { } e ? e : DBNull.Value);
+                                    var rows = command.ExecuteNonQuery();
+                                    if (rows == 1)
+                                    {
+                                        using var use = writer.Command(IndexDbSql.Used);
+                                        use.Parameters.AddWithValue("@unit", entry.Work.UnitId);
+                                        use.Parameters.AddWithValue("@at", now);
+                                        use.ExecuteNonQuery();
+                                        wrote += entry.Header.Length + 256;
+                                    }
+                                    results[i] = rows;
+                                }
+                                if (wrote > 0) writer.Wrote(wrote);
+                                return writer.PageStats();
+                            });
+                        }).GetAwaiter().GetResult();
+                    }
+                    catch
+                    {
+                        foreach (var entry in swapReady)
+                            Settle(at, entry.FlushedBytes + entry.Header!.Length, entry.FlushedBytes > 0 ? new Pending(entry.Work.UnitId, entry.Generation, entry.FlushedBytes) : null);
+                        throw;
+                    }
+
+                    var committed = 0;
+                    lock (gate)
+                    {
+                        swapping = false;
+                        for (var i = 0; i < swapReady.Count; i++)
+                        {
+                            var entry = swapReady[i];
+                            var stored = entry.FlushedBytes + entry.Header!.Length;
+                            inFlightBytes = Math.Max(0, inFlightBytes - stored);
+                            if (results[i] == 1)
+                            {
+                                swaps++;
+                                if (open?.Epoch != at.Epoch) continue;
+                                if (entry.Slot.HasBlocks && entry.Expected is { } old) { Defer(new Pending(entry.Work.UnitId, old, entry.Slot.StoredBytes)); needDrainOrphans = true; }
+                                if (entry.Slot.Generation is null) files++;
+                                bytes += stored - (entry.Slot.Generation is null ? 0 : entry.Slot.StoredBytes);
+                                entry.Slot.Row = true;
+                                entry.Slot.Generation = entry.Generation;
+                                entry.Slot.HasBlocks = true;
+                                entry.Slot.StoredBytes = stored;
+                                entry.Slot.LastBytes = stored;
+                                entry.Slot.TooLarge = false;
+                                entry.Slot.NamesTooLarge = false;
+                                flagged.Remove(entry.Work.Name);
+                                entry.Slot.Listing = Math.Max(entry.Slot.Listing, entry.Number);
+                                entry.Slot.Applied = Math.Max(entry.Slot.Applied, entry.Number);
+                                entry.Slot.Version++;
+                                entry.Slot.DroppedAt = 0;
+                                if (entry.Work.Read is { } read)
+                                {
+                                    read.Version = entry.Slot.Version;
+                                    if (read.IsPass1) read.VersionCell.Pass1Saved = true;
+                                }
+                                uses.Remove(entry.Work.Name);
+                                committed++;
+                            }
+                            else
+                            {
+                                if (entry.FlushedBytes > 0 && open?.Epoch == at.Epoch) { Defer(new Pending(entry.Work.UnitId, entry.Generation, entry.FlushedBytes)); needDrainOrphans = true; }
+                                if (results[i] == 0)
+                                {
+                                    entry.Slot.Seeded = false;
+                                    alone.Add(entry.Work);
+                                }
+                                else Interlocked.Increment(ref skipped);
+                            }
+                        }
+                    }
+                    if (committed > 0)
+                    {
+                        UpdateSpace(at, db, pageCount, freelistCount, measureFile: true);
+                        Interlocked.Add(ref saved, committed);
+                        Interlocked.Add(ref pass1BatchedSaves, committed);
+                        Interlocked.Increment(ref pass1BatchTransactions);
+                        Interlocked.Increment(ref changes);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            lock (gate)
+            {
+                (writingFrom, swapping) = (null, false);
+                foreach (var entry in ready)
+                {
+                    entry.Slot.TurnHeld = false;
+                    entry.Slot.PinCount = Math.Max(0, entry.Slot.PinCount - 1);
+                }
+            }
+        }
+
+        // Synchronously reclaim any orphaned or replaced blocks before retrying alone, so pendingBytes cannot starve retries.
+        bool hasPending;
+        lock (gate) hasPending = pendingBytes > 0;
+        if (alone.Count > 0 && (needDrainOrphans || hasPending)) DrainDeferred(at, db, token);
+
+        // Handle any dataset the disk refused, whose NamesBytes exceeded the bound, or whose turn was taken, alone.
+        foreach (var item in alone)
+        {
+            token.ThrowIfCancellationRequested();
+            bool skip;
+            lock (gate)
+                skip = (pending.TryGetValue(item.Name, out var queuedWork) && queuedWork is not DamageWork)
+                    || item is { Read: { } r, Scope: { } s } && Stale(s, r);
+            if (skip) { Interlocked.Increment(ref skipped); continue; }
+            Write(at, db, item, token);
+        }
     }
 
     /// <summary>What a save that did not swap leaves: its in-flight bytes go, and its blocks (if any) wait for deletion.</summary>
@@ -1378,50 +2754,88 @@ internal sealed class IndexStore : IDisposable
     }
 
     /// <summary>A save the disk refused: the row becomes a hint row with the flag and the save's numbers (the slot moves), and the
-    /// generation it held, if any, is deleted. The unit stays whole in memory.</summary>
-    private void Refuse(Open at, IndexDb db, SaveWork work, Slot slot, long number, bool tooLarge, bool namesTooLarge, long lastBytes)
+    /// generation it held, if any, is deleted. The unit stays whole in memory. A number-0 read leaves a hint only where the unit has no row.</summary>
+    private void Refuse(Open at, IndexDb db, SaveWork work, Slot slot, long number, bool insertOnly, bool tooLarge, bool namesTooLarge, long lastBytes)
     {
         var listing = Math.Max(slot.Listing, number);
         var applied = Math.Max(slot.Applied, number);
-        if (HintRow(at, db, work.UnitId, work.ScopeId, slot, lastBytes, tooLarge, namesTooLarge, listing, applied, slot.LastMark))
+        var (wrote, effectiveTooLarge) = HintRow(at, db, work.Name, work.UnitId, work.ScopeId, slot, lastBytes, tooLarge, namesTooLarge, listing, applied, slot.LastMark, insertOnly, work, number);
+        if (wrote)
             lock (gate)
                 if (open?.Epoch == at.Epoch)
                 {
                     slot.Listing = listing;
                     slot.Applied = applied;
+                    slot.LastBytes = lastBytes;
+                    if (effectiveTooLarge) slot.TooLarge = true;
+                    if (namesTooLarge) slot.NamesTooLarge = true;
+                    SetFlaggedLocked(work.Name, slot.TooLarge, slot.NamesTooLarge);
                     slot.Version++;
                 }
         Interlocked.Increment(ref refused);
     }
 
     /// <summary>Writes a hint row in place of the slot's generation (a refusal or damage), and defers that generation's blocks.</summary>
-    private bool HintRow(Open at, IndexDb db, byte[] unitId, byte[] scopeId, Slot slot, long lastBytes, bool tooLarge, bool namesTooLarge, long listing, long applied, long mark)
+    private (bool Wrote, bool EffectiveTooLarge) HintRow(Open at, IndexDb db, string name, byte[] unitId, byte[] scopeId, Slot slot, long lastBytes, bool tooLarge, bool namesTooLarge, long listing, long applied, long mark,
+        bool insertOnly = false, SaveWork? save = null, long number = 0)
     {
         var replaced = slot.Generation;
         var now = Clock().Ticks;
-        var rows = db.WriteAsync(IndexDbWork.Mark, writer =>
+        var (rows, pageCount, freelistCount, clearTarget, effectiveTooLarge) = db.WriteAsync(IndexDbWork.Mark, writer =>
         {
             Fence(at);
             return writer.Transaction(() =>
             {
-                using var command = writer.Command(IndexDbSql.Hint);
+                long currentMark = mark;
+                var pendingClear = 0L;
+                var flagTooLarge = tooLarge;
+                if (save is not null)
+                    lock (gate)
+                    {
+                        Fence(at);
+                        if (slot.LastMark > 0 && Begun(save.Number, number) <= slot.LastMark || save is { Read: { } held, Scope: { } of } && Stale(of, held))
+                            return (-1, 0L, 0L, 0L, false);
+                        currentMark = Math.Max(mark, slot.LastMark);
+                        if (clearTooLargeVersion > clearedTooLargeVersion)
+                        {
+                            pendingClear = clearTooLargeVersion;
+                            if (flagTooLarge) flagTooLarge = lastBytes > Math.Min(open!.LimitBytes, LimitForChecks);
+                        }
+                    }
+                if (pendingClear > 0)
+                {
+                    using var clearFlags = writer.Command(IndexDbSql.ClearTooLarge);
+                    clearFlags.ExecuteNonQuery();
+                }
+                using var command = writer.Command(insertOnly ? IndexDbSql.HintFirst : IndexDbSql.Hint);
                 var p = command.Parameters;
                 p.AddWithValue("@id", unitId);
                 p.AddWithValue("@scope", scopeId);
                 p.AddWithValue("@lastBytes", lastBytes);
                 p.AddWithValue("@now", now);
-                p.AddWithValue("@tooLarge", tooLarge ? 1L : 0L);
+                p.AddWithValue("@tooLarge", flagTooLarge ? 1L : 0L);
                 p.AddWithValue("@namesTooLarge", namesTooLarge ? 1L : 0L);
                 p.AddWithValue("@listing", listing);
                 p.AddWithValue("@applied", applied);
-                p.AddWithValue("@mark", mark);
+                p.AddWithValue("@mark", currentMark);
                 p.AddWithValue("@droppedAt", slot.DroppedAt);
-                p.AddWithValue("@replaced", replaced is { } r ? r : DBNull.Value);
-                return command.ExecuteNonQuery();
+                if (!insertOnly) p.AddWithValue("@replaced", replaced is { } r ? r : DBNull.Value);
+                var changed = command.ExecuteNonQuery();
+                var (pages, free) = writer.PageStats();
+                return (changed, pages, free, pendingClear, flagTooLarge);
             });
         }).GetAwaiter().GetResult();
+        if (clearTarget > 0)
+            lock (gate)
+                if (open?.Epoch == at.Epoch)
+                {
+                    if (clearTarget > clearedTooLargeVersion) clearedTooLargeVersion = clearTarget;
+                    ClearTooLargeInMemoryLocked();
+                }
+        if (rows == -1) return (false, effectiveTooLarge);
         ToHint(at, slot, unitId, rows == 1);
-        return rows == 1;
+        if (rows == 1) UpdateSpace(at, db, pageCount, freelistCount, measureFile: true);
+        return (rows == 1, effectiveTooLarge);
     }
 
     /// <summary>The slot after a hint row replaced its generation (or after the belt refused one: seeded again).</summary>
@@ -1529,14 +2943,14 @@ internal sealed class IndexStore : IDisposable
         var slot = SlotFor(at, db, work.Name, work.UnitId);
         // Only the generation found damaged: a newer one saved meanwhile stands.
         if (slot.Generation != work.Generation) return;
-        HintRow(at, db, work.UnitId, work.ScopeId, slot, slot.StoredBytes, false, false, slot.Listing, slot.Applied, slot.LastMark);
+        HintRow(at, db, work.Name, work.UnitId, work.ScopeId, slot, slot.StoredBytes, false, false, slot.Listing, slot.Applied, slot.LastMark);
         Interlocked.Increment(ref damaged);
     }
 
     private void Remove(Open at, IndexDb db, DeleteWork work)
     {
         var slot = SlotFor(at, db, work.Name, work.UnitId);
-        db.WriteAsync(IndexDbWork.Mark, writer =>
+        var (pageCount, freelistCount) = db.WriteAsync(IndexDbWork.Mark, writer =>
         {
             Fence(at);
             return writer.Transaction(() =>
@@ -1547,7 +2961,7 @@ internal sealed class IndexStore : IDisposable
                     command.Parameters.AddWithValue("@id", work.UnitId);
                     command.ExecuteNonQuery();
                 }
-                return true;
+                return writer.PageStats();
             });
         }).GetAwaiter().GetResult();
         lock (gate)
@@ -1564,11 +2978,16 @@ internal sealed class IndexStore : IDisposable
             slot.Generation = null;
             slot.HasBlocks = false;
             slot.StoredBytes = 0;
+            slot.LastBytes = 0;
+            slot.TooLarge = false;
+            slot.NamesTooLarge = false;
+            flagged.Remove(work.Name);
             // As taken, as marks are (Begun): a new file made later keeps it, and still refuses only reads begun before the drop.
             slot.DroppedAt = Math.Max(slot.DroppedAt, work.Number);
             slot.Version++;
             uses.Remove(work.Name);
         }
+        UpdateSpace(at, db, pageCount, freelistCount, measureFile: true);
         Interlocked.Increment(ref deleted);
         Interlocked.Increment(ref changes);
     }
@@ -1625,17 +3044,19 @@ internal sealed class IndexStore : IDisposable
         }
     }
 
-    private void DeleteStep(Open at, IndexDb db, Pending blocks)
+    private bool DeleteStep(Open at, IndexDb db, Pending blocks, bool requeueOnMore)
     {
         bool more;
+        long pageCount, freelistCount;
         try
         {
             Deleting?.Invoke();
-            more = db.WriteAsync(IndexDbWork.Delete, writer =>
+            (more, pageCount, freelistCount) = db.WriteAsync(IndexDbWork.Delete, writer =>
             {
                 Fence(at);
                 return writer.Transaction(() =>
                 {
+                    var (_, freeBefore) = writer.PageStats();
                     var removed = 0;
                     foreach (var text in new[] { IndexDbSql.DeleteParts, IndexDbSql.DeleteChildNames, IndexDbSql.DeleteFilters, IndexDbSql.DeleteNamesBlock })
                     {
@@ -1645,8 +3066,11 @@ internal sealed class IndexStore : IDisposable
                         if (text != IndexDbSql.DeleteNamesBlock) command.Parameters.AddWithValue("@count", (long)DeleteRows);
                         removed += command.ExecuteNonQuery();
                     }
+                    var (pagesAfter, freeAfter) = writer.PageStats();
+                    var freedPages = Math.Max(0, freeAfter - freeBefore);
                     writer.Wrote(removed * 128L);
-                    return removed > 0;
+                    if (freedPages > 0) writer.VacuumPages(freedPages);
+                    return (removed > 0, pagesAfter, freeAfter);
                 });
             }).GetAwaiter().GetResult();
         }
@@ -1661,34 +3085,103 @@ internal sealed class IndexStore : IDisposable
         }
         lock (gate)
         {
-            if (open?.Epoch != at.Epoch) return;
+            if (open?.Epoch != at.Epoch) return false;
             // Not all gone yet: the rest follows in later steps, the bytes still counted as pending.
-            if (more) deferred.Enqueue(blocks);
+            if (more)
+            {
+                if (requeueOnMore) deferred.Enqueue(blocks);
+            }
             else pendingBytes = Math.Max(0, pendingBytes - blocks.Bytes);
+            if (freelistCount > 0)
+            {
+                vacuumPending = true;
+                Wake();
+            }
         }
+        UpdateSpace(at, db, pageCount, freelistCount, measureFile: !more);
+        return more;
+    }
+
+    /// <summary>Gives freed pages back in small steps on the background lane (<c>PRAGMA incremental_vacuum(128)</c>), then requests
+    /// an idle <c>wal_checkpoint(TRUNCATE)</c> once the freelist drains so the database and WAL files shrink.</summary>
+    private void VacuumStep(Open at, IndexDb db)
+    {
+        Vacuuming?.Invoke();
+        var (pageCount, freed, freelistAfter) = db.WriteAsync(IndexDbWork.Vacuum, writer =>
+        {
+            Fence(at);
+            var (pagesBefore, freeBefore) = writer.PageStats();
+            if (freeBefore <= 0) return (pagesBefore, 0L, 0L);
+            using var command = writer.Command(IndexDbSql.IncrementalVacuumStep);
+            command.ExecuteNonQuery();
+            var (pagesAfter, freeAfter) = writer.PageStats();
+            var moved = Math.Max(0, freeBefore - freeAfter);
+            if (moved > 0) writer.VacuumPages(moved);
+            return (pagesAfter, moved, freeAfter);
+        }).GetAwaiter().GetResult();
+        if (freed > 0) Interlocked.Increment(ref vacuums);
+        UpdateSpace(at, db, pageCount, freelistAfter, measureFile: true);
+        var requestTruncate = false;
+        lock (gate)
+        {
+            if (open?.Epoch != at.Epoch) return;
+            if (freelistAfter > 0 && freed > 0)
+            {
+                vacuumPending = true;
+                Wake();
+            }
+            else if (freelistAfter == 0 && freed > 0) requestTruncate = true;
+        }
+        if (requestTruncate) db.RequestTruncate();
     }
 
     /// <summary>The open's own work: what a crash left (generations at or below the counter's value at open that are no row's
-    /// current one), development builds' files (once a session), and the tally.</summary>
+    /// current one), the 30-day removal, development builds' files (once a session), flagged units, and the tally.</summary>
     private void Opening(Open at, IndexDb db, OpenWork work)
     {
         bool done;
         lock (gate) (done, legacyDone) = (legacyDone, true);
         if (!done) try { IndexDbFiles.DeleteLegacy(at.Folder); } catch (Exception error) when (IsIo(error)) { }
-        var (count, total) = db.Read(IndexDbPool.Background, slice =>
+        var (count, total, pageCount, freelistCount, flaggedRows) = db.Read(IndexDbPool.Background, slice =>
         {
             using var stored = slice.Command(IndexDbSql.StoredBytes);
             // Each row's clear figure counts within its bounds: a damaged one never skews the tally or admission.
             stored.Parameters.AddWithValue("@most", MostStoredBytes);
             using var units = slice.Command(IndexDbSql.UnitCount);
-            return ((int)(long)units.ExecuteScalar()!, (long)stored.ExecuteScalar()!);
+            var (pages, free) = slice.PageStats();
+            var flags = new List<(string Name, bool TooLarge, bool NamesTooLarge)>();
+            using (var cmd = slice.Command(IndexDbSql.SelectFlagged))
+            {
+                cmd.Parameters.AddWithValue("@mostId", (long)IdBytes);
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    if (Blob(reader, 0, lengthColumn: 3, IdBytes) is { } id)
+                        flags.Add((NameOf(id), reader.GetInt64(1) != 0, reader.GetInt64(2) != 0));
+                }
+            }
+            return ((int)(long)units.ExecuteScalar()!, (long)stored.ExecuteScalar()!, pages, free, flags);
         });
         lock (gate)
         {
             Fence(at);
             (files, bytes) = (count, total);
+            flagged.Clear();
+            foreach (var (name, tooLarge, namesTooLarge) in flaggedRows) flagged[name] = (tooLarge, namesTooLarge);
+            if (freelistCount > 0)
+            {
+                vacuumPending = true;
+                Wake();
+            }
         }
+        UpdateSpace(at, db, pageCount, freelistCount, measureFile: true);
         Interlocked.Increment(ref changes);
+        // The disk limit grew before this file opened: the flags just read still hold too_large, so the rows are cleared now.
+        bool clearDue;
+        lock (gate) clearDue = clearTooLargeVersion > clearedTooLargeVersion;
+        if (clearDue)
+            try { ClearTooLarge(at, db); }
+            catch (Exception error) when (!Abandoned(error)) { Interlocked.Increment(ref failed); }
         foreach (var query in new[] { IndexDbSql.OrphanParts, IndexDbSql.OrphanChildNames, IndexDbSql.OrphanNames, IndexDbSql.OrphanFilters })
         {
             var (unit, generation) = (Array.Empty<byte>(), -1L);
@@ -1725,13 +3218,22 @@ internal sealed class IndexStore : IDisposable
                 (unit, generation) = (last, batch[^1].Generation);
             }
         }
+        // Then the 30-day removal of unheld units (live and hint rows) with their unit_use rows. After the orphan pass, so the
+        // generations it removes are deferred once (by the sweep) rather than found again as orphans; and in its own try, so a
+        // sweep the disk refuses never costs the orphan pass, which has already run.
+        try { SweepPass(at, db, spacePass: false, more: 0, countSweep: false); }
+        catch (Exception error) when (!Abandoned(error)) { Interlocked.Increment(ref failed); }
         Interlocked.Increment(ref sweeps);
     }
 
     private void Used(Open at, string name, byte[] unitId)
     {
         lock (gate)
-            if (open?.Epoch == at.Epoch) uses[name] = (unitId, Clock().Ticks);
+            if (!disposed && open?.Epoch == at.Epoch)
+            {
+                uses[name] = (unitId, Clock().Ticks);
+                useTimer ??= new Timer(_ => UseTick(), null, UseEvery, UseEvery);
+            }
     }
 
     private void WriteUses(Open at, IndexDb db)
@@ -1739,6 +3241,7 @@ internal sealed class IndexStore : IDisposable
         List<(byte[] UnitId, long Ticks)> batch;
         lock (gate)
         {
+            useQueued = false;
             batch = [.. uses.Values];
             uses.Clear();
         }
@@ -1776,13 +3279,14 @@ internal sealed class IndexStore : IDisposable
         int count;
         long total;
         long mine;
+        List<SaveTracker> ended;
         lock (gate)
         {
             if (disposed || open is null) return Task.FromResult(new IndexStoreClearResult(0, 0, 0));
             if (Db.State is IndexDbHostState.Waiting or IndexDbHostState.HeldElsewhere)
                 throw new RequestException("NOT_READY", HeldElsewhereMessage);
             (count, total) = (files, bytes);
-            EndEpochLocked();
+            ended = EndEpochLocked();
             later.Clear();
             laterOverflow = false;
             open = at = open with { Epoch = epochs };
@@ -1790,6 +3294,7 @@ internal sealed class IndexStore : IDisposable
             mine = ++configs;
             quietOpen = mine;
         }
+        CompleteTrackers(ended);
         return Task.Run(() =>
         {
             Clearing?.Invoke();
@@ -2312,7 +3817,8 @@ internal sealed class IndexStore : IDisposable
                 account.Credited > 0 ? account.Credit : null, pooled: true, readAt: unit.Header.ReadAt)
             {
                 Dataset = loaded.Dataset, Facts = loaded.Facts, LeftOut = loaded.LeftOut, ChildrenLeftOut = loaded.ChildrenLeftOut, DefinitionsLeftOut = loaded.DefinitionsLeftOut,
-                Detailed = loaded.Detailed, FailedPart = loaded.FailedPart, CaseSensitive = loaded.CaseSensitive, DottedI = loaded.DottedI, NameBytes = account.NameBytes, Loaded = true
+                Detailed = loaded.Detailed, FailedPart = loaded.FailedPart, CaseSensitive = loaded.CaseSensitive, DottedI = loaded.DottedI, NameBytes = account.NameBytes, Loaded = true,
+                NeededBytes = unit.Summary.NeededBytes
             };
             return new(read, IndexFileProblem.None, unit.Header, loaded.Extra);
         }
@@ -2320,6 +3826,28 @@ internal sealed class IndexStore : IDisposable
         {
             // Whatever stopped the load, nothing of it stays charged or pooled.
             account?.Abandon(held);
+            var problem = LoadProblem(error, source);
+            if (problem == IndexFileProblem.Corrupt) Queue(at, unit.Name, new DamageWork(at.Epoch, unit.Name, unit.Identity, unit.ScopeId, unit.Generation));
+            return new(null, problem, unit.Header);
+        }
+    }
+
+    /// <summary>Loads only a saved unit's <see cref="IndexSection.Listing"/> blocks (K22) without decoding Names, Children, or
+    /// Definitions, so a selective re-read can merge listings and check <see cref="SqlReloadPlan.Worth"/> first.</summary>
+    public IndexLoad<byte[]> LoadListing(SavedUnit unit, CancellationToken token = default)
+    {
+        if (unit.Kind == IndexUnitKind.Resource || Current() is not var (at, db) || at.Epoch != unit.Epoch) return new(null, IndexFileProblem.Io);
+        if (CurrentGeneration(db, unit.Identity) != unit.Generation) return new(null, IndexFileProblem.Io);
+        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unit.Identity, unit.Generation, unit.Salt), token);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            var listing = IndexUnitCodec.DecodeListing(unit.Summary, source, token);
+            if (CurrentGeneration(db, unit.Identity) != unit.Generation) return new(null, IndexFileProblem.Io);
+            return new(listing, IndexFileProblem.None, unit.Header);
+        }
+        catch (Exception error)
+        {
             var problem = LoadProblem(error, source);
             if (problem == IndexFileProblem.Corrupt) Queue(at, unit.Name, new DamageWork(at.Epoch, unit.Name, unit.Identity, unit.ScopeId, unit.Generation));
             return new(null, problem, unit.Header);
@@ -2367,7 +3895,8 @@ internal sealed class IndexStore : IDisposable
         lock (gate)
         {
             if (disposed || open is not { Saves: true } at || at.Epoch != unit.Epoch) return false;
-            if (pending.ContainsKey(unit.Name) || currentName == unit.Name || since < staleFloor) return false;
+            if (pending.ContainsKey(unit.Name) || currentName == unit.Name || queuedBatchNames.ContainsKey(unit.Name)
+                || (currentBatchNames is not null && currentBatchNames.Contains(unit.Name)) || since < staleFloor) return false;
             if (controls.Any(work => work is MarkWork mark && mark.Name == unit.Name)) return false;
             var project = StaleKey(scope, unit.Database, null);
             if (dropping == project || controls.Any(work => work is DropProjectWork drop && (drop.Whole || StaleKey(drop.Scope, drop.Project, null) == project))) return false;
@@ -2413,6 +3942,7 @@ internal sealed class IndexStore : IDisposable
     {
         List<Work> urgent;
         List<DropProjectWork> drops;
+        List<(byte[] UnitId, long Ticks)> pendingUses;
         Open? at;
         var db = Db.Db;
         lock (gate)
@@ -2420,8 +3950,9 @@ internal sealed class IndexStore : IDisposable
             at = open;
             urgent = [.. pending.Values.Where(work => work is DeleteWork or MarkWork or DamageWork)];
             foreach (var work in urgent) Unqueue(work switch { DeleteWork d => d.Name, MarkWork m => m.Name, _ => ((DamageWork)work).Name }, work);
-            // A mark queued again after a failed write goes too.
+            // A mark queued again after a failed write goes too, as does an urgent delete/mark/damage already dequeued by the writer.
             urgent.AddRange(controls.OfType<MarkWork>());
+            if (runningUrgent is { } inFlightUrgent) urgent.Add(inFlightUrgent);
             drops = [.. controls.OfType<DropProjectWork>()];
             if (runningDrop is { } running) drops.Add(running);
             if (drops.Count > 0 || controls.Any(work => work is MarkWork))
@@ -2430,6 +3961,10 @@ internal sealed class IndexStore : IDisposable
                 controls.Clear();
                 foreach (var work in rest) controls.Enqueue(work);
             }
+            var deletedNames = urgent.OfType<DeleteWork>().Select(d => d.Name).ToHashSet(StringComparer.Ordinal);
+            pendingUses = [.. uses.Where(pair => !deletedNames.Contains(pair.Key)).Select(pair => pair.Value)];
+            uses.Clear();
+            useQueued = false;
         }
         if (db is not null && at is { Saves: true } && drops.Count > 0)
         {
@@ -2496,6 +4031,19 @@ internal sealed class IndexStore : IDisposable
                     p.AddWithValue("@replaced", generation ?? DBNull.Value);
                     return hint.ExecuteNonQuery();
                 })).ContinueWith(task => _ = task.Exception, TaskScheduler.Default);
+            // Flush batched use stamps in one Mark-priority transaction so shutdown stays inside its 1 s bound.
+            if (!db.DeleteOnClose && pendingUses.Count > 0)
+                _ = db.WriteAsync(IndexDbWork.Mark, writer => writer.Transaction(() =>
+                {
+                    foreach (var (unitId, ticks) in pendingUses)
+                    {
+                        using var command = writer.Command(IndexDbSql.Used);
+                        command.Parameters.AddWithValue("@unit", unitId);
+                        command.Parameters.AddWithValue("@at", ticks);
+                        command.ExecuteNonQuery();
+                    }
+                    return pendingUses.Count;
+                })).ContinueWith(task => _ = task.Exception, TaskScheduler.Default);
         }
     }
 
@@ -2511,9 +4059,16 @@ internal sealed class IndexStore : IDisposable
             at = open;
         }
         BeginShutdown();
+        List<SaveTracker> ended;
         lock (gate)
         {
             disposed = true;
+            ended = [];
+            foreach (var work in pending.Values)
+                if (work is SaveWork { Tracker: { } tracker }) ended.Add(tracker);
+            while (batchQueue.TryDequeue(out var batch))
+                if (batch.Tracker is { } tracker) ended.Add(tracker);
+            queuedBatchNames.Clear();
             pending.Clear();
             order.Clear();
             deletions.Clear();
@@ -2523,6 +4078,7 @@ internal sealed class IndexStore : IDisposable
             holds.Clear();
             thread = worker;
         }
+        CompleteTrackers(ended);
         useTimer?.Dispose();
         try { lifetime.Cancel(); } catch (ObjectDisposedException) { }
         if (at is { Mode: IndexStoreMode.Disabled } && RealFolder(at.Folder)) SweepOff(at.Folder);
@@ -2561,6 +4117,7 @@ internal sealed class IndexStoreSink(IndexStore store, IndexStoreScope scope)
     public void Held(DatabaseIndex read)
     {
         if (KindOf(read) is { } kind) Held(kind, read);
+        else read.TakeReadAloneRelease()?.Invoke();
     }
 
     public void Held(IndexUnitKind kind, DatabaseIndex read) => Held(kind, read, announced: false);
@@ -2577,14 +4134,72 @@ internal sealed class IndexStoreSink(IndexStore store, IndexStoreScope scope)
 
     private void Held(IndexUnitKind kind, DatabaseIndex read, bool announced)
     {
-        if (read.FailedPart || !(read.SaveWhenHeld || announced && read.Loaded) || scope.Provider == IndexProvider.BigQuery != (kind == IndexUnitKind.Dataset)) return;
-        store.Save(scope, kind, read);
+        var release = read.TakeReadAloneRelease();
+        if (read.FailedPart || !(read.SaveWhenHeld || announced && read.Loaded) || scope.Provider == IndexProvider.BigQuery != (kind == IndexUnitKind.Dataset))
+        {
+            release?.Invoke();
+            return;
+        }
+        store.Save(scope, kind, read, onComplete: release, readAlone: release is not null);
     }
+
+    public void SaveBatch(IReadOnlyList<DatabaseIndex> reads, Action? onComplete = null) => store.SaveBatch(scope, reads, onComplete);
 
     public void HeldResource(ResourceSet set)
     {
         if (scope.Provider == IndexProvider.SqlServer) store.SaveResource(set);
     }
+
+    public void Hold(DatabaseIndex read)
+    {
+        if (KindOf(read) is { } kind) store.Hold(scope, kind, read.Database, read.Dataset);
+    }
+
+    public void Hold(IndexUnitKind kind, DatabaseIndex read)
+    {
+        if (scope.Provider == IndexProvider.BigQuery == (kind == IndexUnitKind.Dataset))
+            store.Hold(scope, kind, read.Database, read.Dataset);
+    }
+
+    public void Unhold(DatabaseIndex read)
+    {
+        if (KindOf(read) is { } kind) store.Unhold(scope, kind, read.Database, read.Dataset);
+    }
+
+    public void Unhold(IndexUnitKind kind, DatabaseIndex read)
+    {
+        if (scope.Provider == IndexProvider.BigQuery == (kind == IndexUnitKind.Dataset))
+            store.Unhold(scope, kind, read.Database, read.Dataset);
+    }
+
+    public void HoldResource(ResourceKey key)
+    {
+        if (scope.Provider == IndexProvider.SqlServer) store.HoldResource(key);
+    }
+
+    public void UnholdResource(ResourceKey key)
+    {
+        if (scope.Provider == IndexProvider.SqlServer) store.UnholdResource(key);
+    }
+
+    public void Used(DatabaseIndex read)
+    {
+        if (KindOf(read) is { } kind) store.MarkUsed(scope, kind, read.Database, read.Dataset);
+    }
+
+    public void Used(IndexUnitKind kind, string database, string? dataset = null)
+    {
+        if (scope.Provider == IndexProvider.BigQuery == (kind == IndexUnitKind.Dataset))
+            store.MarkUsed(scope, kind, database, dataset);
+    }
+
+    public void UsedResource(ResourceKey key)
+    {
+        if (scope.Provider == IndexProvider.SqlServer) store.MarkResourceUsed(key);
+    }
+
+    public bool IsFlagged(IndexUnitKind kind, string database, string? dataset = null) =>
+        scope.Provider == IndexProvider.BigQuery == (kind == IndexUnitKind.Dataset) && store.IsFlagged(scope, kind, database, dataset);
 
     public void Gone(DatabaseIndex read)
     {

@@ -68,6 +68,7 @@ function MemoryRow({ item }: { item: Reading }) {
       {saved && <span className="memory-store" data-store={saved.mode}>
         <Icon name={saved.icon} /><span className="memory-store-label">Saved on disk</span>
         {saved.usage && <span className="memory-store-usage">{saved.usage}</span>}<span className="memory-store-state">{saved.state}</span>
+        {saved.disk && <span className="memory-store-disk">{saved.disk}</span>}
         {saved.reset && <span className="memory-store-reset" role="note">{saved.reset}</span>}
       </span>}
     </>}

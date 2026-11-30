@@ -83,8 +83,14 @@ internal sealed class TableLookup
     private TableLookup(ObjectTable table, int[] byName, int[] children, int[] foreignKeys) =>
         (this.table, this.byName, this.children, this.foreignKeys) = (table, byName, children, foreignKeys);
 
+    /// <summary>What <see cref="Build"/> holds for a unit with the given tier entry counts and foreign-key count, so callers can
+    /// size an up-front lookup reservation from a stub before any tier loads.</summary>
+    public static long BytesFor(int namesCount, int childrenCount, int foreignKeyCount) =>
+        4L * ((long)Math.Max(0, namesCount) + Math.Max(0, childrenCount) + Math.Max(0, foreignKeyCount));
+
     /// <summary>What <see cref="Build"/> holds for <paramref name="table"/>, before it is built (so the budget can refuse it).</summary>
-    public static long BytesFor(ObjectTable table) => 4L * (table.Count + (table.Details?.ForeignKeyCount ?? 0));
+    public static long BytesFor(ObjectTable table) =>
+        BytesFor(table.NamesCount, table.Count - table.NamesCount, table.Details?.ForeignKeyCount ?? 0);
 
     public static TableLookup Build(ObjectTable table)
     {
@@ -231,15 +237,62 @@ internal sealed class IndexLookup
     private readonly IReadOnlySet<string> listed;
     private readonly IReadOnlyDictionary<string, (ObjectIndexSkip Skip, long At)> skipped;
     private readonly Action? arraysBuilt;
+    private readonly IndexLedger? ledger;
+    private readonly IndexReservation? reservation;
+    private readonly IndexStoreSink? sink;
+    private HashSet<string>? markedUsed;
+    private bool resourceMarkedUsed;
 
-    internal IndexLookup(ConnectionIndex index, IndexBudget budget, bool building, LookupLedger.View builds, Action? arraysBuilt = null)
+    internal IndexLookup(ConnectionIndex index, IndexBudget budget, bool building, LookupLedger.View builds, Action? arraysBuilt = null,
+        IndexLedger? ledger = null, IndexReservation? reservation = null)
     {
         this.budget = budget;
         this.arraysBuilt = arraysBuilt;
+        this.ledger = ledger;
+        this.reservation = reservation;
+        sink = index.Sink;
         held = index.Databases.ToDictionary(value => value.Database, StringComparer.Ordinal);
         resource = index.Resource;
         this.building = building;
         (buildStarted, listed, skipped) = (builds.Started, builds.Listed, builds.Skips);
+    }
+
+    private IndexLookup(IndexLookup source, IndexReservation? reservation)
+    {
+        budget = source.budget;
+        held = source.held;
+        resource = source.resource;
+        building = source.building;
+        buildStarted = source.buildStarted;
+        listed = source.listed;
+        skipped = source.skipped;
+        arraysBuilt = source.arraysBuilt;
+        ledger = source.ledger;
+        this.reservation = reservation;
+        sink = source.sink;
+    }
+
+    /// <summary>Returns a view of this snapshot backed by an up-front <paramref name="reservation"/> for lookup arrays.</summary>
+    internal IndexLookup WithReservation(IndexReservation? reservation) =>
+        reservation is null ? this : new IndexLookup(this, reservation);
+
+    private void Touch(DatabaseIndex? read, IndexLedgerTier tiers)
+    {
+        if (read is not null) read.Recency.Touch(tiers, ledger?.NextTick() ?? IndexClock.Next());
+    }
+
+    private void MarkUsed(DatabaseIndex read)
+    {
+        if (sink is not null && (markedUsed ??= new(StringComparer.Ordinal)).Add(read.Key)) sink.Used(read);
+    }
+
+    private void MarkResourceUsed()
+    {
+        if (sink is not null && resource is not null && !resourceMarkedUsed)
+        {
+            resourceMarkedUsed = true;
+            sink.UsedResource(resource.Key);
+        }
     }
 
     /// <summary>Whether the connection's index is building, ready (at least one database held), or none.</summary>
@@ -259,8 +312,8 @@ internal sealed class IndexLookup
             for (var at = 0; at < table.Count; at++)
                 if (table.Parent(at) < 0 && table.Schema(at) is { Length: > 0 } schema) set.Add(schema);
         }
-        if (known.Held is { } read) Collect(read.Table);
-        if (resource is not null && known.State != LookupState.Absent) Collect(resource.Table);
+        if (known.Held is { } read) { Touch(read, IndexLedgerTier.Names); Collect(read.Table); }
+        if (resource is not null && known.State != LookupState.Absent) { MarkResourceUsed(); Collect(resource.Table); }
         return [.. set.Order(StringComparer.OrdinalIgnoreCase).ThenBy(name => name, StringComparer.Ordinal)];
     }
 
@@ -278,8 +331,8 @@ internal sealed class IndexLookup
                 if (table.Parent(at) < 0 && table.Schema(at) is { } s && same(s, schema))
                     found.Add(new(known.Database, table, at, source));
         }
-        if (known.Held is { } read) Collect(read.Table, read);
-        if (resource is not null && known.State != LookupState.Absent) Collect(resource.Table, null);
+        if (known.Held is { } read) { Touch(read, IndexLedgerTier.Names); Collect(read.Table, read); }
+        if (resource is not null && known.State != LookupState.Absent) { MarkResourceUsed(); Collect(resource.Table, null); }
         return found.OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).ThenBy(entry => entry.Name, StringComparer.Ordinal);
     }
 
@@ -332,6 +385,7 @@ internal sealed class IndexLookup
             : failed is not null || read?.FailedPart == true ? LookupState.Skipped
             : read is null ? LookupState.Absent
             : gaps != LookupGaps.None ? LookupState.Partial : LookupState.Ready;
+        if (read is not null) MarkUsed(read);
         return new(database, state, gaps, failed?.Skip, read?.ReadAt, read?.CaseSensitive) { Held = read };
     }
 
@@ -353,13 +407,20 @@ internal sealed class IndexLookup
                     found.Add(new(known.Database, table, at, source));
         }
         IEnumerable<int> Scan(ObjectTable table) => dotted ? TableLookup.ScanTop(table) : TableLookup.ScanNamed(table, name);
-        if (known.Held is { } read) Collect(read.Table, !dotted && read.Lookup(budget, arraysBuilt) is { } lookup ? lookup.Named(name) : Scan(read.Table), read);
-        if (resource is not null && known.State != LookupState.Absent) Collect(resource.Table, Scan(resource.Table), null);
+        if (known.Held is { } read)
+        {
+            Touch(read, IndexLedgerTier.Names);
+            Collect(read.Table, !dotted && read.Lookup(budget, arraysBuilt, reservation: reservation) is { } lookup ? lookup.Named(name) : Scan(read.Table), read);
+        }
+        if (resource is not null && known.State != LookupState.Absent) { MarkResourceUsed(); Collect(resource.Table, Scan(resource.Table), null); }
         return new(known, found);
     }
 
-    private IEnumerable<int> Children(LookupObject owner) =>
-        owner.Source?.Lookup(budget, arraysBuilt) is { } lookup ? lookup.Children(owner.At) : TableLookup.ScanChildren(owner.Table, owner.At);
+    private IEnumerable<int> Children(LookupObject owner)
+    {
+        Touch(owner.Source, IndexLedgerTier.Names | IndexLedgerTier.Children);
+        return owner.Source?.Lookup(budget, arraysBuilt, reservation: reservation) is { } lookup ? lookup.Children(owner.At) : TableLookup.ScanChildren(owner.Table, owner.At);
+    }
 
     private List<LookupColumn> Typed(LookupObject owner, string kind) =>
         [.. Children(owner).Where(at => owner.Table.Kind(at) == kind)
@@ -401,7 +462,8 @@ internal sealed class IndexLookup
     /// <summary>The foreign keys of other tables (and the table's own, if it references itself) that reference a table.</summary>
     public IReadOnlyList<LookupForeignKey> ReferencedBy(LookupObject owner)
     {
-        var keys = owner.Source?.Lookup(budget, arraysBuilt) is { } lookup ? lookup.Referencing(owner.At) : TableLookup.ScanReferencing(owner.Table, owner.At);
+        Touch(owner.Source, IndexLedgerTier.Names | IndexLedgerTier.Children);
+        var keys = owner.Source?.Lookup(budget, arraysBuilt, reservation: reservation) is { } lookup ? lookup.Referencing(owner.At) : TableLookup.ScanReferencing(owner.Table, owner.At);
         return [.. keys.Select(at => ForeignKey(owner with { At = owner.Table.Parent(at) }, at))];
     }
 

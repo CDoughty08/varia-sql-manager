@@ -26,6 +26,12 @@ if (args is [IndexPageSizeBench.Argument, ..])
     await IndexPageSizeBench.RunAsync(args);
     return;
 }
+// The saved index's disk cache sweep, vacuum and churn (docs/index-tiering-plan.md, T-1c), run by hand: measures only, no checks.
+if (args is [IndexCacheBench.Argument, ..])
+{
+    await IndexCacheBench.RunAsync(args);
+    return;
+}
 // What one large database read whole charges (docs/index-tiering-plan.md, D4), run by hand: measures only, no checks.
 if (args is [IndexAllowanceBench.Argument, var allowanceServer, var allowanceDatabase])
 {
@@ -188,6 +194,23 @@ if (args is ["--seal-packing-checks"])
 {
     SealPackingChecks.Run(Check);
     Console.WriteLine("Passed " + passed + " seal packing checks.");
+    return;
+}
+if (args is [IndexBuildLimitChecks.Argument])
+{
+    await IndexBuildLimitChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index build limit checks.");
+    return;
+}
+if (args is [IndexAccountingAdmissionChecks.Argument])
+{
+    await IndexAccountingAdmissionChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index accounting and admission checks.");
+    return;
+}
+if (args is [IndexBuildLimitChecks.BenchArgument])
+{
+    await IndexBuildLimitChecks.BenchBatchAsync();
     return;
 }
 if (args is ["--index-store-checks"])
@@ -641,6 +664,8 @@ if (liveGroup is null)
         ("IndexTier", () => IndexTierChecks.RunAsync(Check)),
         ("IndexUnitCodec", () => IndexUnitCodecChecks.RunAsync(Check)),
         ("IndexStore", () => IndexStoreChecks.RunAsync(Check)),
+        ("IndexBuildLimit", () => IndexBuildLimitChecks.RunAsync(Check)),
+        ("IndexAccountingAdmission", () => IndexAccountingAdmissionChecks.RunAsync(Check)),
         ("IndexDb", () => IndexDbChecks.RunAsync(Check)),
         ("BigQueryReload", () => BigQueryReloadChecks.RunAsync(Check)),
         ("Freshness", () => FreshnessChecks.RunAsync(Check)),

@@ -6,12 +6,14 @@ internal sealed record ResourceKey(string Version, int Edition, long Count, Date
 
 /// <summary>The resource database's objects for one key: the sys and INFORMATION_SCHEMA views, procedures and functions that
 /// every database of every server with that key shows. Search lists them once per connection, not once per database.</summary>
-internal sealed class ResourceSet(ResourceKey key, ObjectTable table, int modules, int cut, long bytes = 0, int leftOut = 0)
+internal sealed class ResourceSet(ResourceKey key, ObjectTable table, int modules, int cut, long bytes = 0, int leftOut = 0, bool[]? forcedTextMask = null)
 {
     public ResourceKey Key { get; } = key;
     /// <summary>The memory its records hold, charged once whatever the connections that share it; its names and definitions are
     /// the pool's.</summary>
     public long Bytes { get; } = bytes;
+    /// <summary>Mask of text slots acquired as forced resource names (<see cref="StringPool.ForcedTextBytes"/>).</summary>
+    internal bool[] ForcedTextMask { get; } = forcedTextMask ?? [];
     public ObjectTable Table { get; } = table;
     public int Modules { get; } = modules;
     public int Cut { get; } = cut;
@@ -33,12 +35,29 @@ internal readonly record struct SavedResource(ObjectTable Table, int LeftOut = 0
 /// few MiB); a definition is left out when less than <paramref name="keepFree"/> (the names' reserve, read as each set is
 /// shared, since a build may change the limit) is free.
 /// </summary>
-internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = null)
+internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = null, IndexAdmissionQueue? admission = null)
 {
     private readonly object gate = new();
     private readonly Dictionary<ResourceKey, Entry> sets = [];
     /// <summary>Sets a newer read of the same key replaces (<see cref="Retire"/>), kept charged until their last holder lets go.</summary>
     private readonly Dictionary<ResourceSet, Entry> retired = new(ReferenceEqualityComparer.Instance);
+    private long forcedRecordBytes;
+
+    /// <summary>Optional wait timeout when reserving resource-set definitions through <see cref="IndexAdmissionQueue"/> before
+    /// acquiring <c>ResourceCatalog.gate</c>. Defaults to immediate (0) when no evictor is wired, or 5 s when one is.</summary>
+    internal TimeSpan? DefinitionReserveTimeout { get; set; }
+
+    /// <summary>Upper bound of bytes needed to pool a resource table's non-name (definition) texts, computed before taking
+    /// <c>ResourceCatalog.gate</c> so <see cref="Share"/> never waits under a gate.</summary>
+    internal static long DefinitionReserveBytes(ObjectTable table)
+    {
+        var names = table.NameTexts();
+        var texts = table.Texts;
+        long total = 0;
+        for (var at = 0; at < texts.Count; at++)
+            if (!names[at] && texts[at] is { } text) total += StringPool.Cost(text);
+        return total;
+    }
 
     private sealed class Entry(CancellationTokenSource lifetime)
     {
@@ -59,6 +78,10 @@ internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = nu
 
     /// <summary>The sets read and charged to the budget, each once however many connections hold it (the Memory panel's Nerd metrics).</summary>
     public List<ResourceSet> Held { get { lock (gate) return [.. sets.Values.Select(entry => entry.Shared).OfType<ResourceSet>(), .. retired.Keys]; } }
+
+    /// <summary>Total forced bytes currently pinned by shared and retired resource sets: record/detail bytes plus exact
+    /// distinct forced text bytes in <see cref="StringPool.ForcedTextBytes"/> (lock-free).</summary>
+    public long ForcedBytes => Interlocked.Read(ref forcedRecordBytes) + pool.ForcedTextBytes;
 
     /// <summary>Whether <paramref name="set"/> is the one its key is shared as now (not retired for a newer read).</summary>
     public bool Current(ResourceSet set)
@@ -133,21 +156,40 @@ internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = nu
         }
     }
 
-    /// <summary>Runs the shared read and completes <see cref="Entry.Load"/>; it never throws.</summary>
+    /// <summary>Runs the shared read and completes <see cref="Entry.Load"/>; it never throws.
+    /// Reserves room for resource definitions through <see cref="IndexAdmissionQueue"/> BEFORE acquiring <c>ResourceCatalog.gate</c>,
+    /// releasing any unused reservation outside the gate on completion, abandonment, error, or cancellation.</summary>
     private async Task RunAsync(ResourceKey key, Entry entry, Func<CancellationToken, Task<SavedResource>> read)
     {
+        IndexReservation? reservation = null;
         try
         {
             var objects = await read(entry.Lifetime.Token);
+            if (admission is not null)
+            {
+                var defBytes = DefinitionReserveBytes(objects.Table);
+                if (defBytes > 0)
+                {
+                    var reserve = keepFree?.Invoke() ?? 0;
+                    var wait = DefinitionReserveTimeout ?? (admission.Evict is not null ? TimeSpan.FromSeconds(5) : TimeSpan.Zero);
+                    reservation = await admission.ReserveAsync(defBytes, keepFree: reserve, priority: IndexAdmissionPriority.Background, timeout: wait, token: entry.Lifetime.Token);
+                }
+            }
             lock (gate)
             {
                 if (entry.Abandoned) throw new OperationCanceledException(entry.Lifetime.Token);
-                entry.Shared = Share(key, objects.Table, objects.LeftOut);
+                var shared = Share(key, objects.Table, objects.LeftOut, reservation);
+                entry.Shared = shared;
+                Interlocked.Add(ref forcedRecordBytes, shared.Bytes);
             }
+            reservation?.Dispose();
+            reservation = null;
             entry.Load.SetResult(entry.Shared);
         }
         catch (Exception error)
         {
+            reservation?.Dispose();
+            reservation = null;
             // A failed read is not kept: the next build reads again.
             bool abandoned;
             lock (gate)
@@ -157,7 +199,11 @@ internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = nu
             }
             entry.Load.SetException(!abandoned && entry.Lifetime.IsCancellationRequested ? new TimeoutException("The shared read took longer than its limit.", error) : error);
         }
-        finally { entry.Lifetime.Dispose(); }
+        finally
+        {
+            reservation?.Dispose();
+            entry.Lifetime.Dispose();
+        }
     }
 
     /// <summary>Gives back one reference; the last one drops the set and its references to pooled texts.</summary>
@@ -187,13 +233,16 @@ internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = nu
     private void Drop(ResourceSet set)
     {
         Dropped?.Invoke(set);
+        Interlocked.Add(ref forcedRecordBytes, -set.Bytes);
         pool.Budget.Release(set.Bytes);
-        pool.Release(set.Table.Texts);
+        pool.ReleaseResource(set.Table.Texts, set.ForcedTextMask);
     }
 
     /// <summary>The set with each text swapped for the pool's copy, one reference a slot: names are taken whatever the
-    /// budget holds, and a definition the budget refuses is left out and counted as cut.</summary>
-    private ResourceSet Share(ResourceKey key, ObjectTable table, int alreadyLeftOut)
+    /// budget holds (counted in <see cref="StringPool.ForcedTextBytes"/> and never in <see cref="StringPool.NamesTextBytes"/>),
+    /// and definitions consume from the pre-reserved <paramref name="reservation"/> (or non-blocking <see cref="IndexBudget.TryTake"/>
+    /// above the reserve) and are left out and counted as cut if refused.</summary>
+    private ResourceSet Share(ResourceKey key, ObjectTable table, int alreadyLeftOut, IndexReservation? reservation = null)
     {
         var bytes = table.Count * IndexMemory.RecordBytes + (table.Details?.Bytes ?? 0);
         pool.Budget.Force(bytes);
@@ -202,7 +251,13 @@ internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = nu
         var copies = new object?[texts.Count];
         var reserve = keepFree?.Invoke() ?? 0;
         for (var at = 0; at < copies.Length; at++)
-            if (texts[at] is { } text) copies[at] = names[at] ? pool.TryAcquire(text, force: true) : pool.TryAcquire(text, reserve);
+        {
+            if (texts[at] is not { } text) continue;
+            if (names[at])
+                copies[at] = pool.TryAcquire(text, 0, out _, force: true, namesTier: false, forcedTier: true);
+            else
+                copies[at] = pool.TryAcquire(text, reserve, out _, force: false, namesTier: false, reservation: reservation);
+        }
         var shared = table.WithTexts(copies);
         var modules = 0;
         // A saved set's entries no longer say which of them lost a definition to memory before it was saved: only how many.
@@ -213,6 +268,6 @@ internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = nu
             if (shared.HasDefinition(at)) { modules++; if (shared.DefinitionCut(at)) cut++; }
             else if (table.HasDefinition(at)) { cut++; leftOut++; }
         }
-        return new ResourceSet(key, shared, modules, cut, bytes, leftOut);
+        return new ResourceSet(key, shared, modules, cut, bytes, leftOut, names);
     }
 }

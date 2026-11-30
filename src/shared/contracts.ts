@@ -486,7 +486,7 @@ export type IndexStoreConfigureMode = typeof indexStoreConfigureModes[number]
 /** The saved index as the Memory panel shows it: the units it holds (files, a name kept from the file-per-unit store), their
  *  bytes, and the disk limit, and keyReset
  *  when the saved indexes were reset this run because their key could no longer be read. Never a path, a key or a name. */
-export interface IndexStoreStatus { mode: IndexStoreMode; files: number; bytes: number; limitBytes: number; keyReset?: true }
+export interface IndexStoreStatus { mode: IndexStoreMode; files: number; bytes: number; limitBytes: number; keyReset?: true; pagesBytes?: number; fileBytes?: number }
 /** explorer.indexStore.clear: the units the cleared store held, their bytes, and kept (always 0: a file that can't be deleted
  *  goes at the next open). */
 export interface IndexStoreCleared { files: number; bytes: number; kept: number }
@@ -949,10 +949,12 @@ export interface ResultMemoryMethods {
  *  `explorer.indexStore.configure` tells each backend where the store is (a folder main names under the user-data
  *  directory), how it is protected (`key`: 32 bytes in base64, the files' key when encrypted, a value that only names files
  *  in clear text) and its disk limit; the request is sensitive. `explorer.indexStore.clear` deletes every saved file
- *  (Clear Saved Search Indexes). */
+ *  (Clear Saved Search Indexes). `explorer.index.setMemoryLimit` applies Tools › Options' `objectExplorer.search.memoryLimitMiB`
+ *  (512 to 16,384 MiB) to the running backend immediately. */
 export interface IndexStoreMethods {
   'explorer.indexStore.configure': { params: { mode: IndexStoreConfigureMode; folder: string; limitMiB: number; key?: string; keyReset?: true }; result: IndexStoreStatus }
   'explorer.indexStore.clear': { params: Record<string, never>; result: IndexStoreCleared }
+  'explorer.index.setMemoryLimit': { params: { limitMiB: number }; result: { limitBytes: number } }
 }
 /** BigQuery's pre-connect methods as main sends them: the renderer's parameters with the credential material main read. */
 export interface BigQueryMainMethods {

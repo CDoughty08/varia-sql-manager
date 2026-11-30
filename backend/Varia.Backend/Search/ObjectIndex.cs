@@ -21,38 +21,125 @@ internal sealed record IndexedObject(string Kind, string Folder, string? Schema,
 }
 
 /// <summary>One database's objects as one read of its catalog left them; replaced whole by the next read.</summary>
-internal sealed class DatabaseIndex(string database, ObjectTable table, long bytes, int modules, int cut, long credited = 0, DatabaseIndex? creditFrom = null,
-    bool pooled = false, DateTime? readAt = null)
+internal sealed class DatabaseIndex
 {
     private readonly object gate = new();
     private TableLookup? lookup;
     private long lookupBytes;
     private bool dropped;
+    private IndexRecencyStamp recency;
+    private BaseCharges? baseTierCharges;
+
+    private sealed record BaseCharges(long Names, long Children, long Definitions);
+
+    public DatabaseIndex(string database, ObjectTable table, long bytes, int modules, int cut, long credited = 0, DatabaseIndex? creditFrom = null,
+        bool pooled = false, DateTime? readAt = null, object[]? pooledOverride = null, int pooledNamesCount = -1)
+    {
+        Database = database;
+        Table = table;
+        Bytes = bytes;
+        Modules = modules;
+        Cut = cut;
+        Credited = credited;
+        CreditFrom = creditFrom;
+        ReadAt = readAt ?? DateTime.UtcNow;
+        recency = new IndexRecencyStamp(database);
+        if (!pooled)
+        {
+            Pooled = [];
+            PooledNamesCount = 0;
+        }
+        else if (pooledOverride is not null)
+        {
+            Pooled = pooledOverride;
+            PooledNamesCount = pooledNamesCount >= 0 ? pooledNamesCount : 0;
+        }
+        else if (table.TextsTiered)
+        {
+            var texts = table.Texts;
+            var nameEnd = table.NameTextCount;
+            var list = new List<object>(texts.Count);
+            var namesCount = 0;
+            for (var i = 0; i < texts.Count; i++)
+            {
+                if (texts[i] is not { } text) continue;
+                list.Add(text);
+                if (i < nameEnd) namesCount++;
+            }
+            Pooled = [.. list];
+            PooledNamesCount = namesCount;
+        }
+        else
+        {
+            Pooled = [.. table.Texts.OfType<object>()];
+            PooledNamesCount = pooledNamesCount >= 0 ? pooledNamesCount : 0;
+        }
+    }
 
     /// <summary>An index of <paramref name="objects"/> as they are, holding no pool references (checks and benchmarks).</summary>
     public DatabaseIndex(string database, IndexedObject[] objects, long bytes, int modules, int cut) : this(database, ObjectTable.Of(objects), bytes, modules, cut) { }
 
     /// <summary>The database; for BigQuery, the project.</summary>
-    public string Database { get; } = database;
+    public string Database { get; }
     /// <summary>BigQuery: the dataset whose objects this holds (its schema, in the table); null for a project's own entry and for SQL Server.</summary>
     public string? Dataset { get; init; }
     /// <summary>What the connection's index holds it under: the database, or for a BigQuery dataset its project and name.</summary>
     public string Key => Dataset is null ? Database : Database + "\u0001" + Dataset;
     /// <summary>BigQuery's facts beside the entries (creation times, rows, size, layout, shard groups, column descriptions), or null.</summary>
     public BigQueryFacts? Facts { get; init; }
-    public ObjectTable Table { get; } = table;
+    public ObjectTable Table { get; }
     /// <summary>The memory its records hold (<see cref="IndexMemory"/>), charged against the index's budget until the database is
     /// replaced or dropped. Its names and definitions are the pool's (<see cref="Pooled"/>). Lowered only before it is held, by
-    /// <see cref="GiveBack"/>.</summary>
-    public long Bytes { get; private set; } = bytes;
+    /// <see cref="GiveBack"/>, or when <see cref="DiscardExtra"/> drops its listing.</summary>
+    public long Bytes { get; private set; }
     /// <summary>The texts it holds a <see cref="StringPool"/> reference to, given back with it: a read's table's texts, one reference
-    /// a slot, so a text the table holds in two ranges (<see cref="ObjectTable.Builder.Duplicated"/>) is here twice.</summary>
-    public object[] Pooled { get; } = pooled ? [.. table.Texts.OfType<object>()] : [];
+    /// a slot, so a text the table holds in two ranges (<see cref="ObjectTable.Builder.Duplicated"/>) is here twice. The first
+    /// <see cref="PooledNamesCount"/> slots are the Names tier's references (decrementing <c>NamesRefs</c> on release).</summary>
+    public object[] Pooled { get; }
+    /// <summary>How many leading slots of <see cref="Pooled"/> belong to the Names tier (counted in <see cref="StringPool.NamesTextBytes"/>).</summary>
+    public int PooledNamesCount { get; }
+    /// <summary>Shared lock-free recency stamp (updated via Interlocked writes on searches, lookups, and loads).</summary>
+    public IndexRecencyStamp Recency => Volatile.Read(ref recency);
+    internal void AttachRecency(IndexRecencyStamp stamp) => Volatile.Write(ref recency, stamp);
+
+    private BaseCharges BaseTierCharges()
+    {
+        if (Volatile.Read(ref baseTierCharges) is { } cached) return cached;
+        var (names, children, defs) = Table.ComputeTierStructuralBytes(Facts, Pooled.Length > 0);
+        var created = new BaseCharges(names, children, defs);
+        Volatile.Write(ref baseTierCharges, created);
+        return created;
+    }
+
+    /// <summary>Per-tier structural bytes for this unit (Names, Children including lookup arrays, Definitions, Listing, Lookup,
+    /// and any removed-row Residual slack), reconciling identically with <see cref="Bytes"/> and <see cref="Bytes"/> + <see cref="LookupBytes"/>.</summary>
+    public TierStructuralCharges TierCharges
+    {
+        get
+        {
+            var baseCharges = BaseTierCharges();
+            long listing, bytesNow, lookupHeld;
+            lock (gate)
+            {
+                listing = Extra.IsEmpty ? ListingCharge : Extra.Length;
+                bytesNow = Bytes;
+                lookupHeld = lookupBytes;
+            }
+            var residual = bytesNow - (baseCharges.Names + baseCharges.Children + baseCharges.Definitions + listing);
+            return new(baseCharges.Names, baseCharges.Children + lookupHeld, baseCharges.Definitions, listing, lookupHeld, residual);
+        }
+    }
+
+    public long NamesStructuralBytes => BaseTierCharges().Names;
+    public long ChildrenStructuralBytes => TierCharges.Children;
+    public long DefinitionsStructuralBytes => BaseTierCharges().Definitions;
+    public long ListingStructuralBytes => TierCharges.Listing;
+
     /// <summary>The part of <see cref="Bytes"/> the read took from the share of the index it replaces (<see cref="CreditFrom"/>)
     /// rather than from the budget: the swap moves that share over instead of giving it back.</summary>
-    public long Credited { get; private set; } = credited;
+    public long Credited { get; private set; }
     /// <summary>Let go once the read is held (or dropped), so a held read does not keep every read before it alive.</summary>
-    public DatabaseIndex? CreditFrom { get; private set; } = creditFrom;
+    public DatabaseIndex? CreditFrom { get; private set; }
     internal void Credit() => CreditFrom = null;
 
     /// <summary>Gives back <paramref name="bytes"/> of its charge before it is held (a listing its builder charged and then left
@@ -60,11 +147,33 @@ internal sealed class DatabaseIndex(string database, ObjectTable table, long byt
     /// passes <see cref="Bytes"/> and the share it replaces still covers what it was lent.</summary>
     internal void GiveBack(long bytes, IndexBudget budget)
     {
-        bytes = Math.Clamp(bytes, 0, Bytes);
-        var own = Math.Min(bytes, Bytes - Credited);
-        Credited -= bytes - own;
-        Bytes -= bytes;
+        long own;
+        lock (gate)
+        {
+            bytes = Math.Clamp(bytes, 0, Bytes);
+            own = Math.Min(bytes, Bytes - Credited);
+            Credited -= bytes - own;
+            Bytes -= bytes;
+        }
         budget.Release(own);
+    }
+
+    /// <summary>Discards <see cref="Extra"/> on a held unit and returns its listing charge to <paramref name="budget"/>, keeping
+    /// <see cref="TierCharges"/> and <see cref="Bytes"/> reconciled with zero drift.</summary>
+    internal long DiscardExtra(IndexBudget budget)
+    {
+        long drop;
+        lock (gate)
+        {
+            if (Extra.IsEmpty) return 0;
+            drop = Math.Min(Extra.Length, Bytes);
+            Extra = default;
+            ListingCharge = 0;
+            Bytes -= drop;
+            if (Credited > Bytes) Credited = Bytes;
+        }
+        if (drop > 0) budget.Release(drop);
+        return drop;
     }
 
     private int pins;
@@ -114,9 +223,9 @@ internal sealed class DatabaseIndex(string database, ObjectTable table, long byt
             return take;
         }
     }
-    public int Modules { get; } = modules;
+    public int Modules { get; }
     /// <summary>Definitions cut at the per-module limit, or left out once the budget was spent.</summary>
-    public int Cut { get; } = cut;
+    public int Cut { get; }
     /// <summary>The part of <see cref="Cut"/> left out whole because the index's memory ran out (the names' reserve, or
     /// BigQuery's floor), which the status reports apart: a search inside definitions cannot find these.</summary>
     public int LeftOut { get; init; }
@@ -144,7 +253,7 @@ internal sealed class DatabaseIndex(string database, ObjectTable table, long byt
     /// records of it (set before it is held, so a lookup never sees it as whole).</summary>
     public bool FailedPart { get; set; }
     /// <summary>When the read finished (UTC): how stale the editor's metadata may be.</summary>
-    public DateTime ReadAt { get; } = readAt ?? DateTime.UtcNow;
+    public DateTime ReadAt { get; }
     /// <summary>Loaded from the saved index rather than read from its source (the status says the index was saved, not read).</summary>
     public bool Loaded { get; init; }
     /// <summary>What the store keeps in the read's file beside the unit (<see cref="IndexStore"/>), set by its builder before
@@ -159,6 +268,8 @@ internal sealed class DatabaseIndex(string database, ObjectTable table, long byt
     /// <summary>Whether holding the read queues its save. False (set before it is held) for a read its builder knows no file
     /// may stand for, and for one the store loaded, whose file it already is (until a new file replaces it: announced, it is saved).</summary>
     public bool SaveWhenHeld { get; set; } = true;
+    /// <summary>Ctrl+Shift+R or a DDL mark's one read: retries a unit flagged <c>too_large</c> or <c>names_too_large</c> on disk.</summary>
+    public bool ForceSave { get; set; }
     /// <summary>A BigQuery dataset's: the store's stale count as its read began (<see cref="IndexStore.StaleSeq"/>). DDL that
     /// marks the dataset stale after it, from any connection of the principal, keeps the read from being saved. MaxValue: not
     /// checked.</summary>
@@ -176,9 +287,31 @@ internal sealed class DatabaseIndex(string database, ObjectTable table, long byt
     /// <summary>The cell of the read this one was built on (a BigQuery pass 2 on its pass 1, a merge on the held copy): read when
     /// the store writes this read's save, so it sees the version its base was saved as by then. Null: <see cref="BuiltOnVersion"/>.</summary>
     public SavedVersion? BuiltOn { get; set; }
+    /// <summary>Room (in bytes) this unit needed when it came out cut (definitions left out, children left out, or details left
+    /// out); 0 when read whole. Kept in the sealed header so due marks wait until free room grows past it.</summary>
+    public long NeededBytes { get; set; }
+    /// <summary>BigQuery pass 1 whose pass 2 is scheduled in the same build: held in memory without an immediate single-unit save,
+    /// tracked in the bounded pendingPass2 window and flushed in batches if needed.</summary>
+    public bool PendingPass2 { get; set; }
+    /// <summary>True when this BigQuery read is a pass-1 read whose pass 2 is scheduled in the same build (D14 metric).</summary>
+    internal bool IsPass1 { get; set; }
+    /// <summary>The total memory this unit holds for build-queue/pendingPass2 accounting (its structural charge plus any new pool
+    /// bytes charged during its build, or <see cref="Bytes"/> when loaded/estimated).</summary>
+    internal long QueueBytes { get; set; }
+    private Action? readAloneRelease;
+    /// <summary>When this read was built in the service-wide read-alone slot, releases that slot once its save completes (or once
+    /// put when there is no save to wait for). Claimed at most once via <see cref="TakeReadAloneRelease"/>.</summary>
+    internal Action? ReadAloneRelease { get => Volatile.Read(ref readAloneRelease); set => Volatile.Write(ref readAloneRelease, value); }
+    internal Action? TakeReadAloneRelease() => Interlocked.Exchange(ref readAloneRelease, null);
 
     /// <summary>What its lookup arrays (<see cref="TableLookup"/>) hold of the budget: 0 until the first lookup builds them.</summary>
     public long LookupBytes { get { lock (gate) return lookupBytes; } }
+
+    /// <summary>Whether lookup arrays have already been built for this read.</summary>
+    public bool HasLookup => Volatile.Read(ref lookup) is not null;
+
+    /// <summary>Bytes needed to build lookup arrays on demand, or 0 if already built.</summary>
+    public long LookupBytesNeeded => HasLookup ? 0 : TableLookup.BytesFor(Table.NamesCount, Table.Count - Table.NamesCount, Table.Details?.ForeignKeyCount ?? 0);
 
     private int lookupBuilds;
     private bool lookupBuilding;
@@ -189,10 +322,12 @@ internal sealed class DatabaseIndex(string database, ObjectTable table, long byt
     /// <summary>A check's hook: called once the build is claimed, before the arrays are built.</summary>
     internal Action? LookupBuilding { get; set; }
 
-    /// <summary>The lookup arrays, built on the first lookup and charged to <paramref name="budget"/> until the database is dropped;
-    /// <paramref name="built"/> is told when this call built them. Null once it is dropped, while another call is building them, or
-    /// when the budget cannot take them and leave <paramref name="keepFree"/> free (BigQuery's floor): the lookup then scans the table.</summary>
-    public TableLookup? Lookup(IndexBudget budget, Action? built = null, long keepFree = 0)
+    /// <summary>The lookup arrays, built on the first lookup and charged to <paramref name="budget"/> (or consumed from the
+    /// caller's up-front <paramref name="reservation"/>) until the database is dropped; <paramref name="built"/> is told when
+    /// this call built them. Never joins <see cref="IndexAdmissionQueue"/> or waits: callers with an up-front reservation
+    /// consume from it, while diagnostics and unreserved callers take a non-blocking <see cref="IndexBudget.TryTake"/> and fall
+    /// back to <see cref="TableLookup"/> scans when refused.</summary>
+    public TableLookup? Lookup(IndexBudget budget, Action? built = null, long keepFree = 0, IndexReservation? reservation = null)
     {
         if (Volatile.Read(ref lookup) is { } held) return held;
         var bytes = TableLookup.BytesFor(Table);
@@ -201,7 +336,10 @@ internal sealed class DatabaseIndex(string database, ObjectTable table, long byt
         lock (gate)
         {
             if (lookup is not null || dropped || lookupBuilding) return lookup;
-            if (!budget.TryTake(bytes, keepFree)) return null;
+            if (reservation is null || !reservation.TryConsume(bytes))
+            {
+                if (!budget.TryTake(bytes, keepFree)) return null;
+            }
             lookupBuilding = true;
         }
         TableLookup made;
@@ -270,12 +408,60 @@ internal static class IndexMemory
     public static long StringBytes(int length) => (22L + 2L * length + 7) & ~7L;
 }
 
+/// <summary>
+/// The index memory shares for a given limit (docs/index-tiering-plan.md, What the limit covers &amp; D4).
+/// At the 512 MiB minimum (and default): 128 MiB build allowance (16 MiB held back for pending details, 112 MiB net, 56 MiB
+/// write-queue cap), 32 MiB interactive reserve, 16 MiB cold-scan scratch, and names cap up to 256 MiB.
+/// At 1 GiB: 256 MiB build allowance (240 MiB net, 120 MiB write-queue cap), 32 MiB reserve, 16 MiB scratch, names cap up to 512 MiB.
+/// </summary>
+internal readonly record struct IndexShares(long Limit, long BuildAllowance, long InteractiveReserve, long ColdScanScratch, long PendingDetailsHoldBack)
+{
+    public const long MaxBuildAllowance = 256L << 20;
+    public const long MaxInteractiveReserve = 32L << 20;
+    public const long MaxColdScanScratch = 16L << 20;
+    public const long MaxPendingDetailsHoldBack = 16L << 20;
+    /// <summary>Encoding scratch a read-alone unit reserves in the write queue when it starts (4 MiB at normal limits).</summary>
+    public const long MaxEncodingScratch = 4L << 20;
+
+    public static IndexShares For(long limit)
+    {
+        limit = Math.Max(0, limit);
+        var allowance = Math.Min(limit / 4, MaxBuildAllowance);
+        var reserve = Math.Min(MaxInteractiveReserve, limit / 8);
+        var scratch = Math.Min(MaxColdScanScratch, limit / 16);
+        var pendingDetails = Math.Min(MaxPendingDetailsHoldBack, allowance / 8);
+        return new(limit, allowance, reserve, scratch, pendingDetails);
+    }
+
+    /// <summary>Build allowance left after holding back pending details up front (112 MiB at 512 MiB; 240 MiB at 1 GiB).</summary>
+    public long NetBuildAllowance => Math.Max(0, BuildAllowance - PendingDetailsHoldBack);
+
+    /// <summary>Cap on queued writes and pendingPass2 together: half the net allowance (56 MiB at 512 MiB; 120 MiB at 1 GiB).</summary>
+    public long WriteQueueCap => NetBuildAllowance / 2;
+
+    /// <summary>Held back for interactive loads and cold scans: builds, background loads and queued writes never use it.</summary>
+    public long HeldBack => InteractiveReserve + ColdScanScratch;
+
+    /// <summary>Encoding scratch reserved in the write queue when a read-alone unit starts.</summary>
+    public long EncodingScratch => Math.Min(MaxEncodingScratch, WriteQueueCap / 4);
+
+    /// <summary>Names cap: min(limit / 2, limit - buildAllowance - interactiveReserve - coldScanScratch - stubs - forced).</summary>
+    public long NamesCap(long stubsBytes, long forcedBytes) =>
+        Math.Max(0, Math.Min(Limit / 2, Limit - BuildAllowance - InteractiveReserve - ColdScanScratch - Math.Max(0, stubsBytes) - Math.Max(0, forcedBytes)));
+
+    /// <summary>Read-alone ceiling: min(limit / 2, limit - reserve - scratch - pendingDetailsHoldBack - stubs - forced - unevictable - buildsInFlight - queuedWrites).</summary>
+    public long ReadAloneBound(long stubsBytes, long forcedBytes, long unevictableBytes, long buildsInFlightBytes, long queuedWritesBytes) =>
+        Math.Max(0, Math.Min(Limit / 2, Limit - InteractiveReserve - ColdScanScratch - PendingDetailsHoldBack
+            - Math.Max(0, stubsBytes) - Math.Max(0, forcedBytes) - Math.Max(0, unevictableBytes)
+            - Math.Max(0, buildsInFlightBytes) - Math.Max(0, queuedWritesBytes)));
+}
+
 /// <summary>Bounds on the index and its searches (objectSearchLimits in src/shared/explorer/search.ts).</summary>
 internal sealed class ObjectIndexLimits
 {
     /// <summary>The memory limit in MiB as Options sets it (objectExplorer.search.memoryLimitMiB): its default and bounds.</summary>
     public const int DefaultMemoryMiB = 512;
-    public const int MinMemoryMiB = 64;
+    public const int MinMemoryMiB = 512;
     public const int MaxMemoryMiB = 16_384;
     /// <summary>The names' reserve is one part in this many of the limit.</summary>
     public const int NamesReserveShare = 4;
@@ -284,6 +470,8 @@ internal sealed class ObjectIndexLimits
     /// read again without its children (CHILDREN_LEFT_OUT), and one that still would is skipped as TOO_LARGE. A build may
     /// change it (<see cref="ObjectSearchService.SetMemoryLimit"/>).</summary>
     public long MemoryBytes { get; set; } = DefaultMemoryMiB * 1024L * 1024;
+    /// <summary>The shares table for the current <see cref="MemoryBytes"/>.</summary>
+    public IndexShares Shares => IndexShares.For(MemoryBytes);
     /// <summary>The part of <see cref="MemoryBytes"/> definitions leave to names: a definition is left out (counted as cut) once
     /// less than this is free.</summary>
     public long NamesReserveBytes { get; set; } = DefaultMemoryMiB * 1024L * 1024 / NamesReserveShare;
@@ -365,9 +553,27 @@ internal sealed class IndexBudget(long limit)
 {
     private long used;
     private long cap = limit;
+    private IndexAdmissionQueue? admissionQueue;
+
+    internal void AttachAdmissionQueue(IndexAdmissionQueue queue) => Volatile.Write(ref admissionQueue, queue);
+
+    /// <summary>The admission queue attached to this budget, or null when standalone.</summary>
+    internal IndexAdmissionQueue? AdmissionQueue => Volatile.Read(ref admissionQueue);
+
     /// <summary>A limit set below what is held drops nothing: it only refuses what is asked from then on, until enough has
-    /// been given back.</summary>
-    public long Limit { get => Interlocked.Read(ref cap); set => Interlocked.Exchange(ref cap, value); }
+    /// been given back. Raising it wakes any admission queue head waiting for room.</summary>
+    public long Limit
+    {
+        get => Interlocked.Read(ref cap);
+        set
+        {
+            if (SetLimitWithoutNotify(value)) Volatile.Read(ref admissionQueue)?.NotifyLimitChanged();
+        }
+    }
+
+    /// <summary>Updates the limit without waking the admission queue (so callers holding a leaf lock can update companion
+    /// limits first and notify <see cref="IndexAdmissionQueue.NotifyLimitChanged"/> outside the lock). Returns true if raised.</summary>
+    internal bool SetLimitWithoutNotify(long value) => value > Interlocked.Exchange(ref cap, value);
     public long Used => Interlocked.Read(ref used);
     /// <summary>What is left of the limit; negative while a lowered limit is below what is held.</summary>
     public long Free => Limit - Used;
@@ -380,6 +586,21 @@ internal sealed class IndexBudget(long limit)
             var current = Interlocked.Read(ref used);
             if (current + bytes > Limit - keepFree) return false;
             if (Interlocked.CompareExchange(ref used, current + bytes, current) == current) return true;
+        }
+    }
+
+    /// <summary>Atomically takes up to <paramref name="maxBytes"/> from currently free room above <paramref name="keepFree"/>,
+    /// returning the exact bytes taken (0 when no room is free).</summary>
+    internal long TryTakeUpTo(long maxBytes, long keepFree = 0)
+    {
+        if (maxBytes <= 0) return 0;
+        while (true)
+        {
+            var current = Interlocked.Read(ref used);
+            var available = Limit - keepFree - current;
+            if (available <= 0) return 0;
+            var take = Math.Min(maxBytes, available);
+            if (Interlocked.CompareExchange(ref used, current + take, current) == current) return take;
         }
     }
 
@@ -400,25 +621,66 @@ internal sealed class IndexBudget(long limit)
         Interlocked.Add(ref creditForced, bytes);
         Force(bytes);
     }
-    public void Release(long bytes) => Interlocked.Add(ref used, -bytes);
+
+    /// <summary>Returns <paramref name="bytes"/> to the admission queue head if one waits, otherwise directly to free budget.</summary>
+    public void Release(long bytes)
+    {
+        if (bytes <= 0) return;
+        if (Volatile.Read(ref admissionQueue) is { } queue) queue.OnRelease(bytes);
+        else Interlocked.Add(ref used, -bytes);
+    }
+
+    /// <summary>Subtracts <paramref name="bytes"/> directly from <see cref="Used"/> without routing through the admission queue
+    /// (called only by <see cref="IndexAdmissionQueue"/> once no waiting head can absorb them).</summary>
+    internal void ReleaseDirect(long bytes)
+    {
+        if (bytes > 0) Interlocked.Add(ref used, -bytes);
+    }
 }
 
 /// <summary>A connection's index: the server's own objects (its databases, logins, roles and other server objects) and its
 /// databases, each swapped in whole as its read completes, so a search during a rebuild sees every part either as it was or as
 /// it is now, and its share of the resource database's objects (<see cref="ResourceCatalog"/>), which every database shows and
 /// the index holds once. Replacing or dropping a database gives back its records' share and its references to pooled texts.</summary>
-internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resources = null, StringPool? pool = null)
+internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resources = null, StringPool? pool = null,
+    IndexLedger? ledger = null, IndexNamesCapTracker? namesCap = null, string? connectionId = null)
 {
     private readonly object gate = new();
     private Dictionary<string, DatabaseIndex> databases = new(StringComparer.Ordinal);
     private ResourceSet? resource;
     private DatabaseIndex? server;
     private DatabaseIndex? agent;
+    private IndexStoreSink? sink;
     public bool Disposed { get; private set; }
     /// <summary>Told of every read this index holds and of every unit it drops as gone (<see cref="IndexStoreSink"/>), under the
     /// index's gate so the store hears of a unit's reads in the order they were held; null while nothing is saved for the
     /// connection (no store, or no server and account established for it).</summary>
-    public IndexStoreSink? Sink { get; set; }
+    public IndexStoreSink? Sink
+    {
+        get { lock (gate) return sink; }
+        set
+        {
+            lock (gate)
+            {
+                if (ReferenceEquals(sink, value)) return;
+                if (sink is { } prev)
+                {
+                    foreach (var db in databases.Values) prev.Unhold(db);
+                    if (server is not null) prev.Unhold(IndexUnitKind.Server, server);
+                    if (agent is not null) prev.Unhold(IndexUnitKind.Agent, agent);
+                    if (resource is not null) prev.UnholdResource(resource.Key);
+                }
+                sink = value;
+                if (value is not null && !Disposed)
+                {
+                    foreach (var db in databases.Values) value.Hold(db);
+                    if (server is not null) value.Hold(IndexUnitKind.Server, server);
+                    if (agent is not null) value.Hold(IndexUnitKind.Agent, agent);
+                    if (resource is not null) value.HoldResource(resource.Key);
+                }
+            }
+        }
+    }
 
     public IReadOnlyCollection<DatabaseIndex> Databases { get { lock (gate) return [.. databases.Values]; } }
     public ResourceSet? Resource { get { lock (gate) return resource; } }
@@ -443,30 +705,66 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         }
     }
 
+    private void TrackHeldLocked(IndexUnitKind kind, DatabaseIndex value)
+    {
+        namesCap?.AddNamesStructural(value.NamesStructuralBytes);
+        ledger?.Register(connectionId ?? "", IndexLedger.UnitIdOf(connectionId ?? "", Sink?.Scope, kind, value), kind, value);
+        // Never enforce or evict the names cap inside Put (which runs under State.Gate in four BigQuery paths); only record overage.
+        namesCap?.RecordPut();
+    }
+
     /// <summary>Holds Agent's objects in place of those held before, as <see cref="PutServer"/>.</summary>
     public void PutAgent(DatabaseIndex value)
     {
+        Action? release = null;
         lock (gate)
         {
             Unlisted(value);
-            if (Disposed) { Drop(value, value.Bytes - value.Credited); return; }
-            Settle(agent, value);
-            agent = value;
-            Sink?.Held(IndexUnitKind.Agent, value);
+            if (Disposed) { Drop(value, value.Bytes - value.Credited, wasHeld: false); release = value.TakeReadAloneRelease(); }
+            else
+            {
+                var prev = agent;
+                Settle(prev, value);
+                agent = value;
+                TrackHeldLocked(IndexUnitKind.Agent, value);
+                if (prev is null) sink?.Hold(IndexUnitKind.Agent, value);
+                else if (prev.Database != value.Database || prev.Dataset != value.Dataset)
+                {
+                    sink?.Unhold(IndexUnitKind.Agent, prev);
+                    sink?.Hold(IndexUnitKind.Agent, value);
+                }
+                if (sink is not null) sink.Held(IndexUnitKind.Agent, value);
+                else release = value.TakeReadAloneRelease();
+            }
         }
+        release?.Invoke();
     }
 
     /// <summary>Holds the server's objects in place of those held before, whose share goes back (or over to the new read).</summary>
     public void PutServer(DatabaseIndex value)
     {
+        Action? release = null;
         lock (gate)
         {
             Unlisted(value);
-            if (Disposed) { Drop(value, value.Bytes - value.Credited); return; }
-            Settle(server, value);
-            server = value;
-            Sink?.Held(IndexUnitKind.Server, value);
+            if (Disposed) { Drop(value, value.Bytes - value.Credited, wasHeld: false); release = value.TakeReadAloneRelease(); }
+            else
+            {
+                var prev = server;
+                Settle(prev, value);
+                server = value;
+                TrackHeldLocked(IndexUnitKind.Server, value);
+                if (prev is null) sink?.Hold(IndexUnitKind.Server, value);
+                else if (prev.Database != value.Database || prev.Dataset != value.Dataset)
+                {
+                    sink?.Unhold(IndexUnitKind.Server, prev);
+                    sink?.Hold(IndexUnitKind.Server, value);
+                }
+                if (sink is not null) sink.Held(IndexUnitKind.Server, value);
+                else release = value.TakeReadAloneRelease();
+            }
         }
+        release?.Invoke();
     }
 
     /// <summary>Gives back <paramref name="old"/>'s share, less what <paramref name="value"/>'s read took from it. When the read's
@@ -478,20 +776,25 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         // The new read already holds its own references, so texts both reads hold stay in the pool.
         var from = value.CreditFrom;
         value.Credit();
-        if (old is not null && ReferenceEquals(old, from)) { Drop(old, old.Bytes - value.Credited); return; }
-        if (old is not null) Drop(old, old.Bytes);
+        if (old is not null && ReferenceEquals(old, from)) { Drop(old, old.Bytes - value.Credited, wasHeld: true); return; }
+        if (old is not null) Drop(old, old.Bytes, wasHeld: true);
         if (value.Credited > 0) budget.ForceCredit(value.Credited - (from?.TakeHeldBack(value.Credited) ?? 0));
     }
 
-    private void Drop(DatabaseIndex value, long bytes)
+    private void Drop(DatabaseIndex value, long bytes, bool wasHeld = false)
     {
         // A save still queued for it would keep alive memory the budget no longer counts.
         Sink?.Released(value);
         value.Credit();
+        if (wasHeld)
+        {
+            namesCap?.RemoveNamesStructural(value.NamesStructuralBytes);
+            ledger?.Unregister(value);
+        }
         // A rebuild that pins it reads with its share as credit: the share stays charged until the rebuild is held or ends.
         if (!value.HoldBack(bytes)) budget.Release(bytes);
         value.Dropped(budget);
-        pool?.Release(value.Pooled);
+        pool?.Release(value.Pooled.AsSpan(), value.PooledNamesCount);
     }
 
     /// <summary>The read held under <paramref name="key"/>, pinned as a rebuild's predecessor in the same step (under the gate), or
@@ -563,9 +866,15 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         {
             // A disconnected index keeps nothing, and the same set put again gives back its second reference.
             if (Disposed || ReferenceEquals(resource, value)) drop = value;
-            else { drop = resource; resource = value; }
+            else
+            {
+                drop = resource;
+                if (drop is not null) sink?.UnholdResource(drop.Key);
+                resource = value;
+                if (value is not null) sink?.HoldResource(value.Key);
+            }
             // The set held again counts as used: the store saves it once and marks its file after that.
-            if (!Disposed && value is not null) Sink?.HeldResource(value);
+            if (!Disposed && value is not null) sink?.HeldResource(value);
         }
         if (drop is not null) resources?.Release(drop);
     }
@@ -576,30 +885,51 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
     {
         lock (gate)
         {
-            if (Disposed || Sink is not { } sink) return;
+            if (Disposed || sink is not { } active) return;
             // Announced, not held: a read the store loaded is saved too, since its file may be the one just replaced.
             foreach (var value in databases.Values)
-                if (current(value)) sink.Announced(value);
-            if (server is not null) sink.Announced(IndexUnitKind.Server, server);
-            if (agent is not null) sink.Announced(IndexUnitKind.Agent, agent);
-            if (resource is not null) sink.HeldResource(resource);
+                if (current(value)) active.Announced(value);
+            if (server is not null) active.Announced(IndexUnitKind.Server, server);
+            if (agent is not null) active.Announced(IndexUnitKind.Agent, agent);
+            if (resource is not null) active.HeldResource(resource);
         }
     }
 
     /// <summary>Releases a freshly built read that was never placed in the index (e.g. superseded build), returning only the net bytes it took.</summary>
-    public void Abandon(DatabaseIndex value) => Drop(value, value.Bytes - value.Credited);
+    public void Abandon(DatabaseIndex value)
+    {
+        Drop(value, value.Bytes - value.Credited);
+        value.TakeReadAloneRelease()?.Invoke();
+    }
 
     public void Put(DatabaseIndex value)
     {
+        Action? release = null;
         lock (gate)
         {
             Unlisted(value);
-            if (Disposed) { Drop(value, value.Bytes - value.Credited); return; }
-            databases.Remove(value.Key, out var old);
-            Settle(old, value);
-            databases[value.Key] = value;
-            Sink?.Held(value);
+            if (Disposed) { Drop(value, value.Bytes - value.Credited, wasHeld: false); release = value.TakeReadAloneRelease(); }
+            else
+            {
+                databases.Remove(value.Key, out var old);
+                Settle(old, value);
+                databases[value.Key] = value;
+                var kind = value.Dataset is not null ? IndexUnitKind.Dataset : IndexUnitKind.Database;
+                TrackHeldLocked(kind, value);
+                if (old is null) sink?.Hold(value);
+                else if (old.Database != value.Database || old.Dataset != value.Dataset)
+                {
+                    sink?.Unhold(old);
+                    sink?.Hold(value);
+                }
+                if (!value.PendingPass2)
+                {
+                    if (sink is not null) sink.Held(value);
+                    else release = value.TakeReadAloneRelease();
+                }
+            }
         }
+        release?.Invoke();
     }
 
     /// <summary>Drops the reads <paramref name="keep"/> refuses. <paramref name="gone"/> when the source no longer has them (a
@@ -608,12 +938,18 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
     public void KeepWhere(Func<DatabaseIndex, bool> keep, bool gone)
     {
         lock (gate)
+        {
+            var droppedAny = false;
             foreach (var (key, value) in databases.Where(pair => !keep(pair.Value)).ToList())
                 if (databases.Remove(key, out var old))
                 {
-                    Drop(old, old.Bytes);
-                    if (gone) Sink?.Gone(old);
+                    sink?.Unhold(old);
+                    Drop(old, old.Bytes, wasHeld: true);
+                    droppedAny = true;
+                    if (gone) sink?.Gone(old);
                 }
+            if (droppedAny) namesCap?.Recalculate();
+        }
     }
 
     /// <summary>The read held under <paramref name="key"/> (<see cref="DatabaseIndex.Key"/>), or null.</summary>
@@ -626,12 +962,18 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
     public void Keep(IReadOnlySet<string> names)
     {
         lock (gate)
+        {
+            var droppedAny = false;
             foreach (var name in databases.Keys.Where(name => !names.Contains(name)).ToList())
                 if (databases.Remove(name, out var old))
                 {
-                    Drop(old, old.Bytes);
-                    Sink?.Gone(old);
+                    sink?.Unhold(old);
+                    Drop(old, old.Bytes, wasHeld: true);
+                    droppedAny = true;
+                    sink?.Gone(old);
                 }
+            if (droppedAny) namesCap?.Recalculate();
+        }
     }
 
     public void Dispose()
@@ -640,13 +982,15 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         lock (gate)
         {
             Disposed = true;
-            foreach (var value in databases.Values) Drop(value, value.Bytes);
+            foreach (var value in databases.Values) { sink?.Unhold(value); Drop(value, value.Bytes, wasHeld: true); }
             databases = new(StringComparer.Ordinal);
-            if (server is not null) Drop(server, server.Bytes);
+            if (server is not null) { sink?.Unhold(IndexUnitKind.Server, server); Drop(server, server.Bytes, wasHeld: true); }
             server = null;
-            if (agent is not null) Drop(agent, agent.Bytes);
+            if (agent is not null) { sink?.Unhold(IndexUnitKind.Agent, agent); Drop(agent, agent.Bytes, wasHeld: true); }
             agent = null;
+            namesCap?.Recalculate();
             old = resource;
+            if (old is not null) sink?.UnholdResource(old.Key);
             resource = null;
         }
         if (old is not null) resources?.Release(old);
@@ -894,9 +1238,10 @@ internal static class IndexSearch
     /// -1 when only its definition did, whose first match it then carries). The scan keeps at most the candidate cap of these;
     /// labels are built only for the kept ones, and results (match counts, previews, dates) only for the best `limit`.</summary>
     private readonly record struct Candidate(int Rank, int Score, string? Database, ObjectTable Table, int At, int From, int Length, bool Approximate, int DefinitionAt, int DefinitionLength,
-        BigQueryFacts? Facts = null);
+        BigQueryFacts? Facts = null, int SourceIndex = -1);
 
-    public static ObjectSearchResult Run(ConnectionIndex index, SearchQuery query, SearchMatcher matcher, ObjectIndexLimits limits, ObjectIndexStatus status, CancellationToken token)
+    public static ObjectSearchResult Run(ConnectionIndex index, SearchQuery query, SearchMatcher matcher, ObjectIndexLimits limits, ObjectIndexStatus status, CancellationToken token,
+        IndexLedger? ledger = null)
     {
         var watch = Stopwatch.StartNew();
         // The candidates, worst first: past the cap a better hit takes the worst one's place, so approximate or definition hits
@@ -910,18 +1255,26 @@ internal static class IndexSearch
         // Long definitions are packed: each is unpacked into this search's own buffers as it is read.
         var scratch = new PackedText.Scratch();
         var databases = index.Databases.OrderBy(value => value.Database, StringComparer.OrdinalIgnoreCase).ThenBy(value => value.Dataset ?? "", StringComparer.OrdinalIgnoreCase).ToList();
-        var sources = new List<(string? Database, ObjectTable Table, BigQueryFacts? Facts)>();
-        if (query.Database is null && index.Server is { } server) sources.Add((null, server.Table, null));
-        if (query.Database is null && index.Agent is { } agent) sources.Add((null, agent.Table, null));
+        var sources = new List<(string? Database, ObjectTable Table, BigQueryFacts? Facts, IndexUnitKind Kind, DatabaseIndex? Unit, ResourceSet? Resource)>();
+        if (query.Database is null && index.Server is { } server) sources.Add((null, server.Table, null, IndexUnitKind.Server, server, null));
+        if (query.Database is null && index.Agent is { } agent) sources.Add((null, agent.Table, null, IndexUnitKind.Agent, agent, null));
         // A BigQuery search narrowed to a project or dataset keeps only its reads (a dataset's leaves out the project's own entry).
         sources.AddRange(databases.Where(value => (query.Database is null || string.Equals(value.Database, query.Database, StringComparison.Ordinal))
                 && (query.Project is null || string.Equals(value.Database, query.Project, StringComparison.Ordinal))
                 && (query.Dataset is null || string.Equals(value.Dataset, query.Dataset, StringComparison.Ordinal)))
-            .Select(value => ((string?)value.Database, value.Table, value.Facts)));
+            .Select(value => ((string?)value.Database, value.Table, value.Facts, value.Dataset is null ? IndexUnitKind.Database : IndexUnitKind.Dataset, (DatabaseIndex?)value, (ResourceSet?)null)));
         if (index.Resource is { } resource)
-            sources.Add((query.Database ?? databases.FirstOrDefault(value => value.Database == "master")?.Database ?? databases.FirstOrDefault()?.Database ?? "master", resource.Table, null));
-        foreach (var (name, table, facts) in sources)
+            sources.Add((query.Database ?? databases.FirstOrDefault(value => value.Database == "master")?.Database ?? databases.FirstOrDefault()?.Database ?? "master", resource.Table, null, IndexUnitKind.Resource, null, resource));
+        for (var sourceIndex = 0; sourceIndex < sources.Count; sourceIndex++)
         {
+            var (name, table, facts, _, unit, _) = sources[sourceIndex];
+            if (unit is not null)
+            {
+                var touched = IndexLedgerTier.Names
+                    | (query.Names && table.Count > table.NamesCount ? IndexLedgerTier.Children : IndexLedgerTier.None)
+                    | (query.Definitions && unit.Modules > 0 ? IndexLedgerTier.Definitions : IndexLedgerTier.None);
+                unit.Recency.Touch(touched, ledger?.NextTick() ?? IndexClock.Next());
+            }
             // Which of the table's shapes the search's kinds keep, worked out once per table rather than once per object.
             var kept = query.Kinds is null ? null : table.Shapes.Select(query.Keeps).ToArray();
             for (var at = 0; at < table.Count; at++)
@@ -937,7 +1290,7 @@ internal static class IndexSearch
                 }
                 if (kept is not null && !kept[table.ShapeOf(at)]) continue;
                 if (!Match(name, table, at, query, matcher, fuzzy, dotted, scratch, out var candidate)) continue;
-                if (facts is not null) candidate = candidate with { Facts = facts };
+                candidate = candidate with { Facts = facts ?? candidate.Facts, SourceIndex = sourceIndex };
                 total++;
                 var key = (candidate.Rank, candidate.Score, table.System(at));
                 if (found.Count < limits.Candidates) found.Enqueue(candidate, key);
@@ -960,11 +1313,19 @@ internal static class IndexSearch
         var hits = new List<ObjectSearchHit>(Math.Min(query.Limit, found.Count));
         var late = watch.Elapsed > limits.SearchBudget;
         var stopped = false;
+        var sink = index.Sink;
+        HashSet<int>? usedSources = null;
         foreach (var (candidate, label) in best)
         {
             token.ThrowIfCancellationRequested();
             late = late || watch.Elapsed > limits.SearchBudget;
             hits.Add(Build(candidate, label, query, matcher, limits, watch, token, scratch, ref late, ref stopped));
+            if (sink is not null && candidate.SourceIndex >= 0 && (usedSources ??= []).Add(candidate.SourceIndex))
+            {
+                var (_, _, _, kind, unit, res) = sources[candidate.SourceIndex];
+                if (res is not null) sink.UsedResource(res.Key);
+                else if (unit is not null) sink.Used(kind, unit.Database, unit.Dataset);
+            }
         }
         return new(hits, total, partial || stopped, watch.ElapsedMilliseconds, status);
     }
@@ -1096,5 +1457,7 @@ internal static class IndexSearch
 internal sealed class SavedVersion
 {
     private int value = -1;
+    private volatile bool pass1Saved;
     public int Value { get => Volatile.Read(ref value); set => Volatile.Write(ref this.value, value); }
+    public bool Pass1Saved { get => pass1Saved; set => pass1Saved = value; }
 }

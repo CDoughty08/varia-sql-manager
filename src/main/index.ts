@@ -8,6 +8,7 @@ import { BackendSupervisor } from './backend/supervisor'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
 import { ResultMemoryLimit } from './backend/result-memory'
+import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings } from './backend/index-store'
 import { SearchIndexKeyStore, searchIndexKeyFile } from './search-index-key'
 import { rendererUrlVerifier } from './trusted-renderer'
@@ -1056,12 +1057,18 @@ app.whenReady().then(async () => {
     request: (params, generation) => backend.request('results.setMemoryLimit', params, { generation }),
     onState: listener => backend.onState(listener), read: () => settings.current()['queryResults.grid.memoryLimitGiB']
   })
+  const indexMemoryLimit = new IndexMemoryLimit({
+    request: (params, generation) => backend.request('explorer.index.setMemoryLimit', params, { generation }),
+    onState: listener => backend.onState(listener), read: () => settings.current()['objectExplorer.search.memoryLimitMiB']
+  })
   // A first read slower than the first launch's wait, or one that failed and was read again later (Tools › Options reads
   // it), leaves that backend on the defaults, and a read fires no change.
   // Registered before the first read can finish (no await since settings.load() above); the first read is also followed
   // directly, which sends nothing more when the value is already applied.
   settings.onDidLoad(() => memoryLimit.settingsChanged())
   loaded.then(() => memoryLimit.settingsChanged(), () => {})
+  settings.onDidLoad(() => indexMemoryLimit.settingsChanged())
+  loaded.then(() => indexMemoryLimit.settingsChanged(), () => {})
   // Test-only live sources (debug.synthetic) are accepted only in unpackaged smoke runs, whose backend has its test hooks.
   // A derived result's answer main refuses reaches the page as a generic sentence: the members that failed (schema paths
   // and zod codes, never values or names) go to stderr, so a schema mismatch is not silent.
@@ -1079,6 +1086,7 @@ app.whenReady().then(async () => {
   settings.onDidChange(state => {
     updater?.settingsChanged()
     memoryLimit.settingsChanged()
+    indexMemoryLimit.settingsChanged()
     indexStore?.settingsChanged()
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:settings-changed', state)
     buildMenu()
@@ -1486,6 +1494,9 @@ app.whenReady().then(async () => {
           const { bulk: _bulk, ...rest } = prepared.params as Record<string, unknown>
           prepared.params = rest
         }
+      }
+      if (method === 'explorer.index') {
+        prepared.params = stampIndexMemoryLimit(prepared.params as Record<string, unknown>, settings.current()['objectExplorer.search.memoryLimitMiB'])
       }
       // A script's events reach the results worker; its results become readable by this renderer.
       // A remote query (Load into memory, a sort or filter, a value list) is a query over a result: its events and summary go the

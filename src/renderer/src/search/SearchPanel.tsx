@@ -139,7 +139,7 @@ export function indexMemoryShort(status: ObjectIndexStatus | undefined): boolean
   return !!status && status.state !== 'none' && (!!status.leftOut || !!status.namesOnly?.length || status.skipped.some(memorySkip))
 }
 
-/** What to do about it, below the index line and in the details: the limit is Options', and applies to the next build. */
+/** What to do about it, below the index line and in the details: raising the limit applies immediately; rebuilding picks up left-out parts. */
 export function indexMemoryNote(statuses: readonly (ObjectIndexStatus | undefined)[]): string | undefined {
   if (!statuses.some(indexMemoryShort)) return undefined
   const definitions = statuses.some(status => !!status?.leftOut)

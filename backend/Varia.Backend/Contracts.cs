@@ -37,16 +37,24 @@ internal sealed record IdentityArgs;
 internal sealed record IndexStoreConfigureArgs(string Mode, string Folder, int? LimitMiB, string? Key = null, bool? KeyReset = null);
 /// <summary>The saved index as the Memory panel shows it: Mode is encrypted, clearText, disabled, noKeyStore, unavailable (the
 /// folder cannot be used), heldElsewhere, damaged or noEngine; Files is the units with a saved generation (a name kept from the
-/// file-per-unit store) and Bytes what they store; LimitBytes is the disk limit.
+/// file-per-unit store) and Bytes what they store; LimitBytes is the disk limit; PagesBytes is the database's pages in use
+/// ((page_count - freelist_count) * page_size) and FileBytes the database file's size, index-&lt;n&gt;.db alone (the -wal file is
+/// outside the limit); both present while the store saves.
 /// KeyReset is true, while the store is encrypted, when the saved indexes were reset this run (their key could no longer be
 /// read), and absent otherwise.</summary>
 internal sealed record IndexStoreStatus(string Mode, int Files, long Bytes, long LimitBytes,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? KeyReset = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? KeyReset = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? PagesBytes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? FileBytes = null);
 /// <summary>explorer.indexStore.clear takes no parameters; reading them into this record refuses unknown members.</summary>
 internal sealed record IndexStoreClearArgs;
 /// <summary>explorer.indexStore.clear: the units the cleared store held, their bytes, and Kept (always 0: a file that can't be
 /// deleted goes at the next open).</summary>
 internal sealed record IndexStoreClearResult(int Files, long Bytes, int Kept);
+/// <summary>explorer.index.setMemoryLimit (main only): Tools › Options' index memory limit in MiB, 512 to 16,384.</summary>
+internal sealed record IndexMemoryLimitArgs(int? LimitMiB);
+/// <summary>explorer.index.setMemoryLimit: the index budget's byte limit now.</summary>
+internal sealed record IndexMemoryLimitResult(long LimitBytes);
 /// <summary>entra.cache.clear (main only) takes no parameters; reading them into this record refuses unknown members.</summary>
 internal sealed record EntraCacheArgs;
 /// <summary>entra.cache.clear: every Microsoft Entra token and credential in this process is gone.</summary>
@@ -506,9 +514,11 @@ internal sealed record DependenciesResult(List<PeekDependency> Items, long Elaps
 /// Refresh on a database, at most 128 characters) or CheckAll (on the server) checks that database or every one, whatever its age.</summary>
 /// <summary>MemoryLimitMiB (either engine): the memory every connection's index shares, as Options sets it
 /// (ObjectIndexLimits.MinMemoryMiB..MaxMemoryMiB); it applies from this build on, and absent leaves the limit as it is.</summary>
+/// <summary>Refresh (BigQuery, with Scope and without MissingOnly): the scoped read is one the user asked for (Ctrl+Shift+R, Object
+/// Explorer's Refresh), which may write again a dataset the saved index flagged too large; an automatic scoped read never does.</summary>
 internal sealed record ObjectIndexArgs(string ConnectionId, string RequestId, bool? Definitions = null, List<string>? StarredProjects = null, bool? AllProjects = null,
     BigQueryIndexScope? Scope = null, bool? Stale = null, BigQueryBulkArgs? Bulk = null, int? MaxProjects = null, bool? MissingOnly = null, int? MemoryLimitMiB = null,
-    string? Database = null, bool? CheckAll = null);
+    string? Database = null, bool? CheckAll = null, bool? Refresh = null);
 /// <summary>A BigQuery refresh's scope: a project, or one of its datasets.</summary>
 internal sealed record BigQueryIndexScope(string Project, string? Dataset = null);
 /// <summary>The bulk path's locations, as bigquery.indexEstimate answered them; the cap every job carries (a connection's own wins); and

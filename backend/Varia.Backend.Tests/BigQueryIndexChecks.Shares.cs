@@ -478,16 +478,17 @@ internal static partial class BigQueryIndexChecks
             check(new[] { low, high, sqlLow, sqlHigh }.All(answer => answer == "INVALID_PARAMS: Invalid object search request: memoryLimitMiB.")
                 && search.Budget.Limit == ObjectIndexLimits.DefaultMemoryMiB * 1024L * 1024,
                 $"a memory limit outside {ObjectIndexLimits.MinMemoryMiB}..{ObjectIndexLimits.MaxMemoryMiB} MiB is refused on both engines and changes nothing: {low} / {sqlHigh}");
-            var built = await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), MemoryLimitMiB: ObjectIndexLimits.MinMemoryMiB), ShareSource(), CancellationToken.None);
+            var built = await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), MemoryLimitMiB: 1024), ShareSource(), CancellationToken.None);
             const long MiB = 1024 * 1024;
-            check(built.Status.State == "ready" && search.Budget.Limit == 64 * MiB && search.Limits is { MemoryBytes: 64 * MiB, NamesReserveBytes: 16 * MiB,
-                    BigQueryNamesFloorBytes: 24 * MiB, BigQueryDetailsFloorBytes: 28 * MiB, BigQueryDiscoveredFloorBytes: 32 * MiB },
+            check(built.Status.State == "ready" && search.Budget.Limit == 1024 * MiB && search.Limits is { MemoryBytes: 1024 * MiB, NamesReserveBytes: 256 * MiB,
+                    BigQueryNamesFloorBytes: 384 * MiB, BigQueryDetailsFloorBytes: 448 * MiB, BigQueryDiscoveredFloorBytes: 512 * MiB },
                 $"a build's memory limit reaches the budget, with the names' reserve and BigQuery's floors in proportion ({search.Budget.Limit}, {search.Limits.NamesReserveBytes})");
             await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString()), ShareSource(), CancellationToken.None);
-            check(search.Budget.Limit == 64 * MiB, "a build that names no limit leaves it as it is");
+            check(search.Budget.Limit == 1024 * MiB, "a build that names no limit leaves it as it is");
             var defaults = new ObjectIndexLimits();
-            check(defaults is { MemoryBytes: 512 * MiB, NamesReserveBytes: 128 * MiB, BigQueryNamesFloorBytes: 192 * MiB, BigQueryDetailsFloorBytes: 224 * MiB, BigQueryDiscoveredFloorBytes: 256 * MiB },
-                "the default limit keeps 128 MiB for names and 192, 224 and 256 MiB free of BigQuery's names, details and discovered details");
+            check(defaults is { MemoryBytes: 512 * MiB, NamesReserveBytes: 128 * MiB, BigQueryNamesFloorBytes: 192 * MiB, BigQueryDetailsFloorBytes: 224 * MiB, BigQueryDiscoveredFloorBytes: 256 * MiB }
+                && ObjectIndexLimits.MinMemoryMiB == 512,
+                "the default (and minimum) limit is 512 MiB, keeping 128 MiB for names and 192, 224 and 256 MiB free of BigQuery's names, details and discovered details");
         }
         {
             var limits = ShareLimits();
