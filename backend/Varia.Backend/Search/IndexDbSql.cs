@@ -141,11 +141,18 @@ internal static partial class IndexDbSql
     public const string ReadMode = "SELECT mode FROM meta WHERE id = 1";
 
     // ---- The counter ----
-    /// <summary>The highest number the store holds: its reserved ceiling and every number in the units rows' clear columns.</summary>
+    /// <summary>The highest number the store holds: its reserved ceiling, whether that is an integer, the highest number in the
+    /// units rows' clear columns, and how many rows hold one that is not an integer (<c>@integer</c>: the type's name, a parameter
+    /// as every value is). The tables are not STRICT and SQLite sorts text and blobs above every integer, so a mistyped value (a
+    /// flipped type, a crafted file) would otherwise win the MAX.</summary>
     public const string CounterFloor = """
-        SELECT MAX(
-            (SELECT counter FROM meta WHERE id = 1),
-            COALESCE((SELECT MAX(MAX(COALESCE(generation, 0), listing_seq, applied, last_mark, dropped_at)) FROM units), 0))
+        SELECT m.counter, typeof(m.counter) = @integer, COALESCE(u.most, 0), COALESCE(u.mistyped, 0)
+        FROM meta AS m, (
+            SELECT MAX(MAX(COALESCE(generation, 0), listing_seq, applied, last_mark, dropped_at)) AS most,
+                SUM(typeof(COALESCE(generation, 0)) <> @integer OR typeof(listing_seq) <> @integer OR typeof(applied) <> @integer
+                    OR typeof(last_mark) <> @integer OR typeof(dropped_at) <> @integer) AS mistyped
+            FROM units) AS u
+        WHERE m.id = 1
         """;
     /// <summary>An absolute ceiling, never an increment, so a reservation retried after a failure never skips twice.</summary>
     public const string ReserveCounter = "UPDATE meta SET counter = MAX(counter, @ceiling) WHERE id = 1";

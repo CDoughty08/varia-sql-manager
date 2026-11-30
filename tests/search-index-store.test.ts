@@ -459,6 +459,20 @@ describe('the saved index\'s inputs and what the renderer may see', () => {
     expect(accepts({ mode: 'clearText', folder: folderPath, limitMiB: 2048, key: namesKey.toString('base64'), keyReset: true })).toBe(false)
     expect(accepts({ mode: 'disabled', folder: folderPath, limitMiB: 2048, keyReset: true })).toBe(false)
   })
+  it('types configure\'s mode as the schema\'s modes, never a state only the store reports', () => {
+    // The typecheck holds the type to the four modes: a status-only mode does not compile as a configure mode.
+    // @ts-expect-error heldElsewhere is a state the store reports
+    const heldElsewhere: Configure['mode'] = 'heldElsewhere'
+    // @ts-expect-error damaged is a state the store reports
+    const damaged: Configure['mode'] = 'damaged'
+    // @ts-expect-error noEngine is a state the store reports
+    const noEngine: Configure['mode'] = 'noEngine'
+    // @ts-expect-error unavailable is a state the store reports
+    const unavailable: Configure['mode'] = 'unavailable'
+    for (const mode of [heldElsewhere, damaged, noEngine, unavailable]) expect(indexStoreConfigureSchema.safeParse({ mode, folder: folderPath, limitMiB: 2048 }).success, mode).toBe(false)
+    const modes: Configure['mode'][] = ['encrypted', 'clearText', 'disabled', 'noKeyStore']
+    expect(indexStoreConfigureSchema.shape.mode.options).toEqual(modes)
+  })
   it('mirrors the backend\'s bounds (IndexStoreLimits)', () => {
     const limits = readFileSync(join('backend', 'Varia.Backend', 'Search', 'IndexStoreNames.cs'), 'utf8')
     const { diskMiB, unusedDays, folder, folderChars, keyChars } = objectSearchLimits.store

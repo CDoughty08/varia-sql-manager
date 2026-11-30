@@ -479,7 +479,10 @@ export interface IndexMemoryDetail {
  *  unencrypted by the user's choice where the system has no key store, turned off in Options, off because there is no key
  *  store, unavailable because its folder cannot be used, paused while another process holds the store, off for the
  *  session after a second damaged file, or off because the store's SQLite engine could not load on this system. */
-export type IndexStoreMode = 'encrypted' | 'clearText' | 'disabled' | 'noKeyStore' | 'unavailable' | 'heldElsewhere' | 'damaged' | 'noEngine'
+export type IndexStoreMode = IndexStoreConfigureMode | 'unavailable' | 'heldElsewhere' | 'damaged' | 'noEngine'
+/** The modes main configures the store in (explorer.indexStore.configure); the rest of IndexStoreMode are states the store reports. */
+export const indexStoreConfigureModes = ['encrypted', 'clearText', 'disabled', 'noKeyStore'] as const
+export type IndexStoreConfigureMode = typeof indexStoreConfigureModes[number]
 /** The saved index as the Memory panel shows it: the units it holds (files, a name kept from the file-per-unit store), their
  *  bytes, and the disk limit, and keyReset
  *  when the saved indexes were reset this run because their key could no longer be read. Never a path, a key or a name. */
@@ -948,7 +951,7 @@ export interface ResultMemoryMethods {
  *  in clear text) and its disk limit; the request is sensitive. `explorer.indexStore.clear` deletes every saved file
  *  (Clear Saved Search Indexes). */
 export interface IndexStoreMethods {
-  'explorer.indexStore.configure': { params: { mode: Exclude<IndexStoreMode, 'unavailable'>; folder: string; limitMiB: number; key?: string; keyReset?: true }; result: IndexStoreStatus }
+  'explorer.indexStore.configure': { params: { mode: IndexStoreConfigureMode; folder: string; limitMiB: number; key?: string; keyReset?: true }; result: IndexStoreStatus }
   'explorer.indexStore.clear': { params: Record<string, never>; result: IndexStoreCleared }
 }
 /** BigQuery's pre-connect methods as main sends them: the renderer's parameters with the credential material main read. */

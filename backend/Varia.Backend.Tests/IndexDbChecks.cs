@@ -953,7 +953,12 @@ internal static class IndexDbChecks
         foreach (var (what, change) in new[]
         {
             ("a key check stored as text", "UPDATE meta SET key_check = 'not a blob'"), ("a short store id", "UPDATE meta SET store_id = x'0102'"),
-            ("a 64 MiB key check", "UPDATE meta SET key_check = zeroblob(67108864)"), ("a 64 MiB store id stored as text from a NUL", "UPDATE meta SET store_id = CAST(zeroblob(67108864) AS TEXT)")
+            ("a 64 MiB key check", "UPDATE meta SET key_check = zeroblob(67108864)"), ("a 64 MiB store id stored as text from a NUL", "UPDATE meta SET store_id = CAST(zeroblob(67108864) AS TEXT)"),
+            // The counter floor's numbers: SQLite sorts text and blobs above every integer, so a mistyped one would win the MAX.
+            ("a counter stored as text", "UPDATE meta SET counter = 'x'"), ("a counter stored as a blob", "UPDATE meta SET counter = x'01'"),
+            ("a counter stored as a fraction", "UPDATE meta SET counter = 1.5"), ("a counter near the top of its range", "UPDATE meta SET counter = 9223372036854775000"),
+            ("a listing number stored as text", "UPDATE units SET listing_seq = 'x' || listing_seq"), ("a generation stored as a blob", "UPDATE units SET generation = x'01'"),
+            ("a mark's number stored as a fraction", "UPDATE units SET last_mark = 0.5"), ("a dropped number near the top of its range", "UPDATE units SET dropped_at = 9223372036854775000")
         })
             using (var folder = new Folder())
             {

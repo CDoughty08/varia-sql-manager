@@ -605,14 +605,16 @@ internal sealed class IndexStore : IDisposable
     private Open? Active() => Current()?.At;
 
     /// <summary>The store as configured and the database its epoch reads and writes, when it saves and that database is the
-    /// host's open one; else null (store-less, or between an epoch's end and its replacement's open).</summary>
+    /// host's open one; else null (store-less, or between an epoch's end and its replacement's open). A host given up for the
+    /// session (a mark or counter reservation that failed its retries) is store-less too, though its database is still open: a
+    /// mark it could not write must not leave the generation it marks loadable.</summary>
     private (Open At, IndexDb Db)? Current()
     {
         lock (gate) return CurrentLocked();
     }
 
     private (Open At, IndexDb Db)? CurrentLocked() =>
-        open is { Saves: true } at && !disposed && epochDb is { } db && ReferenceEquals(Db.Db, db) ? (at, db) : null;
+        open is { Saves: true } at && !disposed && epochDb is { } db && ReferenceEquals(Db.Db, db) && !Db.Terminal ? (at, db) : null;
 
     private static (byte[] ScopeId, byte[] UnitId) Ids(Open at, IndexStoreScope scope, IndexUnitKind kind, string database, string? dataset)
     {
@@ -1019,10 +1021,16 @@ internal sealed class IndexStore : IDisposable
         return (bigQuery && number > listing, false);
     }
 
-    // A unit with no row may be one whose dropped slot went (TrimSlotsLocked): the drops that went count for it.
-    private (bool Accept, bool InsertOnly) Accept(Slot slot, long number, int builtOn, bool bigQuery) =>
-        Accept(slot.Row, slot.Listing, slot.Applied, slot.LastMark, slot.Row ? slot.DroppedAt : Math.Max(slot.DroppedAt, Interlocked.Read(ref droppedFloor)), slot.Version, number,
-            builtOn, bigQuery, slot.Version - slot.VersionAt);
+    // A unit with no row may be one whose dropped slot went (TrimSlotsLocked): the drops that went count for it, but only against a
+    // read begun at or before the highest of them. The floor holds the session's own numbers, so it is compared with the read's
+    // number as taken (raw), not as counted: across a new file every earlier read counts as 0, and a floor from the old file
+    // would otherwise refuse each of them, never only those begun before a drop (an unknown number counts as begun before).
+    private (bool Accept, bool InsertOnly) Accept(Slot slot, long number, long raw, int builtOn, bool bigQuery)
+    {
+        var floor = Interlocked.Read(ref droppedFloor);
+        var dropped = slot.Row || floor == 0 || raw > 0 && raw != long.MaxValue && raw > floor ? slot.DroppedAt : Math.Max(slot.DroppedAt, floor);
+        return Accept(slot.Row, slot.Listing, slot.Applied, slot.LastMark, dropped, slot.Version, number, builtOn, bigQuery, slot.Version - slot.VersionAt);
+    }
 
     // ---- Writing ----
 
@@ -1157,7 +1165,7 @@ internal sealed class IndexStore : IDisposable
         var number = Counted(work.Number);
         // Read now, on the writer, after any save of the base read before it: the base's version is set by then.
         var builtOn = work.Read?.BuiltOn is { Value: >= 0 and var based } ? based : work.BuiltOn;
-        var (accept, insertOnly) = Accept(slot, number, builtOn, work.Kind == IndexUnitKind.Dataset);
+        var (accept, insertOnly) = Accept(slot, number, work.Number, builtOn, work.Kind == IndexUnitKind.Dataset);
         if (!accept)
         {
             Interlocked.Increment(ref skipped);
@@ -2035,7 +2043,7 @@ internal sealed class IndexStore : IDisposable
         Task opened;
         lock (gate)
         {
-            if (disposed || open is not { Saves: true } || CurrentLocked() is not null) return;
+            if (disposed || open is not { Saves: true } || CurrentLocked() is not null || Db.Terminal) return;
             opened = epochOpened.Task;
         }
         // No pre-filter on the host's state: its own open in flight (a configure's, the state still Off until it settles) is waited
@@ -2329,8 +2337,8 @@ internal sealed class IndexStore : IDisposable
     /// <summary>How long shutdown spends turning queued project marks into unit marks before the store closes.</summary>
     internal static TimeSpan ShutdownMarksLimit { get; set; } = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>The old backend lets go of the store first (D18): the deletions and marks queued are handed to the closing store
-    /// as items it still commits within its second (a unit a later session must not load), then the store closes. A whole
+    /// <summary>The old backend lets go of the store first (D18): the deletions, marks and damage hint rows queued are handed to the
+    /// closing store as items it still commits within its second (a unit a later session must not load), then the store closes. A whole
     /// project's mark still queued (or being written) is first turned into its datasets' marks, read before the store closes and
     /// within <see cref="ShutdownMarksLimit"/>.</summary>
     public void BeginShutdown()
@@ -2349,8 +2357,8 @@ internal sealed class IndexStore : IDisposable
         lock (gate)
         {
             at = open;
-            urgent = [.. pending.Values.Where(work => work is DeleteWork or MarkWork)];
-            foreach (var work in urgent) Unqueue(work is DeleteWork d ? d.Name : ((MarkWork)work).Name, work);
+            urgent = [.. pending.Values.Where(work => work is DeleteWork or MarkWork or DamageWork)];
+            foreach (var work in urgent) Unqueue(work switch { DeleteWork d => d.Name, MarkWork m => m.Name, _ => ((DamageWork)work).Name }, work);
             // A mark queued again after a failed write goes too.
             urgent.AddRange(controls.OfType<MarkWork>());
             drops = [.. controls.OfType<DropProjectWork>()];
@@ -2394,6 +2402,21 @@ internal sealed class IndexStore : IDisposable
                             command.ExecuteNonQuery();
                         }
                         return 1;
+                    }
+                    // A block that failed authentication: a hint row in place of that generation only (a newer one stands).
+                    if (work is DamageWork hurt)
+                    {
+                        using var damage = writer.Command(IndexDbSql.Mark);
+                        var d = damage.Parameters;
+                        d.AddWithValue("@id", hurt.UnitId);
+                        d.AddWithValue("@scope", hurt.ScopeId);
+                        d.AddWithValue("@now", now);
+                        d.AddWithValue("@listing", 0L);
+                        d.AddWithValue("@applied", 0L);
+                        d.AddWithValue("@mark", 0L);
+                        d.AddWithValue("@droppedAt", 0L);
+                        d.AddWithValue("@replaced", hurt.Generation);
+                        return damage.ExecuteNonQuery();
                     }
                     var mark = (MarkWork)work;
                     // Whatever the row holds now: a mark at shutdown takes whichever generation it has.

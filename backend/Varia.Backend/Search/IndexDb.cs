@@ -309,7 +309,7 @@ internal sealed class IndexDb : IDisposable
             var db = made = new IndexDb(folder, number, storeLock, counter, writer, [.. readers], options.PageSize, storeId) { Mode = mode, KeyCheck = keyCheck };
             // The counter becomes the highest of the store's numbers and its own, and that range's ceiling is committed now,
             // so a file made after a Clear never starts below the numbers of units announced to it again.
-            var floor = Scalar(writer, IndexDbSql.CounterFloor);
+            var floor = CounterFloor(writer);
             var ceiling = counter.Attach(floor, db.reservation);
             attached = true;
             Transaction(writer, () => { ReserveCommand(writer, ceiling); return true; }, closingCheck: null);
@@ -512,6 +512,25 @@ internal sealed class IndexDb : IDisposable
     /// most <paramref name="most"/>, or null: NULL, longer, or another storage class (never loaded then).</summary>
     private static byte[]? BoundedBlob(SqliteDataReader row, int column, int bytesColumn, long most) =>
         row.IsDBNull(column) || row.IsDBNull(bytesColumn) || row.GetInt64(bytesColumn) > most || row.GetFieldType(column) != typeof(byte[]) ? null : (byte[])row.GetValue(column);
+
+    /// <summary>A number no real store reaches (a billion numbers a second for over a century): one above it is damage, and keeps
+    /// the counter's ceilings (<see cref="IndexCounter.Range"/> past it) from wrapping negative.</summary>
+    internal const long MostCounter = long.MaxValue / 2;
+
+    /// <summary>The store's counter floor (<see cref="IndexDbSql.CounterFloor"/>). A counter or a units number that is not an
+    /// integer, or one past <see cref="MostCounter"/>, is damage: the file is moved aside once and replaced, rather than every
+    /// open failing the same way.</summary>
+    private static long CounterFloor(SqliteConnection connection)
+    {
+        using var command = Command(connection, IndexDbSql.CounterFloor);
+        command.Parameters.AddWithValue("@integer", "integer");
+        using var row = command.ExecuteReader();
+        if (!row.Read() || row.GetInt64(1) != 1 || row.GetInt64(3) != 0 || row.GetFieldType(2) != typeof(long))
+            throw new IndexDbException(IndexDbFailure.Damaged, "The store's counter is not an integer.");
+        var floor = Math.Max(row.GetInt64(0), row.GetInt64(2));
+        if (floor > MostCounter) throw new IndexDbException(IndexDbFailure.Damaged, "The store's counter is past its bound.");
+        return floor;
+    }
 
     private static long Scalar(SqliteConnection connection, string text)
     {

@@ -61,6 +61,7 @@ internal static class IndexStoreChecks
         await SeedFailures(check);
         await EpochNames(check);
         await HeaderAdmission(check);
+        await NamesBlocks(check);
         await LowerLimit(check);
         await Dispatch(check);
     }
@@ -511,6 +512,8 @@ internal static class IndexStoreChecks
         check(folder.Units == 1, "a unit inside the limit is saved");
         // Past the limit: the save is refused, the row becomes a hint row with the flag, and the unit stays in memory.
         store.LimitForChecks = folder.Scalar("SELECT SUM(stored_bytes) FROM units") * 3 / 2;
+        // A smaller read begun before the refused one, finishing after it (rule 7 below).
+        var older = await Read(store, world, credit: small);
         var huge = await Read(store, world, credit: small, extraTables: 2_000);
         world.Connection.Put(huge);
         await store.Idle();
@@ -524,6 +527,20 @@ internal static class IndexStoreChecks
         check(store.Counts.Refused == 1 && hint == (1, 1, 1) && folder.Blocks == 0 && world.Connection.Get(Database) is not null && store.Find(Scope(), IndexUnitKind.Database, Database) is null
             && store.Admission == (0, 0),
             "a save past the disk limit is refused: its row becomes a too-large hint row, no older generation stays to load, its blocks go, and the unit stays whole in memory");
+        // A refused save still moves the slot: a read begun before it is not saved over its hint row, and the row keeps the
+        // refused read's numbers, so a restart seeds the slot from them.
+        var skipped = store.Counts.Skipped;
+        store.Save(Scope(), IndexUnitKind.Database, older);
+        await store.Idle();
+        var moved = folder.Query(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT listing_seq, applied FROM units";
+            using var row = command.ExecuteReader();
+            return row.Read() ? (row.GetInt64(0), row.GetInt64(1)) : (0L, 0L);
+        });
+        check(older.Number < huge.Number && store.Counts.Skipped == skipped + 1 && folder.Units == 0 && moved == (huge.Number, huge.Number),
+            $"a refused save moves the slot: an older read finishing after it is not saved, and the hint row keeps the refused read's numbers ({moved})");
         // Names above startup's bound: refused with a flag of its own.
         var bound = IndexStore.NamesBound;
         IndexStore.NamesBound = 16;
@@ -634,6 +651,37 @@ internal static class IndexStoreChecks
             check(unit is not null && loaded.Value is null && loaded.Problem == IndexFileProblem.Corrupt && folder.Hints == 1 && folder.Units == 0 && store.Counts.Damaged == 1 && again.Empty,
                 "a block failing authentication fails the load as Corrupt, gives back everything it took, and turns the row into a hint row");
         }
+
+        // The damage's hint row still queued at shutdown (the writer busy) is written by the closing store, so the next session
+        // neither lists nor loads the damaged generation again.
+        using var queued = new Folder();
+        using (var store = await Open(queued))
+        {
+            var world = Connected(store);
+            world.Connection.Put(await Read(store, world));
+            await store.Idle();
+            world.Connection.Dispose();
+        }
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = queued.File(queued.Databases.Single()), Pooling = false }.ToString()))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE parts SET block = zeroblob(length(block)) WHERE rowid = (SELECT MIN(rowid) FROM parts); UPDATE unit_names SET block = zeroblob(length(block))";
+            command.ExecuteNonQuery();
+        }
+        using (var closing = await Open(queued))
+        {
+            var world = new World();
+            using var held = new Held(closing);
+            closing.Save(Scope(), IndexUnitKind.Database, Numbered(closing, await IndexFileChecks.Database(world, name: "Busy")));
+            held.WaitEntered();
+            var unit = closing.Find(Scope(), IndexUnitKind.Database, Database);
+            var loaded = unit is null ? default : closing.Load(unit, world.Connection, world.Limits, world.Pool);
+            check(unit is not null && loaded.Problem == IndexFileProblem.Corrupt && queued.Hints == 0, "the damage's hint row waits behind the busy writer");
+            closing.BeginShutdown();
+            held.Release();
+        }
+        check(queued.Hints == 1 && queued.Units == 0, "a damage hint row still queued at shutdown is written before the store closes");
     }
 
     // ---- Modes ----
@@ -781,6 +829,10 @@ internal static class IndexStoreChecks
         store.Marking = null;
         check(gaveUp && store.Db.State == IndexDbHostState.GivenUp && store.Counts.Failed == 1 + 1 + IndexStore.MarkAttempts,
             "a mark that fails its retries gives the store up for the session, and the status says damaged (off until a restart), not a folder problem");
+        // Its database is still open, but the store is store-less now: the generation the lost mark marks is neither found nor listed.
+        check(gaveUp && folder.Units == 1 && !store.Saves && store.Find(scope, IndexUnitKind.Dataset, "proj", "always") is null
+            && store.List(scope, out _).Count == 0,
+            "a store given up for a mark it could not write stops serving reads: the unit the mark marks is neither found nor listed");
         world.Connection.Dispose();
     }
 
@@ -1510,6 +1562,19 @@ internal static class IndexStoreChecks
             var again = await Save("Kept", extraTables: 1);
             check(again.Version > firstVersion && store.Find(Scope(), IndexUnitKind.Database, "Kept") is not null,
                 $"a unit saved again after its slot went gets a version above any made before ({firstVersion}, {again.Version})");
+            // A new file (a key change): reads taken before it count as number 0. The floor stands only for reads begun before
+            // the drop it holds, so one begun after it is saved insert-only, while the read begun before the drop is still not.
+            var after = Numbered(store, await IndexFileChecks.Database(world, name: "Fresh"));
+            store.Configure(Args(folder, key: OtherKey));
+            await store.Idle();
+            check(Until(() => store.Saves, 10_000), "the store opens a new file under the new key");
+            skipped = store.Counts.Skipped;
+            store.Save(Scope(), IndexUnitKind.Database, after);
+            store.Save(Scope(), IndexUnitKind.Database, slow);
+            await store.Idle();
+            check(store.Find(Scope(), IndexUnitKind.Database, "Fresh") is not null && store.Find(Scope(), IndexUnitKind.Database, "Gone") is null
+                && store.Counts.Skipped == skipped + 1,
+                "in a new file, a dropped slot's floor refuses only reads begun before its drop: a number-0 read begun after it is saved");
         }
         finally { IndexStore.MaxSlots = bound; }
     }
@@ -1855,6 +1920,30 @@ internal static class IndexStoreChecks
         check(held && listed.Single().NamesBlock is null && listed.Single().Hold is { Bytes: 0 } && budget.Used == 0,
             "a Clear while listed units hold startup's names reservations gives each back and drops its sealed Names block with it");
         world.Connection.Dispose();
+    }
+
+    /// <summary>A Names section past one block goes to <c>parts</c>, block 0 included (held back until block 1 comes), never inline,
+    /// and loads back whole.</summary>
+    private static async Task NamesBlocks(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var world = new World();
+        var read = await Read(store, world, extraTables: 12_000);
+        store.Save(Scope(), IndexUnitKind.Database, read);
+        await store.Idle();
+        var listed = store.List(Scope());
+        var unit = listed.SingleOrDefault();
+        var blocks = unit?.Summary.Blocks[(int)IndexSection.Names] ?? 0;
+        var inline = folder.Scalar("SELECT COUNT(*) FROM unit_names");
+        var parted = folder.Scalar($"SELECT COUNT(*) FROM parts WHERE section = {(int)IndexSection.Names}");
+        var numbered = folder.Scalar($"SELECT COUNT(DISTINCT block_no) FROM parts WHERE section = {(int)IndexSection.Names} AND block_no BETWEEN 0 AND {blocks - 1}");
+        check(unit is not null && blocks > 1 && inline == 0 && parted == blocks && numbered == blocks && unit.NamesBlock is null,
+            $"a Names section past one block is saved to parts, every block of it, none inline, and startup lists it without one ({blocks} blocks, {parted} in parts, {inline} inline)");
+        var again = new World();
+        var loaded = unit is null ? default : store.Load(unit, again.Connection, again.Limits, again.Pool);
+        check(loaded.Problem == IndexFileProblem.None && loaded.Value is { } back && IndexFileChecks.Dump(back) == IndexFileChecks.Dump(read),
+            "a unit whose Names are in parts loads back whole and equal to the read that was saved: " + loaded.Problem);
     }
 
     /// <summary>A save's sealed header counts against the disk limit: blocks that just fit and a header past it are refused.</summary>
