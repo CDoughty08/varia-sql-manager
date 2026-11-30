@@ -780,6 +780,11 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     }
   }
 
+  /** explorer.index.changed (`invalidated`): the connection's index starts over, so its lookup cache goes. */
+  indexInvalidated(connectionId: string): void {
+    if (!this.disposed) this.clearLookupCacheForConnection(connectionId)
+  }
+
   private sqlResolveContext(capture: Capture): { readonly connectionId: string; readonly connectionKey: string; readonly backendEpoch: number; readonly database: string } | undefined {
     const { connectionId, database, providerId } = capture.request.context
     if (!this.api.languageLookup || providerId !== 'sqlserver' || !connectionId || !database) return undefined

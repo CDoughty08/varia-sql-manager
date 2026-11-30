@@ -652,7 +652,7 @@ setting stay, and so does the 30-day rule, now by the later of last use and last
 - **The dependency.** `Microsoft.Data.Sqlite.Core` with `SQLitePCLRaw.bundle_e_sqlite3`, which ships a native
   `e_sqlite3`. SQLite is public domain and the Microsoft packages are MIT and Apache-2.0; the project's own no-license
   rule is untouched. T-1a's packaging checklist:
-  - the backend's `RuntimeIdentifiers` are win-x64, linux-x64, osx-arm64 and osx-x64, and only those natives ship;
+  - the backend's `RuntimeIdentifiers` are win-x64, linux-x64 and osx-arm64, and only those natives ship;
   - `tests/backend-restore.test.ts`' lockfile parity and its rule of no runtime-pack downloads on a plain restore
     still pass with the new packages;
   - `SQLitePCL.Batteries_V2.Init()` runs once at backend start, before the store opens, and `health` reports
@@ -676,8 +676,7 @@ setting stay, and so does the 30-day rule, now by the later of last use and last
     from `runtimes/<rid>/native/` through its `deps.json`, and a RID-specific publish turns on ReadyToRun and the
     runtime-pack downloads that `tests/backend-restore.test.ts` keeps out of a plain restore. The published layout is
     checked where a publish already runs: the bench lane (`dotnet publish -r linux-x64`) loads the store and reads
-    `health`'s `sqlite3_libversion()`, and the packaged smoke asserts it per RID; osx-x64 packages only on tags,
-    manual runs and the weekly schedule, so the weekly release run is its check.
+    `health`'s `sqlite3_libversion()`, and the packaged smoke asserts it per RID.
 - **One writer, by lock** (D18). Main already allows one instance per profile, so the store needs no protocol between
   processes. When the store is configured, the backend opens `SearchIndex/store.lock` with `FileShare.None` and keeps
   it open while it uses the store. The OS releases it when the process exits or is killed (.NET takes an advisory

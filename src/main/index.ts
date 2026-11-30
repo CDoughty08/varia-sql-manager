@@ -21,6 +21,8 @@ import { ScriptingRequests } from './backend/scripting-requests'
 import { ActionRequests } from './backend/action-requests'
 import { actionProgressRelay } from './action-progress'
 import { indexProgressRelay } from './index-progress'
+import { forwardIndexChanged } from './index-changed'
+import { clearSavedIndexes, clearSavedIndexesPrompt } from './index-store-clear'
 import { SsisRequests } from './backend/ssis-requests'
 import { ActivityRequests } from './backend/activity-requests'
 import { cancellableRequests, connectionRequestLimits, RendererRequests } from './backend/renderer-requests'
@@ -1046,6 +1048,8 @@ app.whenReady().then(async () => {
     trace: !app.isPackaged && process.env.VARIA_IPC_TRACE === '1' ? line => console.error(line) : undefined,
     power: powerMonitor,
     onGlobalEvent: (event, generation) => {
+      // An edge, not a sample: its own channel to the main window, never the results port's keep-latest memory replay.
+      if (forwardIndexChanged(event, generation, { state: () => backend.state, send: changed => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:index-changed', changed) } })) return
       const memory = memoryEventSchema.safeParse(event)
       if (!memory.success) return
       const { feature, report } = memoryReport(memory.data, generation)
@@ -1596,7 +1600,10 @@ app.whenReady().then(async () => {
     clear: () => backend.request('entra.cache.clear', {})
   }))
   // The page learns only the counts and whether a key store exists: never the key, its ciphertext or the folder.
-  handle('varia:index-store-clear', async () => indexStoreClearedSchema.parse(await backend.request('explorer.indexStore.clear', {})))
+  handle('varia:index-store-clear', () => clearSavedIndexes({
+    confirm: async () => (await pageDialog((window, signal) => dialog.showMessageBox(window, { ...clearSavedIndexesPrompt, buttons: [...clearSavedIndexesPrompt.buttons], signal }), { response: 1, checkboxChecked: false }, true)).response === 0,
+    clear: async () => indexStoreClearedSchema.parse(await backend.request('explorer.indexStore.clear', {}))
+  }))
   handle('varia:index-store-storage', async () => secretStorageStateSchema.parse(await searchIndexKeys.storage()))
   handle('varia:files-open', async () => {
     const selected = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Open SQL query', filters: [{ name: 'SQL files', extensions: ['sql'] }, ...fileKinds.sqlplan.filters, { name: 'Text files', extensions: ['txt'] }], properties: ['openFile', 'multiSelections'] }), { canceled: true, filePaths: [] })

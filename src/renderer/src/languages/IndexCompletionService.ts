@@ -784,6 +784,32 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
     }
   }
 
+  /** explorer.index.changed (`evicted`): hydrated targets left the backend's memory, so their records in `attempted` go and
+   *  the next hover hydrates them again; `'all'` (a truncated event) forgets every target of the connection. The lookup
+   *  cache goes too, since its answers still describe the targets as hydrated. */
+  forgetHydrated(connectionId: string, generation: number, targets: readonly HydrateTargetRef[] | 'all'): void {
+    if (this.disposed) return
+    const key = cacheKey({ id: connectionId, generation })
+    if (!this.holds(key)) return
+    if (targets === 'all') this.hydrateAttempted.delete(key)
+    else {
+      const attempted = this.hydrateAttempted.get(key)
+      for (const target of targets) attempted?.delete(hydrateKey(target))
+    }
+    this.clearConnectionCaches(key, false)
+  }
+
+  /** explorer.index.changed (`invalidated`): the connection's index starts over, so its lookup cache and jump cache go. */
+  indexInvalidated(connectionId: string, generation: number): void {
+    const key = cacheKey({ id: connectionId, generation })
+    if (!this.disposed && this.holds(key)) this.clearConnectionCaches(key, false)
+  }
+
+  /** Whether a connection has anything cached here: an event for another one (SQL Server's, or one gone) leaves no entry behind. */
+  private holds(key: string): boolean {
+    return this.caches.has(key) || this.jumpCaches.has(key) || this.hydrateAttempted.has(key)
+  }
+
   private findJumpCache(key: string, prefix: string, dataset?: string): LanguageLookupAnswer | undefined {
     const entries = this.jumpCaches.get(key)
     if (!entries?.length) return undefined

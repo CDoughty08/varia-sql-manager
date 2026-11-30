@@ -1433,6 +1433,27 @@ describe('SQL Server lazy schema preview drawer (resolveCompletionItem)', () => 
     expect(afterRefresh).toBe(orders)
   })
 
+  it('drops the SQL Server lookup cache when explorer.index.changed says the index was invalidated', async () => {
+    const f = await fixture()
+    f.addConnection('sql-1')
+    const tab = f.documents.create('q.sql', 'SELECT * FROM dbo.Ord', 'SalesDB', 'sql-1')
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items: [{ label: '[Orders]', kind: 7, detail: 'Table', filterText: 'Orders', insertText: '[Orders]' }] } })
+    const answer = { ok: true as const, value: { index: 'ready' as const, answers: [{ state: 'ready' as const, path: ['SalesDB', 'dbo', 'Orders'], truncated: false, object: { name: 'Orders', kind: 'table', detailed: true }, items: [{ name: 'OrderId', kind: 'column', type: 'int' }] }] } }
+    f.api.languageLookup.mockResolvedValue(answer)
+    const list = await f.complete(tab.id, { lineNumber: 1, column: 22 } as Monaco.Position)
+    const orders = list.suggestions.find(s => (typeof s.label === 'string' ? s.label : s.label.label) === '[Orders]')!
+    await f.completion.resolveCompletionItem!(orders, token())
+    await f.completion.resolveCompletionItem!(orders, token())
+    expect(f.api.languageLookup).toHaveBeenCalledTimes(1)
+    // Another connection's invalidation leaves this one's cache.
+    f.service.indexInvalidated('sql-2')
+    await f.completion.resolveCompletionItem!(orders, token())
+    expect(f.api.languageLookup).toHaveBeenCalledTimes(1)
+    f.service.indexInvalidated('sql-1')
+    await f.completion.resolveCompletionItem!(orders, token())
+    expect(f.api.languageLookup).toHaveBeenCalledTimes(2)
+  })
+
   it('preserves existing provider documentation, filters non-object/mismatched kinds, splits bracketed/dotted/db.. names, and invalidates on indexState updates', async () => {
     const f = await fixture()
     f.addConnection('sql-1')

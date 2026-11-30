@@ -36,6 +36,7 @@ internal interface IObjectSearchHost
 /// </summary>
 internal sealed partial class ObjectSearchService : IDisposable
 {
+    internal IndexChangedNotifier? IndexChanges { get; set; }
     private readonly IObjectSearchHost host;
     private readonly ConcurrentDictionary<string, State> states = new(StringComparer.Ordinal);
     private readonly IndexBudget budget;

@@ -214,6 +214,12 @@ if (args is [IndexAccountingAdmissionChecks.Argument])
     Console.WriteLine("Passed " + passed + " index accounting and admission checks.");
     return;
 }
+if (args is [IndexChangedChecks.Argument])
+{
+    await IndexChangedChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " explorer.index.changed checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.BenchArgument])
 {
     await IndexBuildLimitChecks.BenchBatchAsync();
@@ -673,6 +679,7 @@ if (liveGroup is null)
         ("IndexBuildLimit", () => IndexBuildLimitChecks.RunAsync(Check)),
         ("IndexAccountingAdmission", () => IndexAccountingAdmissionChecks.RunAsync(Check)),
         ("IndexCacheCore", () => IndexCacheCoreChecks.RunAsync(Check)),
+        ("IndexChanged", () => IndexChangedChecks.RunAsync(Check)),
         ("IndexDb", () => IndexDbChecks.RunAsync(Check)),
         ("BigQueryReload", () => BigQueryReloadChecks.RunAsync(Check)),
         ("Freshness", () => FreshnessChecks.RunAsync(Check)),

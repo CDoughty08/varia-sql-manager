@@ -1228,6 +1228,56 @@ describe('IndexCompletionService', () => {
     expect(f.languageHydrate).toHaveBeenCalledTimes(2 + cap)
   })
 
+  it('un-records the targets explorer.index.changed says were evicted (all when truncated) and drops the caches when the index is invalidated', async () => {
+    const f = createFixture({
+      lookup: async requests => ({
+        ok: true,
+        value: {
+          index: 'ready',
+          answers: requests.map((req): LanguageLookupAnswer =>
+            req.path.length === 3
+              ? { state: 'partial', path: [...req.path], truncated: false, object: { name: req.path[2], kind: 'bqTable', detailed: false }, items: [] }
+              : { state: 'ready', path: [...req.path], truncated: false, items: [] }
+          )
+        }
+      }),
+      hydrate: async params => ({
+        ok: true,
+        value: { outcomes: params.targets.map(t => ({ project: t.project, dataset: t.dataset, name: t.name, status: 'notFound' as const, code: 'NOT_FOUND' })) }
+      }),
+      jitHydrateEnabled: () => true
+    })
+    const tab = f.documents.create('evicted.sql', '', 'sales', bqConnId)
+    const ask = (table: string) => f.completeAt(tab.id, `SELECT t.| FROM \`discovered-proj.ds.${table}\` t`)
+    await ask('tbl_0')
+    await ask('tbl_1')
+    await ask('tbl_0')
+    expect(f.languageHydrate).toHaveBeenCalledTimes(2)
+    // An eviction names tbl_0: only it hydrates again.
+    f.service.forgetHydrated(bqConnId, 1, [{ project: 'discovered-proj', dataset: 'ds', name: 'tbl_0' }])
+    await ask('tbl_0')
+    await ask('tbl_1')
+    expect(f.languageHydrate).toHaveBeenCalledTimes(3)
+    // Another generation's event (a connection since reconnected) changes nothing.
+    f.service.forgetHydrated(bqConnId, 2, 'all')
+    await ask('tbl_1')
+    expect(f.languageHydrate).toHaveBeenCalledTimes(3)
+    // A truncated eviction forgets every target of the connection.
+    f.service.forgetHydrated(bqConnId, 1, 'all')
+    await ask('tbl_0')
+    await ask('tbl_1')
+    expect(f.languageHydrate).toHaveBeenCalledTimes(5)
+    // Invalidated: the lookup cache goes (a repeated completion asks the backend again), and nothing is hydrated again.
+    await ask('tbl_1')
+    const cached = f.languageLookup.mock.calls.length
+    await ask('tbl_1')
+    expect(f.languageLookup.mock.calls.length).toBe(cached)
+    f.service.indexInvalidated(bqConnId, 1)
+    await ask('tbl_1')
+    expect(f.languageLookup.mock.calls.length).toBeGreaterThan(cached)
+    expect(f.languageHydrate).toHaveBeenCalledTimes(5)
+  })
+
   it('reports user-visible errors via reportError when one-click hydrateExternal fails (#11)', async () => {
     const reportError = vi.fn()
     const responses: Array<ApiResult<LanguageHydrateResult>> = [
