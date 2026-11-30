@@ -136,6 +136,7 @@ internal sealed partial class ObjectSearchService
                 {
                     built.Sync = held.Sync;
                     built.StaleSeen = held.StaleSeen;
+                    built.BuiltOn = held.VersionCell;
                     state.Index.Put(built);
                     return true;
                 }

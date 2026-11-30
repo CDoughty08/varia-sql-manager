@@ -716,7 +716,7 @@ try {
   const sent = (await calls('explorer.indexStore.configure')).at(-1)
   expect(sent).toMatchObject({ mode: 'clearText', limitMiB: 512, folder: join(profile, 'SearchIndex') })
   expect(JSON.parse(await readFile(join(profile, 'search-index-key.json'), 'utf8'))).toEqual({ version: 1, names: sent.key })
-  await savedLine('Saved on disk0 files · 0 MB / 512 MBNot encrypted (your choice in Options)')
+  await savedLine('Saved on disk0 units · 0 MB / 512 MBNot encrypted (your choice in Options)')
   // Saving off: the note goes, the two settings under it are greyed, and the backend is told to stop and delete.
   await openOptions()
   await showPage('SQL Server Object Explorer', 'Commands')

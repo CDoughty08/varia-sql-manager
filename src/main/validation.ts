@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { planParseSchema, planDocumentSchema } from '../shared/plans'
 import { estimatedPlanRequestSchema, estimatedPlanResultSchema } from '../shared/estimated-plans'
-import type { RpcMethod } from '../shared/contracts'
+import { indexStoreConfigureModes, type RpcMethod } from '../shared/contracts'
 import { bigQueryDryRunRequestSchema, bigQueryDryRunResultSchema } from '../shared/bigquery/dry-run'
 import { resultsRemoteQuerySchema } from '../shared/bigquery/remote-view'
 import { bigQueryPreviewTargetSchema, bigQueryPropertiesRequestSchema, bigQueryPropertiesSchema } from '../shared/bigquery/objects'
@@ -263,7 +263,7 @@ export const resultsMemoryLimitSchema = z.object({ limitGiB: z.number().int().mi
  *  2,048 characters; the key is 32 bytes in base64, present exactly when the mode saves; the limit is within the setting's
  *  bounds. The backend checks all of it again (IndexStore.Configure). */
 export const indexStoreConfigureSchema = z.object({
-  mode: z.enum(['encrypted', 'clearText', 'disabled', 'noKeyStore']),
+  mode: z.enum(indexStoreConfigureModes),
   folder: z.string().min(1).max(objectSearchLimits.store.folderChars).refine(value => !value.includes('\0'), 'The folder holds no NUL.'),
   limitMiB: z.number().int().min(objectSearchLimits.store.diskMiB.min).max(objectSearchLimits.store.diskMiB.max),
   key: z.base64().length(objectSearchLimits.store.keyChars).refine(value => Buffer.from(value, 'base64').length === 32, 'The key is 32 bytes.').optional(),

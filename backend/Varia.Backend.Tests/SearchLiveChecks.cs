@@ -78,12 +78,13 @@ internal static class SearchLiveChecks
             var index = service.Search.IndexOf(connectionId)!;
             var savedReads = index.Held.Where(read => !read.FailedPart).ToList();
             var listed = scope is null ? [] : service.Search.Store.List(scope);
-            var files = Directory.GetFiles(storeFolder);
+            var units = IndexStoreFolder.Units(storeFolder);
+            var files = IndexStoreFolder.Files(storeFolder);
             check(scope is not null && profile.ServerName is { Length: > 0 } && profile.PrincipalId is { Length: > 0 },
                 "the connect probe established the server's own name and the account, which is whose saved index this is");
-            check(listed.Count == savedReads.Count && savedReads.Count >= 2 && files.Length == savedReads.Count + (index.Resource is null ? 0 : 1) && service.Search.Store.Counts.Failed == 0
-                && files.All(file => IndexStoreNames.IsUnit(Path.GetFileName(file))) && service.Search.Store.Status is { Mode: "encrypted" } storeStatus && storeStatus.Files == files.Length,
-                "a real build saves every unit it holds, and the shared system objects once (" + files.Length + " files, " + files.Sum(file => new FileInfo(file).Length) + " bytes for " + savedReads.Count + " reads)");
+            check(listed.Count == savedReads.Count && savedReads.Count >= 2 && units == savedReads.Count + (index.Resource is null ? 0 : 1) && service.Search.Store.Counts.Failed == 0
+                && service.Search.Store.Status is { Mode: "encrypted" } storeStatus && storeStatus.Files == units,
+                "a real build saves every unit it holds, and the shared system objects once (" + units + " units, " + files.Sum(file => (long)file.Length) + " bytes of store files for " + savedReads.Count + " reads)");
             var again = new IndexFileChecks.World(new ObjectIndexLimits { MemoryBytes = 4L << 30, NamesReserveBytes = 1L << 30 });
             var equal = true;
             foreach (var read in savedReads)
@@ -115,11 +116,12 @@ internal static class SearchLiveChecks
             var loginHeld = (await FindIn(null, longLogin, "names", wholeWord: true)).Hits.Count > 0;
             check(uncovered.Count == 0 && loginHeld, "every category of name the saved files are searched for has a needle of 8 bytes or more (none: "
                 + (uncovered.Count == 0 ? "none" : string.Join(", ", uncovered)) + "), and the long login is in the index");
-            var inFiles = files.SelectMany(file => File.ReadAllBytes(file) is var content ? distinctive.Where(needle => content.AsSpan().IndexOf(needle.Bytes) >= 0).Select(needle => needle.Label) : []).Distinct().ToList();
+            var inFiles = files.SelectMany(content => distinctive.Where(needle => content.AsSpan().IndexOf(needle.Bytes) >= 0).Select(needle => needle.Label)).Distinct().ToList();
             check(inFiles.Count == 0,
                 "no saved file holds an object's, the database's, the server's or the login's name, or a definition's text, in UTF-8 or UTF-16 ("
                 + distinctive.Count + " needles; found: " + (inFiles.Count == 0 ? "none" : string.Join(", ", inFiles)) + ")");
-            check((await service.Search.Store.ClearAsync()) is { Kept: 0 } cleared && cleared.Files == files.Length && Directory.GetFiles(storeFolder).Length == 0, "a clear deletes every file the build saved");
+            check((await service.Search.Store.ClearAsync()) is { Kept: 0 } cleared && cleared.Files == units && IndexStoreFolder.Units(storeFolder) == 0 && service.Search.Store.Status is { Files: 0 },
+                "a clear deletes every unit the build saved (the store starts over in a new file)");
         }
         finally
         {

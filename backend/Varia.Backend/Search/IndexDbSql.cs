@@ -135,14 +135,29 @@ internal static partial class IndexDbSql
     /// <summary>Whether the file has a <c>meta</c> table yet: its version is read before the schema runs on it.</summary>
     public const string MetaColumns = "PRAGMA table_info(meta)";
     public const string ReadSchemaVersion = "SELECT schema_version FROM meta WHERE id = 1";
-    public const string ReadMeta = "SELECT schema_version, store_id, mode, key_check, counter FROM meta WHERE id = 1";
+    /// <summary>The open's read of <c>meta</c>, with the bytes of its two blobs, so one longer than it can be is never loaded (each
+    /// is selected only within its bound: see <see cref="SelectUnit"/>).</summary>
+    public const string ReadMeta = """
+        SELECT schema_version, CASE WHEN octet_length(store_id) <= @mostStoreId THEN store_id END, mode, CASE WHEN octet_length(key_check) <= @mostKeyCheck THEN key_check END,
+            counter, octet_length(store_id), octet_length(key_check)
+        FROM meta WHERE id = 1
+        """;
+    /// <summary>A store-less cleanup's question of the highest file (no key store): clear text or not.</summary>
+    public const string ReadMode = "SELECT mode FROM meta WHERE id = 1";
 
     // ---- The counter ----
-    /// <summary>The highest number the store holds: its reserved ceiling and every number in the units rows' clear columns.</summary>
+    /// <summary>The highest number the store holds: its reserved ceiling, whether that is an integer, the highest number in the
+    /// units rows' clear columns, and how many rows hold one that is not an integer (<c>@integer</c>: the type's name, a parameter
+    /// as every value is). The tables are not STRICT and SQLite sorts text and blobs above every integer, so a mistyped value (a
+    /// flipped type, a crafted file) would otherwise win the MAX.</summary>
     public const string CounterFloor = """
-        SELECT MAX(
-            (SELECT counter FROM meta WHERE id = 1),
-            COALESCE((SELECT MAX(MAX(COALESCE(generation, 0), listing_seq, applied, last_mark, dropped_at)) FROM units), 0))
+        SELECT m.counter, typeof(m.counter) = @integer, COALESCE(u.most, 0), COALESCE(u.mistyped, 0)
+        FROM meta AS m, (
+            SELECT MAX(MAX(COALESCE(generation, 0), listing_seq, applied, last_mark, dropped_at)) AS most,
+                SUM(typeof(COALESCE(generation, 0)) <> @integer OR typeof(listing_seq) <> @integer OR typeof(applied) <> @integer
+                    OR typeof(last_mark) <> @integer OR typeof(dropped_at) <> @integer) AS mistyped
+            FROM units) AS u
+        WHERE m.id = 1
         """;
     /// <summary>An absolute ceiling, never an increment, so a reservation retried after a failure never skips twice.</summary>
     public const string ReserveCounter = "UPDATE meta SET counter = MAX(counter, @ceiling) WHERE id = 1";
@@ -154,10 +169,183 @@ internal static partial class IndexDbSql
     /// repeated here as text, never as a parameter; and it covers only columns the index holds, so the index holds
     /// <c>generation</c> too (8 bytes a row), which that term reads.
     /// </summary>
-    public const string ScopeNamesBytes = "SELECT COALESCE(SUM(MAX(0, MIN(names_bytes, @bound))), 0) FROM units WHERE scope_hmac = @scope AND generation IS NOT NULL";
+    /// <remarks>Startup reads only rows whose <c>names_bytes</c> and <c>generation</c> are integers (<c>@integer</c> is the text
+    /// <c>integer</c>, since the tables are not STRICT): another storage class sorts apart from them in the index and reads as a
+    /// wrong number, so such a row is damage that neither counts in the size nor moves a batch's keyset.</remarks>
+    public const string ScopeNamesBytes = """
+        SELECT COALESCE(SUM(MAX(0, MIN(names_bytes, @bound))), 0) FROM units
+        WHERE scope_hmac = @scope AND generation IS NOT NULL AND typeof(names_bytes) = @integer AND typeof(generation) = @integer
+        """;
+
+    /// <summary>
+    /// Startup's batches when the scope's names fit (keyset-paged by the scope index's own order, 256 rows at a time): each live
+    /// row, its use, and its Names block when that is one block (<c>LEFT JOIN</c>: a unit whose Names need several blocks has
+    /// them in <c>parts</c> and no <c>unit_names</c> row). Repeats the partial index's condition as text. A save that commits
+    /// between two batches moves its row in this order, so a listing reads again the rows of generations at or above
+    /// <c>@since</c> (<see cref="IndexStore.List(IndexStoreScope, out int, CancellationToken)"/>). Every blob comes with its <c>octet_length()</c>.
+    /// </summary>
+    public const string ScopeBatch = """
+        SELECT u.rowid, CASE WHEN octet_length(u.id) <= @mostId THEN u.id END, u.generation, CASE WHEN octet_length(u.salt) <= @mostSalt THEN u.salt END,
+            CASE WHEN octet_length(u.header) <= @mostHeader THEN u.header END, u.stored_bytes, u.names_bytes, u.listing_seq, u.applied, u.last_mark, u.dropped_at, s.used_at,
+            CASE WHEN octet_length(n.block) <= @mostNames THEN n.block END, octet_length(u.header), octet_length(n.block), octet_length(u.id), octet_length(u.salt)
+        FROM units AS u INDEXED BY units_scope
+        LEFT JOIN unit_names AS n ON n.unit = u.id AND n.generation = u.generation
+        LEFT JOIN unit_use AS s ON s.unit = u.id
+        WHERE u.scope_hmac = @scope AND u.generation IS NOT NULL AND (u.names_bytes, u.generation, u.rowid) > (@namesBytes, @generation, @rowid)
+            AND typeof(u.names_bytes) = @integer AND typeof(u.generation) = @integer AND u.generation >= @since
+        ORDER BY u.names_bytes, u.generation, u.rowid LIMIT 256
+        """;
+    /// <summary>Startup's first step when they don't: the rows and their sealed headers alone, in the same batches.</summary>
+    public const string ScopeHeaders = """
+        SELECT u.rowid, CASE WHEN octet_length(u.id) <= @mostId THEN u.id END, u.generation, CASE WHEN octet_length(u.salt) <= @mostSalt THEN u.salt END,
+            CASE WHEN octet_length(u.header) <= @mostHeader THEN u.header END, u.stored_bytes, u.names_bytes, u.listing_seq, u.applied, u.last_mark, u.dropped_at, s.used_at,
+            octet_length(u.header), octet_length(u.id), octet_length(u.salt)
+        FROM units AS u INDEXED BY units_scope
+        LEFT JOIN unit_use AS s ON s.unit = u.id
+        WHERE u.scope_hmac = @scope AND u.generation IS NOT NULL AND (u.names_bytes, u.generation, u.rowid) > (@namesBytes, @generation, @rowid)
+            AND typeof(u.names_bytes) = @integer AND typeof(u.generation) = @integer AND u.generation >= @since
+        ORDER BY u.names_bytes, u.generation, u.rowid LIMIT 256
+        """;
+
+    /// <summary>The text <c>typeof()</c> answers for an integer, bound as <c>@integer</c> (the lint allows no string literal). Not a
+    /// statement, so not a <c>const</c> (<see cref="All"/> lists the constants).</summary>
+    public static readonly string IntegerType = "integer";
 
     /// <summary>The queries meant to use the partial index <c>units_scope</c>; each must repeat its condition and show it in its plan.</summary>
-    public static readonly string[] PartialIndexQueries = [ScopeNamesBytes];
+    public static readonly string[] PartialIndexQueries = [ScopeNamesBytes, ScopeBatch, ScopeHeaders];
+
+    // ---- One unit ----
+    /// <summary>A slot's seed (and a lookup by id): the row's clear columns and its sealed header. SQLite computes every result
+    /// column as it steps a row, reading a value that runs onto overflow pages whole, unless the column is only measured
+    /// (<c>octet_length()</c> reads no content): so each blob a read loads is selected only within its bound (<c>CASE WHEN
+    /// octet_length(...) &lt;= @most... THEN ... END</c>, whose value is read only when the test passes), beside its bytes, and one
+    /// longer than a legitimate seal is never read, by SQLite or by the store.</summary>
+    public const string SelectUnit = """
+        SELECT u.generation, CASE WHEN octet_length(u.salt) <= @mostSalt THEN u.salt END, CASE WHEN octet_length(u.header) <= @mostHeader THEN u.header END, u.stored_bytes, u.last_bytes, u.names_bytes, u.too_large, u.names_too_large, u.listing_seq, u.applied, u.last_mark, u.dropped_at, s.used_at,
+            octet_length(u.header), octet_length(u.salt)
+        FROM units AS u LEFT JOIN unit_use AS s ON s.unit = u.id WHERE u.id = @id
+        """;
+    /// <summary>A Names section of one block. Every blob a read loads is selected with its bytes (<c>octet_length()</c>, which reads no content and, unlike <c>length()</c>, counts a text value past a NUL),
+    /// and only within its bound, so one longer than a legitimate seal is refused before it is loaded.</summary>
+    public const string SelectNamesBlock = "SELECT CASE WHEN octet_length(block) <= @most THEN block END, octet_length(block) FROM unit_names WHERE unit = @unit AND generation = @generation";
+    /// <summary>A section's blocks in <c>parts</c> from a block number on, a run at a time.</summary>
+    public const string SelectParts = "SELECT block_no, CASE WHEN octet_length(block) <= @most THEN block END, octet_length(block) FROM parts WHERE unit = @unit AND generation = @generation AND section = @section AND block_no >= @from ORDER BY block_no LIMIT @count";
+    /// <summary>Children range 1's blocks from a block number on.</summary>
+    public const string SelectChildNames = "SELECT block_no, CASE WHEN octet_length(block) <= @most THEN block END, octet_length(block) FROM unit_child_names WHERE unit = @unit AND generation = @generation AND block_no >= @from ORDER BY block_no LIMIT @count";
+
+    // ---- Writing a generation ----
+    public const string InsertNamesBlock = "INSERT INTO unit_names (unit, generation, block) VALUES (@unit, @generation, @block)";
+    public const string InsertChildNames = "INSERT INTO unit_child_names (unit, generation, scope_hmac, block_no, block) VALUES (@unit, @generation, @scope, @number, @block)";
+    public const string InsertPart = "INSERT INTO parts (unit, generation, section, block_no, block) VALUES (@unit, @generation, @section, @number, @block)";
+    /// <summary>
+    /// The swap: one statement makes a generation current. The update branch runs only while the row still holds the generation the
+    /// coordinator expected (<c>IS</c>, so an expected hint row matches NULL); an absent row is covered by the epoch check before it.
+    /// </summary>
+    public const string Swap = """
+        INSERT INTO units (id, scope_hmac, generation, salt, header, stored_bytes, last_bytes, names_bytes, saved_at, too_large, names_too_large, listing_seq, applied, last_mark, dropped_at)
+        VALUES (@id, @scope, @generation, @salt, @header, @stored, @stored, @namesBytes, @now, 0, 0, @listing, @applied, @mark, @droppedAt)
+        ON CONFLICT (id) DO UPDATE SET scope_hmac = excluded.scope_hmac, generation = excluded.generation, salt = excluded.salt, header = excluded.header,
+            stored_bytes = excluded.stored_bytes, last_bytes = excluded.last_bytes, names_bytes = excluded.names_bytes, saved_at = excluded.saved_at, too_large = 0,
+            names_too_large = 0, listing_seq = MAX(units.listing_seq, excluded.listing_seq), applied = MAX(units.applied, excluded.applied),
+            last_mark = MAX(units.last_mark, excluded.last_mark), dropped_at = excluded.dropped_at
+        WHERE units.generation IS @expected
+        """;
+    /// <summary>A save begun before the store was configured: made current only where the unit has no row at all.</summary>
+    public const string InsertFirst = """
+        INSERT INTO units (id, scope_hmac, generation, salt, header, stored_bytes, last_bytes, names_bytes, saved_at, too_large, names_too_large, listing_seq, applied, last_mark, dropped_at)
+        VALUES (@id, @scope, @generation, @salt, @header, @stored, @stored, @namesBytes, @now, 0, 0, @listing, @applied, @mark, @droppedAt)
+        ON CONFLICT (id) DO NOTHING
+        """;
+    /// <summary>A save's use: a unit just written counts as used.</summary>
+    public const string Used = "INSERT INTO unit_use (unit, used_at) VALUES (@unit, @at) ON CONFLICT (unit) DO UPDATE SET used_at = MAX(unit_use.used_at, excluded.used_at)";
+
+    // ---- Hint rows: no generation and no blocks ----
+    /// <summary>A BigQuery DDL mark: the unit's number survives its slot, whether or not it had a row; the row's flags stay.</summary>
+    public const string Mark = """
+        INSERT INTO units (id, scope_hmac, generation, salt, header, stored_bytes, last_bytes, names_bytes, saved_at, listing_seq, applied, last_mark, dropped_at)
+        VALUES (@id, @scope, NULL, NULL, NULL, 0, 0, 0, @now, @listing, @applied, @mark, @droppedAt)
+        ON CONFLICT (id) DO UPDATE SET generation = NULL, salt = NULL, header = NULL, stored_bytes = 0, last_bytes = MAX(units.last_bytes, units.stored_bytes), names_bytes = 0,
+            saved_at = excluded.saved_at, listing_seq = MAX(units.listing_seq, excluded.listing_seq), applied = MAX(units.applied, excluded.applied),
+            last_mark = MAX(units.last_mark, excluded.last_mark), dropped_at = MAX(units.dropped_at, excluded.dropped_at)
+        WHERE units.generation IS @replaced
+        """;
+    /// <summary>A save the disk refused, or a block that failed authentication: the row keeps what was attempted and its flags.</summary>
+    public const string Hint = """
+        INSERT INTO units (id, scope_hmac, generation, salt, header, stored_bytes, last_bytes, names_bytes, saved_at, too_large, names_too_large, listing_seq, applied, last_mark, dropped_at)
+        VALUES (@id, @scope, NULL, NULL, NULL, 0, @lastBytes, 0, @now, @tooLarge, @namesTooLarge, @listing, @applied, @mark, @droppedAt)
+        ON CONFLICT (id) DO UPDATE SET generation = NULL, salt = NULL, header = NULL, stored_bytes = 0, last_bytes = excluded.last_bytes, names_bytes = 0, saved_at = excluded.saved_at,
+            too_large = MAX(units.too_large, excluded.too_large), names_too_large = MAX(units.names_too_large, excluded.names_too_large),
+            listing_seq = MAX(units.listing_seq, excluded.listing_seq), applied = MAX(units.applied, excluded.applied), last_mark = MAX(units.last_mark, excluded.last_mark),
+            dropped_at = MAX(units.dropped_at, excluded.dropped_at)
+        WHERE units.generation IS @replaced
+        """;
+    /// <summary>A slot's <c>droppedAt</c> as it rises or clears (its own small writer item).</summary>
+    public const string DroppedAt = "UPDATE units SET dropped_at = @droppedAt WHERE id = @id";
+
+    // ---- Removing ----
+    /// <summary>A unit gone from its source: its row and use go (no foreign keys, so every row removal removes its use too);
+    /// its blocks follow by the deferred path.</summary>
+    public const string DeleteUnit = "DELETE FROM units WHERE id = @id";
+    public const string DeleteUse = "DELETE FROM unit_use WHERE unit = @id";
+    /// <summary>The deferred delete of one generation's blocks, a batch at a time, so a large unit never holds the writer lock long.</summary>
+    public const string DeleteParts = "DELETE FROM parts WHERE rowid IN (SELECT rowid FROM parts WHERE unit = @unit AND generation = @generation LIMIT @count)";
+    public const string DeleteChildNames = "DELETE FROM unit_child_names WHERE rowid IN (SELECT rowid FROM unit_child_names WHERE unit = @unit AND generation = @generation LIMIT @count)";
+    public const string DeleteNamesBlock = "DELETE FROM unit_names WHERE unit = @unit AND generation = @generation";
+    public const string DeleteFilters = "DELETE FROM filters WHERE rowid IN (SELECT rowid FROM filters WHERE unit = @unit AND generation = @generation LIMIT @count)";
+
+    // ---- At open ----
+    /// <summary>What current generations store, for admission (the disk limit counts it with writes in flight and pending deletes).</summary>
+    public const string StoredBytes = "SELECT COALESCE(SUM(MAX(0, MIN(stored_bytes, @most))), 0) FROM units";
+    /// <summary>The scope's rows by id (a lookup of one unit's row needs no scope).</summary>
+    public const string UnitCount = "SELECT COUNT(*) FROM units WHERE generation IS NOT NULL";
+    /// <summary>
+    /// The orphan pass: generations below the counter's value at open that are no row's current one, keyset-paged by
+    /// (unit, generation), each with the bytes its blocks hold there (they count as pending deletes until they are gone). Only
+    /// this backend writes, so such a block is exactly what a crash left. Only integer generations are read (<c>@integer</c>, as
+    /// at startup): another storage class (a flipped type, a crafted file) would read as a wrong number, naming a generation it
+    /// is not, and would stop the keyset moving. A unit longer than an id (<c>@mostId</c>) names no unit of this store and is
+    /// left out: SQLite still reads it for the keyset's compare, the grouping and the row check, but it never reaches the results.
+    /// </summary>
+    public const string OrphanParts = """
+        SELECT p.unit, p.generation, octet_length(p.unit), SUM(octet_length(p.block)) FROM parts AS p
+        WHERE (p.unit, p.generation) > (@unit, @generation) AND p.generation < @below AND typeof(p.generation) = @integer AND octet_length(p.unit) <= @mostId
+            AND NOT EXISTS (SELECT 1 FROM units AS u WHERE u.id = p.unit AND u.generation = p.generation)
+        GROUP BY p.unit, p.generation ORDER BY p.unit, p.generation LIMIT 256
+        """;
+    public const string OrphanChildNames = """
+        SELECT p.unit, p.generation, octet_length(p.unit), SUM(octet_length(p.block)) FROM unit_child_names AS p
+        WHERE (p.unit, p.generation) > (@unit, @generation) AND p.generation < @below AND typeof(p.generation) = @integer AND octet_length(p.unit) <= @mostId
+            AND NOT EXISTS (SELECT 1 FROM units AS u WHERE u.id = p.unit AND u.generation = p.generation)
+        GROUP BY p.unit, p.generation ORDER BY p.unit, p.generation LIMIT 256
+        """;
+    public const string OrphanNames = """
+        SELECT p.unit, p.generation, octet_length(p.unit), SUM(octet_length(p.block)) FROM unit_names AS p
+        WHERE (p.unit, p.generation) > (@unit, @generation) AND p.generation < @below AND typeof(p.generation) = @integer AND octet_length(p.unit) <= @mostId
+            AND NOT EXISTS (SELECT 1 FROM units AS u WHERE u.id = p.unit AND u.generation = p.generation)
+        GROUP BY p.unit, p.generation ORDER BY p.unit, p.generation LIMIT 256
+        """;
+    public const string OrphanFilters = """
+        SELECT p.unit, p.generation, octet_length(p.unit), SUM(octet_length(p.filter)) FROM filters AS p
+        WHERE (p.unit, p.generation) > (@unit, @generation) AND p.generation < @below AND typeof(p.generation) = @integer AND octet_length(p.unit) <= @mostId
+            AND NOT EXISTS (SELECT 1 FROM units AS u WHERE u.id = p.unit AND u.generation = p.generation)
+        GROUP BY p.unit, p.generation ORDER BY p.unit, p.generation LIMIT 256
+        """;
+    /// <summary>Every row of the store with its header and scope, for a whole-store mark (more deletions were asked for while the
+    /// store did not save than it remembers).</summary>
+    public const string StoreRows = """
+        SELECT u.rowid, CASE WHEN octet_length(u.id) <= @mostId THEN u.id END, u.generation, CASE WHEN octet_length(u.salt) <= @mostSalt THEN u.salt END,
+            CASE WHEN octet_length(u.header) <= @mostHeader THEN u.header END, CASE WHEN octet_length(u.scope_hmac) <= @mostId THEN u.scope_hmac END,
+            octet_length(u.header), octet_length(u.id), octet_length(u.salt), octet_length(u.scope_hmac)
+        FROM units AS u WHERE u.rowid > @rowid ORDER BY u.rowid LIMIT 256
+        """;
+    /// <summary>A row's current generation (a mark handed to a closing store replaces whatever the row holds).</summary>
+    public const string UnitGeneration = "SELECT generation FROM units WHERE id = @id";
+    /// <summary>Every row of a scope, hint rows included, with its header (a whole-project mark reads which datasets are the project's).</summary>
+    public const string ScopeRows = """
+        SELECT u.rowid, CASE WHEN octet_length(u.id) <= @mostId THEN u.id END, u.generation, CASE WHEN octet_length(u.salt) <= @mostSalt THEN u.salt END,
+            CASE WHEN octet_length(u.header) <= @mostHeader THEN u.header END, u.listing_seq, u.applied, u.last_mark, u.dropped_at, octet_length(u.header), octet_length(u.id), octet_length(u.salt)
+        FROM units AS u WHERE u.scope_hmac = @scope AND u.rowid > @rowid ORDER BY u.rowid LIMIT 256
+        """;
 
     /// <summary>The partial index's condition, which every query in <see cref="PartialIndexQueries"/> repeats literally.</summary>
     public const string PartialCondition = "generation IS NOT NULL";

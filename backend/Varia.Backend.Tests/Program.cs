@@ -20,6 +20,18 @@ if (args is [SearchBench.Argument])
     SearchBench.Run();
     return;
 }
+// The saved index's page size (docs/index-tiering-plan.md, T-1b), run by hand: measures only, no checks.
+if (args is [IndexPageSizeBench.Argument, ..])
+{
+    await IndexPageSizeBench.RunAsync(args);
+    return;
+}
+// What one large database read whole charges (docs/index-tiering-plan.md, D4), run by hand: measures only, no checks.
+if (args is [IndexAllowanceBench.Argument, var allowanceServer, var allowanceDatabase])
+{
+    await IndexAllowanceBench.RunAsync(allowanceServer, allowanceDatabase);
+    return;
+}
 // The Names tier's bytes per object (docs/index-tiering-plan.md, D1), run by hand: measures only, no checks.
 if (args is [IndexNamesBench.Argument, ..])
 {
@@ -200,6 +212,18 @@ if (args is ["--sql-reload-checks"])
 {
     await SqlReloadChecks.RunAsync(Check);
     Console.WriteLine("Passed " + passed + " SQL Server reload checks.");
+    return;
+}
+if (args is [IndexUnitCodecChecks.Argument])
+{
+    await IndexUnitCodecChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index codec checks.");
+    return;
+}
+// The Definitions block format against stored PackedText frames (docs/index-tiering-plan.md, T-1b), run by hand: measures only.
+if (args is [IndexUnitCodecBench.Argument])
+{
+    IndexUnitCodecBench.Run();
     return;
 }
 if (args is ["--index-file-checks"])
@@ -615,6 +639,7 @@ if (liveGroup is null)
         ("Search", Sync(() => SearchChecks.Run(Check))),
         ("IndexFile", () => IndexFileChecks.RunAsync(Check)),
         ("IndexTier", () => IndexTierChecks.RunAsync(Check)),
+        ("IndexUnitCodec", () => IndexUnitCodecChecks.RunAsync(Check)),
         ("IndexStore", () => IndexStoreChecks.RunAsync(Check)),
         ("IndexDb", () => IndexDbChecks.RunAsync(Check)),
         ("BigQueryReload", () => BigQueryReloadChecks.RunAsync(Check)),

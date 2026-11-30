@@ -148,6 +148,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         total = new SemaphoreSlim(Limits.Total);
         running = new RequestRegistry(64, "object index");
         Store.Opened = SaveHeld;
+        Store.Budget = budget;
         resources.Dropped = Store.ReleasedResource;
     }
 
@@ -788,7 +789,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         budgetSource.CancelAfter(Limits.DatabaseBudget);
         // Pinned with the lookup: a listing that drops it meanwhile leaves its share as this read's credit until the read ends.
         var held = state.Index.GetAndPin(database);
-        var reader = new DatabaseReader(database, Limits, pool, held);
+        var reader = new DatabaseReader(database, Limits, pool, held) { Number = Store.ReadNumber() };
         var Put = Holding(state.Index, children);
         SqlConnection? connection = null;
         try
@@ -909,7 +910,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         // The budget is the read's own: time spent waiting for a slot behind other reads does not count.
         budgetSource.CancelAfter(Limits.DatabaseBudget);
         var held = state.Index.PinServer();
-        var reader = new DatabaseReader(ServerScope, Limits, pool, held);
+        var reader = new DatabaseReader(ServerScope, Limits, pool, held) { Number = Store.ReadNumber() };
         try
         {
             await using var connection = host.Connection(connectionId, null);
@@ -959,7 +960,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         await total.WaitAsync(token);
         budgetSource.CancelAfter(Limits.DatabaseBudget);
         var held = state.Index.PinAgent();
-        var reader = new DatabaseReader(Msdb, Limits, pool, held);
+        var reader = new DatabaseReader(Msdb, Limits, pool, held) { Number = Store.ReadNumber() };
         try
         {
             await using var connection = host.Connection(connectionId, null);
@@ -1109,6 +1110,10 @@ internal sealed class SkipList(int capacity)
 /// the table whose history row lists it.</summary>
 internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, StringPool pool, DatabaseIndex? credit = null)
 {
+    /// <summary>The read's number as it began (<see cref="IndexStore.ReadNumber"/>), carried to what it makes.</summary>
+    public long Number { get; init; }
+    /// <summary>The slot version of the saved copy the read builds on, or -1.</summary>
+    public int BuiltOnVersion { get; init; } = -1;
     private readonly IndexBudget budget = pool.Budget;
     private long taken;
     private long credited;
@@ -1236,6 +1241,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         Listing = KeptListing();
         var index = new DatabaseIndex(database, table, taken + credited, modules, cut, credited, credited > 0 ? credit : null, pooled: true)
         {
+            Number = Number, BuiltOnVersion = BuiltOnVersion,
             ListingCharge = Listing?.Length ?? 0,
             // A read that failed part way (KeepPartial) says what it read as much as a whole one.
             DefinitionsLeftOut = !definitionsRead, CaseSensitive = caseSensitive, DottedI = dottedI, LeftOut = leftOut

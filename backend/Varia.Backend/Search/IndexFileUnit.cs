@@ -86,13 +86,13 @@ internal sealed record LoadedUnit(string Name, string? Dataset, ObjectTable Tabl
 /// </summary>
 internal static class IndexFileUnit
 {
-    private const ushort ChildrenLeftOutFlag = 1, DefinitionsLeftOutFlag = 2, DetailedFlag = 4, FailedPartFlag = 8, CaseKnownFlag = 16, CaseSensitiveFlag = 32, DottedIFlag = 64,
+    internal const ushort ChildrenLeftOutFlag = 1, DefinitionsLeftOutFlag = 2, DetailedFlag = 4, FailedPartFlag = 8, CaseKnownFlag = 16, CaseSensitiveFlag = 32, DottedIFlag = 64,
         FactsFlag = 128, DatasetFlag = 256, UnitFlags = 511;
-    private const byte EntryFlags = ObjectTable.SystemFlag | ObjectTable.CutFlag | ObjectTable.ChildFlag;
-    private const byte OwnUses = (byte)(TextUse.Name | TextUse.Definition), Uses5 = 31;
+    internal const byte EntryFlags = ObjectTable.SystemFlag | ObjectTable.CutFlag | ObjectTable.ChildFlag;
+    internal const byte OwnUses = (byte)(TextUse.Name | TextUse.Definition), Uses5 = 31;
     /// <summary>What a read's charge may exceed its content's by: rows it charged and then left out (a child whose parent the
     /// login cannot see). Past as much again as the content, and this, a file's stated charge is not believed.</summary>
-    private const long ChargeSlack = 64 * 1024;
+    internal const long ChargeSlack = 64 * 1024;
     private const int Batch = 4096;
     private static readonly byte[] Zeros = new byte[Batch];
 
@@ -102,14 +102,14 @@ internal static class IndexFileUnit
     /// drops with them, and a BigQuery table's columns.</summary>
     public static bool DetailChild(string kind) => IndexTiers.DetailChild(kind);
 
-    private static IndexFileRefused Corrupt() => IndexFileContainer.Refused(IndexFileProblem.Corrupt);
-    private static IndexFileRefused Budget() => IndexFileContainer.Refused(IndexFileProblem.Budget);
+    internal static IndexFileRefused Corrupt() => IndexFileContainer.Refused(IndexFileProblem.Corrupt);
+    internal static IndexFileRefused Budget() => IndexFileContainer.Refused(IndexFileProblem.Budget);
 
     private static readonly ConcurrentDictionary<(string, string, string?), ObjectShapes.Shape> shapes = new();
 
     /// <summary>A loaded shape, shared by the units that name it. A file's shapes take no process-wide id (a hostile file could
     /// use them all up): the loaded table keeps its own array of them. The cache is bounded; past it a shape is the table's own.</summary>
-    private static ObjectShapes.Shape Shape(string kind, string folder, string? subtype)
+    internal static ObjectShapes.Shape Shape(string kind, string folder, string? subtype)
     {
         if (shapes.TryGetValue((kind, folder, subtype), out var held)) return held;
         var made = new ObjectShapes.Shape(kind, folder, subtype);
@@ -137,11 +137,11 @@ internal static class IndexFileUnit
         public int Form(int id) => (uint)id >= (uint)texts.Count ? ITextForms.None : texts[id] switch { null => ITextForms.None, string => ITextForms.String, _ => ITextForms.Long };
     }
 
-    private static int CountsFor(int entries) => (int)Math.Min(int.MaxValue, 2L * entries + 4096);
+    internal static int CountsFor(int entries) => (int)Math.Min(int.MaxValue, 2L * entries + 4096);
 
     /// <summary>The counts a unit states of its definitions are within what its entries could account for (a read counts a
     /// definition for a row it may then leave out, so not exactly), so that sums of them never overflow.</summary>
-    private static void CheckCounts(int modules, int cut, int leftOut, int entries)
+    internal static void CheckCounts(int modules, int cut, int leftOut, int entries)
     {
         var most = CountsFor(entries);
         if (modules < 0 || cut < 0 || leftOut < 0 || leftOut > cut || modules > most || cut > most) throw Corrupt();
@@ -223,7 +223,7 @@ internal static class IndexFileUnit
     /// <see cref="CheckDetails"/> have passed), in the order a read names them: each Names entry's name and schema, its facts'
     /// texts, its definition and its type, then the same of each of its detail children in turn (a BigQuery read names a table's
     /// columns right after the table, where the table holds them after every Names entry); then the types no entry is typed by.</summary>
-    private static byte[] Uses(ReadOnlySpan<ObjectEntry> entries, bool[] detailShape, ObjectDetails.Parts? details, int texts, BigQueryFactSlot[] facts)
+    internal static byte[] Uses(ReadOnlySpan<ObjectEntry> entries, bool[] detailShape, ObjectDetails.Parts? details, int texts, BigQueryFactSlot[] facts)
     {
         var uses = new byte[texts];
         void Name(int id, bool detail)
@@ -281,23 +281,23 @@ internal static class IndexFileUnit
         && (use != 0 || !dataset);
 
     /// <summary>Whether a text of this use is one something is named by, and so no longer than a name may be.</summary>
-    private static bool IsName(byte use) => (use & (byte)(TextUse.Name | TextUse.ChildName)) != 0;
+    internal static bool IsName(byte use) => (use & (byte)(TextUse.Name | TextUse.ChildName)) != 0;
 
     /// <summary>What a read sets together: details carried from another generation, or whose text was left out for memory, are
     /// an object's whose details were read and are not whole; and a read without definitions leaves no text out for memory.</summary>
     /// A slot that is not an object's holds nothing (<see cref="BigQueryFactSlot.Empty"/>).
-    private static bool FactFits(in BigQueryFactSlot fact, bool definitionsLeftOut) =>
+    internal static bool FactFits(in BigQueryFactSlot fact, bool definitionsLeftOut) =>
         !fact.Has(BigQueryFactFlags.Present) ? fact.Equals(BigQueryFactSlot.Empty)
         : fact.Rows >= -1 && fact.Bytes >= -1 && fact.Listed >= -1 && fact.Partitioning >= -1 && fact.Clustering >= -1 && fact.Signature >= -1
             && (!(fact.Has(BigQueryFactFlags.Stale) || fact.Has(BigQueryFactFlags.TextLeftOut))
                 || fact.Has(BigQueryFactFlags.Detailed) && !fact.Has(BigQueryFactFlags.Whole) && !(fact.Has(BigQueryFactFlags.TextLeftOut) && definitionsLeftOut));
     /// <summary>Whether a description may be held at <paramref name="at"/>: a detail child's (a column's), or an object's (a
     /// table's, held with its columns in the Children tier).</summary>
-    private static bool Describable(in ObjectEntry entry, int at, bool[] detailShape, ReadOnlySpan<BigQueryFactSlot> facts) =>
+    internal static bool Describable(in ObjectEntry entry, int at, bool[] detailShape, ReadOnlySpan<BigQueryFactSlot> facts) =>
         (entry.Flags & ObjectTable.ChildFlag) != 0 ? detailShape[entry.Shape] : at < facts.Length && facts[at].Has(BigQueryFactFlags.Present);
 
-    private static long ShardBytesOf(Varia.Backend.BigQueryShardsDto group) => BigQueryFacts.ShardBytes + StringBytes(group.Prefix) + StringBytes(group.First) + StringBytes(group.Last);
-    private static long DescriptionBytesOf(string description) => BigQueryFacts.DescriptionBytes + IndexMemory.StringBytes(description.Length);
+    internal static long ShardBytesOf(Varia.Backend.BigQueryShardsDto group) => BigQueryFacts.ShardBytes + StringBytes(group.Prefix) + StringBytes(group.First) + StringBytes(group.Last);
+    internal static long DescriptionBytesOf(string description) => BigQueryFacts.DescriptionBytes + IndexMemory.StringBytes(description.Length);
     private static long StringBytes(string? value) => value is null ? 0 : IndexMemory.StringBytes(value.Length);
 
     // ---- Writing ----
@@ -592,9 +592,9 @@ internal static class IndexFileUnit
     }
 
     /// <summary>A date with its kind, which <see cref="DateTime"/>'s own binary form would turn to local time.</summary>
-    private static long Pack(DateTime value) => value.Ticks | (long)value.Kind << 62;
+    internal static long Pack(DateTime value) => value.Ticks | (long)value.Kind << 62;
 
-    private static DateTime Unpack(long value)
+    internal static DateTime Unpack(long value)
     {
         var (ticks, kind) = (value & (1L << 62) - 1, (int)(value >>> 62));
         if (ticks > DateTime.MaxValue.Ticks || kind > (int)DateTimeKind.Local) throw Corrupt();
@@ -795,7 +795,7 @@ internal static class IndexFileUnit
 
     /// <summary>Which of a file's entries a load without children keeps, and where: a bit for each, so the load never holds
     /// the entries it reads past. A second bit remembers which of those had a definition cut at its limit.</summary>
-    private sealed class Places(int count)
+    internal sealed class Places(int count)
     {
         private readonly ulong[] kept = new ulong[(count + 63) / 64];
         private readonly ulong[] cut = new ulong[(count + 63) / 64];

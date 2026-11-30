@@ -83,12 +83,12 @@ export const objectExplorerSettings = [
     key: 'objectExplorer.search.diskLimitMiB', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Saved index disk limit',
     type: 'integer', min: objectSearchLimits.store.diskMiB.min, max: objectSearchLimits.store.diskMiB.max, default: objectSearchLimits.store.diskMiB.default, unit: 'MiB', varia: true,
     enabledBy: 'objectExplorer.search.saveIndex', keywords: ['search', 'index', 'save', 'disk', 'limit', 'space', 'cache'],
-    description: 'The most disk space the saved Search Objects indexes take. Past it, the indexes used least recently are deleted first; one not used for 30 days is deleted whatever the space. Lowering the limit deletes down to it at once.'
+    description: 'The most disk space the saved Search Objects indexes take. A part that would take it past the limit is not saved: it stays in memory, its earlier saved copy is deleted (so a restart reads it from the server again), and a later build saves it once there is room. Lowering the limit deletes nothing already saved; Clear Saved Search Indexes frees the space.'
   },
   {
     key: 'objectExplorer.search.saveUnencrypted', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Save index unencrypted when there is no key store', type: 'boolean', default: false, varia: true,
     enabledBy: 'objectExplorer.search.saveIndex', keywords: ['search', 'index', 'save', 'unencrypted', 'plaintext', 'keyring', 'keychain', 'linux'],
-    description: 'Only matters on a system with no key store to hold the index’s key (for example Linux without GNOME Keyring or KWallet), where nothing is saved by default. True saves the index there unencrypted: the names of your servers’ objects and the text of their procedures, functions and views are then readable by any program or person that can read your files. Passwords and connection details are never part of the index. False deletes an index saved that way.'
+    description: 'Only matters on a system with no key store to hold the index’s key (for example Linux without GNOME Keyring or KWallet), where nothing is saved by default. True saves the index there unencrypted: the names of your servers’ objects and the text of their procedures, functions and views are then readable by any program or person that can read your files. Passwords and connection details are never part of the index. False deletes an index saved that way. While it is True, an encrypted index found when the key store does not answer is deleted and saved again unencrypted, so a key store that answers only on some launches means a rebuild at each change; while it is False, that encrypted index is kept for when the key store is back.'
   },
   {
     key: 'objectExplorer.search.bigQueryAccessibleProjects', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Index all accessible BigQuery projects', type: 'boolean', default: true, varia: true,

@@ -258,8 +258,8 @@ Each unit's table (`ObjectTable`) is laid out by the tiers the saved index will 
   was read in, and an owner is always a Names entry.
 - The texts are in three ranges: those a Names entry or fact names, then those only Children names, then those only
   Definitions names. A text both lower tiers name, and no name does, is held once in each lower range, each slot with its
-  own pool reference and a charged slot of its own (the pool holds the string once). A table loaded from a saved file keeps its entries laid
-  out but its texts in the file's order (`TextsTiered`).
+  own pool reference and a charged slot of its own (the pool holds the string once). A table loaded from the saved index has
+  its texts in their tiers' ranges too, as a fresh read does (`TextsTiered`).
 - **BigQuery's facts** are one 64-byte slot per Names entry (`BigQueryFactSlot`, nothing the collector follows): created,
   rows, bytes and listed (-1 for none), one flags byte (detailed, whole, columns cut, stale, text left out, unconfirmed,
   put back), a details digest, the last detail fetch, and partitioning, clustering and a routine's signature as ids
@@ -275,6 +275,12 @@ Each unit's table (`ObjectTable`) is laid out by the tiers the saved index will 
   225 bytes on fake BigQuery projects with every name distinct; a date-sharded group adds its prefix and first and last
   shard names (about 490 bytes an object where every table is one). Half of the default 512 MiB limit holds about 1.5M
   SQL Server objects, 1.2M BigQuery objects, or 0.55M date-sharded groups.
+- The store's page size is 16 KiB, measured by `--index-page-size-bench` on Windows with Defender (a 1.67 GiB store of
+  1 MiB sealed blocks with one scope's 125 MiB of child names spread through it): 238 MiB/s written, the child-name
+  scan in 65 to 69 ms, whole-unit block reads at 1.5 GiB/s, and about 240 KiB of WAL for a 500-row `unit_use` batch.
+  4 KiB writes 30% and reads 30% slower; 32 KiB gains 3 to 7%.
+- What one large database read whole charges, measured by `--index-allowance-bench`: the 300,000-object bench
+  database with all 230,001 definitions charges at most 171.7 MiB at the default 512 MiB limit.
 
 ### Limits
 
@@ -307,17 +313,23 @@ index](#reloading-a-bigquery-index)); a SQL Server connection reads a saved data
 server says it is unchanged, or reads again only what changed ([Reloading a SQL Server
 index](#reloading-a-sql-server-index)).
 
-- **What a file is.** One unit of an index: a SQL Server database's read, a server's own objects, SQL Server Agent's
-  objects, a BigQuery dataset's read, or a shared set of system objects. Each is a file of its own
-  (`<32 hex>-<32 hex>.vidx`) in the `SearchIndex` folder of the Varia profile (the user-data directory), written to a
-  temporary file and renamed into place, so a crash or a stop leaves the earlier file or none. The whole index is
-  saved, definitions included, compressed.
-- **Encryption.** Files are AES-256-GCM under a 32-byte key that Varia makes on first use and keeps only in the operating
+- **What is saved.** Units of an index: a SQL Server database's read, a server's own objects, SQL Server Agent's
+  objects, a BigQuery dataset's read, or a shared set of system objects. Every unit is a row of one SQLite database,
+  `index-<n>.db` in the `SearchIndex` folder of the Varia profile (the user-data directory), with its sections (names,
+  the listing, children, definitions) in sealed blocks beside it. A save writes the unit's blocks under a new generation
+  and then makes it current in one statement, so a crash or a stop leaves the earlier generation or none; what a crash
+  leaves of an unfinished one is deleted when the store next opens. The whole index is saved, definitions included,
+  compressed. One backend writes the store at a time, under `SearchIndex/store.lock`.
+- **Platforms.** The store's SQLite engine ships with Varia. On Linux it needs glibc 2.34 or later: on older systems
+  (RHEL and AlmaLinux 8, Debian 11, Ubuntu 20.04) the engine does not load, nothing is saved, and the Memory panel's
+  Saved on disk line says so (Where it shows, below).
+- **Encryption.** Every block and every unit's header is AES-256-GCM under keys derived from a 32-byte key that Varia makes on first use and keeps only in the operating
   system's key store form: the key's ciphertext (DPAPI on Windows, the Keychain on macOS, the Secret Service or KWallet
   on Linux) in `search-index-key.json` beside the saved passwords. Only the main process reads it and hands it to the
-  backend in memory; the window never sees the key or the folder. If the key store is reset so the ciphertext no longer
-  opens, or the file no longer parses, that file is set aside, a new key is made, and the files written under the old key
-  are deleted by the sweep. The index line and the Memory panel then say, for the rest of the run, that the saved indexes
+  backend in memory; the window never sees the key or the folder. Each unit's every save takes a new random salt, and a
+  block's position (its unit, generation, section and number) is bound into its seal, so no block can be moved or cut
+  short unnoticed. If the key store is reset so the ciphertext no longer opens, or the file no longer parses, that file
+  is set aside, a new key is made, and the store written under the old key is deleted and started afresh. The index line and the Memory panel then say, for the rest of the run, that the saved indexes
   were reset because their key could no longer be read: a key store that refused to decrypt for a while looks the same,
   since the system does not say why. When the key store no longer opened it, the file set aside
   (`search-index-key.json.invalid-<id>.json`, beside it) can be restored by hand while Varia is closed: delete the new
@@ -331,38 +343,43 @@ index](#reloading-a-sql-server-index)).
   `settings.json` could not be read. **Save index unencrypted when there is no key
   store** opts in to saving in clear text there: the names of your servers' objects and the text of their procedures,
   functions and views are then readable by any program or person that can read your files. Passwords, connection
-  strings and tokens are never part of an index. Turning the option off again, or a key store coming back, deletes the
-  unencrypted files.
-- **Whose file it is.** A file's name and the identity inside it are keyed hashes, never a server's, database's,
-  project's, dataset's, login's or principal's name, so the folder's listing says nothing about your servers.
+  strings and tokens are never part of an index. Unencrypted blocks carry a SHA-256 against damage only. Turning the
+  option off again, or a key store coming back, deletes the unencrypted store. With the option off, an encrypted store
+  found while there is no key store is kept, for when the key store is back. With it on, an encrypted store found then
+  is deleted and the index is saved again in clear text, so a key store that answers only on some launches means a
+  rebuild at each change.
+- **Whose unit it is.** A unit's row id and its scope are keyed hashes, never a server's, database's, project's,
+  dataset's, login's or principal's name, so the database's clear columns (how many units, their sizes, their block
+  counts, and when each was saved and used) say nothing about your servers.
   - SQL Server: the server as it names itself (`SERVERPROPERTY('ServerName')`) and the account that signed in (its
     SID, or an Entra account's tenant and object ids). Two connection profiles that reach one server as one login share
-    its files; another login, whose view of the catalog is its own, never does. A contained database user, and any
+    its saved units; another login, whose view of the catalog is its own, never does. A contained database user, and any
     connection to Azure SQL Database (where a connection sees the catalog from one database), also counts the database
     it opened. A connection whose server name or account the connect probe could not establish saves nothing.
-  - BigQuery: the verified principal alone. A dataset's file is shared by every connection of that principal,
+  - BigQuery: the verified principal alone. A dataset's saved unit is shared by every connection of that principal,
     whatever its billing project.
   - The shared system objects: their own fingerprint (version, edition, and what the login sees of them).
   - Two servers that report the same name and are signed in to with the same SID (`sa` on two containers with one host
-    name, say) count as one: each one's build overwrites the other's files.
+    name, say) count as one: each one's build overwrites the other's saved units.
 - **What is saved, and what is not.**
 
   | Read | Saved |
   |---|---|
-  | A database, the server's objects or Agent's objects, read whole | Yes, replacing the unit's earlier file |
-  | A database kept without its children (`CHILDREN_LEFT_OUT`), or read with definitions off | Yes; the file's header says what it lacks, so it is never taken for a whole read |
+  | A database, the server's objects or Agent's objects, read whole | Yes, replacing the unit's earlier save |
+  | A database kept without its children (`CHILDREN_LEFT_OUT`), or read with definitions off | Yes; the unit's header says what it lacks, so it is never taken for a whole read |
   | A read with definitions left out for memory | Yes, with the count of what was left out |
-  | A read that failed part way (kept because nothing was held before) | No; an earlier file of the unit stays as it is |
-  | A database skipped (`TOO_LARGE`, `TIMEOUT`, an error) | Nothing new; an earlier file stays |
-  | A database the server no longer lists, while its index holds it | Its file is deleted (one not held this session goes by the sweep's age and limit rules) |
-  | A BigQuery dataset after its names are listed (pass 1) | Yes; the file says how many objects' details are still to read |
+  | A read that failed part way (kept because nothing was held before) | No; an earlier save of the unit stays as it is |
+  | A database skipped (`TOO_LARGE`, `TIMEOUT`, an error) | Nothing new; an earlier save stays |
+  | A database the server no longer lists, while its index holds it | Its saved unit is deleted (one not held this session stays saved) |
+  | A BigQuery dataset after its names are listed (pass 1) | Yes; its header says how many objects' details are still to read |
   | The same dataset once its details are read (pass 2) | Yes, in its place; it counts details that failed or were left out for memory, and whether the listing was cut. Each object's own facts say whether its details are whole |
-  | A dataset DDL marked stale | Its file is deleted at once, and saved again by the build that reads it afterwards. A read begun before the DDL is not saved by any connection of the principal, whichever of them ran it and whether or not it indexes the project; DDL that may have touched any dataset of a project does the same for all of them |
-  | A dataset its project no longer lists | Its file is deleted, whether the index holds it or its file was not loaded |
-  | A dataset a listing finds as its file was made, with nothing left to read | Nothing new; the file is marked used |
-  | A project that left what this connection indexes (no longer starred, or filtered) | Its files stay for the principal's other connections |
+  | A dataset DDL marked stale | Its saved unit is deleted at once, and saved again by the build that reads it afterwards. A read begun before the DDL is not saved by any connection of the principal, whichever of them ran it and whether or not it indexes the project; DDL that may have touched any dataset of a project does the same for all of them |
+  | A dataset its project no longer lists | Its saved unit is deleted, whether the index holds it or it was not loaded |
+  | A dataset a listing finds as it was saved, with nothing left to read | Nothing new; the unit is marked used |
+  | A project that left what this connection indexes (no longer starred, or filtered) | Its saved units stay for the principal's other connections |
 
-- **Saving never waits on anything else.** One background thread writes one file at a time at low priority. A unit read
+- **Saving never waits on anything else.** One writer thread writes the store, a unit's blocks in short batches at
+  low priority, so a search or a load never waits behind a large save. A unit read
   again while its save is queued is written once, as the newest read, and a newer read stops an older write of the same
   unit. A disconnect frees the index's memory at once: the write in progress finishes, and what was still queued is not
   written, since the queue never keeps alive what the index memory limit no longer counts (the next build saves it). A
@@ -372,27 +389,47 @@ index](#reloading-a-sql-server-index)).
   (a connection restored at startup may build before the app has told the backend where the saved index lives; saving
   turned on again; a new key) is saved then, without a rebuild.
 - **Bounds.** **Saved index disk limit** (`objectExplorer.search.diskLimitMiB`, 2,048 MiB by default, 64 to 262,144)
-  is the most the folder's index files take; past it the least recently used files are deleted first, and lowering the
-  limit deletes down to it at once. A file not used for 30 days (saved, or later loaded) is deleted whatever the space.
-- **The sweep** only deletes, when the store opens and again while it saves: temporary files a crash left (older than
-  an hour, so another Varia's save in progress is left alone), files unused for 30 days, files that do not open under
-  the current key or format version or whose content is not the unit their name says, then the least recently used
-  until the folder is under its limit. It touches only regular files directly in the `SearchIndex` folder that have
-  the store's own names: any other file there, a directory, a link, or an index file shorter than a file header is
-  neither opened nor deleted, and a file that cannot be deleted (another program holds it) is skipped. Two Varias sharing a
-  profile only ever replace whole files and delete, so neither damages the other's.
+  is the most the store's units take. A save that would pass it is refused: its unit stays whole in memory, the copy
+  saved before it is deleted (a restart reads that unit from the server again), and a later build saves it once there
+  is room. Lowering the limit deletes nothing already saved. A unit whose names alone would take more than half the
+  largest **Index memory limit** (`objectExplorer.search.memoryLimitMiB` at 16,384 MiB, so 8 GiB) is never saved.
+- **Files in the folder.** Only `index-<n>.db` with its `-wal`, `-shm` and `-journal`, `store.lock`, and
+  `damaged-index.db` (below) with its `-wal`, `-shm` and `-journal` are the store's. The store itself makes one `-journal`:
+  an empty `index-<n+1>.db-journal` when a store file it deletes stays (another program holds it), so the next open starts
+  above it. Each is checked to be a regular file, never a link, before it is opened or deleted, and nothing else
+  in the folder is touched, except development builds' files: their `.vidx` units, the `.vidx.<hex>.tmp` files their
+  saves wrote first, and the `RF<hex>.TMP` files those saves could leave, each a regular file, are deleted once, when the
+  store first opens in a session. The store opens the highest `n`.
+- **Two Varias on one profile.** Only one backend holds the store. Another (a second Varia, or a restarted backend
+  while its predecessor still closes) waits up to 15 seconds and otherwise runs without saving, trying again every 30
+  seconds; the Memory panel's Saved on disk line says the saved index is paused meanwhile. A build or reload that
+  starts while it waits waits too (within its own budget), so it loads what was saved rather than reading it again.
+- **Damage.** A store file that fails its checks at open, or that the database engine reports as damaged while it is
+  used, is moved aside as `damaged-index.db` (replacing an earlier one) and a new store is made; the indexes in memory
+  stay and are saved again. A block that fails authentication while it is read drops only its unit's saved copy, which
+  that unit's next build saves again. A second damaged file in one session leaves saving off until Varia restarts:
+  neither a Clear nor a change in Options turns it back on, and Varia keeps the folder's lock until it exits. So does a
+  write the store must not lose that still fails after a few tries (a number reservation, a BigQuery DDL mark's hint), and a
+  Clear, a key reset or a change between encrypted and unencrypted whose old file can't be closed within a second. A Clear,
+  a key reset, a change between encrypted and unencrypted and turning saving off each delete `damaged-index.db` too.
 - **Turning it off.** **Save index between sessions** (`objectExplorer.search.saveIndex`, on by default) off stops
-  saving and deletes every saved index. All three settings apply at once, without a restart.
-- **Clear Saved Search Indexes** (the command palette) deletes every saved file and reports how many. The indexes in
-  memory stay, and their next builds save again. Before the backend has been told where the saved index lives (Varia is
-  waiting for its settings or for the key store), it says so and deletes nothing.
+  saving and deletes the store file, and any store files left behind are deleted again at the next start and when Varia
+  exits. All three settings apply at once, without a restart.
+- **Clear Saved Search Indexes** (the command palette) deletes the store file (rather than its rows, so freed pages keep
+  nothing) and starts an empty one under the next number, reporting how many units it held. The indexes in memory stay,
+  and their next builds save again. A file another program holds open (a scanner, a backup tool) is deleted once it is let go
+  (tried again about once a minute) or at the next open; the new store is made anyway. Before the backend has been told where the saved index lives (Varia is
+  waiting for its settings or for the key store), or while another Varia holds the store, it says so and deletes nothing.
+  A key reset and a change between encrypted and unencrypted start the store over the same way.
 - **Deletions while nothing is saved.** A database the server stops listing, or BigQuery DDL, while the store does not
-  save (just after start, while the key store has not answered, without a key store) is remembered, and its file
+  save (just after start, while the key store has not answered, without a key store) is remembered, and its unit
   deleted once the store saves again in that session.
-- **Where it shows.** The Memory panel's Search Indexer row has a **Saved on disk** line: the files and their size
-  against the limit, and Encrypted, Not encrypted (your choice in Options), Off in Options, Off: this system has no key
-  store, or Unavailable when the folder cannot be used ([status-bar-memory.md](status-bar-memory.md)), and below it that
-  the saved indexes were reset when a new key was made this run (Encryption, above).
+- **Where it shows.** The Memory panel's Search Indexer row has a **Saved on disk** line: the saved units and their
+  size against the limit, and Encrypted, Not encrypted (your choice in Options), Off in Options, Off: this system has no
+  key store, Unavailable when the folder cannot be used, Paused while another process uses it, Off until restart
+  after a second damaged file, a write that kept failing or an old file that could not be closed (Damage, above), or Off when the database engine did not load (Platforms, above)
+  ([status-bar-memory.md](status-bar-memory.md)), and below it that the saved indexes were reset when a new key was made
+  this run (Encryption, above).
 
 ### Reloading a BigQuery index
 
@@ -402,28 +439,28 @@ makes any call, and its listings then check it:
 
 - **Searchable at once.** The saved datasets of the billing project, then of the starred projects, then (with all
   accessible projects indexed) of every other project are loaded one by one and searchable as each lands, before the
-  first listing. Discovery then drops the projects it no longer finds, as it drops ones read this session (their files
-  stay). While the build checks them, the index line, in the Search Objects tab and in Object Explorer's band, ends with
+  first listing. Discovery then drops the projects it no longer finds, as it drops ones read this session (their saved
+  units stay). While the build checks them, the index line, in the Search Objects tab and in Object Explorer's band, ends with
   "Index saved 2 h ago, checking." (the oldest dataset loaded that no listing has checked yet). A build that ends
   without checking some of them (a project whose listing failed) says "saved 2 h ago, not checked", and the line stays
   in view.
 - **What a listing costs.** Each dataset is listed again (`tables.list`, `routines.list`, `models.list`), as every build
   lists it. Only an object that is new, created again (its creation time changed), or a routine or model whose last
-  change moved, has its details read; the rest keep the details the file held. A dataset whose file says details were
+  change moved, has its details read; the rest keep the details the saved unit held. A dataset whose saved unit says details were
   still to read, failed or were left out for memory reads those objects' details alone. A listing that finds the dataset
-  as its file was made (the same objects, creation times and changes, and nothing left to read) leaves the loaded read
-  as it is and only marks the file used, so an unchanged dataset is never written again; a changed one is saved in its
-  place. A dataset its project no longer lists has its file deleted, loaded or not.
+  as its unit was saved (the same objects, creation times and changes, and nothing left to read) leaves the loaded read
+  as it is and only marks the unit used, so an unchanged dataset is never written again; a changed one is saved in its
+  place. A dataset its project no longer lists has its saved unit deleted, loaded or not.
 - **Memory.** A loaded dataset is charged as a read of it is, under BigQuery's part of the index's memory (its
   [floors](#memory)); one that does not fit whole is loaded with its names only, and one that does not fit even so stays
   on disk and is read as if nothing were saved. Once a discovered project's dataset does not fit, no other discovered one
   is loaded, as the names pass stops reading new discovered datasets.
-- **Stale marks win.** A dataset DDL from any of the principal's connections marked stale is never loaded: its file is
-  being deleted, and the build reads it whole. Nor is one whose newer save or deletion is still queued. A held dataset
+- **Stale marks win.** A dataset DDL from any of the principal's connections marked stale is never loaded: its saved unit
+  is replaced by a mark, and the build reads it whole. Nor is one whose newer save or deletion is still queued. A held dataset
   (loaded or read) that DDL from any of the principal's connections marks stale afterwards is read whole by its next
   listing.
-- **Failures are values.** A file that does not open (damaged, another key, another version's format), or does not load
-  (memory), is counted and its dataset read from BigQuery as if nothing were saved; the build never fails for a file.
+- **Failures are values.** A saved unit that does not open (damaged, another key, another version's format), or does not
+  load (memory), is counted and its dataset read from BigQuery as if nothing were saved; the build never fails for one.
 - **In-place changes.** A change that keeps an object's creation time, such as `ALTER TABLE ... ADD COLUMN` run outside
   Varia or a view's text patched in place, is not seen by a listing. It is seen when the object's details are read
   anyway or by the background re-read ([Freshness](#freshness)), or at once with Object Explorer's Refresh. DDL run from
@@ -446,7 +483,7 @@ database's catalog can run:
   `public`, its Windows and Entra groups and every nested role), what is granted or denied to them, its effective
   database permissions, and its effective server permissions where the server's own objects are read in master (not for
   a contained database user or on Azure SQL Database). Another database under the same name (dropped and created again,
-  restored over it, or its containment changed) is read whole, as is a file saved with another **Index module
+  restored over it, or its containment changed) is read whole, as is a unit saved with another **Index module
   definitions** or children setting, or one with no fingerprint this version reads. Permissions that changed read the
   database whole too, on sessions that sign in again. The fingerprint reads committed catalog rows (it waits on DDL still
   open). It counts only what the login may see, so DDL on objects hidden from it re-reads nothing; a login that reads
@@ -461,21 +498,21 @@ database's catalog can run:
   that another session ran in a transaction while the database was read, on objects, columns, indexes, parameters, keys,
   plan guides or definitions, and rolled back before the check, is not saved as verified. A module's definition under such DDL is locked against the read, which waits and then reads the database
   whole; tables, columns and indexes are not locked, so the check is what keeps their uncommitted rows out.
-- **Unchanged.** A database whose fingerprint matches is held from its file as it was saved. Nothing else is read from
-  it, and its file is not written again, only marked used. One saved with definitions left out for memory is read whole
+- **Unchanged.** A database whose fingerprint matches is held from its saved unit as it was saved. Nothing else is read from
+  it, and its unit is not written again, only marked used. One saved with definitions left out for memory is read whole
   instead once there is room for them.
 - **Changed.** Otherwise the build lists the database's objects (each id, parent, last change and the same 8-byte hash
-  the fingerprint sums) and compares them with the list saved beside the file. Only new and changed objects, a changed
+  the fingerprint sums) and compares them with the list saved with the unit. Only new and changed objects, a changed
   child's parent, the tables whose foreign keys reference a table read again, the history table of a current table read
-  again, and their children and definitions are read again; dropped ones are dropped, and the rest keep what the file
-  held. The file is then saved in place. A database is read whole instead when the objects to read again (the changed
+  again, and their children and definitions are read again; dropped ones are dropped, and the rest keep what the unit
+  held. The unit is then saved in place. A database is read whole instead when the objects to read again (the changed
   ones with their children) number more than 20,000, or more than 256 and more than a quarter of its objects; when its
-  file left definitions or children out for memory; or when its compatibility level is below 130 (the selective read
+  saved unit left definitions or children out for memory; or when its compatibility level is below 130 (the selective read
   needs `OPENJSON`), or when it has more objects than a listing holds (about 1.2 million). Table types are always read
   again whole.
 - **Failures are values.** A fingerprint, listing or selective read that fails, is denied or takes too long (15 seconds
-  for the fingerprint, a third of the database's read budget for the listing and selective read) reads the database whole as if nothing were saved; a file that does not open or does not load is
-  read whole too. Each is counted, and the build never fails for one.
+  for the fingerprint, a third of the database's read budget for the listing and selective read) reads the database whole as if nothing were saved; a saved unit that does not open or does not load
+  is read whole too. Each is counted, and the build never fails for one.
 - **When.** At a connection's first build of a database, while the index holds nothing for it. A database already held
   (read or loaded this session) is checked the same way, from the read held in memory, when DDL marks it or a search
   finds it due ([Freshness](#freshness)). The server's own objects and SQL Server Agent's jobs are each one cheap read,
@@ -499,10 +536,9 @@ database's catalog can run:
 
 | Limit | Value |
 |---|---|
-| Disk space (past it, least recently used files go first) | 2,048 MiB by default, 64 to 262,144 MiB (`objectExplorer.search.diskLimitMiB`) |
-| Days an unused file is kept | 30 |
-| Age at which a leftover temporary file is deleted | 1 hour |
-| One file | 4 GiB |
+| Disk space (a save that would pass it is refused) | 2,048 MiB by default, 64 to 262,144 MiB (`objectExplorer.search.diskLimitMiB`) |
+| One unit's names (a save past it is refused) | 8 GiB, half the largest index memory limit |
+| One block | about 256 KiB of names, at most 4 MiB of anything else |
 
 ### Cost of the checks
 

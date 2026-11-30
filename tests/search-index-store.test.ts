@@ -459,6 +459,20 @@ describe('the saved index\'s inputs and what the renderer may see', () => {
     expect(accepts({ mode: 'clearText', folder: folderPath, limitMiB: 2048, key: namesKey.toString('base64'), keyReset: true })).toBe(false)
     expect(accepts({ mode: 'disabled', folder: folderPath, limitMiB: 2048, keyReset: true })).toBe(false)
   })
+  it('types configure\'s mode as the schema\'s modes, never a state only the store reports', () => {
+    // The typecheck holds the type to the four modes: a status-only mode does not compile as a configure mode.
+    // @ts-expect-error heldElsewhere is a state the store reports
+    const heldElsewhere: Configure['mode'] = 'heldElsewhere'
+    // @ts-expect-error damaged is a state the store reports
+    const damaged: Configure['mode'] = 'damaged'
+    // @ts-expect-error noEngine is a state the store reports
+    const noEngine: Configure['mode'] = 'noEngine'
+    // @ts-expect-error unavailable is a state the store reports
+    const unavailable: Configure['mode'] = 'unavailable'
+    for (const mode of [heldElsewhere, damaged, noEngine, unavailable]) expect(indexStoreConfigureSchema.safeParse({ mode, folder: folderPath, limitMiB: 2048 }).success, mode).toBe(false)
+    const modes: Configure['mode'][] = ['encrypted', 'clearText', 'disabled', 'noKeyStore']
+    expect(indexStoreConfigureSchema.shape.mode.options).toEqual(modes)
+  })
   it('mirrors the backend\'s bounds (IndexStoreLimits)', () => {
     const limits = readFileSync(join('backend', 'Varia.Backend', 'Search', 'IndexStoreNames.cs'), 'utf8')
     const { diskMiB, unusedDays, folder, folderChars, keyChars } = objectSearchLimits.store
@@ -516,7 +530,7 @@ describe('the saved index\'s inputs and what the renderer may see', () => {
     const parsed = memoryEventSchema.parse(event)
     expect(memoryReport(parsed, 3)).toEqual({ feature: 'index', report: { usedBytes: 1, globalBytes: 512 * 1048576, seq: 1, generation: 3, store } })
     expect(memoryReport(memoryEventSchema.parse({ ...event, store: undefined }), 3).report).not.toHaveProperty('store')
-    for (const mode of ['encrypted', 'clearText', 'disabled', 'noKeyStore', 'unavailable']) expect(indexStoreStatusSchema.safeParse({ ...store, mode }).success).toBe(true)
+    for (const mode of ['encrypted', 'clearText', 'disabled', 'noKeyStore', 'unavailable', 'heldElsewhere', 'damaged', 'noEngine']) expect(indexStoreStatusSchema.safeParse({ ...store, mode }).success).toBe(true)
     expect(indexStoreStatusSchema.safeParse({ ...store, keyReset: true }).success).toBe(true)
     for (const keyReset of [false, 'yes']) expect(indexStoreStatusSchema.safeParse({ ...store, keyReset }).success).toBe(false)
     for (const extra of [{ folder: folderPath }, { key: valid.key }, { path: 'x' }, { name: 'Sales' }]) {

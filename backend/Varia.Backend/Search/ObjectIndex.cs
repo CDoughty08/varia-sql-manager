@@ -157,12 +157,25 @@ internal sealed class DatabaseIndex(string database, ObjectTable table, long byt
     /// the listing kept as <see cref="Extra"/> gives it back then (<see cref="ConnectionIndex"/>'s puts), whichever path holds it.</summary>
     internal long ListingCharge { get; set; }
     /// <summary>Whether holding the read queues its save. False (set before it is held) for a read its builder knows no file
-    /// may stand for, and for one the store loaded, whose file it already is.</summary>
+    /// may stand for, and for one the store loaded, whose file it already is (until a new file replaces it: announced, it is saved).</summary>
     public bool SaveWhenHeld { get; set; } = true;
     /// <summary>A BigQuery dataset's: the store's stale count as its read began (<see cref="IndexStore.StaleSeq"/>). DDL that
     /// marks the dataset stale after it, from any connection of the principal, keeps the read from being saved. MaxValue: not
     /// checked.</summary>
     public long StaleSeen { get; set; } = long.MaxValue;
+    /// <summary>A SQL Server read's number as it began (<see cref="IndexStore.ReadNumber"/>): the store's coordinator compares
+    /// saves by it, the higher wins. 0: taken before the store was configured (or never numbered).</summary>
+    public long Number { get; set; }
+    /// <summary>The slot version of the saved copy this read was built on (a pass 2 on its pass 1, a merge on a loaded copy); -1: none.</summary>
+    public int BuiltOnVersion { get; set; } = -1;
+    /// <summary>The store slot's version this copy is (set when the store saves or loads it); -1: no saved copy.</summary>
+    public int Version { get => VersionCell.Value; set => VersionCell.Value = value; }
+    /// <summary><see cref="Version"/>'s cell, which a read built on this one shares as <see cref="BuiltOn"/>: the version is set
+    /// on the store's writer once this read's save is accepted, which may be after the read built on it was made.</summary>
+    public SavedVersion VersionCell { get; } = new();
+    /// <summary>The cell of the read this one was built on (a BigQuery pass 2 on its pass 1, a merge on the held copy): read when
+    /// the store writes this read's save, so it sees the version its base was saved as by then. Null: <see cref="BuiltOnVersion"/>.</summary>
+    public SavedVersion? BuiltOn { get; set; }
 
     /// <summary>What its lookup arrays (<see cref="TableLookup"/>) hold of the budget: 0 until the first lookup builds them.</summary>
     public long LookupBytes { get { lock (gate) return lookupBytes; } }
@@ -564,10 +577,11 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         lock (gate)
         {
             if (Disposed || Sink is not { } sink) return;
+            // Announced, not held: a read the store loaded is saved too, since its file may be the one just replaced.
             foreach (var value in databases.Values)
-                if (current(value)) sink.Held(value);
-            if (server is not null) sink.Held(IndexUnitKind.Server, server);
-            if (agent is not null) sink.Held(IndexUnitKind.Agent, agent);
+                if (current(value)) sink.Announced(value);
+            if (server is not null) sink.Announced(IndexUnitKind.Server, server);
+            if (agent is not null) sink.Announced(IndexUnitKind.Agent, agent);
             if (resource is not null) sink.HeldResource(resource);
         }
     }
@@ -1076,4 +1090,11 @@ internal static class IndexSearch
         var highlightEnd = Math.Clamp(index + shown, highlightStart, to);
         return new(line, index - start + 1, preview, [highlightStart - from, highlightEnd - highlightStart], from > start, to < end, count, cut);
     }
+}
+
+/// <summary>A read's saved slot version, shared with the reads built on it (<see cref="DatabaseIndex.BuiltOn"/>); -1: none.</summary>
+internal sealed class SavedVersion
+{
+    private int value = -1;
+    public int Value { get => Volatile.Read(ref value); set => Volatile.Write(ref this.value, value); }
 }

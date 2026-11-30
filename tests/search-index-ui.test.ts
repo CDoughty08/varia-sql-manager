@@ -18,10 +18,10 @@ describe('Clear Saved Search Indexes', () => {
   })
   it('says how much went, that there was nothing, and what could not be deleted', () => {
     const MB = 1048576
-    expect(savedIndexesCleared({ files: 1204, bytes: 312 * MB, kept: 0 })).toBe('Saved search indexes cleared: 1,204 files, 312 MB.')
-    expect(savedIndexesCleared({ files: 1, bytes: 10, kept: 0 })).toBe('Saved search indexes cleared: 1 file, <1 MB.')
+    expect(savedIndexesCleared({ files: 1204, bytes: 312 * MB, kept: 0 })).toBe('Saved search indexes cleared: 1,204 units, 312 MB.')
+    expect(savedIndexesCleared({ files: 1, bytes: 10, kept: 0 })).toBe('Saved search indexes cleared: 1 unit, <1 MB.')
     expect(savedIndexesCleared({ files: 0, bytes: 0, kept: 0 })).toBe('There were no saved search indexes to clear.')
-    expect(savedIndexesCleared({ files: 3, bytes: 4 * MB, kept: 1 })).toBe('Saved search indexes cleared: 3 files, 4 MB. 1 file could not be deleted.')
+    expect(savedIndexesCleared({ files: 3, bytes: 4 * MB, kept: 1 })).toBe('Saved search indexes cleared: 3 units, 4 MB. 1 file could not be deleted.')
     expect(savedIndexesCleared({ files: 0, bytes: 0, kept: 2 })).toBe('There were no saved search indexes to clear. 2 files could not be deleted.')
   })
   it('asks main to clear, says it is done in an info notification, a file left behind as a warning, and a failure as an error', async () => {
@@ -39,10 +39,10 @@ describe('Clear Saved Search Indexes', () => {
     const cleared = await run({ ok: true, value: { files: 2, bytes: 3 * 1048576, kept: 0 } satisfies IndexStoreCleared })
     expect(cleared.ran).toBe(true)
     expect(cleared.api.clearSavedSearchIndexes).toHaveBeenCalledWith()
-    expect(cleared.toasts).toMatchObject([{ severity: 'info', message: 'Saved search indexes cleared: 2 files, 3 MB.' }])
+    expect(cleared.toasts).toMatchObject([{ severity: 'info', message: 'Saved search indexes cleared: 2 units, 3 MB.' }])
     expect(cleared.shown.error).toBeFalsy()
     const partly = await run({ ok: true, value: { files: 2, bytes: 3 * 1048576, kept: 1 } })
-    expect(partly.shown).toMatchObject({ error: 'Saved search indexes cleared: 2 files, 3 MB. 1 file could not be deleted.', kind: 'warning' })
+    expect(partly.shown).toMatchObject({ error: 'Saved search indexes cleared: 2 units, 3 MB. 1 file could not be deleted.', kind: 'warning' })
     expect(partly.toasts).toEqual([])
     const failed = await run({ ok: false, error: 'The SQL backend is restarting.' })
     expect(failed.ran).toBe(false)

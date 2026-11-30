@@ -56,6 +56,8 @@ internal sealed partial class ObjectSearchService
     /// <summary>A check's hook: called with a database and what its check did (kept, reread, whole, permissions or failed;
     /// <see cref="SqlChecks"/> counts permissions as whole).</summary>
     internal Action<string, string>? CheckOutcome { get; set; }
+    /// <summary>A check's hook: awaited with the database's name once a check's selective re-read has read its listing.</summary>
+    internal Func<string, Task>? AfterListing { get; set; }
 
     /// <summary>
     /// DDL from one of Varia's query tabs, an object action or Table Designer ran in <paramref name="database"/> (null: on the server's
@@ -488,6 +490,9 @@ internal sealed partial class ObjectSearchService
         CancellationToken token, CancellationToken stop)
     {
         var saved = SqlSync.From(held.Sync.Span)!.Value;
+        // A selective re-read carries its fingerprint check's number, taken before anything is read, and is built on the held
+        // copy's version: a save another connection makes meanwhile (D17) is newer than what this one listed, so it wins.
+        var number = Store.ReadNumber();
         SqlFingerprint? fingerprint;
         try { fingerprint = await FingerprintAsync(connection, database, render, state.InMaster, perDatabase, token); }
         catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException && !stop.IsCancellationRequested) { return "failed"; }
@@ -512,8 +517,9 @@ internal sealed partial class ObjectSearchService
         {
             var rows = await ListingAsync(connection, database, perDatabase, selective.Token);
             var plan = await WidenAsync(connection, database, render, perDatabase, SqlReloadPlan.Of(listing, rows), listing, held.Table, rows, selective.Token);
+            if (AfterListing is { } listed) await listed(database);
             if (!plan.Worth(rows.Count)) return "whole";
-            reader = new DatabaseReader(database, Limits, pool, held);
+            reader = new DatabaseReader(database, Limits, pool, held) { Number = number, BuiltOnVersion = held.Version };
             if (!reader.Seed(held, listing, plan.Keeps)) return "whole";
             await using var command = connection.CreateCommand();
             command.CommandTimeout = 0;

@@ -155,7 +155,9 @@ internal sealed partial class ObjectSearchService
     private async Task<Reloaded?> ReloadAsync(SqlConnection connection, State state, string database, SqlRender render, bool definitions, bool perDatabase, bool children,
         CancellationToken token, CancellationToken stop)
     {
-        if (state.Index.Sink?.Scope is not { } scope || Store.Find(scope, IndexUnitKind.Database, database) is not { } unit) return null;
+        // A restarted backend waits for its predecessor to let go of the store (at most the lock's 15 s, within the database's
+        // budget), so the reload finds what was saved rather than reading the database whole.
+        if (state.Index.Sink?.Scope is not { } scope || await Store.FindAsync(scope, IndexUnitKind.Database, database, token) is not { } unit) return null;
         if (SqlSync.From(unit.Sync) is not { } saved) return Count(ref reloadUnverifiable, database, "unverifiable");
         if (saved.Definitions != definitions || saved.Children != children) return Count(ref reloadMode, database, "mode");
         SqlFingerprint? fingerprint;
@@ -223,6 +225,8 @@ internal sealed partial class ObjectSearchService
         // The listing and selective read have a deadline of their own: past it the database is read whole, within its budget.
         using var selective = CancellationTokenSource.CreateLinkedTokenSource(token);
         selective.CancelAfter(SelectiveBudget ?? Limits.DatabaseBudget / 3);
+        // The reload's number as its listing begins; it builds on the loaded copy, whose slot version it carries.
+        var number = Store.ReadNumber();
         try
         {
             var rows = await ListingAsync(connection, database, perDatabase, selective.Token);
@@ -233,7 +237,7 @@ internal sealed partial class ObjectSearchService
                 return Count(ref reloadWhole, database, "whole");
             }
             // No credit from a read that was never held: its charge becomes the reader's own, which the copies below spend first.
-            reader = new DatabaseReader(database, Limits, pool);
+            reader = new DatabaseReader(database, Limits, pool) { Number = number, BuiltOnVersion = loaded.Version };
             reader.Adopt(loaded.Bytes - loaded.Credited);
             if (!reader.Seed(loaded, listing, plan.Keeps))
             {

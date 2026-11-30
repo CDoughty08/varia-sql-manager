@@ -81,6 +81,8 @@ internal sealed partial class ObjectSearchService
         // Marks made after this are DDL the listed files may predate.
         var since = Store.StaleSeq;
         var units = Store.List(scope, out var unreadable, token);
+        // Startup's names reservation: each unit's share goes back as its load begins, and what no load took goes at the end.
+        using var names = IndexStore.Holding(units);
         Interlocked.Add(ref savedRefused, unreadable);
         int Rank(string project) => project == billing ? 0 : starred.Contains(project) ? 1 : 2;
         var wanted = units.Where(unit => unit is { Kind: IndexUnitKind.Dataset, Dataset: { } dataset } && BqNames.IsProject(unit.Database) && BqNames.IsDataset(dataset)
@@ -126,8 +128,8 @@ internal sealed partial class ObjectSearchService
                         // As wave 2 stops reading new discovered datasets once one does not fit: the others would not either.
                         if (discovered) discoveredFull = true;
                         break;
-                    // Deleted since it was listed (DDL from another connection, a prune): gone, not unreadable.
-                    case IndexFileProblem.Io when Store.Find(scope, IndexUnitKind.Dataset, project, dataset) is null:
+                    // Deleted or saved again since it was listed (DDL, a prune, a newer read): gone, not unreadable.
+                    case IndexFileProblem.Io when !Store.Current(unit):
                         Interlocked.Increment(ref savedStale);
                         break;
                     default: Interlocked.Increment(ref savedRefused); break;
