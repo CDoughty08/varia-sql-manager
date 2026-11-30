@@ -26,6 +26,12 @@ if (args is [IndexPageSizeBench.Argument, ..])
     await IndexPageSizeBench.RunAsync(args);
     return;
 }
+// The saved index's disk cache sweep, vacuum and churn (docs/index-tiering-plan.md, T-1c), run by hand: measures only, no checks.
+if (args is [IndexCacheBench.Argument, ..])
+{
+    await IndexCacheBench.RunAsync(args);
+    return;
+}
 // What one large database read whole charges (docs/index-tiering-plan.md, D4), run by hand: measures only, no checks.
 if (args is [IndexAllowanceBench.Argument, var allowanceServer, var allowanceDatabase])
 {

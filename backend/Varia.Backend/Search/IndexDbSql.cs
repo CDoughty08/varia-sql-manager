@@ -24,6 +24,9 @@ internal static partial class IndexDbSql
     public const string ReadPageSize = "PRAGMA page_size";
     public const string ReadAutoVacuum = "PRAGMA auto_vacuum";
     public const string ReadPageCount = "PRAGMA page_count";
+    public const string ReadFreelistCount = "PRAGMA freelist_count";
+    /// <summary>Returns up to 128 freed pages (2 MiB at 16 KiB pages) per background step, so the writer lock is never held long.</summary>
+    public const string IncrementalVacuumStep = "PRAGMA incremental_vacuum(128)";
     public const string JournalWal = "PRAGMA journal_mode = WAL";
     public const string ReadJournalMode = "PRAGMA journal_mode";
     // D14: WAL with NORMAL never corrupts; a power loss loses at most the last commits, which are read again once.
@@ -279,8 +282,75 @@ internal static partial class IndexDbSql
             dropped_at = MAX(units.dropped_at, excluded.dropped_at)
         WHERE units.generation IS @replaced
         """;
+    /// <summary>A refused save begun before the store was configured (number 0): leaves a hint only where the unit has no row.</summary>
+    public const string HintFirst = """
+        INSERT INTO units (id, scope_hmac, generation, salt, header, stored_bytes, last_bytes, names_bytes, saved_at, too_large, names_too_large, listing_seq, applied, last_mark, dropped_at)
+        VALUES (@id, @scope, NULL, NULL, NULL, 0, @lastBytes, 0, @now, @tooLarge, @namesTooLarge, @listing, @applied, @mark, @droppedAt)
+        ON CONFLICT (id) DO NOTHING
+        """;
     /// <summary>A slot's <c>droppedAt</c> as it rises or clears (its own small writer item).</summary>
     public const string DroppedAt = "UPDATE units SET dropped_at = @droppedAt WHERE id = @id";
+
+    // ---- The sweep (D3) ----
+    /// <summary>Held units the sweep joins against (never SQL parameters, which thousands of datasets would push past SQLite's variable limit).</summary>
+    public const string CreateHeldTemp = "CREATE TEMP TABLE IF NOT EXISTS sweep_held (unit BLOB PRIMARY KEY NOT NULL) WITHOUT ROWID";
+    public const string ClearHeldTemp = "DELETE FROM temp.sweep_held";
+    public const string InsertHeldTemp = "INSERT OR IGNORE INTO temp.sweep_held (unit) VALUES (@unit)";
+    /// <summary>Sweep pass 1: units no connected source holds that are unused for 30 days (live rows and hint rows alike), by the
+    /// later of <c>used_at</c> and <c>saved_at</c>. Removed outright with their <c>unit_use</c> rows.</summary>
+    public const string SweepExpired = """
+        SELECT u.id, u.generation, u.stored_bytes, u.listing_seq, u.applied, u.last_mark, u.dropped_at
+        FROM units AS u
+        LEFT JOIN unit_use AS s ON s.unit = u.id
+        LEFT JOIN temp.sweep_held AS h ON h.unit = u.id
+        WHERE h.unit IS NULL
+            AND MAX(COALESCE(s.used_at, 0), u.saved_at) <= @cutoff
+            AND typeof(u.saved_at) = @integer
+            AND (s.used_at IS NULL OR typeof(s.used_at) = @integer)
+            AND octet_length(u.id) <= @mostId
+        ORDER BY MAX(COALESCE(s.used_at, 0), u.saved_at), u.id
+        """;
+    /// <summary>Sweep pass 2: live units no connected source holds, least recently used first (pushed out to hint rows).</summary>
+    public const string SweepUnheld = """
+        SELECT u.id, u.generation, u.stored_bytes, u.last_bytes, u.listing_seq, u.applied, u.last_mark, u.dropped_at
+        FROM units AS u
+        LEFT JOIN unit_use AS s ON s.unit = u.id
+        LEFT JOIN temp.sweep_held AS h ON h.unit = u.id
+        WHERE u.generation IS NOT NULL
+            AND h.unit IS NULL
+            AND typeof(u.generation) = @integer
+            AND (s.used_at IS NULL OR typeof(s.used_at) = @integer)
+            AND octet_length(u.id) <= @mostId
+        ORDER BY COALESCE(s.used_at, 0), u.id
+        """;
+    /// <summary>Sweep pass 3: held live units unused for 10 minutes, least recently used first (pushed out to hint rows).</summary>
+    public const string SweepHeld = """
+        SELECT u.id, u.generation, u.stored_bytes, u.last_bytes, u.listing_seq, u.applied, u.last_mark, u.dropped_at
+        FROM units AS u
+        LEFT JOIN unit_use AS s ON s.unit = u.id
+        INNER JOIN temp.sweep_held AS h ON h.unit = u.id
+        WHERE u.generation IS NOT NULL
+            AND COALESCE(s.used_at, 0) <= @cutoff
+            AND typeof(u.generation) = @integer
+            AND (s.used_at IS NULL OR typeof(s.used_at) = @integer)
+            AND octet_length(u.id) <= @mostId
+        ORDER BY COALESCE(s.used_at, 0), u.id
+        """;
+    /// <summary>Turns a unit pushed out for space into a hint row, keeping <c>last_bytes</c>, flags and numbers, and stamping <c>saved_at</c>.</summary>
+    public const string PushOutUnit = """
+        UPDATE units
+        SET generation = NULL, salt = NULL, header = NULL, stored_bytes = 0, last_bytes = MAX(last_bytes, stored_bytes), names_bytes = 0, saved_at = @now
+        WHERE id = @id AND generation IS @replaced
+        """;
+    /// <summary>Removes a unit row conditional on the generation the sweep saw (NULL for a hint row).</summary>
+    public const string DeleteUnitIf = "DELETE FROM units WHERE id = @id AND generation IS @replaced";
+    /// <summary>Units flagged too_large or names_too_large at open, so the service knows them in memory without querying SQL on every check.</summary>
+    public const string SelectFlagged = """
+        SELECT CASE WHEN octet_length(id) <= @mostId THEN id END, too_large, names_too_large, octet_length(id)
+        FROM units WHERE too_large <> 0 OR names_too_large <> 0
+        """;
+    /// <summary>Clears the disk-limit flag when the disk limit grows (never names_too_large, whose bound is constant).</summary>
+    public const string ClearTooLarge = "UPDATE units SET too_large = 0 WHERE too_large <> 0";
 
     // ---- Removing ----
     /// <summary>A unit gone from its source: its row and use go (no foreign keys, so every row removal removes its use too);

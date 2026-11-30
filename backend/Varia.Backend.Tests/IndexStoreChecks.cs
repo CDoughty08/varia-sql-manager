@@ -68,6 +68,11 @@ internal static class IndexStoreChecks
         await NamesBlocks(check);
         await LowerLimit(check);
         await Dispatch(check);
+        await UseTracking(check);
+        await SweepOrderAndHeld(check);
+        await SweepTurnsAndRollback(check);
+        await PageLimitAndVacuum(check);
+        await FlagsAndFreshness(check);
     }
 
     // ---- Helpers ----
@@ -551,12 +556,21 @@ internal static class IndexStoreChecks
         });
         check(older.Number < huge.Number && store.Counts.Skipped == skipped + 1 && folder.Units == 0 && moved == (huge.Number, huge.Number),
             $"a refused save moves the slot: an older read finishing after it is not saved, and the hint row keeps the refused read's numbers ({moved})");
+        // While too_large stands, an ordinary save is skipped without rewriting the unit; growing the disk limit clears too_large.
+        var skippedTooLarge = store.Counts.Skipped;
+        var ordinary = await Read(store, world, credit: huge);
+        world.Connection.Put(ordinary);
+        await store.Idle();
+        check(store.Counts.Skipped == skippedTooLarge + 1 && store.Counts.Refused == 1, "an ordinary save of a too_large-flagged unit is skipped without rewriting it");
+        store.LimitForChecks = 1024 * 1024;
+        await store.Idle();
+        check(folder.Scalar("SELECT too_large FROM units") == 0, "growing the disk limit clears the too_large flag");
         // Names above startup's bound: refused with a flag of its own.
         var bound = IndexStore.NamesBound;
         IndexStore.NamesBound = 16;
         try
         {
-            var next = await Read(store, world, credit: huge);
+            var next = await Read(store, world, credit: ordinary);
             world.Connection.Put(next);
             await store.Idle();
             check(folder.Scalar("SELECT names_too_large FROM units") == 1 && folder.Units == 0 && store.Counts.Refused == 2, "a unit whose names exceed startup's bound is refused with names_too_large");
@@ -2726,20 +2740,481 @@ internal static class IndexStoreChecks
         IndexMemoryEvent? sent;
         lock (events) sent = events.OfType<IndexMemoryEvent>().LastOrDefault();
         var wire = sent is null ? "" : JsonSerializer.Serialize(sent, json);
-        check(configured is { Mode: "encrypted", Files: 0 } && wire.Contains("\"store\":{\"mode\":\"encrypted\",\"files\":0,\"bytes\":0,\"limitBytes\":2147483648}", StringComparison.Ordinal)
+        check(configured is { Mode: "encrypted", Files: 0 } && wire.Contains("\"store\":{\"mode\":\"encrypted\",\"files\":0,\"bytes\":0,\"limitBytes\":2147483648,\"pagesBytes\":", StringComparison.Ordinal)
+            && wire.Contains("\"fileBytes\":", StringComparison.Ordinal)
+            && sent?.Store is { PagesBytes: > 0, FileBytes: > 0 }
             && !wire.Contains(key, StringComparison.Ordinal) && !wire.Contains(IndexStoreLimits.FolderName, StringComparison.Ordinal),
-            "once configured, the index's memory event carries the store's mode, files, bytes and limit, and neither the key nor the folder");
+            "once configured, the index's memory event carries the store's mode, files, bytes, limit, pagesBytes and fileBytes, and neither the key nor the folder");
         var world = Connected(service.Search.Store);
         world.Connection.Put(await Read(service.Search.Store, world));
         await service.Search.Store.Idle();
         service.ReportIndexMemory();
         lock (events) sent = events.OfType<IndexMemoryEvent>().LastOrDefault();
-        check(sent?.Store is { Files: 1, Bytes: > 0 }, "a save sends the event again with the store's new figures");
+        check(sent?.Store is { Files: 1, Bytes: > 0, PagesBytes: > 0, FileBytes: > 0 }, "a save sends the event again with the store's new figures");
         var cleared = (IndexStoreClearResult)await service.DispatchAsync("explorer.indexStore.clear", JsonDocument.Parse("{}").RootElement, json);
         service.ReportIndexMemory();
         lock (events) sent = events.OfType<IndexMemoryEvent>().LastOrDefault();
         check(cleared is { Files: 1, Kept: 0 } && folder.Units == 0 && sent?.Store is { Files: 0, Bytes: 0 }, "the clear answers what it deleted, and the event follows");
         world.Connection.Dispose();
+    }
+
+    // ---- T-1c: Use tracking, sweep, page limit, vacuum, and flags ----
+
+    private static async Task UseTracking(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var now = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+        using var store = await Open(folder);
+        store.Clock = () => now;
+        var world = Connected(store);
+        var sales = await Read(store, world, name: "Sales");
+        var hr = await Read(store, world, name: "HR");
+        var billing = await Read(store, world, name: "Billing");
+        world.Connection.Put(sales);
+        world.Connection.Put(hr);
+        world.Connection.Put(billing);
+        await store.Idle();
+        var t0 = now.Ticks;
+
+        long UsedAt(string dbName, IndexUnitKind kind = IndexUnitKind.Database, IndexStoreScope? scope = null, string? dataset = null)
+        {
+            var keys = IndexStoreKeys.From(Key, encrypted: true);
+            var scopeId = IndexStoreNames.ScopeId(keys.Names, scope ?? Scope());
+            var unitId = IndexStoreNames.UnitId(keys.Names, scopeId, kind, dbName, dataset);
+            return folder.Query(connection =>
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = "SELECT used_at FROM unit_use WHERE unit = @id";
+                cmd.Parameters.AddWithValue("@id", unitId);
+                return cmd.ExecuteScalar() is long v ? v : -1L;
+            });
+        }
+
+        check(UsedAt("Sales") == t0 && UsedAt("HR") == t0 && UsedAt("Billing") == t0, "a save sets used_at to its own time so a just-written unit counts as used");
+
+        // Search hit marks only the hit unit used, batched until FlushUses.
+        now = now.AddMinutes(5);
+        var (matcher, _) = SearchMatcher.Create("Orders", false, false, false, TimeSpan.FromSeconds(2));
+        var query = new SearchQuery("Orders", false, false, false, true, false, null, "Sales", 50);
+        var status = new ObjectIndexStatus("ready", 3, 3, world.Connection.Objects, 0, 0, [], true);
+        var result = IndexSearch.Run(world.Connection, query, matcher!, world.Limits, status, CancellationToken.None);
+        check(result.Hits.Count > 0 && UsedAt("Sales") == t0, "search hits are batched in memory before the 30 s flush");
+        store.FlushUses();
+        await store.Idle();
+        check(UsedAt("Sales") == now.Ticks && UsedAt("HR") == t0, "flushing writes search-hit use into unit_use without touching unhit units");
+
+        // SQL lookup marks looked-up database used.
+        now = now.AddMinutes(5);
+        var lookup = new IndexLookup(world.Connection, world.Budget, false, new LookupLedger.View(null, new HashSet<string>(), new Dictionary<string, (ObjectIndexSkip, long)>()));
+        _ = lookup.Database("HR");
+        store.FlushUses();
+        await store.Idle();
+        check(UsedAt("HR") == now.Ticks && UsedAt("Billing") == t0, "SQL IndexLookup marks the looked-up database used");
+
+        // BigQuery lookup marks looked-up dataset used.
+        var bqScope = IndexStoreScope.BigQuery("bigquery:user:use-test@example.com")!;
+        var bqWorld = Connected(store, bqScope);
+        var dsRead = IndexFileChecks.Dataset(bqWorld, IndexFileChecks.DatasetEntries());
+        var ds = new DatabaseIndex("proj", dsRead.Table, dsRead.Bytes, dsRead.Modules, dsRead.Cut) { Dataset = "analytics", Facts = dsRead.Facts, StaleSeen = store.StaleSeq };
+        bqWorld.Connection.Put(ds);
+        await store.Idle();
+        var tBqSave = now.Ticks;
+        now = now.AddMinutes(5);
+        var bqLookup = new BigQueryLookup("proj", [], [ds], null, [], false, true, bqWorld.Budget, onUsed: bqWorld.Connection.Sink!.Used);
+        _ = bqLookup.Dataset("proj", "analytics");
+        store.FlushUses();
+        await store.Idle();
+        check(UsedAt("proj", IndexUnitKind.Dataset, bqScope, "analytics") == now.Ticks && now.Ticks > tBqSave, "BigQueryLookup marks the looked-up dataset used");
+
+        // Re-offer preserves recorded used_at (does not overwrite with current clock).
+        now = now.AddMinutes(20);
+        var reoffer = await Read(store, world, name: "Billing", credit: billing);
+        store.Save(Scope(), IndexUnitKind.Database, reoffer, reoffer: true);
+        await store.Idle();
+        check(UsedAt("Billing") == t0, $"a re-offer save preserves recorded used_at ({UsedAt("Billing")} vs {t0})");
+
+        // Shutdown flushes batched uses (excluding deleted units) within its 1 s bound.
+        now = now.AddMinutes(5);
+        var tShutdown = now.Ticks;
+        store.MarkUsed(Scope(), IndexUnitKind.Database, "Billing");
+        store.MarkUsed(Scope(), IndexUnitKind.Database, "HR");
+        store.Drop(Scope(), IndexUnitKind.Database, "HR", null);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        store.BeginShutdown();
+        sw.Stop();
+        using var reopened = new IndexStore { Clock = () => now };
+        reopened.Configure(Args(folder));
+        await reopened.Idle();
+        var billingUse = UsedAt("Billing");
+        var hrUse = UsedAt("HR");
+        check(sw.Elapsed < TimeSpan.FromSeconds(1) && billingUse == tShutdown && hrUse == -1L
+            && reopened.Find(Scope(), IndexUnitKind.Database, "Billing")?.UsedAt.Ticks == tShutdown
+            && reopened.Find(Scope(), IndexUnitKind.Database, "HR") is null,
+            $"shutdown flushes pending uses in {sw.ElapsedMilliseconds} ms without resurrecting deleted units' unit_use rows (billing={billingUse} expected={tShutdown}, hr={hrUse})");
+
+        world.Connection.Dispose();
+        bqWorld.Connection.Dispose();
+    }
+
+    private static async Task SweepOrderAndHeld(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var now = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+        using var store = await Open(folder);
+        store.Clock = () => now;
+
+        // Held tracking across Put / Keep / Dispose.
+        var world = Connected(store);
+        check(store.HeldCount == 0, "new store starts with zero held units");
+        var dbA = await Read(store, world, name: "DbA");
+        var dbB = await Read(store, world, name: "DbB");
+        var dbC = await Read(store, world, name: "DbC");
+        world.Connection.Put(dbA);
+        world.Connection.Put(dbB);
+        world.Connection.Put(dbC);
+        await store.Idle();
+        check(store.HeldCount == 3, $"HeldCount tracks held databases ({store.HeldCount})");
+
+        // Drop DbB from memory without deleting from disk (simulate disconnected connection by detaching Sink or KeepWhere(gone: false)).
+        world.Connection.KeepWhere(d => d.Database != "DbB", gone: false);
+        check(store.HeldCount == 2, "unholding a unit decrements HeldCount without deleting its disk row");
+
+        // Pass (a): 30-day removal removes unheld units (live + hint rows) AND their unit_use rows, while keeping held units!
+        // Create a hint row for an unheld unit DbHintOld at t0, and another hint row DbHintFresh at t0 + 29d.
+        var hintWorld = Connected(store);
+        store.LimitForChecks = 256;
+        var hintOld = await Read(store, hintWorld, name: "DbHintOld");
+        hintWorld.Connection.Put(hintOld);
+        await store.Idle();
+        store.LimitForChecks = long.MaxValue;
+        hintWorld.Connection.Dispose();
+
+        now = now.AddDays(29);
+        var hintWorld2 = Connected(store);
+        store.LimitForChecks = 256;
+        var hintFresh = await Read(store, hintWorld2, name: "DbHintFresh");
+        hintWorld2.Connection.Put(hintFresh);
+        await store.Idle();
+        store.LimitForChecks = long.MaxValue;
+        hintWorld2.Connection.Dispose();
+
+        // Advance past 30 days from t0: DbB (unheld live) and DbHintOld (unheld hint) are >30d old;
+        // DbA & DbC are held (>30d old, MUST stay); DbHintFresh is 2 days old (MUST stay).
+        now = now.AddDays(2);
+        store.TriggerSweep();
+        await store.Idle();
+        check(store.Find(Scope(), IndexUnitKind.Database, "DbB") is null
+            && store.Find(Scope(), IndexUnitKind.Database, "DbA") is not null
+            && store.Find(Scope(), IndexUnitKind.Database, "DbC") is not null
+            && folder.Scalar("SELECT COUNT(*) FROM units") == 3
+            && folder.Scalar("SELECT COUNT(*) FROM unit_use") == 2
+            && store.Counts.Expired == 2,
+            $"30-day sweep removes unheld live + old hint rows with their unit_use rows, keeps held units and fresh hint rows (units={folder.Scalar("SELECT COUNT(*) FROM units")}, uses={folder.Scalar("SELECT COUNT(*) FROM unit_use")}, expired={store.Counts.Expired})");
+
+        // Verify temp.sweep_held handles >1,050 held units without hitting SQLite's 999 variable limit!
+        var bigWorld = Connected(store, IndexStoreScope.BigQuery("bigquery:user:many-held@example.com")!);
+        var sampleEntries = IndexFileChecks.DatasetEntries();
+        var sampleDs = IndexFileChecks.Dataset(bigWorld, sampleEntries);
+        for (var i = 0; i < 1050; i++)
+            bigWorld.Connection.Sink!.Hold(IndexUnitKind.Dataset, new DatabaseIndex("proj", sampleDs.Table, 0, 0, 0) { Dataset = "ds_" + i });
+        store.TriggerSweep();
+        await store.Idle();
+        check(store.Counts.Failed == 0 && store.HeldCount >= 1050, $"sweep handles {store.HeldCount} held units via temp.sweep_held without SQLite variable-limit errors");
+        for (var i = 0; i < 1050; i++)
+            bigWorld.Connection.Sink!.Unhold(IndexUnitKind.Dataset, new DatabaseIndex("proj", sampleDs.Table, 0, 0, 0) { Dataset = "ds_" + i });
+        bigWorld.Connection.Dispose();
+
+        // Now test Pass (b) (unheld LRU) -> Pass (c) (held unused >= 10 min LRU) -> refuse when all < 10 min!
+        world.Connection.Dispose();
+        using var folder2 = new Folder();
+        var clock = new DateTime(2026, 7, 1, 10, 0, 0, DateTimeKind.Utc);
+        using var s2 = await Open(folder2);
+        s2.Clock = () => clock;
+        var w2 = Connected(s2);
+        var u1 = await Read(s2, w2, name: "U1");
+        var u2 = await Read(s2, w2, name: "U2");
+        var u3 = await Read(s2, w2, name: "U3");
+        var u4 = await Read(s2, w2, name: "U4");
+        w2.Connection.Put(u1); await s2.Idle();
+        clock = clock.AddMinutes(1);
+        w2.Connection.Put(u2); await s2.Idle();
+        clock = clock.AddMinutes(1);
+        w2.Connection.Put(u3); await s2.Idle();
+        clock = clock.AddMinutes(1);
+        w2.Connection.Put(u4); await s2.Idle();
+        var oneSize = s2.Status!.Bytes / 4;
+        // Unhold U2 and U3 (U2 is older than U3); U1 and U4 remain held.
+        w2.Connection.KeepWhere(d => d.Database is "U1" or "U4", gone: false);
+        // Set limit so 4 units fit, 5th requires pushing out 1 unit -> must push out U2 (unheld LRU)!
+        s2.LimitForChecks = s2.Status.Bytes + oneSize / 2;
+        clock = clock.AddMinutes(1);
+        var u5 = await Read(s2, w2, name: "U5");
+        w2.Connection.Put(u5);
+        await s2.Idle();
+        check(s2.Find(Scope(), IndexUnitKind.Database, "U2") is null
+            && s2.Find(Scope(), IndexUnitKind.Database, "U3") is not null
+            && s2.Find(Scope(), IndexUnitKind.Database, "U5") is not null
+            && folder2.Hints == 1 && s2.Counts.PushedOut == 1,
+            "Pass (b) pushes out unheld LRU unit first (U2), leaving a hint row and keeping U3 and held units");
+
+        // Next save pushes out U3 (remaining unheld unit).
+        clock = clock.AddMinutes(1);
+        var u6 = await Read(s2, w2, name: "U6");
+        w2.Connection.Put(u6);
+        await s2.Idle();
+        check(s2.Find(Scope(), IndexUnitKind.Database, "U3") is null
+            && s2.Find(Scope(), IndexUnitKind.Database, "U6") is not null
+            && s2.Counts.PushedOut == 2,
+            "Pass (b) pushes out the remaining unheld unit (U3) before touching held units");
+
+        // Now all 4 live units (U1, U4, U5, U6) are held AND used within the last 10 minutes -> save U7 MUST be refused without pushing any out, and too_large = 0!
+        var liveBeforeRefuse = folder2.Units;
+        var pushedBeforeRefuse = s2.Counts.PushedOut;
+        var u7 = await Read(s2, w2, name: "U7");
+        w2.Connection.Put(u7);
+        await s2.Idle();
+        check(s2.Find(Scope(), IndexUnitKind.Database, "U7") is null
+            && folder2.Units == liveBeforeRefuse
+            && s2.Counts.PushedOut == pushedBeforeRefuse
+            && s2.Counts.Refused == 1
+            && folder2.Scalar("SELECT COUNT(*) FROM units WHERE too_large <> 0") == 0,
+            "when everything on disk was used within 10 minutes, the save is refused for disk space without evicting live units or setting too_large");
+
+        // Advance 12 minutes: U1 is oldest held (>10 min idle). Re-offer MUST NOT push out held units!
+        clock = clock.AddMinutes(12);
+        var u7Reoffer = await Read(s2, w2, name: "U7", credit: u7);
+        s2.Save(Scope(), IndexUnitKind.Database, u7Reoffer, reoffer: true);
+        await s2.Idle();
+        check(s2.Find(Scope(), IndexUnitKind.Database, "U7") is null && s2.Counts.PushedOut == pushedBeforeRefuse,
+            "a re-offer never pushes out held units even when they are past the 10-minute grace window");
+
+        // Ordinary save of U8 pushes out U1 (Pass (c): held LRU unused >= 10 minutes), leaving a hint row!
+        var u8 = await Read(s2, w2, name: "U8");
+        w2.Connection.Put(u8);
+        await s2.Idle();
+        check(s2.Find(Scope(), IndexUnitKind.Database, "U1") is null
+            && s2.Find(Scope(), IndexUnitKind.Database, "U8") is not null
+            && s2.Find(Scope(), IndexUnitKind.Database, "U4") is not null
+            && s2.Counts.PushedOut == pushedBeforeRefuse + 1,
+            "Pass (c) pushes out the least recently used held unit unused for 10 minutes (U1) and saves U8");
+
+        w2.Connection.Dispose();
+    }
+
+    private static async Task SweepTurnsAndRollback(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var clock = new DateTime(2026, 8, 1, 10, 0, 0, DateTimeKind.Utc);
+        using var store = await Open(folder);
+        store.Clock = () => clock;
+        var world = Connected(store);
+        var a = await Read(store, world, name: "TurnA");
+        var b = await Read(store, world, name: "TurnB");
+        world.Connection.Put(a); await store.Idle();
+        clock = clock.AddMinutes(1);
+        world.Connection.Put(b); await store.Idle();
+        var oneSize = store.Status!.Bytes / 2;
+        world.Connection.KeepWhere(_ => false, gone: false);
+
+        // Hold TurnA's write turn: sweep must skip TurnA (even though TurnA is older LRU) and push out TurnB instead!
+        var keys = IndexStoreKeys.From(Key, encrypted: true);
+        var scopeId = IndexStoreNames.ScopeId(keys.Names, Scope());
+        var nameA = Convert.ToHexStringLower(IndexStoreNames.UnitId(keys.Names, scopeId, IndexUnitKind.Database, "TurnA", null));
+        store.LimitForChecks = store.Status.Bytes + oneSize / 2;
+        using (var turn = store.TryTakeTurnForChecks(nameA))
+        {
+            check(turn is not null, "TryTakeTurnForChecks acquires a unit's write turn");
+            var c = await Read(store, world, name: "TurnC");
+            world.Connection.Put(c);
+            await store.Idle();
+            check(store.Find(Scope(), IndexUnitKind.Database, "TurnA") is not null
+                && store.Find(Scope(), IndexUnitKind.Database, "TurnB") is null
+                && store.Find(Scope(), IndexUnitKind.Database, "TurnC") is not null,
+                "sweep skips a unit whose write turn is held (TurnA) and pushes out the next candidate (TurnB)");
+        }
+
+        // Failed sweep transaction (SQLITE_FULL injected before commit) leaves all slots, rows and counts unchanged!
+        clock = clock.AddDays(35);
+        var filesBefore = store.Status!.Files;
+        var bytesBefore = store.Status.Bytes;
+        var unitsBefore = folder.Units;
+        var expiredBefore = store.Counts.Expired;
+        store.Sweeping = () => throw new SqliteException("disk full", 13);
+        store.TriggerSweep();
+        await store.Idle();
+        store.Sweeping = null;
+        check(store.Status.Files == filesBefore && store.Status.Bytes == bytesBefore && folder.Units == unitsBefore && store.Counts.Expired == expiredBefore
+            && store.Find(Scope(), IndexUnitKind.Database, "TurnA") is not null && store.Find(Scope(), IndexUnitKind.Database, "TurnC") is not null,
+            "a failed sweep transaction rolls back cleanly and changes no slot, count, or row");
+
+        world.Connection.Dispose();
+    }
+
+    private static async Task PageLimitAndVacuum(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var clock = new DateTime(2026, 9, 1, 10, 0, 0, DateTimeKind.Utc);
+        using var store = await Open(folder);
+        store.Clock = () => clock;
+        var world = Connected(store);
+
+        // Build units with ~300 KiB of high-entropy definitions each so multiple pages are allocated, pushed out, and vacuumed.
+        DatabaseIndex BigDb(string name, int seed)
+        {
+            var objs = Enumerable.Range(0, 48).Select(i =>
+            {
+                var rng = new Random(seed * 1000 + i);
+                var chars = new char[8192];
+                for (var c = 0; c < chars.Length; c++) chars[c] = (char)rng.Next(33, 126);
+                return new IndexedObject("procedure", "Stored Procedures", "dbo", $"Proc_{seed}_{i}", Definition: new string(chars));
+            }).ToArray();
+            var table = ObjectTable.Of(objs);
+            var charge = table.Count * IndexMemory.RecordBytes + table.Texts.Count * IndexMemory.SlotBytes;
+            return new DatabaseIndex(name, table, charge, objs.Length, 0) { Number = store.ReadNumber() };
+        }
+
+        // Limit = 1 MiB (>= 16 * 16 KiB = 256 KiB -> page-in-use enforcement is active!).
+        const long Limit = 1 * MiB;
+        store.LimitForChecks = Limit;
+        var vacuumHookHits = 0;
+        store.Vacuuming = () => Interlocked.Increment(ref vacuumHookHits);
+
+        for (var i = 0; i < 8; i++)
+        {
+            clock = clock.AddMinutes(1);
+            var db = BigDb($"Big_{i}", i + 1);
+            world.Connection.Put(db);
+            await store.Idle();
+            // Unhold older ones so the sweep evicts them and exercises incremental_vacuum.
+            world.Connection.KeepWhere(d => d.Database == $"Big_{i}", gone: false);
+        }
+        await store.Idle();
+        var stBefore = store.Status!;
+        check(stBefore.PagesBytes is > 0 and <= Limit && stBefore.FileBytes is > 0 && store.Counts.PushedOut > 0,
+            $"page-aware limit holds pages in use ({stBefore.PagesBytes} <= {Limit}), pushes out ({store.Counts.PushedOut}), and reports file size ({stBefore.FileBytes})");
+
+        // Now drop the remaining live units without writing over their freed pages: incremental_vacuum returns the freelist
+        // pages in steps and idle wal_checkpoint(TRUNCATE) shrinks the database and WAL files on disk.
+        world.Connection.Keep(new HashSet<string>(StringComparer.Ordinal));
+        store.Drop(Scope(), IndexUnitKind.Database, "Big_6", null);
+        store.Drop(Scope(), IndexUnitKind.Database, "Big_7", null);
+        await store.Idle();
+        SpinWait.SpinUntil(() => store.Db.Db?.Truncates > 0 && (store.Status?.FileBytes ?? long.MaxValue) < stBefore.FileBytes, 5_000);
+        var stAfter = store.Status!;
+        check(store.Counts.Vacuums > 0 && vacuumHookHits > 0 && store.Db.Db?.Truncates > 0 && stAfter.FileBytes < stBefore.FileBytes,
+            $"incremental_vacuum ({store.Counts.Vacuums} steps) and idle TRUNCATE ({store.Db.Db?.Truncates}) shrink file size ({stBefore.FileBytes} -> {stAfter.FileBytes})");
+        world.Connection.Dispose();
+    }
+
+    private static async Task FlagsAndFreshness(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var world = Connected(store);
+
+        // 1. Number-0 refusal leaves a hint row ONLY where no row exists (HintFirst).
+        var savedFirst = await Read(store, world, name: "KeepMe");
+        world.Connection.Put(savedFirst);
+        await store.Idle();
+        var genBefore = folder.Scalar("SELECT generation FROM units");
+        store.LimitForChecks = 256;
+        // Number 0 against existing row: accepted? No, Accept returns (false, true) when row exists; test number 0 against absent row!
+        var numZeroAbsent = new DatabaseIndex("ZeroOnly", savedFirst.Table, savedFirst.Bytes, savedFirst.Modules, savedFirst.Cut) { Number = 0 };
+        store.Save(Scope(), IndexUnitKind.Database, numZeroAbsent);
+        await store.Idle();
+        check(folder.Units == 1 && folder.Hints == 1 && folder.Scalar("SELECT generation FROM units WHERE generation IS NOT NULL") == genBefore
+            && folder.Scalar("SELECT COUNT(*) FROM units WHERE too_large = 1") == 1,
+            "a refused number-0 save writes a hint row where no row existed without disturbing other units");
+
+        // 2. ForceSave retries a too_large unit; DDL mark keeps the flag; Clear clears flags; limit growth clears too_large but NEVER names_too_large!
+        var retrySkipBefore = store.Counts.Skipped;
+        var ordinaryRetry = await Read(store, world, name: "ZeroOnly");
+        store.Save(Scope(), IndexUnitKind.Database, ordinaryRetry);
+        await store.Idle();
+        check(store.Counts.Skipped == retrySkipBefore + 1, "ordinary save skips a too_large unit");
+
+        var forcedRetry = await Read(store, world, name: "ZeroOnly");
+        forcedRetry.ForceSave = true;
+        var refusedBefore = store.Counts.Refused;
+        store.Save(Scope(), IndexUnitKind.Database, forcedRetry);
+        await store.Idle();
+        check(store.Counts.Refused == refusedBefore + 1 && store.IsFlagged(Scope(), IndexUnitKind.Database, "ZeroOnly"),
+            "ForceSave (Ctrl+Shift+R / DDL mark) retries a flagged unit and keeps the flag if refused again");
+
+        // names_too_large is NOT cleared when disk limit grows!
+        store.LimitForChecks = 1024 * 1024;
+        await store.Idle();
+        check(!store.IsFlagged(Scope(), IndexUnitKind.Database, "ZeroOnly"), "growing disk limit clears too_large in memory and on disk");
+
+        var savedBound = IndexStore.NamesBound;
+        IndexStore.NamesBound = 16;
+        try
+        {
+            var tooManyNames = await Read(store, world, name: "BigNames");
+            world.Connection.Put(tooManyNames);
+            await store.Idle();
+            check(store.IsFlagged(Scope(), IndexUnitKind.Database, "BigNames")
+                && folder.Scalar("SELECT COUNT(*) FROM units WHERE names_too_large = 1") == 1,
+                "names_bytes past bound sets names_too_large and marks unit flagged");
+            // Grow limit: names_too_large MUST survive!
+            store.LimitForChecks = 4 * MiB;
+            await store.Idle();
+            check(store.IsFlagged(Scope(), IndexUnitKind.Database, "BigNames")
+                && folder.Scalar("SELECT COUNT(*) FROM units WHERE names_too_large = 1") == 1,
+                "growing disk limit never clears names_too_large");
+
+            // BigQuery DDL mark preserves names_too_large flag on disk.
+            var bqScope = IndexStoreScope.BigQuery("bigquery:user:flag-bq@example.com")!;
+            var bqWorld = Connected(store, bqScope);
+            var dsRead = IndexFileChecks.Dataset(bqWorld, IndexFileChecks.DatasetEntries());
+            var ds = new DatabaseIndex("proj", dsRead.Table, dsRead.Bytes, dsRead.Modules, dsRead.Cut) { Dataset = "big_ds", Facts = dsRead.Facts, StaleSeen = store.StaleSeq };
+            bqWorld.Connection.Put(ds);
+            await store.Idle();
+            check(store.IsFlagged(bqScope, IndexUnitKind.Dataset, "proj", "big_ds"), "BigQuery dataset past names bound is flagged");
+            store.MarkStale(bqScope, "proj", "big_ds");
+            await store.Idle();
+            check(store.IsFlagged(bqScope, IndexUnitKind.Dataset, "proj", "big_ds")
+                && folder.Scalar("SELECT COUNT(*) FROM units WHERE names_too_large = 1 AND last_mark > 0") == 1,
+                "a DDL mark preserves the unit's names_too_large flag");
+            bqWorld.Connection.Dispose();
+        }
+        finally { IndexStore.NamesBound = savedBound; }
+
+        // 3. Freshness: flagged units count as Unverified (never CheckedAt) and DueOnUseLocked skips them!
+        world.Connection.Dispose();
+        store.Dispose();
+
+        using var freshFolder = new Folder();
+        var freshClock = new DateTime(2026, 10, 1, 12, 0, 0, DateTimeKind.Utc);
+        using var freshSql = new SqlService();
+        var freshSvc = freshSql.Search;
+        freshSvc.UtcNow = () => freshClock;
+        freshSvc.Store.Configure(new("encrypted", freshFolder.Path, 2048, Convert.ToBase64String(Key)));
+        await freshSvc.Store.Idle();
+        freshSvc.Store.LimitForChecks = 64;
+        var bqCid = Guid.NewGuid().ToString();
+        freshSvc.TrackBigQuery(bqCid);
+        var bqIdx = freshSvc.Held(bqCid);
+        var bqFreshScope = IndexStoreScope.BigQuery("bigquery:user:fresh-flag@example.com")!;
+        bqIdx.Sink = freshSvc.Store.Sink(bqFreshScope);
+        var bqFreshWorld = new World();
+        var bqRaw = IndexFileChecks.Dataset(bqFreshWorld, IndexFileChecks.DatasetEntries());
+        var bqFlagged = new DatabaseIndex("proj", bqRaw.Table, bqRaw.Bytes, bqRaw.Modules, bqRaw.Cut)
+        {
+            Dataset = "ds",
+            Facts = bqRaw.Facts,
+            StaleSeen = freshSvc.Store.StaleSeq
+        };
+        bqIdx.Put(bqFlagged);
+        await freshSvc.Store.Idle();
+        var bqStatus = freshSvc.IndexStatus(new(bqCid), bigQuery: true).Status;
+        // Advance past BigQueryCheckAfter (1 h) and run Search: flagged unit must NOT become Due and MUST stay Unverified!
+        freshClock = freshClock.AddHours(2);
+        var searchRes = freshSvc.Search(new(bqCid, Guid.NewGuid().ToString(), "events"), CancellationToken.None, bigQuery: true);
+        check(freshSvc.Store.IsFlagged(bqFreshScope, IndexUnitKind.Dataset, "proj", "ds")
+            && bqStatus.Unverified == 1 && bqStatus.CheckedAt is null && freshSvc.DueOf(bqCid).Count == 0 && searchRes.Index.Unverified == 1,
+            $"flagged unit counts as unverified (unverified={bqStatus.Unverified}, checkedAt={bqStatus.CheckedAt}) and DueOnUseLocked skips it (due={freshSvc.DueOf(bqCid).Count})");
+        bqFreshWorld.Connection.Dispose();
     }
 }
 

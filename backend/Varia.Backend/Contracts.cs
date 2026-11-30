@@ -37,11 +37,14 @@ internal sealed record IdentityArgs;
 internal sealed record IndexStoreConfigureArgs(string Mode, string Folder, int? LimitMiB, string? Key = null, bool? KeyReset = null);
 /// <summary>The saved index as the Memory panel shows it: Mode is encrypted, clearText, disabled, noKeyStore, unavailable (the
 /// folder cannot be used), heldElsewhere, damaged or noEngine; Files is the units with a saved generation (a name kept from the
-/// file-per-unit store) and Bytes what they store; LimitBytes is the disk limit.
+/// file-per-unit store) and Bytes what they store; LimitBytes is the disk limit; PagesBytes is the database's pages in use
+/// ((page_count - freelist_count) * page_size) and FileBytes the database file's size (both present while the store saves).
 /// KeyReset is true, while the store is encrypted, when the saved indexes were reset this run (their key could no longer be
 /// read), and absent otherwise.</summary>
 internal sealed record IndexStoreStatus(string Mode, int Files, long Bytes, long LimitBytes,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? KeyReset = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? KeyReset = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? PagesBytes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? FileBytes = null);
 /// <summary>explorer.indexStore.clear takes no parameters; reading them into this record refuses unknown members.</summary>
 internal sealed record IndexStoreClearArgs;
 /// <summary>explorer.indexStore.clear: the units the cleared store held, their bytes, and Kept (always 0: a file that can't be

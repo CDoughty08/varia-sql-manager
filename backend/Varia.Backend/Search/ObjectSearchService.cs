@@ -767,8 +767,9 @@ internal sealed partial class ObjectSearchService : IDisposable
 
     /// <summary>Reads one database and swaps it into the index; the reason it could not, as a value. A database too large to keep
     /// with its children is read again without them (<see cref="WithFallbackAsync"/>).</summary>
-    private Task<ObjectIndexSkip?> ReadAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, CancellationToken token) =>
-        WithFallbackAsync(database, children => ReadOnceAsync(connectionId, state, database, render, definitions, perDatabase, children, token));
+    private Task<ObjectIndexSkip?> ReadAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, CancellationToken token,
+        bool forceSave = false) =>
+        WithFallbackAsync(database, children => ReadOnceAsync(connectionId, state, database, render, definitions, perDatabase, children, token, forceSave));
 
     /// <summary>Runs <paramref name="read"/> with children, and when that is TOO_LARGE once more without them: the database's
     /// tables, procedures and every other object then stay searchable, reported as <see cref="ChildrenLeftOut"/>.</summary>
@@ -781,7 +782,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     }
 
     private async Task<ObjectIndexSkip?> ReadOnceAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, bool children,
-        CancellationToken token)
+        CancellationToken token, bool forceSave = false)
     {
         using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
         await total.WaitAsync(token);
@@ -836,6 +837,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                 throw;
             }
             if (index is null) return new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection).");
+            if (forceSave) index.ForceSave = true;
             await HoldVerifiedAsync(connection, state, database, render, perDatabase, fingerprint, index, reader, definitions, children, null, Put, token);
             return null;
         }

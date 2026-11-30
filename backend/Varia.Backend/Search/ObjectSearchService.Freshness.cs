@@ -243,6 +243,12 @@ internal sealed partial class ObjectSearchService
             if (state.BigQuery && state.Saved.ContainsKey(key)) continue;
             // A BigQuery dataset DDL marked was asked again above, with its mark: it is never due by age as well.
             if (state.BigQuery && (state.Stale.ContainsKey((read.Database, read.Dataset!)) || state.StaleProjects.ContainsKey(read.Database))) continue;
+            // Flagged units (too_large / names_too_large) are never checked by age; only DDL marks retry them.
+            if (state.Index.Sink is { } flaggedSink && flaggedSink.IsFlagged(isServer ? IndexUnitKind.Server : state.BigQuery ? IndexUnitKind.Dataset : IndexUnitKind.Database, read.Database, read.Dataset))
+            {
+                if (!state.BigQuery && state.SqlStale.ContainsKey(key) && Retry(key)) state.SqlStale[key] = ++state.StaleMarks;
+                continue;
+            }
             if (!Retry(key)) continue;
             // Marked, or due, and its check has not passed within the threshold (it failed, or nothing asked it): a new number, so
             // the renderer asks one check again; otherwise due now.
@@ -254,19 +260,21 @@ internal sealed partial class ObjectSearchService
     /// <summary>Under Gate: what the status says of how fresh the index is (docs/object-search.md, Freshness): when the oldest held
     /// unit was read and whether it came from the saved index, when the one checked longest ago was last checked, how many units are
     /// marked and not yet checked, and how many could not be verified (a SQL Server read with no fingerprint, a BigQuery dataset
-    /// loaded and not yet listed).</summary>
+    /// loaded and not yet listed, or a unit flagged <c>too_large</c> / <c>names_too_large</c> on disk).</summary>
     private (string? ReadAt, bool? Saved, string? CheckedAt, int? Stale, int? Unverified) FreshnessLocked(State state, IReadOnlyCollection<DatabaseIndex> databases)
     {
         DatabaseIndex? oldest = null;
         long? checkedAt = null;
         var unverified = 0;
+        var sink = state.Index.Sink;
         // Only a saving store takes fingerprints: without one, a check reads a database whole, which needs none.
-        var fingerprints = state.Index.Sink?.Scope is not null && Store.Saves;
+        var fingerprints = sink?.Scope is not null && Store.Saves;
         foreach (var read in databases)
         {
             if (state.BigQuery != read.Dataset is not null) continue;
             if (oldest is null || read.ReadAt < oldest.ReadAt) oldest = read;
-            if (state.BigQuery ? state.Saved.ContainsKey(read.Key) : fingerprints && read.Sync.IsEmpty) unverified++;
+            var flagged = sink is not null && sink.IsFlagged(state.BigQuery ? IndexUnitKind.Dataset : IndexUnitKind.Database, read.Database, read.Dataset);
+            if (flagged || (state.BigQuery ? state.Saved.ContainsKey(read.Key) : fingerprints && read.Sync.IsEmpty)) unverified++;
             else if (state.Checked.TryGetValue(read.Key, out var ticks) && (checkedAt is null || ticks < checkedAt)) checkedAt = ticks;
         }
         // The server's own objects are marked too (ServerScope), but they are not a database: the line counts databases.
@@ -301,6 +309,8 @@ internal sealed partial class ObjectSearchService
         var render = IndexRender(profile);
         using var source = CancellationTokenSource.CreateLinkedTokenSource(token);
         HashSet<string> targets;
+        HashSet<string> forcedTargets;
+        var forceAll = args.CheckAll == true;
         long seen;
         bool definitions;
         // Registered before the state is touched: a request the registry refuses (BUSY, a duplicate id) leaves the running build
@@ -321,7 +331,12 @@ internal sealed partial class ObjectSearchService
         {
             if (state.Building && !state.Checking || !state.Built && state.Index.Databases.Count == 0) return Early();
             targets = [.. state.SqlStale.Keys, .. state.Due.Keys];
-            if (args.Database is { } asked) targets.Add(asked);
+            forcedTargets = new HashSet<string>(state.SqlStale.Keys, StringComparer.OrdinalIgnoreCase);
+            if (args.Database is { } asked)
+            {
+                targets.Add(asked);
+                forcedTargets.Add(asked);
+            }
             else if (args.CheckAll == true)
             {
                 targets.Add(ServerScope);
@@ -393,7 +408,7 @@ internal sealed partial class ObjectSearchService
                     lock (state.Gate) state.Skipped.Add(SkipList.Agent, agentSkip);
                 Spend(ServerScope, checkedNow: serverSkip is null);
             }
-            await ReadDatabasesAsync(databases, Limits.Total, (name, loop) => CheckDatabaseAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop), (at, outcome) =>
+            await ReadDatabasesAsync(databases, Limits.Total, (name, loop) => CheckDatabaseAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop, forceAll || forcedTargets.Contains(name)), (at, outcome) =>
             {
                 lock (state.Gate)
                 {
@@ -407,7 +422,7 @@ internal sealed partial class ObjectSearchService
                 }
                 // A check whose fingerprint failed leaves the database marked: its next use shows it is still not checked.
                 if (outcome is { Unchecked: true }) { lock (state.Gate) if (Current()) state.Tried[databases[at]] = UtcNow().Ticks; }
-                else Spend(databases[at], checkedNow: outcome?.Skip is null or { Code: ChildrenLeftOut });
+                else Spend(databases[at], checkedNow: outcome is not { FlaggedSkip: true } && outcome?.Skip is null or { Code: ChildrenLeftOut });
             }, progress is null ? null : done => progress(new { Type = "explorer.index.progress", Done = done, Total = databases.Count, Objects = state.Index.Objects }), source.Token);
             return Answer();
         }
@@ -435,12 +450,22 @@ internal sealed partial class ObjectSearchService
     }
 
     /// <summary>What a check did with one database: the skip to report, and whether it left the database unchecked.</summary>
-    private sealed record CheckedDatabase(ObjectIndexSkip? Skip, bool Unchecked = false);
+    private sealed record CheckedDatabase(ObjectIndexSkip? Skip, bool Unchecked = false, bool FlaggedSkip = false);
 
     /// <summary>Checks one database: a held read with a fingerprint of the same mode is verified against the server (<see cref="RecheckAsync"/>);
     /// any other (none held, no fingerprint, or one the check could not use) is read as a full build reads it.</summary>
-    private async Task<CheckedDatabase?> CheckDatabaseAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, CancellationToken token)
+    private async Task<CheckedDatabase?> CheckDatabaseAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, CancellationToken token,
+        bool forced = false)
     {
+        var flagged = state.Index.Sink?.IsFlagged(IndexUnitKind.Database, database) == true;
+        // Flagged units (too_large / names_too_large) are never checked by age; only Ctrl+Shift+R or a DDL mark reads them whole once.
+        if (flagged && !forced) return new(null, FlaggedSkip: true);
+        if (flagged && forced)
+        {
+            Interlocked.Increment(ref checkWhole);
+            CheckOutcome?.Invoke(database, "whole");
+            return new(await ReadAsync(connectionId, state, database, render, definitions, perDatabase, token, forceSave: true));
+        }
         // Pinned with the lookup: the selective re-read takes its share as credit, which a listing that drops it meanwhile holds back.
         var held = state.Index.GetAndPin(database);
         try
@@ -459,7 +484,7 @@ internal sealed partial class ObjectSearchService
                 }
                 catch (Exception error) when (error is OperationCanceledException or SqlException or InvalidOperationException && !token.IsCancellationRequested) { outcome = "failed"; }
                 finally { total.Release(); }
-                if (outcome == "kept") Interlocked.Increment(ref checkKept);
+                if (outcome == "kept") { Interlocked.Increment(ref checkKept); state.Index.Sink?.Used(held); }
                 else if (outcome == "reread") Interlocked.Increment(ref checkReread);
                 else if (outcome == "failed") Interlocked.Increment(ref checkFailed);
                 else Interlocked.Increment(ref checkWhole);
@@ -475,7 +500,7 @@ internal sealed partial class ObjectSearchService
             }
         }
         finally { state.Index.Unpin(held); }
-        return new(await ReadAsync(connectionId, state, database, render, definitions, perDatabase, token));
+        return new(await ReadAsync(connectionId, state, database, render, definitions, perDatabase, token, forceSave: forced));
     }
 
     /// <summary>

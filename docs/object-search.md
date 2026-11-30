@@ -388,11 +388,45 @@ index](#reloading-a-sql-server-index)).
   still does the deletions queued. What an index already holds when saving starts
   (a connection restored at startup may build before the app has told the backend where the saved index lives; saving
   turned on again; a new key) is saved then, without a rebuild.
-- **Bounds.** **Saved index disk limit** (`objectExplorer.search.diskLimitMiB`, 2,048 MiB by default, 64 to 262,144)
-  is the most the store's units take. A save that would pass it is refused: its unit stays whole in memory, the copy
-  saved before it is deleted (a restart reads that unit from the server again), and a later build saves it once there
-  is room. Lowering the limit deletes nothing already saved. A unit whose names alone would take more than half the
-  largest **Index memory limit** (`objectExplorer.search.memoryLimitMiB` at 16,384 MiB, so 8 GiB) is never saved.
+- **Bounds and the disk cache.** **Saved index disk limit** (`objectExplorer.search.diskLimitMiB`, 2,048 MiB by default,
+  64 to 262,144) bounds both the sealed payload (stored bytes of current generations plus writes in flight and blocks
+  waiting for deferred delete) and the database's pages in use (`(page_count − freelist_count) × page_size`, which
+  includes B-tree slack and fragmentation from random 32-byte unit ids; the `-wal` file sits outside the limit and is
+  truncated to 32 MiB on idle checkpoints).
+  - **Use tracking.** A part load, a search hit, or a lookup marks its unit used; the backend batches used unit ids and
+    writes their `used_at` timestamps into `unit_use` in one transaction at most every 30 seconds (only when something was
+    used) and flushes them on shutdown inside the 1-second close bound. A save sets `used_at` to its own time so a
+    just-written unit counts as used (re-offers preserve recorded `used_at`).
+  - **The sweep.** When a save would exceed the limit, one short transaction on the writer thread decides what leaves
+    (joining connected sources' held unit ids from an in-memory temp table, never SQL parameters, and holding write turns
+    until commit):
+    1. unheld units unused for 30 days (by the later of `used_at` and `saved_at`, including hint rows) are removed
+       outright with their `unit_use` rows (also run at open);
+    2. unheld live units are pushed out to hint rows (keeping `last_bytes`, flags, and numbers), least recently used first;
+    3. held live units unused for 10 minutes are pushed out to hint rows, least recently used first (re-offers never push
+       out held units).
+    Blocks of removed generations go to the deferred batched delete path, `PRAGMA incremental_vacuum(128)` returns freed
+    pages in small steps on the background lane, and an idle `PRAGMA wal_checkpoint(TRUNCATE)` shrinks the `.db` and
+    `-wal` files once no reader slice is in flight.
+  - **Refused saves and flags.** If everything on disk was used in the last 10 minutes, the save is refused for disk space
+    without pushing out live units; its row turns into a hint row in the same transaction (for number-0 reads, only where
+    no row exists), and until tiered eviction lands the unit stays whole in memory. A unit larger than the disk limit by
+    itself is flagged `too_large` on its first refused write; a unit whose `names_bytes` exceeds half the largest **Index
+    memory limit** (8 GiB) is refused with its own `names_too_large` flag. While either flag stands, ordinary saves and
+    age-based freshness checks skip the unit and the index line counts it as unverified; only `Ctrl+Shift+R` or a DDL
+    mark's one read retries it (clearing the mark when refused, while keeping the flag). Both flags clear on a successful
+    save, 30-day removal, or a new file (Clear, key reset, mode change, damaged-file replacement); `too_large` also clears
+    when **Saved index disk limit** grows, while `names_too_large` does not. Lowering the limit deletes nothing already
+    saved until the next save sweeps.
+  - **Measured cache behavior (`--index-cache-bench`, 16 KiB pages):** On a 2 GiB store (`512` random 32-byte units,
+    `2,056.06 MiB` stored, `2,062.25 MiB` pages in use / file size, `128` held units), removing `128` expired and `128`
+    unheld LRU units (~1 GiB) took `5.89 ms` for the sweep transaction, `79.73 ms` total (`0.27 ms` p50, `0.42 ms` p95)
+    across `256` deferred delete batches, `3.28 s` total (`3.29 ms` p50, `29.92 ms` p95) across `516`
+    `incremental_vacuum(128)` steps, and `10.42 ms` for idle `TRUNCATE` (shrinking the file from `2,062.25 MiB` to
+    `1,031.91 MiB`, `0` freelist pages, `0 MiB` WAL). Over a simulated 24-hour day of churn (~`576 MiB` turnover against a
+    `128 MiB` limit: `228` saves, `59` push-outs, `37` hot-set refusals, `95` vacuum steps, `84` truncates), peak and
+    final pages in use and `.db` file size stayed at `127.48 MiB` (`99.6%` of the limit), with peak WAL `11.24 MiB` and
+    final WAL `0 MiB`.
 - **Files in the folder.** Only `index-<n>.db` with its `-wal`, `-shm` and `-journal`, `store.lock`, and
   `damaged-index.db` (below) with its `-wal`, `-shm` and `-journal` are the store's. The store itself makes one `-journal`:
   an empty `index-<n+1>.db-journal` when a store file it deletes stays (another program holds it), so the next open starts
@@ -425,10 +459,11 @@ index](#reloading-a-sql-server-index)).
   save (just after start, while the key store has not answered, without a key store) is remembered, and its unit
   deleted once the store saves again in that session.
 - **Where it shows.** The Memory panel's Search Indexer row has a **Saved on disk** line: the saved units and their
-  size against the limit, and Encrypted, Not encrypted (your choice in Options), Off in Options, Off: this system has no
+  size against the limit, its state (Encrypted, Not encrypted (your choice in Options), Off in Options, Off: this system has no
   key store, Unavailable when the folder cannot be used, Paused while another process uses it, Off until restart
-  after a second damaged file, a write that kept failing or an old file that could not be closed (Damage, above), or Off when the database engine did not load (Platforms, above)
-  ([status-bar-memory.md](status-bar-memory.md)), and below it that the saved indexes were reset when a new key was made
+  after a second damaged file, a write that kept failing or an old file that could not be closed (Damage, above), or Off when the database engine did not load (Platforms, above)),
+  a second line showing stored bytes, pages in use, and file size while saving ([status-bar-memory.md](status-bar-memory.md)),
+  and below it that the saved indexes were reset when a new key was made
   this run (Encryption, above).
 
 ### Reloading a BigQuery index

@@ -195,7 +195,8 @@ internal sealed partial class ObjectSearchService
                 [.. state.PartialProjects], new Dictionary<string, ObjectIndexSkip>(state.ProjectListingSkips, StringComparer.Ordinal),
                 new Dictionary<(string Project, string Dataset), ObjectIndexSkip>(state.DatasetSkips), Limits.BigQueryNamesFloorBytes,
                 starredProjects: [.. state.StarredProjects], recentProjects: recent, phase: state.FullBuild ? state.Phase : null,
-                externalHydratedProjects: [.. externalOnly], hydratedOnlyDatasets: [.. state.HydratedOnlyDatasets]);
+                externalHydratedProjects: [.. externalOnly], hydratedOnlyDatasets: [.. state.HydratedOnlyDatasets],
+                onUsed: state.Index.Sink is { } sink ? sink.Used : null);
         }
     }
 
@@ -567,8 +568,9 @@ internal sealed partial class ObjectSearchService
                 }, loop)).ToArray();
                 await Task.WhenAll(workers);
                 loop.ThrowIfCancellationRequested();
+                var forceSave = (scope is not null && !missingOnly) || stale.Contains(target) || wholeProjects.ContainsKey(project) || seen.GetValueOrDefault(target) != 0;
                 var held = Hold(state, source2, project, dataset, entries, definitions, Discovered(project), loop, new(value.Cut, 0, Volatile.Read(ref failures), seen.GetValueOrDefault(target),
-                    storeSeen.GetValueOrDefault(target, long.MaxValue), BigQueryEntries.ListingDigest(value.Listed, value.Cut)), details: value.Read);
+                    storeSeen.GetValueOrDefault(target, long.MaxValue), BigQueryEntries.ListingDigest(value.Listed, value.Cut), ForceSave: forceSave), details: value.Read);
                 if (held is not null)
                 {
                     Skip(held);
@@ -670,6 +672,7 @@ internal sealed partial class ObjectSearchService
                 // left to read: it stays as it is, and its file is only marked used rather than written again.
                 if (!force && !again.Any(read => read) && Unchanged(state, source2, project, dataset, earlier, digest, definitions))
                 {
+                    if (earlier is not null) state.Index.Sink?.Used(earlier);
                     carried.Clear();
                     loop.ThrowIfCancellationRequested();
                     NamesHeld?.Invoke(project, dataset);
@@ -706,8 +709,9 @@ internal sealed partial class ObjectSearchService
                 carried.Clear();
                 // A superseded build writes nothing more: the newer one has reset the counters and skips.
                 loop.ThrowIfCancellationRequested();
+                var forceSave = (scope is not null && !missingOnly) || marked || stale.Contains(target) || wholeProjects.ContainsKey(project);
                 var held = Hold(state, source2, project, dataset, entries, definitions, Discovered(project), loop, new(listing.Cut, again.Count(read => read), 0, seen.GetValueOrDefault(target),
-                    storeSeen.GetValueOrDefault(target, long.MaxValue), digest));
+                    storeSeen.GetValueOrDefault(target, long.MaxValue), digest, ForceSave: forceSave));
                 NamesHeld?.Invoke(project, dataset);
                 if (held is { Code: not ChildrenLeftOut })
                 {
@@ -849,6 +853,11 @@ internal sealed partial class ObjectSearchService
                         var cut = key.IndexOf('\u0001', StringComparison.Ordinal);
                         if (cut <= 0) continue;
                         var target = (key[..cut], key[(cut + 1)..]);
+                        if (state.Index.Sink?.IsFlagged(IndexUnitKind.Dataset, target.Item1, target.Item2) == true)
+                        {
+                            lock (state.Gate) if (Current()) state.Due.Remove(key);
+                            continue;
+                        }
                         if (allowedStale.Contains(target.Item1) && !wholeProjects.ContainsKey(target.Item1) && listedTargets.Add(target)) targets.Add(target);
                     }
                 }
@@ -1701,6 +1710,7 @@ internal sealed partial class ObjectSearchService
                     if (ReferenceEquals(state.Build, owner))
                     {
                         built.SaveWhenHeld = !(state.Stale.TryGetValue((project, dataset), out var mark) && mark != saved.Seen) && !state.StaleProjects.ContainsKey(project);
+                        built.ForceSave = saved.ForceSave;
                         built.StaleSeen = saved.StoreSeen;
                         // Pass 2 on pass 1 (or pass 1 on a loaded copy): saved over it at the same number when nothing moved between.
                         if (old is not null) built.BuiltOn = old.VersionCell;
@@ -1737,7 +1747,7 @@ internal sealed partial class ObjectSearchService
 
     /// <summary>What <see cref="Hold"/> is told for the dataset's file: whether the listing was cut, how many objects pass 2 has
     /// yet to read, how many it could not, the dataset's stale mark as this read of it began, and the listing's digest.</summary>
-    private readonly record struct BigQuerySaved(bool Cut, int Pending, int Failed, long Seen, long StoreSeen = long.MaxValue, string? Listing = null);
+    private readonly record struct BigQuerySaved(bool Cut, int Pending, int Failed, long Seen, long StoreSeen = long.MaxValue, string? Listing = null, bool ForceSave = false);
 
     /// <summary>How many times pass 2 sends the object a dataset's read ran out of room at back to what was held and reads again,
     /// before every object goes back: each is a read of the whole dataset.</summary>
