@@ -10,7 +10,7 @@ namespace Varia.Backend.Search;
 /// </summary>
 internal static partial class IndexDbSql
 {
-    /// <summary>The schema version a store file carries in <c>meta</c> (frozen when 0.10.0 ships; until then a lane may bump it).</summary>
+    /// <summary>The schema version a store file carries in <c>meta</c> (shipped in 0.10.0; a bump makes every existing store start over once).</summary>
     public const int SchemaVersion = 1;
 
     // ---- Pragmas ----
