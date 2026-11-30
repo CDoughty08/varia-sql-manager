@@ -21,6 +21,7 @@ internal sealed class IndexReservation : IDisposable
 {
     private readonly IndexBudget? budget;
     private long remaining;
+    private int disposed;
 
     internal IndexReservation(IndexBudget? budget, long reservedBytes)
     {
@@ -53,17 +54,42 @@ internal sealed class IndexReservation : IDisposable
         }
     }
 
+    /// <summary>Atomically claims up to <paramref name="maxBytes"/> from this reservation without waiting or locking,
+    /// returning the exact bytes claimed (0 when empty).</summary>
+    internal long TryConsumeUpTo(long maxBytes)
+    {
+        if (maxBytes <= 0) return 0;
+        while (true)
+        {
+            var current = Interlocked.Read(ref remaining);
+            if (current <= 0) return 0;
+            var take = Math.Min(current, maxBytes);
+            if (Interlocked.CompareExchange(ref remaining, current - take, current) == current) return take;
+        }
+    }
+
     /// <summary>Returns <paramref name="bytes"/> previously consumed back into this reservation (for rollback on a failed build
-    /// before ownership transferred).</summary>
+    /// before ownership transferred). If already disposed, releases directly to the budget instead of leaking.</summary>
     internal void Return(long bytes)
     {
         if (bytes <= 0 || budget is null) return;
+        if (Volatile.Read(ref disposed) != 0)
+        {
+            budget.Release(bytes);
+            return;
+        }
         Interlocked.Add(ref remaining, bytes);
+        if (Volatile.Read(ref disposed) != 0)
+        {
+            var left = Interlocked.Exchange(ref remaining, 0);
+            if (left > 0) budget.Release(left);
+        }
     }
 
     /// <summary>Releases any unconsumed bytes back to <see cref="IndexBudget"/> (and therefore into the admission queue head).</summary>
     public void Dispose()
     {
+        Volatile.Write(ref disposed, 1);
         var left = Interlocked.Exchange(ref remaining, 0);
         if (left > 0 && budget is not null) budget.Release(left);
     }
@@ -127,6 +153,7 @@ internal sealed class IndexAdmissionQueue
     private readonly List<Waiter> waiting = [];
     private Waiter? head;
     private long nextSequence;
+    private long releaseVersion;
     private long releasesDirected;
     private long bytesDirectedToHead;
 
@@ -139,6 +166,7 @@ internal sealed class IndexAdmissionQueue
         public IndexAdmissionPriority Priority { get; set; }
         public long Held { get; set; }
         public bool Done { get; set; }
+        public int HeadEpoch { get; set; }
         public TaskCompletionSource<IndexReservation?> Admitted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource BecameHead { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource? ReleaseSignal { get; set; }
@@ -234,7 +262,10 @@ internal sealed class IndexAdmissionQueue
         }
 
         if (isHeadNow) waiter.BecameHead.TrySetResult();
-        return new(this, waiter, WaitForAdmissionAsync(waiter, timeout, token));
+        var task = isHeadNow && Evict is not null
+            ? Task.Run(() => WaitForAdmissionAsync(waiter, timeout, token))
+            : WaitForAdmissionAsync(waiter, timeout, token);
+        return new(this, waiter, task);
     }
 
     /// <summary>Attempts an immediate non-blocking reservation (respecting the interactive fast-path rule). Never queues or waits.</summary>
@@ -270,6 +301,7 @@ internal sealed class IndexAdmissionQueue
                 {
                     var held = waiter.Held;
                     waiter.Held = 0;
+                    waiter.HeadEpoch++;
                     waiter.BecameHead = new(TaskCreationOptions.RunContinuationsAsynchronously);
                     if (waiter.ReleaseSignal is { } oldSig)
                     {
@@ -302,6 +334,7 @@ internal sealed class IndexAdmissionQueue
                 return;
             }
             DistributeBytesLocked(bytes, ref toComplete, ref toWakeAsHead);
+            releaseVersion++;
             if (head is not null && head.ReleaseSignal is { } sig)
             {
                 head.ReleaseSignal = null;
@@ -334,6 +367,7 @@ internal sealed class IndexAdmissionQueue
                 }
                 else
                 {
+                    if (took > 0) releaseVersion++;
                     if (took > 0 && head.ReleaseSignal is { } sig)
                     {
                         head.ReleaseSignal = null;
@@ -374,37 +408,48 @@ internal sealed class IndexAdmissionQueue
                 // We are head (or were demoted back to waiting); run eviction outside gate if an evictor is wired.
                 if (Evict is { } evict)
                 {
-                    long remaining;
+                    long deficit;
                     long keepFree;
                     IndexAdmissionPriority prio;
                     bool amHead;
                     bool done;
+                    int myEpoch;
+                    long myRelease;
                     lock (gate)
                     {
                         done = waiter.Done;
                         amHead = ReferenceEquals(head, waiter);
-                        remaining = waiter.Needed - waiter.Held;
+                        myEpoch = waiter.HeadEpoch;
+                        myRelease = releaseVersion;
+                        var needMore = Math.Max(0, waiter.Needed - waiter.Held);
+                        var overshoot = Math.Max(0, budget.Used - (budget.Limit - waiter.KeepFree));
+                        deficit = needMore + overshoot;
                         keepFree = waiter.KeepFree;
                         prio = waiter.Priority;
                     }
                     if (done) return await waiter.Admitted.Task;
                     if (!amHead) continue;
-                    if (remaining > 0)
+                    if (deficit > 0)
                     {
-                        var freed = evict(remaining, keepFree, prio, waitToken);
+                        var freed = evict(deficit, keepFree, prio, waitToken);
                         if (waiter.Admitted.Task.IsCompleted)
                             return await waiter.Admitted.Task;
                         if (freed > 0) continue;
                     }
                     // Nothing more evictable right now: wait for admission OR any release (e.g. a lease ending).
+                    // Re-check amHead, HeadEpoch, and releaseVersion under gate so demotion, demote+re-promote (ABA), or
+                    // a release landing during evict() can never cause a lost wakeup or queue stall.
                     TaskCompletionSource? sig = null;
                     lock (gate)
                     {
                         done = waiter.Done;
-                        if (!done) sig = waiter.ReleaseSignal ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                        amHead = ReferenceEquals(head, waiter);
+                        if (!done && amHead && waiter.HeadEpoch == myEpoch && releaseVersion == myRelease)
+                            sig = waiter.ReleaseSignal ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
                     }
                     if (done) return await waiter.Admitted.Task;
-                    var woke = await Task.WhenAny(waiter.Admitted.Task, sig!.Task).WaitAsync(waitToken);
+                    if (!amHead || sig is null) continue;
+                    var woke = await Task.WhenAny(waiter.Admitted.Task, sig.Task).WaitAsync(waitToken);
                     if (ReferenceEquals(woke, waiter.Admitted.Task))
                         return await waiter.Admitted.Task;
                     continue;
@@ -486,7 +531,7 @@ internal sealed class IndexAdmissionQueue
 
             if (budget.Used <= ceiling)
             {
-                var need = head.Needed - head.Held;
+                var need = Math.Max(0, head.Needed - head.Held);
                 var take = Math.Min(bytes, need);
                 if (take > 0)
                 {
@@ -496,7 +541,7 @@ internal sealed class IndexAdmissionQueue
                     Interlocked.Add(ref bytesDirectedToHead, take);
                 }
 
-                // Re-check ceiling after taking (a concurrent Force could have moved Used).
+                // Re-check ceiling after taking (a concurrent Force/TryTake could have moved Used).
                 if (head.Held >= head.Needed && budget.Used <= budget.Limit - head.KeepFree)
                 {
                     var completed = head;
@@ -507,10 +552,38 @@ internal sealed class IndexAdmissionQueue
                     continue;
                 }
             }
+
+            // If bytes remain because a concurrent TryTake/Force pushed Used above ceiling mid-pass,
+            // re-enter ceiling restoration instead of dumping remaining bytes into shared budget.Free.
+            if (bytes > 0 && budget.Used > budget.Limit - head.KeepFree) continue;
             break;
         }
 
-        if (bytes > 0) budget.ReleaseDirect(bytes);
+        if (bytes > 0)
+        {
+            budget.ReleaseDirect(bytes);
+            // If a head still waits, immediately reclaim any room that became free above head.KeepFree.
+            while (head is not null)
+            {
+                var took = budget.TryTakeUpTo(head.Needed - head.Held, head.KeepFree);
+                if (took > 0)
+                {
+                    head.Held += took;
+                    Interlocked.Increment(ref releasesDirected);
+                    Interlocked.Add(ref bytesDirectedToHead, took);
+                }
+                if (head.Held >= head.Needed && budget.Used <= budget.Limit - head.KeepFree)
+                {
+                    var completed = head;
+                    completed.Done = true;
+                    head = null;
+                    (toComplete ??= []).Add(completed);
+                    PromoteNextLocked(now, ref toComplete, ref toWakeAsHead);
+                    continue;
+                }
+                break;
+            }
+        }
     }
 
     private void PromoteNextLocked(TimeSpan now, ref List<Waiter>? toComplete, ref List<Waiter>? toWakeAsHead)

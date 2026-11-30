@@ -35,6 +35,7 @@ internal static class IndexAccountingAdmissionChecks
         await ResourceCatalogDefinitionsReservationAsync(check);
         NamesCapOverageRecordedInPut(check);
         await ConcurrencyAndLockOrderStressAsync(check);
+        await Round1RegressionChecksAsync(check);
     }
 
     // ---- 1. StringPool NamesRefs and exact NamesTextBytes ----
@@ -555,9 +556,11 @@ internal static class IndexAccountingAdmissionChecks
             check(rNext is not null && rNext.Remaining == 200,
                 "T-3a-1: cancelled head hands its 200 accumulated bytes to next waiter, admitting it immediately");
 
-            var tTimeout = queue.ReserveAsync(500, timeout: TimeSpan.FromMilliseconds(40));
+            var tTimeout = queue.ReserveAsync(500, timeout: TimeSpan.FromMilliseconds(200));
             budget.Release(150);
-            var timedOut = await tTimeout.WaitAsync(TimeSpan.FromSeconds(5));
+            check(queue.HeadHeldBytes == 150,
+                $"T-3a-1: partial bytes are directed to head before timeout (HeadHeldBytes={queue.HeadHeldBytes})");
+            var timedOut = await tTimeout.WaitAsync(TimeSpan.FromSeconds(30));
             check(timedOut is null && budget.Free == 150 && queue.QueuedCount == 0,
                 $"T-3a-1: timed-out head with no next waiter returns partial bytes to IndexBudget (Free={budget.Free})");
 
@@ -757,8 +760,8 @@ internal static class IndexAccountingAdmissionChecks
         var set = await acquireTask.WaitAsync(TimeSpan.FromSeconds(30));
         check(set.Modules == 1 && set.LeftOut == 0, $"T-3a-1: ResourceCatalog kept definitions from pre-gate reservation (Modules={set.Modules}, LeftOut={set.LeftOut})");
         check(pool.NamesTextBytes == 0, $"T-3a-1: ResourceCatalog NEVER increments StringPool.NamesTextBytes (got {pool.NamesTextBytes})");
-        check(catalog.ForcedBytes == set.ForcedBytes && set.ForcedBytes > 0,
-            $"T-3a-1: ResourceCatalog.ForcedBytes tracks forced resource bytes ({catalog.ForcedBytes})");
+        check(catalog.ForcedBytes == set.Bytes + pool.ForcedTextBytes && pool.ForcedTextBytes > 0,
+            $"T-3a-1: ResourceCatalog.ForcedBytes tracks records + distinct forced pool text bytes ({catalog.ForcedBytes})");
 
         // Second key sharing the exact same definition text: unused dedup reservation bytes must be returned cleanly!
         var usedBeforeSecond = budget.Used;
@@ -979,6 +982,375 @@ internal static class IndexAccountingAdmissionChecks
             $"T-3a-1 stress: IndexLedger completely empty after drain (Count={ledger.Count}, Stamps={ledger.SharedStampCount})");
         check(queue.QueuedCount == 0,
             $"T-3a-1 stress: IndexAdmissionQueue completely idle after drain (Queued={queue.QueuedCount})");
+    }
+
+    // ---- 9. Round 1 adversarial review regression checks (findings #1-#11) ----
+
+    private static async Task Round1RegressionChecksAsync(Action<bool, string> check)
+    {
+        // Regression #1: IndexLedger.Unregister immediately drops replaced/disposed DatabaseIndex references and shared stamps even when PickVictims is NEVER called.
+        {
+            var limits = new ObjectIndexLimits();
+            var budget = new IndexBudget(limits.MemoryBytes);
+            var pool = new StringPool(budget);
+            var ledger = new IndexLedger();
+            var conn = new ConnectionIndex(budget, pool: pool, ledger: ledger, connectionId: "r1-gc");
+            var allUnits = new List<DatabaseIndex>();
+
+            for (var i = 0; i < 30; i++)
+            {
+                var t = BuildManyNamesTable($"churn_{i}", 10);
+                var (n, c, d) = t.ComputeTierStructuralBytes(null, pooled: true);
+                var bytes = n + c + d;
+                budget.TryTake(bytes);
+                var unit = new DatabaseIndex($"db_{i % 3}", t.WithTexts(AcquireTableTexts(pool, t)), bytes, modules: 0, cut: 0, pooled: true);
+                allUnits.Add(unit);
+                conn.Put(unit);
+            }
+
+            // Do NOT call PickVictims or Snapshot! Only the 3 current units may be referenced in the ledger.
+            check(ledger.Count == 3 && ledger.SharedStampCount == 3,
+                $"T-3a-1 R1#1: IndexLedger drops replaced units immediately without PickVictims (Count={ledger.Count}, Stamps={ledger.SharedStampCount})");
+            var replacedStillHeld = allUnits.Take(27).Count(u => ledger.Contains(u));
+            check(replacedStillHeld == 0, $"T-3a-1 R1#1: zero replaced DatabaseIndex instances remain in IndexLedger (found {replacedStillHeld})");
+
+            conn.Dispose();
+            check(ledger.Count == 0 && ledger.SharedStampCount == 0 && allUnits.All(u => !ledger.Contains(u)),
+                $"T-3a-1 R1#1: IndexLedger drains to 0 immediately on Dispose without PickVictims (Count={ledger.Count}, Stamps={ledger.SharedStampCount})");
+            check(budget.Used == 0 && pool.Stats.Texts == 0, "T-3a-1 R1#1: budget and pool drained cleanly");
+        }
+
+        // Regression #2: Distinct IndexStoreScopes holding the same database/dataset name MUST NOT collide onto one IndexRecencyStamp.
+        {
+            var limits = new ObjectIndexLimits();
+            var budget = new IndexBudget(limits.MemoryBytes);
+            var pool = new StringPool(budget);
+            var ledger = new IndexLedger();
+            using var store = new IndexStore();
+            var scopeA = IndexStoreScope.SqlServer("server-A", "sa", ownDatabase: false)!;
+            var scopeB = IndexStoreScope.SqlServer("server-B", "sa", ownDatabase: false)!;
+            var scopeBq1 = IndexStoreScope.BigQuery("bigquery:alice@example.com")!;
+            var scopeBq2 = IndexStoreScope.BigQuery("bigquery:bob@example.com")!;
+            check(scopeA.SeedHex != scopeB.SeedHex && scopeBq1.SeedHex != scopeBq2.SeedHex,
+                "T-3a-1 R1#2: distinct IndexStoreScopes produce distinct SeedHex values");
+
+            var connA1 = new ConnectionIndex(budget, pool: pool, ledger: ledger, connectionId: "cA1") { Sink = store.Sink(scopeA) };
+            var connA2 = new ConnectionIndex(budget, pool: pool, ledger: ledger, connectionId: "cA2") { Sink = store.Sink(scopeA) };
+            var connB1 = new ConnectionIndex(budget, pool: pool, ledger: ledger, connectionId: "cB1") { Sink = store.Sink(scopeB) };
+
+            DatabaseIndex MakeMaster()
+            {
+                var t = BuildManyNamesTable("master", 4);
+                var (n, c, d) = t.ComputeTierStructuralBytes(null, pooled: true);
+                var bytes = n + c + d;
+                budget.TryTake(bytes);
+                return new DatabaseIndex("master", t.WithTexts(AcquireTableTexts(pool, t)), bytes, 0, 0, pooled: true);
+            }
+
+            var mA1 = MakeMaster();
+            var mA2 = MakeMaster();
+            var mB1 = MakeMaster();
+            connA1.Put(mA1);
+            connA2.Put(mA2);
+            connB1.Put(mB1);
+
+            check(ReferenceEquals(mA1.Recency, mA2.Recency), "T-3a-1 R1#2: same scope shares IndexRecencyStamp");
+            check(!ReferenceEquals(mA1.Recency, mB1.Recency), "T-3a-1 R1#2: different servers' 'master' units get separate IndexRecencyStamps");
+            check(ledger.SharedStampCount == 2, $"T-3a-1 R1#2: two scopes create 2 distinct stamps (got {ledger.SharedStampCount})");
+
+            connA1.Dispose(); connA2.Dispose(); connB1.Dispose();
+            check(ledger.Count == 0 && ledger.SharedStampCount == 0 && budget.Used == 0, "T-3a-1 R1#2: cleaned up to 0");
+        }
+
+        // Regression #3A: Demoting active head DURING Evict() (returning 0) must NOT stall queue when re-promoted.
+        {
+            var budget = new IndexBudget(1000);
+            var queue = new IndexAdmissionQueue(budget);
+            check(budget.TryTake(1000), "T-3a-1 R1#3A: fill budget");
+
+            var enteredEvict = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseFirstEvict = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var firstCall = 0;
+            var secondCallRan = 0;
+            queue.Evict = (deficit, keepFree, prio, ct) =>
+            {
+                if (Interlocked.Increment(ref firstCall) == 1)
+                {
+                    enteredEvict.TrySetResult();
+                    releaseFirstEvict.Task.GetAwaiter().GetResult();
+                    return 0; // Demoted while inside Evict!
+                }
+                Interlocked.Increment(ref secondCallRan);
+                budget.Release(deficit);
+                return deficit;
+            };
+
+            var t1 = queue.Enqueue(200, priority: IndexAdmissionPriority.Interactive, timeout: TimeSpan.FromSeconds(10));
+            await enteredEvict.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var t2 = queue.Enqueue(100, priority: IndexAdmissionPriority.Interactive, timeout: TimeSpan.FromSeconds(10));
+            // Demote t1 while it is blocked inside Evict() -> t2 becomes head!
+            t1.DemoteToBackground();
+            using var r2 = await t2.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            check(r2 is not null && r2.Remaining == 100, "T-3a-1 R1#3A: t2 promoted and admitted while t1 was demoted in Evict");
+            // Now let t1's stale first Evict call return 0: t1 has ALREADY been re-promoted to head (or will loop back to BecameHead) and MUST run Evict and complete!
+            releaseFirstEvict.TrySetResult();
+            using var r1 = await t1.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            check(r1 is not null && r1.Remaining == 200 && Volatile.Read(ref secondCallRan) >= 2,
+                $"T-3a-1 R1#3A: demoted head re-promoted cleanly without stalling (evictCalls={secondCallRan})");
+            r1!.Dispose(); r2!.Dispose();
+            budget.Release(budget.Used);
+            check(budget.Used == 0, "T-3a-1 R1#3A: drained to 0");
+        }
+
+        // Regression #3B: When Held == Needed while Used > Limit - KeepFree, Evict is invoked with the KeepFree overshoot deficit.
+        {
+            var budget = new IndexBudget(1000);
+            var queue = new IndexAdmissionQueue(budget);
+            check(budget.TryTake(700), "T-3a-1 R1#3B: seed Used=700/1000");
+
+            // Push Used to 900 via Force while background waiter wants 200 with keepFree=300 (ceiling=700).
+            var seenDeficit = 0L;
+            var evictGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            queue.Evict = (deficit, keepFree, prio, ct) =>
+            {
+                Interlocked.Exchange(ref seenDeficit, deficit);
+                evictGate.Task.GetAwaiter().GetResult();
+                budget.Release(deficit);
+                return deficit;
+            };
+            budget.Force(200); // Used=900, ceiling=700 -> overshoot=200, plus Needed=200 -> total deficit=400!
+            evictGate.TrySetResult();
+            using var rBg = await queue.ReserveAsync(200, keepFree: 300, priority: IndexAdmissionPriority.Background, timeout: TimeSpan.FromSeconds(10));
+            check(rBg is not null && rBg.Remaining == 200 && Volatile.Read(ref seenDeficit) == 400 && budget.Used <= 700,
+                $"T-3a-1 R1#3B: Evict received Needed + KeepFree overshoot (deficit={seenDeficit}, Used={budget.Used})");
+            rBg!.Dispose();
+            budget.Release(budget.Used);
+            check(budget.Used == 0, "T-3a-1 R1#3B: drained to 0");
+        }
+
+        // Regression #4: DistributeBytesLocked does NOT dump freed bytes into shared budget.Free if a concurrent Force/TryTake bumps Used above ceiling during KeepFree restoration.
+        {
+            var budget = new IndexBudget(1000);
+            var queue = new IndexAdmissionQueue(budget);
+            check(budget.TryTake(800), "T-3a-1 R1#4: seed Used=800/1000");
+
+            // Background head wants 200 with keepFree=300 (ceiling=700, Held=0).
+            var tBg = queue.ReserveAsync(200, keepFree: 300, priority: IndexAdmissionPriority.Background, timeout: TimeSpan.FromSeconds(10));
+            check(!tBg.IsCompleted && queue.HeadHeldBytes == 0, "T-3a-1 R1#4: background head waiting");
+
+            // Stress concurrent interactive TryTake/Release while releasing 500 bytes across the KeepFree ceiling.
+            using var stopHammer = new CancellationTokenSource();
+            var hammer = Task.Run(() =>
+            {
+                while (!stopHammer.IsCancellationRequested)
+                {
+                    if (budget.TryTake(10, keepFree: 0)) budget.Release(10);
+                }
+            });
+            budget.Release(500);
+            using var rBg = await tBg.WaitAsync(TimeSpan.FromSeconds(10));
+            stopHammer.Cancel();
+            await hammer;
+            check(rBg is not null && rBg.Remaining == 200 && budget.Used <= 700,
+                $"T-3a-1 R1#4: concurrent TryTake during KeepFree restoration never dumps bytes to Free / starves head (Used={budget.Used})");
+            rBg!.Dispose();
+            budget.Release(budget.Used);
+            check(budget.Used == 0, "T-3a-1 R1#4: drained to 0");
+        }
+
+        // Regression #5: IndexBuildCoordinator.EnterNormalAsync does NOT hold reservation across normalWaiters, handles timeout, and TryChargeBudget splits across reservation + free budget.
+        {
+            var limits = new ObjectIndexLimits { MemoryBytes = 64 * MiB, NamesReserveBytes = 16 * MiB };
+            var budget = new IndexBudget(limits.MemoryBytes);
+            var queue = new IndexAdmissionQueue(budget);
+            var coord = new IndexBuildCoordinator(budget, limits, () => 0, () => 0, admission: queue);
+            var netAllowance = limits.Shares.NetBuildAllowance;
+
+            // 5a. Fill net build allowance with reader1 so reader2 blocks on normalWaiters; verify reader2 holds 0 budget while waiting!
+            using var lease1 = await coord.EnterNormalAsync(0, CancellationToken.None);
+            check(lease1.TryChargeBudget(netAllowance, allowOutgrow: false), "T-3a-1 R1#5: reader1 fills net build allowance");
+            var usedBeforeReader2 = budget.Used;
+
+            var tLease2 = coord.EnterNormalAsync(0, CancellationToken.None, reserveBytes: 65_536);
+            await WaitUntilAsync(() => !tLease2.IsCompleted && coord.ActiveReaders == 1, TimeSpan.FromSeconds(5));
+            check(!tLease2.IsCompleted && budget.Used == usedBeforeReader2,
+                $"T-3a-1 R1#5: waiting EnterNormalAsync does NOT hold reservation across normalWaiters (Used={budget.Used} == {usedBeforeReader2})");
+
+            // Release reader1 -> reader2 acquires slot and reserves 65_536.
+            lease1.Dispose();
+            budget.Release(netAllowance);
+            using var lease2 = await tLease2.WaitAsync(TimeSpan.FromSeconds(10));
+            check(budget.Used == 65_536, $"T-3a-1 R1#5: reader2 reserved 65536 after waking (Used={budget.Used})");
+
+            // 5b. Split charge across partial reservation (65_536) + free budget (34_464) = 100_000!
+            check(lease2.TryChargeBudget(100_000, allowOutgrow: false), "T-3a-1 R1#5: TryChargeBudget splits across reservation + free budget");
+            check(budget.Used == 100_000, $"T-3a-1 R1#5: split charge billed exact delta (Used={budget.Used})");
+
+            // 5c. Rollback when split delta fails budget check (does not lose reservation bytes!).
+            lease2.Dispose();
+            budget.Release(100_000);
+            using var lease3 = await coord.EnterNormalAsync(0, CancellationToken.None, reserveBytes: 4096);
+            var keepFree = limits.Shares.HeldBack + limits.Shares.PendingDetailsHoldBack;
+            var filler = budget.Limit - keepFree - budget.Used - 1000; // leave only 1000 free above keepFree
+            check(budget.TryTake(filler), "T-3a-1 R1#5: fill budget leaving 1000 above keepFree");
+            // Asking for 6000 needs 4096 from res + 1904 from budget -> fails (only 1000 free), MUST roll back all 4096 into reservation!
+            check(!lease3.TryChargeBudget(6000, allowOutgrow: false), "T-3a-1 R1#5: split charge exceeding free budget fails cleanly");
+            // Asking for 4096 still succeeds purely from the rolled-back reservation!
+            check(lease3.TryChargeBudget(4096, allowOutgrow: false), "T-3a-1 R1#5: failed split rolled back reservation bytes completely");
+            lease3.Dispose();
+            budget.Release(filler + 4096);
+            // 5d. Timed-out reservation in EnterNormalAsync returns cleanly without spinning or leaking.
+            check(budget.TryTake(budget.Limit), "T-3a-1 R1#5d: fill entire budget so reservation times out");
+            using (var timedOutLease = await coord.EnterNormalAsync(0, CancellationToken.None, reserveBytes: 4096, reserveTimeout: TimeSpan.FromMilliseconds(20)))
+            {
+                check(coord.ActiveReaders == 1, "T-3a-1 R1#5d: EnterNormalAsync handles timed-out reservation cleanly");
+            }
+            budget.Release(budget.Used);
+            check(budget.Used == 0 && queue.QueuedCount == 0, $"T-3a-1 R1#5: drained to 0 (Used={budget.Used})");
+        }
+
+        // Regression #6: ResourceCatalog.ForcedBytes stays exact across overlapping ResourceSets and pre-existing pool entries.
+        {
+            var budget = new IndexBudget(10 * MiB);
+            var queue = new IndexAdmissionQueue(budget);
+            var pool = new StringPool(budget);
+            var catalog = new ResourceCatalog(pool, keepFree: () => 1024, admission: queue);
+            var resTable = BuildResourceTable();
+
+            // Pre-pool "sys" as a normal Names string before ResourceCatalog.Share runs.
+            var preSys = pool.TryAcquire("sys", 0, out _, namesTier: true);
+            check(preSys is not null && pool.ForcedTextBytes == 0, "T-3a-1 R1#6: pre-pooled Names text has 0 ForcedTextBytes");
+
+            var key1 = new ResourceKey("16.0.1", 3, 2, null, 1, Definitions: true);
+            var key2 = new ResourceKey("16.0.2", 3, 2, null, 2, Definitions: true);
+            var set1 = await catalog.AcquireAsync(key1, _ => Task.FromResult(resTable), token: CancellationToken.None);
+            var set2 = await catalog.AcquireAsync(key2, _ => Task.FromResult(resTable), token: CancellationToken.None);
+            var expectedTextForced = StringPool.Cost("sys") + StringPool.Cost("objects") + StringPool.Cost("columns");
+            check(pool.ForcedTextBytes == expectedTextForced && catalog.ForcedBytes == set1.Bytes + set2.Bytes + expectedTextForced,
+                $"T-3a-1 R1#6: ForcedBytes includes pre-pooled 'sys' and shared texts once ({catalog.ForcedBytes})");
+
+            // Drop set1 while set2 still holds the shared forced strings: ForcedTextBytes MUST remain expectedTextForced!
+            catalog.Release(set1);
+            check(pool.ForcedTextBytes == expectedTextForced && catalog.ForcedBytes == set2.Bytes + expectedTextForced,
+                $"T-3a-1 R1#6: dropping set1 keeps shared ForcedTextBytes pinned by set2 ({catalog.ForcedBytes})");
+
+            // Drop pre-pooled Names ref to "sys" -> still forced by set2!
+            pool.Release([preSys], namesTier: true);
+            check(pool.ForcedTextBytes == expectedTextForced && pool.NamesTextBytes == 0,
+                "T-3a-1 R1#6: releasing database Names ref keeps ForcedTextBytes intact");
+
+            // Drop set2 -> ForcedBytes drops cleanly to 0!
+            catalog.Release(set2);
+            check(pool.ForcedTextBytes == 0 && catalog.ForcedBytes == 0 && pool.Stats.Texts == 0 && budget.Used == 0,
+                $"T-3a-1 R1#6: releasing last ResourceSet drains ForcedBytes and budget to 0 (Forced={catalog.ForcedBytes}, Used={budget.Used})");
+        }
+
+        // Regression #7: TsqlLanguageService waits for waitForLookup BEFORE calling reserveLookup (never holds reservation across waitForLookup).
+        {
+            var table = BuildSqlTableWithDetails(includeChildren: true, includeDefinitions: true);
+            var (n, c, d) = table.ComputeTierStructuralBytes(null, pooled: true);
+            var budget = new IndexBudget(64 * MiB);
+            var queue = new IndexAdmissionQueue(budget);
+            var pool = new StringPool(budget);
+            var conn = new ConnectionIndex(budget, pool: pool);
+            budget.TryTake(n + c + d);
+            var unit = new DatabaseIndex("AppDb", table.WithTexts(AcquireTableTexts(pool, table)), n + c + d, 1, 0, pooled: true);
+            conn.Put(unit);
+
+            var waitEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseWait = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reserveCalls = 0;
+
+            IndexLookup MakeLookup(string _) => new(conn, budget, building: false, new LookupLedger().Snapshot());
+            var language = new TsqlLanguageService(
+                indexLookup: MakeLookup,
+                activeDatabase: _ => "AppDb",
+                waitForLookup: async (id, db, ct) =>
+                {
+                    waitEntered.TrySetResult();
+                    await releaseWait.Task.WaitAsync(ct);
+                    return MakeLookup(id);
+                },
+                reserveLookup: async (id, dbs, prio, timeout, ct) =>
+                {
+                    Interlocked.Increment(ref reserveCalls);
+                    var need = unit.LookupBytesNeeded;
+                    return need > 0 ? await queue.ReserveAsync(need, priority: prio, timeout: timeout ?? TimeSpan.Zero, token: ct) : IndexReservation.Empty;
+                });
+
+            var docId = Guid.NewGuid().ToString("D");
+            var connId = Guid.NewGuid().ToString("D");
+            var ctx = new LanguageContext("sqlserver", connId, "AppDb");
+            var compTask = language.CompleteAsync(new LanguageRequest(docId, 1, "SELECT o. FROM dbo.Orders o", ctx, new(0, "SELECT o.".Length)), CancellationToken.None);
+
+            await waitEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            check(Volatile.Read(ref reserveCalls) == 0 && !unit.HasLookup,
+                "T-3a-1 R1#7: reserveLookup is NOT invoked while waitForLookup is still waiting");
+
+            releaseWait.TrySetResult();
+            var res = await compTask.WaitAsync(TimeSpan.FromSeconds(10));
+            check(Volatile.Read(ref reserveCalls) == 1 && unit.HasLookup && res.Items.Any(i => i.Label.Contains("OrderId", StringComparison.OrdinalIgnoreCase)),
+                "T-3a-1 R1#7: reserveLookup runs after waitForLookup settles and feeds lazy lookup build");
+
+            await language.CloseAsync(docId, CancellationToken.None);
+            conn.Dispose();
+            check(budget.Used == 0, "T-3a-1 R1#7: drained to 0");
+        }
+
+        // Regression #8: IndexNamesCapTracker concurrent RecordPut + Recalculate never leaves EnforcementPending false while over cap.
+        {
+            var limits = new ObjectIndexLimits { MemoryBytes = 8 * MiB, NamesReserveBytes = 2 * MiB };
+            var budget = new IndexBudget(limits.MemoryBytes);
+            var pool = new StringPool(budget);
+            var shares = limits.Shares;
+            var forced = Math.Max(0, shares.Limit - shares.BuildAllowance - shares.InteractiveReserve - shares.ColdScanScratch - 2048);
+            var tracker = new IndexNamesCapTracker(pool, limits, () => forced);
+            var conn = new ConnectionIndex(budget, pool: pool, namesCap: tracker, connectionId: "r1-cap");
+
+            var t = BuildManyNamesTable("over", 40);
+            var (n, c, d) = t.ComputeTierStructuralBytes(null, pooled: true);
+            budget.TryTake(n + c + d);
+            conn.Put(new DatabaseIndex("over_db", t.WithTexts(AcquireTableTexts(pool, t)), n + c + d, 0, 0, pooled: true));
+            check(tracker.NamesTotalBytes > tracker.CurrentCap && tracker.EnforcementPending, "T-3a-1 R1#8: initial overage flagged");
+
+            var tasks = Enumerable.Range(0, 4).Select(idx => Task.Run(() =>
+            {
+                for (var i = 0; i < 200; i++)
+                {
+                    if ((idx & 1) == 0) tracker.RecordPut();
+                    else tracker.Recalculate();
+                }
+            })).ToArray();
+            await Task.WhenAll(tasks);
+            check(tracker.EnforcementPending && tracker.RecordedOverageBytes == tracker.NamesTotalBytes - tracker.CurrentCap,
+                $"T-3a-1 R1#8: concurrent RecordPut/Recalculate preserves exact overage and EnforcementPending (Over={tracker.RecordedOverageBytes})");
+            conn.Dispose();
+            check(budget.Used == 0 && !tracker.EnforcementPending, "T-3a-1 R1#8: drained cleanly");
+        }
+
+        // Regression #10: ObjectSearchService.SetMemoryLimit updates Limits.MemoryBytes & NamesReserveBytes BEFORE waking waiting admission head.
+        {
+            using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            var initialBytes = search.Limits.MemoryBytes;
+            check(search.Budget.TryTake(initialBytes), "T-3a-1 R1#10: fill service budget");
+            long observedLimit = 0;
+            long observedReserve = 0;
+            var waiterTask = Task.Run(async () =>
+            {
+                using var r = await search.AdmissionQueue.ReserveAsync(1024, timeout: TimeSpan.FromSeconds(10));
+                Volatile.Write(ref observedLimit, search.Limits.MemoryBytes);
+                Volatile.Write(ref observedReserve, search.Limits.NamesReserveBytes);
+                return r is not null;
+            });
+            await WaitUntilAsync(() => search.AdmissionQueue.QueuedCount == 1, TimeSpan.FromSeconds(10));
+            search.SetMemoryLimit(ObjectIndexLimits.DefaultMemoryMiB + 64);
+            var admitted = await waiterTask.WaitAsync(TimeSpan.FromSeconds(10));
+            var expectedBytes = (ObjectIndexLimits.DefaultMemoryMiB + 64) * MiB;
+            check(admitted && Volatile.Read(ref observedLimit) == expectedBytes && Volatile.Read(ref observedReserve) == expectedBytes / ObjectIndexLimits.NamesReserveShare,
+                $"T-3a-1 R1#10: SetMemoryLimit updated Limits before waking admission head (Limit={observedLimit}, Reserve={observedReserve})");
+            search.Budget.Release(initialBytes);
+            check(search.Budget.Used == 0, "T-3a-1 R1#10: drained to 0");
+        }
     }
 
     // ---- Test fixture builders ----

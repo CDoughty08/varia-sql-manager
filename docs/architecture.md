@@ -183,12 +183,13 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     obsolete markers at once. Diagnostics never block waiting for an index build (running syntax-only immediately while
     building, and re-running automatically when `indexStateStore` signals completion/refresh), and never wait in the
     index admission queue (taking a non-blocking budget check and falling back to `TableLookup` scans when refused).
-    Foreground completion, hover and `language.lookup` reserve `TableLookup.BytesFor` up front through
-    `IndexAdmissionQueue` before acquiring `document.Serial` or index gates, and `ResourceCatalog` reserves resource
-    definitions before `ResourceCatalog.gate`. Search Objects lock order is strictly `State.Gate` → `ConnectionIndex.gate`
-    → `DatabaseIndex.gate` → `ResourceCatalog.gate` → `StringPool.gate` → `IndexAdmissionQueue.gate` (with `IndexStore.gate`
-    → slot locks and `IndexLedger.gate` independent). Foreground requests preempt a document's background diagnostics,
-    which resume once they settle.
+    Foreground completion, hover and `language.lookup` wait for any initial build first and then reserve
+    `TableLookup.BytesFor` up front through `IndexAdmissionQueue` before acquiring any index gate (moving waits outside
+    `LanguageServiceBroker`'s `binding.Serial` and `document.Serial` via a broker pre-pass lands in T-3c), and
+    `ResourceCatalog` reserves resource definitions before `ResourceCatalog.gate`. Search Objects lock order is strictly
+    `State.Gate` → `ConnectionIndex.gate` → `DatabaseIndex.gate` → `ResourceCatalog.gate` → `StringPool.gate` →
+    `IndexAdmissionQueue.gate` (with `IndexStore.gate` → slot locks and `IndexLedger.gate` independent). Foreground requests
+    preempt a document's background diagnostics, which resume once they settle.
 - **Go To Definition** (`language.definition`, `DefinitionService`) runs in-process with ScriptDom and catalog views;
   docs/language-services.md has the user-facing rules.
   - ScriptDom finds the name under the caret (white space and comments allowed around dots) in the caret's batch or, when the batch does

@@ -114,20 +114,18 @@ internal readonly record struct IndexLedgerVictim(IndexLedgerEntry Entry, IndexL
 /// <para>Lock discipline: <see cref="gate"/> is completely independent of every other lock in the backend — it is NEVER held
 /// while taking <c>State.Gate</c>, <c>ConnectionIndex.gate</c>, <c>DatabaseIndex.gate</c>, <c>ResourceCatalog.gate</c>,
 /// <c>StringPool.gate</c>, <c>IndexStore.gate</c>, or <c>IndexAdmissionQueue.gate</c>, and vice versa.
-/// Registrations and unregistrations from <see cref="ConnectionIndex"/> enqueue lock-free into <see cref="pending"/> so
-/// <c>Put</c>/<c>Drop</c> never take <see cref="gate"/>, and <see cref="Touch(DatabaseIndex, IndexLedgerTier)"/> performs pure
-/// lock-free <see cref="Interlocked"/> writes on the shared <see cref="IndexRecencyStamp"/>.</para>
+/// <see cref="Register"/> and <see cref="Unregister"/> update a lock-free <see cref="ConcurrentDictionary{TKey, TValue}"/>
+/// directly so replaced/dropped units and their <see cref="IndexRecencyStamp"/>s are freed immediately without ever taking
+/// <see cref="gate"/> or retaining strong references in a queue, and <see cref="Touch(DatabaseIndex, IndexLedgerTier)"/>
+/// performs pure lock-free <see cref="Interlocked"/> writes on the shared <see cref="IndexRecencyStamp"/>.</para>
 /// </summary>
 internal sealed class IndexLedger
 {
     private readonly object gate = new();
     private readonly ConcurrentDictionary<string, IndexRecencyStamp> sharedStamps = new(StringComparer.Ordinal);
-    private readonly ConcurrentQueue<Mutation> pending = new();
-    private readonly Dictionary<DatabaseIndex, IndexLedgerEntry> entries = new(ReferenceEqualityComparer.Instance);
+    private readonly ConcurrentDictionary<DatabaseIndex, IndexLedgerEntry> entries = new(ReferenceEqualityComparer.Instance);
     private long clock;
     private long nextSequence;
-
-    private readonly record struct Mutation(bool Add, IndexLedgerEntry? Entry, DatabaseIndex? Unit);
 
     /// <summary>Monotonic recency tick (lock-free).</summary>
     public long NextTick() => Interlocked.Increment(ref clock);
@@ -135,23 +133,26 @@ internal sealed class IndexLedger
     /// <summary>Current recency clock value (for checks).</summary>
     public long CurrentTick => Interlocked.Read(ref clock);
 
-    /// <summary>Number of currently registered unit copies (drains pending lock-free mutations under <see cref="gate"/>).</summary>
-    public int Count { get { lock (gate) { DrainLocked(); return entries.Count; } } }
+    /// <summary>Number of currently registered unit copies.</summary>
+    public int Count => entries.Count;
+
+    /// <summary>Checks: whether <paramref name="unit"/> is currently referenced in the ledger.</summary>
+    internal bool Contains(DatabaseIndex unit) => entries.ContainsKey(unit);
 
     /// <summary>Number of distinct logical unit recency stamps currently tracked (for leak checks).</summary>
-    public int SharedStampCount { get { lock (gate) { DrainLocked(); return sharedStamps.Count; } } }
+    public int SharedStampCount => sharedStamps.Count;
 
     /// <summary>Builds the logical unit identifier shared across connections with the same store scope (or per-connection when
     /// no scope is present).</summary>
     public static string UnitIdOf(string connectionId, IndexStoreScope? scope, IndexUnitKind kind, DatabaseIndex unit)
     {
-        var prefix = scope is not null ? "scope:" + scope.Seed : "conn:" + connectionId;
+        var prefix = scope is not null ? "scope:" + scope.SeedHex : "conn:" + connectionId;
         return prefix + "\u0002" + (byte)kind + "\u0002" + unit.Key;
     }
 
     /// <summary>Lock-free registration called when a <see cref="DatabaseIndex"/> becomes held in a <see cref="ConnectionIndex"/>.
     /// Attaches the shared <see cref="IndexRecencyStamp"/> for <paramref name="unitId"/>, stamps initial recency for present tiers,
-    /// and enqueues registration without taking <see cref="gate"/>.</summary>
+    /// and inserts directly without taking <see cref="gate"/>.</summary>
     public IndexLedgerEntry Register(string connectionId, string unitId, IndexUnitKind kind, DatabaseIndex unit)
     {
         var stamp = AcquireStamp(unitId);
@@ -162,15 +163,20 @@ internal sealed class IndexLedger
             | (!unit.Extra.IsEmpty ? IndexLedgerTier.Listing : IndexLedgerTier.None);
         stamp.Touch(present, NextTick());
         var entry = new IndexLedgerEntry(connectionId, unitId, kind, unit, stamp, Interlocked.Increment(ref nextSequence));
-        pending.Enqueue(new Mutation(Add: true, Entry: entry, Unit: unit));
-        return entry;
+        while (true)
+        {
+            if (entries.TryAdd(unit, entry)) return entry;
+            if (entries.TryRemove(unit, out var previous)) ReleaseStamp(previous.Recency);
+        }
     }
 
     /// <summary>Lock-free unregistration called when a <see cref="DatabaseIndex"/> is replaced or dropped from a
-    /// <see cref="ConnectionIndex"/>. Never takes <see cref="gate"/>.</summary>
+    /// <see cref="ConnectionIndex"/>. Immediately removes the strong reference and decrements its shared stamp refcount without
+    /// taking <see cref="gate"/>.</summary>
     public void Unregister(DatabaseIndex unit)
     {
-        pending.Enqueue(new Mutation(Add: false, Entry: null, Unit: unit));
+        if (entries.TryRemove(unit, out var removed))
+            ReleaseStamp(removed.Recency);
     }
 
     /// <summary>Stamps recency on <paramref name="unit"/>'s shared <see cref="IndexRecencyStamp"/> with lock-free
@@ -193,16 +199,12 @@ internal sealed class IndexLedger
     /// <summary>Returns a snapshot of all currently registered entries (takes only <see cref="gate"/>).</summary>
     public List<IndexLedgerEntry> Snapshot()
     {
-        lock (gate)
-        {
-            DrainLocked();
-            return [.. entries.Values];
-        }
+        lock (gate) return [.. entries.Values];
     }
 
     /// <summary>Picks evictable <c>(unit, tier)</c> candidates in strict least-recently-used order across all connections.
-    /// Takes ONLY <see cref="gate"/> — never acquires any index gate, <c>StringPool.gate</c>, or admission queue lock, and
-    /// performs no eviction itself.</summary>
+    /// Takes ONLY <see cref="gate"/> to snapshot the live registry — never acquires any index gate, <c>StringPool.gate</c>, or
+    /// admission queue lock under <see cref="gate"/>, and performs no eviction itself.</summary>
     public List<IndexLedgerVictim> PickVictims(
         long targetBytes = long.MaxValue,
         IndexLedgerTier allowedTiers = IndexLedgerTier.LowerTiers,
@@ -211,11 +213,7 @@ internal sealed class IndexLedger
     {
         if (targetBytes <= 0 || allowedTiers == IndexLedgerTier.None || maxVictims <= 0) return [];
         IndexLedgerEntry[] snapshot;
-        lock (gate)
-        {
-            DrainLocked();
-            snapshot = [.. entries.Values];
-        }
+        lock (gate) snapshot = [.. entries.Values];
         // Compute charges, recency stamps, and predicates strictly outside gate so IndexLedger.gate never nests with DatabaseIndex.gate.
         var candidates = new List<IndexLedgerVictim>(snapshot.Length * 2);
         foreach (var entry in snapshot)
@@ -265,7 +263,7 @@ internal sealed class IndexLedger
             while (true)
             {
                 var current = Volatile.Read(ref stamp.ActiveRefs);
-                if (current < 0) break; // retired by DrainLocked; retry GetOrAdd
+                if (current < 0) break; // retired by ReleaseStamp; retry GetOrAdd
                 if (Interlocked.CompareExchange(ref stamp.ActiveRefs, current + 1, current) == current) return stamp;
             }
         }
@@ -292,26 +290,6 @@ internal sealed class IndexLedger
             }
         }
     }
-
-    private void DrainLocked()
-    {
-        while (pending.TryDequeue(out var op))
-        {
-            if (op.Add)
-            {
-                if (op.Entry is { } entry)
-                {
-                    if (entries.TryGetValue(entry.Unit, out var previous))
-                        ReleaseStamp(previous.Recency);
-                    entries[entry.Unit] = entry;
-                }
-            }
-            else if (op.Unit is { } unit && entries.Remove(unit, out var removed))
-            {
-                ReleaseStamp(removed.Recency);
-            }
-        }
-    }
 }
 
 /// <summary>
@@ -319,10 +297,12 @@ internal sealed class IndexLedger
 /// <see cref="IndexShares.NamesCap"/> and records overages inside <see cref="ConnectionIndex.Put"/> without ever enforcing
 /// or evicting inside <c>Put</c> (which runs under <c>State.Gate</c> in four BigQuery paths). T-3a-2's background evictor
 /// consumes the recorded overage after all gates are released.
-/// <para>Lock-free: every counter uses <see cref="Interlocked"/> so <c>Put</c>/<c>Drop</c> never take an extra lock.</para>
+/// <para>Lock discipline: <see cref="stateGate"/> is a pure leaf lock protecting only the atomic compute-and-store of overage
+/// state (never calling external callbacks or taking any other lock).</para>
 /// </summary>
 internal sealed class IndexNamesCapTracker(StringPool pool, ObjectIndexLimits limits, Func<long> getForcedBytes, Func<long>? getStubsBytes = null)
 {
+    private readonly object stateGate = new();
     private long namesStructuralBytes;
     private long recordedOverageBytes;
     private long overageEvents;
@@ -364,30 +344,37 @@ internal sealed class IndexNamesCapTracker(StringPool pool, ObjectIndexLimits li
         if (bytes > 0) Interlocked.Add(ref namesStructuralBytes, -bytes);
     }
 
-    /// <summary>Records any names-cap overage after a <see cref="ConnectionIndex.Put"/>. Never evicts or takes any gate.</summary>
+    /// <summary>Records any names-cap overage after a <see cref="ConnectionIndex.Put"/>. Never evicts or takes any index gate.</summary>
     public long RecordPut()
     {
-        var overage = Math.Max(0, NamesTotalBytes - CurrentCap);
-        Interlocked.Exchange(ref recordedOverageBytes, overage);
-        if (overage > 0)
+        long overage;
+        lock (stateGate)
         {
-            Interlocked.Increment(ref overageEvents);
-            Volatile.Write(ref enforcementPending, 1);
-            OverageSignaled?.Invoke(overage);
+            overage = Math.Max(0, NamesTotalBytes - CurrentCap);
+            Interlocked.Exchange(ref recordedOverageBytes, overage);
+            if (overage > 0)
+            {
+                Interlocked.Increment(ref overageEvents);
+                Volatile.Write(ref enforcementPending, 1);
+            }
+            else
+            {
+                Volatile.Write(ref enforcementPending, 0);
+            }
         }
-        else
-        {
-            Volatile.Write(ref enforcementPending, 0);
-        }
+        if (overage > 0) OverageSignaled?.Invoke(overage);
         return overage;
     }
 
     /// <summary>Recomputes the recorded overage after drops, disconnects, or limit changes without incrementing <see cref="OverageEvents"/>.</summary>
     public long Recalculate()
     {
-        var overage = Math.Max(0, NamesTotalBytes - CurrentCap);
-        Interlocked.Exchange(ref recordedOverageBytes, overage);
-        Volatile.Write(ref enforcementPending, overage > 0 ? 1 : 0);
-        return overage;
+        lock (stateGate)
+        {
+            var overage = Math.Max(0, NamesTotalBytes - CurrentCap);
+            Interlocked.Exchange(ref recordedOverageBytes, overage);
+            Volatile.Write(ref enforcementPending, overage > 0 ? 1 : 0);
+            return overage;
+        }
     }
 }

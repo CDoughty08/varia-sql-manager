@@ -108,45 +108,40 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         finally { lock (gate) if (ReferenceEquals(doc.Active, active)) doc.Active = null; doc.Serial.Release(); }
     }
 
-    private string? TryResolveActiveDatabase(LanguageContext context)
-    {
-        try { return activeDatabase(context); }
-        catch (RequestException) { return context.Database; }
-    }
-
     public async Task<LanguageCompletionResult> CompleteAsync(LanguageRequest request, CancellationToken token)
     {
         Validate(request);
         var document = GetDocument(request.DocumentId);
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(token);
         operation.CancelAfter(TimeSpan.FromSeconds(25));
-        // Parse and reserve TableLookup.BytesFor of touched databases BEFORE acquiring document.Serial or any lease (no hold-and-wait).
-        var tentativeDb = TryResolveActiveDatabase(request.Context);
-        var parsed = TsqlScopeReader.ReadCompletion(request.Text, request.Position, tentativeDb, operation.Token);
+        await document.Serial.WaitAsync(operation.Token);
         IndexReservation? reservation = null;
         try
         {
+            AcceptVersionLocked(document, request, checkContextMatch: false, operation);
+            var db = activeDatabase(request.Context);
+            // Wait for any in-flight initial build BEFORE reserving TableLookup.BytesFor so an IndexReservation is never
+            // pinned across document.Serial or waitForLookup (moving waits outside binding.Serial/document.Serial lands in T-3c).
+            var lookup = request.Context.ConnectionId is { } connectionId
+                ? await waitForLookup(connectionId, db, operation.Token)
+                : null;
+            var parsed = TsqlScopeReader.ReadCompletion(request.Text, request.Position, db, operation.Token);
             if (request.Context.ConnectionId is { } reserveConn && reserveLookup is not null)
             {
                 var touched = TsqlCompletionService.TouchedDatabases(parsed);
                 if (touched.Count > 0)
                     reservation = await reserveLookup(reserveConn, touched, IndexAdmissionPriority.Interactive, null, operation.Token);
+                if (reservation is not null)
+                    lookup = (indexLookup(reserveConn) ?? lookup)?.WithReservation(reservation);
             }
-            await document.Serial.WaitAsync(operation.Token);
-            try
-            {
-                AcceptVersionLocked(document, request, checkContextMatch: false, operation);
-                var db = activeDatabase(request.Context);
-                if (!string.Equals(db, tentativeDb, StringComparison.Ordinal))
-                    parsed = TsqlScopeReader.ReadCompletion(request.Text, request.Position, db, operation.Token);
-                var lookup = request.Context.ConnectionId is { } connectionId
-                    ? (await waitForLookup(connectionId, db, operation.Token))?.WithReservation(reservation)
-                    : null;
-                return TsqlCompletionService.Complete(parsed, lookup, operation.Token);
-            }
-            finally { lock (gate) if (ReferenceEquals(document.Active, operation)) document.Active = null; document.Serial.Release(); }
+            return TsqlCompletionService.Complete(parsed, lookup, operation.Token);
         }
-        finally { reservation?.Dispose(); }
+        finally
+        {
+            reservation?.Dispose();
+            lock (gate) if (ReferenceEquals(document.Active, operation)) document.Active = null;
+            document.Serial.Release();
+        }
     }
 
     public async Task<LanguageHover?> HoverAsync(LanguageRequest request, CancellationToken token)
@@ -155,33 +150,34 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         var document = GetDocument(request.DocumentId);
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(token);
         operation.CancelAfter(TimeSpan.FromSeconds(25));
-        // Parse and reserve TableLookup.BytesFor of touched databases BEFORE acquiring document.Serial or any lease (no hold-and-wait).
-        var tentativeDb = TryResolveActiveDatabase(request.Context);
-        var parsed = TsqlScopeReader.ReadHover(request.Text, request.Position, tentativeDb, operation.Token);
+        await document.Serial.WaitAsync(operation.Token);
         IndexReservation? reservation = null;
         try
         {
+            AcceptVersionLocked(document, request, checkContextMatch: false, operation);
+            var db = activeDatabase(request.Context);
+            // Wait for any in-flight initial build BEFORE reserving TableLookup.BytesFor so an IndexReservation is never
+            // pinned across document.Serial or waitForLookup (moving waits outside binding.Serial/document.Serial lands in T-3c).
+            var lookup = request.Context.ConnectionId is { } connectionId
+                ? await waitForLookup(connectionId, db, operation.Token)
+                : null;
+            var parsed = TsqlScopeReader.ReadHover(request.Text, request.Position, db, operation.Token);
             if (request.Context.ConnectionId is { } reserveConn && reserveLookup is not null)
             {
                 var touched = TsqlHoverService.TouchedDatabases(parsed);
                 if (touched.Count > 0)
                     reservation = await reserveLookup(reserveConn, touched, IndexAdmissionPriority.Interactive, null, operation.Token);
+                if (reservation is not null)
+                    lookup = (indexLookup(reserveConn) ?? lookup)?.WithReservation(reservation);
             }
-            await document.Serial.WaitAsync(operation.Token);
-            try
-            {
-                AcceptVersionLocked(document, request, checkContextMatch: false, operation);
-                var db = activeDatabase(request.Context);
-                if (!string.Equals(db, tentativeDb, StringComparison.Ordinal))
-                    parsed = TsqlScopeReader.ReadHover(request.Text, request.Position, db, operation.Token);
-                var lookup = request.Context.ConnectionId is { } connectionId
-                    ? (await waitForLookup(connectionId, db, operation.Token))?.WithReservation(reservation)
-                    : null;
-                return TsqlHoverService.Hover(parsed, lookup);
-            }
-            finally { lock (gate) if (ReferenceEquals(document.Active, operation)) document.Active = null; document.Serial.Release(); }
+            return TsqlHoverService.Hover(parsed, lookup);
         }
-        finally { reservation?.Dispose(); }
+        finally
+        {
+            reservation?.Dispose();
+            lock (gate) if (ReferenceEquals(document.Active, operation)) document.Active = null;
+            document.Serial.Release();
+        }
     }
 
     public async Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageRefreshRequest request, CancellationToken token)

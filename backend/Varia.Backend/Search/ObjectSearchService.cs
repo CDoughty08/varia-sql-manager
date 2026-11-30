@@ -218,6 +218,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         if (CheckMemoryLimit(mib) is not { } checkedMiB) return;
         var bytes = checkedMiB * 1024L * 1024;
         var reserve = bytes / ObjectIndexLimits.NamesReserveShare;
+        var raised = false;
         lock (limitGate)
         {
             if (Limits.MemoryBytes == bytes && budget.Limit == bytes) return;
@@ -225,10 +226,12 @@ internal sealed partial class ObjectSearchService : IDisposable
             // than the limit in force allows, so a read between the two writes is refused nothing it would have been given
             // (it may for that instant be given what the smaller reserve allows under the larger limit).
             if (bytes < budget.Limit) Limits.NamesReserveBytes = reserve;
-            budget.Limit = bytes;
+            raised = budget.SetLimitWithoutNotify(bytes);
             Limits.MemoryBytes = bytes;
             Limits.NamesReserveBytes = reserve;
         }
+        // Notify outside limitGate so limitGate stays a pure leaf lock and waiters see updated Limits.MemoryBytes/NamesReserveBytes.
+        if (raised) admission.NotifyLimitChanged();
         namesCap.Recalculate();
         coordinator.NotifyWriteQueueChanged();
     }

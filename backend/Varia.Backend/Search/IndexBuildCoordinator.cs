@@ -135,20 +135,16 @@ internal sealed class IndexBuildCoordinator(
     }
 
     /// <summary>Enters a normal build reader between units (BEFORE opening any server reader or starting <c>DatabaseBudget</c>).
-    /// Flushes <c>pendingPass2</c> if the write-queue cap is reached, reserves <paramref name="reserveBytes"/> through
-    /// <see cref="IndexAdmissionQueue"/> when requested (while holding nothing: no hold-and-wait), then waits only if queued
-    /// writes or other active readers currently fill the write-queue cap or build allowance.</summary>
+    /// Flushes <c>pendingPass2</c> if the write-queue cap is reached, waits for build-allowance / write-queue headroom BEFORE
+    /// taking any <see cref="IndexReservation"/> (no hold-and-wait across <c>normalWaiters</c>), and reserves
+    /// <paramref name="reserveBytes"/> through <see cref="IndexAdmissionQueue"/> only once the coordinator slot is open
+    /// (releasing and re-waiting if another build filled the allowance while reserving).</summary>
     public async Task<IndexBuildLease> EnterNormalAsync(long creditBytes, CancellationToken token, long reserveBytes = 0, TimeSpan? reserveTimeout = null)
     {
         IndexReservation? reservation = null;
+        var pendingReserve = Math.Max(0, reserveBytes);
         try
         {
-            if (reserveBytes > 0 && admission is not null)
-            {
-                var shares = Shares;
-                var keepFree = shares.HeldBack + shares.PendingDetailsHoldBack;
-                reservation = await admission.ReserveAsync(reserveBytes, keepFree: keepFree, priority: IndexAdmissionPriority.Background, timeout: reserveTimeout, token: token);
-            }
             while (true)
             {
                 token.ThrowIfCancellationRequested();
@@ -159,9 +155,11 @@ internal sealed class IndexBuildCoordinator(
                     shouldFlush = pendingPass2Bytes > 0 && queued + pendingPass2Bytes + readAloneScratch >= shares.WriteQueueCap;
                 if (shouldFlush && FlushPendingPass2 is { } flush)
                 {
+                    if (reservation is not null) { reservation.Dispose(); reservation = null; }
                     if (await flush(token)) continue;
                 }
                 Waiter? waiter = null;
+                var needReserve = false;
                 lock (gate)
                 {
                     shares = Shares;
@@ -169,19 +167,39 @@ internal sealed class IndexBuildCoordinator(
                     var pending = pendingPass2Bytes;
                     var queueFull = shares.WriteQueueCap > 0 && queued + pending + readAloneScratch > shares.WriteQueueCap && (queued > 0 || readAlone is not null);
                     var usedAllowance = activeBuildBytes + bulkBytes + queued + pending + readAloneScratch;
-                    var need = Math.Max(0, reserveBytes);
-                    var allowanceFull = activeReaders.Count > 0 && usedAllowance + need >= shares.NetBuildAllowance;
+                    var allowanceFull = activeReaders.Count > 0 && usedAllowance + pendingReserve >= shares.NetBuildAllowance;
                     if (!queueFull && !allowanceFull)
                     {
-                        var lease = new IndexBuildLease(this, readAlone: false, creditBytes, readAloneBound: 0, encodingScratch: 0, reservation);
-                        reservation = null;
-                        activeReaders.Add(lease);
-                        return lease;
+                        if (pendingReserve > 0 && admission is not null && reservation is null)
+                        {
+                            needReserve = true;
+                        }
+                        else
+                        {
+                            var lease = new IndexBuildLease(this, readAlone: false, creditBytes, readAloneBound: 0, encodingScratch: 0, reservation);
+                            reservation = null;
+                            activeReaders.Add(lease);
+                            return lease;
+                        }
                     }
-                    waiter = new Waiter();
-                    normalWaiters.Enqueue(waiter);
+                    else
+                    {
+                        waiter = new Waiter();
+                        normalWaiters.Enqueue(waiter);
+                    }
                 }
-                await WaitAsync(waiter, normalWaiters, token);
+                if (needReserve)
+                {
+                    var keepFree = shares.HeldBack + shares.PendingDetailsHoldBack;
+                    reservation = await admission!.ReserveAsync(pendingReserve, keepFree: keepFree, priority: IndexAdmissionPriority.Background, timeout: reserveTimeout, token: token);
+                    // On timeout (null), clear pendingReserve so we don't spin re-requesting it or inflate allowance checks;
+                    // the lease proceeds without an up-front reservation and falls back to incremental TryChargeBudget.
+                    if (reservation is null) pendingReserve = 0;
+                    continue;
+                }
+                // Never hold an IndexReservation while waiting on normalWaiters (no hold-and-wait).
+                if (reservation is not null) { reservation.Dispose(); reservation = null; }
+                await WaitAsync(waiter!, normalWaiters, token);
             }
         }
         finally
@@ -537,6 +555,18 @@ internal sealed class IndexBuildLease : IDisposable
         return Math.Max(extraKeepFree, shares.HeldBack + shares.PendingDetailsHoldBack);
     }
 
+    /// <summary>Consumes up to <paramref name="bytes"/> from <see cref="reservation"/> and takes any remaining delta from
+    /// <see cref="IndexBudget.TryTake"/>, rolling back consumed reservation bytes if the budget take fails.</summary>
+    private bool TryTakeBudgetOrReservation(long bytes, long keepFree)
+    {
+        var fromRes = reservation?.TryConsumeUpTo(bytes) ?? 0;
+        var delta = bytes - fromRes;
+        if (delta == 0) return true;
+        if (coordinator.Budget.TryTake(delta, keepFree)) return true;
+        if (fromRes > 0) reservation!.Return(fromRes);
+        return false;
+    }
+
     /// <summary>Charges <paramref name="bytes"/> to the coordinator and budget without waiting. Throws <see cref="BuildOutgrownException"/>
     /// when a normal reader outgrows the shared build allowance.</summary>
     public bool TryChargeBudget(long bytes, long extraKeepFree = 0, bool allowOutgrow = true)
@@ -548,7 +578,7 @@ internal sealed class IndexBuildLease : IDisposable
         if (ReadAlone)
         {
             if (CreditBytes + ChargedBytes + bytes > shares.Limit / 2 || CreditBytes + ChargedBytes + bytes > ReadAloneBound) return false;
-            if ((reservation is null || !reservation.TryConsume(bytes)) && !coordinator.Budget.TryTake(bytes, keepFree)) return false;
+            if (!TryTakeBudgetOrReservation(bytes, keepFree)) return false;
             ChargedBytes += bytes;
             return true;
         }
@@ -560,31 +590,27 @@ internal sealed class IndexBuildLease : IDisposable
             if (didOutgrow) throw new BuildOutgrownException();
             return false;
         }
-        if (reservation is not null && reservation.TryConsume(bytes))
+        if (TryTakeBudgetOrReservation(bytes, keepFree))
             return true;
-        if (!coordinator.Budget.TryTake(bytes, keepFree))
+        coordinator.RollbackNormal(this, bytes);
+        if (allowOutgrow && otherActive > 0)
         {
-            coordinator.RollbackNormal(this, bytes);
-            if (allowOutgrow && otherActive > 0)
+            // If TryGrowNormal already abandoned a sibling (whose IndexBudget bytes unwind asynchronously), defer this reader
+            // directly without killing a second sibling.
+            if (abandonedSibling)
             {
-                // If TryGrowNormal already abandoned a sibling (whose IndexBudget bytes unwind asynchronously), defer this reader
-                // directly without killing a second sibling.
-                if (abandonedSibling)
-                {
-                    coordinator.AbandonSelf(this);
-                    throw new BuildOutgrownException();
-                }
-                coordinator.TryOutgrowOnBudgetPressure(this, out var selfOutgrew);
-                if (selfOutgrew) throw new BuildOutgrownException();
-                if (coordinator.TryGrowNormal(this, bytes, allowOutgrow: false, out _, out _) && coordinator.Budget.TryTake(bytes, keepFree))
-                    return true;
-                coordinator.RollbackNormal(this, bytes);
                 coordinator.AbandonSelf(this);
                 throw new BuildOutgrownException();
             }
-            return false;
+            coordinator.TryOutgrowOnBudgetPressure(this, out var selfOutgrew);
+            if (selfOutgrew) throw new BuildOutgrownException();
+            if (coordinator.TryGrowNormal(this, bytes, allowOutgrow: false, out _, out _) && TryTakeBudgetOrReservation(bytes, keepFree))
+                return true;
+            coordinator.RollbackNormal(this, bytes);
+            coordinator.AbandonSelf(this);
+            throw new BuildOutgrownException();
         }
-        return true;
+        return false;
     }
 
     /// <summary>Acquires a text from <paramref name="pool"/> and accounts any new pool bytes against this lease without waiting.

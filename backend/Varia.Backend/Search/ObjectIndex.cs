@@ -28,7 +28,9 @@ internal sealed class DatabaseIndex
     private long lookupBytes;
     private bool dropped;
     private IndexRecencyStamp recency;
-    private (long Names, long Children, long Definitions)? baseTierCharges;
+    private BaseCharges? baseTierCharges;
+
+    private sealed record BaseCharges(long Names, long Children, long Definitions);
 
     public DatabaseIndex(string database, ObjectTable table, long bytes, int modules, int cut, long credited = 0, DatabaseIndex? creditFrom = null,
         bool pooled = false, DateTime? readAt = null, object[]? pooledOverride = null, int pooledNamesCount = -1)
@@ -100,8 +102,14 @@ internal sealed class DatabaseIndex
     public IndexRecencyStamp Recency => Volatile.Read(ref recency);
     internal void AttachRecency(IndexRecencyStamp stamp) => Volatile.Write(ref recency, stamp);
 
-    private (long Names, long Children, long Definitions) BaseTierCharges() =>
-        baseTierCharges ??= Table.ComputeTierStructuralBytes(Facts, Pooled.Length > 0);
+    private BaseCharges BaseTierCharges()
+    {
+        if (Volatile.Read(ref baseTierCharges) is { } cached) return cached;
+        var (names, children, defs) = Table.ComputeTierStructuralBytes(Facts, Pooled.Length > 0);
+        var created = new BaseCharges(names, children, defs);
+        Volatile.Write(ref baseTierCharges, created);
+        return created;
+    }
 
     /// <summary>Per-tier structural bytes for this unit (Names, Children including lookup arrays, Definitions, Listing, Lookup,
     /// and any removed-row Residual slack), reconciling identically with <see cref="Bytes"/> and <see cref="Bytes"/> + <see cref="LookupBytes"/>.</summary>
@@ -109,7 +117,7 @@ internal sealed class DatabaseIndex
     {
         get
         {
-            var (names, childrenBase, defs) = BaseTierCharges();
+            var baseCharges = BaseTierCharges();
             long listing, bytesNow, lookupHeld;
             lock (gate)
             {
@@ -117,8 +125,8 @@ internal sealed class DatabaseIndex
                 bytesNow = Bytes;
                 lookupHeld = lookupBytes;
             }
-            var residual = bytesNow - (names + childrenBase + defs + listing);
-            return new(names, childrenBase + lookupHeld, defs, listing, lookupHeld, residual);
+            var residual = bytesNow - (baseCharges.Names + baseCharges.Children + baseCharges.Definitions + listing);
+            return new(baseCharges.Names, baseCharges.Children + lookupHeld, baseCharges.Definitions, listing, lookupHeld, residual);
         }
     }
 
@@ -557,10 +565,13 @@ internal sealed class IndexBudget(long limit)
         get => Interlocked.Read(ref cap);
         set
         {
-            var previous = Interlocked.Exchange(ref cap, value);
-            if (value > previous) Volatile.Read(ref admissionQueue)?.NotifyLimitChanged();
+            if (SetLimitWithoutNotify(value)) Volatile.Read(ref admissionQueue)?.NotifyLimitChanged();
         }
     }
+
+    /// <summary>Updates the limit without waking the admission queue (so callers holding a leaf lock can update companion
+    /// limits first and notify <see cref="IndexAdmissionQueue.NotifyLimitChanged"/> outside the lock). Returns true if raised.</summary>
+    internal bool SetLimitWithoutNotify(long value) => value > Interlocked.Exchange(ref cap, value);
     public long Used => Interlocked.Read(ref used);
     /// <summary>What is left of the limit; negative while a lowered limit is below what is held.</summary>
     public long Free => Limit - Used;
