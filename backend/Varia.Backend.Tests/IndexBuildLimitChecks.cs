@@ -756,8 +756,10 @@ internal static class IndexBuildLimitChecks
                 var dA = MakeBqDataset("p2", "ds_a", 80, store, randomNames: true);
                 var dB = MakeBqDataset("p2", "ds_b", 80, store, randomNames: true);
                 // Each dataset is oneSize (~4 KB); header is ~200 B. Setting limit = 2 * oneSize - 100 lets sink.Flush()
-                // succeed for BOTH datasets' blocks (flushing ~2 * (oneSize - 200)), then refuses the 2 headers (~400 B).
-                // Without DrainDeferred before alone retries, pendingBytes (~2 * oneSize - 400) would starve dA too!
+                // succeed for BOTH datasets' blocks (flushing ~2 * (oneSize - 200)), then refuses the 2nd header (~200 B).
+                // Hold ds_a so T-1c's sweep does not push out unheld ds_a when ds_b retries alone; without DrainDeferred
+                // before alone retries, pendingBytes (~2 * oneSize - 400) would starve ds_a too!
+                store.Hold(scope, IndexUnitKind.Dataset, "p2", "ds_a");
                 store.LimitForChecks = oneSize * 2 - 100;
                 store.SaveBatch(scope, [dA, dB]);
                 await store.Idle();

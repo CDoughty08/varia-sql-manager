@@ -160,7 +160,7 @@ internal sealed class IndexDb : IDisposable
     private bool checkpointQueued;
     private long checkpoints, truncates;
     private int damaged, damageReported, gaveUpReported;
-    private volatile Action? damagedHandler, gaveUpHandler;
+    private volatile Action? damagedHandler, gaveUpHandler, truncatedHandler;
 
     /// <summary>The counter's reservation for this store, one delegate so the counter can tell which store is attached.</summary>
     private readonly Func<long, Task<bool>> reservation;
@@ -211,8 +211,22 @@ internal sealed class IndexDb : IDisposable
     public Action? Damaged { get => damagedHandler; set { damagedHandler = value; FlushDamage(); } }
     /// <summary>Runs once when the store gives up for the session, or at once when set after it did.</summary>
     public Action? GaveUp { get => gaveUpHandler; set { gaveUpHandler = value; FlushGaveUp(); } }
+    /// <summary>Runs on the thread pool after an idle <c>wal_checkpoint(TRUNCATE)</c> completes, so the store refreshes its file size.</summary>
+    public Action? Truncated { get => truncatedHandler; set => truncatedHandler = value; }
     /// <summary>Set before <see cref="Shutdown"/> to delete the file once every connection has closed (a Clear pending at exit).</summary>
     public bool DeleteOnClose { get; set; }
+
+    /// <summary>Marks an idle <c>wal_checkpoint(TRUNCATE)</c> due (after heavy deletes or <c>incremental_vacuum</c> steps) so the
+    /// database and <c>-wal</c> files shrink once no reader slice is in flight.</summary>
+    public void RequestTruncate()
+    {
+        lock (writeGate)
+        {
+            if (closing || stopping) return;
+            if (pagesSinceTruncate < CheckpointPages) pagesSinceTruncate = CheckpointPages;
+            Monitor.PulseAll(writeGate);
+        }
+    }
 
     // ---- Opening ----
 
@@ -725,6 +739,9 @@ internal sealed class IndexDb : IDisposable
 
         /// <summary>Counts an <c>incremental_vacuum</c> step's pages, which the step bounds.</summary>
         public void VacuumPages(long pages) => db.CountPages(Math.Max(0, pages));
+
+        /// <summary>Reads <c>page_count</c> and <c>freelist_count</c> from the database header.</summary>
+        public (long PageCount, long FreelistCount) PageStats() => (Scalar(db.writer, IndexDbSql.ReadPageCount), Scalar(db.writer, IndexDbSql.ReadFreelistCount));
     }
 
     private void CountPages(long pages)
@@ -762,7 +779,11 @@ internal sealed class IndexDb : IDisposable
                 done = rows.Read() && rows.GetInt64(0) == 0;
             }
             finally { if (truncate) Exec(writer, IndexDbSql.BusyTimeout); }
-            if (done) Interlocked.Increment(ref truncate ? ref truncates : ref checkpoints);
+            if (done)
+            {
+                Interlocked.Increment(ref truncate ? ref truncates : ref checkpoints);
+                if (truncate && truncatedHandler is { } onTruncated) ThreadPool.QueueUserWorkItem(_ => onTruncated());
+            }
         }
         catch (SqliteException error)
         {
@@ -865,6 +886,7 @@ internal sealed class IndexDb : IDisposable
     internal sealed class IndexDbSlice(SqliteConnection connection, long started)
     {
         public SqliteCommand Command(string text) => IndexDb.Command(connection, text);
+        public (long PageCount, long FreelistCount) PageStats() => (Scalar(connection, IndexDbSql.ReadPageCount), Scalar(connection, IndexDbSql.ReadFreelistCount));
         public bool Expired => Elapsed >= SliceBudget;
         internal TimeSpan Elapsed => Stopwatch.GetElapsedTime(started);
     }

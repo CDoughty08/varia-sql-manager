@@ -13,6 +13,7 @@ import { formatBytes } from './status'
 export type MemoryUsage = Pick<MemoryReport, 'usedBytes' | 'globalBytes'> & { readonly detail?: ResultMemoryDetail; readonly generation?: number; readonly index?: IndexMemoryDetail; readonly store?: IndexStoreStatus }
 const sameStore = (a: IndexStoreStatus | undefined, b: IndexStoreStatus | undefined) =>
   a === b || !!a && !!b && a.mode === b.mode && a.files === b.files && a.bytes === b.bytes && a.limitBytes === b.limitBytes && a.keyReset === b.keyReset
+  && a.pagesBytes === b.pagesBytes && a.fileBytes === b.fileBytes
 const unavailable: MemoryUsage = { usedBytes: 0, globalBytes: 0 }
 /** Samples of the share of rows compression gave back the Nerd metrics sparkline keeps, one per event with a new detail:
  *  ten minutes, its window, at the busiest pace events come (about one a second while results stream). */

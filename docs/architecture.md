@@ -725,7 +725,17 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   save or deletion of it, no DDL mark since it was listed); its listings then compare with each unit's facts and the
   sync's listing digest, and a dataset found unchanged keeps the loaded read and is only marked used
   (`ObjectSearchService.Unchanged`), never written again. Every load failure is a value that leaves the dataset to the
-  usual read.
+  usual read. The store treats disk space as a use-driven cache (`IndexStore.SweepPass`, D3): search hits (`IndexSearch`),
+  lookups (`IndexLookup`, `BigQueryLookup`), and loads batch `unit_use` upserts at most every 30 s and flush on
+  shutdown; `ConnectionIndex` tracks held units in `IndexStore` so sweeps join held ids through `temp.sweep_held` (never
+  SQL parameters), removing 30-day unheld rows with their `unit_use` rows, then pushing out unheld LRU and 10-minute-idle
+  held units to hint rows under write turns (updating slots only after commit, under the lock that gives the turns back),
+  with admission and the sweep sharing one test (`IndexStore.Fits`) over payload and
+  `(page_count - freelist_count) * page_size` and admission deleting blocks already pending before it sweeps or refuses,
+  running `PRAGMA incremental_vacuum(128)` on the background lane and idle
+  `PRAGMA wal_checkpoint(TRUNCATE)` once freelist pages drain, and tracking `too_large` / `names_too_large` flags so
+  `FreshnessLocked` counts flagged units as unverified and `DueOnUseLocked` skips them until `ForceSave` (`Ctrl+Shift+R`,
+  Object Explorer's Refresh, or a DDL mark's one read; on BigQuery the request's `refresh`) or a clearing path runs.
   Freshness while connected (`ObjectSearchService.Freshness`, `.BigQueryRefresh`; docs/object-search.md, Freshness) is
   marks and checks, never timers in the window: DDL from Varia (`TsqlChanges` for query tabs, object actions, Table
   Designer) marks a SQL Server database (`MarkSqlStale`), a search marks units due by age (`DueOnUseLocked`, on the

@@ -213,6 +213,9 @@ export interface ObjectIndexParams {
   readonly scope?: BigQueryIndexScope
   /** With `scope`: skip all BigQuery API calls when the requested project/dataset is already cleanly covered in the index, and reuse held details instead of forcing re-reads. */
   readonly missingOnly?: true
+  /** With `scope` (not `missingOnly`): a refresh the user asked for (Ctrl+Shift+R, Object Explorer's Refresh), which may write again a
+   *  dataset the saved index flagged too large; an automatic scoped read (a project just starred) never does. */
+  readonly refresh?: true
   readonly stale?: true
   readonly database?: string
   readonly checkAll?: true
@@ -425,7 +428,7 @@ export const objectIndexParamsSchema = z.object({
   starredProjects: starredProjectsSchema.optional(), allProjects: z.boolean().optional(),
   maxProjects: z.number().int().min(1).max(objectSearchLimits.bigQuery.maxProjectsCap).optional(),
   scope: z.object({ project: bigQueryName('project'), dataset: bigQueryName('dataset').optional() }).strict().optional(),
-  missingOnly: z.literal(true).optional(), stale: z.literal(true).optional(),
+  missingOnly: z.literal(true).optional(), refresh: z.literal(true).optional(), stale: z.literal(true).optional(),
   database: units(maxIdentifierLength).refine(value => !value.includes('\u0000'), 'A name cannot contain U+0000.').optional(), checkAll: z.literal(true).optional(),
   bulk: z.object({
     locations: z.array(bigQueryIndexLocationSchema).min(1).max(bigQueryBulkLocations), maximumBytesBilled: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
@@ -435,6 +438,7 @@ export const objectIndexParamsSchema = z.object({
 }).strict().refine(value => !(value.scope && value.stale), 'A refresh is scoped or stale-only, not both.')
   .refine(value => (value.database === undefined && value.checkAll === undefined) || (value.stale === true && !(value.database !== undefined && value.checkAll)), 'database or checkAll goes with stale, not both.')
   .refine(value => !value.missingOnly || value.scope !== undefined, 'missingOnly requires a scope.')
+  .refine(value => !value.refresh || (value.scope !== undefined && !value.missingOnly), 'refresh requires a scope, and is not missingOnly.')
   .refine(value => !(value.bulk && (value.scope || value.stale)), 'The bulk path reads a full build only.') satisfies z.ZodType<ObjectIndexParams>
 export const bigQueryIndexEstimateRequestSchema = z.object({ connectionId: z.uuid(), definitions: z.boolean().optional(), starredProjects: starredProjectsSchema.optional() }).strict() satisfies z.ZodType<BigQueryIndexEstimateRequest>
 export const bigQueryIndexEstimateResultSchema = z.object({

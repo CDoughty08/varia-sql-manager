@@ -152,6 +152,10 @@ describe('object search contracts', () => {
     expect(index({ allProjects: true, maxProjects: objectSearchLimits.bigQuery.maxProjectsCap })).toBe(true)
     expect(index({ scope: { project: 'varia-alpha' } })).toBe(true)
     expect(index({ scope: { project: 'varia-alpha' }, missingOnly: true })).toBe(true)
+    // An explicit refresh goes only with a scope, and never with missingOnly (an automatic read).
+    expect(index({ scope: { project: 'varia-alpha' }, refresh: true })).toBe(true)
+    for (const bad of [{ refresh: true }, { scope: { project: 'varia-alpha' }, missingOnly: true, refresh: true }, { scope: { project: 'varia-alpha' }, refresh: false }, { stale: true, refresh: true }])
+      expect(index(bad), JSON.stringify(bad)).toBe(false)
     expect(index({ stale: true })).toBe(true)
     // The memory limit rides on either engine's build, within the setting's bounds.
     for (const memoryLimitMiB of [objectSearchLimits.memoryMiB.min, objectSearchLimits.memoryMiB.default, objectSearchLimits.memoryMiB.max]) expect(index({ memoryLimitMiB })).toBe(true)
@@ -531,12 +535,13 @@ describe('ObjectSearchService', () => {
     expect(calls.index).toHaveLength(2)
     bq({ ok: true, value: { status: status({ provider: 'bigquery' }), elapsedMs: 1 } })
     await settle()
-    expect(calls.index.at(-1)).toEqual({ connectionId: 'bq', requestId: 'req3', definitions: true, allProjects: true, maxProjects: 500, scope: { project: 'varia-alpha', dataset: 'sales' } })
+    // Object Explorer's Refresh is a refresh the user asked for (`refresh`), which may write again a dataset flagged too large.
+    expect(calls.index.at(-1)).toEqual({ connectionId: 'bq', requestId: 'req3', definitions: true, allProjects: true, maxProjects: 500, scope: { project: 'varia-alpha', dataset: 'sales' }, refresh: true })
     pendingIndex.at(-1)!({ ok: true, value: { status: status({ provider: 'bigquery' }), elapsedMs: 1 } })
     await settle()
     // A project, a node below a dataset (its dataset), and the server's node (everything).
     service.refreshNode('bq', { type: 'object', object: { kind: 'bqProject', name: 'varia-beta' } })
-    expect(calls.index.at(-1)).toMatchObject({ scope: { project: 'varia-beta' } })
+    expect(calls.index.at(-1)).toMatchObject({ scope: { project: 'varia-beta' }, refresh: true })
     pendingIndex.at(-1)!({ ok: true, value: { status: status({ provider: 'bigquery' }), elapsedMs: 1 } })
     await settle()
     service.refreshNode('bq', { type: 'folder', owner: { kind: 'bqTable', project: 'varia-alpha', dataset: 'sales', name: 'orders' }, folder: 'bqColumns' })
@@ -1451,6 +1456,8 @@ describe('ObjectSearchService', () => {
     service.syncBigQueryStarred('bq')
     expect(calls.index).toHaveLength(3)
     expect(calls.index[2]).toMatchObject({ scope: { project: 'varia-gamma' } })
+    // An automatic scoped read: never the explicit refresh that may write a dataset the saved index flagged too large.
+    expect(calls.index[2]).not.toHaveProperty('refresh')
     pendingIndex[2]({ ok: true, value: { status: status({ provider: 'bigquery' }), elapsedMs: 1 } })
     await settle()
     // Subsequent syncBigQueryStarred is a no-op since both varia-beta and varia-gamma are already tracked.

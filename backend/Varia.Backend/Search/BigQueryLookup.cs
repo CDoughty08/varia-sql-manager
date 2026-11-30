@@ -27,6 +27,8 @@ internal sealed class BigQueryLookup
     private readonly HashSet<(string Project, string Dataset)> hydratedOnlyDatasets;
     private readonly Dictionary<string, string?> externalIgnoreCase = new(StringComparer.OrdinalIgnoreCase);
     private readonly Action? arraysBuilt;
+    private readonly Action<DatabaseIndex>? onUsed;
+    private HashSet<string>? markedUsed;
     private readonly Dictionary<string, Dictionary<string, DatabaseIndex>> reads = new(StringComparer.Ordinal);
     private readonly HashSet<string> projectSet;
     private readonly Dictionary<string, string?> projectIgnoreCase = new(StringComparer.OrdinalIgnoreCase);
@@ -48,13 +50,14 @@ internal sealed class BigQueryLookup
         IReadOnlyDictionary<string, ObjectIndexSkip>? projectListingSkips = null, IReadOnlyDictionary<(string Project, string Dataset), ObjectIndexSkip>? datasetSkips = null,
         long keepFree = 0, IEnumerable<string>? starredProjects = null, IEnumerable<string>? recentProjects = null, string? phase = null,
         IEnumerable<string>? externalHydratedProjects = null, IEnumerable<(string Project, string Dataset)>? hydratedOnlyDatasets = null,
-        IndexLedger? ledger = null, IndexReservation? reservation = null)
+        IndexLedger? ledger = null, IndexReservation? reservation = null, Action<DatabaseIndex>? onUsed = null)
     {
         this.billing = billing;
         this.phase = phase;
         this.keepFree = keepFree;
         this.ledger = ledger;
         this.reservation = reservation;
+        this.onUsed = onUsed;
         var starredList = (starredProjects ?? []).Where(project => !string.IsNullOrEmpty(project) && project != billing).Distinct(StringComparer.Ordinal).ToList();
         this.starred = new HashSet<string>(starredList, StringComparer.Ordinal);
         this.externalHydrated = new HashSet<string>(externalHydratedProjects ?? [], StringComparer.Ordinal);
@@ -229,7 +232,10 @@ internal sealed class BigQueryLookup
                     ?? skips.LastOrDefault(item => item.Project == known && item.Database != "" && string.Equals(item.Database, name, StringComparison.OrdinalIgnoreCase))
                 : null);
         if (read is not null)
+        {
+            MarkUsed(read);
             return new(known, name, read.ChildrenLeftOut || namesOnly.Contains(known) || hydratedOnlyDatasets.Contains((known, name)) || own is not null ? LookupState.Partial : LookupState.Ready, read, own);
+        }
         var skip = own ?? projectListingSkips.GetValueOrDefault(known) ?? skips.LastOrDefault(item => item.Project == known && item.Database == "");
         if (skip is not null) return new(known, own?.Database ?? name, LookupState.Skipped, null, skip);
         if (partialProjects.Contains(known))
@@ -404,7 +410,15 @@ internal sealed class BigQueryLookup
         }
 
         truncated = anyTruncated;
+        if (onUsed is not null)
+            foreach (var hit in results)
+                if (hit.Entry.Source is { } source) MarkUsed(source);
         return results;
+    }
+
+    private void MarkUsed(DatabaseIndex read)
+    {
+        if (onUsed is not null && (markedUsed ??= new(StringComparer.Ordinal)).Add(read.Key)) onUsed(read);
     }
 
     private bool TierHasAnyObject(int tierRank, Dictionary<string, DatabaseIndex>? billingRead, string? resolvedDefault)

@@ -200,6 +200,70 @@ internal static class IndexDbChecks
                 return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
             });
             check(sum == 1_300, "startup's size counts rows with a generation, each clamped to the bound (300 + min(5,000, 1,000)), never a hint row: " + sum);
+
+            // EXPLAIN QUERY PLAN on the T-1c sweep queries joining temp.sweep_held and unit_use (PK lookups, never full scans of unit_use or temp.sweep_held).
+            var sweepPlans = await db.WriteAsync(IndexDbWork.Sweep, writer =>
+            {
+                using (var create = writer.Command(IndexDbSql.CreateHeldTemp)) create.ExecuteNonQuery();
+                var list = new List<string>();
+                foreach (var q in new[] { IndexDbSql.SweepExpired, IndexDbSql.SweepUnheld, IndexDbSql.SweepHeld })
+                {
+                    var cmd = writer.Command("EXPLAIN QUERY PLAN " + q);
+                    cmd.Parameters.AddWithValue("@cutoff", 0L);
+                    cmd.Parameters.AddWithValue("@integer", IndexDbSql.IntegerType);
+                    cmd.Parameters.AddWithValue("@mostId", 32L);
+                    list.Add(Plan(cmd));
+                }
+                return list;
+            });
+            check(sweepPlans.Count == 3
+                && sweepPlans.All(p => p.Contains("SEARCH s USING PRIMARY KEY", StringComparison.Ordinal))
+                && sweepPlans[0].Contains("SEARCH h USING PRIMARY KEY", StringComparison.Ordinal)
+                && sweepPlans[1].Contains("SEARCH h USING PRIMARY KEY", StringComparison.Ordinal)
+                && (sweepPlans[2].Contains("SEARCH u USING PRIMARY KEY", StringComparison.Ordinal) || sweepPlans[2].Contains("SEARCH h USING PRIMARY KEY", StringComparison.Ordinal)),
+                "every sweep query joins unit_use and temp.sweep_held by primary key: " + string.Join(" | ", sweepPlans));
+
+            // PageStats, IncrementalVacuumStep, and RequestTruncate / Truncated callback.
+            var truncated = 0;
+            db.Truncated = () => Interlocked.Increment(ref truncated);
+            var (pagesBefore, freeBefore) = await db.ReadAsync(IndexDbPool.Background, slice => slice.PageStats());
+            check(pagesBefore > 0 && freeBefore >= 0, $"PageStats reads page_count ({pagesBefore}) and freelist_count ({freeBefore})");
+            var payload = new byte[128 * 1024];
+            Array.Fill(payload, (byte)0x5a);
+            await db.WriteAsync(IndexDbWork.Blocks, writer => writer.Transaction(() =>
+            {
+                for (var i = 0; i < 8; i++)
+                {
+                    using var insert = writer.Command(IndexDbSql.InsertPart);
+                    insert.Parameters.AddWithValue("@unit", Enumerable.Repeat((byte)9, 32).ToArray());
+                    insert.Parameters.AddWithValue("@generation", 10L);
+                    insert.Parameters.AddWithValue("@section", 4L);
+                    insert.Parameters.AddWithValue("@number", (long)i);
+                    insert.Parameters.AddWithValue("@block", payload);
+                    insert.ExecuteNonQuery();
+                }
+                return true;
+            }));
+            await db.WriteAsync(IndexDbWork.Delete, writer => writer.Transaction(() =>
+            {
+                using var del = writer.Command(IndexDbSql.DeleteParts);
+                del.Parameters.AddWithValue("@unit", Enumerable.Repeat((byte)9, 32).ToArray());
+                del.Parameters.AddWithValue("@generation", 10L);
+                del.Parameters.AddWithValue("@count", 256L);
+                del.ExecuteNonQuery();
+                return true;
+            }));
+            var (pagesAfterDel, freeAfterDel) = await db.ReadAsync(IndexDbPool.Background, slice => slice.PageStats());
+            await db.WriteAsync(IndexDbWork.Vacuum, writer =>
+            {
+                using var vac = writer.Command(IndexDbSql.IncrementalVacuumStep);
+                vac.ExecuteNonQuery();
+                return true;
+            });
+            var (pagesAfterVac, freeAfterVac) = await db.ReadAsync(IndexDbPool.Background, slice => slice.PageStats());
+            db.RequestTruncate();
+            check(freeAfterDel > 0 && freeAfterVac < freeAfterDel && pagesAfterVac < pagesAfterDel && Until(() => Volatile.Read(ref truncated) > 0),
+                $"incremental_vacuum returns freed pages ({freeAfterDel} -> {freeAfterVac}, pages {pagesAfterDel} -> {pagesAfterVac}) and RequestTruncate fires Truncated ({truncated})");
         }
         finally { db.Shutdown(Settle); }
 

@@ -1920,6 +1920,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .memory-store-label, .memory-store-usage { white-space: nowrap; }
 .memory-store-label { color: var(--varia-foreground); }
 .memory-store[data-store="clearText"] .memory-store-state, .memory-store[data-store="unavailable"] .memory-store-state { color: var(--varia-warningForeground); }
+.memory-store-disk { flex-basis: 100%; }
 .memory-store-reset { flex-basis: 100%; color: var(--varia-warningForeground); }
 .memory-packed-chip { padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); font-weight: 600; white-space: nowrap; }
 /* Nerd metrics: collapsed by default, its open state a setting. Parts take the chart palette, so a part keeps its colour

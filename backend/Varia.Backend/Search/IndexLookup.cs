@@ -239,6 +239,9 @@ internal sealed class IndexLookup
     private readonly Action? arraysBuilt;
     private readonly IndexLedger? ledger;
     private readonly IndexReservation? reservation;
+    private readonly IndexStoreSink? sink;
+    private HashSet<string>? markedUsed;
+    private bool resourceMarkedUsed;
 
     internal IndexLookup(ConnectionIndex index, IndexBudget budget, bool building, LookupLedger.View builds, Action? arraysBuilt = null,
         IndexLedger? ledger = null, IndexReservation? reservation = null)
@@ -247,6 +250,7 @@ internal sealed class IndexLookup
         this.arraysBuilt = arraysBuilt;
         this.ledger = ledger;
         this.reservation = reservation;
+        sink = index.Sink;
         held = index.Databases.ToDictionary(value => value.Database, StringComparer.Ordinal);
         resource = index.Resource;
         this.building = building;
@@ -265,6 +269,7 @@ internal sealed class IndexLookup
         arraysBuilt = source.arraysBuilt;
         ledger = source.ledger;
         this.reservation = reservation;
+        sink = source.sink;
     }
 
     /// <summary>Returns a view of this snapshot backed by an up-front <paramref name="reservation"/> for lookup arrays.</summary>
@@ -274,6 +279,20 @@ internal sealed class IndexLookup
     private void Touch(DatabaseIndex? read, IndexLedgerTier tiers)
     {
         if (read is not null) read.Recency.Touch(tiers, ledger?.NextTick() ?? IndexClock.Next());
+    }
+
+    private void MarkUsed(DatabaseIndex read)
+    {
+        if (sink is not null && (markedUsed ??= new(StringComparer.Ordinal)).Add(read.Key)) sink.Used(read);
+    }
+
+    private void MarkResourceUsed()
+    {
+        if (sink is not null && resource is not null && !resourceMarkedUsed)
+        {
+            resourceMarkedUsed = true;
+            sink.UsedResource(resource.Key);
+        }
     }
 
     /// <summary>Whether the connection's index is building, ready (at least one database held), or none.</summary>
@@ -294,7 +313,7 @@ internal sealed class IndexLookup
                 if (table.Parent(at) < 0 && table.Schema(at) is { Length: > 0 } schema) set.Add(schema);
         }
         if (known.Held is { } read) { Touch(read, IndexLedgerTier.Names); Collect(read.Table); }
-        if (resource is not null && known.State != LookupState.Absent) Collect(resource.Table);
+        if (resource is not null && known.State != LookupState.Absent) { MarkResourceUsed(); Collect(resource.Table); }
         return [.. set.Order(StringComparer.OrdinalIgnoreCase).ThenBy(name => name, StringComparer.Ordinal)];
     }
 
@@ -313,7 +332,7 @@ internal sealed class IndexLookup
                     found.Add(new(known.Database, table, at, source));
         }
         if (known.Held is { } read) { Touch(read, IndexLedgerTier.Names); Collect(read.Table, read); }
-        if (resource is not null && known.State != LookupState.Absent) Collect(resource.Table, null);
+        if (resource is not null && known.State != LookupState.Absent) { MarkResourceUsed(); Collect(resource.Table, null); }
         return found.OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).ThenBy(entry => entry.Name, StringComparer.Ordinal);
     }
 
@@ -366,6 +385,7 @@ internal sealed class IndexLookup
             : failed is not null || read?.FailedPart == true ? LookupState.Skipped
             : read is null ? LookupState.Absent
             : gaps != LookupGaps.None ? LookupState.Partial : LookupState.Ready;
+        if (read is not null) MarkUsed(read);
         return new(database, state, gaps, failed?.Skip, read?.ReadAt, read?.CaseSensitive) { Held = read };
     }
 
@@ -392,7 +412,7 @@ internal sealed class IndexLookup
             Touch(read, IndexLedgerTier.Names);
             Collect(read.Table, !dotted && read.Lookup(budget, arraysBuilt, reservation: reservation) is { } lookup ? lookup.Named(name) : Scan(read.Table), read);
         }
-        if (resource is not null && known.State != LookupState.Absent) Collect(resource.Table, Scan(resource.Table), null);
+        if (resource is not null && known.State != LookupState.Absent) { MarkResourceUsed(); Collect(resource.Table, Scan(resource.Table), null); }
         return new(known, found);
     }
 
