@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Things to know
+
+- **Intel Macs are no longer supported:** Varia for macOS now ships for Apple silicon only. Releases from 0.10.0 on have no Intel Mac download; a copy on an Intel Mac still says when a release is out, but finds nothing to install for it.
+
 ## [0.10.0] - 2026-11-29
 
 Google BigQuery beside SQL Server, SQL Server Agent in full, queries across several servers and engines, built\-in IntelliSense with Microsoft Entra ID, search indexes that survive a restart, queries in their own windows, and redesigned Peek, Properties and comparisons\.
