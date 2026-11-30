@@ -627,7 +627,8 @@ internal sealed class IndexBuildLease : IDisposable
             {
                 var cost = StringPool.Cost(value);
                 var otherActive = coordinator.OtherActiveBuildBytes(this);
-                if (otherActive > 0 && coordinator.Budget.Free + otherActive - cost >= keepFree)
+                var reservedAvail = reservation?.Remaining ?? 0;
+                if (otherActive > 0 && coordinator.Budget.Free + reservedAvail + otherActive - cost >= keepFree)
                 {
                     coordinator.TryOutgrowOnBudgetPressure(this, out var selfOutgrew);
                     if (selfOutgrew) throw new BuildOutgrownException();

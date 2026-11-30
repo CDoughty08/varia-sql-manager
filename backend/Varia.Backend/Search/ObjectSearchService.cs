@@ -524,7 +524,7 @@ internal sealed partial class ObjectSearchService : IDisposable
             return state.BigQuery ? null : new IndexLookup(state.Index, budget, state.Building, state.Ledger.Snapshot(), Changed, ledger, reservation);
     }
 
-    /// <summary>Reserves <see cref="TableLookup.BytesFor(int, int, int)"/> up front (before acquiring <c>document.Serial</c>,
+    /// <summary>Reserves <see cref="TableLookup.BytesFor(int, int, int)"/> up front (before acquiring any index gate or lease)
     /// leases, or any index gate) for the held SQL Server databases named in <paramref name="databases"/> whose lookup arrays are
     /// not yet built. Returns null if no bytes are needed or if the reservation times out.</summary>
     internal Task<IndexReservation?> ReserveSqlLookupAsync(string connectionId, IEnumerable<string> databases,

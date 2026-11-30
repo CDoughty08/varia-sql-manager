@@ -14,7 +14,7 @@ internal static class TsqlHoverService
     private const int MaxSamplesShown = 8;
 
     /// <summary>Collects the database names whose lookup arrays <paramref name="ctx"/> may touch, so the caller can reserve
-    /// <see cref="TableLookup.BytesFor(int, int, int)"/> up front before acquiring <c>document.Serial</c> or any lease.</summary>
+    /// <see cref="TableLookup.BytesFor(int, int, int)"/> up front before acquiring any index gate or lease.</summary>
     internal static HashSet<string> TouchedDatabases(TsqlHoverContext? ctx)
     {
         var dbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

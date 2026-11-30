@@ -650,7 +650,7 @@ internal static class IndexAccountingAdmissionChecks
             $"T-3a-1: TableLookup.BytesFor(names, children, fks) matches BytesFor(table) identically ({byCounts} == {byTable})");
         check(TableLookup.BytesFor(-1, -5, -2) == 0, "T-3a-1: TableLookup.BytesFor clamps negative counts to 0");
 
-        // 5b. TsqlLanguageService CompleteAsync & HoverAsync reserve up front before Serial; DiagnosticsAsync never reserves (falls back to scan).
+        // 5b. TsqlLanguageService CompleteAsync & HoverAsync reserve up front before index gates (after waitForLookup); DiagnosticsAsync never reserves (falls back to scan).
         var (n, c, d) = table.ComputeTierStructuralBytes(null, pooled: true);
         var baseBytes = n + c + d;
         var tightBudget = new IndexBudget(64 * MiB);
@@ -1350,6 +1350,107 @@ internal static class IndexAccountingAdmissionChecks
                 $"T-3a-1 R1#10: SetMemoryLimit updated Limits before waking admission head (Limit={observedLimit}, Reserve={observedReserve})");
             search.Budget.Release(initialBytes);
             check(search.Budget.Used == 0, "T-3a-1 R1#10: drained to 0");
+        }
+
+        // Round 2 Low #1: TryAcquireText includes remaining reservation bytes when deciding whether to outgrow a sibling reader.
+        {
+            var limits = new ObjectIndexLimits { MemoryBytes = 64 * MiB, NamesReserveBytes = 16 * MiB };
+            var budget = new IndexBudget(limits.MemoryBytes);
+            var queue = new IndexAdmissionQueue(budget);
+            var pool = new StringPool(budget);
+            var coord = new IndexBuildCoordinator(budget, limits, () => 0, () => 0, admission: queue);
+            var keepFree = limits.Shares.HeldBack + limits.Shares.PendingDetailsHoldBack;
+
+            var bigText = new string('z', 20_000);
+            var cost = StringPool.Cost(bigText); // ~40,080 bytes
+            var half = cost / 2;
+
+            using var sibling = await coord.EnterNormalAsync(0, CancellationToken.None);
+            check(sibling.TryChargeBudget(half + 2048, allowOutgrow: false), "T-3a-1 R2#1: sibling charges > half of text cost");
+
+            using var lease = await coord.EnterNormalAsync(0, CancellationToken.None, reserveBytes: half);
+            // Leave Budget.Free - keepFree = 1024, so:
+            //   Budget.Free + otherActive - cost = keepFree + 1024 + (half + 2048) - cost < keepFree (without reservedAvail!)
+            //   Budget.Free + reservedAvail + otherActive - cost = keepFree + 1024 + half + (half + 2048) - cost >= keepFree (WITH reservedAvail!)
+            var filler = budget.Limit - keepFree - budget.Used - 1024;
+            check(budget.TryTake(filler), "T-3a-1 R2#1: fill budget to exact split-outgrow threshold");
+
+            var outgrewOrHit = false;
+            try
+            {
+                _ = lease.TryAcquireText(pool, bigText, 0, out _, out _, allowOutgrow: true);
+            }
+            catch (BuildOutgrownException)
+            {
+                // Sibling was outgrown (and since sibling hasn't unwound its budget synchronously yet, lease deferred itself).
+                outgrewOrHit = true;
+            }
+            check(outgrewOrHit && sibling.OutgrownToken.IsCancellationRequested,
+                "T-3a-1 R2#1: TryAcquireText counts reservedAvail in sibling-outgrow check");
+
+            lease.Dispose();
+            sibling.Dispose();
+            budget.Release(budget.Used);
+            check(budget.Used == 0, "T-3a-1 R2#1: drained to 0");
+        }
+
+        // Round 2 Low #2: Concurrent Register/Unregister on the exact same unitId makes wait-free progress (helping remove retired stamps).
+        {
+            var limits = new ObjectIndexLimits();
+            var budget = new IndexBudget(limits.MemoryBytes);
+            var pool = new StringPool(budget);
+            var ledger = new IndexLedger();
+            var stampTasks = Enumerable.Range(0, 4).Select(w => Task.Run(() =>
+            {
+                for (var i = 0; i < 100; i++)
+                {
+                    var u = new DatabaseIndex("shared_db", ObjectTable.Of([]), 0, 0, 0);
+                    ledger.Register($"w-{w}", "scope:SAME_UNIT", IndexUnitKind.Database, u);
+                    ledger.Touch(u, IndexLedgerTier.Names);
+                    ledger.Unregister(u);
+                }
+            })).ToArray();
+            await Task.WhenAll(stampTasks).WaitAsync(TimeSpan.FromSeconds(15));
+            check(ledger.Count == 0 && ledger.SharedStampCount == 0,
+                $"T-3a-1 R2#2: concurrent same-unitId Register/Unregister drains cleanly with zero leaked stamps (Count={ledger.Count}, Stamps={ledger.SharedStampCount})");
+        }
+
+        // Round 2 Low #3: WaitForAdmissionAsync checks waitToken before invoking Evict so an already-cancelled waiter never triggers needless eviction.
+        {
+            var budget = new IndexBudget(1000);
+            var queue = new IndexAdmissionQueue(budget);
+            check(budget.TryTake(1000), "T-3a-1 R2#3: fill budget");
+            var evictCalls = 0;
+            var gateHead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var headEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            queue.Evict = (deficit, keepFree, prio, ct) =>
+            {
+                if (Interlocked.Increment(ref evictCalls) == 1)
+                {
+                    headEntered.TrySetResult();
+                    gateHead.Task.GetAwaiter().GetResult();
+                    budget.Release(deficit);
+                    return deficit;
+                }
+                budget.Release(deficit);
+                return deficit;
+            };
+            var tHead = queue.Enqueue(100, timeout: TimeSpan.FromSeconds(10));
+            await headEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            // Queue a second waiter whose token is cancelled right as tHead finishes -> must NOT invoke Evict!
+            using var cts2 = new CancellationTokenSource();
+            var tSecond = queue.Enqueue(200, timeout: TimeSpan.FromSeconds(10), token: cts2.Token);
+            cts2.Cancel();
+            var cancelledSecond = false;
+            try { await tSecond.Task.WaitAsync(TimeSpan.FromSeconds(10)); } catch (OperationCanceledException) { cancelledSecond = true; }
+            gateHead.TrySetResult();
+            using var rHead = await tHead.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            check(cancelledSecond && rHead is not null && Volatile.Read(ref evictCalls) == 1,
+                $"T-3a-1 R2#3: cancelled waiter never invokes Evict (evictCalls={evictCalls})");
+            rHead!.Dispose();
+            budget.Release(budget.Used);
+            check(budget.Used == 0 && queue.QueuedCount == 0, "T-3a-1 R2#3: drained to 0");
         }
     }
 

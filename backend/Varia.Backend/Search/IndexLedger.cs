@@ -263,7 +263,12 @@ internal sealed class IndexLedger
             while (true)
             {
                 var current = Volatile.Read(ref stamp.ActiveRefs);
-                if (current < 0) break; // retired by ReleaseStamp; retry GetOrAdd
+                if (current < 0)
+                {
+                    // Help remove the retired stamp so AcquireStamp makes wait-free progress even if the retiring thread is preempted.
+                    sharedStamps.TryRemove(new KeyValuePair<string, IndexRecencyStamp>(unitId, stamp));
+                    break;
+                }
                 if (Interlocked.CompareExchange(ref stamp.ActiveRefs, current + 1, current) == current) return stamp;
             }
         }

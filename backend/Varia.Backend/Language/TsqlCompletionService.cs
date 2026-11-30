@@ -45,7 +45,7 @@ internal static class TsqlCompletionService
         string? ForeignKeyTarget = null);
 
     /// <summary>Collects the database names whose lookup arrays <paramref name="ctx"/> may touch, so the caller can reserve
-    /// <see cref="TableLookup.BytesFor(int, int, int)"/> up front before acquiring <c>document.Serial</c> or any lease.</summary>
+    /// <see cref="TableLookup.BytesFor(int, int, int)"/> up front before acquiring any index gate or lease.</summary>
     internal static HashSet<string> TouchedDatabases(TsqlCompletionContext ctx)
     {
         var dbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

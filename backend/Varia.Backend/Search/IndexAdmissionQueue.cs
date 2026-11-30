@@ -431,6 +431,7 @@ internal sealed class IndexAdmissionQueue
                     if (!amHead) continue;
                     if (deficit > 0)
                     {
+                        waitToken.ThrowIfCancellationRequested();
                         var freed = evict(deficit, keepFree, prio, waitToken);
                         if (waiter.Admitted.Task.IsCompleted)
                             return await waiter.Admitted.Task;
