@@ -1,6 +1,9 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
+using Varia.Backend.BigQuery;
 using Varia.Backend.Protocol;
 using Varia.Backend.Search;
 using World = Varia.Backend.Tests.IndexFileChecks.World;
@@ -3376,6 +3379,238 @@ internal static class IndexStoreChecks
             && !ObjectSearchService.ExplicitRefresh(new ObjectIndexArgs(id, id, Scope: new("varia-alpha"), MissingOnly: true, Refresh: true))
             && !ObjectSearchService.ExplicitRefresh(new ObjectIndexArgs(id, id, Refresh: true)),
             "an automatic scoped read (a project just starred, missingOnly) is not an explicit refresh; Ctrl+Shift+R's and Object Explorer's are");
+
+        // Finding #1 (Round 2): Fits never subtracts pending deletes from live pagesInUse (Admit must drain deferred first).
+        check(!IndexStore.Fits(100L * MiB, stored: 30L * MiB, pending: 60L * MiB, inFlight: 0, pages: 110L * MiB, enforcePages: true, removed: 0, more: 4L * MiB)
+            && IndexStore.Fits(100L * MiB, stored: 30L * MiB, pending: 0, inFlight: 0, pages: 110L * MiB, enforcePages: true, removed: 14L * MiB, more: 4L * MiB),
+            "Fits holds actual pagesInUse to the disk limit without subtracting pending deletes, so Admit drains deferred blocks first");
+
+        // Finding #2 (Round 2): Sparse fragmented B-tree pages (pagesInUse - storedBytes + incoming > limit) still evict all
+        // unheld live units and drain their blocks so the incoming save fits once the sparse B-tree collapses.
+        using (var folder = new Folder())
+        using (var store = await Open(folder))
+        {
+            var world = Connected(store);
+            // 60 unheld units with ~11 KiB incompressible payload each: two rows cannot share a 16 KiB B-tree leaf page,
+            // so each unit occupies a full 16 KiB page (~5 KiB slack per unit -> pagesInUse - storedBytes > 450 KiB).
+            for (var i = 0; i < 60; i++)
+            {
+                var unitRng = new Random(1000 + i);
+                var chars = new char[14000];
+                for (var c = 0; c < chars.Length; c++) chars[c] = (char)unitRng.Next(33, 126);
+                var table = ObjectTable.Of([new IndexedObject("procedure", "Stored Procedures", "dbo", $"Sparse_{i}", Definition: new string(chars))]);
+                var charge = table.Count * IndexMemory.RecordBytes + table.Texts.Count * IndexMemory.SlotBytes;
+                world.Connection.Put(new DatabaseIndex("Frag_" + i.ToString("D3", System.Globalization.CultureInfo.InvariantCulture), table, charge, 1, 0) { Number = store.ReadNumber() });
+            }
+            await store.Idle();
+            world.Connection.Dispose();
+            var preStored = store.Status!.Bytes;
+            var prePages = store.Status!.PagesBytes ?? 0L;
+            // Build an incompressible ~150 KiB unit so its sealed payload is ~150 KiB (fits cleanly beside 256 KiB schema).
+            var rng = new Random(42);
+            var bigObjs = Enumerable.Range(0, 20).Select(i =>
+            {
+                var chars = new char[8192];
+                for (var c = 0; c < chars.Length; c++) chars[c] = (char)rng.Next(33, 126);
+                return new IndexedObject("procedure", "Stored Procedures", "dbo", $"FragProc_{i}", Definition: new string(chars));
+            }).ToArray();
+            var bigTable = ObjectTable.Of(bigObjs);
+            var bigCharge = bigTable.Count * IndexMemory.RecordBytes + bigTable.Texts.Count * IndexMemory.SlotBytes;
+            var world2 = Connected(store);
+            var incoming = new DatabaseIndex("IncomingBig", bigTable, bigCharge, bigObjs.Length, 0) { Number = store.ReadNumber() };
+            // Limit above schema (256 KiB) + incoming (~150 KiB), yet below prePages - preStored + incoming (~150 KiB),
+            // so Fits(curBytes) is false while clearing all 60 unheld live units collapses their B-tree pages and fits.
+            var tightLimit = prePages - preStored + 64L * 1024;
+            store.LimitForChecks = tightLimit;
+            var sparseTriggersTrap = tightLimit >= 16L * 16 * 1024 && prePages - preStored + 140L * 1024 > tightLimit && preStored < prePages;
+            world2.Connection.Put(incoming);
+            await store.Idle();
+            check(sparseTriggersTrap && store.Status!.Files == 1 && store.Counts.PushedOut >= 60 && store.Counts.Refused == 0
+                && (store.Status!.PagesBytes ?? 0L) <= tightLimit,
+                $"sparse B-tree pages (stored={preStored}, pages={prePages}, limit={tightLimit}) evict all unheld live units and collapse pages so the incoming save succeeds (files={store.Status!.Files}, pushed={store.Counts.PushedOut}, refused={store.Counts.Refused}, postPages={store.Status!.PagesBytes})");
+            world2.Connection.Dispose();
+        }
+
+        // Finding #4 (Round 2): A limit growth while Write(B) is already in flight must clear older A's too_large without
+        // wiping out B's too_large written against the new higher limit.
+        using (var folder = new Folder())
+        using (var store = await Open(folder))
+        {
+            store.LimitForChecks = 64;
+            var world = Connected(store);
+            world.Connection.Put(await Read(store, world, name: "OldTooLarge"));
+            await store.Idle();
+            check(store.IsFlagged(Scope(), IndexUnitKind.Database, "OldTooLarge"), "OldTooLarge starts flagged under 64-byte limit");
+            var grew = 0;
+            store.Saving = _ =>
+            {
+                if (Interlocked.Exchange(ref grew, 1) == 0) store.LimitForChecks = 128;
+            };
+            world.Connection.Put(await Read(store, world, name: "StillTooLarge"));
+            await store.Idle();
+            var keys = IndexStoreKeys.From(Key, true);
+            var scopeId = IndexStoreNames.ScopeId(keys.Names, Scope());
+            var oldId = Convert.ToHexString(IndexStoreNames.UnitId(keys.Names, scopeId, IndexUnitKind.Database, "OldTooLarge", null));
+            var newId = Convert.ToHexString(IndexStoreNames.UnitId(keys.Names, scopeId, IndexUnitKind.Database, "StillTooLarge", null));
+            var oldDbFlag = folder.Scalar("SELECT too_large FROM units WHERE id = x'" + oldId + "'");
+            var newDbFlag = folder.Scalar("SELECT too_large FROM units WHERE id = x'" + newId + "'");
+            check(grew == 1 && !store.IsFlagged(Scope(), IndexUnitKind.Database, "OldTooLarge") && oldDbFlag == 0
+                && store.IsFlagged(Scope(), IndexUnitKind.Database, "StillTooLarge") && newDbFlag == 1,
+                $"a limit growth racing an in-flight refusal clears OldTooLarge (disk={oldDbFlag}) while preserving StillTooLarge recorded under the new limit (disk={newDbFlag})");
+            world.Connection.Dispose();
+        }
+
+        // Findings #3 & #5 (Round 2): Backend explorer.index refresh validation, end-to-end BigQuery flagged retry with vs without
+        // refresh: true, and cross-connection BigQuery DDL mark preserving ForceSave through Pass 2 (DetailAsync).
+        using (var folder = new Folder())
+        using (var rsa = System.Security.Cryptography.RSA.Create(2048))
+        {
+            var wire = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+            {
+                DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+                UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+            };
+            const string Alpha = @"https://bigquery\.googleapis\.com/bigquery/v2/projects/varia-alpha";
+            const string Sales = Alpha + "/datasets/sales";
+            var bigSales = true;
+            var descRng = new Random(77);
+            var bigViewChars = new char[20000];
+            for (var c = 0; c < bigViewChars.Length; c++) bigViewChars[c] = (char)descRng.Next(65, 91);
+            var bigTableJson = "{\"tableReference\":{\"projectId\":\"varia-alpha\",\"datasetId\":\"sales\",\"tableId\":\"orders\"},\"type\":\"VIEW\",\"creationTime\":\"1700000000000\",\"view\":{\"query\":\"SELECT '" + new string(bigViewChars) + "'\"},\"schema\":{\"fields\":[{\"name\":\"id\",\"type\":\"INT64\"}]}}";
+            var fake = BigQueryFake.Google()
+                .On("GET", Alpha + "/datasets$", new BigQueryFake.Reply(200, "{\"datasets\":[{\"datasetReference\":{\"projectId\":\"varia-alpha\",\"datasetId\":\"sales\"},\"location\":\"US\"}]}"))
+                .On("GET", Alpha + "/datasets/[^/]+/(routines|models)", BigQueryFake.Fixture("index-empty"))
+                .On("GET", Sales + "/tables$", _ => bigSales
+                    ? new BigQueryFake.Reply(200, "{\"tables\":[{\"tableReference\":{\"projectId\":\"varia-alpha\",\"datasetId\":\"sales\",\"tableId\":\"orders\"},\"type\":\"VIEW\",\"creationTime\":\"1700000000000\"}]}")
+                    : new BigQueryFake.Reply(200, "{\"tables\":[{\"tableReference\":{\"projectId\":\"varia-alpha\",\"datasetId\":\"sales\",\"tableId\":\"tiny\"},\"type\":\"TABLE\",\"creationTime\":\"1700000001000\"}]}"))
+                .On("GET", Sales + "/tables/[^/]+", new BigQueryFake.Reply(200, bigTableJson))
+                .On("GET", Sales + "/tables/tiny", new BigQueryFake.Reply(200, "{\"tableReference\":{\"projectId\":\"varia-alpha\",\"datasetId\":\"sales\",\"tableId\":\"tiny\"},\"type\":\"TABLE\",\"creationTime\":\"1700000001000\",\"schema\":{\"fields\":[{\"name\":\"id\",\"type\":\"INT64\"}]}}"));
+            using var service = new SqlService(CheckStores.Unprobed(), bigQuery: new BigQueryEnvironment(null, fake.Factory, new SubjectTokens([])));
+            service.BigQuery.RetryDelay = TimeSpan.FromMilliseconds(1);
+            service.Search.Store.Configure(Args(folder));
+            await service.Search.Store.Idle();
+
+            async Task<(string Code, object? Result)> Dispatch(string method, JsonNode body)
+            {
+                using var doc = JsonDocument.Parse(body.ToJsonString());
+                try { return ("ok", await service.DispatchAsync(method, doc.RootElement.Clone(), wire)); }
+                catch (RequestException error) { return (error.Code, null); }
+            }
+
+            var saKey = BigQueryCredentialChecks.Key(rsa.ExportPkcs8PrivateKeyPem());
+            async Task<string> ConnectBq()
+            {
+                var (code, res) = await Dispatch("connections.connect", new JsonObject
+                {
+                    ["provider"] = "bigquery", ["project"] = "varia-alpha", ["authentication"] = "serviceAccountKey", ["dataset"] = "sales", ["location"] = "US",
+                    ["credential"] = new JsonObject { ["source"] = "file", ["json"] = saKey.ToJsonString() }, ["keyFile"] = Guid.NewGuid().ToString()
+                });
+                if (code != "ok") throw new InvalidOperationException("connect bq failed: " + code);
+                return ((ConnectionInfo)res!).Id;
+            }
+
+            var connA = await ConnectBq();
+            var connB = await ConnectBq();
+
+            // Invalid refresh combinations rejected by SqlService (SQL Server) and IndexBigQueryAsync (BigQuery).
+            var (sqlRefreshCode, _) = await Dispatch("explorer.index", new JsonObject
+            {
+                ["connectionId"] = Guid.NewGuid().ToString(), ["requestId"] = Guid.NewGuid().ToString(), ["refresh"] = true
+            });
+            var (bqFalseCode, _) = await Dispatch("explorer.index", new JsonObject
+            {
+                ["connectionId"] = connA, ["requestId"] = Guid.NewGuid().ToString(), ["scope"] = new JsonObject { ["project"] = "varia-alpha", ["dataset"] = "sales" }, ["refresh"] = false
+            });
+            var (bqNoScopeCode, _) = await Dispatch("explorer.index", new JsonObject
+            {
+                ["connectionId"] = connA, ["requestId"] = Guid.NewGuid().ToString(), ["refresh"] = true
+            });
+            var (bqMissingCode, _) = await Dispatch("explorer.index", new JsonObject
+            {
+                ["connectionId"] = connA, ["requestId"] = Guid.NewGuid().ToString(), ["scope"] = new JsonObject { ["project"] = "varia-alpha", ["dataset"] = "sales" }, ["missingOnly"] = true, ["refresh"] = true
+            });
+            check(sqlRefreshCode == "INVALID_PARAMS" && bqFalseCode == "INVALID_PARAMS" && bqNoScopeCode == "INVALID_PARAMS" && bqMissingCode == "INVALID_PARAMS",
+                $"backend rejects invalid refresh args (sql={sqlRefreshCode}, false={bqFalseCode}, noScope={bqNoScopeCode}, missingOnly={bqMissingCode})");
+
+            // Build big sales dataset (~8 KiB+ sealed) under a 4 KiB limit that refuses it while fitting shrunk tiny sales (~1 KiB).
+            service.Search.Store.LimitForChecks = 4096;
+            var (buildCode, _) = await Dispatch("explorer.index", new JsonObject
+            {
+                ["connectionId"] = connA, ["requestId"] = Guid.NewGuid().ToString(), ["allProjects"] = false
+            });
+            await service.Search.Store.Idle();
+            var flaggedBefore = folder.Scalar("SELECT COUNT(*) FROM units WHERE too_large = 1");
+            check(buildCode == "ok" && flaggedBefore == 1 && service.Search.Store.Status!.Files == 0,
+                $"big BigQuery dataset refused and flagged too_large (build={buildCode}, flagged={flaggedBefore}, files={service.Search.Store.Status!.Files})");
+
+            // Shrink sales dataset (without raising disk limit): automatic scoped read (no refresh) must skip saving!
+            bigSales = false;
+            var refusedBefore = service.Search.Store.Counts.Refused;
+            var (autoCode, _) = await Dispatch("explorer.index", new JsonObject
+            {
+                ["connectionId"] = connA, ["requestId"] = Guid.NewGuid().ToString(),
+                ["scope"] = new JsonObject { ["project"] = "varia-alpha", ["dataset"] = "sales" }
+            });
+            await service.Search.Store.Idle();
+            var flaggedAfterAuto = folder.Scalar("SELECT COUNT(*) FROM units WHERE too_large = 1");
+            check(autoCode == "ok" && flaggedAfterAuto == 1 && service.Search.Store.Status!.Files == 0 && service.Search.Store.Counts.Refused == refusedBefore,
+                $"automatic scoped read skips flagged BigQuery dataset (flagged={flaggedAfterAuto}, files={service.Search.Store.Status!.Files})");
+
+            // Explicit refresh: true retries and saves the shrunk dataset, clearing too_large!
+            var (refreshCode, _) = await Dispatch("explorer.index", new JsonObject
+            {
+                ["connectionId"] = connA, ["requestId"] = Guid.NewGuid().ToString(),
+                ["scope"] = new JsonObject { ["project"] = "varia-alpha", ["dataset"] = "sales" }, ["refresh"] = true
+            });
+            await service.Search.Store.Idle();
+            var flaggedAfterRefresh = folder.Scalar("SELECT COUNT(*) FROM units WHERE too_large = 1");
+            check(refreshCode == "ok" && flaggedAfterRefresh == 0 && service.Search.Store.Status!.Files == 1,
+                $"explicit refresh: true retries flagged BigQuery dataset and clears too_large (flagged={flaggedAfterRefresh}, files={service.Search.Store.Status!.Files})");
+
+            // Finding #3: Re-flag sales by growing it back and explicitly refreshing under 4 KiB, then shrink it again and
+            // mark it stale from connB (cross-connection DDL mark: connA's state.Stale does NOT have it).
+            // Park the store writer on an unrelated save while connA's build runs so Pass 2 (DetailAsync) deterministically
+            // supersedes Pass 1 in the store queue: without Fix #3, Pass 2 would queue ForceSave=false and be skipped!
+            bigSales = true;
+            await Dispatch("explorer.index", new JsonObject
+            {
+                ["connectionId"] = connA, ["requestId"] = Guid.NewGuid().ToString(),
+                ["scope"] = new JsonObject { ["project"] = "varia-alpha", ["dataset"] = "sales" }, ["refresh"] = true
+            });
+            await service.Search.Store.Idle();
+            var reflagged = folder.Scalar("SELECT COUNT(*) FROM units WHERE too_large = 1");
+            bigSales = false;
+            var bqScope = service.Search.Held(connA).Sink!.Scope;
+            service.Search.Store.MarkStale(bqScope, "varia-alpha", "sales");
+            await service.Search.Store.Idle();
+            using var blockerEntered = new ManualResetEventSlim();
+            using var releaseBlocker = new ManualResetEventSlim();
+            var blockerWorld = Connected(service.Search.Store);
+            service.Search.Store.Saving = _ =>
+            {
+                if (!blockerEntered.IsSet)
+                {
+                    blockerEntered.Set();
+                    releaseBlocker.Wait(TimeSpan.FromSeconds(10));
+                }
+            };
+            var blockerTable = ObjectTable.Of([new IndexedObject("table", "Tables", "dbo", "T")]);
+            var blockerCharge = blockerTable.Count * IndexMemory.RecordBytes + blockerTable.Texts.Count * IndexMemory.SlotBytes;
+            blockerWorld.Connection.Put(new DatabaseIndex("QueueBlocker", blockerTable, blockerCharge, 0, 0) { Number = service.Search.Store.ReadNumber() });
+            check(blockerEntered.Wait(TimeSpan.FromSeconds(10)), "queue blocker entered store writer");
+            var (ddlBuildCode, _) = await Dispatch("explorer.index", new JsonObject
+            {
+                ["connectionId"] = connA, ["requestId"] = Guid.NewGuid().ToString(), ["allProjects"] = false
+            });
+            service.Search.Store.Saving = null;
+            releaseBlocker.Set();
+            await service.Search.Store.Idle();
+            blockerWorld.Connection.Dispose();
+            var flaggedAfterCrossConnDdl = folder.Scalar("SELECT COUNT(*) FROM units WHERE too_large = 1");
+            check(reflagged == 1 && ddlBuildCode == "ok" && flaggedAfterCrossConnDdl == 0 && service.Search.Store.Status!.Files >= 1
+                && !service.Search.Store.IsFlagged(bqScope, IndexUnitKind.Dataset, "varia-alpha", "sales"),
+                $"cross-connection BigQuery DDL mark preserves ForceSave when Pass 2 supersedes Pass 1 (reflagged={reflagged}, flaggedAfter={flaggedAfterCrossConnDdl}, files={service.Search.Store.Status!.Files})");
+        }
     }
 }
 

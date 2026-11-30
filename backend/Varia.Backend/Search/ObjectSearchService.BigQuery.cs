@@ -509,7 +509,7 @@ internal sealed partial class ObjectSearchService
             using var slots = new SemaphoreSlim(BigQueryIndexLimits.Details);
             var admission = new BigQueryDetailAdmission(BigQueryIndexLimits.DetailObjects);
             // One dataset's pass 2 details: the bulk path's rows where they cover an object, free tables.get and routines.get for the rest.
-            async Task<ObjectIndexSkip?> DetailAsync((string Project, string Dataset) target, (List<BigQueryEntry> Listed, int[] Read, bool Cut) value,
+            async Task<ObjectIndexSkip?> DetailAsync((string Project, string Dataset) target, (List<BigQueryEntry> Listed, int[] Read, bool Cut, bool ForceSave) value,
                 BigQueryBulkDataset? rows, Func<int> tickDone, int wanted, CancellationToken loop, Action? onDetailFailure = null)
             {
                 var (project, dataset) = target;
@@ -577,7 +577,7 @@ internal sealed partial class ObjectSearchService
                 }, loop)).ToArray();
                 await Task.WhenAll(workers);
                 loop.ThrowIfCancellationRequested();
-                var forceSave = userRefresh || stale.Contains(target) || wholeProjects.ContainsKey(project) || seen.GetValueOrDefault(target) != 0;
+                var forceSave = userRefresh || value.ForceSave || stale.Contains(target) || wholeProjects.ContainsKey(project) || seen.GetValueOrDefault(target) != 0;
                 var held = Hold(state, source2, project, dataset, entries, definitions, Discovered(project), loop, new(value.Cut, 0, Volatile.Read(ref failures), seen.GetValueOrDefault(target),
                     storeSeen.GetValueOrDefault(target, long.MaxValue), BigQueryEntries.ListingDigest(value.Listed, value.Cut), ForceSave: forceSave), details: value.Read);
                 if (held is not null)
@@ -620,7 +620,7 @@ internal sealed partial class ObjectSearchService
                 }
             }
 
-            async Task ReadPass1Async((string Project, string Dataset) target, ConcurrentDictionary<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut)> pending,
+            async Task ReadPass1Async((string Project, string Dataset) target, ConcurrentDictionary<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut, bool ForceSave)> pending,
                 Func<int> tickDone, Func<int> total, CancellationToken loop, Action? onTooLarge = null, Action<string>? onChildrenLeftOut = null, Action<string>? onIncomplete = null, Action<(string, string)>? onDone = null, Action<(string, string)>? onAttempted = null)
             {
                 var (project, dataset) = target;
@@ -758,7 +758,7 @@ internal sealed partial class ObjectSearchService
                     SetDatasetSkip(project, dataset, datasetSkip);
                     // A read that fit only without columns reads no details: they would not fit either, and its reused ones are gone.
                     int[] read = held is null ? [.. Enumerable.Range(0, entries.Count).Where(at => again[at])] : [];
-                    if (read.Length > 0) pending[target] = (listed, read, listing.Cut);
+                    if (read.Length > 0) pending[target] = (listed, read, listing.Cut, forceSave);
                     else if (!listing.Cut) Clear(target);
                     onDone?.Invoke(target);
                     onAttempted?.Invoke(target);
@@ -902,7 +902,7 @@ internal sealed partial class ObjectSearchService
                     }
                 }
                 lock (state.Gate) if (Current()) state.Databases = targets.Count;
-                var pending = new ConcurrentDictionary<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut)>();
+                var pending = new ConcurrentDictionary<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut, bool ForceSave)>();
                 Report(0, targets.Count, "names", true);
                 var listedDone = 0;
                 var scopedPassIncomplete = 0;
@@ -952,7 +952,7 @@ internal sealed partial class ObjectSearchService
                 var bulkFailed = 0;
                 (string Code, string Message)? bulkError = null;
                 async Task RunBulkAsync(IEnumerable<BigQueryIndexLocation> locations,
-                    ConcurrentDictionary<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut)> pending, Func<int> tickDone, int wanted, Action<string>? onIncomplete = null)
+                    ConcurrentDictionary<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut, bool ForceSave)> pending, Func<int> tickDone, int wanted, Action<string>? onIncomplete = null)
                 {
                     if (bulk is null || bulkBudget is null) return;
                     foreach (var (project, location) in locations.Select(item => (item.Project, item.Location)))
@@ -1027,7 +1027,7 @@ internal sealed partial class ObjectSearchService
                     }
                 }
                 lock (state.Gate) if (Current()) { state.Phase = "names"; state.Databases = wave1Targets.Count; }
-                var wave1Pending = new ConcurrentDictionary<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut)>();
+                var wave1Pending = new ConcurrentDictionary<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut, bool ForceSave)>();
                 Report(0, wave1Targets.Count, "names", true);
                 var wave1ListedDone = 0;
                 await Parallel.ForEachAsync(wave1Targets, new ParallelOptions { MaxDegreeOfParallelism = BigQueryIndexLimits.Datasets, CancellationToken = stop },
@@ -1115,8 +1115,8 @@ internal sealed partial class ObjectSearchService
                 var projectCompletedCount = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
                 var noiseFilteredProjects = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
                 var discoveredFailedProjects = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
-                var wave3StarredPending = new ConcurrentDictionary<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut)>();
-                var wave3DiscoveredPending = new ConcurrentDictionary<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut)>();
+                var wave3StarredPending = new ConcurrentDictionary<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut, bool ForceSave)>();
+                var wave3DiscoveredPending = new ConcurrentDictionary<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut, bool ForceSave)>();
                 var wave2NamesOnly = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
                 var wave2Total = wave1Targets.Count;
                 var listedDone = wave1ListedDone;

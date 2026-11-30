@@ -206,8 +206,10 @@ internal sealed class IndexStore : IDisposable
     private readonly Queue<Pending> deferred = new();
     private readonly Dictionary<string, (byte[] UnitId, long Ticks)> uses = new(StringComparer.Ordinal);
     private bool useQueued;
-    /// <summary>The disk limit grew and <c>too_large</c> has not been cleared on the rows yet (<see cref="ClearTooLargeLocked"/>).</summary>
-    private bool clearTooLargeDue;
+    /// <summary>Monotonic count of disk-limit increases; <c>clearTooLargeVersion &gt; clearedTooLargeVersion</c> means rows may
+    /// still hold <c>too_large</c> from before the latest growth, so the next clear or refusal transaction clears them first.</summary>
+    private long clearTooLargeVersion;
+    private long clearedTooLargeVersion;
     /// <summary>Each listing's units that hold a names reservation not yet given back: when the epoch ends or the store stops each
     /// gives back its share and drops its sealed Names block with it, so no ciphertext outlives its charge.</summary>
     private readonly HashSet<List<SavedUnit>> holds = new(ReferenceEqualityComparer.Instance);
@@ -493,6 +495,7 @@ internal sealed class IndexStore : IDisposable
             (slot.Row, slot.Generation, slot.HasBlocks, slot.StoredBytes, slot.LastBytes, slot.TooLarge, slot.NamesTooLarge, slot.TurnHeld, slot.PinCount, slot.Seeded, slot.VersionAt) =
                 (false, null, false, 0, 0, false, false, false, 0, false, slot.Version);
         flagged.Clear();
+        clearedTooLargeVersion = clearTooLargeVersion;
         deferred.Clear();
         uses.Clear();
         useQueued = false;
@@ -816,12 +819,12 @@ internal sealed class IndexStore : IDisposable
         else flagged.Remove(name);
     }
 
-    /// <summary>The disk limit grew: <c>too_large</c> clears in memory now and on every row by a writer item. Until that item has
-    /// committed the clear stays due, so a file that opens meanwhile (its open reloading the flags from rows that still hold it)
-    /// clears them too.</summary>
+    /// <summary>The disk limit grew: <c>too_large</c> clears in memory now and on every row by a writer item. Until that clear
+    /// commits (or a refusal transaction runs it ahead of recording a new <c>too_large</c>), the version stays ahead so an open or
+    /// in-flight save clears old flags first and never has a new-limit flag wiped afterwards.</summary>
     private void ClearTooLargeLocked(long epoch)
     {
-        clearTooLargeDue = true;
+        clearTooLargeVersion++;
         ClearTooLargeInMemoryLocked();
         if (CurrentLocked() is { At: var at } && at.Epoch == epoch) Control(new ClearTooLargeWork(epoch));
     }
@@ -1338,10 +1341,17 @@ internal sealed class IndexStore : IDisposable
         catch (Exception error) when (Abandoned(error) || error is IndexDbException || IsIo(error)) { }
     }
 
-    /// <summary>Clears <c>too_large</c> on every row, then (once committed) in memory: the open path may have reloaded the flags from
-    /// rows that still held it, and a slot may have been seeded from one meanwhile, so both are cleared again here.</summary>
+    /// <summary>Clears <c>too_large</c> on every row when a limit growth has not yet cleared them, then (once committed) in memory.
+    /// If a refusal transaction already cleared rows for the latest growth ahead of writing a new-limit flag, this is a no-op.</summary>
     private void ClearTooLarge(Open at, IndexDb db)
     {
+        long target;
+        lock (gate)
+        {
+            Fence(at);
+            if (clearTooLargeVersion <= clearedTooLargeVersion) return;
+            target = clearTooLargeVersion;
+        }
         db.WriteAsync(IndexDbWork.Mark, writer =>
         {
             Fence(at);
@@ -1354,7 +1364,7 @@ internal sealed class IndexStore : IDisposable
         lock (gate)
         {
             if (open?.Epoch != at.Epoch) return;
-            clearTooLargeDue = false;
+            if (target > clearedTooLargeVersion) clearedTooLargeVersion = target;
             ClearTooLargeInMemoryLocked();
         }
     }
@@ -1369,10 +1379,10 @@ internal sealed class IndexStore : IDisposable
 
     /// <summary>The disk limit's one test (Size), shared by admission and the sweep so they never disagree: the payload (stored
     /// bytes less those a sweep removed, plus writes in flight and blocks waiting for deletion) and, when pages are enforced, the
-    /// pages in use less what the sweep removed and what is already pending (both freed once deleted), each with the new bytes.</summary>
+    /// pages in use less what the sweep removed, each with the new bytes.</summary>
     internal static bool Fits(long limit, long stored, long pending, long inFlight, long pages, bool enforcePages, long removed, long more) =>
         Math.Max(0, stored - removed) + pending + inFlight + more <= limit
-        && (!enforcePages || Math.Max(0, pages - removed - pending) + more <= limit);
+        && (!enforcePages || Math.Max(0, pages - removed) + more <= limit);
 
     /// <summary>Whether pages in use are held to the limit too: only a limit that holds the schema's own pages (16) is compared with
     /// them, so the checks' tiny limits test the payload alone. Every limit Options allows (64 MiB up) is.</summary>
@@ -1483,6 +1493,7 @@ internal sealed class IndexStore : IDisposable
         var incomingListing = 0L;
         var incomingApplied = 0L;
         var incomingStaleSkip = false;
+        var clearTarget = 0L;
         long postPages = 0, postFreelist = 0;
 
         bool TryPin(string name, out Slot? slot)
@@ -1532,6 +1543,14 @@ internal sealed class IndexStore : IDisposable
                         limit = Math.Min(open!.LimitBytes, LimitForChecks);
                         (curBytes, curPending, curInFlight) = (bytes, pendingBytes, inFlightBytes);
                         recentUses = uses.Count == 0 ? [] : uses.ToDictionary(pair => pair.Key, pair => pair.Value.Ticks, StringComparer.Ordinal);
+                        if (clearTooLargeVersion > clearedTooLargeVersion) clearTarget = clearTooLargeVersion;
+                    }
+                    // If the disk limit grew while this write was already running, clear old too_large rows first inside this
+                    // transaction so a new-limit refusal written below is preserved and the queued ClearTooLargeWork becomes a no-op.
+                    if (clearTarget > 0)
+                    {
+                        using var clearFlags = writer.Command(IndexDbSql.ClearTooLarge);
+                        clearFlags.ExecuteNonQuery();
                     }
                     var (pageCount, freelistCount) = writer.PageStats();
                     var pagesNow = Math.Max(0, pageCount - freelistCount) * db.PageSize;
@@ -1584,8 +1603,9 @@ internal sealed class IndexStore : IDisposable
                     // Pass (b) & (c): only when admitting a save and it still doesn't fit.
                     if (spacePass && incoming is { } inc && !Fits(removedBytes))
                     {
-                        // Removing every stored unit still leaves what is pending and in flight: the same test with all stored bytes gone.
-                        var canEverFitPayload = Fits(curBytes) && totalUnitSoFar <= limit;
+                        // Payload-only feasibility (with all stored bytes gone): even when sparse B-tree pages exceed curBytes,
+                        // evicting all live units collapses those pages once DrainDeferred deletes their blocks.
+                        var canEverFitPayload = curPending + curInFlight + more <= limit && totalUnitSoFar <= limit;
                         var pushCandidates = new List<SweepRow>();
                         var plannedRemoved = removedBytes;
 
@@ -1639,7 +1659,8 @@ internal sealed class IndexStore : IDisposable
                             }
                         }
 
-                        if (canEverFitPayload && Fits(plannedRemoved))
+                        var allLiveCleared = curBytes > 0 && plannedRemoved >= curBytes;
+                        if (canEverFitPayload && (Fits(plannedRemoved) || allLiveCleared))
                         {
                             foreach (var row in pushCandidates)
                             {
@@ -1728,6 +1749,11 @@ internal sealed class IndexStore : IDisposable
         // (admission deletes it before its next try).
         void ApplySweepLocked()
         {
+            if (clearTarget > 0)
+            {
+                if (clearTarget > clearedTooLargeVersion) clearedTooLargeVersion = clearTarget;
+                ClearTooLargeInMemoryLocked();
+            }
             foreach (var row in actuallyExpired)
             {
                 var s = SlotLocked(row.Name);
@@ -2144,14 +2170,15 @@ internal sealed class IndexStore : IDisposable
     {
         var listing = Math.Max(slot.Listing, number);
         var applied = Math.Max(slot.Applied, number);
-        if (HintRow(at, db, work.Name, work.UnitId, work.ScopeId, slot, lastBytes, tooLarge, namesTooLarge, listing, applied, slot.LastMark, insertOnly, work, number))
+        var (wrote, effectiveTooLarge) = HintRow(at, db, work.Name, work.UnitId, work.ScopeId, slot, lastBytes, tooLarge, namesTooLarge, listing, applied, slot.LastMark, insertOnly, work, number);
+        if (wrote)
             lock (gate)
                 if (open?.Epoch == at.Epoch)
                 {
                     slot.Listing = listing;
                     slot.Applied = applied;
                     slot.LastBytes = lastBytes;
-                    if (tooLarge) slot.TooLarge = true;
+                    if (effectiveTooLarge) slot.TooLarge = true;
                     if (namesTooLarge) slot.NamesTooLarge = true;
                     SetFlaggedLocked(work.Name, slot.TooLarge, slot.NamesTooLarge);
                     slot.Version++;
@@ -2160,32 +2187,44 @@ internal sealed class IndexStore : IDisposable
     }
 
     /// <summary>Writes a hint row in place of the slot's generation (a refusal or damage), and defers that generation's blocks.</summary>
-    private bool HintRow(Open at, IndexDb db, string name, byte[] unitId, byte[] scopeId, Slot slot, long lastBytes, bool tooLarge, bool namesTooLarge, long listing, long applied, long mark,
+    private (bool Wrote, bool EffectiveTooLarge) HintRow(Open at, IndexDb db, string name, byte[] unitId, byte[] scopeId, Slot slot, long lastBytes, bool tooLarge, bool namesTooLarge, long listing, long applied, long mark,
         bool insertOnly = false, SaveWork? save = null, long number = 0)
     {
         var replaced = slot.Generation;
         var now = Clock().Ticks;
-        var (rows, pageCount, freelistCount) = db.WriteAsync(IndexDbWork.Mark, writer =>
+        var (rows, pageCount, freelistCount, clearTarget, effectiveTooLarge) = db.WriteAsync(IndexDbWork.Mark, writer =>
         {
             Fence(at);
             return writer.Transaction(() =>
             {
                 long currentMark = mark;
+                var pendingClear = 0L;
+                var flagTooLarge = tooLarge;
                 if (save is not null)
                     lock (gate)
                     {
                         Fence(at);
                         if (slot.LastMark > 0 && Begun(save.Number, number) <= slot.LastMark || save is { Read: { } held, Scope: { } of } && Stale(of, held))
-                            return (-1, 0L, 0L);
+                            return (-1, 0L, 0L, 0L, false);
                         currentMark = Math.Max(mark, slot.LastMark);
+                        if (clearTooLargeVersion > clearedTooLargeVersion)
+                        {
+                            pendingClear = clearTooLargeVersion;
+                            if (flagTooLarge) flagTooLarge = lastBytes > Math.Min(open!.LimitBytes, LimitForChecks);
+                        }
                     }
+                if (pendingClear > 0)
+                {
+                    using var clearFlags = writer.Command(IndexDbSql.ClearTooLarge);
+                    clearFlags.ExecuteNonQuery();
+                }
                 using var command = writer.Command(insertOnly ? IndexDbSql.HintFirst : IndexDbSql.Hint);
                 var p = command.Parameters;
                 p.AddWithValue("@id", unitId);
                 p.AddWithValue("@scope", scopeId);
                 p.AddWithValue("@lastBytes", lastBytes);
                 p.AddWithValue("@now", now);
-                p.AddWithValue("@tooLarge", tooLarge ? 1L : 0L);
+                p.AddWithValue("@tooLarge", flagTooLarge ? 1L : 0L);
                 p.AddWithValue("@namesTooLarge", namesTooLarge ? 1L : 0L);
                 p.AddWithValue("@listing", listing);
                 p.AddWithValue("@applied", applied);
@@ -2194,13 +2233,20 @@ internal sealed class IndexStore : IDisposable
                 if (!insertOnly) p.AddWithValue("@replaced", replaced is { } r ? r : DBNull.Value);
                 var changed = command.ExecuteNonQuery();
                 var (pages, free) = writer.PageStats();
-                return (changed, pages, free);
+                return (changed, pages, free, pendingClear, flagTooLarge);
             });
         }).GetAwaiter().GetResult();
-        if (rows == -1) return false;
+        if (clearTarget > 0)
+            lock (gate)
+                if (open?.Epoch == at.Epoch)
+                {
+                    if (clearTarget > clearedTooLargeVersion) clearedTooLargeVersion = clearTarget;
+                    ClearTooLargeInMemoryLocked();
+                }
+        if (rows == -1) return (false, effectiveTooLarge);
         ToHint(at, slot, unitId, rows == 1);
         if (rows == 1) UpdateSpace(at, db, pageCount, freelistCount, measureFile: true);
-        return rows == 1;
+        return (rows == 1, effectiveTooLarge);
     }
 
     /// <summary>The slot after a hint row replaced its generation (or after the belt refused one: seeded again).</summary>
@@ -2543,7 +2589,7 @@ internal sealed class IndexStore : IDisposable
         Interlocked.Increment(ref changes);
         // The disk limit grew before this file opened: the flags just read still hold too_large, so the rows are cleared now.
         bool clearDue;
-        lock (gate) clearDue = clearTooLargeDue;
+        lock (gate) clearDue = clearTooLargeVersion > clearedTooLargeVersion;
         if (clearDue)
             try { ClearTooLarge(at, db); }
             catch (Exception error) when (!Abandoned(error)) { Interlocked.Increment(ref failed); }
