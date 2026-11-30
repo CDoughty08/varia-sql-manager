@@ -20,15 +20,25 @@ internal sealed record IndexedObject(string Kind, string Folder, string? Schema,
     public int LabelLength => Schema is not null ? Schema.Length + 1 + Name.Length : ParentName is not null ? (ParentSchema?.Length ?? 0) + ParentName.Length + 2 + Name.Length : Name.Length;
 }
 
-/// <summary>One database's objects as one read of its catalog left them; replaced whole by the next read.</summary>
+/// <summary>One database's objects as one read of its catalog left them; replaced whole by the next read. Its tiers (Names,
+/// Children, Definitions, Listing) are immutable siblings (<see cref="IndexTierHold"/>) that readers lease and eviction swaps out in
+/// place, under this read's gate, never through a put (docs/index-tiering-plan.md, Tiers are immutable and leased).</summary>
 internal sealed class DatabaseIndex
 {
     private readonly object gate = new();
     private TableLookup? lookup;
     private long lookupBytes;
+    private long namesLookupBytes;
     private bool dropped;
     private IndexRecencyStamp recency;
     private BaseCharges? baseTierCharges;
+    private ObjectTable table;
+    private BigQueryFacts? facts;
+    private IndexStub? stub;
+    private int diskCopy;
+    private long generation = -1;
+    /// <summary>The hot tiers' holds, null once the tier is evicted (or for a read whose texts are not laid out by tier, but Names).</summary>
+    private IndexTierHold? namesHold, childrenHold, definitionsHold, listingHold;
 
     private sealed record BaseCharges(long Names, long Children, long Definitions);
 
@@ -36,7 +46,7 @@ internal sealed class DatabaseIndex
         bool pooled = false, DateTime? readAt = null, object[]? pooledOverride = null, int pooledNamesCount = -1)
     {
         Database = database;
-        Table = table;
+        this.table = table;
         Bytes = bytes;
         Modules = modules;
         Cut = cut;
@@ -44,36 +54,48 @@ internal sealed class DatabaseIndex
         CreditFrom = creditFrom;
         ReadAt = readAt ?? DateTime.UtcNow;
         recency = new IndexRecencyStamp(database);
+        object[] all;
         if (!pooled)
         {
-            Pooled = [];
+            all = [];
             PooledNamesCount = 0;
         }
         else if (pooledOverride is not null)
         {
-            Pooled = pooledOverride;
+            all = pooledOverride;
             PooledNamesCount = pooledNamesCount >= 0 ? pooledNamesCount : 0;
         }
         else if (table.TextsTiered)
         {
+            // Each tier owns its own slots (Names', then Children's, then Definitions'), so an evicted tier's array goes with it.
             var texts = table.Texts;
             var nameEnd = table.NameTextCount;
-            var list = new List<object>(texts.Count);
-            var namesCount = 0;
+            var childEnd = table.ChildTextEnd;
+            var names = new List<object>(nameEnd);
+            var children = new List<object>(Math.Max(0, childEnd - nameEnd));
+            var definitions = new List<object>(Math.Max(0, texts.Count - childEnd));
             for (var i = 0; i < texts.Count; i++)
             {
                 if (texts[i] is not { } text) continue;
-                list.Add(text);
-                if (i < nameEnd) namesCount++;
+                (i < nameEnd ? names : i < childEnd ? children : definitions).Add(text);
             }
-            Pooled = [.. list];
-            PooledNamesCount = namesCount;
+            PooledNamesCount = names.Count;
+            PooledChildEnd = names.Count + children.Count;
+            PooledCount = PooledChildEnd + definitions.Count;
+            Tiered = true;
+            namesHold = new(gate, IndexLedgerTier.Names, [.. names], names.Count);
+            childrenHold = new(gate, IndexLedgerTier.Children, [.. children], 0);
+            definitionsHold = new(gate, IndexLedgerTier.Definitions, [.. definitions], 0);
+            return;
         }
         else
         {
-            Pooled = [.. table.Texts.OfType<object>()];
+            all = [.. table.Texts.OfType<object>()];
             PooledNamesCount = pooledNamesCount >= 0 ? pooledNamesCount : 0;
         }
+        // Not laid out by tier: one hold owns every slot, and the read is evicted only whole (to its stub).
+        PooledChildEnd = PooledCount = all.Length;
+        namesHold = new(gate, IndexLedgerTier.Names, all, PooledNamesCount);
     }
 
     /// <summary>An index of <paramref name="objects"/> as they are, holding no pool references (checks and benchmarks).</summary>
@@ -85,19 +107,39 @@ internal sealed class DatabaseIndex
     public string? Dataset { get; init; }
     /// <summary>What the connection's index holds it under: the database, or for a BigQuery dataset its project and name.</summary>
     public string Key => Dataset is null ? Database : Database + "\u0001" + Dataset;
-    /// <summary>BigQuery's facts beside the entries (creation times, rows, size, layout, shard groups, column descriptions), or null.</summary>
-    public BigQueryFacts? Facts { get; init; }
-    public ObjectTable Table { get; }
+    /// <summary>BigQuery's facts beside the entries (creation times, rows, size, layout, shard groups, column descriptions), or null.
+    /// Swapped with the table when a tier is evicted or attached (the descriptions are the Children tier's).</summary>
+    public BigQueryFacts? Facts { get => Volatile.Read(ref facts); init => facts = value; }
+    /// <summary>The table as it is now: every hot tier's entries and texts. Swapped in place, under the read's gate, when a tier is
+    /// evicted or attached; a reader that must see one table throughout takes a <see cref="Lease"/>, which keeps it.</summary>
+    public ObjectTable Table => Volatile.Read(ref table);
     /// <summary>The memory its records hold (<see cref="IndexMemory"/>), charged against the index's budget until the database is
     /// replaced or dropped. Its names and definitions are the pool's (<see cref="Pooled"/>). Lowered only before it is held, by
     /// <see cref="GiveBack"/>, or when <see cref="DiscardExtra"/> drops its listing.</summary>
     public long Bytes { get; private set; }
     /// <summary>The texts it holds a <see cref="StringPool"/> reference to, given back with it: a read's table's texts, one reference
     /// a slot, so a text the table holds in two ranges (<see cref="ObjectTable.Builder.Duplicated"/>) is here twice. The first
-    /// <see cref="PooledNamesCount"/> slots are the Names tier's references (decrementing <c>NamesRefs</c> on release).</summary>
-    public object[] Pooled { get; }
+    /// <see cref="PooledNamesCount"/> slots are the Names tier's references (decrementing <c>NamesRefs</c> on release). Each tier owns
+    /// its own slots (<see cref="IndexTierHold.Pooled"/>); this is a copy of the hot tiers' slots in order, for checks.</summary>
+    public object[] Pooled
+    {
+        get
+        {
+            lock (gate) return [.. namesHold?.Pooled ?? [], .. childrenHold?.Pooled ?? [], .. definitionsHold?.Pooled ?? []];
+        }
+    }
+    /// <summary>The Names tier's slots (the first <see cref="PooledNamesCount"/> of <see cref="Pooled"/>), or empty once evicted.</summary>
+    internal object[] NamesPooled { get { lock (gate) return namesHold?.Pooled ?? []; } }
+    /// <summary>How many slots the read took (every tier's), whatever has been evicted since.</summary>
+    public int PooledCount { get; }
     /// <summary>How many leading slots of <see cref="Pooled"/> belong to the Names tier (counted in <see cref="StringPool.NamesTextBytes"/>).</summary>
     public int PooledNamesCount { get; }
+    /// <summary>Where the Children tier's slots of <see cref="Pooled"/> end (the Definitions tier's follow): its slots are
+    /// <c>[PooledNamesCount, PooledChildEnd)</c>. For a read whose texts are not laid out by tier, <see cref="Pooled"/>'s length.</summary>
+    public int PooledChildEnd { get; }
+    /// <summary>Whether its pool references split by tier, so Children and Definitions can be evicted on their own. A read whose texts
+    /// are not laid out by tier (a development build's file) is evicted only whole, to its stub.</summary>
+    public bool Tiered { get; }
     /// <summary>Shared lock-free recency stamp (updated via Interlocked writes on searches, lookups, and loads).</summary>
     public IndexRecencyStamp Recency => Volatile.Read(ref recency);
     internal void AttachRecency(IndexRecencyStamp stamp) => Volatile.Write(ref recency, stamp);
@@ -105,28 +147,30 @@ internal sealed class DatabaseIndex
     private BaseCharges BaseTierCharges()
     {
         if (Volatile.Read(ref baseTierCharges) is { } cached) return cached;
-        var (names, children, defs) = Table.ComputeTierStructuralBytes(Facts, Pooled.Length > 0);
+        var (names, children, defs) = Table.ComputeTierStructuralBytes(Facts, PooledCount > 0);
         var created = new BaseCharges(names, children, defs);
         Volatile.Write(ref baseTierCharges, created);
         return created;
     }
 
-    /// <summary>Per-tier structural bytes for this unit (Names, Children including lookup arrays, Definitions, Listing, Lookup,
-    /// and any removed-row Residual slack), reconciling identically with <see cref="Bytes"/> and <see cref="Bytes"/> + <see cref="LookupBytes"/>.</summary>
+    /// <summary>Per-tier structural bytes for this unit (Names including its name index, Children including the children and
+    /// foreign-key index, Definitions, Listing, Lookup the two indexes together, and any removed-row Residual slack), reconciling
+    /// identically with <see cref="Bytes"/> and <see cref="Bytes"/> + <see cref="LookupBytes"/>.</summary>
     public TierStructuralCharges TierCharges
     {
         get
         {
             var baseCharges = BaseTierCharges();
-            long listing, bytesNow, lookupHeld;
+            long listing, bytesNow, lookupHeld, namesLookup;
             lock (gate)
             {
                 listing = Extra.IsEmpty ? ListingCharge : Extra.Length;
                 bytesNow = Bytes;
                 lookupHeld = lookupBytes;
+                namesLookup = namesLookupBytes;
             }
             var residual = bytesNow - (baseCharges.Names + baseCharges.Children + baseCharges.Definitions + listing);
-            return new(baseCharges.Names, baseCharges.Children + lookupHeld, baseCharges.Definitions, listing, lookupHeld, residual);
+            return new(baseCharges.Names + namesLookup, baseCharges.Children + lookupHeld - namesLookup, baseCharges.Definitions, listing, lookupHeld, residual);
         }
     }
 
@@ -310,8 +354,18 @@ internal sealed class DatabaseIndex
     /// <summary>Whether lookup arrays have already been built for this read.</summary>
     public bool HasLookup => Volatile.Read(ref lookup) is not null;
 
-    /// <summary>Bytes needed to build lookup arrays on demand, or 0 if already built.</summary>
-    public long LookupBytesNeeded => HasLookup ? 0 : TableLookup.BytesFor(Table.NamesCount, Table.Count - Table.NamesCount, Table.Details?.ForeignKeyCount ?? 0);
+    /// <summary>Bytes needed to build what lookup arrays it lacks on demand (the name index, and the children and foreign-key index
+    /// while Children is hot), or 0 when they are built.</summary>
+    public long LookupBytesNeeded
+    {
+        get
+        {
+            var current = Table;
+            var held = Volatile.Read(ref lookup);
+            if (held is null) return current.ChildrenCold ? TableLookup.NamesBytesFor(current) : TableLookup.BytesFor(current);
+            return held.HasChildren || current.ChildrenCold ? 0 : TableLookup.BytesFor(current) - TableLookup.NamesBytesFor(current);
+        }
+    }
 
     private int lookupBuilds;
     private bool lookupBuilding;
@@ -322,23 +376,34 @@ internal sealed class DatabaseIndex
     /// <summary>A check's hook: called once the build is claimed, before the arrays are built.</summary>
     internal Action? LookupBuilding { get; set; }
 
-    /// <summary>The lookup arrays, built on the first lookup and charged to <paramref name="budget"/> (or consumed from the
-    /// caller's up-front <paramref name="reservation"/>) until the database is dropped; <paramref name="built"/> is told when
-    /// this call built them. Never joins <see cref="IndexAdmissionQueue"/> or waits: callers with an up-front reservation
-    /// consume from it, while diagnostics and unreserved callers take a non-blocking <see cref="IndexBudget.TryTake"/> and fall
-    /// back to <see cref="TableLookup"/> scans when refused.</summary>
-    public TableLookup? Lookup(IndexBudget budget, Action? built = null, long keepFree = 0, IndexReservation? reservation = null)
+    /// <summary>The lookup arrays, built on the first lookup and charged to <paramref name="budget"/> (or consumed from the caller's
+    /// up-front <paramref name="reservation"/>) until the database is dropped; <paramref name="built"/> is told when this call built
+    /// them. Split by tier (docs/index-tiering-plan.md, Lookups are split by tier): the name index of top-level objects is the Names
+    /// tier's, so an object is found with Children cold, and the children and foreign-key index is the Children tier's, dropped when
+    /// it is evicted and built on first use after it attaches. With <paramref name="over"/>, answers null unless the arrays are this
+    /// read's current table's (a caller that leased an older table scans it). Never joins <see cref="IndexAdmissionQueue"/> or waits:
+    /// callers with an up-front reservation consume from it, while diagnostics and unreserved callers take a non-blocking
+    /// <see cref="IndexBudget.TryTake"/> and fall back to <see cref="TableLookup"/> scans when refused.</summary>
+    public TableLookup? Lookup(IndexBudget budget, Action? built = null, long keepFree = 0, IndexReservation? reservation = null, ObjectTable? over = null)
     {
-        if (Volatile.Read(ref lookup) is { } held) return held;
-        var bytes = TableLookup.BytesFor(Table);
+        if (Volatile.Read(ref lookup) is { } ready && (ready.HasChildren || ready.Table.ChildrenCold) && Fits(ready, over)) return ready;
+        TableLookup? held;
+        ObjectTable snapshot;
+        long bytes, namesPart;
         // Claimed and charged under the gate, so one call builds and a budget that refuses costs no build; built outside it,
-        // since Put, Keep and Dispose take it. A build that throws, or finds the read dropped, gives the charge back.
+        // since Put, Keep and Dispose take it. A build that throws, or finds the read dropped or its table swapped, gives it back.
         lock (gate)
         {
-            if (lookup is not null || dropped || lookupBuilding) return lookup;
+            held = lookup;
+            snapshot = table;
+            if (over is not null && !ReferenceEquals(over, snapshot)) return null;
+            if (dropped || lookupBuilding) return held;
+            if (held is not null && (held.HasChildren || snapshot.ChildrenCold)) return held;
+            namesPart = held is null ? TableLookup.NamesBytesFor(snapshot) : 0;
+            bytes = held is null ? (snapshot.ChildrenCold ? namesPart : TableLookup.BytesFor(snapshot)) : TableLookup.BytesFor(snapshot) - TableLookup.NamesBytesFor(snapshot);
             if (reservation is null || !reservation.TryConsume(bytes))
             {
-                if (!budget.TryTake(bytes, keepFree)) return null;
+                if (!budget.TryTake(bytes, keepFree)) return held;
             }
             lookupBuilding = true;
         }
@@ -346,7 +411,7 @@ internal sealed class DatabaseIndex
         try
         {
             LookupBuilding?.Invoke();
-            made = TableLookup.Build(Table);
+            made = held is null ? (snapshot.ChildrenCold ? TableLookup.BuildNames(snapshot) : TableLookup.Build(snapshot)) : held.WithChildren(snapshot);
             Interlocked.Increment(ref lookupBuilds);
         }
         catch
@@ -358,17 +423,20 @@ internal sealed class DatabaseIndex
         lock (gate)
         {
             lookupBuilding = false;
-            if (dropped)
+            if (dropped || !ReferenceEquals(table, snapshot))
             {
                 budget.Release(bytes);
-                return null;
+                return dropped ? null : lookup;
             }
-            lookupBytes = bytes;
+            lookupBytes += bytes;
+            namesLookupBytes += namesPart;
             Volatile.Write(ref lookup, made);
         }
         built?.Invoke();
         return made;
     }
+
+    private static bool Fits(TableLookup lookup, ObjectTable? over) => over is null || ReferenceEquals(lookup.Table, over);
 
     /// <summary>Gives back its lookup arrays' share once the index no longer holds it; a later lookup builds none.</summary>
     public void Dropped(IndexBudget budget)
@@ -378,8 +446,303 @@ internal sealed class DatabaseIndex
             dropped = true;
             budget.Release(lookupBytes);
             lookupBytes = 0;
+            namesLookupBytes = 0;
             Volatile.Write(ref lookup, null);
         }
+    }
+
+    // ---- Tiers: leases, eviction in place, attaching a loaded part (docs/index-tiering-plan.md, Evicting and loading parts) ----
+
+    /// <summary>The unit's stub (made when it is first held, and kept whatever is evicted). Takes no lock, so the store may read it
+    /// under its own gate.</summary>
+    public IndexStub Stub
+    {
+        get
+        {
+            if (Volatile.Read(ref stub) is { } made) return made;
+            var fresh = new IndexStub(this);
+            return Interlocked.CompareExchange(ref stub, fresh, null) ?? fresh;
+        }
+    }
+
+    /// <summary>Whether the store holds this copy's generation, its disk copy is gone, or it has none.</summary>
+    public IndexDiskCopy DiskCopy => (IndexDiskCopy)Volatile.Read(ref diskCopy);
+    /// <summary>The store generation this copy is (loaded from, or saved as), or -1.</summary>
+    public long Generation => Interlocked.Read(ref generation);
+
+    /// <summary>The store committed this copy as <paramref name="saved"/> (its save, or the generation it was loaded from).</summary>
+    internal void MarkStored(long saved)
+    {
+        Interlocked.Exchange(ref generation, saved);
+        Volatile.Write(ref diskCopy, (int)IndexDiskCopy.Stored);
+    }
+
+    /// <summary>The copy's disk copy is gone (refused for space, pushed out, a damaged block or file): what it holds stays hot, all
+    /// evictable, and an eviction marks the stub with <paramref name="cause"/>. Takes no lock (the store calls it under its gate).</summary>
+    internal void MarkDiskGone(IndexLeftOutCause cause)
+    {
+        Interlocked.Exchange(ref generation, -1);
+        Interlocked.Or(ref goneCause, (int)cause);
+        Volatile.Write(ref diskCopy, (int)IndexDiskCopy.Gone);
+    }
+
+    private int goneCause;
+    /// <summary>Why its disk copy is gone (<see cref="IndexDiskCopy.Gone"/>), raised into the stub when a part is evicted.</summary>
+    public IndexLeftOutCause GoneCause => (IndexLeftOutCause)Volatile.Read(ref goneCause);
+
+    /// <summary>A hydrated-only dataset (outside the index, never saved): evicted as a whole unit.</summary>
+    public bool HydratedOnly { get; set; }
+
+    /// <summary>Whether <paramref name="tier"/> is hot (attached and not evicted).</summary>
+    public bool IsHot(IndexLedgerTier tier)
+    {
+        lock (gate) return HotLocked(tier);
+    }
+
+    private bool HotLocked(IndexLedgerTier tier) => tier switch
+    {
+        IndexLedgerTier.Names => namesHold is not null,
+        IndexLedgerTier.Children => childrenHold is not null && !table.ChildrenCold,
+        IndexLedgerTier.Definitions => definitionsHold is not null && !table.DefinitionsCold,
+        IndexLedgerTier.Listing => !Extra.IsEmpty || ListingCharge > 0,
+        _ => false
+    };
+
+    /// <summary>The tiers that are hot now.</summary>
+    public IndexLedgerTier HotTiers
+    {
+        get
+        {
+            lock (gate)
+            {
+                var hot = IndexLedgerTier.None;
+                foreach (var tier in (ReadOnlySpan<IndexLedgerTier>)[IndexLedgerTier.Names, IndexLedgerTier.Children, IndexLedgerTier.Definitions, IndexLedgerTier.Listing])
+                    if (HotLocked(tier)) hot |= tier;
+                return hot;
+            }
+        }
+    }
+
+    /// <summary>Only Names is left of a unit that had children or definitions, or not even Names: a part is cold.</summary>
+    public bool StubOnly => Volatile.Read(ref namesHold) is null && Volatile.Read(ref holdsDetached) != 0;
+    private int holdsDetached;
+
+    /// <summary>Whether every part it is meant to have is hot (Listing apart, docs/index-tiering-plan.md, "Fully hot" leaves out the
+    /// listing): what Clear, a re-announce and a re-offer require.</summary>
+    public bool FullyHot
+    {
+        get
+        {
+            lock (gate) return namesHold is not null && !table.ChildrenCold && !table.DefinitionsCold && (!Tiered || childrenHold is not null && definitionsHold is not null);
+        }
+    }
+
+    /// <summary>Whether <paramref name="tier"/> has a lease on it now (eviction skips it).</summary>
+    public bool Leased(IndexLedgerTier tier)
+    {
+        lock (gate)
+        {
+            if (tier == IndexLedgerTier.Names)
+                return namesHold?.Leases > 0 || childrenHold?.Leases > 0 || definitionsHold?.Leases > 0 || listingHold?.Leases > 0;
+            return HoldLocked(tier)?.Leases > 0;
+        }
+    }
+
+    private IndexTierHold? HoldLocked(IndexLedgerTier tier) => tier switch
+    {
+        IndexLedgerTier.Names => namesHold,
+        IndexLedgerTier.Children => childrenHold,
+        IndexLedgerTier.Definitions => definitionsHold,
+        IndexLedgerTier.Listing => listingHold ??= HotLocked(IndexLedgerTier.Listing) ? new IndexTierHold(gate, IndexLedgerTier.Listing, [], 0) : null,
+        _ => null
+    };
+
+    /// <summary>A reader's lease on <paramref name="tiers"/> (those hot now): the table and facts as they are, kept attached for
+    /// accounting until the lease is disposed. An evicted tier leased meanwhile goes back to the pool and the budget only then.</summary>
+    public IndexTierLease Lease(IndexLedgerTier tiers = IndexLedgerTier.All)
+    {
+        lock (gate)
+        {
+            var holds = new List<IndexTierHold>(4);
+            var hot = IndexLedgerTier.None;
+            foreach (var tier in (ReadOnlySpan<IndexLedgerTier>)[IndexLedgerTier.Names, IndexLedgerTier.Children, IndexLedgerTier.Definitions, IndexLedgerTier.Listing])
+            {
+                if ((tiers & tier) == 0 || !HotLocked(tier) || HoldLocked(tier) is not { } hold || !hold.EnterLocked()) continue;
+                holds.Add(hold);
+                hot |= tier;
+            }
+            return new(this, table, facts, hot, [.. holds]);
+        }
+    }
+
+    /// <summary>
+    /// Evicts <paramref name="tier"/> in place under this read's gate (the caller holds its connection's): the table and facts are
+    /// swapped for ones without it, its charge leaves <see cref="Bytes"/>, and its hold is detached, so its texts go back to the pool
+    /// (into the admission queue's head) and its charge to the budget now when nothing leases it, or when the last lease ends.
+    /// Evicting Names takes every lower tier with it and leaves the stub. Never through a put, so nothing is saved. Answers what the
+    /// eviction gave back now (0 when a lease still holds it, or when the tier was not hot).
+    /// </summary>
+    internal long Evict(IndexLedgerTier tier, StringPool? pool, IndexBudget budget, IndexNamesCapTracker? namesCap)
+    {
+        var release = new List<IndexTierHold>(4);
+        long namesRemoved = 0;
+        lock (gate)
+        {
+            if (dropped || !HotLocked(tier)) return 0;
+            if (tier is IndexLedgerTier.Children or IndexLedgerTier.Definitions && !Tiered) return 0;
+            var unitStub = Stub;
+            var current = table;
+            var bases = BaseTierCharges();
+            var childLookup = lookupBytes - namesLookupBytes;
+            var listing = Extra.IsEmpty ? ListingCharge : Extra.Length;
+            ObjectTable next = current;
+            long gone = 0;
+            // Lookup arrays are charged beside Bytes (LookupBytes), so only the rest of a tier's charge leaves Bytes.
+            void Detach(IndexTierHold? hold, long charge, long lookupPart = 0)
+            {
+                gone += charge - lookupPart;
+                // A tier with no hold of its own (a listing never leased) still gives its charge back through one.
+                hold ??= new IndexTierHold(gate, tier, [], 0);
+                if (hold.DetachLocked(charge, pool, budget)) release.Add(hold);
+            }
+            switch (tier)
+            {
+                case IndexLedgerTier.Listing:
+                    Detach(HoldLocked(IndexLedgerTier.Listing), listing);
+                    listingHold = null;
+                    Extra = default;
+                    ListingCharge = 0;
+                    break;
+                case IndexLedgerTier.Definitions:
+                    next = current.Without(children: false, definitions: true);
+                    Detach(definitionsHold, bases.Definitions);
+                    definitionsHold = null;
+                    break;
+                case IndexLedgerTier.Children:
+                    next = current.Without(children: true, definitions: false);
+                    Detach(childrenHold, bases.Children + childLookup, childLookup);
+                    childrenHold = null;
+                    lookupBytes = namesLookupBytes;
+                    if (lookup is { } held) Volatile.Write(ref lookup, held.WithoutChildren(next));
+                    break;
+                case IndexLedgerTier.Names:
+                    next = ObjectTable.Empty;
+                    if (childrenHold is not null && !current.ChildrenCold) Detach(childrenHold, bases.Children + childLookup, childLookup);
+                    else if (childrenHold is not null && childrenHold.DetachLocked(0, pool, budget)) release.Add(childrenHold);
+                    if (definitionsHold is not null && !current.DefinitionsCold) Detach(definitionsHold, bases.Definitions);
+                    else if (definitionsHold is not null && definitionsHold.DetachLocked(0, pool, budget)) release.Add(definitionsHold);
+                    if (listing > 0) Detach(HoldLocked(IndexLedgerTier.Listing), listing);
+                    // The stub stays, charged: what Names gives back is less its stub.
+                    Detach(namesHold, Math.Max(0, bases.Names - IndexStub.Bytes) + namesLookupBytes, namesLookupBytes);
+                    namesRemoved = bases.Names;
+                    namesHold = childrenHold = definitionsHold = listingHold = null;
+                    Extra = default;
+                    ListingCharge = 0;
+                    lookupBytes = namesLookupBytes = 0;
+                    Volatile.Write(ref lookup, null);
+                    break;
+            }
+            Bytes = Math.Max(0, Bytes - gone);
+            if (Credited > Bytes) Credited = Bytes;
+            if (!ReferenceEquals(next, current))
+            {
+                Volatile.Write(ref table, next);
+                Volatile.Write(ref facts, tier == IndexLedgerTier.Names ? null : facts?.ForTable(next, !next.ChildrenCold));
+                if (lookup is { } kept && !ReferenceEquals(kept.Table, next)) Volatile.Write(ref lookup, kept.Over(next));
+                Volatile.Write(ref baseTierCharges, null);
+            }
+            Interlocked.Exchange(ref holdsDetached, 1);
+            if (DiskCopy == IndexDiskCopy.Gone) unitStub.Raise(GoneCause);
+        }
+        if (namesRemoved > 0) namesCap?.RemoveNamesStructural(namesRemoved);
+        long freed = 0;
+        foreach (var hold in release) freed += hold.ReleaseNow();
+        return freed;
+    }
+
+    /// <summary>
+    /// Attaches <paramref name="tiers"/> from <paramref name="loaded"/>, a load of this copy's own generation through the charged load
+    /// path (its Names entries and Names texts at the same numbers), in place under this read's gate, and consumes
+    /// <paramref name="loaded"/>: what it holds beyond the attached tiers goes back to the pool and the budget. False (and
+    /// <paramref name="loaded"/> left to the caller to abandon) when this read was dropped meanwhile or is not laid out by tier.
+    /// The children and foreign-key index is built on first use after Children attaches.
+    /// </summary>
+    internal bool Attach(DatabaseIndex loaded, IndexLedgerTier tiers, StringPool? pool, IndexBudget budget, IndexNamesCapTracker? namesCap)
+    {
+        if (ReferenceEquals(loaded, this) || !loaded.Tiered) return false;
+        var giveBack = new List<IndexTierHold>(4);
+        long release, namesAdded = 0;
+        lock (gate)
+        {
+            if (dropped || !Tiered) return false;
+            _ = Stub;
+            var takeNames = (tiers & IndexLedgerTier.Names) != 0 && namesHold is null;
+            if (namesHold is null && !takeNames) return false;
+            var current = table;
+            bool childrenAfter = (childrenHold is not null && !current.ChildrenCold) || (tiers & IndexLedgerTier.Children) != 0;
+            bool definitionsAfter = (definitionsHold is not null && !current.DefinitionsCold) || (tiers & IndexLedgerTier.Definitions) != 0;
+            var takeChildren = childrenAfter && (childrenHold is null || current.ChildrenCold);
+            var takeDefinitions = definitionsAfter && (definitionsHold is null || current.DefinitionsCold);
+            var next = loaded.Table.Without(children: !childrenAfter, definitions: !definitionsAfter);
+            var (namesBase, childrenBase, definitionsBase) = loaded.Table.ComputeTierStructuralBytes(loaded.Facts, true);
+            long taken = 0;
+            lock (loaded.gate)
+            {
+                if (loaded.dropped) return false;
+                IndexTierHold? Take(ref IndexTierHold? from, bool take)
+                {
+                    var hold = from;
+                    from = null;
+                    if (hold is null) return null;
+                    if (take) return new IndexTierHold(gate, hold.Tier, hold.Pooled, hold.NamesSlots);
+                    giveBack.Add(hold);
+                    return null;
+                }
+                if (Take(ref loaded.namesHold, takeNames) is { } names) { namesHold = names; taken += namesBase; namesAdded = namesBase; }
+                if (Take(ref loaded.childrenHold, takeChildren) is { } children) { childrenHold = children; taken += childrenBase; }
+                if (Take(ref loaded.definitionsHold, takeDefinitions) is { } definitions) { definitionsHold = definitions; taken += definitionsBase; }
+                loaded.listingHold = null;
+                release = Math.Max(0, loaded.Bytes - loaded.Credited - taken);
+                loaded.dropped = true;
+                loaded.Bytes = loaded.Credited = 0;
+                if (loaded.lookupBytes > 0) { release += loaded.lookupBytes; loaded.lookupBytes = loaded.namesLookupBytes = 0; }
+                Volatile.Write(ref loaded.lookup, null);
+            }
+            // A stub keeps only its stub's charge: Names attaching again takes it over.
+            if (takeNames) Bytes = Math.Max(0, Bytes - IndexStub.Bytes);
+            Bytes += taken;
+            if (takeNames) release += IndexStub.Bytes;
+            Volatile.Write(ref table, next);
+            Volatile.Write(ref facts, loaded.Facts?.ForTable(next, !next.ChildrenCold));
+            if (lookup is { } held)
+            {
+                // Rebuilt over the new table: the name index is kept, the children index built on first use.
+                Volatile.Write(ref lookup, held.WithoutChildren(next));
+                release += lookupBytes - namesLookupBytes;
+                lookupBytes = namesLookupBytes;
+            }
+            Volatile.Write(ref baseTierCharges, null);
+        }
+        if (namesAdded > 0) namesCap?.AddNamesStructural(namesAdded);
+        // The loaded copy's other tiers (Names already held, a part not asked for) go back now: nothing leased them.
+        foreach (var hold in giveBack)
+            if (pool is not null && hold.Pooled.Length > 0) pool.Release(hold.Pooled.AsSpan(), hold.NamesSlots);
+        if (release > 0) budget.Release(release);
+        return true;
+    }
+
+    /// <summary>Its index no longer holds it (replaced, dropped or disconnected): every hold still attached is detached, and its texts
+    /// go back to the pool now, or when the last lease on it ends. The charge is the caller's to give back (<see cref="Bytes"/>).</summary>
+    internal void ReleaseHolds(StringPool? pool, IndexBudget budget)
+    {
+        var release = new List<IndexTierHold>(4);
+        lock (gate)
+        {
+            foreach (var hold in (ReadOnlySpan<IndexTierHold?>)[namesHold, childrenHold, definitionsHold, listingHold])
+                if (hold is not null && hold.DetachLocked(0, pool, budget)) release.Add(hold);
+            namesHold = childrenHold = definitionsHold = listingHold = null;
+        }
+        foreach (var hold in release) hold.ReleaseNow();
     }
 }
 
@@ -707,6 +1070,7 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
 
     private void TrackHeldLocked(IndexUnitKind kind, DatabaseIndex value)
     {
+        _ = value.Stub;
         namesCap?.AddNamesStructural(value.NamesStructuralBytes);
         ledger?.Register(connectionId ?? "", IndexLedger.UnitIdOf(connectionId ?? "", Sink?.Scope, kind, value), kind, value);
         // Never enforce or evict the names cap inside Put (which runs under State.Gate in four BigQuery paths); only record overage.
@@ -794,7 +1158,41 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         // A rebuild that pins it reads with its share as credit: the share stays charged until the rebuild is held or ends.
         if (!value.HoldBack(bytes)) budget.Release(bytes);
         value.Dropped(budget);
-        pool?.Release(value.Pooled.AsSpan(), value.PooledNamesCount);
+        // Each tier's texts go back now, or when the last lease on it ends (a search or lookup still reading it).
+        value.ReleaseHolds(pool, budget);
+    }
+
+    /// <summary>Whether <paramref name="value"/> is what this index holds under its key (a database, the server's or Agent's objects).</summary>
+    private bool HoldsLocked(DatabaseIndex value) =>
+        !Disposed && (ReferenceEquals(server, value) || ReferenceEquals(agent, value) || databases.TryGetValue(value.Key, out var held) && ReferenceEquals(held, value));
+
+    /// <summary>Evicts <paramref name="tier"/> of <paramref name="value"/> in place, under this index's gate and the read's, when this
+    /// index still holds it (docs/index-tiering-plan.md, In place, never through Put): nothing is put, so nothing is saved. Answers
+    /// what it gave back now, and whether it evicted anything.</summary>
+    internal (long Freed, bool Evicted) Evict(DatabaseIndex value, IndexLedgerTier tier)
+    {
+        lock (gate)
+        {
+            if (!HoldsLocked(value) || !value.IsHot(tier)) return (0, false);
+            var freed = value.Evict(tier, pool, budget, tier == IndexLedgerTier.Names ? namesCap : null);
+            if (tier == IndexLedgerTier.Names) namesCap?.Recalculate();
+            return (freed, true);
+        }
+    }
+
+    /// <summary>Attaches <paramref name="tiers"/> of <paramref name="loaded"/> (its own generation, loaded through the charged path) to
+    /// <paramref name="value"/> when this index still holds it and its read stamp is <paramref name="stamp"/>; false otherwise (the
+    /// caller abandons <paramref name="loaded"/>). Never a put, so nothing is saved.</summary>
+    internal bool Attach(DatabaseIndex value, long stamp, DatabaseIndex loaded, IndexLedgerTier tiers)
+    {
+        lock (gate)
+        {
+            if (!HoldsLocked(value) || value.Stamp != stamp) return false;
+            if (!value.Attach(loaded, tiers, pool, budget, namesCap)) return false;
+            ledger?.Touch(value, tiers);
+            namesCap?.RecordPut();
+            return true;
+        }
     }
 
     /// <summary>The read held under <paramref name="key"/>, pinned as a rebuild's predecessor in the same step (under the gate), or
@@ -956,6 +1354,20 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
     public DatabaseIndex? Get(string key)
     {
         lock (gate) return databases.GetValueOrDefault(key);
+    }
+
+    /// <summary>Drops <paramref name="value"/> (a hydrated-only dataset evicted whole): what was saved of it, if anything, stays.</summary>
+    public bool Remove(DatabaseIndex value)
+    {
+        lock (gate)
+        {
+            if (Disposed || !databases.TryGetValue(value.Key, out var held) || !ReferenceEquals(held, value)) return false;
+            databases.Remove(value.Key);
+            sink?.Unhold(value);
+            Drop(value, value.Bytes, wasHeld: true);
+            namesCap?.Recalculate();
+            return true;
+        }
     }
 
     /// <summary>Drops the databases a new listing no longer names, and what was saved of them.</summary>

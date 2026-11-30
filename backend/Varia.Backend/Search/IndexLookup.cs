@@ -78,10 +78,18 @@ internal sealed record LookupObjectSummary(LookupDatabase Database, LookupObject
 internal sealed class TableLookup
 {
     private readonly ObjectTable table;
-    private readonly int[] byName, children, foreignKeys;
+    private readonly int[] byName;
+    private readonly int[]? children, foreignKeys;
 
-    private TableLookup(ObjectTable table, int[] byName, int[] children, int[] foreignKeys) =>
+    private TableLookup(ObjectTable table, int[] byName, int[]? children, int[]? foreignKeys) =>
         (this.table, this.byName, this.children, this.foreignKeys) = (table, byName, children, foreignKeys);
+
+    /// <summary>The table the arrays index.</summary>
+    public ObjectTable Table => table;
+    /// <summary>Whether it holds the Children tier's part (children by parent, foreign keys by referenced table): a lookup built while
+    /// Children was cold, or kept over its eviction, holds only the Names tier's name index (docs/index-tiering-plan.md, Lookups are
+    /// split by tier), and answers children by scanning.</summary>
+    public bool HasChildren => children is not null;
 
     /// <summary>What <see cref="Build"/> holds for a unit with the given tier entry counts and foreign-key count, so callers can
     /// size an up-front lookup reservation from a stub before any tier loads.</summary>
@@ -92,24 +100,41 @@ internal sealed class TableLookup
     public static long BytesFor(ObjectTable table) =>
         BytesFor(table.NamesCount, table.Count - table.NamesCount, table.Details?.ForeignKeyCount ?? 0);
 
-    public static TableLookup Build(ObjectTable table)
+    /// <summary>The Names tier's part of <see cref="BytesFor(ObjectTable)"/>: the name index.</summary>
+    public static long NamesBytesFor(ObjectTable table) => BytesFor(table.NamesCount, 0, 0);
+
+    public static TableLookup Build(ObjectTable table) => BuildNames(table).WithChildren(table);
+
+    /// <summary>The Names tier's name index alone (entries without a parent, which are all Names entries).</summary>
+    public static TableLookup BuildNames(ObjectTable table)
     {
         var top = new List<int>();
-        var childKeys = new List<long>();
-        for (var at = 0; at < table.Count; at++)
-        {
-            var parent = table.Parent(at);
-            if (parent < 0) top.Add(at);
-            else childKeys.Add(((long)parent << 32) | (uint)at);
-        }
+        for (var at = 0; at < table.NamesCount; at++)
+            if (table.Parent(at) < 0) top.Add(at);
         var names = top.ToArray();
         Array.Sort(names, (a, b) => StringComparer.OrdinalIgnoreCase.Compare(table.Name(a), table.Name(b)) is var order and not 0 ? order : a.CompareTo(b));
+        return new(table, names, null, null);
+    }
+
+    /// <summary>This name index with the Children tier's part built over <paramref name="over"/> (the same unit's table, whose Names
+    /// entries are at the same numbers).</summary>
+    public TableLookup WithChildren(ObjectTable over)
+    {
+        var childKeys = new List<long>();
+        for (var at = 0; at < over.Count; at++)
+            if (over.Parent(at) is var parent and >= 0) childKeys.Add(((long)parent << 32) | (uint)at);
         var sorted = childKeys.ToArray();
         Array.Sort(sorted);
         var kids = Array.ConvertAll(sorted, key => (int)(key & 0xFFFFFFFF));
-        var keys = table.Details?.ForeignKeys().OrderBy(key => key.Referenced).ThenBy(key => key.At).Select(key => key.At).ToArray() ?? [];
-        return new(table, names, kids, keys);
+        var keys = over.Details?.ForeignKeys().OrderBy(key => key.Referenced).ThenBy(key => key.At).Select(key => key.At).ToArray() ?? [];
+        return new(over, byName, kids, keys);
     }
+
+    /// <summary>The name index alone over <paramref name="over"/>: Children was evicted (its part goes with it).</summary>
+    public TableLookup WithoutChildren(ObjectTable over) => new(over, byName, null, null);
+
+    /// <summary>The same arrays over <paramref name="over"/>, the same unit's table with a tier swapped that the arrays do not index.</summary>
+    public TableLookup Over(ObjectTable over) => new(over, byName, children, foreignKeys);
 
     /// <summary>The entries without a parent whose name equals <paramref name="name"/> with case ignored, in entry order.</summary>
     public IEnumerable<int> Named(string name)
@@ -121,6 +146,11 @@ internal sealed class TableLookup
     /// <summary>The children of <paramref name="parent"/>, in entry order.</summary>
     public IEnumerable<int> Children(int parent)
     {
+        if (children is null)
+        {
+            foreach (var at in ScanChildren(table, parent)) yield return at;
+            yield break;
+        }
         for (var item = LowerBound(children, at => table.Parent(at).CompareTo(parent)); item < children.Length && table.Parent(children[item]) == parent; item++)
             yield return children[item];
     }
@@ -128,6 +158,11 @@ internal sealed class TableLookup
     /// <summary>The foreign keys that reference <paramref name="referenced"/>, in entry order.</summary>
     public IEnumerable<int> Referencing(int referenced)
     {
+        if (foreignKeys is null)
+        {
+            foreach (var at in ScanReferencing(table, referenced)) yield return at;
+            yield break;
+        }
         for (var item = LowerBound(foreignKeys, at => table.Referenced(at).CompareTo(referenced)); item < foreignKeys.Length && table.Referenced(foreignKeys[item]) == referenced; item++)
             yield return foreignKeys[item];
     }

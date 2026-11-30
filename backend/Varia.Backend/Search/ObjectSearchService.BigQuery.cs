@@ -2423,6 +2423,8 @@ internal sealed partial class ObjectSearchService
                     return new(project, dataset, freshEntry.Name, "budget", "TOO_LARGE");
                 // Individual JIT merges stay in memory only and never overwrite full saved dataset snapshots on disk.
                 built.SaveWhenHeld = false;
+                // A dataset outside the index, never saved: evictable as a whole unit (Tiers, Hydrated-only datasets).
+                built.HydratedOnly = old is null || old.HydratedOnly;
                 var committed = false;
                 var closed = false;
                 lock (state.Gate)

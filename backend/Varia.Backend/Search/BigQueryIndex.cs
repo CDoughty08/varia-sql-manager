@@ -262,6 +262,12 @@ internal sealed class BigQueryFacts
     public static long Bytes(int count) => ArrayHeaderBytes + count * SlotBytes;
     public long SlotsBytes => Bytes(slots.Length);
 
+    /// <summary>These facts over <paramref name="table"/>, the same unit's table with a tier evicted or attached (its Names entries and
+    /// Names texts at the same numbers): the slots and shard groups are shared, and the descriptions, the Children tier's, are kept
+    /// only with <paramref name="descriptions"/>.</summary>
+    internal BigQueryFacts ForTable(ObjectTable table, bool descriptions) =>
+        new(table, slots, descriptions ? this.descriptions : [], shards);
+
     /// <summary>The entries the slots cover: the table's Names entries.</summary>
     public int Length => slots.Length;
     /// <summary>The objects that have facts: the dataset's objects, not its own entry.</summary>
@@ -634,7 +640,7 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
                 Dataset = dataset, Facts = new BigQueryFacts(table, slots, Moved(descriptions), Moved(shards)), ChildrenLeftOut = !children, DefinitionsLeftOut = !definitions,
                 LeftOut = leftOut, Detailed = detailed && children, NameBytes = nameBytes, NeededBytes = leftOut > 0 ? neededBytes : 0
             };
-            pool.AddNamesRefs(index.Pooled.AsSpan(0, index.PooledNamesCount));
+            pool.AddNamesRefs(index.NamesPooled.AsSpan(0, index.PooledNamesCount));
             objects.Clear();
             taken = pooledTaken = credited = nameBytes = nameCredit = detailCredit = 0;
             return index;

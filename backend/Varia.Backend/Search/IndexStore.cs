@@ -2149,10 +2149,18 @@ internal sealed class IndexStore : IDisposable
             slot.TurnHeld = true;
             slot.PinCount++;
         }
+        // The write leases what it encodes (Tiers are immutable and leased), released when the write ends, outside the store's gate.
+        using var lease = work.Read?.Lease();
         try
         {
             Saving?.Invoke(work.Name);
-            var unit = work.Set is { } set ? IndexUnit.Of(set, set.ReadAt) : IndexUnit.Of(work.Read!, work.Kind);
+            // A slimmed copy (a tier evicted) is never saved: it would save the unit without that part (In place, never through Put).
+            if (work.Read is { } leased && (!leased.FullyHot || !ReferenceEquals(lease!.Table, leased.Table)))
+            {
+                Interlocked.Increment(ref skipped);
+                return;
+            }
+            var unit = work.Set is { } set ? IndexUnit.Of(set, set.ReadAt) : IndexUnit.Of(work.Read!, work.Kind, lease!.Table, lease.Facts);
             var plan = IndexUnitCodec.Prepare(unit, work.Extra.Length);
             var expected = slot.Generation;
             // Past startup's bound: refused with a flag of its own, so startup never meets a figure above it.
@@ -2201,7 +2209,7 @@ internal sealed class IndexStore : IDisposable
             Settle(at, sink.Bytes, sink.Bytes > 0 ? new Pending(work.UnitId, generation, sink.Bytes) : null);
             if (error is Refusal refusal)
             {
-                if (refusal.RefusedInTx) Interlocked.Increment(ref refused);
+                if (refusal.RefusedInTx) { Interlocked.Increment(ref refused); work.Read?.MarkDiskGone(IndexLeftOutCause.DiskSpace); }
                 else Refuse(at, db, work, slot, number, insertOnly, tooLarge: refusal.TooLarge, namesTooLarge: false, lastBytes: refusal.Needed);
                 return;
             }
@@ -2220,7 +2228,7 @@ internal sealed class IndexStore : IDisposable
         if (!admitted.Admitted)
         {
             Settle(at, sink.Bytes, new Pending(work.UnitId, generation, sink.Bytes));
-            if (admitted.RefusedInTx) Interlocked.Increment(ref refused);
+            if (admitted.RefusedInTx) { Interlocked.Increment(ref refused); work.Read?.MarkDiskGone(IndexLeftOutCause.DiskSpace); }
             else Refuse(at, db, work, slot, number, insertOnly, tooLarge: admitted.TooLarge, namesTooLarge: false, lastBytes: stored);
             return;
         }
@@ -2322,6 +2330,8 @@ internal sealed class IndexStore : IDisposable
             if (work.Read is { } read)
             {
                 read.Version = slot.Version;
+                read.MarkStored(generation);
+                read.Stub.LastBytes = stored;
                 if (read.IsPass1) read.VersionCell.Pass1Saved = true;
                 else if (work.Kind == IndexUnitKind.Dataset && read.BuiltOn is { Pass1Saved: true }) Interlocked.Increment(ref datasetsWrittenTwice);
             }
@@ -2476,6 +2486,8 @@ internal sealed class IndexStore : IDisposable
                 var builtOn = item.Read?.BuiltOn is { Value: >= 0 and var based } ? based : item.BuiltOn;
                 var (accept, insertOnly) = Accept(slot, number, item.Number, builtOn, bigQuery: true);
                 if (!accept) { Interlocked.Increment(ref skipped); continue; }
+                // A slimmed copy (a tier evicted) is never saved: it would save the unit without that part (In place, never through Put).
+                if (item.Read is { FullyHot: false }) { Interlocked.Increment(ref skipped); continue; }
                 var unit = IndexUnit.Of(item.Read!, item.Kind);
                 var plan = IndexUnitCodec.Prepare(unit, item.Extra.Length);
                 if (plan.Summary.NamesBytes > NamesBound) { alone.Add(item); continue; }
@@ -2677,6 +2689,8 @@ internal sealed class IndexStore : IDisposable
                                 if (entry.Work.Read is { } read)
                                 {
                                     read.Version = entry.Slot.Version;
+                                    read.MarkStored(entry.Generation);
+                                    read.Stub.LastBytes = stored;
                                     if (read.IsPass1) read.VersionCell.Pass1Saved = true;
                                 }
                                 uses.Remove(entry.Work.Name);
@@ -2760,6 +2774,8 @@ internal sealed class IndexStore : IDisposable
         var listing = Math.Max(slot.Listing, number);
         var applied = Math.Max(slot.Applied, number);
         var (wrote, effectiveTooLarge) = HintRow(at, db, work.Name, work.UnitId, work.ScopeId, slot, lastBytes, tooLarge, namesTooLarge, listing, applied, slot.LastMark, insertOnly, work, number);
+        // Its disk copy is gone: what it holds stays hot, all evictable, and an evicted part says why (Tiers, Refused for disk space).
+        if (wrote) work.Read?.MarkDiskGone(namesTooLarge ? IndexLeftOutCause.NamesBound : effectiveTooLarge ? IndexLeftOutCause.DiskLimit : IndexLeftOutCause.DiskSpace);
         if (wrote)
             lock (gate)
                 if (open?.Epoch == at.Epoch)
@@ -3794,6 +3810,7 @@ internal sealed class IndexStore : IDisposable
             return new(null, IndexFileProblem.Identity, loaded.Header);
         }
         read.SaveWhenHeld = false;
+        read.MarkStored(unit.Generation);
         // With no slot, the version a slot seeded from this row starts at (the floor).
         lock (gate) read.Version = !slots.TryGetValue(unit.Name, out var slot) ? versionFloor : slot.Seeded && slot.Generation == unit.Generation ? slot.Version : 0;
         Used(at, unit.Name, unit.Identity);

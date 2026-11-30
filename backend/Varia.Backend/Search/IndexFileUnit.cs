@@ -33,7 +33,10 @@ internal sealed record IndexUnit(IndexUnitKind Kind, string Name, string? Datase
 {
     public IndexProvider Provider => IndexFileUnit.ProviderOf(Kind);
 
-    public static IndexUnit Of(DatabaseIndex read, IndexUnitKind kind) => new(kind, read.Database, read.Dataset, read.Table, read.Facts, read.Modules, read.Cut, read.LeftOut, read.Bytes,
+    public static IndexUnit Of(DatabaseIndex read, IndexUnitKind kind) => Of(read, kind, read.Table, read.Facts);
+
+    /// <summary>A held read as its lease saw it (the table and facts a store write encodes).</summary>
+    public static IndexUnit Of(DatabaseIndex read, IndexUnitKind kind, ObjectTable table, BigQueryFacts? facts) => new(kind, read.Database, read.Dataset, table, facts, read.Modules, read.Cut, read.LeftOut, read.Bytes,
         read.ReadAt, read.ChildrenLeftOut, read.DefinitionsLeftOut, read.Detailed, read.FailedPart, read.CaseSensitive, read.DottedI, NeededBytes: read.NeededBytes);
 
     public static IndexUnit Of(ResourceSet set, DateTime readAt) => new(IndexUnitKind.Resource, set.Key.Version, null, set.Table, null, set.Modules, set.Cut, set.LeftOut, set.Bytes,

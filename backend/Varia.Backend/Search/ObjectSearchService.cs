@@ -234,6 +234,8 @@ internal sealed partial class ObjectSearchService : IDisposable
         if (raised) admission.NotifyLimitChanged();
         namesCap.Recalculate();
         coordinator.NotifyWriteQueueChanged();
+        // Lowering the limit evicts down to it at once (What the limit covers), outside every gate.
+        if (!raised) EvictDownToLimit();
     }
 
     private readonly object limitGate = new();
@@ -1540,7 +1542,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             DefinitionsLeftOut = !definitionsRead, CaseSensitive = caseSensitive, DottedI = dottedI, LeftOut = leftOut,
             NeededBytes = leftOut > 0 ? neededBytes : 0
         };
-        pool.AddNamesRefs(index.Pooled.AsSpan(0, index.PooledNamesCount));
+        pool.AddNamesRefs(index.NamesPooled.AsSpan(0, index.PooledNamesCount));
         objects.Clear();
         taken = 0;
         pooledTaken = 0;
