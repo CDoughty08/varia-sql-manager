@@ -922,7 +922,7 @@ async function bigQuerySearchDetails(userData) {
     expect(content.includes(Buffer.from(text, 'utf8')) || content.includes(Buffer.from(text, 'utf16le')), `${text} in the saved index`).toBe(false)
   }
   await memoryIndicator(page).click()
-  await expect(memorySaved(page)).toHaveText(/^Saved on disk[1-9][\d,]* units? · .+ \/ [\d,]+ MBEncrypted$/, { timeout: 30000 })
+  await expect(memorySaved(page)).toHaveText(/^Saved on disk[1-9][\d,]* units? · .+ \/ [\d,]+ MBEncryptedStored .+ · Pages in use .+ · File .+$/, { timeout: 30000 })
   const units = /^Saved on disk([\d,]+) unit/.exec(await memorySaved(page).textContent() ?? '')?.[1]
   await page.keyboard.press('Escape')
   console.log(`BigQuery Search Objects checks passed: the emulator connection's index was saved as ${units} encrypted units (${bytes} bytes in index-${number}.db) with no name in the store's files.`)
