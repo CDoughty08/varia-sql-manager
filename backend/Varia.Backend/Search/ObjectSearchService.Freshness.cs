@@ -482,7 +482,7 @@ internal sealed partial class ObjectSearchService
     /// <summary>Test seam: invokes <see cref="CheckDatabaseAsync"/> for a held database without needing a live database listing.</summary>
     internal async Task<bool> CheckHeldDatabaseForTestsAsync(string connectionId, string database, CancellationToken token, bool readAlone = false)
     {
-        var state = states.GetOrAdd(connectionId, id => new State(pool, resources) { Connection = id });
+        var state = GetOrAddState(connectionId);
         var result = await CheckDatabaseAsync(connectionId, state, database, IndexRender(host.Profile(connectionId)), definitions: true, perDatabase: false, token, readAlone);
         return result is { Unchecked: true };
     }
@@ -490,7 +490,7 @@ internal sealed partial class ObjectSearchService
     /// <summary>Test seam: invokes <see cref="ReadOnceAsync"/> directly for concurrency/deadlock regression tests.</summary>
     internal async Task<ObjectIndexSkip?> ReadOnceForTestsAsync(string connectionId, string database, CancellationToken token, bool readAlone = false)
     {
-        var state = states.GetOrAdd(connectionId, id => new State(pool, resources) { Connection = id });
+        var state = GetOrAddState(connectionId);
         var (skip, _) = await ReadOnceAsync(connectionId, state, database, IndexRender(host.Profile(connectionId)), definitions: true, perDatabase: false, children: true, token, readAlone);
         return skip;
     }

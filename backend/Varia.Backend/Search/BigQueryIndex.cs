@@ -634,6 +634,7 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
                 Dataset = dataset, Facts = new BigQueryFacts(table, slots, Moved(descriptions), Moved(shards)), ChildrenLeftOut = !children, DefinitionsLeftOut = !definitions,
                 LeftOut = leftOut, Detailed = detailed && children, NameBytes = nameBytes, NeededBytes = leftOut > 0 ? neededBytes : 0
             };
+            pool.AddNamesRefs(index.Pooled.AsSpan(0, index.PooledNamesCount));
             objects.Clear();
             taken = pooledTaken = credited = nameBytes = nameCredit = detailCredit = 0;
             return index;
