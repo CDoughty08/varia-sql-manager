@@ -32,6 +32,12 @@ if (args is [IndexCacheBench.Argument, ..])
     await IndexCacheBench.RunAsync(args);
     return;
 }
+// The cache core's eviction throughput/latency and D17 two-connection memory (docs/index-tiering-plan.md, T-3a-2), run by hand: measures only, no checks.
+if (args is [IndexCacheCoreBench.Argument, ..])
+{
+    await IndexCacheCoreBench.RunAsync(args);
+    return;
+}
 // What one large database read whole charges (docs/index-tiering-plan.md, D4), run by hand: measures only, no checks.
 if (args is [IndexAllowanceBench.Argument, var allowanceServer, var allowanceDatabase])
 {
