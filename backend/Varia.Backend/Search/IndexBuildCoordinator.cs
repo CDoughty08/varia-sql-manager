@@ -64,12 +64,14 @@ internal sealed class IndexBuildCoordinator(
     public long OutgrowCount => Interlocked.Read(ref outgrowCount);
     public long ReadAloneCount => Interlocked.Read(ref readAloneCount);
 
-    /// <summary>Available room for retrying a cut unit whose existing held copy (if any) contributes <paramref name="heldCreditBytes"/>.
+    /// <summary>Available room for retrying a cut unit whose existing held copy (if any) contributes <paramref name="heldCreditBytes"/>,
+    /// above <paramref name="floor"/> (at least <see cref="IndexShares.HeldBack"/> + <see cref="IndexShares.PendingDetailsHoldBack"/>).
     /// A cut unit gets a due mark only once this exceeds its recorded <see cref="DatabaseIndex.NeededBytes"/>.</summary>
-    public long AvailableRoomForRetry(long heldCreditBytes = 0)
+    public long AvailableRoomForRetry(long heldCreditBytes = 0, long floor = 0)
     {
         var shares = Shares;
-        var free = budget.Free + Math.Max(0, heldCreditBytes) - shares.HeldBack - shares.PendingDetailsHoldBack;
+        var effectiveFloor = Math.Max(Math.Max(0, floor), shares.HeldBack + shares.PendingDetailsHoldBack);
+        var free = budget.Free + Math.Max(0, heldCreditBytes) - effectiveFloor;
         return Math.Max(0, Math.Min(shares.Limit / 2, free));
     }
 
@@ -315,9 +317,10 @@ internal sealed class IndexBuildCoordinator(
 
     /// <summary>Attempts to account for <paramref name="bytes"/> on a normal reader. If the shared allowance is full, abandons
     /// the largest active normal reader(s) until either this reader fits or this reader itself is the largest and outgrows.</summary>
-    internal bool TryGrowNormal(IndexBuildLease lease, long bytes, bool allowOutgrow, out bool outgrown)
+    internal bool TryGrowNormal(IndexBuildLease lease, long bytes, bool allowOutgrow, out bool outgrown, out bool abandonedSibling)
     {
         outgrown = false;
+        abandonedSibling = false;
         if (bytes <= 0) return !lease.Outgrown;
         List<IndexBuildLease>? toCancel = null;
         List<Waiter>? wake = null;
@@ -343,6 +346,7 @@ internal sealed class IndexBuildCoordinator(
                     }
                     AbandonReaderLocked(largest);
                     Interlocked.Increment(ref outgrowCount);
+                    abandonedSibling = true;
                     (toCancel ??= []).Add(largest);
                     wake ??= DrainWaitersLocked();
                 }
@@ -528,7 +532,7 @@ internal sealed class IndexBuildLease : IDisposable
         }
         var otherActive = coordinator.OtherActiveBuildBytes(this);
         if (coordinator.Budget.Free + otherActive - bytes < keepFree) return false;
-        if (!coordinator.TryGrowNormal(this, bytes, allowOutgrow, out var didOutgrow))
+        if (!coordinator.TryGrowNormal(this, bytes, allowOutgrow, out var didOutgrow, out var abandonedSibling))
         {
             if (didOutgrow) throw new BuildOutgrownException();
             return false;
@@ -538,10 +542,16 @@ internal sealed class IndexBuildLease : IDisposable
             coordinator.RollbackNormal(this, bytes);
             if (allowOutgrow && otherActive > 0)
             {
+                // If TryGrowNormal already abandoned a sibling (whose IndexBudget bytes unwind asynchronously), defer this reader
+                // directly without killing a second sibling.
+                if (abandonedSibling)
+                {
+                    coordinator.AbandonSelf(this);
+                    throw new BuildOutgrownException();
+                }
                 coordinator.TryOutgrowOnBudgetPressure(this, out var selfOutgrew);
                 if (selfOutgrew) throw new BuildOutgrownException();
-                // Abandoned sibling releases its IndexBudget bytes asynchronously; if budget is still tight right now, defer cleanly to read-alone instead of failing TOO_LARGE.
-                if (coordinator.TryGrowNormal(this, bytes, allowOutgrow: false, out _) && coordinator.Budget.TryTake(bytes, keepFree))
+                if (coordinator.TryGrowNormal(this, bytes, allowOutgrow: false, out _, out _) && coordinator.Budget.TryTake(bytes, keepFree))
                     return true;
                 coordinator.RollbackNormal(this, bytes);
                 coordinator.AbandonSelf(this);
@@ -593,7 +603,7 @@ internal sealed class IndexBuildLease : IDisposable
             ChargedBytes += took;
             return true;
         }
-        if (!coordinator.TryGrowNormal(this, took, allowOutgrow, out var didOutgrow))
+        if (!coordinator.TryGrowNormal(this, took, allowOutgrow, out var didOutgrow, out _))
         {
             pool.Release([acquired]);
             acquired = null;

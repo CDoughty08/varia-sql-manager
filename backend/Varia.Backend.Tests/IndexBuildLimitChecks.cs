@@ -44,6 +44,7 @@ internal static class IndexBuildLimitChecks
         await PendingPass2AndBatchedFlushesAsync(check);
         await K22BuildChargingAndListingMergeAsync(check);
         await ReviewRegressionChecksAsync(check);
+        await Round2RegressionChecksAsync(check);
     }
 
     /// <summary>Measures D14 batched pass-1 saves per second and datasets written twice on disk (SQLite WAL NORMAL).</summary>
@@ -865,7 +866,7 @@ internal static class IndexBuildLimitChecks
                     cutRead = (await reader.ReadAsync(dr, definitions: true, CancellationToken.None, children: false))!;
                 var connId = Guid.NewGuid().ToString();
                 search.Held(connId).Put(cutRead);
-                var roomAtCut = search.BuildCoordinator.AvailableRoomForRetry(cutRead.Bytes);
+                var roomAtCut = search.BuildCoordinator.AvailableRoomForRetry(cutRead.Bytes, limits.NamesReserveBytes);
                 // Seed freshness clock at t = start (as a real build's CheckedLocked does when holding the unit).
                 search.Budget.Release(heldElsewhere);
                 _ = search.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "BigProc", In: "names"), CancellationToken.None);
@@ -876,7 +877,7 @@ internal static class IndexBuildLimitChecks
                 var withheldAtZeroFreed = search.DueOf(connId).Count == 0;
                 // Now free memory past the deficit and re-search -> due mark granted immediately!
                 search.Budget.Release(heldElsewhere);
-                var roomAfterFree = search.BuildCoordinator.AvailableRoomForRetry(cutRead.Bytes);
+                var roomAfterFree = search.BuildCoordinator.AvailableRoomForRetry(cutRead.Bytes, limits.NamesReserveBytes);
                 _ = search.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "BigProc", In: "names"), CancellationToken.None);
                 var grantedAfterFree = search.DueOf(connId).Contains("CutSqlDb");
                 check(cutRead.LeftOut == 1 && cutRead.NeededBytes > roomAtCut && roomAfterFree > cutRead.NeededBytes && withheldAtZeroFreed && grantedAfterFree,
@@ -892,9 +893,9 @@ internal static class IndexBuildLimitChecks
                     Detail: new BigQueryDetail(null, null, "SELECT '" + Convert.ToHexString(bqRaw) + "'", []));
                 var bqReader = new BigQueryReader(limits, search.Pool, credit: null, namesFloor: 10_000, detailsFloor: detailsFloor);
                 var bqRead = bqReader.Read("p5", "ds5", [bqEntry], children: true, definitions: true)!;
-                var bqRoomAtCut = search.BuildCoordinator.AvailableRoomForRetry(bqRead.Bytes);
+                var bqRoomAtCut = search.BuildCoordinator.AvailableRoomForRetry(bqRead.Bytes, detailsFloor);
                 search.Budget.Release(60_000);
-                var bqRoomAfterFree = search.BuildCoordinator.AvailableRoomForRetry(bqRead.Bytes);
+                var bqRoomAfterFree = search.BuildCoordinator.AvailableRoomForRetry(bqRead.Bytes, detailsFloor);
                 search.Held(connId).Abandon(bqRead);
                 check(bqRead.LeftOut == 1 && bqRead.NeededBytes > bqRoomAtCut && bqRoomAfterFree > bqRead.NeededBytes,
                     $"BigQueryReader NeededBytes includes pooledTaken & detailsFloor cutoff (need={bqRead.NeededBytes}, roomAtCut={bqRoomAtCut}, roomAfterFree={bqRoomAfterFree})");
@@ -1214,6 +1215,416 @@ internal static class IndexBuildLimitChecks
         {
             TryDeleteFolder(folder);
         }
+    }
+
+    private static async Task Round2RegressionChecksAsync(Action<bool, string> check)
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "varia-t2-r2-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            // R2-1 (Critical #1): Strict global wait order coordinator -> total prevents AB-BA deadlock between CheckDatabaseAsync and ReadOnceAsync (Limits.Total = 2),
+            // and outgrown cancellation wakes total.WaitAsync with BuildOutgrownException.
+            {
+                var limits = new ObjectIndexLimits { Total = 2, MemoryBytes = 512 * MiB };
+                var host = new AsyncProbeOpenHost();
+                using var search = new ObjectSearchService(host, limits);
+                var cA = Guid.NewGuid().ToString();
+                var cB = Guid.NewGuid().ToString();
+                var cC = Guid.NewGuid().ToString();
+                var syncBytes = new SqlSync(true, true, 1, DateTime.UtcNow.Ticks, Guid.NewGuid(), 1, new byte[SqlSync.DigestBytes], 0, new byte[SqlSync.DigestBytes]).ToBytes();
+                search.Held(cA).Put(new DatabaseIndex("DbA", ObjectTable.Of([new IndexedObject("table", "tables", "dbo", "T1")]), 1024, 0, 0) { Sync = syncBytes });
+
+                // Hold both global `total` slots with 2 normal ReadOnceAsync calls paused in OpenAsync.
+                var openedCount = 0;
+                var twoOpened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var releaseNormal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                host.OnOpenAsync = async ct =>
+                {
+                    if (Interlocked.Increment(ref openedCount) <= 2)
+                    {
+                        if (Volatile.Read(ref openedCount) == 2) twoOpened.TrySetResult();
+                        await releaseNormal.Task.WaitAsync(ct);
+                    }
+                    throw new InvalidOperationException("probe-stop");
+                };
+                var n1 = search.ReadOnceForTestsAsync(cB, "DbN1", CancellationToken.None, readAlone: false);
+                var n2 = search.ReadOnceForTestsAsync(cC, "DbN2", CancellationToken.None, readAlone: false);
+                await twoOpened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+                // Now start CheckHeldDatabaseForTestsAsync(readAlone: true) -> acquires sole readAlone slot, waits on total.
+                var checkRA = search.CheckHeldDatabaseForTestsAsync(cA, "DbA", CancellationToken.None, readAlone: true);
+                var deadline = Stopwatch.StartNew();
+                while (!search.BuildCoordinator.ReadAloneActive && deadline.Elapsed < TimeSpan.FromSeconds(5))
+                    await Task.Delay(5);
+                var checkHeldReadAlone = search.BuildCoordinator.ReadAloneActive;
+                // Concurrently start 2 ReadOnceAsync(readAlone: true) calls -> must wait on coordinator BEFORE total (no AB-BA deadlock).
+                var ra1 = search.ReadOnceForTestsAsync(cB, "DbRA1", CancellationToken.None, readAlone: true);
+                var ra2 = search.ReadOnceForTestsAsync(cC, "DbRA2", CancellationToken.None, readAlone: true);
+                await Task.Delay(20);
+                // Release the 2 normal reads: all 5 operations must finish cleanly without deadlock!
+                releaseNormal.TrySetResult();
+                static async Task IgnoreProbeStop(Task t)
+                {
+                    try { await t; }
+                    catch (InvalidOperationException ex) when (ex.Message == "probe-stop") { }
+                }
+                await Task.WhenAll(IgnoreProbeStop(n1), IgnoreProbeStop(n2), IgnoreProbeStop(checkRA), IgnoreProbeStop(ra1), IgnoreProbeStop(ra2)).WaitAsync(TimeSpan.FromSeconds(5));
+                check(checkHeldReadAlone && !search.BuildCoordinator.ReadAloneActive && search.BuildCoordinator.ActiveReaders == 0,
+                    $"coordinator -> total wait order prevents AB-BA deadlock between CheckDatabaseAsync and ReadOnceAsync (readAloneAcquired={checkHeldReadAlone})");
+            }
+
+            // R2-2 (High #2): BigQuery DetailAsync outgrowing while waiting in admission.EnterAsync throws BuildOutgrownException
+            // (defers to read-alone) rather than aborting the entire build as CANCELLED.
+            {
+                // MemoryBytes = 100_000 -> NetBuildAllowance = 21_875; DetailAdmissionPermits = 2 -> ds1 (2 tables) fills admission so ds2 waits in admission.EnterAsync!
+                var limits = new ObjectIndexLimits { MemoryBytes = 100_000, NamesReserveBytes = 25_000 };
+                using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost(), limits)
+                {
+                    DetailAdmissionPermits = 2
+                };
+                var ds1InDetail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var releaseDs1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var source = new AdmissionOutgrowBigQuerySource("pr22", ds1InDetail, releaseDs1);
+                var connId = Guid.NewGuid().ToString();
+                var buildTask = search.IndexBigQueryAsync(new ObjectIndexArgs(connId, Guid.NewGuid().ToString(), AllProjects: false), source, CancellationToken.None);
+                await ds1InDetail.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                // Wait until both ds1 and ds2 have entered DetailAsync (2 active readers, ds2 parked inside admission.EnterAsync).
+                var wait = Stopwatch.StartNew();
+                while (search.BuildCoordinator.ActiveReaders < 2 && wait.Elapsed < TimeSpan.FromSeconds(5))
+                    await Task.Delay(5);
+                await Task.Delay(20);
+                // Have a third normal lease at 0 bytes push past NetBuildAllowance via bulk bytes so LargestReaderLocked()
+                // picks the earlier 0-byte readers (ds1 and ds2 parked in admission.EnterAsync) rather than pusher itself!
+                var bulkFill = limits.Shares.NetBuildAllowance;
+                using (var pusher = await search.BuildCoordinator.EnterNormalAsync(0, CancellationToken.None))
+                {
+                    var bulkCharged = search.BuildCoordinator.TryChargeBulk(bulkFill);
+                    try { _ = pusher.TryChargeBudget(1); }
+                    catch (BuildOutgrownException) { }
+                    finally { if (bulkCharged) search.BuildCoordinator.ReleaseBulk(bulkFill); }
+                }
+                releaseDs1.TrySetResult();
+                var result = await buildTask.WaitAsync(TimeSpan.FromSeconds(10));
+                check(result.Status.State == "ready" && search.BuildCoordinator.ReadAloneCount >= 1 && search.HeldOf(connId).Count == 2,
+                    $"BigQuery DetailAsync outgrowing in admission.EnterAsync defers to read-alone instead of aborting build (state={result.Status.State}, readAlone={search.BuildCoordinator.ReadAloneCount}, held={search.HeldOf(connId).Count})");
+            }
+
+            // R2-3 (High #3): NeededBytes does not permanently lock out units <= Limit / 2, includes adopted, and handles > Limit / 2 fast-fail cleanly.
+            {
+                // 3a. SQL Server 512 MiB: 200 MiB DB1 + 185 MiB DB2 -> Free = 127 MiB < NamesReserve (128 MiB), missing 1 MiB def.
+                var start = new DateTime(2026, 11, 29, 10, 0, 0, DateTimeKind.Utc);
+                var now = start;
+                var limits = new ObjectIndexLimits { MemoryBytes = 512 * MiB };
+                using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost(), limits) { UtcNow = () => now };
+                var c1 = Guid.NewGuid().ToString();
+                // Simulate DB1 holding 200 MiB structural bytes, leftOut = 1 needing 1 MiB -> NeededBytes = 201 MiB.
+                var db1 = new DatabaseIndex("Db200", ObjectTable.Of([new IndexedObject("table", "tables", "dbo", "Orders200")]), 200 * MiB, 0, 1, readAt: start)
+                {
+                    DefinitionsLeftOut = true,
+                    LeftOut = 1,
+                    NeededBytes = 201 * MiB
+                };
+                search.Budget.Force(200 * MiB);
+                search.Held(c1).Put(db1);
+                // Seed freshness clock while DB2 is absent (Free = 312 MiB).
+                _ = search.Search(new ObjectSearchArgs(c1, Guid.NewGuid().ToString(), "Orders200", In: "names"), CancellationToken.None);
+                // Now DB2 takes 185 MiB -> Free = 127 MiB (< NamesReserve 128 MiB).
+                search.Budget.Force(185 * MiB);
+                now = start.AddMinutes(20);
+                _ = search.Search(new ObjectSearchArgs(c1, Guid.NewGuid().ToString(), "Orders200", In: "names"), CancellationToken.None);
+                var withheldAt127 = search.DueOf(c1).Count == 0;
+                // Now DB2 disconnects (frees 185 MiB -> Free = 312 MiB) -> DB1 MUST receive due mark at 512 MiB (no permanent lockout!).
+                search.Budget.Release(185 * MiB);
+                _ = search.Search(new ObjectSearchArgs(c1, Guid.NewGuid().ToString(), "Orders200", In: "names"), CancellationToken.None);
+                var grantedAt312 = search.DueOf(c1).Contains("Db200");
+                search.Budget.Release(200 * MiB);
+                check(withheldAt127 && grantedAt312,
+                    $"SQL Server 200 MiB cut DB at 512 MiB is withheld at 127 MiB free and granted once DB2 frees memory (withheld={withheldAt127}, granted={grantedAt312})");
+
+                // 3b. BigQuery 512 MiB discovered dataset (detailsFloor = 256 MiB): 70 MiB dataset cut at Free = 256 MiB -> NeededBytes = 71 MiB -> granted when 2 MiB freed!
+                var cBq = Guid.NewGuid().ToString();
+                var bqLimits = new ObjectIndexLimits { MemoryBytes = 512 * MiB };
+                var bqBudget = new IndexBudget(bqLimits.MemoryBytes);
+                var bqCoord = new IndexBuildCoordinator(bqBudget, bqLimits, () => 0, () => 0);
+                var discoveredFloor = bqLimits.BigQueryDetailsFloor(discovered: true, holds: false); // 256 MiB
+                bqBudget.Force(256 * MiB); // Free = 256 MiB
+                var room0 = bqCoord.AvailableRoomForRetry(70 * MiB, discoveredFloor); // 70 MiB <= 71 MiB
+                bqBudget.Release(2 * MiB); // Free = 258 MiB
+                var room2 = bqCoord.AvailableRoomForRetry(70 * MiB, discoveredFloor); // 72 MiB > 71 MiB
+                bqBudget.Release(254 * MiB);
+                check(discoveredFloor == 256 * MiB && room0 == 70 * MiB && room2 == 72 * MiB,
+                    $"BigQuery 70 MiB discovered dataset at 512 MiB is not locked out above Limit/2 (floor={discoveredFloor}, room0={room0}, room2={room2})");
+
+                // 3c. BigQuery fast-fail (> Limit / 2 on empty budget) records exact minNameBytes (not inflated by roomNow).
+                var ffLimits = new ObjectIndexLimits { MemoryBytes = 100_000, NamesReserveBytes = 25_000 };
+                var ffBudget = new IndexBudget(ffLimits.MemoryBytes);
+                var ffPool = new StringPool(ffBudget);
+                var ffCoord = new IndexBuildCoordinator(ffBudget, ffLimits, () => 0, () => 0);
+                using var ffLease = await ffCoord.EnterNormalAsync(0, CancellationToken.None);
+                // Compute exact table count so minNameBytes is ~55,000 (> Limit / 2 = 50,000, < empty Free - namesFloor = 62,500)!
+                var ffCount = (int)(55_000 / (IndexMemory.RecordBytes + BigQueryFacts.SlotBytes)) + 1;
+                var ffEntries = Enumerable.Range(0, ffCount).Select(i => new BigQueryEntry("bqTable", "bqTables", null, "t" + i, 1, null)).ToList();
+                var ffReader = new BigQueryReader(ffLimits, ffPool, null, namesFloor: ffLimits.BigQueryNamesFloorBytes, detailsFloor: ffLimits.BigQueryDetailsFloorBytes, lease: ffLease);
+                var ffRead = ffReader.Read("pff", "dsff", ffEntries, children: false, definitions: false);
+                var ffNeed = ffReader.NeededBytes;
+                var withheldAt100k = ffCoord.AvailableRoomForRetry(0, ffLimits.BigQueryNamesFloorBytes) <= ffNeed;
+                // Raise limit to 200,000 (Limit / 2 = 100,000, namesFloor = 75,000 -> Free - namesFloor = 125,000 -> min(100,000, 125,000) = 100,000 > ffNeed 56,184)!
+                ffLimits.MemoryBytes = 200_000;
+                ffLimits.NamesReserveBytes = 50_000;
+                ffBudget.Limit = 200_000;
+                var grantedAt200k = ffCoord.AvailableRoomForRetry(0, ffLimits.BigQueryNamesFloorBytes) > ffNeed;
+                check(ffRead is null && ffNeed > 50_000 && ffNeed < 60_000 && withheldAt100k && grantedAt200k,
+                    $"BigQuery > Limit/2 fast-fail records exact minNameBytes without roomNow inflation (need={ffNeed}, withheld100k={withheldAt100k}, granted200k={grantedAt200k})");
+
+                // 3d. DatabaseReader.RecordFailureNeed includes adopted bytes (ReloadAsync TOO_LARGE with adopted > 0).
+                var adLimits = new ObjectIndexLimits { MemoryBytes = 100_000, NamesReserveBytes = 25_000 };
+                var adBudget = new IndexBudget(adLimits.MemoryBytes);
+                var adPool = new StringPool(adBudget);
+                var adCoord = new IndexBuildCoordinator(adBudget, adLimits, () => 0, () => 0);
+                const long adoptedBytes = 30_000;
+                const long otherBytes = 47_500;
+                adBudget.Force(adoptedBytes + otherBytes); // Free = 22_500 (just above buildFloor = 21_875)
+                using var adLease = await adCoord.EnterNormalAsync(0, CancellationToken.None);
+                var adReader = new DatabaseReader("AdoptDb", adLimits, adPool, credit: null, lease: adLease);
+                adReader.Adopt(adoptedBytes);
+                var adTable = ObjectTable.Of([new IndexedObject("table", "tables", "dbo", "T1")]);
+                var adSaved = new DatabaseIndex("AdoptDb", adTable, adoptedBytes, 0, 0);
+                // Large listing triggers Seed TryChargeTemp > Free - buildFloor (with 0 remaining free room), failing TOO_LARGE!
+                var manyRows = Enumerable.Range(1, 500).Select(id => new SqlListingRow(id, 0, 100, 1, 0)).ToList();
+                var adListing = SqlListing.View(SqlListing.ToBytes(manyRows)!, 1)!.Value;
+                var adSeeded = adReader.Seed(adSaved, adListing, _ => true);
+                var adNeed = adReader.NeededBytes; // After Abandon(), adoptedBytes (30,000) returned to budget -> Free = 52_500 -> AvailableRoomForRetry(0, 0) = 30_625
+                var roomAfterAbandon = adCoord.AvailableRoomForRetry(0, 0);
+                adBudget.Release(otherBytes);
+                check(!adSeeded && adNeed > roomAfterAbandon && adBudget.Used == 0,
+                    $"DatabaseReader.RecordFailureNeed includes adopted bytes so retry stays withheld at 0 freed bytes (need={adNeed}, roomAfterAbandon={roomAfterAbandon})");
+            }
+
+            // R2-4 (Medium #4): Abandoning kept + reader.Abandon() + lease.ReleaseBytes() leaves 0 zombie lease bytes and 0 budget leak.
+            {
+                var limits = new ObjectIndexLimits { MemoryBytes = 200_000, NamesReserveBytes = 25_000 };
+                var budget = new IndexBudget(limits.MemoryBytes);
+                var pool = new StringPool(budget);
+                var coord = new IndexBuildCoordinator(budget, limits, () => 0, () => 0);
+                var connIndex = new ConnectionIndex(budget, pool: pool);
+                using var lease = await coord.EnterNormalAsync(0, CancellationToken.None);
+                var reader = new DatabaseReader("KeptDb", limits, pool, credit: null, lease: lease);
+                budget.Force(2000);
+                reader.Adopt(2000);
+                var ds = new DataSet();
+                var tObj = ds.Tables.Add("obj");
+                tObj.Columns.Add("id", typeof(int)); tObj.Columns.Add("schema", typeof(string)); tObj.Columns.Add("name", typeof(string));
+                tObj.Columns.Add("type", typeof(string)); tObj.Columns.Add("modified", typeof(DateTime)); tObj.Columns.Add("parent", typeof(int));
+                tObj.Columns.Add("system", typeof(bool)); tObj.Columns.Add("variant", typeof(byte)); tObj.Columns.Add("current", typeof(int));
+                tObj.Rows.Add(1, "dbo", "TblKept", "U", DateTime.UtcNow, 0, false, (byte)0, DBNull.Value);
+                ds.Tables.Add("types"); ds.Tables.Add("named"); ds.Tables.Add("triggers"); ds.Tables.Add("guides"); ds.Tables.Add("defs"); ds.Tables.Add("cs");
+                DatabaseIndex kept;
+                await using (var dr = ds.CreateDataReader())
+                    kept = (await reader.ReadAsync(dr, definitions: false, CancellationToken.None, children: false))!;
+                // Simulate AbandonKeptAndLease after close failure: kept abandoned, leftover adopted released by reader.Abandon(), lease cleared.
+                connIndex.Abandon(kept);
+                reader.Abandon();
+                if (lease.ChargedBytes > 0) lease.ReleaseBytes(lease.ChargedBytes);
+                connIndex.Dispose();
+                check(budget.Used == 0 && lease.ChargedBytes == 0 && coord.ActiveBuildBytes == 0,
+                    $"AbandonKeptAndLease releases kept, leftover adopted, and lease.ChargedBytes cleanly (used={budget.Used}, lease={lease.ChargedBytes}, active={coord.ActiveBuildBytes})");
+            }
+
+            // R2-5 (Low #5): DatabaseReader.Merge.TryGetKept does not match unused tail padding when object_id == int.MaxValue.
+            {
+                var limits = new ObjectIndexLimits { MemoryBytes = 512 * MiB };
+                var budget = new IndexBudget(limits.MemoryBytes);
+                var pool = new StringPool(budget);
+                var savedTable = ObjectTable.Of([
+                    new IndexedObject("table", "tables", "dbo", "ParentDropped"),
+                    new IndexedObject("column", "columns", null, "OrphanCol", "table", "dbo", "ParentDropped", ParentFolder: "tables"),
+                    new IndexedObject("table", "tables", "dbo", "KeptTable")
+                ]);
+                var savedRead = new DatabaseIndex("MaxIdDb", savedTable, 1024, 0, 0);
+                // Listing has ParentDropped (id=1, entry=0), OrphanCol (id=2, parent=1, entry=1), KeptTable (id=3, entry=2).
+                // keeps(1)=false, keeps(2)=true (kept child whose parent wasn't kept -> keptAt=1 < keptCount=2!), keeps(3)=true!
+                var listing = SqlListing.View(SqlListing.ToBytes([
+                    new SqlListingRow(1, 0, 100, 1, 0),
+                    new SqlListingRow(2, 1, 100, 2, 1),
+                    new SqlListingRow(3, 0, 100, 3, 2)
+                ])!, 3)!.Value;
+                var reader = new DatabaseReader("MaxIdDb", limits, pool);
+                var seeded = reader.Seed(savedRead, listing, id => id is 2 or 3);
+                // Now read a batch containing a child referencing owner = int.MaxValue (and a definition for id = int.MaxValue).
+                var ds = new DataSet();
+                var tObj = ds.Tables.Add("obj");
+                tObj.Columns.Add("id", typeof(int)); tObj.Columns.Add("schema", typeof(string)); tObj.Columns.Add("name", typeof(string));
+                tObj.Columns.Add("type", typeof(string)); tObj.Columns.Add("modified", typeof(DateTime)); tObj.Columns.Add("parent", typeof(int));
+                tObj.Columns.Add("system", typeof(bool)); tObj.Columns.Add("variant", typeof(byte)); tObj.Columns.Add("current", typeof(int));
+                tObj.Rows.Add(10, "dbo", "TR_Max", "TR", DateTime.UtcNow, int.MaxValue, false, (byte)0, DBNull.Value);
+                ds.Tables.Add("types"); ds.Tables.Add("named"); ds.Tables.Add("triggers"); ds.Tables.Add("guides");
+                var tDef = ds.Tables.Add("defs");
+                tDef.Columns.Add("id", typeof(int)); tDef.Columns.Add("text", typeof(char[]));
+                tDef.Rows.Add(int.MaxValue, "CREATE PROC p AS SELECT 1".ToCharArray());
+                ds.Tables.Add("cs");
+                DatabaseIndex? merged;
+                await using (var dr = ds.CreateDataReader())
+                    merged = await reader.ReadAsync(dr, definitions: true, CancellationToken.None, children: false);
+                if (merged is not null) { pool.Release(merged.Table.Texts); budget.Release(merged.Bytes); }
+                check(seeded && merged is not null,
+                    $"DatabaseReader.Merge.TryGetKept ignores unused tail when looking up int.MaxValue (seeded={seeded}, merged={merged is not null})");
+            }
+
+            // R2-6 (Low #6): WriteBatch drains deferred replaced-generation blocks before alone retries run.
+            {
+                using var store = new IndexStore();
+                store.Configure(StoreConfig(Path.Combine(folder, "r26"), limitMiB: 128));
+                await store.WaitAsync(CancellationToken.None);
+                var scope = IndexStoreScope.BigQuery("bigquery:r26@example.com")!;
+                var limits = new ObjectIndexLimits();
+                var budget = new IndexBudget(limits.MemoryBytes);
+                var pool = new StringPool(budget);
+                DatabaseIndex MakeRand(string dsName, int tables, int seed)
+                {
+                    var rng = new Random(seed);
+                    var entries = Enumerable.Range(0, tables).Select(i =>
+                    {
+                        var b = new byte[24]; rng.NextBytes(b);
+                        return new BigQueryEntry("bqTable", "bqTables", null, $"t_{i}_{Convert.ToHexString(b)}", 1_700_000_000_000L, null);
+                    }).ToList();
+                    var r = new BigQueryReader(limits, pool, null).Read("p26", dsName, entries, children: false, definitions: false)!;
+                    r.Sync = new BigQuerySync(false, tables, 0, 0, "d-" + dsName + "-" + seed).ToBytes();
+                    r.StaleSeen = store.Db.Counter.Next();
+                    r.Number = store.Db.Counter.Next();
+                    return r;
+                }
+                // Pre-save ds_rep gen 1 so replacing it defers gen 1's StoredBytes into pendingBytes.
+                var repV1 = MakeRand("ds_rep", 80, 1);
+                store.Save(scope, IndexUnitKind.Dataset, repV1);
+                await store.Idle();
+                var repSize = store.Status!.Bytes;
+
+                var repV2 = MakeRand("ds_rep", 80, 2);
+                var aloneDs = MakeRand("ds_alone", 80, 3);
+                // Force aloneDs into `alone` via NamesBound (repV2 <= bound? Wait: make repV2 smaller or aloneDs > NamesBound only during batch?
+                // Even cleaner: pre-save aloneDs gen 1 first, then set BuiltOnVersion = 999 on aloneDs so batch swap hits belt mismatch -> results[i]==0 -> alone!).
+                store.Save(scope, IndexUnitKind.Dataset, MakeRand("ds_alone", 1, 4));
+                await store.Idle();
+                // Trigger belt mismatch for aloneDs by giving it an older BuiltOn version (version 0 when slot is at version 1).
+                aloneDs.BuiltOnVersion = 0;
+                // Set LimitForChecks = 2 * repSize + 600: fits repV2 + aloneDs ONLY once replaced repV1 + mismatched aloneDs flushed blocks are drained!
+                // Wait: during batch encode, repV1 (repSize) + repV2 (repSize) + aloneDs (repSize) would exceed 2*repSize; so use 3*repSize - 200:
+                // Actually set LimitForChecks = repSize * 3 + 1000 while batch encodes, or simpler: pre-save repV1 (repSize) and give aloneDs 20 tables (~1 KB)
+                // so repV1 + repV2 + aloneDs_blocks fit batch, then in swap repV1 (repSize) is deferred AND aloneDs mismatches -> aloneDs_blocks deferred ->
+                // DrainDeferred reclaims BOTH before alone retry!
+                var aloneSmall = MakeRand("ds_alone", 20, 5);
+                aloneSmall.BuiltOnVersion = 0;
+                // Limit allows repV1 + repV2 + aloneSmall during batch, and once repV1 + aloneSmall's mismatched blocks are deferred,
+                // LimitForChecks < repV2 + repV1 + aloneSmall_mismatched + aloneSmall_retry would fail without DrainDeferred!
+                store.LimitForChecks = repSize * 2 + 2400;
+                store.SaveBatch(scope, [repV2, aloneSmall]);
+                await store.Idle();
+                var listed = store.List(scope);
+                var aloneSaved = listed.FirstOrDefault(u => u.Dataset == "ds_alone");
+                check(aloneSaved is not null && aloneSaved.Summary.Objects == 21 && store.QueuedWriteBytes == 0,
+                    $"WriteBatch drains deferred replaced/mismatched blocks before alone retries (aloneObjects={aloneSaved?.Summary.Objects ?? -1})");
+            }
+
+            // R2-7 (Low #7): IndexBuildLease.TryChargeBudget does NOT double-abandon a second sibling when TryGrowNormal already abandoned one.
+            {
+                var limits = new ObjectIndexLimits { MemoryBytes = 100_000, NamesReserveBytes = 25_000 };
+                var budget = new IndexBudget(limits.MemoryBytes);
+                var coord = new IndexBuildCoordinator(budget, limits, () => 0, () => 0);
+                // keepFree = 21_875, NetBuildAllowance = 21_875. Force 59_000 elsewhere -> Free = 41_000.
+                budget.Force(59_000);
+                using var leaseA = await coord.EnterNormalAsync(0, CancellationToken.None);
+                using var leaseC = await coord.EnterNormalAsync(0, CancellationToken.None);
+                using var leaseB = await coord.EnterNormalAsync(0, CancellationToken.None);
+                var okA = leaseA.TryChargeBudget(12_000);
+                var okC = leaseC.TryChargeBudget(4_000);
+                var okB = leaseB.TryChargeBudget(3_000);
+                // Free = 22_000 (125 above keepFree=21_875), activeBuildBytes = 19_000.
+                // B asks for 4_000 -> TryGrowNormal abandons ONLY A (largest, 12_000), Budget.TryTake fails because A hasn't unwound -> B must defer itself WITHOUT killing C!
+                var bDeferred = false;
+                try { _ = leaseB.TryChargeBudget(4_000); }
+                catch (BuildOutgrownException) { bDeferred = true; }
+                var aOut = leaseA.Outgrown;
+                var cAlive = !leaseC.Outgrown && !leaseC.OutgrownToken.IsCancellationRequested;
+                budget.Release(59_000 + 12_000 + 4_000 + 3_000);
+                check(okA && okC && okB && aOut && bDeferred && cAlive,
+                    $"TryChargeBudget does not double-abandon sibling C when TryGrowNormal already abandoned A (aOut={aOut}, bDef={bDeferred}, cAlive={cAlive})");
+            }
+
+            // R2-8 (Low #8): Hold removes stale pendingPass2 entry even on a non-pendingPass2 pass-1 replacement (details == null).
+            {
+                using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+                search.Store.Configure(StoreConfig(Path.Combine(folder, "r28"), limitMiB: 128));
+                await search.Store.WaitAsync(CancellationToken.None);
+                var connId = Guid.NewGuid().ToString();
+                var scope = IndexStoreScope.BigQuery("bigquery:proj-r28@example.com")!;
+                var stalePass1 = new DatabaseIndex("proj-r28", ObjectTable.Of([new IndexedObject("bqDataset", "", null, "ds_0000")]), 512, 0, 0)
+                {
+                    Dataset = "ds_0000",
+                    PendingPass2 = true
+                };
+                search.TrackPendingPass2ForTests(connId, scope, stalePass1, 4096);
+                var beforeCount = search.PendingPass2Count;
+                // Scoped refresh of proj-r28/ds_0000 with 0 tables (pass-1 only, willPass2 == false -> !putAsPendingPass2 with details == null!).
+                var source = new BatchBigQuerySource("proj-r28", datasetCount: 1, tablesPerDataset: 0, columnsPerTable: 0);
+                await search.IndexBigQueryAsync(new ObjectIndexArgs(connId, Guid.NewGuid().ToString(), AllProjects: false, Scope: new BigQueryIndexScope("proj-r28", "ds_0000")), source, CancellationToken.None);
+                await search.Store.Idle();
+                check(beforeCount == 1 && search.PendingPass2Count == 0 && search.BuildCoordinator.PendingPass2Bytes == 0,
+                    $"Hold removes stale pendingPass2 entry on non-pendingPass2 pass-1 replacement (before={beforeCount}, after={search.PendingPass2Count}, bytes={search.BuildCoordinator.PendingPass2Bytes})");
+            }
+        }
+        finally
+        {
+            TryDeleteFolder(folder);
+        }
+    }
+
+    private sealed class AsyncProbeOpenHost : IObjectSearchHost
+    {
+        public Func<CancellationToken, Task>? OnOpenAsync { get; set; }
+        public ServerProfile Profile(string connectionId) => new(17, null, 3, null, false, true, true, 16);
+        public Microsoft.Data.SqlClient.SqlConnection Connection(string connectionId, string? database) => new();
+        public Task OpenAsync(Microsoft.Data.SqlClient.SqlConnection connection, CancellationToken token) =>
+            OnOpenAsync?.Invoke(token) ?? Task.CompletedTask;
+    }
+
+    private sealed class AdmissionOutgrowBigQuerySource(string billing, TaskCompletionSource ds1InDetail, TaskCompletionSource releaseDs1) : IBigQueryIndexSource
+    {
+        public string BillingProject(string connectionId) => billing;
+        public string? Principal(string connectionId) => "bigquery:" + billing + "@example.com";
+        public bool Throttled(string connectionId) => false;
+        public Task<BigQueryProjectDiscovery> AccessibleProjectsAsync(string connectionId, int maxProjects, CancellationToken token) =>
+            Task.FromResult(new BigQueryProjectDiscovery([], false));
+        public Task<BigQueryDatasetList> DatasetsAsync(string connectionId, string project, CancellationToken token) =>
+            Task.FromResult(new BigQueryDatasetList(project == billing ? ["ds1", "ds2"] : [], false));
+        public Task<BigQueryListing> ObjectsAsync(string connectionId, string project, string dataset, CancellationToken token)
+        {
+            var tables = Enumerable.Range(0, 2).Select(i => new Google.Apis.Bigquery.v2.Data.TableList.TablesData
+            {
+                TableReference = new() { ProjectId = project, DatasetId = dataset, TableId = dataset + "_t" + i },
+                Type = "TABLE",
+                CreationTime = 1_700_000_000_000L + i
+            }).ToList();
+            return Task.FromResult(new BigQueryListing(tables, [], [], false));
+        }
+        public async Task<Google.Apis.Bigquery.v2.Data.Table> TableAsync(string connectionId, string project, string dataset, string table, CancellationToken token)
+        {
+            if (dataset == "ds1")
+            {
+                ds1InDetail.TrySetResult();
+                await releaseDs1.Task.WaitAsync(token);
+            }
+            return new Google.Apis.Bigquery.v2.Data.Table
+            {
+                Type = "TABLE",
+                Schema = new() { Fields = [new() { Name = "c0", Type = "STRING", Mode = "NULLABLE" }] }
+            };
+        }
+        public Task<Google.Apis.Bigquery.v2.Data.Routine> RoutineAsync(string connectionId, string project, string dataset, string routine, CancellationToken token) =>
+            throw new NotSupportedException();
+        public IAsyncEnumerable<BigQueryBulkDataset> BulkAsync(string connectionId, string project, string location, bool definitions, long? cap, BigQueryBulkBudget budget,
+            Func<string, string, bool> wanted, CancellationToken token) => throw new NotSupportedException();
+        public Exception Map(Exception error, string project, string? permission, CancellationToken token) => error;
     }
 
     private sealed class ProbeOpenHost : IObjectSearchHost

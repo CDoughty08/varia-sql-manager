@@ -169,6 +169,8 @@ internal sealed partial class ObjectSearchService
     internal TimeSpan HydrateNegativeTtl { get; set; } = TimeSpan.FromMinutes(2);
     /// <summary>Max free JIT REST calls per minute per connection (test seam).</summary>
     internal int HydrateMaxPerMinute { get; set; } = LanguageHydrateLimits.MaxPerMinute;
+    /// <summary>BigQuery pass-2 detail admission permits (test seam; defaults to <see cref="BigQueryIndexLimits.DetailObjects"/>).</summary>
+    internal int DetailAdmissionPermits { get; set; } = BigQueryIndexLimits.DetailObjects;
 
     private sealed partial class State
     {
@@ -641,7 +643,7 @@ internal sealed partial class ObjectSearchService
                 foreach (var name in list.Datasets) stale.Add((project, name));
             }
             using var slots = new SemaphoreSlim(BigQueryIndexLimits.Details);
-            var admission = new BigQueryDetailAdmission(BigQueryIndexLimits.DetailObjects);
+            var admission = new BigQueryDetailAdmission(DetailAdmissionPermits);
             // One dataset's pass 2 details: the bulk path's rows where they cover an object, free tables.get and routines.get for the rest.
             async Task<ObjectIndexSkip?> DetailAsync((string Project, string Dataset) target, (List<BigQueryEntry> Listed, int[] Read, bool Cut) value,
                 BigQueryBulkDataset? rows, Func<int> tickDone, int wanted, CancellationToken loop, Action? onDetailFailure = null, bool readAlone = false)
@@ -676,47 +678,50 @@ internal sealed partial class ObjectSearchService
                 // A fixed set of workers per dataset takes the objects in turn, so a dataset of 100,000 tables parks at most
                 // Details tasks, not one per object; datasets are admitted by how many objects they read, so the details read but
                 // not yet held (outside the budget) stay bounded however many datasets pass 2 runs at once.
-                using var admitted = calls.Count > 0 ? await admission.EnterAsync(calls.Count, readToken) : null;
-                var taken = -1;
-                var workers = Enumerable.Range(0, Math.Min(BigQueryIndexLimits.Details, calls.Count)).Select(_ => Task.Run(async () =>
+                try
                 {
-                    for (var next = Interlocked.Increment(ref taken); next < calls.Count; next = Interlocked.Increment(ref taken))
+                    using var admitted = calls.Count > 0 ? await admission.EnterAsync(calls.Count, readToken) : null;
+                    var taken = -1;
+                    var workers = Enumerable.Range(0, Math.Min(BigQueryIndexLimits.Details, calls.Count)).Select(_ => Task.Run(async () =>
                     {
-                        var index = calls[next];
-                        var item = entries[index];
-                        await slots.WaitAsync(readToken);
-                        try
+                        for (var next = Interlocked.Increment(ref taken); next < calls.Count; next = Interlocked.Increment(ref taken))
                         {
-                            var detail = item.Kind == "bqRoutine"
-                                ? BigQueryEntries.FromRoutine(await source.RoutineAsync(args.ConnectionId, project, dataset, item.Name, readToken))
-                                : BigQueryEntries.FromTable(await source.TableAsync(args.ConnectionId, project, dataset, item.Name, readToken));
-                            entries[index] = item with { Detail = detail };
-                        }
-                        catch (Exception error) when (!readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
-                        {
-                            // An object dropped since the listing keeps its name alone; any other failure is counted for the dataset's skip.
-                            var skip = SkipOf(error, project, dataset, item.Kind == "bqRoutine" ? "bigquery.routines.get" : "bigquery.tables.get");
-                            if (skip.Code == "NOT_FOUND") entries[index] = item with { Detail = null };
-                            else
+                            var index = calls[next];
+                            var item = entries[index];
+                            await slots.WaitAsync(readToken);
+                            try
                             {
-                                // What was carried from an earlier generation of the object is not kept as if it were this one's.
-                                if (item.Detail is { Stale: true }) entries[index] = item with { Detail = null };
-                                Interlocked.Increment(ref failures);
-                                Interlocked.CompareExchange(ref failed, skip, null);
+                                var detail = item.Kind == "bqRoutine"
+                                    ? BigQueryEntries.FromRoutine(await source.RoutineAsync(args.ConnectionId, project, dataset, item.Name, readToken))
+                                    : BigQueryEntries.FromTable(await source.TableAsync(args.ConnectionId, project, dataset, item.Name, readToken));
+                                entries[index] = item with { Detail = detail };
+                            }
+                            catch (Exception error) when (!readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
+                            {
+                                // An object dropped since the listing keeps its name alone; any other failure is counted for the dataset's skip.
+                                var skip = SkipOf(error, project, dataset, item.Kind == "bqRoutine" ? "bigquery.routines.get" : "bigquery.tables.get");
+                                if (skip.Code == "NOT_FOUND") entries[index] = item with { Detail = null };
+                                else
+                                {
+                                    // What was carried from an earlier generation of the object is not kept as if it were this one's.
+                                    if (item.Detail is { Stale: true }) entries[index] = item with { Detail = null };
+                                    Interlocked.Increment(ref failures);
+                                    Interlocked.CompareExchange(ref failed, skip, null);
+                                }
+                            }
+                            catch (Exception error) when (readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
+                            {
+                                throw new OperationCanceledException(readToken);
+                            }
+                            finally
+                            {
+                                slots.Release();
+                                Report(tickDone(), wanted, "details", false);
                             }
                         }
-                        catch (Exception error) when (readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
-                        {
-                            throw new OperationCanceledException(readToken);
-                        }
-                        finally
-                        {
-                            slots.Release();
-                            Report(tickDone(), wanted, "details", false);
-                        }
-                    }
-                }, readToken)).ToArray();
-                try { await Task.WhenAll(workers); }
+                    }, readToken)).ToArray();
+                    await Task.WhenAll(workers);
+                }
                 catch (OperationCanceledException) when (lease.Outgrown && !loop.IsCancellationRequested) { throw new BuildOutgrownException(); }
                 loop.ThrowIfCancellationRequested();
                 var held = Hold(state, source2, project, dataset, entries, definitions, Discovered(project), loop, new(value.Cut, 0, Volatile.Read(ref failures), seen.GetValueOrDefault(target),
@@ -2078,8 +2083,8 @@ internal sealed partial class ObjectSearchService
             }
             if (replacedPendingBytes > 0) coordinator.RemovePendingPass2(replacedPendingBytes);
             if (pendingFlushes is not null) DispatchPendingPass2Flushes(pendingFlushes);
-            if (!putAsPendingPass2 && details is not null)
-                RemovePendingPass2(state, built.Key, savedByPass2: built.SaveWhenHeld && Store.Saves);
+            if (!putAsPendingPass2)
+                RemovePendingPass2(state, built.Key, savedByPass2: details is not null && built.SaveWhenHeld && Store.Saves);
             return childrenLeftOut
                 ? new(dataset, ChildrenLeftOut, "The dataset's columns were left out: " + BigQueryPart + ", and the rest does not hold them.", Project: project)
                 : detailsLeftOut != 0 ? DetailsLeftOut(project, dataset, detailsLeftOut)

@@ -830,21 +830,24 @@ internal sealed partial class ObjectSearchService : IDisposable
         CancellationToken token, bool readAlone = false, long carryNeed = 0)
     {
         using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
-        await total.WaitAsync(token);
         // Pinned with the lookup: a listing that drops it meanwhile leaves its share as this read's credit until the read ends.
         var held = state.Index.GetAndPin(database);
         IndexBuildLease? lease = null;
         DatabaseReader? reader = null;
         SqlConnection? connection = null;
+        var acquiredTotal = false;
         try
         {
-            // Reserve build allowance / read-alone slot BEFORE opening any reader and BEFORE starting DatabaseBudget's timer (D4).
+            // Strict global wait order: coordinator -> total (matches CheckDatabaseAsync; prevents AB-BA deadlock and never holds
+            // a global total slot while waiting on build allowance/write-queue/read-alone).
             lease = readAlone
                 ? await coordinator.EnterReadAloneAsync(held?.Bytes ?? 0, token)
                 : await coordinator.EnterNormalAsync(held?.Bytes ?? 0, token);
-            budgetSource.CancelAfter(Limits.DatabaseBudget);
             using var readTokenSource = CancellationTokenSource.CreateLinkedTokenSource(budgetSource.Token, lease.OutgrownToken);
             var readToken = readTokenSource.Token;
+            await total.WaitAsync(readToken);
+            acquiredTotal = true;
+            budgetSource.CancelAfter(Limits.DatabaseBudget);
             reader = new DatabaseReader(database, Limits, pool, held, lease) { Number = Store.ReadNumber() };
             var Put = Holding(state.Index, children);
             void PutWithLease(DatabaseIndex value)
@@ -948,9 +951,9 @@ internal sealed partial class ObjectSearchService : IDisposable
         finally
         {
             if (connection is not null) await connection.DisposeAsync();
+            if (acquiredTotal) total.Release();
             lease?.Dispose();
             state.Index.Unpin(held);
-            total.Release();
         }
     }
 
@@ -1265,6 +1268,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         /// <summary>Kept object ids in strictly ascending order, parallel with <see cref="KeptEntries"/>.</summary>
         public readonly int[] KeptIds = keptIds;
         public readonly int[] KeptEntries = keptEntries;
+        public int KeptCount;
         public readonly long Charge = charge;
         public readonly List<(int To, int From)> Typed = [];
         public readonly List<(int To, int From)> Keys = [];
@@ -1275,8 +1279,8 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
 
         public bool TryGetKept(int id, out int entry)
         {
-            var at = Array.BinarySearch(KeptIds, id);
-            if (at >= 0) { entry = KeptEntries[at]; return true; }
+            var at = Array.BinarySearch(KeptIds, 0, KeptCount, id);
+            if (at >= 0 && KeptEntries[at] >= 0) { entry = KeptEntries[at]; return true; }
             entry = -1;
             return false;
         }
@@ -1333,34 +1337,24 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         if (bytes > neededBytes) neededBytes = bytes;
     }
 
-    /// <summary>Records the room needed after a charge of <paramref name="missingBytes"/> fails against <paramref name="keepFree"/>
-    /// (causing TOO_LARGE and abandoning <see cref="taken"/> + <see cref="pooledTaken"/> + <see cref="tempCharged"/>), matching
+    /// <summary>Records the room needed after a charge of <paramref name="missingBytes"/> fails (causing TOO_LARGE and abandoning
+    /// <see cref="taken"/> + <see cref="pooledTaken"/> + <see cref="adopted"/> + <see cref="tempCharged"/>), matching
     /// <see cref="IndexBuildCoordinator.AvailableRoomForRetry"/>.</summary>
-    private void RecordFailureNeed(long missingBytes, long keepFree)
+    private void RecordFailureNeed(long missingBytes)
     {
         missingBytes = Math.Max(1, missingBytes);
-        var shares = limits.Shares;
-        var buildFloor = shares.HeldBack + shares.PendingDetailsHoldBack;
-        var effectiveFloor = lease is not null ? Math.Max(keepFree, buildFloor) : keepFree;
-        var freeAfterAbandon = budget.Free + taken + pooledTaken + tempCharged + (credit?.Bytes ?? 0);
-        var roomNow = Math.Max(0, freeAfterAbandon - buildFloor);
-        var deficit = Math.Max(missingBytes, effectiveFloor + missingBytes - budget.Free);
-        var totalUnitBytes = taken + pooledTaken + credited + tempCharged + missingBytes;
-        RecordNeed(Math.Max(totalUnitBytes, roomNow + deficit));
+        RecordNeed(taken + pooledTaken + credited + adopted + tempCharged + missingBytes);
     }
 
-    /// <summary>Records the room needed when this read is held with definitions left out against <paramref name="keepFree"/>,
-    /// matching <see cref="IndexBuildCoordinator.AvailableRoomForRetry"/> for the held copy (<see cref="taken"/> + <see cref="credited"/>).</summary>
-    private void RecordHeldNeed(long missingBytes, long keepFree)
+    /// <summary>Records the room needed when this read is held with definitions left out, matching
+    /// <see cref="IndexBuildCoordinator.AvailableRoomForRetry"/> (pooled texts remain in StringPool and are reused for free unless
+    /// the whole unit exceeds Limit / 2).</summary>
+    private void RecordHeldNeed(long missingBytes)
     {
         missingBytes = Math.Max(1, missingBytes);
-        var shares = limits.Shares;
-        var buildFloor = shares.HeldBack + shares.PendingDetailsHoldBack;
-        var effectiveFloor = lease is not null ? Math.Max(keepFree, buildFloor) : keepFree;
-        var roomNow = Math.Max(0, budget.Free + taken + credited - buildFloor);
-        var deficit = Math.Max(missingBytes, effectiveFloor + missingBytes - budget.Free);
+        var heldNeed = taken + credited + missingBytes;
         var totalUnitBytes = taken + pooledTaken + credited + missingBytes;
-        RecordNeed(Math.Max(totalUnitBytes, roomNow + deficit));
+        RecordNeed(totalUnitBytes > limits.MemoryBytes / 2 ? totalUnitBytes : heldNeed);
     }
 
     /// <summary>Charges temporary reload/merge structures (K22) to the build without adding to <see cref="taken"/>.</summary>
@@ -1369,11 +1363,11 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         if (bytes <= 0) return true;
         if (lease is not null)
         {
-            if (!lease.TryChargeBudget(bytes, 0, allowOutgrow: true)) { RecordFailureNeed(bytes, 0); return false; }
+            if (!lease.TryChargeBudget(bytes, 0, allowOutgrow: true)) { RecordFailureNeed(bytes); return false; }
         }
         else if (!budget.TryTake(bytes, 0))
         {
-            RecordFailureNeed(bytes, 0);
+            RecordFailureNeed(bytes);
             return false;
         }
         tempCharged += bytes;
@@ -1397,11 +1391,11 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         if (adopted >= bytes) { adopted -= bytes; taken += bytes; return true; }
         if (lease is not null)
         {
-            if (!lease.TryChargeBudget(bytes, keepFree, allowOutgrow)) { if (recordNeed) RecordFailureNeed(bytes, keepFree); return false; }
+            if (!lease.TryChargeBudget(bytes, keepFree, allowOutgrow)) { if (recordNeed) RecordFailureNeed(bytes); return false; }
         }
         else if (!budget.TryTake(bytes, keepFree))
         {
-            if (recordNeed) RecordFailureNeed(bytes, keepFree);
+            if (recordNeed) RecordFailureNeed(bytes);
             return false;
         }
         taken += bytes;
@@ -1432,7 +1426,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             ReleaseTemp(merge.Charge);
             merge = null;
         }
-        if (leftOut > 0) RecordHeldNeed(leftOutDefBytes, limits.NamesReserveBytes);
+        if (leftOut > 0) RecordHeldNeed(leftOutDefBytes);
         var index = new DatabaseIndex(database, table, taken + credited, modules, cut, credited, credited > 0 ? credit : null, pooled: true)
         {
             Number = Number, BuiltOnVersion = BuiltOnVersion,
@@ -1555,12 +1549,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
                 }
                 seed.Carried.Add(row with { Entry = dest });
             }
-            if (keptAt < keptCount)
-            {
-                // Shrink unused tail (kept rows whose parent was not kept).
-                Array.Fill(keptIds, int.MaxValue, keptAt, keptCount - keptAt);
-                Array.Fill(keptEntries, -1, keptAt, keptCount - keptAt);
-            }
+            seed.KeptCount = keptAt;
             return true;
         }
         catch (TooLarge)
@@ -2211,7 +2200,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         {
             if (!lease.TryAcquireText(pool, value, keepFree, out var raw, out took, allowOutgrow))
             {
-                if (recordNeed) RecordFailureNeed(StringPool.Cost(value) + IndexMemory.SlotBytes, keepFree);
+                if (recordNeed) RecordFailureNeed(StringPool.Cost(value) + IndexMemory.SlotBytes);
                 return null;
             }
             acquired = (PackedText)raw!;
@@ -2221,7 +2210,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             acquired = pool.TryAcquire(value, keepFree);
             if (acquired is null)
             {
-                if (recordNeed) RecordFailureNeed(StringPool.Cost(value) + IndexMemory.SlotBytes, keepFree);
+                if (recordNeed) RecordFailureNeed(StringPool.Cost(value) + IndexMemory.SlotBytes);
                 return null;
             }
         }
@@ -2254,7 +2243,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         {
             if (!lease.TryAcquireText(pool, value, keepFree, out var raw, out took, allowOutgrow))
             {
-                if (recordNeed) RecordFailureNeed(StringPool.Cost(value) + IndexMemory.SlotBytes, keepFree);
+                if (recordNeed) RecordFailureNeed(StringPool.Cost(value) + IndexMemory.SlotBytes);
                 return null;
             }
             acquired = (string)raw!;
@@ -2264,7 +2253,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             acquired = pool.TryAcquire(value, keepFree);
             if (acquired is null)
             {
-                if (recordNeed) RecordFailureNeed(StringPool.Cost(value) + IndexMemory.SlotBytes, keepFree);
+                if (recordNeed) RecordFailureNeed(StringPool.Cost(value) + IndexMemory.SlotBytes);
                 return null;
             }
         }

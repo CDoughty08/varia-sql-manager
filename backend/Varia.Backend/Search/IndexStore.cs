@@ -1844,7 +1844,7 @@ internal sealed class IndexStore : IDisposable
                             {
                                 swaps++;
                                 if (open?.Epoch != at.Epoch) continue;
-                                if (entry.Slot.HasBlocks && entry.Expected is { } old) Defer(new Pending(entry.Work.UnitId, old, entry.Slot.StoredBytes));
+                                if (entry.Slot.HasBlocks && entry.Expected is { } old) { Defer(new Pending(entry.Work.UnitId, old, entry.Slot.StoredBytes)); needDrainOrphans = true; }
                                 if (entry.Slot.Generation is null) files++;
                                 bytes += stored - (entry.Slot.Generation is null ? 0 : entry.Slot.StoredBytes);
                                 entry.Slot.Row = true;
@@ -1865,7 +1865,7 @@ internal sealed class IndexStore : IDisposable
                             }
                             else
                             {
-                                if (entry.FlushedBytes > 0 && open?.Epoch == at.Epoch) Defer(new Pending(entry.Work.UnitId, entry.Generation, entry.FlushedBytes));
+                                if (entry.FlushedBytes > 0 && open?.Epoch == at.Epoch) { Defer(new Pending(entry.Work.UnitId, entry.Generation, entry.FlushedBytes)); needDrainOrphans = true; }
                                 if (results[i] == 0)
                                 {
                                     entry.Slot.Seeded = false;
@@ -1890,8 +1890,10 @@ internal sealed class IndexStore : IDisposable
             }
         }
 
-        // Synchronously reclaim any orphaned blocks from a batch refusal before retrying alone, so pendingBytes cannot starve retries.
-        if (needDrainOrphans && alone.Count > 0) DrainDeferred(at, db, token);
+        // Synchronously reclaim any orphaned or replaced blocks before retrying alone, so pendingBytes cannot starve retries.
+        bool hasPending;
+        lock (gate) hasPending = pendingBytes > 0;
+        if (alone.Count > 0 && (needDrainOrphans || hasPending)) DrainDeferred(at, db, token);
 
         // Handle any dataset the disk refused, whose NamesBytes exceeded the bound, or whose turn was taken, alone.
         foreach (var item in alone)

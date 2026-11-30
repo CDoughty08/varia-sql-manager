@@ -233,11 +233,13 @@ internal sealed partial class ObjectSearchService
                 savedListingCharged = 0;
             }
         }
-        // A merged read whose batch then failed to close is held, with nothing to compare (the whole read that follows replaces it).
-        void HoldKept()
+        // Abandons any unheld merged read, leftover adopted/reader charges, and lease charges so a fallback whole read on the
+        // same lease starts cleanly with zero zombie ChargedBytes and zero leaked budget/slots.
+        void AbandonKeptAndLease()
         {
-            if (kept is { } read) Holding(state.Index, children)(read);
-            kept = null;
+            if (kept is not null) { state.Index.Abandon(kept); kept = null; }
+            reader?.Abandon();
+            if (lease is { ChargedBytes: > 0 }) lease.ReleaseBytes(lease.ChargedBytes);
         }
         // The loaded read is never held: until the reader takes its charge over, giving it up gives its charge back; after, only
         // its references go, since the reader's own charge (spent, or given back by the reader) is what it was.
@@ -339,29 +341,25 @@ internal sealed partial class ObjectSearchService
         }
         catch (BuildOutgrownException)
         {
-            if (kept is not null) { state.Index.Abandon(kept); kept = null; }
-            else reader?.Abandon();
+            AbandonKeptAndLease();
             DropLoaded();
             throw;
         }
         catch (OperationCanceledException) when (lease is { Outgrown: true } && !stop.IsCancellationRequested)
         {
-            if (kept is not null) { state.Index.Abandon(kept); kept = null; }
-            else reader?.Abandon();
+            AbandonKeptAndLease();
             DropLoaded();
             throw new BuildOutgrownException();
         }
         catch (Exception error) when (error is SqlException or InvalidOperationException or OperationCanceledException && !token.IsCancellationRequested)
         {
-            HoldKept();
-            reader?.Abandon();
+            AbandonKeptAndLease();
             DropLoaded();
             return Count(ref reloadFailed, database, "failed");
         }
         catch
         {
-            HoldKept();
-            reader?.Abandon();
+            AbandonKeptAndLease();
             DropLoaded();
             throw;
         }
