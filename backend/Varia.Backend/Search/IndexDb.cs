@@ -268,13 +268,13 @@ internal sealed class IndexDb : IDisposable
             Exec(writer, IndexDbSql.NoAutoCheckpoint);
             byte[] storeId, keyCheck;
             long mode;
-            using (var read = Command(writer, IndexDbSql.ReadMeta))
+            using (var read = MetaRead(writer))
             using (var row = read.ExecuteReader())
             {
                 if (!row.Read() || row.GetInt64(0) != IndexDbSql.SchemaVersion) { Close(writer); writer = null; return new(null, IndexDbOpenProblem.Incompatible, number, created); }
                 // A store id or key check that is not a blob of its size (a flipped type, a crafted file) is damage: the file is
-                // moved aside once and replaced, rather than failing every open the same way. Their bytes are read first, so one
-                // longer than it can be is never loaded.
+                // moved aside once and replaced, rather than failing every open the same way. Their bytes are read first, and
+                // each is selected only within its bound, so one longer than it can be is never loaded, by SQLite or here.
                 var id = BoundedBlob(row, 1, 5, StoreIdBytes);
                 var check = BoundedBlob(row, 3, 6, KeyCheckMostBytes);
                 if (id is not { Length: StoreIdBytes } || options.KeyCheckFor is not null && check is null)
@@ -506,6 +506,15 @@ internal sealed class IndexDb : IDisposable
     {
         using var command = Command(connection, text);
         command.ExecuteNonQuery();
+    }
+
+    /// <summary>The open's read of <c>meta</c>, its two blobs selected only within their bounds (<see cref="IndexDbSql.ReadMeta"/>).</summary>
+    private static SqliteCommand MetaRead(SqliteConnection connection)
+    {
+        var command = Command(connection, IndexDbSql.ReadMeta);
+        command.Parameters.AddWithValue("@mostStoreId", (long)StoreIdBytes);
+        command.Parameters.AddWithValue("@mostKeyCheck", (long)KeyCheckMostBytes);
+        return command;
     }
 
     /// <summary>A blob column whose bytes (SQLite's <c>octet_length()</c>, selected beside it at <paramref name="bytesColumn"/>) are at

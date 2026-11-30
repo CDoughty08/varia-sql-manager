@@ -1062,6 +1062,27 @@ internal static class IndexDbChecks
             using var other = await Hosted(folder);
             check(other.Db is { Number: 1 } && !File.Exists(folder.File("index-0.db")), "a file of another schema version starts over at the next number");
         }
+        // A replace whose close passes its limit (a writer item still running): the store is given up for the session, a later
+        // configure opens nothing, and the stuck file keeps the lock (its writer may still run).
+        using (var folder = new Folder())
+        {
+            using var host = await Hosted(folder);
+            var heldLock = host.Lock;
+            using var hold = new ManualResetEventSlim();
+            using var running = new ManualResetEventSlim();
+            var stuck = host.Db!.WriteAsync(IndexDbWork.Swap, _ => { running.Set(); hold.Wait(TimeSpan.FromSeconds(30)); return true; });
+            running.Wait(TimeSpan.FromSeconds(10));
+            var state = host.Replace(new IndexDbOptions(), IndexDbClose.Delete);
+            var reconfigured = host.Configure(folder.Path, new IndexDbOptions());
+            var waited = await host.WaitAsync();
+            using var other = new IndexDbLock(folder.Path);
+            check(state == IndexDbHostState.GivenUp && host.Terminal && reconfigured == IndexDbHostState.GivenUp && waited is null && host.Db is null && !other.TryAcquire()
+                && !folder.Files.Any(name => name == "index-1.db"),
+                "a replace whose close passes its limit gives the store up: nothing opens, a later configure opens nothing, and the stuck file keeps the lock");
+            hold.Set();
+            await stuck;
+            heldLock?.Release();
+        }
         // A cleanup purpose closes the store and lets go: the host is off, with no store file left.
         using (var folder = new Folder())
         {

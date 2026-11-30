@@ -46,6 +46,9 @@ internal static class IndexStoreChecks
         await Modes(check);
         await Clear(check);
         await Drops(check);
+        await CarriedMarks(check);
+        await LoadedAnnounce(check);
+        await StuckClose(check);
         await MarkFailures(check);
         await Opening(check);
         await Uses(check);
@@ -258,6 +261,12 @@ internal static class IndexStoreChecks
                 "the coordinator " + (c.Accept ? "accepts " : "refuses ") + c.What);
         check(IndexStore.Accept(false, 9, 9, 0, 0, 3, 0, -1, false, versionHere: 0) == (true, true) && IndexStore.Accept(false, 9, 9, 0, 0, 3, 0, -1, false, versionHere: 1) == (false, true),
             "the coordinator accepts a number-0 read where the slot's versions were all made before its new file, and refuses one after a version moved in it");
+        // In a new file every earlier read counts as 0, but a mark or drop carried from the old file is compared with the read's
+        // number as taken: one begun after it is saved, one begun before is not.
+        check(IndexStore.Accept(false, 9, 9, 5, 0, 3, 0, -1, true, versionHere: 0, begun: 7) == (true, true) && IndexStore.Accept(false, 9, 9, 5, 0, 3, 0, -1, true, versionHere: 0, begun: 5) == (false, false)
+            && IndexStore.Accept(false, 9, 9, 0, 5, 3, 0, -1, false, versionHere: 0, begun: 7) == (true, true) && IndexStore.Accept(false, 9, 9, 0, 5, 3, 0, -1, false, versionHere: 0, begun: 4) == (false, false)
+            && IndexStore.Accept(false, 9, 9, 5, 0, 3, 0, -1, true, versionHere: 0) == (false, false),
+            "the coordinator compares a carried mark or droppedAt with the read's number as taken: a read begun after it is saved into the new file, one begun before (or with no number) is not");
     }
 
     private static void Headers(Action<bool, string> check)
@@ -855,6 +864,7 @@ internal static class IndexStoreChecks
         await store.Idle();
         check(store.Counts.Skipped == skipped + 1 && folder.Units == 0 && folder.Hints == 0 && store.Find(Scope(), IndexUnitKind.Database, Database) is null,
             "a read begun before its unit was dropped is not saved after the drop, so a dropped database never comes back");
+        var laterRead = await Read(store, world);
         // The slots outlive a new file: after a Clear the same read is still not saved into it.
         await store.ClearAsync();
         await store.Idle();
@@ -862,7 +872,51 @@ internal static class IndexStoreChecks
         await store.Idle();
         check(store.Counts.Skipped == skipped + 2 && folder.Units == 0 && store.Find(Scope(), IndexUnitKind.Database, Database) is null,
             "a slot keeps its droppedAt across a Clear: a read begun before the drop is not saved into the new file");
+        // A read begun after the drop and before the Clear counts as number 0 in the new file, but the drop is compared with its
+        // number as taken: it is saved.
+        store.Save(Scope(), IndexUnitKind.Database, laterRead);
+        await store.Idle();
+        check(store.Find(Scope(), IndexUnitKind.Database, Database) is not null,
+            "a read begun after a drop is saved into a new file: the carried droppedAt is compared with the read's number as taken");
         world.Connection.Dispose();
+
+        // A read begun before a drop whose save comes while the deletion still waits for the writer never takes the deletion's
+        // place: the deletion is written and the read is not saved.
+        var busy = Connected(store);
+        var queuedGone = await Read(store, busy, name: "QueuedGone");
+        busy.Connection.Put(queuedGone);
+        await store.Idle();
+        var beforeDrop = await Read(store, busy, credit: queuedGone, name: "QueuedGone");
+        using (var held = new Held(store))
+        {
+            store.Save(Scope(), IndexUnitKind.Database, Numbered(store, await IndexFileChecks.Database(busy, name: "Busy")));
+            held.WaitEntered();
+            store.Drop(Scope(), IndexUnitKind.Database, "QueuedGone", null);
+            store.Save(Scope(), IndexUnitKind.Database, beforeDrop);
+            held.Release();
+            await store.Idle();
+        }
+        check(store.Find(Scope(), IndexUnitKind.Database, "QueuedGone") is null && store.Find(Scope(), IndexUnitKind.Database, "Busy") is not null,
+            "a read begun before a drop, saved while the deletion waits behind the writer, does not replace the deletion: the unit's row goes and the read is not saved");
+        // A drop still waiting for the writer when a new file is made is in the slot already: a read begun before it is not saved there.
+        var pendingGone = await Read(store, busy, name: "PendingGone");
+        busy.Connection.Put(pendingGone);
+        await store.Idle();
+        var beforePending = await Read(store, busy, credit: pendingGone, name: "PendingGone");
+        using (var held = new Held(store))
+        {
+            store.Save(Scope(), IndexUnitKind.Database, Numbered(store, await IndexFileChecks.Database(busy, name: "Busy", extraTables: 1)));
+            held.WaitEntered();
+            store.Drop(Scope(), IndexUnitKind.Database, "PendingGone", null);
+            await store.ClearAsync();
+            held.Release();
+            await store.Idle();
+        }
+        store.Save(Scope(), IndexUnitKind.Database, beforePending);
+        await store.Idle();
+        check(store.Find(Scope(), IndexUnitKind.Database, "PendingGone") is null,
+            "a drop still queued when a Clear makes a new file keeps its number in the slot: a read begun before it is not saved into the new file");
+        busy.Connection.Dispose();
 
         // A BigQuery mark outlives a new file: the new file gets a hint row for it.
         var scope = IndexStoreScope.BigQuery("bigquery:user:carried@example.com")!;
@@ -880,6 +934,101 @@ internal static class IndexStoreChecks
         check(marked > 0 && folder.Hints == 1 && folder.Scalar("SELECT MAX(last_mark) FROM units") == marked,
             "a Clear's new file gets a hint row for each slot's DDL mark, with its number");
         bq.Connection.Dispose();
+    }
+
+    /// <summary>A dataset read again after its DDL mark is the current copy: a file damaged mid-session keeps the slot's mark, and
+    /// the announce saves the copy into the new file (its number counts as 0 there, but it began after the mark), while a read
+    /// begun before the mark is still not saved.</summary>
+    private static async Task CarriedMarks(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var scope = IndexStoreScope.BigQuery("bigquery:user:carried-damage@example.com")!;
+        var world = Connected(store, scope);
+        var entries = IndexFileChecks.DatasetEntries();
+        DatabaseIndex Dataset()
+        {
+            var seen = store.StaleSeq;
+            var read = IndexFileChecks.Dataset(world, entries);
+            return new DatabaseIndex("proj", read.Table, read.Bytes, read.Modules, read.Cut) { Dataset = "ds", Facts = read.Facts, StaleSeen = seen };
+        }
+        var beforeMark = Dataset();
+        store.Save(scope, IndexUnitKind.Dataset, Dataset());
+        await store.Idle();
+        store.MarkStale(scope, "proj", "ds");
+        await store.Idle();
+        var current = Dataset();
+        store.Save(scope, IndexUnitKind.Dataset, current);
+        await store.Idle();
+        var mark = folder.Scalar("SELECT MAX(last_mark) FROM units");
+        check(store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is not null && mark > 0 && current.StaleSeen > mark, "a dataset read after its mark is saved over the mark's hint row");
+        var saved = store.Counts.Saved;
+        // The announce, as the service's SaveHeld makes it for the copy it holds.
+        store.Opened = () => store.Save(scope, IndexUnitKind.Dataset, current);
+        await Corrupt(store.Db.Db!);
+        var announced = Until(() => store.Db.Db is { Number: 1 } && store.Counts.Saved == saved + 1);
+        await store.Idle();
+        store.Opened = null;
+        check(announced && folder.Databases.SequenceEqual(["index-1.db"]) && store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is { } found && found.Header.ReadAt == current.ReadAt
+            && folder.Scalar("SELECT MAX(last_mark) FROM units") == mark,
+            "a dataset read after its mark is announced into the file that replaces a damaged one, keeping the mark's number");
+        store.Save(scope, IndexUnitKind.Dataset, beforeMark);
+        await store.Idle();
+        check(store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is { } still && still.Header.ReadAt == current.ReadAt && store.Counts.Saved == saved + 1,
+            "and a read begun before the mark is still not saved into the new file");
+        world.Connection.Dispose();
+    }
+
+    /// <summary>Units loaded from the store at startup are announced to the file that replaces a damaged one, as the units built in
+    /// the session are: the docs' "the indexes in memory stay and are saved again".</summary>
+    private static async Task LoadedAnnounce(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using (var first = await Open(folder))
+        {
+            var built = Connected(first);
+            built.Connection.Put(await Read(first, built));
+            await first.Idle();
+            built.Connection.Dispose();
+        }
+        using var store = await Open(folder);
+        var world = Connected(store);
+        store.Opened = () => world.Connection.Announce(_ => true);
+        var unit = store.Find(Scope(), IndexUnitKind.Database, Database);
+        var loaded = unit is null ? default : store.Load(unit, world.Connection, world.Limits, world.Pool);
+        if (loaded.Value is { } read) world.Connection.Put(read);
+        await store.Idle();
+        check(loaded.Value is not null && store.Counts.Saved == 0, "a unit loaded from the store is held without being saved again");
+        await Corrupt(store.Db.Db!);
+        var saved = Until(() => store.Db.Db is { Number: 1 } && store.Counts.Saved == 1);
+        await store.Idle();
+        check(saved && folder.Databases.SequenceEqual(["index-1.db"]) && folder.Units == 1 && store.Find(Scope(), IndexUnitKind.Database, Database) is { } found
+            && found.Header.Objects == unit!.Header.Objects,
+            "a unit loaded from the store is announced to the file that replaces a damaged one, and saved there");
+        world.Connection.Dispose();
+    }
+
+    /// <summary>A Clear whose old file can't be closed within its limit (a writer item still running) gives the store up for the
+    /// session: the status says damaged (off until a restart) and nothing saves.</summary>
+    private static async Task StuckClose(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var heldLock = store.Db.Lock;
+        using var hold = new ManualResetEventSlim();
+        using var running = new ManualResetEventSlim();
+        var stuck = store.Db.Db!.WriteAsync(IndexDbWork.Swap, _ => { running.Set(); hold.Wait(TimeSpan.FromSeconds(30)); return true; });
+        running.Wait(TimeSpan.FromSeconds(10));
+        await store.ClearAsync();
+        var world = Connected(store);
+        world.Connection.Put(await Read(store, world));
+        await store.Idle();
+        check(store.Status is { Mode: "damaged" } && store.Db.State == IndexDbHostState.GivenUp && !store.Saves && store.Counts.Saved == 0,
+            "a Clear whose old file is not closed within its limit gives the store up: the status says damaged and nothing saves");
+        hold.Set();
+        await stuck;
+        heldLock?.Release();
+        world.Connection.Dispose();
     }
 
     // ---- Damage mid-session, a store given up ----
@@ -1078,6 +1227,83 @@ internal static class IndexStoreChecks
             check(folder.Blocks == blocks - 2 && store.Find(Scope(), IndexUnitKind.Database, Database) is not null && legacy.All(path => !File.Exists(path)) && kept.All(File.Exists)
                 && (link is null || new FileInfo(link).LinkTarget is not null) && File.Exists(target) && store.Counts.Sweeps == 1,
                 "the orphan pass at open deletes blocks of generations no row holds, the current ones stay, and development builds' files go (.vidx units, their temporary files, RF*.TMP), while near misses, other files and links stay");
+
+        // A block whose generation is not an integer (a flipped type, a crafted file) is no generation of the store: it never
+        // reads as the current one's number (whose blocks would then go), and it never stops the pass moving on.
+        using (var mistyped = new Folder())
+        {
+            using (var store = await Open(mistyped))
+            {
+                var world = Connected(store);
+                world.Connection.Put(await Read(store, world));
+                await store.Idle();
+                world.Connection.Dispose();
+            }
+            Exec(mistyped, "INSERT INTO parts (unit, generation, section, block_no, block) SELECT id, generation + 0.5, 4, 999, x'00' FROM units WHERE generation IS NOT NULL");
+            var before = mistyped.Blocks;
+            using (var store = await Open(mistyped))
+            {
+                var again = new World();
+                var unit = store.Find(Scope(), IndexUnitKind.Database, Database);
+                var loaded = unit is null ? default : store.Load(unit, again.Connection, again.Limits, again.Pool);
+                if (loaded.Value is { } read) again.Connection.Abandon(read);
+                check(loaded.Problem == IndexFileProblem.None && mistyped.Blocks == before && store.Counts.Sweeps == 1,
+                    "a block whose generation is a fraction of the current one's is not read as it: the orphan pass leaves the unit's blocks, and it loads");
+            }
+        }
+        using (var looping = new Folder())
+        {
+            using (await Open(looping)) { }
+            // More than a batch of one unit's fractional generations that all truncate to the same integer.
+            Exec(looping, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) INSERT INTO parts (unit, generation, section, block_no, block) SELECT @unit, 1 + i / 1000.0, 4, i, x'00' FROM n",
+                ("@unit", Enumerable.Repeat((byte)2, IndexStore.IdBytes).ToArray()));
+            var store = new IndexStore();
+            store.Configure(Args(looping));
+            var idle = await Task.WhenAny(Task.Delay(TimeSpan.FromSeconds(20)), WhenIdle(store)) is Task<bool>;
+            check(idle && store.Counts.Sweeps == 1, "the orphan pass over more than a batch of fractional generations ends, and the writer goes idle");
+            store.Dispose();
+        }
+
+        // What a crash left counts against the disk limit as a pending delete does, until it is gone: a save that fits only
+        // without it is refused.
+        using (var crashed = new Folder())
+        {
+            long stored;
+            using (var store = await Open(crashed))
+            {
+                var world = Connected(store);
+                world.Connection.Put(await Read(store, world));
+                await store.Idle();
+                stored = store.Status!.Bytes;
+                world.Connection.Dispose();
+            }
+            // The row is gone (as if the backend died before the swap), so its blocks are orphans, and one large block more.
+            Exec(crashed, "DELETE FROM units");
+            Exec(crashed, "INSERT INTO parts (unit, generation, section, block_no, block) VALUES (@unit, 1, 4, 0, zeroblob(@length))",
+                ("@unit", Enumerable.Repeat((byte)3, IndexStore.IdBytes).ToArray()), ("@length", MiB));
+            var orphans = crashed.Scalar("SELECT (SELECT TOTAL(length(block)) FROM parts) + (SELECT TOTAL(length(block)) FROM unit_names) + (SELECT TOTAL(length(block)) FROM unit_child_names)");
+            var world2 = new World();
+            var read2 = await IndexFileChecks.Database(world2);
+            using var queued = new ManualResetEventSlim();
+            var store2 = new IndexStore { LimitForChecks = orphans + stored / 2 };
+            // Saved as the open announces it, ahead of the orphans' deletes, which wait until it is queued.
+            store2.Opened = () => { store2.Save(Scope(), IndexUnitKind.Database, read2); queued.Set(); };
+            store2.Deleting = () => queued.Wait(TimeSpan.FromSeconds(10));
+            var pendingAtSave = -1L;
+            store2.Saving = _ => pendingAtSave = store2.Admission.PendingDelete;
+            store2.Configure(Args(crashed));
+            await store2.Idle();
+            check(pendingAtSave >= orphans && store2.Counts.Refused == 1 && store2.Counts.Saved == 0 && crashed.Units == 0,
+                $"blocks a crash left count as pending deletes against the disk limit until they are gone, so a save that fits only without them is refused ({store2.Counts.Refused}, {store2.Counts.Saved})");
+            store2.Dispose();
+        }
+    }
+
+    /// <summary>Completes (true) once the store has nothing queued or being written.</summary>
+    private static async Task<bool> WhenIdle(IndexStore store)
+    {
+        await store.Idle();
+        return true;
     }
 
     // ---- The use batches ----
@@ -1304,6 +1530,55 @@ internal static class IndexStoreChecks
         Exec(folder, "UPDATE units SET stored_bytes = -1099511627776 WHERE generation IS NOT NULL");
         using var reopened = await Open(folder, "clearText");
         check(reopened.Status is { Files: 1, Bytes: 0 }, "a row's negative stored_bytes counts as none: the store's tally and admission never go below what is stored");
+        await OversizedReads(check);
+    }
+
+    /// <summary>A blob past its bound is never read by SQLite either: the queries select it only within the bound, so stepping its
+    /// row does not load it (SQLite's own allocations, which the index budget does not count, stay small).</summary>
+    private static async Task OversizedReads(Action<bool, string> check)
+    {
+        const long Huge = 32L * MiB;
+        // The most SQLite allocated at once since the last reset (its memory statistics are process-wide).
+        static long Peak(Action read)
+        {
+            SQLitePCL.raw.sqlite3_memory_highwater(1);
+            read();
+            return SQLitePCL.raw.sqlite3_memory_highwater(1);
+        }
+        using var folder = new Folder();
+        using var store = await Open(folder, "clearText");
+        var world = Connected(store);
+        world.Connection.Put(await Read(store, world));
+        await store.Idle();
+        Exec(folder, "UPDATE parts SET block = zeroblob(@length) WHERE rowid = (SELECT MIN(rowid) FROM parts)", ("@length", Huge));
+        Exec(folder, "UPDATE units SET header = zeroblob(@length) WHERE generation IS NOT NULL", ("@length", Huge));
+        // The measure sees a read of the blob itself.
+        var direct = Peak(() => folder.Query(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT header FROM units WHERE generation IS NOT NULL";
+            return command.ExecuteScalar();
+        }));
+        var listed = 0;
+        var listing = Peak(() => listed = store.List(Scope()).Count);
+        SavedUnit? found = null;
+        var finding = Peak(() => found = store.Find(Scope(), IndexUnitKind.Database, Database));
+        await store.Idle();
+        check(direct >= Huge && listed == 0 && found is null && listing < Huge / 4 && finding < Huge / 4,
+            $"a header past its bound is not read by SQLite as its row is listed or found ({listing / 1024} KiB, {finding / 1024} KiB at most; reading it takes {direct / 1024} KiB)");
+        // A block past its bound, under a header that opens: the load answers Corrupt without SQLite reading it.
+        world.Connection.Put(await Read(store, world, credit: world.Connection.Get(Database)));
+        await store.Idle();
+        Exec(folder, "UPDATE parts SET block = zeroblob(@length) WHERE rowid = (SELECT MIN(rowid) FROM parts WHERE generation = (SELECT generation FROM units WHERE generation IS NOT NULL))",
+            ("@length", Huge));
+        var unit = store.Find(Scope(), IndexUnitKind.Database, Database);
+        var again = new World();
+        IndexLoad<DatabaseIndex> loaded = default;
+        var loading = Peak(() => loaded = unit is null ? default : store.Load(unit, again.Connection, again.Limits, again.Pool));
+        await store.Idle();
+        check(unit is not null && loaded.Problem == IndexFileProblem.Corrupt && loading < Huge / 4 && again.Empty,
+            $"a block past its bound is not read by SQLite as the load steps its row ({loading / 1024} KiB at most): the load answers Corrupt");
+        world.Connection.Dispose();
     }
 
     // ---- An epoch before its file opens, the host's own replacement, a wait for the lock ----

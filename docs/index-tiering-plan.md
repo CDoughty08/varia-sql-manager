@@ -758,7 +758,8 @@ setting stay, and so does the 30-day rule, now by the later of last use and last
   once the file is in WAL, and `auto_vacuum` set later silently stays off, so both are read back after creation and a
   mismatch counts as damage. A new file that refuses WAL (a network share, a file system without shared memory) is
   reported unavailable, not damaged, and removed; an existing file that doesn't come back in WAL is damage.
-  `cache_size` is set in negative KiB. The page size is a store option, 16 KiB until T-1b's bench (4 to 32 KiB) picks it.
+  `cache_size` is set in negative KiB. The page size is a store option: 16 KiB, which T-1b's
+  `--index-page-size-bench` (4 to 32 KiB) picked ([object-search.md](object-search.md#index-layout) has the measurements).
 - **Transactions.** Every write transaction is `BEGIN IMMEDIATE` on the one writer connection. It never waits on
   another writer; WAL readers never block it, but a checkpoint or recovery lock, or a tool outside Varia writing the
   file, can still make SQLite busy, and an immediate transaction meets that at `BEGIN`, never part way through. `SQLITE_BUSY` and `SQLITE_LOCKED` are retried a bounded number of

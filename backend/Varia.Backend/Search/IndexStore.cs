@@ -597,6 +597,16 @@ internal sealed class IndexStore : IDisposable
     /// <summary>A number as the coordinator counts it: one taken before the current store adopted the counter is 0.</summary>
     private long Counted(long number) => number <= 0 || number == long.MaxValue || number <= Db.Counter.AdoptedAt ? 0 : number;
 
+    /// <summary>
+    /// What a read's number says about when it began, against a slot's last mark and <c>droppedAt</c> (Slots across a new file):
+    /// the number as taken, when it is one (<paramref name="counted"/> otherwise: 0, begun before anything). Marks and drops hold
+    /// the session's own numbers as taken, and carry them into a new file, where every earlier read counts as 0 for the other
+    /// rules; compared as taken, a read begun after a carried mark or drop still passes it, and one begun before still does not.
+    /// A mark or drop a row kept from an earlier session came before every read of this one, so passing it is never wrong; and a
+    /// number taken before the store was configured is below every number taken after (the counter adopts the file's ceiling).
+    /// </summary>
+    private static long Begun(long raw, long counted) => raw > 0 && raw != long.MaxValue ? raw : counted;
+
     // ---- The queue ----
 
     public IndexStoreSink? Sink(IndexStoreScope? scope) => scope is null ? null : new(this, scope);
@@ -747,7 +757,13 @@ internal sealed class IndexStore : IDisposable
                 return;
             }
             var (_, unitId) = Ids(at, scope, kind, database, dataset);
-            QueueLocked(at, NameOf(unitId), new DeleteWork(at.Epoch, NameOf(unitId), unitId, number));
+            var name = NameOf(unitId);
+            // The drop's number goes into the slot at once, as a mark's does (a placeholder until a writer item seeds it): a read
+            // begun before it is refused even if its save comes before the deletion is written, or a new file is made first.
+            var slot = SlotLocked(name);
+            slot.DroppedAt = Math.Max(slot.DroppedAt, number);
+            QueueLocked(at, name, new DeleteWork(at.Epoch, name, unitId, number));
+            TrimSlotsLocked();
         }
     }
 
@@ -798,6 +814,13 @@ internal sealed class IndexStore : IDisposable
         if (work is SaveWork { TouchFirst: true } && (queued || currentName == name)) return;
         // Damage found by a read never displaces what is queued for the unit: a save or deletion of it supersedes the damage.
         if (work is DamageWork && queued) return;
+        // Nor does a save begun before the queued deletion (or with no number to tell): the deletion still has to be written, and
+        // the coordinator would refuse the save once it had been.
+        if (earlier is DeleteWork deletion && work is SaveWork older && Begun(older.Number, 0) <= deletion.Number)
+        {
+            Interlocked.Increment(ref skipped);
+            return;
+        }
         if (queued) Unqueue(name, earlier!);
         else order.Enqueue(name);
         if (work is DeleteWork or MarkWork or DamageWork) deletions.Enqueue(name);
@@ -968,6 +991,7 @@ internal sealed class IndexStore : IDisposable
         {
             using var command = slice.Command(IndexDbSql.SelectUnit);
             command.Parameters.AddWithValue("@id", unitId);
+            BindBounds(command);
             using var reader = command.ExecuteReader();
             var seeded = new Slot();
             if (!reader.Read()) return seeded;
@@ -1000,9 +1024,11 @@ internal sealed class IndexStore : IDisposable
     /// <summary>
     /// The coordinator's rule for a save (T-1b, whole units; docs/index-tiering-plan.md, Generations):
     /// <list type="number">
-    /// <item>a number at or below the slot's last mark or its droppedAt is dropped: DDL or the source moved after the read began;</item>
-    /// <item>a number-0 read (taken before the store adopted the counter) is saved only where the unit has no row, no mark and no
-    /// version made in this file (<paramref name="versionHere"/>; InsertFirst, which a row made meanwhile refuses);</item>
+    /// <item>a number at or below the slot's last mark or its droppedAt is dropped: DDL or the source moved after the read began
+    /// (<paramref name="begun"/>, the number as taken, compared here: <see cref="Begun"/>);</item>
+    /// <item>a number-0 read (taken before the store adopted the counter) is saved only where the unit has no row, no mark it is
+    /// not known to have begun after, and no version made in this file (<paramref name="versionHere"/>; InsertFirst, which a row
+    /// made meanwhile refuses);</item>
     /// <item>a read built on the slot's current version, with <c>applied</c> at or below its number, is accepted (pass 2 on its
     /// pass 1, an announce of the copy the store holds);</item>
     /// <item>a whole read whose number is above both the listing and <c>applied</c> is accepted;</item>
@@ -1011,25 +1037,29 @@ internal sealed class IndexStore : IDisposable
     /// </list>
     /// </summary>
     internal static (bool Accept, bool InsertOnly) Accept(bool row, long listing, long applied, long lastMark, long droppedAt, int version, long number, int builtOn, bool bigQuery,
-        int? versionHere = null)
+        int? versionHere = null, long? begun = null)
     {
-        if (lastMark > 0 && number <= lastMark || droppedAt > 0 && number <= droppedAt) return (false, false);
-        // Versions made before the slot crossed to this file were made before the counter adopted it: they count as none.
-        if (number == 0) return (!row && lastMark == 0 && (versionHere ?? version) == 0, true);
+        var taken = begun ?? number;
+        if (lastMark > 0 && taken <= lastMark || droppedAt > 0 && taken <= droppedAt) return (false, false);
+        // Versions made before the slot crossed to this file were made before the counter adopted it: they count as none. A mark
+        // stands against a number-0 read unless the read is known to have begun after it (above, by its number as taken).
+        if (number == 0) return (!row && (lastMark == 0 || taken > 0) && (versionHere ?? version) == 0, true);
         if (builtOn >= 0 && builtOn == version && applied <= number) return (true, false);
         if (number > listing && number > applied) return (true, false);
         return (bigQuery && number > listing, false);
     }
 
     // A unit with no row may be one whose dropped slot went (TrimSlotsLocked): the drops that went count for it, but only against a
-    // read begun at or before the highest of them. The floor holds the session's own numbers, so it is compared with the read's
-    // number as taken (raw), not as counted: across a new file every earlier read counts as 0, and a floor from the old file
-    // would otherwise refuse each of them, never only those begun before a drop (an unknown number counts as begun before).
+    // read begun at or before the highest of them. The floor, like the slot's own last mark and droppedAt, holds the session's own
+    // numbers, so all three are compared with the read's number as taken (Begun), not as counted: across a new file every earlier
+    // read counts as 0, and a number carried from the old file would otherwise refuse each of them, never only those begun before
+    // the mark or drop (an unknown number counts as begun before).
     private (bool Accept, bool InsertOnly) Accept(Slot slot, long number, long raw, int builtOn, bool bigQuery)
     {
         var floor = Interlocked.Read(ref droppedFloor);
-        var dropped = slot.Row || floor == 0 || raw > 0 && raw != long.MaxValue && raw > floor ? slot.DroppedAt : Math.Max(slot.DroppedAt, floor);
-        return Accept(slot.Row, slot.Listing, slot.Applied, slot.LastMark, dropped, slot.Version, number, builtOn, bigQuery, slot.Version - slot.VersionAt);
+        var begun = Begun(raw, number);
+        var dropped = slot.Row || floor == 0 || begun > floor ? slot.DroppedAt : Math.Max(slot.DroppedAt, floor);
+        return Accept(slot.Row, slot.Listing, slot.Applied, slot.LastMark, dropped, slot.Version, number, builtOn, bigQuery, slot.Version - slot.VersionAt, begun);
     }
 
     // ---- Writing ----
@@ -1248,7 +1278,7 @@ internal sealed class IndexStore : IDisposable
                         // Marks are recorded under the gate, so one that lands after this check is written by its own item,
                         // which follows on this thread and replaces the generation this swap makes.
                         if (disposed || open?.Epoch != at.Epoch || epochDb is null) throw new OperationCanceledException();
-                        if (slot.LastMark > 0 && number <= slot.LastMark || work is { Read: { } held, Scope: { } of } && Stale(of, held)) return -1L;
+                        if (slot.LastMark > 0 && Begun(work.Number, number) <= slot.LastMark || work is { Read: { } held, Scope: { } of } && Stale(of, held)) return -1L;
                         mark = slot.LastMark;
                     }
                     using var command = writer.Command(insertOnly ? IndexDbSql.InsertFirst : IndexDbSql.Swap);
@@ -1530,7 +1560,8 @@ internal sealed class IndexStore : IDisposable
             slot.Generation = null;
             slot.HasBlocks = false;
             slot.StoredBytes = 0;
-            slot.DroppedAt = Math.Max(slot.DroppedAt, Counted(work.Number));
+            // As taken, as marks are (Begun): a new file made later keeps it, and still refuses only reads begun before the drop.
+            slot.DroppedAt = Math.Max(slot.DroppedAt, work.Number);
             slot.Version++;
             uses.Remove(work.Name);
         }
@@ -1571,6 +1602,7 @@ internal sealed class IndexStore : IDisposable
                 using var command = slice.Command(scopeId is null ? IndexDbSql.StoreRows : IndexDbSql.ScopeRows);
                 if (scopeId is not null) command.Parameters.AddWithValue("@scope", scopeId);
                 command.Parameters.AddWithValue("@rowid", after);
+                BindBounds(command);
                 using var row = command.ExecuteReader();
                 var rows = new List<(long RowId, byte[]? Id, long? Generation, byte[]? Salt, byte[]? Header, byte[]? Scope)>();
                 // A blob column holding another type, or longer than it can be (an id, salt or scope, a header past its bound),
@@ -1664,22 +1696,27 @@ internal sealed class IndexStore : IDisposable
                     command.Parameters.AddWithValue("@unit", unit);
                     command.Parameters.AddWithValue("@generation", generation);
                     command.Parameters.AddWithValue("@below", work.Below + 1);
+                    command.Parameters.AddWithValue("@integer", IndexDbSql.IntegerType);
                     using var row = command.ExecuteReader();
-                    var rows = new List<(byte[]? Unit, long Generation)>();
+                    var rows = new List<(byte[]? Unit, long Generation, long Bytes)>();
                     // Every row is kept for the keyset; one whose unit is not a blob, or longer than an id, names no unit of this
                     // store, and is neither loaded nor deleted.
-                    while (row.Read()) rows.Add((Blob(row, 0, lengthColumn: 2, IdBytes), row.GetInt64(1)));
+                    while (row.Read()) rows.Add((Blob(row, 0, lengthColumn: 2, IdBytes), row.GetInt64(1), row.IsDBNull(3) ? 0 : Math.Clamp(row.GetInt64(3), 0, MostStoredBytes)));
                     return rows;
                 });
                 lock (gate)
                 {
                     Fence(at);
-                    foreach (var (id, g) in batch)
-                        if (id is not null) Defer(new Pending(id, g, 0));
+                    // What they store counts against the disk limit as any pending delete does, until each step finds them gone.
+                    foreach (var (id, g, stored) in batch)
+                        if (id is not null) Defer(new Pending(id, g, stored));
                 }
                 if (batch.Count < 256) break;
                 // A unit longer than an id ends the pass (no keyset follows it without loading it): the rest wait for the next open.
                 if (batch[^1].Unit is not { } last) break;
+                // The keyset only moves forward: a cursor that would not ends the pass, as startup's does.
+                var step = last.AsSpan().SequenceCompareTo(unit);
+                if (step < 0 || step == 0 && batch[^1].Generation <= generation) break;
                 (unit, generation) = (last, batch[^1].Generation);
             }
         }
@@ -1855,6 +1892,8 @@ internal sealed class IndexStore : IDisposable
                         command.Parameters.AddWithValue("@rowid", rowid);
                         command.Parameters.AddWithValue("@integer", IndexDbSql.IntegerType);
                         command.Parameters.AddWithValue("@since", since);
+                        BindBounds(command);
+                        command.Parameters.AddWithValue("@mostNames", MostSealedNamesBlock);
                         using var row = command.ExecuteReader();
                         var rows = new List<(long RowId, byte[]? Id, long Generation, byte[]? Salt, byte[]? Header, long StoredBytes, long NamesBytes, long Used, byte[]? Names, NamesHold? Hold,
                             long Mark)>();
@@ -2007,11 +2046,20 @@ internal sealed class IndexStore : IDisposable
     private static byte[]? Blob(SqliteDataReader row, int column) => row.IsDBNull(column) || row.GetFieldType(column) != typeof(byte[]) ? null : (byte[])row.GetValue(column);
 
     /// <summary>A blob column whose bytes (SQLite's <c>octet_length()</c>, selected beside it, which reads no content) are at most
-    /// <paramref name="most"/>: a longer one is damage and is never loaded, so a damaged or crafted row can't make a read allocate
-    /// past what a legitimate seal holds. Bytes, not <c>length()</c>'s characters, which a text value stops counting at its first
-    /// NUL.</summary>
+    /// <paramref name="most"/>: a longer one is damage and is never loaded (the query selects the column itself only within the same
+    /// bound, so SQLite does not read it either), so a damaged or crafted row can't make a read allocate past what a legitimate
+    /// seal holds. Bytes, not <c>length()</c>'s characters, which a text value stops counting at its first NUL.</summary>
     private static byte[]? Blob(SqliteDataReader row, int column, int lengthColumn, long most) =>
         row.IsDBNull(column) || row.IsDBNull(lengthColumn) || row.GetInt64(lengthColumn) > most ? null : Blob(row, column);
+
+    /// <summary>The bounds a row's query selects its id, salt and header within (<see cref="IndexDbSql.SelectUnit"/>), so SQLite
+    /// never reads one past them either.</summary>
+    private static void BindBounds(SqliteCommand command)
+    {
+        command.Parameters.AddWithValue("@mostId", (long)IdBytes);
+        command.Parameters.AddWithValue("@mostSalt", (long)IndexStoreKeys.SaltBytes);
+        command.Parameters.AddWithValue("@mostHeader", MostSealedHeader);
+    }
 
     /// <summary>Gives back the names reservations of listed units no load took (a reload that ended, or one that loaded only some).</summary>
     public static void ReleaseNames(IEnumerable<SavedUnit> units)
@@ -2100,6 +2148,7 @@ internal sealed class IndexStore : IDisposable
             {
                 using var command = slice.Command(IndexDbSql.SelectUnit);
                 command.Parameters.AddWithValue("@id", unitId);
+                BindBounds(command);
                 using var reader = command.ExecuteReader();
                 if (!reader.Read() || reader.IsDBNull(0)) return ((long, byte[]?, byte[]?, long, long, long, long)?)null;
                 // A salt or header of another type, or a header past its bound, is damage: never cast, never loaded.
@@ -2168,10 +2217,12 @@ internal sealed class IndexStore : IDisposable
                     using var command = slice.Command(IndexDbSql.SelectNamesBlock);
                     command.Parameters.AddWithValue("@unit", unit.Identity);
                     command.Parameters.AddWithValue("@generation", unit.Generation);
+                    command.Parameters.AddWithValue("@most", MostSealedNamesBlock);
                     using var reader = command.ExecuteReader();
                     if (!reader.Read()) return ((byte[]?)null, false);
                     var found = Blob(reader, 0, lengthColumn: 1, MostSealedNamesBlock);
-                    return (found, found is null && !reader.IsDBNull(0));
+                    // A block past its bound reads as NULL without being loaded; its bytes say it was there.
+                    return (found, found is null && !reader.IsDBNull(1));
                 }, token);
                 if (block is not null) cache[(section, 0)] = block;
                 Damaged |= tooLong;
@@ -2186,6 +2237,7 @@ internal sealed class IndexStore : IDisposable
                 command.Parameters.AddWithValue("@from", (long)number);
                 command.Parameters.AddWithValue("@count", (long)Run);
                 if (section != IndexSection.ChildNames) command.Parameters.AddWithValue("@section", (long)section);
+                command.Parameters.AddWithValue("@most", most);
                 using var reader = command.ExecuteReader();
                 var found = new List<(int, byte[]?)>();
                 while (reader.Read()) found.Add(((int)reader.GetInt64(0), Blob(reader, 1, lengthColumn: 2, most)));
@@ -2487,7 +2539,8 @@ internal sealed class IndexStore : IDisposable
 /// <item>a read that failed part way (<see cref="DatabaseIndex.FailedPart"/>) is never saved, and leaves any earlier unit as it is;</item>
 /// <item>a BigQuery dataset is saved after each pass with its own facts and a sync state that says what the pass left to do
 /// (<see cref="BigQuerySync"/>); a project's own entry, which is no dataset, is not a unit;</item>
-/// <item>a read its builder marks as not to be saved (<see cref="DatabaseIndex.SaveWhenHeld"/>), or one the store loaded, is not.</item>
+/// <item>a read its builder marks as not to be saved (<see cref="DatabaseIndex.SaveWhenHeld"/>), or one the store loaded, is not,
+/// but for a loaded one announced to a new file (<see cref="Announced(DatabaseIndex)"/>).</item>
 /// </list></summary>
 internal sealed class IndexStoreSink(IndexStore store, IndexStoreScope scope)
 {
@@ -2501,9 +2554,21 @@ internal sealed class IndexStoreSink(IndexStore store, IndexStoreScope scope)
         if (KindOf(read) is { } kind) Held(kind, read);
     }
 
-    public void Held(IndexUnitKind kind, DatabaseIndex read)
+    public void Held(IndexUnitKind kind, DatabaseIndex read) => Held(kind, read, announced: false);
+
+    /// <summary>A read told again as the store opens a new file (<see cref="IndexStore.Opened"/>): one the store loaded is saved
+    /// too, since the file it was loaded from is gone (Damage: the units in memory are announced to the new file), under the
+    /// coordinator's rules as any announce is.</summary>
+    public void Announced(DatabaseIndex read)
     {
-        if (read.FailedPart || !read.SaveWhenHeld || scope.Provider == IndexProvider.BigQuery != (kind == IndexUnitKind.Dataset)) return;
+        if (KindOf(read) is { } kind) Held(kind, read, announced: true);
+    }
+
+    public void Announced(IndexUnitKind kind, DatabaseIndex read) => Held(kind, read, announced: true);
+
+    private void Held(IndexUnitKind kind, DatabaseIndex read, bool announced)
+    {
+        if (read.FailedPart || !(read.SaveWhenHeld || announced && read.Loaded) || scope.Provider == IndexProvider.BigQuery != (kind == IndexUnitKind.Dataset)) return;
         store.Save(scope, kind, read);
     }
 

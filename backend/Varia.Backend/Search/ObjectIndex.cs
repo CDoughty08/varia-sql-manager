@@ -157,7 +157,7 @@ internal sealed class DatabaseIndex(string database, ObjectTable table, long byt
     /// the listing kept as <see cref="Extra"/> gives it back then (<see cref="ConnectionIndex"/>'s puts), whichever path holds it.</summary>
     internal long ListingCharge { get; set; }
     /// <summary>Whether holding the read queues its save. False (set before it is held) for a read its builder knows no file
-    /// may stand for, and for one the store loaded, whose file it already is.</summary>
+    /// may stand for, and for one the store loaded, whose file it already is (until a new file replaces it: announced, it is saved).</summary>
     public bool SaveWhenHeld { get; set; } = true;
     /// <summary>A BigQuery dataset's: the store's stale count as its read began (<see cref="IndexStore.StaleSeq"/>). DDL that
     /// marks the dataset stale after it, from any connection of the principal, keeps the read from being saved. MaxValue: not
@@ -577,10 +577,11 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         lock (gate)
         {
             if (Disposed || Sink is not { } sink) return;
+            // Announced, not held: a read the store loaded is saved too, since its file may be the one just replaced.
             foreach (var value in databases.Values)
-                if (current(value)) sink.Held(value);
-            if (server is not null) sink.Held(IndexUnitKind.Server, server);
-            if (agent is not null) sink.Held(IndexUnitKind.Agent, agent);
+                if (current(value)) sink.Announced(value);
+            if (server is not null) sink.Announced(IndexUnitKind.Server, server);
+            if (agent is not null) sink.Announced(IndexUnitKind.Agent, agent);
             if (resource is not null) sink.HeldResource(resource);
         }
     }

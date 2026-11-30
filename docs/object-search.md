@@ -407,7 +407,8 @@ index](#reloading-a-sql-server-index)).
   stay and are saved again. A block that fails authentication while it is read drops only its unit's saved copy, which
   that unit's next build saves again. A second damaged file in one session leaves saving off until Varia restarts:
   neither a Clear nor a change in Options turns it back on, and Varia keeps the folder's lock until it exits. So does a
-  write the store must not lose that still fails after a few tries (a number reservation, a BigQuery DDL mark's hint). A Clear,
+  write the store must not lose that still fails after a few tries (a number reservation, a BigQuery DDL mark's hint), and a
+  Clear, a key reset or a change between encrypted and unencrypted whose old file can't be closed within a second. A Clear,
   a key reset, a change between encrypted and unencrypted and turning saving off each delete `damaged-index.db` too.
 - **Turning it off.** **Save index between sessions** (`objectExplorer.search.saveIndex`, on by default) off stops
   saving and deletes the store file, and any store files left behind are deleted again at the next start and when Varia
@@ -424,7 +425,7 @@ index](#reloading-a-sql-server-index)).
 - **Where it shows.** The Memory panel's Search Indexer row has a **Saved on disk** line: the saved units and their
   size against the limit, and Encrypted, Not encrypted (your choice in Options), Off in Options, Off: this system has no
   key store, Unavailable when the folder cannot be used, Paused while another process uses it, Off until restart
-  after a second damaged file or a write that kept failing (Damage, above), or Off when the database engine did not load (Platforms, above)
+  after a second damaged file, a write that kept failing or an old file that could not be closed (Damage, above), or Off when the database engine did not load (Platforms, above)
   ([status-bar-memory.md](status-bar-memory.md)), and below it that the saved indexes were reset when a new key was made
   this run (Encryption, above).
 

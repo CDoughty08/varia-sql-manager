@@ -20,19 +20,19 @@ if (args is [SearchBench.Argument])
     SearchBench.Run();
     return;
 }
-// The Names tier's bytes per object (docs/index-tiering-plan.md, D1), run by hand: measures only, no checks.
+// The saved index's page size (docs/index-tiering-plan.md, T-1b), run by hand: measures only, no checks.
 if (args is [IndexPageSizeBench.Argument, ..])
 {
     await IndexPageSizeBench.RunAsync(args);
     return;
 }
-
+// What one large database read whole charges (docs/index-tiering-plan.md, D4), run by hand: measures only, no checks.
 if (args is [IndexAllowanceBench.Argument, var allowanceServer, var allowanceDatabase])
 {
     await IndexAllowanceBench.RunAsync(allowanceServer, allowanceDatabase);
     return;
 }
-
+// The Names tier's bytes per object (docs/index-tiering-plan.md, D1), run by hand: measures only, no checks.
 if (args is [IndexNamesBench.Argument, ..])
 {
     await IndexNamesBench.RunAsync(args);
