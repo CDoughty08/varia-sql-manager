@@ -303,29 +303,30 @@ internal static partial class IndexDbSql
     /// (unit, generation), each with the bytes its blocks hold there (they count as pending deletes until they are gone). Only
     /// this backend writes, so such a block is exactly what a crash left. Only integer generations are read (<c>@integer</c>, as
     /// at startup): another storage class (a flipped type, a crafted file) would read as a wrong number, naming a generation it
-    /// is not, and would stop the keyset moving.
+    /// is not, and would stop the keyset moving. A unit longer than an id (<c>@mostId</c>) names no unit of this store and is
+    /// left out: SQLite still reads it for the keyset's compare, the grouping and the row check, but it never reaches the results.
     /// </summary>
     public const string OrphanParts = """
         SELECT p.unit, p.generation, octet_length(p.unit), SUM(octet_length(p.block)) FROM parts AS p
-        WHERE (p.unit, p.generation) > (@unit, @generation) AND p.generation < @below AND typeof(p.generation) = @integer
+        WHERE (p.unit, p.generation) > (@unit, @generation) AND p.generation < @below AND typeof(p.generation) = @integer AND octet_length(p.unit) <= @mostId
             AND NOT EXISTS (SELECT 1 FROM units AS u WHERE u.id = p.unit AND u.generation = p.generation)
         GROUP BY p.unit, p.generation ORDER BY p.unit, p.generation LIMIT 256
         """;
     public const string OrphanChildNames = """
         SELECT p.unit, p.generation, octet_length(p.unit), SUM(octet_length(p.block)) FROM unit_child_names AS p
-        WHERE (p.unit, p.generation) > (@unit, @generation) AND p.generation < @below AND typeof(p.generation) = @integer
+        WHERE (p.unit, p.generation) > (@unit, @generation) AND p.generation < @below AND typeof(p.generation) = @integer AND octet_length(p.unit) <= @mostId
             AND NOT EXISTS (SELECT 1 FROM units AS u WHERE u.id = p.unit AND u.generation = p.generation)
         GROUP BY p.unit, p.generation ORDER BY p.unit, p.generation LIMIT 256
         """;
     public const string OrphanNames = """
         SELECT p.unit, p.generation, octet_length(p.unit), SUM(octet_length(p.block)) FROM unit_names AS p
-        WHERE (p.unit, p.generation) > (@unit, @generation) AND p.generation < @below AND typeof(p.generation) = @integer
+        WHERE (p.unit, p.generation) > (@unit, @generation) AND p.generation < @below AND typeof(p.generation) = @integer AND octet_length(p.unit) <= @mostId
             AND NOT EXISTS (SELECT 1 FROM units AS u WHERE u.id = p.unit AND u.generation = p.generation)
         GROUP BY p.unit, p.generation ORDER BY p.unit, p.generation LIMIT 256
         """;
     public const string OrphanFilters = """
         SELECT p.unit, p.generation, octet_length(p.unit), SUM(octet_length(p.filter)) FROM filters AS p
-        WHERE (p.unit, p.generation) > (@unit, @generation) AND p.generation < @below AND typeof(p.generation) = @integer
+        WHERE (p.unit, p.generation) > (@unit, @generation) AND p.generation < @below AND typeof(p.generation) = @integer AND octet_length(p.unit) <= @mostId
             AND NOT EXISTS (SELECT 1 FROM units AS u WHERE u.id = p.unit AND u.generation = p.generation)
         GROUP BY p.unit, p.generation ORDER BY p.unit, p.generation LIMIT 256
         """;

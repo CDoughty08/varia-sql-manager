@@ -214,7 +214,9 @@ internal sealed class IndexStore : IDisposable
     private TaskCompletionSource idle = Completed();
     private bool disposed;
     private bool legacyDone;
-    /// <summary>The configuration count of a Clear whose own reopen announces nothing (-1: none). An open for a newer configuration
+    /// <summary>The configuration count of a Clear whose reopen announces nothing (-1: none), from the Clear's end of the epoch to the
+    /// end of its own host call: any file opened under it in that window (a damage replacement or an open already in flight, which the
+    /// Clear's host call then replaces) is quiet too, so nothing is announced into the cleared store. An open for a newer configuration
     /// (a key, a mode, saving turned on again) that came in meanwhile still announces.</summary>
     private long quietOpen = -1;
     private int files;
@@ -264,6 +266,8 @@ internal sealed class IndexStore : IDisposable
     internal Action? Deleting { get; set; }
     /// <summary>A check's hook: called as a Clear's host call is about to begin (after the Clear left the gate).</summary>
     internal Action? Clearing { get; set; }
+    /// <summary>A check's hook: called in a damaged file's host turn after it ended the epoch, just before it replaces the file.</summary>
+    internal Action? Replacing { get; set; }
     /// <summary>A check's hook: called in a configuration's host turn just before its host call, with whether it replaces the store.</summary>
     internal Action<bool>? Applying { get; set; }
     /// <summary>A check's hook: called as a build or lookup begins to wait for the store (<see cref="WaitAsync"/>).</summary>
@@ -519,7 +523,6 @@ internal sealed class IndexStore : IDisposable
             Control(new OpenWork(at.Epoch, Db.Counter.Value));
             DropRemembered(at);
             announce = quietOpen != configs;
-            quietOpen = -1;
         }
         if (announce) Opened?.Invoke();
     }
@@ -546,6 +549,7 @@ internal sealed class IndexStore : IDisposable
                 (files, bytes) = (0, 0);
                 Interlocked.Increment(ref damaged);
             }
+            Replacing?.Invoke();
             Db.Replace(Options(at), IndexDbClose.MoveAside);
         }
         Interlocked.Increment(ref changes);
@@ -1697,10 +1701,11 @@ internal sealed class IndexStore : IDisposable
                     command.Parameters.AddWithValue("@generation", generation);
                     command.Parameters.AddWithValue("@below", work.Below + 1);
                     command.Parameters.AddWithValue("@integer", IndexDbSql.IntegerType);
+                    command.Parameters.AddWithValue("@mostId", (long)IdBytes);
                     using var row = command.ExecuteReader();
                     var rows = new List<(byte[]? Unit, long Generation, long Bytes)>();
-                    // Every row is kept for the keyset; one whose unit is not a blob, or longer than an id, names no unit of this
-                    // store, and is neither loaded nor deleted.
+                    // Every row is kept for the keyset; one whose unit is not a blob names no unit of this store, and is neither
+                    // loaded nor deleted (the query leaves out one longer than an id).
                     while (row.Read()) rows.Add((Blob(row, 0, lengthColumn: 2, IdBytes), row.GetInt64(1), row.IsDBNull(3) ? 0 : Math.Clamp(row.GetInt64(3), 0, MostStoredBytes)));
                     return rows;
                 });
@@ -1712,7 +1717,7 @@ internal sealed class IndexStore : IDisposable
                         if (id is not null) Defer(new Pending(id, g, stored));
                 }
                 if (batch.Count < 256) break;
-                // A unit longer than an id ends the pass (no keyset follows it without loading it): the rest wait for the next open.
+                // A unit that is not a blob ends the pass (no keyset follows it without loading it): the rest wait for the next open.
                 if (batch[^1].Unit is not { } last) break;
                 // The keyset only moves forward: a cursor that would not ends the pass, as startup's does.
                 var step = last.AsSpan().SequenceCompareTo(unit);
@@ -1756,14 +1761,15 @@ internal sealed class IndexStore : IDisposable
         }).GetAwaiter().GetResult();
     }
 
-    /// <summary>explorer.indexStore.clear (Clear Saved Search Indexes): ends the epoch (what is queued and being written stops),
-    /// then deletes the store's file and makes the next one, or, store-less, deletes what the folder holds of the store. What
-    /// an index holds in memory is untouched, and its next build saves again. Refused while another process holds the store (a
-    /// replacement of this backend's own in flight is not that: the Clear follows it in the host turn).</summary>
     /// <summary>Clear's refusal while the lock is held elsewhere: past 15 s that is a hung predecessor or a process outside the
     /// app's single-instance lock (a test, a tool), so it says only that another process holds the store, as the Memory panel does.</summary>
     internal const string HeldElsewhereMessage = "The saved search indexes cannot be cleared now: another process is using them (another Varia, or a tool opened on their folder). Nothing was deleted.";
 
+    /// <summary>explorer.indexStore.clear (Clear Saved Search Indexes): ends the epoch (what is queued and being written stops),
+    /// then deletes the store's file and makes the next one, or, store-less, deletes what the folder holds of the store. What
+    /// an index holds in memory is untouched, and its next build saves again. Refused while another process holds the store (a
+    /// replacement of this backend's own in flight is not that: the Clear follows it in the host turn, and announces nothing into
+    /// the file it makes).</summary>
     public Task<IndexStoreClearResult> ClearAsync()
     {
         Open at;
@@ -1803,9 +1809,10 @@ internal sealed class IndexStore : IDisposable
                         if (at.Mode != IndexStoreMode.Disabled) Db.Configure(at.Folder, Options(at));
                     }
                 }
+                // Still in the host turn, so no damage replacement can open between the Clear's own file and this.
+                lock (gate)
+                    if (quietOpen == mine) quietOpen = -1;
             }
-            lock (gate)
-                if (quietOpen == mine) quietOpen = -1;
             Interlocked.Increment(ref changes);
             return new IndexStoreClearResult(count, total, 0);
         });
@@ -2046,9 +2053,11 @@ internal sealed class IndexStore : IDisposable
     private static byte[]? Blob(SqliteDataReader row, int column) => row.IsDBNull(column) || row.GetFieldType(column) != typeof(byte[]) ? null : (byte[])row.GetValue(column);
 
     /// <summary>A blob column whose bytes (SQLite's <c>octet_length()</c>, selected beside it, which reads no content) are at most
-    /// <paramref name="most"/>: a longer one is damage and is never loaded (the query selects the column itself only within the same
-    /// bound, so SQLite does not read it either), so a damaged or crafted row can't make a read allocate past what a legitimate
-    /// seal holds. Bytes, not <c>length()</c>'s characters, which a text value stops counting at its first NUL.</summary>
+    /// <paramref name="most"/>: a longer one is damage and is never loaded, so a damaged or crafted row can't make a read allocate
+    /// past what a legitimate seal holds. Bytes, not <c>length()</c>'s characters, which a text value stops counting at its first
+    /// NUL. A query selects a value column (a salt, a header, a block) only within the same bound, so SQLite does not read an
+    /// oversized one either; a key column the query compares, groups or joins on (the orphan pass's unit) SQLite reads for that
+    /// anyway, so there the bound is in the WHERE clause and an oversized one never reaches the results.</summary>
     private static byte[]? Blob(SqliteDataReader row, int column, int lengthColumn, long most) =>
         row.IsDBNull(column) || row.IsDBNull(lengthColumn) || row.GetInt64(lengthColumn) > most ? null : Blob(row, column);
 

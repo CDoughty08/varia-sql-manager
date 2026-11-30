@@ -185,8 +185,7 @@ The detail is in object-search.md. These are the facts the lanes depend on.
     to 225 on fake BigQuery projects with every name distinct (about 490 where every table is a date-sharded group, whose
     prefix and shard names are names too), so half of the default 512 MiB limit holds about 1.5M SQL Server objects,
     1.2M BigQuery objects or 0.55M sharded groups (`--index-names-bench`, [object-search.md](object-search.md#index-layout)).
-    A table loaded from a file keeps its entries partitioned but its texts in the file's order until T-1b writes the
-    tier order.
+    A table loaded from the saved index has its texts in tier order too.
 - **"Fully hot" leaves out the listing.** Every saved SQL Server unit has a cold listing, so a unit whose names,
   children and definitions are hot counts as fully hot for Clear, re-announcing and the cold-part tests. Such a unit
   announced to the store again after a Clear is saved without a listing, and the next fingerprint mismatch reads it

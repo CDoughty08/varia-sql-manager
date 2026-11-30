@@ -973,14 +973,15 @@ internal static class IndexDbChecks
                 }
                 using var lockForOpen = new IndexDbLock(folder.Path);
                 lockForOpen.TryAcquire();
-                var before = GC.GetTotalAllocatedBytes(precise: true);
-                var direct = IndexDb.Open(folder.Path, lockForOpen, new IndexCounter(), keyed);
-                var allocated = GC.GetTotalAllocatedBytes(precise: true) - before;
+                // The open runs on this thread: its managed allocations and SQLite's peak are measured, and reading the 64 MiB value
+                // in either takes 64 MiB, so a bound of half that sits far from both it and the open's own few hundred KiB.
+                IndexDbOpenResult direct = null!;
+                var allocated = IndexStoreChecks.Allocated(() => direct = IndexDb.Open(folder.Path, lockForOpen, new IndexCounter(), keyed));
                 direct.Db?.Shutdown();
                 lockForOpen.Release();
                 using var reopened = await Hosted(folder, keyed);
-                check(direct.Problem == IndexDbOpenProblem.Damaged && allocated < 16L * 1024 * 1024 && reopened.Db is { Number: 1 } db && Units(db) == 0 && File.Exists(folder.File(IndexDbFiles.Damaged)),
-                    "a meta row with " + what + " is damage, never loaded: the file is moved aside and the next number opens (" + direct.Problem + ", " + allocated / 1024 + " KiB)");
+                check(direct.Problem == IndexDbOpenProblem.Damaged && allocated.Managed < 32L * 1024 * 1024 && allocated.Native < 32L * 1024 * 1024 && reopened.Db is { Number: 1 } db && Units(db) == 0 && File.Exists(folder.File(IndexDbFiles.Damaged)),
+                    "a meta row with " + what + " is damage, never loaded or read by SQLite: the file is moved aside and the next number opens (" + direct.Problem + ", " + allocated.Managed / 1024 + " KiB managed, " + allocated.Native / 1024 + " KiB in SQLite)");
             }
         // Under no key store, a native library that did not load can't read the file's mode: the file is kept, encrypted or not.
         foreach (var mode in new[] { IndexDb.EncryptedMode, IndexDb.ClearTextMode })

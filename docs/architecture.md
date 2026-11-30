@@ -690,15 +690,21 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   own name and the account's SID or Entra ids, with the connection's database where the catalog is one database's view;
   BigQuery's verified principal alone); a connection without one saves nothing. A read that failed part way, a read its
   builder marks (`SaveWhenHeld`: a BigQuery dataset DDL marked stale while it was being read) and a read the store itself
-  loaded are not saved; a read without children or without definitions is saved as such in its header; DDL that marks a
+  loaded are not saved when held (a loaded read is saved only when announced, below); a read without children or without
+  definitions is saved as such in its header; DDL that marks a
   BigQuery dataset stale replaces its row with a mark and, by the principal's own marks in the store (`IndexStore.MarkStale`,
   `DatabaseIndex.StaleSeen`), keeps every connection of the principal from saving a read begun before it. One thread
   writes, one unit at a time, below normal priority, one queue entry per unit, so a save never delays a build, a search or
   a disconnect (a shared set already saved is marked used by that thread too); a read its index drops, or a shared set its last
   connection releases (`IndexStore.ReleasedResource`), is withdrawn from the queue (`IndexStore.Released`), so the queue never holds memory the index budget has given back; a stop cancels the write, which
   the swap makes all or nothing. When a configuration starts the store saving (the first one, a new key, saving
-  turned on again), `IndexStore.Opened` has `ObjectSearchService.SaveHeld` announce what every index holds, so a read held
-  before main configured the store is not lost until its next build. What a builder will later compare with its source goes in
+  turned on again) or opens a file later (the lock taken after a wait, a damaged file's replacement),
+  `IndexStore.Opened` has `ObjectSearchService.SaveHeld` announce what every index holds, so a read held before main
+  configured the store is not lost until its next build. An announce (`IndexStoreSink.Announced`) also saves a read the
+  store loaded, since the file it came from may be the one just replaced, so the new file gets back what the old one held;
+  it changes nothing else: a read that failed part way or that its builder marks is still not saved, and the coordinator
+  still refuses a read begun before a drop or mark. A Clear announces nothing into the file it makes, nor into any file
+  opened between its end of the epoch and its own replacement. What a builder will later compare with its source goes in
   `DatabaseIndex.Sync` (BigQuery's `BigQuerySync`; SQL Server's `SqlSync`, its fingerprint, empty when none was taken), which a listing
   of saved units reads from the sealed header rows alone. A SQL Server read keeps its fingerprint only when `HoldVerifiedAsync`'s
   post-read check matches: `ObjectSearchSql.Verify` counts with the batch's own `FROM` and `WHERE` (shared helpers, held

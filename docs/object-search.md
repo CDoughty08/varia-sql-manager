@@ -258,8 +258,8 @@ Each unit's table (`ObjectTable`) is laid out by the tiers the saved index will 
   was read in, and an owner is always a Names entry.
 - The texts are in three ranges: those a Names entry or fact names, then those only Children names, then those only
   Definitions names. A text both lower tiers name, and no name does, is held once in each lower range, each slot with its
-  own pool reference and a charged slot of its own (the pool holds the string once). A table loaded from a saved file keeps its entries laid
-  out but its texts in the file's order (`TextsTiered`).
+  own pool reference and a charged slot of its own (the pool holds the string once). A table loaded from the saved index has
+  its texts in their tiers' ranges too, as a fresh read does (`TextsTiered`).
 - **BigQuery's facts** are one 64-byte slot per Names entry (`BigQueryFactSlot`, nothing the collector follows): created,
   rows, bytes and listed (-1 for none), one flags byte (detailed, whole, columns cut, stale, text left out, unconfirmed,
   put back), a details digest, the last detail fetch, and partitioning, clustering and a routine's signature as ids
@@ -393,8 +393,10 @@ index](#reloading-a-sql-server-index)).
   saved before it is deleted (a restart reads that unit from the server again), and a later build saves it once there
   is room. Lowering the limit deletes nothing already saved. A unit whose names alone would take more than half the
   largest **Index memory limit** (`objectExplorer.search.memoryLimitMiB` at 16,384 MiB, so 8 GiB) is never saved.
-- **Files in the folder.** Only `index-<n>.db` with its `-wal` and `-shm`, `store.lock`, and `damaged-index.db` (below)
-  are the store's; each is checked to be a regular file, never a link, before it is opened or deleted, and nothing else
+- **Files in the folder.** Only `index-<n>.db` with its `-wal`, `-shm` and `-journal`, `store.lock`, and
+  `damaged-index.db` (below) with its `-wal`, `-shm` and `-journal` are the store's. The store itself makes one `-journal`:
+  an empty `index-<n+1>.db-journal` when a store file it deletes stays (another program holds it), so the next open starts
+  above it. Each is checked to be a regular file, never a link, before it is opened or deleted, and nothing else
   in the folder is touched, except development builds' files: their `.vidx` units, the `.vidx.<hex>.tmp` files their
   saves wrote first, and the `RF<hex>.TMP` files those saves could leave, each a regular file, are deleted once, when the
   store first opens in a session. The store opens the highest `n`.
