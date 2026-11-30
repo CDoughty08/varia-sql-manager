@@ -358,7 +358,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     }
 
     /// <summary>The service as the backend process runs it. Test hooks, and the budget override VARIA_RESULT_BUDGET_BYTES,
-    /// apply only with VARIA_BACKEND_TEST_HOOKS=1; main passes those variables only to unpackaged smoke runs.</summary>
+    /// and the failing fingerprint VARIA_TEST_FINGERPRINT_FAILS, apply only with VARIA_BACKEND_TEST_HOOKS=1; main passes those
+    /// variables only to unpackaged smoke runs.</summary>
     public static SqlService FromEnvironment(Func<object, bool>? publish)
     {
         var hooks = Environment.GetEnvironmentVariable("VARIA_BACKEND_TEST_HOOKS") == "1";
@@ -366,7 +367,10 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // The user's limit, in MiB, as main read it from the settings when it started this process.
         var limit = ResultStore.LimitFromEnvironment(Environment.GetEnvironmentVariable("VARIA_RESULT_MEMORY_MIB"));
         // The product packs hidden results (ResultPacker), which turns the store's packing on request.
-        return new SqlService(ResultStore.FromSystem(budget, limit), hooks, publish, packHidden: true, bigQuery: BigQueryEnvironment.FromEnvironment());
+        var service = new SqlService(ResultStore.FromSystem(budget, limit), hooks, publish, packHidden: true, bigQuery: BigQueryEnvironment.FromEnvironment());
+        if (ObjectSearchService.TestFingerprint(hooks, Environment.GetEnvironmentVariable(ObjectSearchService.FailingFingerprintVariable)) is { } failing)
+            service.search.ReloadFingerprint = failing;
+        return service;
     }
 
     public IReadOnlyList<string> Methods { get; }
@@ -593,7 +597,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             Runtime = RuntimeInformation.FrameworkDescription,
             Platform = RuntimeInformation.OSDescription,
             SmoVersion = typeof(Server).Assembly.GetName().Version?.ToString(),
-            SqlClientVersion = typeof(SqlConnection).Assembly.GetName().Version?.ToString()
+            SqlClientVersion = typeof(SqlConnection).Assembly.GetName().Version?.ToString(),
+            // From a native call, so the published layout's e_sqlite3 really loaded (the packaged smoke asserts it).
+            SqliteVersion = Varia.Backend.Search.IndexDbNative.Version
         },
         "connections.connect" => Providers.OfOptions(parameters) == Providers.BigQuery
             ? await bigQuery.ConnectAsync(Read<BigQueryConnectOptions>(parameters, json), Token(context), context)
@@ -718,16 +724,15 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     private Task<LanguageHydrateResult> HydrateIndexAsync(LanguageHydrateArgs args, CancellationToken token) =>
         search.HydrateBigQueryAsync(args, bigQuery, token);
 
-    /// <summary>Marks the Search Objects index of a SQL Server connection stale in the database a script began in and the one it
-    /// ended in (a USE between them), when its text may have changed objects (<see cref="TsqlChanges"/>). Free: nothing is read.</summary>
+    /// <summary>Marks the Search Objects index of a SQL Server connection stale where a script may have changed objects
+    /// (<see cref="TsqlChanges.Scan"/>): each database current when it ran DDL, each database a three-part name in DDL or a procedure
+    /// call names, and the server's own objects for server-level and database DDL. Free: nothing is read.</summary>
     internal void MarkSqlIndexStale(string connectionId, string sql, string? started, string? ended) =>
         MarkIndexStale(connectionId, sql, started, ended);
 
     private void MarkIndexStale(string connectionId, string sql, string? started, string? ended)
     {
-        if (!TsqlChanges.MayChangeObjects(sql)) return;
-        if (started is { Length: > 0 }) search.MarkSqlStale(connectionId, started);
-        if (ended is { Length: > 0 } && ended != started) search.MarkSqlStale(connectionId, ended);
+        if (TsqlChanges.Marks(sql, started, ended) is { } marks) search.MarkSqlStaleIn(connectionId, marks.Databases, marks.Everywhere);
     }
 
     /// <summary>explorer.index for SQL Server: BigQuery's refresh options are refused.</summary>
@@ -1251,6 +1256,42 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// catalog (contained-database users), and is cleared with the connection's other pools on disconnect.</summary>
     SqlConnection IExplorerHost.Connection(string connectionId, string? database) => PoolConnection(connectionId, database, ExplorerPool);
     private const string ExplorerPool = " - Object Explorer", ScriptingPool = " - Scripting", SearchPool = " - Object Search";
+    /// <summary>The object index's pooled sessions' lifetime (Load Balance Timeout): a session that comes back to the pool older is
+    /// closed rather than kept.</summary>
+    internal const int SearchPoolLifetimeSeconds = 900;
+
+    /// <summary>Whether <paramref name="pooled"/> is the object index's pool for a connection whose own program name is
+    /// <paramref name="application"/> (that name with the index's suffix, exactly), in <paramref name="database"/> when one is given:
+    /// the pools <see cref="IObjectSearchHost.ClearSearchPools"/> clears, and no other.</summary>
+    internal static bool IsSearchPool(string pooled, string application, string? database)
+    {
+        var builder = new SqlConnectionStringBuilder(pooled);
+        return string.Equals(builder.ApplicationName, Program(application, SearchPool), StringComparison.Ordinal)
+            && (database is null || string.Equals(builder.InitialCatalog, database, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private long searchPoolClears;
+    /// <summary>How many times the index's pools of a connected server were cleared (the live checks read it).</summary>
+    internal long SearchPoolClears => Interlocked.Read(ref searchPoolClears);
+
+    /// <summary>Clears the connection's object index pools: a full build, an explicit refresh, or a fingerprint whose permissions
+    /// changed, then reads on sessions that sign in again, with the login's token as it is now. Busy sessions are discarded when they
+    /// return. With <paramref name="database"/> (Azure SQL Database's pools, one per database) only that database's. SqlClient pools
+    /// by connection string, so another connection of this backend with the same settings (the same login) shares the pool and
+    /// signs in again too.</summary>
+    void IObjectSearchHost.ClearSearchPools(string connectionId, string? database)
+    {
+        if (!pools.TryGetValue(connectionId, out var used) || !connections.TryGetValue(connectionId, out var text)) return;
+        var application = new SqlConnectionStringBuilder(text).ApplicationName;
+        Interlocked.Increment(ref searchPoolClears);
+        foreach (var pooled in used.Keys)
+        {
+            if (!IsSearchPool(pooled, application, database)) continue;
+            using var connection = new SqlConnection(pooled);
+            if (entraPools.TryGetValue(connectionId, out var authentication)) authentication.Configure(connection);
+            SqlConnection.ClearPool(connection);
+        }
+    }
 
     ServerProfile IObjectSearchHost.Profile(string connectionId) => Profile(connectionId);
     /// <summary>The object index's own pool, so its reads never wait behind (or hold) Object Explorer's, under its own program name.</summary>
@@ -1302,6 +1343,10 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         var builder = new SqlConnectionStringBuilder(connectionString) { Pooling = true, CommandTimeout = 30 };
         if (!reconnect) builder.ConnectRetryCount = 0;
         builder.ApplicationName = Program(builder.ApplicationName, suffix);
+        // A pooled session keeps the Windows or Entra groups it signed in with (its roles are read again as it enters another
+        // database, so not on Azure SQL Database, in master or in a contained user's own; grants are read as they are): the index's are closed when they come back to the pool past 15 minutes, so a group change reaches its reads
+        // soon after, or at once on an explicit refresh.
+        if (suffix == SearchPool) builder.LoadBalanceTimeout = SearchPoolLifetimeSeconds;
         // Server scope (no database) keeps the connection's own database, which a contained user signs in to, until an action
         // freed that database (critic A5).
         if ((database ?? ServerScopeDatabase(connectionId)) is { } catalog) builder.InitialCatalog = catalog;
@@ -3749,6 +3794,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// <summary>A stop never cancels a BigQuery job: each running BigQuery request leaves its job before shutdown cancels it.</summary>
     public void BeginShutdown()
     {
+        // First: a restarted backend waits for the saved index's lock, which this lets go of within 1 s (D18).
+        search.Store.BeginShutdown();
         foreach (var query in queries.Values) if (query.Detachable || query.AbandonBigQueryOnShutdown) query.Abandon();
     }
     public void CancelAll()

@@ -16,6 +16,23 @@ export const popoutLimits = {
 } as const
 
 /**
+ * OS query popout windows (Move Editor into New Window): independent top-level same-origin `about:blank` children
+ * hosting a full Dockview editor area. Named `varia-editor-<uuid>` so main tracks their 16-window limit separately from
+ * workspace panel popouts (`varia-popout-<uuid>`).
+ */
+export const editorPopoutWindowName = /^varia-editor-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+export const editorPopoutLimits = {
+  maxWindows: 16,
+  minWidth: 420,
+  minHeight: 280,
+  maxSize: 16_000,
+  grabWidth: 120,
+  grabHeight: 40
+} as const
+/** Matches either a workspace panel popout or an OS query editor popout window name. */
+export const anyPopoutWindowName = (name: string): boolean => popoutWindowName.test(name) || editorPopoutWindowName.test(name)
+
+/**
  * Dialog windows: a dialog shown in an OS window of its own (Tools › Options, Help › About) rather than over the main
  * window. The page opens each as a same-origin `about:blank` child named `varia-dialog-<kind>-<uuid>`, as it opens popouts,
  * and main opens it frameless (macOS: its traffic lights) for the page's themed title bar and keeps it above the main

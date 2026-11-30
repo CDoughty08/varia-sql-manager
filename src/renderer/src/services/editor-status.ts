@@ -40,8 +40,12 @@ const same = (a: EditorStatusSnapshot, b: EditorStatusSnapshot) => a === b || (!
 export class EditorStatusService extends SnapshotStore<EditorStatusSnapshot> implements Disposable {
   private editor?: StatusEditor
   private scheduled = false
+  private cancelFrame?: () => void
   private disposed = false
-  constructor(private readonly frame: (callback: () => void) => void = callback => { requestAnimationFrame(() => callback()) }) { super(null) }
+  constructor(private readonly frame: (callback: () => void) => (() => void) | void = callback => {
+    const id = requestAnimationFrame(() => callback())
+    return () => cancelAnimationFrame(id)
+  }) { super(null) }
 
   bindEditor(instance: StatusEditor): Disposable {
     this.editor = instance
@@ -58,12 +62,14 @@ export class EditorStatusService extends SnapshotStore<EditorStatusSnapshot> imp
   private schedule(): void {
     if (this.scheduled || this.disposed) return
     this.scheduled = true
-    this.frame(() => {
+    const cancel = this.frame(() => {
       this.scheduled = false
+      this.cancelFrame = undefined
       if (this.disposed) return
       const next = this.read()
       if (!same(next, this.getSnapshot())) this.publish(next)
     })
+    if (this.scheduled && typeof cancel === 'function') this.cancelFrame = cancel
   }
   private read(): EditorStatusSnapshot {
     const model = this.editor?.getModel(), position = this.editor?.getPosition()
@@ -76,6 +82,9 @@ export class EditorStatusService extends SnapshotStore<EditorStatusSnapshot> imp
   }
   dispose(): void {
     this.disposed = true
+    this.scheduled = false
+    this.cancelFrame?.()
+    this.cancelFrame = undefined
     this.editor = undefined
     this.clearListeners()
   }

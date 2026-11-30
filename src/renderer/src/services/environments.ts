@@ -1,4 +1,4 @@
-import { connectionKey, type ConnectionEnvironmentInput, type ConnectionLibraryView, type ConnectionProfile } from '../../../shared/connections'
+import { connectionKey, matchingAlias, type ConnectionEnvironmentInput, type ConnectionLibraryView, type ConnectionProfile } from '../../../shared/connections'
 import type { ApiResult, ConnectionOptions, ProviderConnectionOptions } from '../../../shared/contracts'
 import { environmentPreset, environmentSchema } from '../../../shared/environments'
 import type { ConnectionService } from './connections'
@@ -31,12 +31,7 @@ export function entryKey(options: ProviderConnectionOptions): string | undefined
 export function savedEntry(profiles: readonly ConnectionProfile[], keys: ReadonlyMap<string, string | undefined>, options: ConnectionOptions, selectedId?: string): ConnectionProfile | undefined {
   const key = entryKey(options)
   if (key === undefined) return undefined
-  const matches = profiles.filter(profile => keys.get(profile.id) === key)
-  const selected = matches.find(profile => profile.id === selectedId)
-  if (selected) return selected
-  if (matches.length === 1) return matches[0]
-  const presentation = matches.filter(profile => (['displayName', 'color', 'environment'] as const).every(field => (profile.options[field] ?? '') === (options[field] ?? '')))
-  return presentation.length === 1 ? presentation[0] : undefined
+  return matchingAlias(profiles.filter(profile => keys.get(profile.id) === key), options, selectedId)
 }
 
 const notSaved = 'The environment could not be saved with this connection.'

@@ -69,7 +69,7 @@ export function yieldReviewToClose(opened: OpenedConnection, hide: () => void): 
   return opened.association?.yieldTo(() => { opened.association?.abandon(true); hide() }) ?? (() => {})
 }
 export function finishConnectionDetails(connections: ConnectionService, opened: OpenedConnection, choice: 'selected' | 'current' | 'cancel'): LiveConnection | undefined {
-  if (choice === 'cancel') return undefined
+  if (choice === 'cancel' || opened.association?.current() === false) return undefined
   const connection = connections.get(opened.targetId ?? opened.id)
   if (!connection || !connections.isLive(connection.id) || connection.inExplorer === false || connection.id !== opened.id || connection.generation !== opened.generation) return undefined
   if (connections.bindingRevision(connection) !== opened.bindingRevision) return undefined

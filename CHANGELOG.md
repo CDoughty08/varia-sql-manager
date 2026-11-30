@@ -7,7 +7,7 @@
 #### Queries
 
 - **Query several servers at once:** Select several SQL Server instances or BigQuery projects in Object Explorer with Ctrl+click (⌘+click on macOS) or Space to open one query on all of them, and set each one's database in Query Targets. Run it as a Coordinated Transaction, which commits on every server or rolls back on all of them without MSDTC, or Fire and Forget, in parallel or one server after another. A Summary and a Combined grid bring the results together, ready to sort, filter, pivot and compare. Help › Getting Started has a new guide, "Run queries across multiple servers" ([Multi-server and Cross-Engine queries](docs/multi-server-query.md)).
-- **Cross-engine SELECTs:** New Cross-Engine SELECT… edits Transact-SQL and GoogleSQL side by side and combines their results. It only ever reads: Varia checks that every statement is a SELECT as you type, again before running, and on BigQuery with a free dry run.
+- **Cross-engine SELECTs:** New Cross-Engine SELECT… edits Transact-SQL and GoogleSQL side by side and combines their results. It only ever reads: Varia checks that every statement is a SELECT as you type, again before running, and on BigQuery with a free dry run. Leading `DECLARE` variable statements are allowed before the query in either pane.
 - **Plan menu and an Execute button that becomes Cancel:** The query bar's Plan ▾ menu holds Include Actual Plan, Include Live Plan and Display Estimated Plan, and its label shows which are on. Beside Execute, a pill shows what will run (All, Line N or Lines N–M), and while the query runs Execute becomes Cancel with the elapsed time. The classic toolbar keeps its separate buttons.
 - **Drag a server onto a query:** Drag a server or database from Object Explorer onto a query's tab or editor to move the query there, as Change Connection does. Hold Ctrl (⌥ on macOS) over the editor to insert its name instead, or drop it on a tab strip's empty space to open a new query on it.
 
@@ -16,12 +16,13 @@
 - **SQL Server IntelliSense built in, now with Microsoft Entra ID:** Completion, hover and live error checking now run inside Varia from the Search Objects index, answer in about a millisecond, and work with SQL logins, Windows authentication and Microsoft Entra ID; syntax errors show even in disconnected tabs. Completion knows a script's temp tables, table variables, CTEs and aliases, suggests JOIN … ON conditions from foreign keys, finds tables in other schemas and databases as you type after FROM, and completes data types, date parts and @@ globals. Error checking flags unknown tables, columns and aliases, ambiguous columns and duplicate aliases, follows the database's collation, and stays quiet where the index cannot be sure. Microsoft SQL Tools Service is no longer included, so the download is about 60–100 MB smaller.
 - **Schema previews and an IntelliSense status popover:** Moving through suggestions shows each object's columns, keys, indexes and foreign keys (for BigQuery, its rows, size, partitioning and top columns), read from the index without querying the server. The status bar's IntelliSense item opens a popover with the index's coverage and memory, Refresh Cache (Ctrl+Shift+R) and Settings.
 - **Cleaner suggestion lists:** Suggestions no longer include words from the document and show each item's kind and type on the right. Enter inserts a new line while Tab or a click accepts a suggestion, so a short alias such as `t` typed after a table name is no longer replaced by `TABLE`.
-- **Search Objects indexes survive a restart:** Each database's and BigQuery dataset's index is saved to your profile, compressed and encrypted with a key held by the operating system's key store. When you connect, an unchanged database or dataset is searchable at once and only changed objects are read again. While you are connected, DDL you run and periodic checks keep the index current, Object Explorer's Refresh checks it, and the index line says how fresh it is ("saved 2 h ago · checked just now"). Save index between sessions, Saved index disk limit (2,048 MiB by default) and the palette's Clear Saved Search Indexes control what is kept; on Linux without a keyring nothing is saved unless you allow it unencrypted.
+- **Search Objects indexes survive a restart:** Each database's and BigQuery dataset's index is saved to your profile, compressed and encrypted with a key held by the operating system's key store. When you connect, an unchanged database or dataset is searchable at once and only changed objects are read again. The saved copy is reused only when it still matches what the server shows you, permissions included. While you are connected, DDL you run (in any database, or on the server) and periodic checks keep the index current, Object Explorer's Refresh checks it, and the index line says how fresh it is ("saved 2 h ago · checked just now"). Save index between sessions, Saved index disk limit (2,048 MiB by default) and the palette's Clear Saved Search Indexes control what is kept, and a save that would pass the limit keeps that index in memory only. On Linux without a keyring nothing is saved unless you allow it unencrypted.
 - **An index memory limit you can set:** Index memory limit (Options › SQL Server Object Explorer › Commands, 512 MiB by default) sets the memory all Search Objects indexes share. A large BigQuery index now always leaves room for SQL Server's definitions, and when definitions are left out, the index line says how many and what to do.
 - **Search Indexer in Nerd metrics:** The Memory panel's Nerd metrics show what the Search Objects index holds, where its memory goes, what was left out, and how long the last build and search took.
 
 #### Workbench
 
+- **Queries in their own windows:** Move Editor into New Window, or dragging a tab past the window's edge, moves a query, a multi-server or cross-engine query, or an XML, JSON or plan value into an operating-system window of its own (up to 16). Each window has its own editor groups, splits and tab shelves; tabs dock between windows with the docking compass or move back to the main window, and hot exit and Reload Window bring the windows back where they were, docking them into the main window when their display is gone ([Popout windows](docs/popout-windows.md)).
 - **Polished Options:** Search finds settings across every page, with highlighted matches and a breadcrumb to each page, and Modified lists the edits not saved yet, each with Revert. Environment › General picks Dark, Light or Follow System and a palette with a live preview. Apply saves without closing, Reset Page restores the current page, and on/off settings are switches.
 - **Release results from the Memory popover:** The status bar's Memory item shows the total in MB. In its popover, Biggest results has × to release one result set and Close all to release every result that is not running, without closing any tabs.
 - **Release notes grouped by area:** Help › Release Notes can group a release's changes under areas such as Google BigQuery or SQL Server Agent, and a release can list as many changes as it needs. Earlier releases read as before.
@@ -88,7 +89,7 @@
 - **Object Explorer server bands:** Connected servers show as two-line bands, with the name and environment above and the host, version, login and live status below, also while pinned at the top when scrolling. Connection colors are a soft wash instead of a thick stripe, the header stays on one row with a ⋯ menu, and nested rows have indent guides.
 - **A calmer Results toolbar:** White space and Sort text by are compact menus that show a chip only when not at their default. In Results as Tabs, a lone table moves its row count and Save Results As onto the result tab strip, and numeric columns are right-aligned.
 - **A calmer look:** Resting outlines are softer, scroll bars are thin and themed, and selects, fields, buttons and splitters behave the same across query bars, Connect, Options, inspectors and execution plans (splitters take Shift+Arrow and reset on double-click). The status bar groups its items and shows one connection label instead of Ready and Connected, and narrow Object Explorer and Results panes wrap their tools onto a second row.
-- **Shift+click no longer floats a query tab:** Shift+click on a query tab, or on a tab strip's empty space, now just selects the tab; use Float on the tab's menu to float one.
+- **Floating groups are replaced by windows:** Query editors and panels no longer float inside the main window; split them into editor groups, or move them into a window of their own. Saved layouts and sessions with floating groups open with those groups docked, nothing lost.
 - **Animations play unless you ask Varia to follow the system:** Menus, dialogs, hover fills and spinners now animate even when the operating system asks for reduced motion. Turn on Tools › Options › Environment › General › Reduce motion when the system asks to follow it again.
 - **The window reopens where you left it:** The main window opens at the position and size it was closed at, maximized if it was, or on the nearest display when that place is no longer on a screen. On Linux under Wayland, only the size and maximized state come back.
 
@@ -96,6 +97,7 @@
 
 - **Expanding shows the children:** Expanding a node scrolls to show as many of its children as fit, without scrolling the node out of view.
 - **Auto-expand single children:** Expanding a node whose only child can expand keeps going down to the first node with more than one child, never into a System folder. Turn it off with Tools › Options › Environment › Object Explorer › Auto-expand single children.
+- **Reconnect without the dialog:** Reconnect on a disconnected server signs in again directly when it can use the same account, and opens Connect with the server filled in only when you need to enter credentials.
 - **Ctrl+F in Object Explorer:** With focus in Object Explorer, Ctrl+F (Cmd+F on macOS) jumps to its search box. In the query editor Ctrl+F is still Find.
 
 #### Results and memory
@@ -114,11 +116,12 @@
 
 #### Search Objects
 
-- **Search Objects holds more:** Definitions of 512 characters or more are kept compressed at about a seventh of their size, so far more of a large server's definitions fit, and the index now keeps column and parameter types and keys for IntelliSense. Statistics SQL Server creates by itself (`_WA_Sys_...`) are no longer indexed.
+- **Search Objects holds more:** Definitions of 512 characters or more are kept compressed at about a seventh of their size, so far more of a large server's definitions fit, BigQuery objects' facts take a fixed 64 bytes each, and the index now keeps column and parameter types and keys for IntelliSense. Statistics SQL Server creates by itself (`_WA_Sys_...`) are no longer indexed.
 
 #### Other
 
 - **New profile file names, and 0.9.0 still opens its own:** Saved connections, remembered passwords, the reopened session and AutoRecover copies now live in new files, ready for other database engines. The first start copies 0.9.0's files without changing them, so going back to 0.9.0 opens your connections and tabs as they were when you upgraded.
+- **Monaco 0.58:** The query and step editors run on Monaco 0.58.0.
 - **Lighter Activity Monitor refreshes:** Recent Expensive Queries allocates less memory each time it refreshes.
 
 ### Fixes
@@ -179,8 +182,11 @@
 
 #### Workbench
 
-- **Shift+click works inside a floated document:** Shift+click in a floating query's text, or in a floated grid or plan, extends the selection again instead of moving the window; the float still moves by its title bar.
 - **AppImage updates keep the working version:** If an updated AppImage cannot start, or stops within 30 seconds, Restart to Update puts the previous AppImage back.
+
+### Things to know
+
+- **Saved search indexes on older Linux:** Saving Search Objects indexes needs glibc 2.34 or later. On older systems, such as RHEL and AlmaLinux 8, indexes are not saved between sessions, and the Memory panel says why.
 
 ## [0.9.1] - 2026-11-16
 

@@ -7,17 +7,15 @@ where it was, or where it is dropped. Closing a popout docks its panels back; cl
 every popout.
 
 Panels that can pop out: Object Explorer, Results, Messages, Execution plan and Client Statistics (`popoutPaneIds` in `src/shared/layouts.ts`).
-The query editor cannot (see *Limits*).
+Text editor tabs (SQL queries, Multi-Server and Cross-Engine SELECT tabs, and XML/JSON/plan value tabs) can also pop out into full-Dockview **OS query popout windows** (see [OS query popout windows](#os-query-popout-windows) and [Editor groups](editor-groups.md)).
 
 ## Trust model
 
-Main denies every `window.open` and navigation except exactly two kinds of child window: popouts, and the dialog windows
+Main denies every `window.open` and navigation except exactly three kinds of child window: workspace panel popouts, OS query editor popouts, and the dialog windows
 described under [Dialog windows](#dialog-windows), which follow the same rules with their own name and window options.
 
 - **Only the trusted page's popouts.** `setWindowOpenHandler` on the main window answers `allow` only for `about:blank`,
-  disposition `new-window`, a frame name `varia-popout-<uuid>` and features exactly `left=…,top=…,width=…,height=…` within
-  `popoutLimits` (`src/shared/popouts.ts`), at most 16 windows (counting those allowed but not yet created), on a display's work area (`popoutRequest`, `onDisplay` in
-  `src/main/popout-windows.ts`). Everything else is denied.
+  disposition `new-window`, a frame name `varia-popout-<uuid>` (workspace panels, up to 16 within `popoutLimits`) or `varia-editor-<uuid>` (OS query editor windows, up to 16 tracked independently within `editorPopoutLimits`, minimum `420 × 280` DIPs, in `src/shared/popouts.ts`), and features exactly `left=…,top=…,width=…,height=…` on a display's work area (`popoutRequest`, `editorPopoutRequest`, `onDisplay` in `src/main/popout-windows.ts`). Everything else is denied.
 - **Explicit preferences, not inherited ones.** The child gets `preload: undefined`, `contextIsolation: true`,
   `nodeIntegration: false`, `sandbox: true`, `webviewTag: false` and no `additionalArguments` (no test seams).
 - **Same origin, same process, same CSP.** An `about:blank` child of the page is the page's origin (`app://varia` in a
@@ -53,15 +51,25 @@ Each window is a full citizen (`core/windows.ts`, `workbench.attachWindow`):
   is minimized or hidden (`onMainWindowHidden`): its live views pause, and Object Explorer's status views keep sampling
   only while Object Explorer is in a popout (`LiveOwner.popout`).
 - When Chromium zooms a window, main applies that zoom to every window. Wheel zoom over the query editor changes the editor font size.
-- `raisePopout(name)` (`varia:popout-raise`, trusted IPC; the name must match `varia-popout-<uuid>`) brings that popout to
+- `raisePopout(name)` (`varia:popout-raise`, trusted IPC; the name must match `anyPopoutWindowName`, i.e. `varia-popout-<uuid>` or `varia-editor-<uuid>`) brings that popout to
   the top, restored if minimized, without activating it (`moveTop`, `showInactive`). Where `showInactive` leaves it
   minimized (macOS, some Linux window managers), main restores it and returns focus to the main window, again if the
   popout takes focus within 2 s (`restoreFocusMs`), since macOS activates it only after its animation. Search Objects'
   Reveal uses it so a popped-out Object Explorer comes forward while focus stays in the hits (`window.focus()` would take
   focus).
-- A dialog over the main window opened from a popout brings the main window to the front (`watchModals`); closing it
+- `closePopout(name)` (`varia:popout-close`, trusted IPC; `anyPopoutWindowName`, refusing dialogs) programmatically closes a tracked panel or editor popout even while main's `holdClose` is holding OS-initiated popout closes during a pending quit or Windows `query-session-end`, preventing blank zombie windows when a user closes a popout tab while a close prompt is open.
+- `windowRects()` (`varia:window-rects`, trusted IPC) returns read-only visible window geometry (`contentBounds`, `bounds`, `zoomFactor`) in top-to-bottom MRU z-order (plus cursor position and mixed-DPI/Wayland flags) for cross-window editor tab drag-and-drop.
+- A dialog over the main window opened from a popout brings the main window to the front (`watchModals` in `App.tsx`, active for both panel and query popouts); closing it
   gives focus back to the popout element that had it, bringing the popout forward (`focusToReturn`, `returnFocusTo`).
   Dialog windows (below) open in a window of their own instead.
+
+## OS query popout windows
+
+Text editor documents (SQL queries, Multi-Server and Cross-Engine SELECT tabs, and XML/JSON/plan value tabs) can move into independent top-level OS windows (`varia-editor-<uuid>`, no `setParentWindow` so they maximize, tile and Alt+Tab independently across monitors).
+
+- **Full Dockview editor host.** `EditorAreaController` (`src/renderer/src/editor-groups/EditorArea.tsx`) renders a `<QueryPopoutWindow>` portal hosting a full `<EditorAreaPane>` (Dockview splits, sashes, `TabShelves`, per-query `QueryBar`, Cross-Engine Dual-Dialect Split, and a local window status bar). Monaco 0.58's multi-window `registerMonacoWindow()` and build-time multi-window DOM patches for Monaco 0.58 and Dockview 8.9.0 (`patchedMonacoMultiWindow`, `patchedDockviewMultiWindow` in `electron.vite.config.ts`) keep focus, mouse coordinates, `find-widget`, hover/suggest popups, Go To Line (`Ctrl+G`), and keyboard chords working in every child window.
+- **Cross-window dragging and tear-off.** Dragging a text tab (or whole editor group) past a window edge tears it off into a new OS query window; dragging over another Varia window lights up its live 9-cell docking compass (`DockingGuides`) using `varia:window-rects` MRU hit-testing and drops directly into any split position or empty main editor area. On Linux Wayland (where window screen positions are unavailable), the popout header provides an HTML5 drag handle (`application/x-varia-document`) to dock back into the main window or another popout.
+- **Closing and persistence.** Closing an OS query popout window via `×` / `Alt+F4` docks all of its tabs back into the main window without prompting; closing an individual dirty tab (`×` / `Ctrl+W`) prompts as usual. Hot Exit and `View › Reload Window` persist each OS query window's full Dockview split tree, `tabRows`, active group, and zoom-independent screen DIP bounds in `session.json` (`EditorGroupsLayout.windows`), docking tabs back into the main window automatically if a saved display is disconnected (`onDisplay`).
 
 ## Dialog windows
 
@@ -71,7 +79,7 @@ can move off the main window, onto another display.
 - **Same trust model.** Each is a same-origin `about:blank` child named `varia-dialog-<kind>-<uuid>`, where the kind is
   `connect`, `options` or `about` (`dialogWindowKinds` in `src/shared/popouts.ts`), with exact bounds at least the kind's minimum
   size on a display (`dialogRequest`). It gets the popouts' explicit preferences (no preload, sandboxed, isolated, no
-  Node, no test arguments), denies popups and navigation, has no IPC of its own and closes with the page. At most four
+  Node, no test arguments), denies popups and navigation, has no IPC of its own and closes with the page. At most six
   are open at once (two of a kind while one closes), and they do not count against the popout limit.
 - **Themed, like the main window.** The page draws the title bar (`DialogHeading`) in the theme's colours, dragged to
   move the window. On Windows and Linux the window is frameless and the title bar has its own close button; macOS keeps
@@ -144,11 +152,9 @@ is quarantined and the default place used; a file that cannot be read is never o
 
 ## Limits
 
-- **The query editor stays in the main window.** Monaco binds its DOM, focus, clipboard, IME, accessibility and worker
-  plumbing to the window it was created in; moving its element to another document breaks input and measuring. Single
-  documents likewise split and float within the editor area (docs/editor-groups.md) but do not pop out.
-- Toasts, and dialogs other than Options and About, render in the main window (such a dialog brings it to the front).
+- **Custom documents stay in the main window.** Table Designer, Database/Table/BigQuery/SSIS Properties, Activity Monitor, SQL Server Agent documents, Object Search, Help, and Release Notes remain docked in the main window's editor area; only text documents (SQL queries, Multi-Server and Cross-Engine tabs, and XML/JSON/plan values) pop out into OS query windows (up to 16 OS query windows and 64 total editor groups across all windows).
+- Toasts, and dialogs other than Connect, Options and About, render in the main window (such a dialog brings it to the front).
 - Live charts draw on the main window's animation frames.
 - Object Explorer's status views in a minimized popout keep sampling: only the main window's minimizing is reported.
 - F10 and Alt in a popout go to the system (no menu bar there); the menu bar's access keys work only in the main window.
-- **Reset Window Layout** leaves popped-out panels where they are.
+- **Reset Window Layout** leaves popped-out panels and OS query windows where they are.

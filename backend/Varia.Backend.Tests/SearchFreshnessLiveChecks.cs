@@ -61,7 +61,25 @@ internal static class SearchFreshnessLiveChecks
             await Check(database);
             check(outcomes.GetValueOrDefault(database) == "kept", "Refresh's check of an unchanged database keeps its read (" + outcomes.GetValueOrDefault(database) + ")");
 
-            service.Search.ReloadFingerprint = _ => "SELECT 1/0;";
+            // A selective re-read carries its check's number, taken before its fingerprint and listing: a drop recorded after the
+            // listing (another connection of the principal saw the database go, D17) is newer, so the re-read's save never
+            // brings the database back to the saved index.
+            var scope = service.Search.Held(connectionId).Sink?.Scope;
+            check(scope is not null && service.Search.Store.Find(scope, IndexUnitKind.Database, database) is not null, "the freshness checks' database is saved before the drop");
+            await Run("CREATE TABLE dbo." + marker + "_raced (id int);", "create a table");
+            service.Search.AfterListing = name =>
+            {
+                if (name == database) service.Search.Store.Drop(scope!, IndexUnitKind.Database, database, null);
+                return Task.CompletedTask;
+            };
+            try { await Check(); }
+            finally { service.Search.AfterListing = null; }
+            await service.Search.Store.Idle();
+            check(outcomes.GetValueOrDefault(database) == "reread" && Names(marker + "_raced").Count == 1 && service.Search.Store.Find(scope!, IndexUnitKind.Database, database) is null,
+                "a check's selective re-read never saves over a drop recorded after its listing: it carries the number it took before its fingerprint ("
+                + outcomes.GetValueOrDefault(database) + ")");
+
+            service.Search.ReloadFingerprint = (_, _) => "SELECT 1/0;";
             try
             {
                 await Run("CREATE TABLE dbo." + marker + "_late (id int);", "create a table");
@@ -72,6 +90,35 @@ internal static class SearchFreshnessLiveChecks
             finally { service.Search.ReloadFingerprint = ObjectSearchSql.Fingerprint; }
             await Check();
             check(outcomes.GetValueOrDefault(database) == "reread" && Names(marker + "_late").Count == 1, "the check after it reads the change (" + outcomes.GetValueOrDefault(database) + ")");
+
+            // K20: a listing that drops a rebuild's predecessor the moment it is pinned (the database's read, at a check, at the
+            // re-read it asks and at a full build's read) leaves its share held back for the rebuild: nothing is forced past the
+            // limit, every pin is given back, and the read that follows holds the change.
+            var index = service.Search.Held(connectionId);
+            var pinnedReads = new List<DatabaseIndex>();
+            // The server's own objects and Agent's are pinned the same way by a full build's reads of them.
+            var (server, agent) = (index.Server, index.Agent);
+            var others = new List<DatabaseIndex>();
+            index.Pinned = read =>
+            {
+                if (read is not null && (ReferenceEquals(read, server) || ReferenceEquals(read, agent))) others.Add(read);
+                if (read is null || read.Key != database || ReferenceEquals(read, agent)) return;
+                pinnedReads.Add(read);
+                index.KeepWhere(other => !ReferenceEquals(other, read), gone: false);
+            };
+            var forcedBefore = service.Search.Budget.CreditForced;
+            try
+            {
+                await Run("CREATE TABLE dbo." + marker + "_pinned (id int);", "create a table");
+                await Check();
+                await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString()), CancellationToken.None);
+            }
+            finally { index.Pinned = null; }
+            check(pinnedReads.Count >= 2 && pinnedReads.All(read => read.Pins == 0) && service.Search.Budget.CreditForced == forcedBefore && Names(marker + "_pinned").Count == 1,
+                "a check and a full build whose database read a listing dropped as it was pinned force nothing, give every pin back, and hold the change ("
+                + pinnedReads.Count + " pinned, " + (service.Search.Budget.CreditForced - forcedBefore) + " bytes forced)");
+            check(server is not null && others.Any(read => ReferenceEquals(read, server)) && (agent is null || others.Any(read => ReferenceEquals(read, agent))) && others.All(read => read.Pins == 0),
+                "a full build pins the server's own objects and Agent's it reads again, and gives each pin back (agent " + (agent is null ? "not held" : "held") + ")");
 
             // DDL still open in another session: the check's fingerprint waits on it, gives up within its budget, and keeps the read and
             // the mark (as a deployment's open transaction would).
@@ -100,7 +147,8 @@ internal static class SearchFreshnessLiveChecks
             // A database created from a query tab: its mark is master's, and the check lists the new database and reads it whole.
             var created = database + "_new";
             var made2 = await sql("CREATE DATABASE " + Bracket(created) + ";", "master");
-            check(made2.Error is null, "the freshness checks create a second database: " + made2.Error);
+            check(made2.Error is null && service.Search.SqlStaleOf(connectionId).Contains(ObjectSearchService.ServerScope),
+                "the freshness checks create a second database, which marks the server's own objects so the check lists again: " + made2.Error);
             try
             {
                 await sql("CREATE TABLE dbo." + marker + "_elsewhere (id int);", created);
@@ -108,12 +156,53 @@ internal static class SearchFreshnessLiveChecks
                 var answered = await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString(), Stale: true), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(90));
                 check(answered.Status is { Checking: null, State: "ready" } && service.Search.Search(new(connectionId, Guid.NewGuid().ToString(), marker + "_elsewhere", In: "names", Database: created), CancellationToken.None).Hits.Count == 1,
                     "a check after a database is created reads the new one whole and answers (" + watch.ElapsedMilliseconds + " ms, " + answered.Status.State + ")");
+
+                // DDL in another database from this tab: by a three-part name, and after an intermediate USE spelled in another case.
+                int Found(string text) => service.Search.Search(new(connectionId, Guid.NewGuid().ToString(), text, In: "names", Database: created), CancellationToken.None).Hits.Count;
+                var cross = await sql("CREATE TABLE " + Bracket(created) + ".dbo." + marker + "_cross (id int);", database);
+                check(cross.Error is null && service.Search.SqlStaleOf(connectionId).Contains(created), "DDL that names another database by three parts marks it: " + cross.Error);
+                await Check();
+                check(Found(marker + "_cross") == 1 && !service.Search.SqlStaleOf(connectionId).Contains(database), "the next check reads the other database's new table, and spends the start database's mark");
+                // Spelled in another case only where the server's names compare without case (its collation), as most do.
+                var collation = await sql("SELECT CONVERT(nvarchar(128), SERVERPROPERTY('Collation'));", "master");
+                check(collation.Error is null && collation.Sets is [[[string, ..], ..], ..], "the freshness checks read the server's collation: " + collation.Error);
+                var insensitive = collation.Sets is [[[string name, ..], ..], ..] && name.Contains("_CI", StringComparison.OrdinalIgnoreCase);
+                var spelled = insensitive ? created.ToUpperInvariant() : created;
+                check(!insensitive || spelled != created, "the scratch name has letters a case change alters");
+                var used = await sql("USE " + Bracket(spelled) + "; CREATE TABLE dbo." + marker + "_used (id int); USE " + Bracket(database) + ";", database);
+                var stale = service.Search.SqlStaleOf(connectionId);
+                check(used.Error is null && stale.Contains(created) && !stale.Contains(database),
+                    "DDL after an intermediate USE marks that database by its listed name, matched without case, and not the one the script began and ended in: " + used.Error);
+                await Check();
+                check(Found(marker + "_used") == 1, "the next check reads the table created after the USE");
+                await Check(insensitive ? database.ToUpperInvariant() : database);
+                check(outcomes.GetValueOrDefault(database) == "kept", "Refresh of a database spelled in another case checks the listed database (" + outcomes.GetValueOrDefault(database) + ")");
+
+                // A RESTORE whose database is a variable (not run here): which database it changed is not in the text, so all are marked.
+                var restore = await sql("DECLARE @d sysname = N'" + created.Replace("'", "''") + "'; IF 1 = 0 RESTORE DATABASE @d FROM DISK = N'nul';", database);
+                var everywhere = service.Search.SqlStaleOf(connectionId);
+                check(restore.Error is null && everywhere.Contains(database) && everywhere.Contains(created) && everywhere.Contains(ObjectSearchService.ServerScope),
+                    "RESTORE DATABASE @name from a query tab marks every database and the server's own objects: " + restore.Error);
+                await Check();
             }
             finally
             {
                 SqlConnection.ClearAllPools();
                 await sql("IF DB_ID(N'" + created.Replace("'", "''") + "') IS NOT NULL BEGIN ALTER DATABASE " + Bracket(created) + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE " + Bracket(created) + "; END", "master");
             }
+
+            // K17's capture hook (VARIA_TEST_FINGERPRINT_FAILS, which the explorer smoke's live slice sets): a build whose every fingerprint fails
+            // holds each database it reads as not verified, and the status counts them all; with the fingerprint back, the next
+            // build verifies them again.
+            service.Search.ReloadFingerprint = ObjectSearchService.TestFingerprint(hooks: true, "1") ?? ObjectSearchSql.Fingerprint;
+            var failing = await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString()), CancellationToken.None);
+            check(ObjectSearchService.TestFingerprint(hooks: true, "1") is not null && failing.Status is { State: "ready", Unverified: { } unverified, Indexed: > 0 } && unverified == failing.Status.Indexed
+                && service.Search.IndexOf(connectionId)?.Get(database) is { Sync.IsEmpty: true },
+                "the capture hook's failing fingerprint leaves every database a build reads not verified (" + failing.Status.Unverified + " of " + failing.Status.Indexed + ")");
+            service.Search.ReloadFingerprint = ObjectSearchSql.Fingerprint;
+            // Only this suite's database is asked of: DDL other sessions run elsewhere on the server meanwhile leaves theirs unverified.
+            await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString()), CancellationToken.None);
+            check(service.Search.IndexOf(connectionId)?.Get(database) is { Sync.IsEmpty: false }, "with the fingerprint back, the next build verifies the database again");
         }
         finally
         {

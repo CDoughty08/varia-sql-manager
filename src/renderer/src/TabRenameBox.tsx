@@ -1,5 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent } from 'react'
 import { tabNameChars } from '../../shared/files/session'
+import { focusWindowOf } from './core/focus'
 import type { TabRenameService } from './services/tab-rename'
 
 /**
@@ -8,11 +9,12 @@ import type { TabRenameService } from './services/tab-rename'
  */
 export default function TabRenameBox({ tabId, name, service }: { readonly tabId: string; readonly name: string; readonly service: TabRenameService }) {
   const input = useRef<HTMLInputElement>(null)
-  useEffect(() => { input.current?.focus(); input.current?.select() }, [])
+  useEffect(() => { focusWindowOf(input.current); input.current?.focus(); input.current?.select() }, [])
   // The tab is Dockview's tab element in the document's editor group.
   const refocus = (source: HTMLInputElement) => {
     const owner = source.ownerDocument
-    requestAnimationFrame(() => {
+    const view = owner.defaultView?.requestAnimationFrame ? owner.defaultView : window
+    view.requestAnimationFrame(() => {
       const tab = owner.querySelector<HTMLElement>(`.dv-tab[data-tab-panel-id="${CSS.escape(tabId)}"]`), active = owner.activeElement
       // The inline box unmounts onto body. A tab, menu or another rename focused meanwhile owns the keyboard now.
       if (active !== source && active !== owner.body && active !== tab) return

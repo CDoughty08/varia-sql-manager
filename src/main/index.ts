@@ -60,7 +60,7 @@ import { sessionLimits, type ReloadPins, type RestoredDocument, type RestoredSes
 import { remapEditorGroups } from '../shared/editor-groups'
 import { lossDetails } from '../shared/files/recovery'
 import { commandTitle } from '../shared/settings/catalog'
-import { popoutWindowName } from '../shared/popouts'
+import { anyPopoutWindowName, dialogWindowKind } from '../shared/popouts'
 import { windowControls } from '../shared/theme/metrics'
 import { AppearanceService, windowChromeFor } from './appearance'
 import { applicationMenuTemplate, dispatchApplicationCommand, type ApplicationMenuActions } from './application-menu'
@@ -182,6 +182,10 @@ const reloadRequest = z.object({
   role: z.literal('reload'), session: sessionWriteSchema,
   recoveryIds: z.array(recoveryTakeSchema.shape.id.nullable()).max(sessionLimits.documents)
 }).strict().refine(value => value.recoveryIds.length === value.session.documents.length)
+const targetedRoleRequest = z.object({
+  role: rendererRoleSchema,
+  targetWindow: z.string().refine(name => name === 'main' || anyPopoutWindowName(name) || !!dialogWindowKind(name), 'Invalid target window name.')
+}).strict()
 let closeApproved = false
 // Main asked the page to close (a quit or the window's close button) and the page has not said that its close ended
 // without closing. A page that reloads or crashes first cannot finish it, so it goes to the next page.
@@ -196,6 +200,7 @@ let windowActive = true
 // The user's last click or key press in the window: the page may run Paste only just after one.
 let userActivation = new UserActivation()
 let mainFocusSeq = 0
+let mainZSeq = 0
 // The page's popped-out panels, each in its own window (popout-windows.ts). While one is open, the main page keeps its
 // timers and frames running when its own window is minimized or hidden: the popouts' content runs in it.
 const popouts = new PopoutWindows<BrowserWindow>({
@@ -204,15 +209,22 @@ const popouts = new PopoutWindows<BrowserWindow>({
   zoomLevel: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.getZoomLevel() : 0,
   setZoomLevel: level => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setZoomLevel(level) },
   changed: open => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setBackgroundThrottling(open === 0 && process.env.VARIA_SMOKE_TEST !== '1') },
-  parent: () => mainWindow ?? undefined
+  parent: () => mainWindow ?? undefined,
+  holdClose: () => closePending && !closeApproved && !!mainWindow && !mainWindow.isDestroyed() && rendererCanConfirm(mainWindow)
 })
-/** The window the user is working in: a focused popout, else a popout with newer input than main, else the main window. */
+/** The window the user is working in: a popout or main with newer trusted input (e.g. background right-click on macOS), else the focused window. */
 function activeWindow(): { window: BrowserWindow; activation: UserActivation } | undefined {
+  const main = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined
   const focused = popouts.focused()
-  if (focused) return focused
   const recent = popouts.recent()
-  if (recent && (!mainWindow || (recent.activation.sequence > userActivation.sequence && recent.activation.sequence > mainFocusSeq))) return recent
-  return mainWindow ? { window: mainWindow, activation: userActivation } : undefined
+  if (focused) {
+    const focusedSeq = Math.max(focused.focusSeq, focused.activation.sequence)
+    if (recent && recent.window !== focused.window && recent.activation.sequence > focusedSeq && (!main || !userActivation.recent() || recent.activation.sequence > userActivation.sequence)) return recent
+    if (main && userActivation.recent() && userActivation.sequence > focusedSeq) return { window: main, activation: userActivation }
+    return focused
+  }
+  if (recent && (!main || (recent.activation.sequence > userActivation.sequence && recent.activation.sequence > mainFocusSeq))) return recent
+  return main ? { window: main, activation: userActivation } : undefined
 }
 let layouts: LayoutStore
 let appearance: AppearanceService
@@ -372,7 +384,7 @@ let rendererUnresponsive = false
 // comes from the focused window. Hidden smoke windows are never focused, so their menus need a click or key: no bypass.
 const menuStyle = menuStyleFor(process.platform, process.env)
 const contextMenus = new ContextMenuPopups<BrowserWindow>({
-  style: menuStyle, platform: process.platform, userCanAct: () => !!mainWindow?.isFocused() || userActivation.recent() || !!popouts.focused() || !!popouts.recent(), build: template => Menu.buildFromTemplate(template),
+  style: menuStyle, platform: process.platform, userCanAct: () => (!!mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) || userActivation.recent() || !!popouts.focused() || !!popouts.recent(), build: template => Menu.buildFromTemplate(template),
   title: (id, title) => menuTitle(id, title), rules: shortcutRules
 })
 // Files named on the command line, from a second instance, by macOS (open-file) or by a drop, until the page takes them.
@@ -716,7 +728,11 @@ function rendererCanConfirm(window: BrowserWindow): boolean {
 const menuActions: ApplicationMenuActions = {
   command,
   isChecked: id => menuBridge.isChecked(id),
-  pageHasKeyFocus: () => (!!mainWindow?.isFocused() && !mainWindow.webContents.isDevToolsFocused()) || !!popouts.focused(),
+  pageHasKeyFocus: () => {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() && !mainWindow.webContents.isDevToolsFocused()) return true
+    const focused = popouts.focused()
+    return !!focused && !focused.window.webContents.isDevToolsFocused()
+  },
   sendActionToFirstResponder: action => Menu.sendActionToFirstResponder(action),
   // A failed choice leaves Electron's radio item checked, so the menu is rebuilt from the unchanged state.
   setTheme: patch => { chooseTheme(patch).catch(error => { void appearance.notify(errorMessage(error, 'The theme could not be changed.')); buildMenu() }) },
@@ -827,17 +843,20 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
     window.on('focus', () => activate(true))
     window.on('blur', () => activate(false))
   }
-  window.on('focus', () => { mainFocusSeq = nextActivationSequence() })
+  window.on('focus', () => { if (mainWindow !== window) return; mainFocusSeq = nextActivationSequence(); mainZSeq = mainFocusSeq })
   // The page may open only its own popout and dialog windows: same-origin about:blank children with Varia's names, on a display.
   contents.setWindowOpenHandler(details => popouts.open(details, { ...appearance.windowChrome(), show: process.env.VARIA_SMOKE_TEST !== '1' }))
   contents.on('did-create-window', (child, details) => popouts.adopt(child, details.frameName))
   // With popouts open the page's own visibility stays visible (no background throttling): main tells it instead.
   const sendHidden = () => { if (!window.isDestroyed()) contents.send('varia:window-hidden', window.isMinimized() || !window.isVisible()) }
   window.on('minimize', sendHidden); window.on('restore', sendHidden); window.on('hide', sendHidden); window.on('show', sendHidden)
+  window.on('restore', () => { if (mainWindow !== window) return; mainZSeq = nextActivationSequence() })
+  window.on('show', () => { if (mainWindow !== window) return; mainZSeq = nextActivationSequence() })
   // Chromium's own zoom (Ctrl+wheel, a pinch) in the main window reaches the popouts too.
   contents.on('zoom-changed', () => setImmediate(() => { if (!contents.isDestroyed()) popouts.zoom(contents.getZoomLevel()) }))
   contents.on('will-navigate', event => event.preventDefault())
   mainFocusSeq = 0
+  mainZSeq = nextActivationSequence()
   const activation = userActivation = new UserActivation()
   contents.on('input-event', (_event, input) => activation.note(input.type))
   installPermissionHandlers(contents.session, () => mainWindow?.webContents)
@@ -1347,9 +1366,11 @@ app.whenReady().then(async () => {
   // The editing, developer tools and full screen roles act on the window the user is in (a focused popout); Reload and
   // zoom on the main window, whose zoom every popout follows.
   handle('varia:run-role', value => {
-    const request = typeof value === 'object' && value !== null ? reloadRequest.parse(value) : undefined
-    const role = request?.role ?? rendererRoleSchema.parse(value), main = mainWindow
-    if (!main) return
+    const isObject = typeof value === 'object' && value !== null
+    const targeted = isObject && 'targetWindow' in value ? targetedRoleRequest.parse(value) : undefined
+    const request = isObject && !targeted ? reloadRequest.parse(value) : undefined
+    const role = targeted?.role ?? request?.role ?? rendererRoleSchema.parse(value), main = mainWindow
+    if (!main || main.isDestroyed()) return
     if (role === 'reload' && sessionCheckpoint) {
       if (sessionCheckpoint.generation === rendererGeneration + 1) return
       throw new Error('Wait for the saved tabs to reopen before reloading.')
@@ -1360,8 +1381,15 @@ app.whenReady().then(async () => {
       reloadRefresh = 'waiting'
     }
     const zoom = role === 'zoomIn' || role === 'zoomOut' || role === 'resetZoom'
-    const target = role === 'reload' || zoom ? { window: main, activation: userActivation } : activeWindow()!
-    try { runRole(role, target.window, () => (target.window.isFocused() || process.env.VARIA_SMOKE_TEST === '1') && target.activation.recent()) }
+    const target = role === 'reload' || zoom
+      ? { window: main, activation: userActivation }
+      : targeted
+        ? (targeted.targetWindow === 'main' ? { window: main, activation: userActivation } : popouts.byName(targeted.targetWindow))
+        : activeWindow()
+    if (!target) return
+    const windowFocused = target.window.isFocused() || main.isFocused() || !!popouts.focused() || process.env.VARIA_SMOKE_TEST === '1'
+    const recentInput = target.activation.recent() || userActivation.recent() || !!popouts.recent()
+    try { runRole(role, target.window, () => windowFocused && recentInput) }
     catch (error) { if (role === 'reload') sessionCheckpoint = undefined; throw error }
     if (zoom) popouts.zoom(main.webContents.getZoomLevel())
   })
@@ -1782,10 +1810,35 @@ app.whenReady().then(async () => {
   // Write only (the page's one path to clipboard contents is the Paste role, gated above); the length is bounded like
   // a full results grid copy.
   handle('varia:clipboard-write', value => { const text = z.string().max(maxClipboardText).parse(value); jobs.supersedeCopy(); return clipboard.writeText(text) })
-  // Raises one of the page's own popouts, named as it opened it, without activating it.
+  // Raises one of the page's own popouts (panel or query editor), named as it opened it, without activating it.
   handle('varia:popout-raise', value => {
-    const name = z.string().regex(popoutWindowName).parse(value), main = mainWindow
-    popouts.raise(name, () => { if (main && !main.isDestroyed() && !main.isFocused()) main.focus() })
+    const name = z.string().refine(anyPopoutWindowName, 'Invalid popout window name.').parse(value)
+    const previous = activeWindow()?.window ?? mainWindow
+    popouts.raise(name, () => { if (previous && !previous.isDestroyed() && !previous.isFocused()) previous.focus() })
+  })
+  // Programmatically closes one of the page's own popouts (panel or query editor), bypassing holdClose during close prompts.
+  handle('varia:popout-close', value => {
+    const name = z.string().refine(anyPopoutWindowName, 'Invalid popout window name.').parse(value)
+    popouts.closeByName(name)
+  })
+  // Read-only geometry of visible Varia windows in top-to-bottom MRU z-order, plus Wayland/mixed-DPI metadata for cross-window drag & drop.
+  handle('varia:window-rects', () => {
+    const displays = screen.getAllDisplays()
+    const mixedDpi = displays.length > 1 && new Set(displays.map(display => display.scaleFactor)).size > 1
+    const wayland = onWayland(process.platform, { ozonePlatform: app.commandLine.getSwitchValue('ozone-platform'), ozonePlatformHint: app.commandLine.getSwitchValue('ozone-platform-hint') }, process.env)
+    let cursor: { x: number; y: number } | undefined
+    if (!wayland) {
+      try { const pt = screen.getCursorScreenPoint(); cursor = { x: pt.x, y: pt.y } } catch {}
+    }
+    return {
+      windows: popouts.windowRects(
+        mainWindow && !mainWindow.isDestroyed() ? { window: mainWindow, zSeq: mainZSeq } : undefined,
+        { includeHidden: process.env.VARIA_SMOKE_TEST === '1' }
+      ),
+      wayland,
+      mixedDpi,
+      ...cursor ? { cursor } : {}
+    }
   })
   handle('varia:confirm-close', async value => {
     const name = z.string().min(1).max(512).parse(value)
@@ -1865,7 +1918,10 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
 app.on('before-quit', event => {
-  if (!closeApproved && mainWindow && !mainWindow.isDestroyed() && rendererCanConfirm(mainWindow)) { event.preventDefault(); requestClose('quit'); return }
+  if (!closeApproved && mainWindow && !mainWindow.isDestroyed()) {
+    if (rendererCanConfirm(mainWindow)) { event.preventDefault(); requestClose('quit'); return }
+    if (rendererUnresponsive) { event.preventDefault(); confirmUnresponsiveClose(mainWindow, true); return }
+  }
   quitting = true
 })
 // A window can still cancel the quit (e.g. 'Wait' for a hung workbench), so the backend stops only once quitting is

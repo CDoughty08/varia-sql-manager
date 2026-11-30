@@ -7,6 +7,7 @@ import { resolveBlocks } from '../grid/selection'
 import { outputOf, type LiveOutput, type MenuTargetService, type OutputTarget } from '../menus/targets'
 import { entryOf, hasMultiSummary, isSummaryActive, summaryEntryKey, type SelectionFilter } from '../results/ResultsService'
 import { requestFrame, windows } from '../core/windows'
+import { pendingFocusedWindow } from '../core/focus'
 import { jumpResult, pickerRequests, stackReveals, stepResult, stepView } from '../grid/result-picker'
 import { focusHeld } from '../core/modal'
 import { isHiddenColumn } from '../grid/hidden-columns'
@@ -16,7 +17,7 @@ const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error
 /** The Query Output view that has focus, read as its menu would be: keys and the Edit menu act on it. */
 export function focusedOutput(menuTargets: Pick<MenuTargetService, 'targetFor'> & Partial<Pick<MenuTargetService, 'outputFor'>>): OutputTarget | undefined {
   if (typeof document === 'undefined') return undefined
-  const element = windows.activeElement(), hit = menuTargets.targetFor(element)
+  const element = pendingFocusedWindow()?.document.activeElement ?? windows.activeElement(), hit = menuTargets.targetFor(element)
   if (hit?.target.kind === 'output') return hit.target
   // An owner's menu around the grid (Job Activity Monitor's row menu) replaces Query Output's menu, not its keys.
   return hit ? menuTargets.outputFor?.(element) : undefined

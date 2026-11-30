@@ -178,6 +178,8 @@ export interface BackendHealth {
   platform: string
   smoVersion: string
   sqlClientVersion: string
+  /** SQLite's `sqlite3_libversion()` from the backend's native e_sqlite3; absent when the library did not load. */
+  sqliteVersion?: string
 }
 export interface QueryOptions {
   connectionId: string
@@ -475,12 +477,18 @@ export interface IndexMemoryDetail {
 }
 /** How the saved Search Objects index stands (docs/object-search.md, Saved index): encrypted under the key main holds,
  *  unencrypted by the user's choice where the system has no key store, turned off in Options, off because there is no key
- *  store, or unavailable because its folder cannot be used. */
-export type IndexStoreMode = 'encrypted' | 'clearText' | 'disabled' | 'noKeyStore' | 'unavailable'
-/** The saved index as the Memory panel shows it: the files its folder holds, their bytes, and the disk limit. Never a
- *  path, a key or a name. */
-export interface IndexStoreStatus { mode: IndexStoreMode; files: number; bytes: number; limitBytes: number }
-/** explorer.indexStore.clear: the files deleted, their bytes, and the files that could not be deleted. */
+ *  store, unavailable because its folder cannot be used, paused while another process holds the store, off for the
+ *  session after a second damaged file, or off because the store's SQLite engine could not load on this system. */
+export type IndexStoreMode = IndexStoreConfigureMode | 'unavailable' | 'heldElsewhere' | 'damaged' | 'noEngine'
+/** The modes main configures the store in (explorer.indexStore.configure); the rest of IndexStoreMode are states the store reports. */
+export const indexStoreConfigureModes = ['encrypted', 'clearText', 'disabled', 'noKeyStore'] as const
+export type IndexStoreConfigureMode = typeof indexStoreConfigureModes[number]
+/** The saved index as the Memory panel shows it: the units it holds (files, a name kept from the file-per-unit store), their
+ *  bytes, and the disk limit, and keyReset
+ *  when the saved indexes were reset this run because their key could no longer be read. Never a path, a key or a name. */
+export interface IndexStoreStatus { mode: IndexStoreMode; files: number; bytes: number; limitBytes: number; keyReset?: true }
+/** explorer.indexStore.clear: the units the cleared store held, their bytes, and kept (always 0: a file that can't be deleted
+ *  goes at the next open). */
 export interface IndexStoreCleared { files: number; bytes: number; kept: number }
 /** Rows read so far for one result set of a running script, and why it stopped storing them once it has. */
 export interface ResultProgress { resultId: number; rowsRead: number; rowsStored: number; rowsAvailable: number; bytesStored: number; truncated?: TruncationReason }
@@ -943,7 +951,7 @@ export interface ResultMemoryMethods {
  *  in clear text) and its disk limit; the request is sensitive. `explorer.indexStore.clear` deletes every saved file
  *  (Clear Saved Search Indexes). */
 export interface IndexStoreMethods {
-  'explorer.indexStore.configure': { params: { mode: Exclude<IndexStoreMode, 'unavailable'>; folder: string; limitMiB: number; key?: string }; result: IndexStoreStatus }
+  'explorer.indexStore.configure': { params: { mode: IndexStoreConfigureMode; folder: string; limitMiB: number; key?: string; keyReset?: true }; result: IndexStoreStatus }
   'explorer.indexStore.clear': { params: Record<string, never>; result: IndexStoreCleared }
 }
 /** BigQuery's pre-connect methods as main sends them: the renderer's parameters with the credential material main read. */
@@ -1065,7 +1073,7 @@ export interface VariaApi {
   /** Which native menu items are disabled and checked; main validates the ids against its own catalogue. */
   setMenuState(state: MenuState): void
   /** Runs an Electron role (Cut, Zoom In, Reload, …) on the window, for custom menus and the palette. */
-  runRole(role: RendererRole, reloadPins?: ReloadPins): Promise<ApiResult<void>>
+  runRole(role: RendererRole, reloadPins?: ReloadPins, targetWindow?: string): Promise<ApiResult<void>>
   /** Replaces an in-flight Reload Window checkpoint from the outgoing page's synchronous unload handler. */
   refreshReloadPins(capture: () => ReloadPins | undefined): ApiResult<void>
   /** Main's choice of context menus: 'native' (macOS) shows them through `showContextMenu`. */
@@ -1306,9 +1314,15 @@ export interface VariaApi {
   writeClipboardText(text: string): Promise<ApiResult<void>>
   /** How many times this page has called `writeClipboardText`: a copy still formatting stops once another text was written. */
   clipboardWrites(): number
-  /** Brings one of the page's popout windows (by the `varia-popout-<uuid>` name it opened it with) to the top, restored, without
+  /** Brings one of the page's popout windows (by the `varia-popout-<uuid>` or `varia-editor-<uuid>` name it opened it with) to the top, restored, without
    *  activating it, so keyboard focus stays in the main window. */
   raisePopout(name: string): Promise<ApiResult<void>>
+  /** Programmatically closes one of the page's popout windows (panel or query editor), bypassing `holdClose` during close prompts. */
+  closePopout?(name: string): Promise<ApiResult<void>>
+  /** Geometry of visible Varia OS windows in screen DIPs, in top-to-bottom MRU z-order, for cross-window drag & drop. */
+  windowRects(): Promise<ApiResult<WindowRectsSnapshot>>
+  /** Current page zoom factor (e.g. 1.0 at 100 %, 1.2 at +1 zoom level), read synchronously from Electron's webFrame. */
+  zoomFactor(): number
   confirmClose(name: string): Promise<ApiResult<'save' | 'discard' | 'cancel'>>
   /** Database Properties' Open Connections prompt in main's message box: true only for Yes (No is the default). */
   confirmOpenConnections(): Promise<ApiResult<boolean>>
@@ -1357,4 +1371,20 @@ export interface VariaApi {
   /** Whether the main window is minimized or hidden, as main sees it: popouts turn its background throttling off, so the
    *  page's own visibility stays visible then. Sent on each change. */
   onMainWindowHidden(callback: (hidden: boolean) => void): () => void
+}
+
+/** Geometry of a visible Varia OS window in screen DIPs, for zoom- and DPI-exact cross-window drag & drop. */
+export interface WindowRect {
+  readonly name: string
+  readonly contentBounds: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+  readonly bounds: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+  readonly zoomFactor: number
+}
+
+/** Snapshot returned by `varia:window-rects` for cross-window drag & drop hit-testing and mixed-DPI cursor resolution. */
+export interface WindowRectsSnapshot {
+  readonly windows: readonly WindowRect[]
+  readonly wayland: boolean
+  readonly mixedDpi: boolean
+  readonly cursor?: { readonly x: number; readonly y: number }
 }

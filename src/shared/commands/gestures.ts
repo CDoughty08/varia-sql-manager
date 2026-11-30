@@ -172,26 +172,10 @@ export const gestureCatalog = {
     // macOS: ⌥, its own copy modifier while dragging (Control-drag opens the context menu there).
     choices: [['ctrl'], ['alt'], ['shift']], darwin: { modifiers: ['alt'], choices: [['alt'], ['shift'], ['meta']] }, keyboard: ['explorer.copyName']
   },
-  'dock.floatWhileDragging': {
-    title: 'Float While Dragging', description: 'Holding the modifier while dragging a tab floats it instead of docking it on a guide.',
-    kind: 'modifier', scope: 'panels', action: 'drag', target: 'a tab', modifiers: ['ctrl'],
-    // macOS: Control+press is a right-click there, so the tab's menu would open instead of the drag starting.
-    choices: [['ctrl'], ['alt']], darwin: { modifiers: ['meta'], choices: [['meta'], ['alt']] }, keyboard: ['pane.float', 'editor.float']
-  },
-  'dock.dragFloatingTitleBar': {
-    title: 'Drag Floating Panel', description: 'Shift-dragging a floating panel\'s title bar hands the drag to Dockview instead of Varia\'s docking guides.',
-    kind: 'fixed', scope: 'panels', action: 'drag', target: 'a floating title bar', modifiers: ['shift'],
-    locked: 'Dockview\'s own gesture.'
-  },
-  'dock.toggleFloat': {
-    title: 'Toggle Docking', description: 'Floats a docked panel, or docks a floating one.',
-    kind: 'pointerCommand', scope: 'panels', action: 'doubleClick', target: 'a panel tab', modifiers: ['ctrl'],
-    choices: [['ctrl'], ['alt'], ['shift'], []], darwin: { modifiers: ['meta'], choices: [['meta'], ['alt'], ['shift'], []] }, keyboard: ['pane.float', 'pane.dock']
-  },
   'popout.returnToMain': {
     title: 'Move Back into Main Window', description: 'Docks a popout window\'s panel back into the main window.',
     kind: 'pointerCommand', scope: 'popouts', action: 'doubleClick', target: 'a popout tab', modifiers: ['ctrl'],
-    choices: [['ctrl'], ['alt'], ['shift'], []], darwin: { modifiers: ['meta'], choices: [['meta'], ['alt'], ['shift'], []] }, keyboard: ['pane.moveToMainWindow']
+    choices: [['ctrl'], ['alt'], ['shift'], []], darwin: { modifiers: ['meta'], choices: [['meta'], ['alt'], ['shift'], []] }, keyboard: ['pane.moveToMainWindow', 'editor.moveToMainWindow']
   },
   'resultTabs.scroll': {
     title: 'Scroll Result Tabs', description: 'Scrolls the row of result tabs sideways when the pane is too narrow to show them all, in the Tabs layout.',

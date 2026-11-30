@@ -3,7 +3,8 @@ name: SQL Server matrix
 # The .NET checks (offline, live, and the Object Explorer and Script As scratch databases) against every SQL Server
 # version that has a Linux image. Manual runs only, so it costs no scheduled minutes; ci.yml already covers SQL Server
 # 2022 on every pull request. SQL Server 2016 has no Linux image: the offline checks render and lint its band, the
-# target-130 goldens script for it, and the owner checks it in SSMS. Script As compares each case with
+# target-130 goldens script for it, and before a release the owner runs the live suites on a 2016 instance by hand
+# (docs/testing.md, Version matrix). Script As compares each case with
 # tests/fixtures/scripting/golden/16, or with the overlay golden/14 (2017), 15 (2019) or 17 (2025) where that version
 # scripts differently; "Rewrite script goldens" regenerates the varia goldens and uploads them for review.
 on:

@@ -32,14 +32,20 @@ internal sealed record IdentityArgs;
 /// encrypted, clearText, disabled or noKeyStore. Folder is the store's own folder under the user-data directory (a full path
 /// of at most 2,048 characters whose last part is SearchIndex). Key is 32 bytes in base64 (44 characters), given exactly when
 /// the mode is encrypted (the files' key) or clearText (a value that only names files). LimitMiB is the disk limit, 64 to
-/// 262,144. The request is sensitive: its frame is zeroed once written.</summary>
-internal sealed record IndexStoreConfigureArgs(string Mode, string Folder, int? LimitMiB, string? Key = null);
-/// <summary>The saved index as the Memory panel shows it: Mode is encrypted, clearText, disabled, noKeyStore or unavailable
-/// (the folder cannot be used); Files and Bytes are what the store's folder holds of its own; LimitBytes is the disk limit.</summary>
-internal sealed record IndexStoreStatus(string Mode, int Files, long Bytes, long LimitBytes);
+/// 262,144. KeyReset, only true and only with encrypted, says main made a new key because the old one could no longer be read.
+/// The request is sensitive: its frame is zeroed once written.</summary>
+internal sealed record IndexStoreConfigureArgs(string Mode, string Folder, int? LimitMiB, string? Key = null, bool? KeyReset = null);
+/// <summary>The saved index as the Memory panel shows it: Mode is encrypted, clearText, disabled, noKeyStore, unavailable (the
+/// folder cannot be used), heldElsewhere, damaged or noEngine; Files is the units with a saved generation (a name kept from the
+/// file-per-unit store) and Bytes what they store; LimitBytes is the disk limit.
+/// KeyReset is true, while the store is encrypted, when the saved indexes were reset this run (their key could no longer be
+/// read), and absent otherwise.</summary>
+internal sealed record IndexStoreStatus(string Mode, int Files, long Bytes, long LimitBytes,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? KeyReset = null);
 /// <summary>explorer.indexStore.clear takes no parameters; reading them into this record refuses unknown members.</summary>
 internal sealed record IndexStoreClearArgs;
-/// <summary>explorer.indexStore.clear: the files deleted, their bytes, and the files that could not be deleted.</summary>
+/// <summary>explorer.indexStore.clear: the units the cleared store held, their bytes, and Kept (always 0: a file that can't be
+/// deleted goes at the next open).</summary>
 internal sealed record IndexStoreClearResult(int Files, long Bytes, int Kept);
 /// <summary>entra.cache.clear (main only) takes no parameters; reading them into this record refuses unknown members.</summary>
 internal sealed record EntraCacheArgs;
@@ -534,11 +540,12 @@ internal sealed record ObjectIndexSkip(string Database, string Code, string Mess
 /// checked, and Unverified those that cannot be checked yet (a SQL Server read with no fingerprint, a BigQuery dataset loaded and
 /// not yet listed). Each absent when there is nothing to say.</summary>
 /// <summary>LeftOut: the definitions (counted in Cut too) left out whole because the index's memory ran out, and LeftOutIn the
-/// databases (BigQuery: datasets) they belong to (the server's own and the system objects are in none); each absent when zero.</summary>
+/// databases (BigQuery: datasets) they belong to (the server's own and the system objects are in none); each absent when zero.
+/// KeyReset is IndexStoreStatus's, for the index line.</summary>
 internal sealed record ObjectIndexStatus(string State, int Databases, int Indexed, int Objects, int Modules, int Cut, List<ObjectIndexSkip> Skipped, bool Definitions, string? BuiltAt = null,
     string? Provider = null, string? Phase = null, List<string>? NamesOnly = null, BigQueryBulkStatus? Bulk = null, int? Projects = null, long? StaleMark = null, bool? Stopped = null,
     int? LeftOut = null, int? LeftOutIn = null, string? SavedAt = null, string? ReadAt = null, bool? Saved = null, string? CheckedAt = null, bool? Checking = null,
-    int? Stale = null, int? Unverified = null);
+    int? Stale = null, int? Unverified = null, bool? KeyReset = null);
 internal sealed record ObjectIndexResult(ObjectIndexStatus Status, long ElapsedMs);
 /// <summary>explorer.indexStatus: what a connection's index holds now, without building or searching.</summary>
 internal sealed record ObjectIndexStatusArgs(string ConnectionId);

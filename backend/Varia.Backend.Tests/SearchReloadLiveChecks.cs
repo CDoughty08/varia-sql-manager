@@ -27,6 +27,7 @@ internal static class SearchReloadLiveChecks
         var storeRoot = Directory.CreateTempSubdirectory("varia-index-reload-live-").FullName;
         var storeFolder = Path.Combine(storeRoot, IndexStoreLimits.FolderName);
         var outcomes = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        var forcedAtStart = service.Search.Budget.CreditForced;
         try
         {
             await Run("CREATE SCHEMA rl;", "create their schema");
@@ -53,8 +54,12 @@ internal static class SearchReloadLiveChecks
             async Task<List<string>> Names(string text) =>
                 [.. service.Search.Search(new(connectionId, Guid.NewGuid().ToString(), text, false, false, false, "all", Database: database), CancellationToken.None).Hits.Select(hit => hit.Object.Kind + ":" + hit.Label)];
             var scope = service.Search.ScopeOf(connectionId, ((IObjectSearchHost)service).Profile(connectionId))!;
-            byte[] FileBytes() => service.Search.Store.Find(scope, IndexUnitKind.Database, database) is { } unit ? File.ReadAllBytes(Path.Combine(storeFolder, unit.Name)) : [];
+            // The unit's generation and sealed header: the same while it is not saved again.
+            byte[] FileBytes() => service.Search.Store.Find(scope, IndexUnitKind.Database, database) is { } unit ? IndexStoreFolder.Row(storeFolder, unit.Name) : [];
 
+            service.Search.Forget(connectionId);
+            await service.Search.Store.Idle();
+            var usedAtStart = service.Search.Budget.Used;
             var first = await Session();
             var savedUnit = service.Search.Store.Find(scope, IndexUnitKind.Database, database);
             check(first.Status.State == "ready" && savedUnit is not null && SqlSync.From(savedUnit.Sync) is { Definitions: true, Children: true } && !outcomes.ContainsKey(database),
@@ -116,7 +121,7 @@ internal static class SearchReloadLiveChecks
                 "a selective read past its deadline reads the database whole (" + outcomes.GetValueOrDefault(database) + ")");
 
             // A fingerprint that fails, or takes longer than its budget: the database is read whole, as a value.
-            service.Search.ReloadFingerprint = _ => "SELECT 1/0;";
+            service.Search.ReloadFingerprint = (_, _) => "SELECT 1/0;";
             var failed = service.Search.SqlReloads.Failed;
             await Session();
             check(outcomes.GetValueOrDefault(database) == "failed" && service.Search.SqlReloads.Failed > failed && await Names(marker + "_kept") is ["procedure:rl.usp_keep"],
@@ -128,7 +133,7 @@ internal static class SearchReloadLiveChecks
             await Session();
             check(outcomes.GetValueOrDefault(database) == "unverifiable" && service.Search.Store.Find(scope, IndexUnitKind.Database, database) is { } refreshed && SqlSync.From(refreshed.Sync) is not null,
                 "a file with no fingerprint is read whole, and saved with one (" + outcomes.GetValueOrDefault(database) + ")");
-            service.Search.ReloadFingerprint = render => "WAITFOR DELAY '00:00:10';\n" + ObjectSearchSql.Fingerprint(render);
+            service.Search.ReloadFingerprint = (render, server) => "WAITFOR DELAY '00:00:10';\n" + ObjectSearchSql.Fingerprint(render, server);
             service.Search.FingerprintBudget = TimeSpan.FromMilliseconds(300);
             watch.Restart();
             await Session();
@@ -198,7 +203,7 @@ internal static class SearchReloadLiveChecks
             service.Search.Limits.DatabaseBudget = TimeSpan.FromSeconds(2);
             service.Search.AfterRead = name =>
             {
-                if (name == database) service.Search.ReloadFingerprint = render => "WAITFOR DELAY '00:00:04';\n" + ObjectSearchSql.Fingerprint(render);
+                if (name == database) service.Search.ReloadFingerprint = (render, server) => "WAITFOR DELAY '00:00:04';\n" + ObjectSearchSql.Fingerprint(render, server);
                 return Task.CompletedTask;
             };
             ObjectIndexResult slow;
@@ -222,6 +227,16 @@ internal static class SearchReloadLiveChecks
             check(outcomes.GetValueOrDefault(database) == "identity" && await Names(marker + "_reborn") is ["procedure:dbo.usp_reborn"] && (await Names(marker + "_kept")).Count == 0 && !(await Names("Added")).Contains("table:rl.Added"),
                 "a database dropped and created again under its name is another database: read whole, nothing of the old one kept");
 
+            // K20: no reload above took credit from a read that was never held, or from a predecessor dropped unpinned.
+            check(service.Search.Budget.CreditForced == forcedAtStart, "the reloads, re-reads and whole reads above force no credit past the limit ("
+                + (service.Search.Budget.CreditForced - forcedAtStart) + " bytes)");
+            // And each reload's adopted charge was spent, given back or let go exactly once: forgetting the connection leaves the
+            // budget where it stood before the first session.
+            service.Search.Forget(connectionId);
+            await service.Search.Store.Idle();
+            check(service.Search.Budget.Used == usedAtStart, "the reloads above leave nothing charged once the connection is forgotten ("
+                + (service.Search.Budget.Used - usedAtStart) + " bytes)");
+
             // How long the fingerprint takes on each database the login can open, the largest (by objects) last.
             var timings = new List<(string Database, long Objects, double Ms)>();
             var render = ObjectSearchService.IndexRender(((IObjectSearchHost)service).Profile(connectionId));
@@ -229,7 +244,7 @@ internal static class SearchReloadLiveChecks
             {
                 var count = await sql("SELECT COUNT_BIG(*) FROM sys.objects;", name);
                 var timed = Stopwatch.StartNew();
-                var run = await sql(ObjectSearchSql.Prologue + ObjectSearchSql.Fingerprint(render), name);
+                var run = await sql(ObjectSearchSql.Prologue + ObjectSearchSql.Fingerprint(render, serverScope: true), name);
                 timed.Stop();
                 if (run.Error is null && long.TryParse(count.Scalar, out var objects)) timings.Add((name.StartsWith("VariaScratch", StringComparison.Ordinal) ? "scratch" : name, objects, timed.Elapsed.TotalMilliseconds));
             }

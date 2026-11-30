@@ -1611,4 +1611,367 @@ describe('checkCrossEngineReadOnly & hasExecutableSql', () => {
       expect(classifyStatements(q, 'sqlserver').statements.map(s => [s.category, s.keyword]), q).toEqual([['select', 'SELECT'], ['dml', 'RECEIVE']])
     }
   })
+
+  it('allows valid Cross-Engine BigQuery DECLARE* + SELECT scripts across all GoogleSQL types and DEFAULT expressions', () => {
+    const allowedQueries = [
+      // Single & multiple DECLAREs + SELECT / WITH / parenthesized SELECT / WITH ... (SELECT)
+      'DECLARE target_store INT64 DEFAULT 10;\nDECLARE since_date DATE DEFAULT DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY);\nSELECT order_id FROM `sales_prod.orders` WHERE store_nbr = target_store AND order_date >= since_date;',
+      'DECLARE x INT64 DEFAULT 1;\nWITH cte AS (SELECT x AS v) SELECT * FROM cte',
+      'DECLARE x INT64 DEFAULT 1;\n(SELECT x)',
+      'DECLARE x INT64 DEFAULT 1;\nWITH cte AS (SELECT x AS v) (SELECT * FROM cte);',
+      'DECLARE x INT64 DEFAULT 1;\nWITH RECURSIVE r AS (SELECT x AS n UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT * FROM r;',
+      // Multi-var, type-inferred, nullable, BOOLEAN alias
+      'DECLARE a, b INT64 DEFAULT 10;\nSELECT a, b;',
+      'DECLARE a, b DEFAULT 1;\nSELECT a, b;',
+      'DECLARE x INT64;\nSELECT x;',
+      'DECLARE flag BOOLEAN DEFAULT TRUE;\nSELECT flag;',
+      // All GoogleSQL scalar, parameterized, collated, and container types
+      'DECLARE a BOOL;\nDECLARE b INT;\nDECLARE c SMALLINT;\nDECLARE d INTEGER;\nDECLARE e BIGINT;\nDECLARE f TINYINT;\nDECLARE g BYTEINT;\nDECLARE h FLOAT64;\nSELECT a, b, c, d, e, f, g, h;',
+      "DECLARE s1 STRING(50);\nDECLARE s2 STRING COLLATE 'und:ci';\nDECLARE s3 STRING(50) COLLATE 'und:ci';\nDECLARE b1 BYTES(16);\nSELECT s1, s2, s3, b1;",
+      'DECLARE n1 NUMERIC(10, 0);\nDECLARE n2 NUMERIC(10, 2);\nDECLARE n3 DECIMAL(5);\nDECLARE bn1 BIGNUMERIC(38, 0);\nDECLARE bn2 BIGNUMERIC(38, 9);\nDECLARE bn3 BIGDECIMAL;\nSELECT n1, n2, n3, bn1, bn2, bn3;',
+      'DECLARE d DATE;\nDECLARE dt DATETIME;\nDECLARE t TIME;\nDECLARE ts TIMESTAMP;\nDECLARE iv INTERVAL;\nDECLARE g GEOGRAPHY;\nDECLARE j JSON;\nSELECT d, dt, t, ts, iv, g, j;',
+      "DECLARE r RANGE<DATE>;\nDECLARE a1 ARRAY<INT64>;\nDECLARE a2 ARRAY<STRING COLLATE 'und:ci'>;\nSELECT r, a1, a2;",
+      'DECLARE s0 STRUCT<>;\nDECLARE s1 STRUCT<a INT64, b STRUCT<c STRING>>;\nDECLARE s2 STRUCT<INT64, STRING>;\nSELECT s0, s1, s2;',
+      "DECLARE s3 STRUCT<STRING COLLATE 'und:ci'>;\nDECLARE s4 STRUCT<update INT64, delete STRING, `default` BOOL>;\nDECLARE a3 ARRAY<STRUCT<a INT64>>;\nSELECT s3, s4, a3;",
+      // Rich DEFAULT expressions
+      "DECLARE n INT64 DEFAULT -1;\nDECLARE f FLOAT64 DEFAULT 1e5;\nDECLARE s STRING DEFAULT '';\nDECLARE b BYTES DEFAULT b'abc';\nSELECT n, f, s, b;",
+      "DECLARE num NUMERIC DEFAULT NUMERIC '1.23';\nDECLARE dt DATE DEFAULT DATE '2026-01-01';\nDECLARE iv INTERVAL DEFAULT INTERVAL 7 DAY;\nDECLARE j JSON DEFAULT JSON '{\"a\":1}';\nSELECT num, dt, iv, j;",
+      "DECLARE rg RANGE<DATE> DEFAULT RANGE(DATE '2026-01-01', DATE '2026-01-31');\nDECLARE arr ARRAY<INT64> DEFAULT ARRAY<INT64>[1, 2];\nSELECT rg, arr;",
+      'DECLARE cmp BOOL DEFAULT 1 < 2 AND 3 > 1 AND 1 <> 2;\nDECLARE cond INT64 DEFAULT IF(TRUE, 1, 2);\nSELECT cmp, cond;',
+      "DECLARE begin INT64 DEFAULT 1;\nDECLARE return INT64 DEFAULT 2;\nDECLARE drop INT64 DEFAULT 3;\nDECLARE res INT64 DEFAULT CASE WHEN begin > 0 THEN return ELSE drop END;\nSELECT res;",
+      "DECLARE begin STRING DEFAULT 'a';\nDECLARE matched BOOL DEFAULT 'x' LIKE begin ESCAPE begin;\nSELECT matched;",
+      'DECLARE return INT64 DEFAULT 1;\nDECLARE changed BOOL DEFAULT 1 IS DISTINCT FROM return;\nSELECT changed;',
+      'DECLARE return INT64 DEFAULT 1;\nDECLARE same BOOL DEFAULT 1 IS NOT DISTINCT FROM return;\nSELECT same;',
+      'DECLARE max_id INT64 DEFAULT (SELECT MAX(id) FROM ds.t);\nDECLARE cte_val INT64 DEFAULT (WITH cte AS (SELECT 1 AS v) SELECT v FROM cte);\nDECLARE ids ARRAY<INT64> DEFAULT ARRAY(SELECT id FROM ds.t);\nSELECT max_id, cte_val, ids;',
+      // Non-reserved / backticked variable names, struct field access, and comments/strings containing `; DELETE`
+      "DECLARE `default` INT64 DEFAULT 1;\nDECLARE s STRUCT<set INT64, create INT64, delete INT64> DEFAULT STRUCT(1 AS set, 2 AS create, 3 AS delete);\nDECLARE f INT64 DEFAULT s.set + s.create + s.delete;\nSELECT `default`, f;",
+      "DECLARE note STRING DEFAULT '; DELETE FROM ds.t';\nDECLARE raw_note STRING DEFAULT r'''; DELETE FROM ds.t''';\n-- ; DELETE FROM ds.t\n/* ; DROP TABLE ds.t */\nSELECT note, raw_note;"
+    ]
+    for (const q of allowedQueries) {
+      expect(checkCrossEngineReadOnly(q, 'bigquery'), q).toEqual([])
+    }
+  })
+
+  it('rejects malformed, smuggled, empty-statement, and strictly invalid BigQuery DECLARE / lexing inputs', () => {
+    // DECLARE-only scripts
+    const declOnly = checkCrossEngineReadOnly('DECLARE x INT64 DEFAULT 1;', 'bigquery')
+    expect(declOnly).toHaveLength(1)
+    expect(declOnly[0]!.message).toBe('Cross-Engine BigQuery requires a SELECT or WITH statement after DECLARE.')
+    expect(checkCrossEngineReadOnly('DECLARE x INT64 DEFAULT 1;\nDECLARE y INT64 DEFAULT 2;', 'bigquery')[0]?.message).toBe('Cross-Engine BigQuery requires a SELECT or WITH statement after DECLARE.')
+
+    // Wrong statement order / multiple SELECTs + updated violation copy
+    const selectThenDeclare = checkCrossEngineReadOnly('SELECT 1;\nDECLARE x INT64 DEFAULT 1;', 'bigquery')
+    expect(selectThenDeclare).toHaveLength(1)
+    expect(selectThenDeclare[0]).toMatchObject({ line: 2, keyword: 'MULTI_STATEMENT' })
+    expect(selectThenDeclare[0]!.message).toContain('DECLARE')
+
+    const declTwoSelects = checkCrossEngineReadOnly('DECLARE x INT64 DEFAULT 1;\nSELECT x;\nSELECT 2;', 'bigquery')
+    expect(declTwoSelects).toHaveLength(1)
+    expect(declTwoSelects[0]).toMatchObject({ line: 3, keyword: 'MULTI_STATEMENT' })
+
+    const deleteOnly = checkCrossEngineReadOnly('DELETE FROM ds.t', 'bigquery')
+    expect(deleteOnly).toHaveLength(1)
+    expect(deleteOnly[0]!.message).toContain('DECLARE')
+
+    // Empty statements & extra semicolons
+    const emptyStmtCases = [
+      ';',
+      ';;',
+      '; SELECT 1;',
+      'SELECT 1;;',
+      'DECLARE x INT64 DEFAULT 1;; SELECT x;',
+      'DECLARE x INT64 DEFAULT 1; SELECT x;;'
+    ]
+    for (const q of emptyStmtCases) {
+      expect(checkCrossEngineReadOnly(q, 'bigquery').length, q).toBeGreaterThan(0)
+    }
+
+    // Malformed / smuggled DECLARE statements
+    const deepNestedArray = `${'ARRAY<'.repeat(17)}INT64${'>'.repeat(17)}`
+    const malformedDeclares = [
+      'DECLARE x; SELECT 1',
+      'DECLARE x INT64 DEFAULT; SELECT 1',
+      'DECLARE x INT64 < 1 AND 2 > 0; SELECT 1',
+      'DECLARE x DELETE; SELECT 1',
+      'DECLARE x INT64 DELETE FROM t; SELECT 1',
+      'DECLARE x INT64 DEFAULT 1 DELETE FROM t; SELECT 1',
+      "DECLARE x INT64 DEFAULT (1) EXECUTE IMMEDIATE 'x'; SELECT 1",
+      'DECLARE x INT64 DEFAULT 1 CALL ds.p(); SELECT 1',
+      'DECLARE x INT64 DEFAULT SET y = 1; SELECT 1',
+      'DECLARE x INT64 DEFAULT CREATE TABLE t (a INT64); SELECT 1',
+      'DECLARE x INT64 DEFAULT MERGE t USING s ON TRUE; SELECT 1',
+      'DECLARE x INT64 DEFAULT IF TRUE THEN 1 END IF; SELECT 1',
+      'DECLARE x INT64 DEFAULT DELETE FROM t; SELECT 1',
+      'DECLARE x INT64 DEFAULT INSERT INTO t VALUES (1); SELECT 1',
+      'DECLARE x INT64 DEFAULT DROP TABLE t; SELECT 1',
+      'DECLARE x INT64 DEFAULT ALTER TABLE t ADD COLUMN a INT64; SELECT 1',
+      'DECLARE x INT64 DEFAULT TRUNCATE TABLE t; SELECT 1',
+      'DECLARE x INT64 DEFAULT LOAD DATA INTO t; SELECT 1',
+      "DECLARE x INT64 DEFAULT EXPORT DATA OPTIONS(uri='gs://b/*') AS SELECT 1; SELECT 1",
+      'DECLARE x INT64 DEFAULT BEGIN TRANSACTION; SELECT 1',
+      'DECLARE x INT64 DEFAULT COMMIT TRANSACTION; SELECT 1',
+      'DECLARE x INT64 DEFAULT ROLLBACK TRANSACTION; SELECT 1',
+      'DECLARE x INT64 DEFAULT UNDROP SCHEMA ds; SELECT 1',
+      'DECLARE x INT64 DEFAULT UNDROP TABLE ds.t; SELECT 1',
+      'DECLARE x INT64 DEFAULT DROP MODEL ds.m; SELECT 1',
+      'DECLARE x INT64 DEFAULT DROP ALL ROW ACCESS POLICIES ON ds.t; SELECT 1',
+      'DECLARE x INT64 DEFAULT DROP SEARCH INDEX ix ON ds.t; SELECT 1',
+      'DECLARE x INT64 DEFAULT DROP VECTOR INDEX ix ON ds.t; SELECT 1',
+      'DECLARE x INT64 DEFAULT DROP RESERVATION r; SELECT 1',
+      'DECLARE x INT64 DEFAULT ALTER PROJECT p SET OPTIONS(); SELECT 1',
+      'DECLARE x INT64 DEFAULT ALTER ORGANIZATION o SET OPTIONS(); SELECT 1',
+      'DECLARE x INT64 DEFAULT ALTER BI_CAPACITY c SET OPTIONS(); SELECT 1',
+      'DECLARE x INT64 DEFAULT ALTER MODEL ds.m SET OPTIONS(); SELECT 1',
+      'DECLARE x BOOL DEFAULT s.distinct FROM return; SELECT 1',
+      'DECLARE x BOOL DEFAULT 1 FROM return; SELECT 1',
+      'DECLARE x BOOL DEFAULT 1 IS DISTINCT FROM DELETE FROM t; SELECT 1',
+      '(DECLARE x INT64 DEFAULT 1); SELECT x',
+      'lbl: DECLARE x INT64 DEFAULT 1; SELECT x',
+      'DECLARE lbl: INT64 DEFAULT 1; SELECT 1',
+      'DECLARE @x INT64 DEFAULT 1; SELECT 1',
+      'DECLARE @@x INT64 DEFAULT 1; SELECT 1',
+      'DECLARE DEFAULT INT64 DEFAULT 1; SELECT 1',
+      'DECLARE x STRING(0); SELECT x',
+      'DECLARE x NUMERIC(0, 0); SELECT x',
+      "DECLARE x BYTES(16) COLLATE 'und:ci'; SELECT x",
+      `DECLARE x ${deepNestedArray}; SELECT x`
+    ]
+    for (const q of malformedDeclares) {
+      expect(checkCrossEngineReadOnly(q, 'bigquery').length, q).toBeGreaterThan(0)
+    }
+
+    // Strict lexing & delimiter stack
+    const strictLexCases = [
+      '/* unclosed',
+      'SELECT 1 /* unclosed',
+      "SELECT 'unclosed",
+      'SELECT `unclosed',
+      "SELECT '''unclosed",
+      "SELECT '\\\n'; DELETE FROM t",
+      "DECLARE x STRING DEFAULT '\\\n'; DELETE FROM t; SELECT x",
+      'SELECT ([1)]',
+      'SELECT (1',
+      'SELECT 1]',
+      'SELECT [1',
+      'SELECT (1; DELETE FROM t)',
+      'SELECT [1; 2]',
+      'SELECT\u30001',
+      'DECLARE\u3000x INT64 DEFAULT 1; SELECT x;'
+    ]
+    for (const q of strictLexCases) {
+      expect(checkCrossEngineReadOnly(q, 'bigquery').length, q).toBeGreaterThan(0)
+    }
+
+    // Multi-line malformed DECLARE / STRUCT report the trailing token line (1:1 parity with C# GoogleSqlScanner).
+    expect(checkCrossEngineReadOnly('DECLARE\n  x;\nSELECT 1;', 'bigquery')[0]?.line).toBe(2)
+    expect(checkCrossEngineReadOnly('DECLARE x\n  STRUCT<\n  a INT64;\nSELECT 1;', 'bigquery')[0]?.line).toBe(3)
+    expect(checkCrossEngineReadOnly('DECLARE x\n  STRUCT<\n  a INT64,;\nSELECT 1;', 'bigquery')[0]?.line).toBe(3)
+  })
+
+  it('allows valid Cross-Engine T-SQL scalar DECLARE statements across types, initializers, and semicolon-less transitions', () => {
+    const allowedQueries = [
+      // Basic scalar DECLARE + SELECT (with and without semicolons)
+      'DECLARE @x INT = 10; SELECT @x;',
+      'DECLARE @target_store INT = 10;\nDECLARE @since_date DATE = DATEADD(DAY, -30, CAST(GETDATE() AS DATE));\nSELECT OrderId, StoreNbr, TotalAmount FROM dbo.Orders WHERE StoreNbr = @target_store AND OrderDate >= @since_date;',
+      'DECLARE @x INT = 10\nSELECT @x',
+      'DECLARE @x INT = 10\n(SELECT @x)',
+      'DECLARE @x INT = 10\n((SELECT @x))',
+      'DECLARE @x INT\n(SELECT @x)',
+      'DECLARE @x INT\nSELECT @x',
+      'DECLARE @x AS INT = 10; SELECT @x;',
+      // DECLARE at any top-level position in a batch with >= 1 SELECT (including after FROM clause)
+      'SELECT a FROM dbo.Orders\nDECLARE @x INT = 2\nSELECT @x',
+      'SELECT 1\nDECLARE @x INT = 2, @y INT = 3\nSELECT @x, @y',
+      'SELECT 1; DECLARE @x INT = 2;',
+      // Operand terminators before parenthesized SELECT & scalar function wrapping subquery
+      'DECLARE @x INT = CASE WHEN 1=1 THEN 1 ELSE 2 END\n(SELECT @x)',
+      'DECLARE @x INT = NULL\n(SELECT @x)',
+      'DECLARE @dt DATETIME = CURRENT_TIMESTAMP\n(SELECT @dt)',
+      'DECLARE @u SYSNAME = CURRENT_USER\n(SELECT @u)',
+      "DECLARE @s VARCHAR(10) = 'a' COLLATE Latin1_General_CI_AS\n(SELECT @s)",
+      'DECLARE @x INT = ABS((SELECT 1))\nSELECT @x',
+      'DECLARE @x INT = [ABS]((SELECT 1))\nSELECT @x',
+      'DECLARE @x INT = dbo.[MyFunc]((SELECT 1))\nSELECT @x',
+      'DECLARE @g GEOGRAPHY = geography::[Point]((SELECT 1.0), 2.0, 4326); SELECT @g;',
+      'DECLARE @x INT = [dbo].[MyFunc]\n((SELECT 1))\nSELECT @x',
+      "DECLARE @x DATE = {d '2026-01-01'}\n(SELECT @x)",
+      "DECLARE @t TIME = {t '12:00:00'}\n(SELECT @t)",
+      "DECLARE @ts DATETIME = {ts '2026-01-01 12:00:00'}\n(SELECT @ts)",
+      "DECLARE @g UNIQUEIDENTIFIER = {guid '00000000-0000-0000-0000-000000000000'}\n(SELECT @g)",
+      'DECLARE @x INT = {fn ABS(-1)}\n(SELECT @x)',
+      'DECLARE @u dbo.MyUdt, @x INT = @u.Prop\n(SELECT @x)',
+      'DECLARE @u dbo.MyUdt, @x INT = @u.[Prop]\n(SELECT @x)',
+      'DECLARE @u dbo.MyUdt, @x INT = @u."Prop"\n(SELECT @x)',
+      // ANSI multi-word types, quoted/sys-qualified built-ins, schema-qualified UDTs, XML, VECTOR
+      'DECLARE @d DOUBLE PRECISION = 1.5; SELECT @d;',
+      "DECLARE @s NATIONAL CHARACTER VARYING(100) = N'abc'; SELECT @s;",
+      "DECLARE @c NATIONAL CHAR(10) = N'hi', @cv CHAR VARYING(20) = 'hi', @ncv NCHAR VARYING(20) = N'hi', @bv BINARY VARYING(16) = 0x01; SELECT @c, @cv, @ncv, @bv;",
+      "DECLARE @a [VARCHAR](10) = 'x', @b sys.VARCHAR(MAX) = 'y', @c [sys].[nvarchar](50) = N'z', @d \"DECIMAL\"(10, 2) = 1.25; SELECT @a, @b, @c, @d;",
+      "DECLARE @t TIME(3), @dt2 DATETIME2(7), @dto DATETIMEOFFSET(7), @f FLOAT(24), @dec DEC(10, 2), @num NUMERIC(18, 0), @bin BINARY(8), @vb VARBINARY(MAX), @nc NCHAR(4); SELECT @t, @dt2, @dto, @f, @dec, @num, @bin, @vb, @nc;",
+      'DECLARE @u1 dbo.OrderId, @u2 [dbo].[OrderId] = 1, @u3 dbo.[OrderId] = 2; SELECT @u1, @u2, @u3;',
+      'DECLARE @u1 dbo.[CURSOR], @u2 dbo.[TABLE]; SELECT @u1, @u2;',
+      'DECLARE @u dbo.OrderId\n(SELECT @u)',
+      'DECLARE @x1 XML(CONTENT [dbo].[MySchema]), @x2 XML(DOCUMENT dbo.MySchema), @x3 XML(MySchema), @x4 sys.XML(dbo.MySchema); SELECT @x1, @x2, @x3, @x4;',
+      'DECLARE @x XML\n(SELECT @x)',
+      'DECLARE @s VARCHAR\n(SELECT @s)',
+      'DECLARE @v VECTOR(1536); SELECT @v;',
+      'DECLARE @v VECTOR(1536, float32); SELECT @v;',
+      'DECLARE @v VECTOR(1536, float16); SELECT @v;',
+      'DECLARE @v1 sys.VECTOR(1536, float32), @v2 [sys].[VECTOR](1536, float16); SELECT @v1, @v2;',
+      // Subquery initializers preserving MERGE JOIN hint, OFFSET ... FETCH NEXT, CASE ... END, and FROM next value FOR JSON
+      'DECLARE @x INT = (SELECT TOP 1 a.id FROM dbo.A a INNER MERGE JOIN dbo.B b ON a.id = b.id ORDER BY a.id OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY); SELECT @x;',
+      'DECLARE @x INT = CASE WHEN EXISTS(SELECT 1 FROM dbo.T) THEN (SELECT 1) ELSE 0 END; SELECT @x;',
+      'DECLARE @j NVARCHAR(MAX) = (SELECT * FROM next value FOR JSON AUTO); SELECT @j;',
+      // Semicolon-terminated DECLARE before WITH CTE, and multi-batch GO scripts
+      'DECLARE @x INT = 1;\nWITH cte AS (SELECT @x AS v) SELECT * FROM cte;',
+      'DECLARE @a INT = 1; SELECT @a;\nGO\nDECLARE @b INT = 2; SELECT @b;'
+    ]
+    for (const q of allowedQueries) {
+      expect(checkCrossEngineReadOnly(q, 'sqlserver'), q).toEqual([])
+    }
+  })
+
+  it('rejects disallowed Cross-Engine T-SQL DECLARE forms, DECLARE-only batches, semicolon-less WITH, and initializer bypasses', () => {
+    // DECLARE-only batches & batch 1 without SELECT
+    const declOnly = checkCrossEngineReadOnly('DECLARE @x INT = 1;', 'sqlserver')
+    expect(declOnly).toHaveLength(1)
+    expect(declOnly[0]).toMatchObject({ line: 1, column: 1, keyword: 'DECLARE' })
+
+    const declMultiOnly = checkCrossEngineReadOnly('DECLARE @x INT = 1;\nDECLARE @y INT = 2;', 'sqlserver')
+    expect(declMultiOnly).toHaveLength(1)
+    expect(declMultiOnly[0]).toMatchObject({ line: 1, keyword: 'DECLARE' })
+
+    const batch1DeclOnly = checkCrossEngineReadOnly('DECLARE @x INT = 1;\nGO\nSELECT 1;', 'sqlserver')
+    expect(batch1DeclOnly).toHaveLength(1)
+    expect(batch1DeclOnly[0]).toMatchObject({ line: 1, keyword: 'DECLARE' })
+
+    const batch2DeclOnly = checkCrossEngineReadOnly('SELECT 1;\nGO\nDECLARE @x INT = 1;', 'sqlserver')
+    expect(batch2DeclOnly).toHaveLength(1)
+    expect(batch2DeclOnly[0]).toMatchObject({ line: 3, keyword: 'DECLARE' })
+
+    // Subquery inside DECLARE initializer does not count as a top-level SELECT
+    const subqueryDeclOnly = checkCrossEngineReadOnly('DECLARE @x INT = (SELECT 1);', 'sqlserver')
+    expect(subqueryDeclOnly).toHaveLength(1)
+    expect(subqueryDeclOnly[0]).toMatchObject({ line: 1, keyword: 'DECLARE' })
+    expect(checkCrossEngineReadOnly('DECLARE @x INT = ABS((SELECT 1));', 'sqlserver')).toHaveLength(1)
+
+    // Semicolon-less WITH after DECLARE or SELECT emits explicit TSql180Parser-aligned diagnostic
+    for (const q of [
+      'DECLARE @x INT\nWITH cte AS (SELECT 1 AS v) SELECT * FROM cte',
+      'DECLARE @x INT = 1\nWITH cte AS (SELECT @x AS v) SELECT * FROM cte',
+      'SELECT 1\nWITH cte AS (SELECT 1 AS v) SELECT * FROM cte'
+    ]) {
+      const res = checkCrossEngineReadOnly(q, 'sqlserver')
+      expect(res, q).toHaveLength(1)
+      expect(res[0], q).toMatchObject({ line: 2, column: 1, keyword: 'WITH' })
+      expect(res[0]!.message, q).toBe('WITH must be preceded by a semicolon (;) after the previous statement.')
+    }
+
+    // Updated guard violation copy mentions scalar DECLARE on blocked top-level statements
+    const deleteOnly = checkCrossEngineReadOnly('DELETE FROM dbo.T', 'sqlserver')
+    expect(deleteOnly).toHaveLength(1)
+    expect(deleteOnly[0]!.message).toContain('DECLARE')
+
+    // Parenthesized SELECT_ASSIGN after non-parameterized/UDT/VARCHAR/XML/initializer, plus inline SELECT_ASSIGN
+    for (const q of [
+      'DECLARE @x INT\n(SELECT @x = 1)\nSELECT 1',
+      'DECLARE @x dbo.OrderId\n(SELECT @x = 1)\nSELECT 1',
+      "DECLARE @s VARCHAR\n(SELECT @s = 'a')\nSELECT 1",
+      "DECLARE @x XML\n(SELECT @x = '<a/>')\nSELECT 1",
+      'DECLARE @x INT = 10\n(SELECT @x = 20)\nSELECT 1',
+      'DECLARE @x INT = (SELECT @y = 1); SELECT @x',
+      'DECLARE @x INT = 1\nSELECT @x = 2',
+      'SELECT 1\nDECLARE @x INT = 1\nSELECT @x = 2'
+    ]) {
+      const res = checkCrossEngineReadOnly(q, 'sqlserver')
+      expect(res.some(v => v.keyword === 'SELECT_ASSIGN'), q).toBe(true)
+    }
+
+    // Table variables, cursors, invalid variables, empty initializers, blocked expressions, and state-reset isolation
+    const tableSpan = checkCrossEngineReadOnly('SELECT 1;\nDECLARE @t TABLE (id INT);', 'sqlserver')
+    expect(tableSpan).toHaveLength(1)
+    expect(tableSpan[0]).toMatchObject({ line: 2, column: 12, endLine: 2, endColumn: 17, keyword: 'TABLE' })
+
+    const cursorSpan = checkCrossEngineReadOnly('DECLARE @a INT = 1,\n  @c CURSOR;\nSELECT @a;', 'sqlserver')
+    expect(cursorSpan).toHaveLength(1)
+    expect(cursorSpan[0]).toMatchObject({ line: 2, column: 6, endLine: 2, endColumn: 12, keyword: 'CURSOR' })
+
+    const blockedQueries = [
+      'DECLARE @x INT = ; SELECT 1',
+      'DECLARE @x INT = , @y INT = 1; SELECT 1',
+      'DECLARE @x INT =',
+      'DECLARE @@x INT = 1; SELECT 1',
+      'DECLARE @ INT = 1; SELECT 1',
+      'DECLARE x INT = 1; SELECT 1',
+      'DECLARE @t TABLE (id INT); SELECT * FROM @t',
+      'DECLARE @t AS TABLE (id INT); SELECT * FROM @t',
+      'DECLARE c CURSOR FOR SELECT 1; SELECT 1',
+      'DECLARE @c CURSOR; SELECT 1',
+      'DECLARE @c AS CURSOR; SELECT 1',
+      'DECLARE @a INT = 1, @c CURSOR; SELECT @a',
+      'DECLARE @a INT = 1, @t TABLE (id INT); SELECT @a',
+      'DECLARE @x INT = NEXT VALUE FOR dbo.Seq; SELECT @x',
+      "DECLARE @x INT = (SELECT TOP 1 a FROM OPENROWSET('SQLNCLI', 'Server=.;', 'SELECT 1')); SELECT @x",
+      "DECLARE @x INT = (SELECT TOP 1 a FROM OPENQUERY(LinkedSrv, 'SELECT 1')); SELECT @x",
+      'DECLARE @x INT = (SELECT TOP 1 a FROM (DELETE FROM dbo.T OUTPUT deleted.id) AS d); SELECT @x',
+      'DECLARE @x INT = 1; SET @x = 2; SELECT @x',
+      'DECLARE @x INT = 1\nSET @x = 2\nSELECT @x',
+      'DECLARE @x INT = 1\nDELETE FROM dbo.T\nSELECT @x',
+      'DECLARE @x INT\nDELETE FROM dbo.T\nSELECT @x',
+      '(DECLARE @x INT = 1); SELECT @x',
+      'lbl: DECLARE @x INT = 1; SELECT @x',
+      'SELECT (DECLARE @x INT = 1)',
+      'DECLARE @x SELECT\nSELECT 1',
+      'SELECT * FROM dbo.T ORDER BY id OFFSET 0 ROWS\nDECLARE @x INT = 1\nFETCH NEXT 10 ROWS ONLY',
+      'SELECT * FROM dbo.T\nDECLARE @x INT = NEXT VALUE FOR JSON\nSELECT @x',
+      // Bracketed/quoted static method (::) and multiline function calls with subquery arguments
+      'DECLARE @g GEOGRAPHY = geography::[Point]((SELECT 1.0), 2.0, 4326), @c CURSOR; SELECT @g;',
+      'DECLARE @g GEOGRAPHY = geography::[Point]((SELECT 1.0), 2.0, 4326);',
+      "DECLARE @h HIERARCHYID = hierarchyid::[Parse]((SELECT '/1/')), @c CURSOR; SELECT @h;",
+      'DECLARE @x INT = [dbo].[MyFunc]\n((SELECT 1)), @c CURSOR;',
+      'DECLARE @x INT = [dbo].[MyFunc]\n((SELECT 1));',
+      // Quoted/bracketed & sys-qualified CURSOR and TABLE types
+      'DECLARE @x [CURSOR]; SELECT 1;',
+      'DECLARE @x "CURSOR"; SELECT 1;',
+      'DECLARE @x sys.[CURSOR]; SELECT 1;',
+      'DECLARE @x [sys].[CURSOR]; SELECT 1;',
+      'DECLARE @x [TABLE]; SELECT 1;',
+      'DECLARE @x "TABLE"; SELECT 1;',
+      'DECLARE @x sys.[TABLE]; SELECT 1;',
+      'DECLARE @x [sys].[TABLE]; SELECT 1;',
+      // Invalid VECTOR base type and invalid ANSI NATIONAL / VARYING combinations
+      'DECLARE @v VECTOR(1536, float64); SELECT @v;',
+      'DECLARE @s VARCHAR(10, float32); SELECT @s;',
+      'DECLARE @s NATIONAL VARCHAR(10); SELECT @s;',
+      'DECLARE @s NATIONAL NVARCHAR(10); SELECT @s;',
+      'DECLARE @s NATIONAL NCHAR(10); SELECT @s;',
+      'DECLARE @s NATIONAL BINARY(10); SELECT @s;',
+      'DECLARE @s VARCHAR VARYING(10); SELECT @s;',
+      'DECLARE @s NVARCHAR VARYING(10); SELECT @s;'
+    ]
+    for (const q of blockedQueries) {
+      expect(checkCrossEngineReadOnly(q, 'sqlserver').length, q).toBeGreaterThan(0)
+    }
+
+    // Verify exact violation keywords for bracketed/quoted/sys CURSOR & TABLE and ::/multiline CURSOR bypasses
+    for (const q of [
+      'DECLARE @g GEOGRAPHY = geography::[Point]((SELECT 1.0), 2.0, 4326), @c CURSOR; SELECT @g;',
+      "DECLARE @h HIERARCHYID = hierarchyid::[Parse]((SELECT '/1/')), @c CURSOR; SELECT @h;",
+      'DECLARE @x INT = [dbo].[MyFunc]\n((SELECT 1)), @c CURSOR;',
+      'DECLARE @x [CURSOR]; SELECT 1;',
+      'DECLARE @x "CURSOR"; SELECT 1;',
+      'DECLARE @x sys.[CURSOR]; SELECT 1;',
+      'DECLARE @x [sys].[CURSOR]; SELECT 1;'
+    ]) {
+      expect(checkCrossEngineReadOnly(q, 'sqlserver').some(v => v.keyword === 'CURSOR'), q).toBe(true)
+    }
+    for (const q of [
+      'DECLARE @x [TABLE]; SELECT 1;',
+      'DECLARE @x "TABLE"; SELECT 1;',
+      'DECLARE @x sys.[TABLE]; SELECT 1;',
+      'DECLARE @x [sys].[TABLE]; SELECT 1;'
+    ]) {
+      expect(checkCrossEngineReadOnly(q, 'sqlserver').some(v => v.keyword === 'TABLE'), q).toBe(true)
+    }
+  })
 })

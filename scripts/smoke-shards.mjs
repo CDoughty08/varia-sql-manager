@@ -22,11 +22,11 @@ export const suiteSeconds = {
   linux: {
     'scripts/retained-plans-smoke.mjs': 33,
     'scripts/live-plan-smoke.mjs': 38,
-    'scripts/electron-smoke.mjs': 23, 'scripts/layout-smoke.mjs': 20, 'scripts/popout-smoke.mjs': 12,
+    'scripts/electron-smoke.mjs': 23, 'scripts/layout-smoke.mjs': 20, 'scripts/popout-smoke.mjs': 12, 'scripts/query-popout-smoke.mjs': 7,
     'scripts/connections-smoke.mjs': 59, 'scripts/theme-smoke.mjs': 9, 'scripts/palette-smoke.mjs': 13,
     'scripts/backend-smoke.mjs': 45, 'scripts/live-smoke.mjs': 25, 'scripts/chart-smoke.mjs': 26,
     'scripts/live-grid-smoke.mjs': 21, 'scripts/activity-monitor-smoke.mjs': 60, 'scripts/menus-smoke.mjs': 74,
-    'scripts/explorer-smoke.mjs': 72, 'scripts/scripting-smoke.mjs': 21, 'scripts/object-actions-smoke.mjs': 49,
+    'scripts/explorer-smoke.mjs': 89, 'scripts/scripting-smoke.mjs': 21, 'scripts/object-actions-smoke.mjs': 49,
     'scripts/results-smoke.mjs': 120, 'scripts/grouped-results-smoke.mjs': 9, 'scripts/multi-server-query-smoke.mjs': 6, 'scripts/bigquery-results-smoke.mjs': 9, 'scripts/bigquery-explorer-smoke.mjs': 7, 'scripts/estimated-plans-smoke.mjs': 20, 'scripts/options-resize-smoke.mjs': 7, 'scripts/options-smoke.mjs': 16,
     'scripts/files-smoke.mjs': 16, 'scripts/hot-exit-smoke.mjs': 26, 'scripts/editor-smoke.mjs': 42, 'scripts/language-services-smoke.mjs': 14, 'scripts/language-diagnostics-smoke.mjs': 9,
     'scripts/table-designer-smoke.mjs': 5, 'scripts/document-frame-smoke.mjs': 11, 'scripts/ssis-smoke.mjs': 8,
@@ -35,7 +35,7 @@ export const suiteSeconds = {
   windows: {
     'scripts/retained-plans-smoke.mjs': 17,
     'scripts/live-plan-smoke.mjs': 2,
-    'scripts/electron-smoke.mjs': 23, 'scripts/layout-smoke.mjs': 39, 'scripts/popout-smoke.mjs': 15,
+    'scripts/electron-smoke.mjs': 23, 'scripts/layout-smoke.mjs': 39, 'scripts/popout-smoke.mjs': 15, 'scripts/query-popout-smoke.mjs': 8,
     'scripts/connections-smoke.mjs': 55, 'scripts/theme-smoke.mjs': 10, 'scripts/palette-smoke.mjs': 12,
     'scripts/backend-smoke.mjs': 37, 'scripts/live-smoke.mjs': 27, 'scripts/chart-smoke.mjs': 27,
     'scripts/live-grid-smoke.mjs': 22, 'scripts/activity-monitor-smoke.mjs': 87, 'scripts/menus-smoke.mjs': 104,

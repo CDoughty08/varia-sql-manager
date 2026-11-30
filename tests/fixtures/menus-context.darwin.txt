@@ -53,7 +53,7 @@ documentTab.context, for a saved query's tab
   Split Do&wn  ⌘K ⌘\  ----
   Move to Ne&xt Group  ⌃⌘→  ----
   Mo&ve to Previous Group  ⌃⌘←  ----
-  &Float  ----
+  &Move into New Window  ----
 documentTab.context, for an unsaved query's tab
   &Save  ⌘S  +++-
   Save &As…  ⇧⌘S  +++-
@@ -77,7 +77,7 @@ documentTab.context, for an unsaved query's tab
   Split Do&wn  ⌘K ⌘\  ----
   Move to Ne&xt Group  ⌃⌘→  ----
   Mo&ve to Previous Group  ⌃⌘←  ----
-  &Float  ----
+  &Move into New Window  ----
 dockTab.context, for a docked panel's tab
   Dock &Left  ++++
   Dock &Right  ++++
@@ -87,26 +87,8 @@ dockTab.context, for a docked panel's tab
   Tab with Query &Editor  ++++
   Tab with Res&ults  ++++
   Tab with &Messages  ++++
-  Tab with E&xecution Plan  ++++
+  Tab with E&xecution Plan  ----
   ---
-  &Float  ++++
-  Move into New &Window  ++++
-  ---
-  &Close  ++++
-  ---
-  &Show Panel Tabs [ ]  ++++
-dockTab.context, for a floating panel's tab
-  Dock &Left  ++++
-  Dock &Right  ++++
-  Dock &Top  ++++
-  Dock &Bottom  ++++
-  ---
-  Tab with &Object Explorer  ++++
-  Tab with Query &Editor  ++++
-  Tab with &Messages  ++++
-  Tab with E&xecution Plan  ++++
-  ---
-  &Dock  ++++
   Move into New &Window  ++++
   ---
   &Close  ++++
@@ -123,8 +105,7 @@ dockTab.context, for a popped-out panel's tab
   Tab with Res&ults  ++++
   Tab with &Messages  ++++
   ---
-  &Float  ++++
-  Move B&ack into Main Window  ----
+  Move B&ack into Main Window  ++++
   ---
   &Close  ++++
   ---

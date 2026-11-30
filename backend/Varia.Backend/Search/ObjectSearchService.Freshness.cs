@@ -24,6 +24,13 @@ internal sealed partial class ObjectSearchService
 
     private sealed partial class State
     {
+        /// <summary>The connection's id, which its index pools are cleared by, and whether its server's own objects are read in
+        /// master, where the fingerprint hashes the login's server permissions too (set by every build and check).</summary>
+        public string Connection = "";
+        public bool InMaster;
+        /// <summary>The pools the current build or check (its <see cref="Build"/> source) has cleared: one change of the login's server
+        /// permissions answers "permissions" for every database, and each pool is cleared once for them all.</summary>
+        public readonly PoolClears PoolClears = new();
         /// <summary>SQL Server databases DDL from one of Varia's query tabs, object actions or Table Designer may have changed, by name
         /// (<see cref="ServerScope"/> for the server's own objects), each with its mark (under Gate): the next check reads them.</summary>
         public readonly Dictionary<string, long> SqlStale = new(StringComparer.Ordinal);
@@ -46,29 +53,81 @@ internal sealed partial class ObjectSearchService
     /// <summary>What SQL Server checks did (the checks read them).</summary>
     internal SqlCheckCounts SqlChecks => new(Interlocked.Read(ref checkKept), Interlocked.Read(ref checkReread), Interlocked.Read(ref checkWhole), Interlocked.Read(ref checkFailed));
 
-    /// <summary>A check's hook: called with a database and what its check did (kept, reread, whole or failed).</summary>
+    /// <summary>A check's hook: called with a database and what its check did (kept, reread, whole, permissions or failed;
+    /// <see cref="SqlChecks"/> counts permissions as whole).</summary>
     internal Action<string, string>? CheckOutcome { get; set; }
+    /// <summary>A check's hook: awaited with the database's name once a check's selective re-read has read its listing.</summary>
+    internal Func<string, Task>? AfterListing { get; set; }
 
     /// <summary>
     /// DDL from one of Varia's query tabs, an object action or Table Designer ran in <paramref name="database"/> (null: on the server's
     /// own objects): the database is checked at the next use of the index (a search, or Refresh) rather than its held read served as
     /// it is. A connection with no SQL Server index keeps no mark. Free: nothing is read here.
     /// </summary>
-    public void MarkSqlStale(string connectionId, string? database)
+    public void MarkSqlStale(string connectionId, string? database) => MarkSqlStaleIn(connectionId, [database]);
+
+    /// <summary>
+    /// <see cref="MarkSqlStale(string, string?)"/> for several databases at once, under one turn of the gate. A name the index neither
+    /// holds nor listed exactly is matched without case (a script's <c>USE sales</c> for <c>Sales</c>), marking every held or listed
+    /// name it matches (two that differ only by case, on a case-sensitive server); one that matches none keeps no mark, which no
+    /// check would ever spend. <paramref name="everywhere"/> marks every database the index holds or listed, and the server's own
+    /// objects (a script that changed a database it does not name readably).
+    /// </summary>
+    public void MarkSqlStaleIn(string connectionId, IEnumerable<string?> databases, bool everywhere = false)
     {
         if (!states.TryGetValue(connectionId, out var state)) return;
         lock (state.Gate)
         {
             if (state.BigQuery) return;
-            var key = database ?? ServerScope;
-            // A mark on a database the index neither holds nor listed would be read by no check, and would never be spent.
-            if (key.Length > 0 && state.Index.Get(key) is null && !state.Listed.Contains(key)) return;
-            state.SqlStale[key] = ++state.StaleMarks;
-            // Marked for DDL now, so no longer only due by age: one database is counted once.
-            state.Due.Remove(key);
-            // Asked now: a check that fails is asked again once the threshold has passed since (DueOnUseLocked).
-            state.Tried[key] = UtcNow().Ticks;
+            if (everywhere)
+            {
+                MarkLocked(state, ServerScope);
+                foreach (var name in KnownNamesLocked(state)) MarkLocked(state, name);
+            }
+            ILookup<string, string>? known = null;
+            foreach (var database in databases)
+            {
+                var key = database ?? ServerScope;
+                if (key.Length == 0 || state.Index.Get(key) is not null || state.Listed.Contains(key)) MarkLocked(state, key);
+                else
+                {
+                    known ??= KnownNamesLocked(state).ToLookup(name => name, StringComparer.OrdinalIgnoreCase);
+                    foreach (var name in known[key]) MarkLocked(state, name);
+                }
+            }
         }
+    }
+
+    /// <summary>The databases a check reads, in list order: each target the list names, and each new one (<paramref name="isNew"/>).
+    /// A target the list names only without case (a Refresh of a database spelled otherwise) is each name it matches.</summary>
+    internal static List<string> CheckList(IReadOnlyList<string> names, IEnumerable<string> targets, Func<string, bool> isNew)
+    {
+        var listed = names.ToHashSet(StringComparer.Ordinal);
+        ILookup<string, string>? folded = null;
+        var resolved = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var target in targets)
+            if (listed.Contains(target)) resolved.Add(target);
+            else resolved.UnionWith((folded ??= names.ToLookup(name => name, StringComparer.OrdinalIgnoreCase))[target]);
+        return [.. names.Where(name => resolved.Contains(name) || isNew(name))];
+    }
+
+    /// <summary>Under Gate: the SQL Server database names the index holds or listed, each once.</summary>
+    private static HashSet<string> KnownNamesLocked(State state)
+    {
+        var names = new HashSet<string>(state.Listed, StringComparer.Ordinal);
+        foreach (var read in state.Index.Databases)
+            if (read.Dataset is null) names.Add(read.Database);
+        return names;
+    }
+
+    /// <summary>Under Gate: one database (or the server's own objects) marked for DDL.</summary>
+    private void MarkLocked(State state, string key)
+    {
+        state.SqlStale[key] = ++state.StaleMarks;
+        // Marked for DDL now, so no longer only due by age: one database is counted once.
+        state.Due.Remove(key);
+        // Asked now: a check that fails is asked again once the threshold has passed since (DueOnUseLocked).
+        state.Tried[key] = UtcNow().Ticks;
     }
 
     /// <summary>The SQL Server databases marked stale on a connection (the checks read them).</summary>
@@ -92,7 +151,40 @@ internal sealed partial class ObjectSearchService
     {
         bool Held(string key) => key.Length == 0 && !state.BigQuery || state.Index.Get(key) is not null;
         foreach (var map in new[] { state.Due, state.Checked, state.Tried, state.DetailsAt })
-            foreach (var key in map.Keys.Where(key => !Held(key) && !(map == state.Tried && state.SqlStale.ContainsKey(key))).ToList()) map.Remove(key);
+            foreach (var key in map.Keys.Where(key => !Held(key) && !(map == state.Tried && MarkedLocked(state, key))).ToList()) map.Remove(key);
+    }
+
+    /// <summary>The key a BigQuery project's own DDL mark keeps its last try under in <see cref="State.Tried"/>: the project and the
+    /// separator with no dataset, which no dataset's key (<see cref="DatabaseIndex.Key"/>) ever is.</summary>
+    internal static string ProjectMarkKey(string project) => project + "\u0001";
+
+    /// <summary>Under Gate: whether a key of <see cref="State.Tried"/> names a DDL mark not yet spent (SQL Server's database or server
+    /// scope; a BigQuery dataset, or a project marked whole), whose next try waits for the threshold whether or not a read is held.</summary>
+    private static bool MarkedLocked(State state, string key)
+    {
+        if (!state.BigQuery) return state.SqlStale.ContainsKey(key);
+        var cut = key.IndexOf('\u0001', StringComparison.Ordinal);
+        if (cut <= 0) return false;
+        return cut == key.Length - 1 ? state.StaleProjects.ContainsKey(key[..cut]) : state.Stale.ContainsKey((key[..cut], key[(cut + 1)..]));
+    }
+
+    /// <summary>Under Gate: a BigQuery DDL mark on a dataset, or (with no dataset) on a project whole, was made or tried now: the
+    /// unit is counted once (no longer due by age as well), and a try that fails is asked again once the threshold has passed
+    /// since (DueOnUseLocked).</summary>
+    private void MarkedNowLocked(State state, string project, string? dataset)
+    {
+        var now = UtcNow().Ticks;
+        if (dataset is not null)
+        {
+            var key = project + "\u0001" + dataset;
+            state.Due.Remove(key);
+            state.Tried[key] = now;
+            return;
+        }
+        state.Tried[ProjectMarkKey(project)] = now;
+        // The project's mark covers each of its datasets: none of them is due on its own.
+        var prefix = ProjectMarkKey(project);
+        foreach (var key in state.Due.Keys.Where(key => key.StartsWith(prefix, StringComparison.Ordinal)).ToList()) state.Due.Remove(key);
     }
 
     /// <summary>Under Gate: a unit was confirmed against its source now (and tried).</summary>
@@ -116,6 +208,26 @@ internal sealed partial class ObjectSearchService
         if (state.Building && !state.Checking) return;
         var now = UtcNow().Ticks;
         var after = (state.BigQuery ? BigQueryCheckAfter : SqlCheckAfter).Ticks;
+        // Whether a unit's last check or try is older than the threshold: then it is tried again now (a first sight starts its clock).
+        bool Retry(string key)
+        {
+            if (!state.Tried.TryGetValue(key, out var tried)) { state.Tried[key] = now; return false; }
+            if (now - tried < after) return false;
+            state.Tried[key] = now;
+            return true;
+        }
+        // Not while a stale-only build runs: it took the marks it reads at its start, and a new number would outlive the read it spends.
+        if (state.BigQuery && !state.Building)
+        {
+            // BigQuery's DDL marks the search covers, held or not (a dataset just created is marked before any read holds it): one
+            // whose read failed is asked again with a new number once the threshold has passed, as SQL Server's are. A project's
+            // mark covers its datasets' marks, so only it is asked again.
+            foreach (var marked in state.StaleProjects.Keys.Where(key => project is null || key == project).ToList())
+                if (Retry(ProjectMarkKey(marked))) state.StaleProjects[marked] = ++state.StaleMarks;
+            foreach (var (markedProject, markedDataset) in state.Stale.Keys.Where(key => (project is null || key.Project == project) && (dataset is null || key.Dataset == dataset)
+                && !state.StaleProjects.ContainsKey(key.Project)).ToList())
+                if (Retry(markedProject + "\u0001" + markedDataset)) state.Stale[(markedProject, markedDataset)] = ++state.StaleMarks;
+        }
         // The server's own objects (and Agent's, read with them) are a unit too, used by a search of every database.
         IEnumerable<DatabaseIndex> reads = state.Index.Databases;
         if (!state.BigQuery && database is null && state.Index.Server is { } server) reads = reads.Append(server);
@@ -129,15 +241,13 @@ internal sealed partial class ObjectSearchService
             var key = isServer ? ServerScope : read.Key;
             // A loaded read no listing has checked yet is the running (or a failed) full build's: the status already says so.
             if (state.BigQuery && state.Saved.ContainsKey(key)) continue;
-            if (!state.Tried.TryGetValue(key, out var tried)) { state.Tried[key] = now; continue; }
-            if (now - tried < after) continue;
-            // BigQuery's DDL marks wait for their read whole, which a failed one leaves to the next rebuild (docs/object-search.md).
+            // A BigQuery dataset DDL marked was asked again above, with its mark: it is never due by age as well.
             if (state.BigQuery && (state.Stale.ContainsKey((read.Database, read.Dataset!)) || state.StaleProjects.ContainsKey(read.Database))) continue;
+            if (!Retry(key)) continue;
             // Marked, or due, and its check has not passed within the threshold (it failed, or nothing asked it): a new number, so
             // the renderer asks one check again; otherwise due now.
             if (!state.BigQuery && state.SqlStale.ContainsKey(key)) state.SqlStale[key] = ++state.StaleMarks;
             else state.Due[key] = ++state.StaleMarks;
-            state.Tried[key] = now;
         }
     }
 
@@ -160,8 +270,17 @@ internal sealed partial class ObjectSearchService
             else if (state.Checked.TryGetValue(read.Key, out var ticks) && (checkedAt is null || ticks < checkedAt)) checkedAt = ticks;
         }
         // The server's own objects are marked too (ServerScope), but they are not a database: the line counts databases.
-        var stale = state.BigQuery ? state.Stale.Count + state.StaleProjects.Count + state.Due.Count
-            : state.SqlStale.Count(pair => pair.Key.Length > 0) + state.Due.Count(pair => pair.Key.Length > 0);
+        // Each unit once, whether DDL marked, due by age or both; on BigQuery a project marked whole counts once and covers its
+        // datasets' marks.
+        int stale;
+        if (state.BigQuery)
+        {
+            var datasets = new HashSet<(string, string)>(state.Stale.Keys.Where(key => !state.StaleProjects.ContainsKey(key.Project)));
+            foreach (var key in state.Due.Keys)
+                if (key.IndexOf('\u0001', StringComparison.Ordinal) is var cut and > 0 && !state.StaleProjects.ContainsKey(key[..cut])) datasets.Add((key[..cut], key[(cut + 1)..]));
+            stale = datasets.Count + state.StaleProjects.Count;
+        }
+        else stale = state.SqlStale.Keys.Union(state.Due.Keys, StringComparer.Ordinal).Count(key => key.Length > 0);
         return (SavedAtText(oldest is null ? null : Utc(oldest.ReadAt)), oldest is { Loaded: true } ? true : null, checkedAt is { } at ? SavedAtText(new DateTime(at, DateTimeKind.Utc)) : null,
             stale > 0 ? stale : null, unverified > 0 ? unverified : null);
     }
@@ -192,6 +311,12 @@ internal sealed partial class ObjectSearchService
             running.Unregister(args.RequestId, entry);
             return new(Status(state), watch.ElapsedMilliseconds);
         }
+        // An explicit refresh (a database's, or every one's) reads on sessions that sign in again, so a Windows or Entra group change
+        // the pooled sessions' tokens predate is seen at once; a full build it finds running reads on new sessions only the databases
+        // it has not reached, and one it read before is seen at its next check. On Azure SQL Database (a pool per database) a database's refresh
+        // clears only its own. Outside the gate: clearing waits on the pool, not the index.
+        if (args.Database is { } refreshed) host.ClearSearchPools(args.ConnectionId, perDatabase ? refreshed : null);
+        else if (args.CheckAll == true) host.ClearSearchPools(args.ConnectionId, null);
         lock (state.Gate)
         {
             if (state.Building && !state.Checking || !state.Built && state.Index.Databases.Count == 0) return Early();
@@ -209,6 +334,9 @@ internal sealed partial class ObjectSearchService
             state.Build = source;
             state.Building = true;
             state.Checking = true;
+            // The explicit refresh's clear above stands for this check's: a permissions change it finds reads on sessions opened since.
+            if (args.CheckAll == true) state.PoolClears.Cleared(source, null);
+            else if (args.Database is { } cleared) state.PoolClears.Cleared(source, perDatabase ? cleared : null);
         }
         bool Current() => ReferenceEquals(state.Build, source);
         // The check's answer: its status once it has ended, so the status it answers is not still building or checking.
@@ -239,7 +367,7 @@ internal sealed partial class ObjectSearchService
             {
                 if (!Current()) throw new OperationCanceledException(source.Token);
                 // New since the last full build: read whole, as a full build would. Gone: dropped, with their marks.
-                databases = [.. names.Where(name => targets.Contains(name) || !state.Listed.Contains(name) && state.Index.Get(name) is null)];
+                databases = CheckList(names, targets, name => !state.Listed.Contains(name) && state.Index.Get(name) is null);
                 foreach (var gone in targets.Where(name => name.Length > 0 && !listed.Contains(name)))
                 {
                     state.SqlStale.Remove(gone);
@@ -313,34 +441,40 @@ internal sealed partial class ObjectSearchService
     /// any other (none held, no fingerprint, or one the check could not use) is read as a full build reads it.</summary>
     private async Task<CheckedDatabase?> CheckDatabaseAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, CancellationToken token)
     {
-        var held = state.Index.Get(database);
-        if (held is not null && SqlSync.From(held.Sync.Span) is { } saved && saved.Definitions == definitions && saved.Children == !held.ChildrenLeftOut)
+        // Pinned with the lookup: the selective re-read takes its share as credit, which a listing that drops it meanwhile holds back.
+        var held = state.Index.GetAndPin(database);
+        try
         {
-            using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
-            await total.WaitAsync(token);
-            budgetSource.CancelAfter(Limits.DatabaseBudget);
-            string outcome;
-            try
+            if (held is not null && SqlSync.From(held.Sync.Span) is { } saved && saved.Definitions == definitions && saved.Children == !held.ChildrenLeftOut)
             {
-                await using var connection = host.Connection(connectionId, perDatabase ? database : null);
-                await host.OpenAsync(connection, budgetSource.Token);
-                outcome = await RecheckAsync(connection, state, database, held, render, definitions, perDatabase, saved.Children, budgetSource.Token, token);
+                using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
+                await total.WaitAsync(token);
+                budgetSource.CancelAfter(Limits.DatabaseBudget);
+                string outcome;
+                try
+                {
+                    await using var connection = host.Connection(connectionId, perDatabase ? database : null);
+                    await host.OpenAsync(connection, budgetSource.Token);
+                    outcome = await RecheckAsync(connection, state, database, held, render, definitions, perDatabase, saved.Children, budgetSource.Token, token);
+                }
+                catch (Exception error) when (error is OperationCanceledException or SqlException or InvalidOperationException && !token.IsCancellationRequested) { outcome = "failed"; }
+                finally { total.Release(); }
+                if (outcome == "kept") Interlocked.Increment(ref checkKept);
+                else if (outcome == "reread") Interlocked.Increment(ref checkReread);
+                else if (outcome == "failed") Interlocked.Increment(ref checkFailed);
+                else Interlocked.Increment(ref checkWhole);
+                CheckOutcome?.Invoke(database, outcome);
+                if (outcome == "failed") return new(null, Unchecked: true);
+                // A permissions change reads the database whole, as "whole" does, on the pools it cleared.
+                if (outcome is not ("whole" or "permissions")) return new(null);
             }
-            catch (Exception error) when (error is OperationCanceledException or SqlException or InvalidOperationException && !token.IsCancellationRequested) { outcome = "failed"; }
-            finally { total.Release(); }
-            if (outcome == "kept") Interlocked.Increment(ref checkKept);
-            else if (outcome == "reread") Interlocked.Increment(ref checkReread);
-            else if (outcome == "failed") Interlocked.Increment(ref checkFailed);
-            else Interlocked.Increment(ref checkWhole);
-            CheckOutcome?.Invoke(database, outcome);
-            if (outcome == "failed") return new(null, Unchecked: true);
-            if (outcome != "whole") return new(null);
+            else
+            {
+                Interlocked.Increment(ref checkWhole);
+                CheckOutcome?.Invoke(database, "whole");
+            }
         }
-        else
-        {
-            Interlocked.Increment(ref checkWhole);
-            CheckOutcome?.Invoke(database, "whole");
-        }
+        finally { state.Index.Unpin(held); }
         return new(await ReadAsync(connectionId, state, database, render, definitions, perDatabase, token));
     }
 
@@ -348,23 +482,33 @@ internal sealed partial class ObjectSearchService
     /// Verifies a held read against the server: "kept" when its fingerprint still matches; "reread" when only what changed since was
     /// read again beside the rest of it and held (verified as a whole read is); "whole" when it is to be read whole (another database
     /// under the name, too much changed, no listing beside it, definitions left out that now fit, or a selective read that failed or
-    /// ran past its deadline); "failed" when the fingerprint failed, timed out or was denied, so the held read stays as it is. The held
+    /// ran past its deadline); "permissions" when the login sees other objects now, its pools cleared and the database to be read whole;
+    /// "failed" when the fingerprint failed, timed out or was denied, so the held read stays as it is. The held
     /// read is never given up here: a merged read replaces it only when held.
     /// </summary>
     private async Task<string> RecheckAsync(SqlConnection connection, State state, string database, DatabaseIndex held, SqlRender render, bool definitions, bool perDatabase, bool children,
         CancellationToken token, CancellationToken stop)
     {
         var saved = SqlSync.From(held.Sync.Span)!.Value;
+        // A selective re-read carries its fingerprint check's number, taken before anything is read, and is built on the held
+        // copy's version: a save another connection makes meanwhile (D17) is newer than what this one listed, so it wins.
+        var number = Store.ReadNumber();
         SqlFingerprint? fingerprint;
-        try { fingerprint = await FingerprintAsync(connection, database, render, perDatabase, token); }
+        try { fingerprint = await FingerprintAsync(connection, database, render, state.InMaster, perDatabase, token); }
         catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException && !stop.IsCancellationRequested) { return "failed"; }
         if (fingerprint is not { } now) return "whole";
-        var current = now.Sync(definitions, children);
-        if (!current.SameDatabase(saved)) return "whole";
-        if (current.Unchanged(saved))
+        var compared = now.Compare(saved, definitions, children);
+        if (compared is "identity" or "whole") return "whole";
+        // The login sees other objects now: its pools are cleared, so the whole read that follows signs in again.
+        if (compared == "permissions")
+        {
+            ClearForPermissions(state, perDatabase ? database : null);
+            return "permissions";
+        }
+        if (compared == "unchanged")
             // Definitions left out for memory come back once there is room for them, as a reload does.
             return held.LeftOut > 0 && budget.Free >= Limits.NamesReserveBytes + held.Bytes ? "whole" : "kept";
-        if (!now.Selective || held.LeftOut > 0 || held.Extra.IsEmpty || SqlListing.From(held.Extra.Span, held.Table.Count) is not { } listing) return "whole";
+        if (held.LeftOut > 0 || held.Extra.IsEmpty || SqlListing.From(held.Extra.Span, held.Table.Count) is not { } listing) return "whole";
         DatabaseReader? reader = null;
         DatabaseIndex? kept = null;
         using var selective = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -372,18 +516,20 @@ internal sealed partial class ObjectSearchService
         try
         {
             var rows = await ListingAsync(connection, database, perDatabase, selective.Token);
-            var plan = SqlReloadPlan.Of(listing, rows);
+            var plan = await WidenAsync(connection, database, render, perDatabase, SqlReloadPlan.Of(listing, rows), listing, held.Table, rows, selective.Token);
+            if (AfterListing is { } listed) await listed(database);
             if (!plan.Worth(rows.Count)) return "whole";
-            reader = new DatabaseReader(database, Limits, pool, held);
+            reader = new DatabaseReader(database, Limits, pool, held) { Number = number, BuiltOnVersion = held.Version };
             if (!reader.Seed(held, listing, plan.Keeps)) return "whole";
             await using var command = connection.CreateCommand();
             command.CommandTimeout = 0;
-            InDatabase(command, database, perDatabase, ObjectSearchSql.Batch(render, definitions, children, only: true),
-                "[" + string.Join(",", plan.Reread.Order().Select(id => id.ToString(CultureInfo.InvariantCulture))) + "]");
+            var ids = Ids(plan.Reread);
+            if (BeforeRead is { } before) await before(database);
+            InDatabase(command, database, perDatabase, ObjectSearchSql.Batch(render, definitions, children, only: true), ids);
             var merged = await ReadBatchAsync(command, rows => reader.ReadAsync(rows, definitions, selective.Token, children), read => kept = read, selective.Token);
             if (merged is null) return "whole";
             kept = null;
-            await HoldVerifiedAsync(connection, database, render, perDatabase, now, merged, reader.Listing, definitions, children, Holding(state.Index, children), stop);
+            await HoldVerifiedAsync(connection, state, database, render, perDatabase, now, merged, reader, definitions, children, ids, Holding(state.Index, children), stop);
             return "reread";
         }
         catch (Exception error) when (error is SqlException or InvalidOperationException or OperationCanceledException && !stop.IsCancellationRequested)

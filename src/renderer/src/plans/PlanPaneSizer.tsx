@@ -1,6 +1,6 @@
 import { SplitSash } from '../kit/ResizableSplit'
 
-/** Pointer capture follows the element into floating and popout documents. Save only a completed gesture. */
+/** Pointer capture follows the element into popout documents. Save only a completed gesture. */
 export function PlanPaneSizer({
   name, value, minimum, defaultWidth = value, reverse = false, resize, commit
 }: {

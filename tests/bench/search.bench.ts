@@ -18,10 +18,11 @@ it('measures a one-letter object search over a million objects, and a scan of pa
   )
 })
 
-// The Search Objects index's on-disk format (backend/Varia.Backend/Search/IndexFile.cs), timed inside the .NET test program
-// (backend/Varia.Backend.Tests/IndexFileBench.cs): one database of about 300,000 objects saved to a file and loaded back,
-// encrypted, with its size on disk against the memory it holds.
-it('measures saving and loading a 300,000-object unit of the object index', () => {
+// The Search Objects index's saved store (backend/Varia.Backend/Search/IndexStore.cs), timed inside the .NET test program
+// (backend/Varia.Backend.Tests/IndexFileBench.cs): one database of about 300,000 objects saved through the store and loaded
+// back whole, encrypted, with its stored size against the memory it holds; then 5,000 small databases saved one after another
+// and listed by a new session's startup.
+it('measures saving and loading a 300,000-object unit of the object index, and many small ones', () => {
   const output = execFileSync('dotnet', ['run', '--project', 'backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj', '--configuration', 'Release', '--', '--index-file-bench'],
     { encoding: 'utf8', timeout: 280_000, maxBuffer: 16 * 1024 * 1024 })
   const measured = new Map(output.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line) as Metric).map(metric => [metric.id, metric]))
@@ -34,7 +35,9 @@ it('measures saving and loading a 300,000-object unit of the object index', () =
     { id: 'node.indexFile.saveMs', ...read('node.indexFile.saveMs') },
     { id: 'node.indexFile.loadMs', ...read('node.indexFile.loadMs') },
     { id: 'node.indexFile.diskPerMemory', ...read('node.indexFile.diskPerMemory') },
-    { id: 'node.indexFile.headerMs', ...read('node.indexFile.headerMs') }
+    { id: 'node.indexFile.headerMs', ...read('node.indexFile.headerMs') },
+    { id: 'node.indexStore.savesPerSecond', ...read('node.indexStore.savesPerSecond') },
+    { id: 'node.indexStore.startupMs', ...read('node.indexStore.startupMs') }
   )
 })
 

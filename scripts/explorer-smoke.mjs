@@ -10,7 +10,8 @@ import {
   dependenciesDialog, dependenciesTree, dependencyNode, inspectorTab, localGrid, menuItemNames, messages, movePane, objectSearchBox, objectSearchGroup, objectSearchHits, objectSearchIndexLines, explorerSearchIndexLine, documentVerb, objectSearchSelected, objectSearchServer, objectSearchServerOptions, objectSearchSummary, outputView, paneMenuButton, part, peekDefinitionText, peekEditorWidgetHosts, dockPopoutBack, queryEditorText, primaryAction, quickInput, selectOpenDocument, serverRows, staleBadge, statusChips, submitConnect, toolbarButton as mainToolbarButton, expectEditorShown, dialogClosed
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
-import { activeDocument, emptyQueryStripPoint, queryDatabase, queryServer, serverDropCard, toasts } from './fixtures/ui.mjs'
+import { activeDocument, emptyQueryStripPoint, memoryIndicator, memorySaved, queryDatabase, queryServer, serverDropCard, toasts } from './fixtures/ui.mjs'
+import { databaseBytes, databaseFamily, databaseLook, databaseNumber, storeFile, storeFiles } from './fixtures/saved-index.mjs'
 
 // Same rules as the backend live checks: SQL authentication when a test login is supplied, otherwise Windows authentication.
 const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TEST_SQL_USER : undefined
@@ -2597,6 +2598,11 @@ try {
     // Databases is listed before the database exists, so F5 adds its row while the rows already there keep theirs.
     await expandExplorerPath(page, server, 'Databases', wait)
     const systemRow = await (await explorerRow(page, server, 'Databases', 'System Databases', wait)).getAttribute('id')
+    const palette = async title => {
+      await page.keyboard.press('F1')
+      await page.keyboard.type(title)
+      await quickInput(page).getByRole('option', { name: new RegExp('^Object Explorer: ' + title) }).click()
+    }
     try {
       created = true
       await run(`CREATE DATABASE [${name}];\nEXEC [${name}].sys.sp_addextendedproperty @name = N'varia.scratch', @value = 1;`, 'created')
@@ -2628,18 +2634,13 @@ try {
       expect(await (await explorerRow(page, server, 'Databases', name, wait)).getAttribute('id')).toBe(databaseRowId)
       console.log('Object Explorer checks: on a real server, F5 on Databases adds a new scratch database\'s row and keeps the others, F5 on the server shows a column added by a query below what stays expanded, and a database a query sets read-only shows its live chip, without a refresh, until it is set back.')
 
-      // The saved index (docs/object-search.md, Saved index): a real build writes its units to the profile's own folder,
-      // encrypted, under names and with content that hold no object's name; Clear Saved Search Indexes empties it.
+      // The saved index (docs/object-search.md, Saved index): a real build writes its units to one database in the profile's
+      // own folder, encrypted, whose file names and bytes hold no object's name; Clear Saved Search Indexes deletes it and
+      // starts the next number, empty.
       const probe = randomBytes(6).toString('hex'), probeTable = `VariaStoreTable_${probe}`, probeProcedure = `VariaStoreProc_${probe}`, probeText = `VariaStoreText_${probe}`
       await run(`USE [${name}];\nCREATE TABLE dbo.[${probeTable}] (ProbeColumn_${probe} int);\nEXEC(N'CREATE PROCEDURE dbo.[${probeProcedure}] AS SELECT N''${probeText}'' AS marker');\nUSE master;`, 'probed')
       // The profile this launch runs on (step 13d moved to a fresh one).
       const home = env.VARIA_TEST_USER_DATA, storeFolder = join(home, 'SearchIndex')
-      const storeFiles = async () => (await readdir(storeFolder).catch(() => [])).filter(file => !file.startsWith('.'))
-      const palette = async title => {
-        await page.keyboard.press('F1')
-        await page.keyboard.type(title)
-        await quickInput(page).getByRole('option', { name: new RegExp('^Object Explorer: ' + title) }).click()
-      }
       const queryTab = await activeDocumentName(page)
       await select(server)
       await palette('Rebuild Search Index')
@@ -2650,37 +2651,44 @@ try {
       await expect(objectSearchHits(page).filter({ hasText: probeTable })).not.toHaveCount(0, { timeout: 120000 })
       await objectSearchBox(page).fill(probeText)
       await expect(objectSearchHits(page).filter({ hasText: probeProcedure })).not.toHaveCount(0, { timeout: 120000 })
-      // Saves trail the reads by a moment: wait until the folder has files and two looks a second apart agree.
-      let seen = -1
-      await expect.poll(async () => { const count = (await storeFiles()).length, settled = count > 0 && count === seen; seen = count; return settled }, { timeout: 120000, intervals: [1000] }).toBe(true)
-      const savedFiles = await storeFiles()
-      expect(savedFiles.every(file => /^[0-9a-f]{32}-[0-9a-f]{32}\.vidx$/.test(file)), savedFiles.join(' ')).toBe(true)
+      // Saves trail the reads by a moment: wait until the store's database and its -wal hold still for two looks a second apart.
+      let seen
+      await expect.poll(async () => { const now = await databaseLook(storeFolder), settled = now !== '' && now === seen; seen = now; return settled }, { timeout: 120000, intervals: [1000] }).toBe(true)
+      const savedFiles = await storeFiles(storeFolder)
+      // Only the store's own files: one database, with its -wal and -shm, and the lock.
+      const number = databaseNumber(savedFiles)
+      expect(savedFiles.every(file => storeFile.test(file)) && savedFiles.includes('store.lock') && savedFiles.filter(file => file.endsWith('.db')).length === 1, savedFiles.join(' ')).toBe(true)
       const distinctive = [name, probeTable, probeProcedure, probeText, `ProbeColumn_${probe}`, 'Orders', 'sp_who', 'spt_values']
-      let savedBytes = 0
-      for (const file of savedFiles) {
-        const content = await readFile(join(storeFolder, file))
-        savedBytes += content.length
-        expect(content.subarray(0, 8).toString('latin1')).toBe('VARIAIDX')
-        // Mode 1: AES-256-GCM, never clear text.
-        expect(content[10]).toBe(1)
-        for (const text of distinctive) {
-          expect(file.toLowerCase().includes(text.toLowerCase()), `${text} in a file name`).toBe(false)
-          expect(content.includes(Buffer.from(text, 'utf8')), `${text} as UTF-8 in ${file}`).toBe(false)
-          expect(content.includes(Buffer.from(text, 'utf16le')), `${text} as UTF-16 in ${file}`).toBe(false)
-        }
+      const { content, bytes: savedBytes } = await databaseBytes(storeFolder, number)
+      for (const text of distinctive) {
+        expect(savedFiles.some(file => file.toLowerCase().includes(text.toLowerCase())), `${text} in a file name`).toBe(false)
+        expect(content.includes(Buffer.from(text, 'utf8')), `${text} as UTF-8 in the saved index`).toBe(false)
+        expect(content.includes(Buffer.from(text, 'utf16le')), `${text} as UTF-16 in the saved index`).toBe(false)
       }
       // More than the server's own handful of bytes: databases with thousands of system objects were saved.
       expect(savedBytes).toBeGreaterThan(64 * 1024)
+      // The Memory panel's Saved on disk line counts the units saved, and says they are encrypted.
+      await memoryIndicator(page).click()
+      await expect(memorySaved(page)).toHaveText(/^Saved on disk[1-9][\d,]* units? · .+ \/ [\d,]+ MBEncrypted$/, wait)
+      const units = /^Saved on disk([\d,]+) unit/.exec(await memorySaved(page).textContent() ?? '')?.[1]
+      await page.keyboard.press('Escape')
       // The key is on disk only as the key store's ciphertext, in main's own file, and nowhere in the store's folder.
       const keyFile = JSON.parse(await readFile(join(home, 'search-index-key.json'), 'utf8'))
       expect(Object.keys(keyFile).sort()).toEqual(['key', 'version'])
       await palette('Clear Saved Search Indexes')
       // The toast itself: the polite live region repeats its sentence for screen readers.
-      await expect(toasts(page).filter({ hasText: /Saved search indexes cleared: [\d,]+ files?, / })).toBeVisible(wait)
-      expect(await storeFiles()).toEqual([])
+      await expect(toasts(page).filter({ hasText: /Saved search indexes cleared: [\d,]+ units?, / })).toBeVisible(wait)
+      // The cleared database and its sidecars are gone, and the next number holds the store, with no unit; the lock stays.
+      await expect.poll(async () => {
+        const files = await storeFiles(storeFolder)
+        return databaseFamily(files, number).length === 0 && databaseNumber(files) > number && files.includes('store.lock') && files.every(file => storeFile.test(file)) || files.join(' ')
+      }, wait).toBe(true)
+      await memoryIndicator(page).click()
+      await expect(memorySaved(page)).toHaveText(/^Saved on disk0 units · 0 MB \/ [\d,]+ MBEncrypted$/, wait)
+      await page.keyboard.press('Escape')
       // Back to the query, which the cleanup below runs in.
       await documentTabs(page).getByRole('tab', { name: queryTab }).click()
-      console.log(`Object Explorer checks: a real index build saved ${savedFiles.length} encrypted files (${savedBytes} bytes) under hashed names with no object name in them, and Clear Saved Search Indexes emptied the folder.`)
+      console.log(`Object Explorer checks: a real index build saved ${units} encrypted units (${savedBytes} bytes in index-${number}.db) with no object name in the store's file names or bytes, and Clear Saved Search Indexes deleted it for an empty index-${number + 1}.db or later.`)
     } catch (error) {
       // The cleanup below needs the query's editor, which a failed step may have left behind another tab: say why first.
       console.log('The live slice failed: ' + (error instanceof Error ? error.message : String(error)))
@@ -2689,6 +2697,40 @@ try {
     } finally {
       // Object Explorer's pool holds no database open, so nothing it did blocks the drop.
       if (created) await run(`USE master;\nIF DB_ID(N'${name}') IS NOT NULL\nBEGIN\n  ALTER DATABASE [${name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;\n  DROP DATABASE [${name}];\nEND`, 'dropped')
+    }
+
+    // The capture hook (docs/testing.md, Smoke hooks): a backend started with VARIA_TEST_FINGERPRINT_FAILS=1, which it honours only
+    // with its test hooks, fails every database's fingerprint, so with the saved index on a real build holds each database it reads as not verified. The
+    // Search Objects tab's index line says how many, and Object Explorer's band, which hides a healthy index's line, shows it.
+    await application.close()
+    application = undefined
+    env.VARIA_TEST_FINGERPRINT_FAILS = '1'
+    try {
+      await launch()
+      await connect(process.env.VARIA_TEST_SQL_SERVER)
+      await expect(serverRows(page).first()).toBeVisible(wait)
+      await select(await explorerLabel(serverRows(page).first()).textContent())
+      await palette('Rebuild Search Index')
+      await palette('Search Objects…')
+      await expect(objectSearchBox(page)).toBeFocused()
+      const notVerified = / · [\d,]+ databases? not verified/
+      await expect(objectSearchIndexLines(page).first()).toHaveText(notVerified, { timeout: 120000 })
+      const unverified = /[\d,]+ databases? not verified/.exec(await objectSearchIndexLines(page).first().textContent())?.[0]
+      for (const mode of ['light', 'dark']) {
+        await page.evaluate(value => window.varia.setThemePreference({ mode: value }), mode)
+        await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe(mode)
+        await page.screenshot({ path: resolve('artifacts', `explorer-search-unverified-tab-${mode}.png`) })
+      }
+      await searchBox().fill('spt_values')
+      await expect(explorerSearchIndexLine(page)).toHaveText(notVerified, wait)
+      for (const mode of ['light', 'dark']) {
+        await page.evaluate(value => window.varia.setThemePreference({ mode: value }), mode)
+        await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe(mode)
+        await page.screenshot({ path: resolve('artifacts', `explorer-search-unverified-band-${mode}.png`) })
+      }
+      console.log(`Object Explorer checks: with the capture hook failing every fingerprint, a real build's index line says ${unverified}, in the Search Objects tab and in Object Explorer's band, with Dark and Light screenshots.`)
+    } finally {
+      delete env.VARIA_TEST_FINGERPRINT_FAILS
     }
   } else console.log('Object Explorer checks: the live slice was skipped (it needs VARIA_TEST_SQL_SERVER and VARIA_TEST_SQL_SCRATCH=1).')
 

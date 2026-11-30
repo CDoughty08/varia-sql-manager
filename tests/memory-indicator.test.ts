@@ -205,13 +205,22 @@ async function mountIndicator(opts: {
 describe('the saved index in the Memory panel', () => {
   const store = (patch: Partial<IndexStoreStatus> = {}): IndexStoreStatus => ({ mode: 'encrypted', files: 1204, bytes: 312 * MB, limitBytes: 2048 * MB, ...patch })
   it('says what is on disk against the limit while the store saves, and how it stands in every state', () => {
-    expect(indexStoreLine(store())).toEqual({ mode: 'encrypted', icon: 'lock', state: 'Encrypted', usage: '1,204 files · 312 MB / 2,048 MB' })
-    expect(indexStoreLine(store({ files: 3, bytes: 4096, limitBytes: 262_144 * MB }))).toMatchObject({ usage: '3 files · <1 MB / 256.0 GB' })
-    expect(indexStoreLine(store({ files: 1, bytes: 0, limitBytes: 512 * MB }))).toMatchObject({ usage: '1 file · 0 MB / 512 MB' })
-    expect(indexStoreLine(store({ mode: 'clearText' }))).toEqual({ mode: 'clearText', icon: 'unlock', state: 'Not encrypted (your choice in Options)', usage: '1,204 files · 312 MB / 2,048 MB' })
+    expect(indexStoreLine(store())).toEqual({ mode: 'encrypted', icon: 'lock', state: 'Encrypted', usage: '1,204 units · 312 MB / 2,048 MB' })
+    expect(indexStoreLine(store({ files: 3, bytes: 4096, limitBytes: 262_144 * MB }))).toMatchObject({ usage: '3 units · <1 MB / 256.0 GB' })
+    expect(indexStoreLine(store({ files: 1, bytes: 0, limitBytes: 512 * MB }))).toMatchObject({ usage: '1 unit · 0 MB / 512 MB' })
+    expect(indexStoreLine(store({ mode: 'clearText' }))).toEqual({ mode: 'clearText', icon: 'unlock', state: 'Not encrypted (your choice in Options)', usage: '1,204 units · 312 MB / 2,048 MB' })
     expect(indexStoreLine(store({ mode: 'disabled', files: 0, bytes: 0 }))).toEqual({ mode: 'disabled', icon: 'circle-slash', state: 'Off in Options' })
     expect(indexStoreLine(store({ mode: 'noKeyStore' }))).toEqual({ mode: 'noKeyStore', icon: 'circle-slash', state: 'Off: this system has no key store' })
     expect(indexStoreLine(store({ mode: 'unavailable' }))).toEqual({ mode: 'unavailable', icon: 'warning', state: 'Unavailable: its folder cannot be used' })
+    expect(indexStoreLine(store({ mode: 'heldElsewhere' }))).toEqual({ mode: 'heldElsewhere', icon: 'warning', state: 'Paused: another process is using it' })
+    expect(indexStoreLine(store({ mode: 'damaged' }))).toEqual({ mode: 'damaged', icon: 'warning', state: 'Off until restart: its file was damaged or could not be written' })
+    // The store-less reason when the SQLite native did not load (Linux below the glibc floor).
+    expect(indexStoreLine(store({ mode: 'noEngine', files: 0, bytes: 0 }))).toEqual({ mode: 'noEngine', icon: 'circle-slash', state: 'Off: its database engine did not load on this system (Linux needs glibc 2.34 or later)' })
+  })
+  it('says the saved indexes were reset when their key could no longer be read, while the store is encrypted', () => {
+    expect(indexStoreLine(store({ keyReset: true }))).toEqual({ mode: 'encrypted', icon: 'lock', state: 'Encrypted', usage: '1,204 units · 312 MB / 2,048 MB',
+      reset: 'Saved indexes were reset because their key could no longer be read.' })
+    expect(indexStoreLine(store({ mode: 'disabled', keyReset: true }))).not.toHaveProperty('reset')
   })
   it('follows the store an index event carries, publishes only when a figure changes, and forgets it with the backend', () => {
     const listeners = new Set<(memory: MemoryReport) => void>()
@@ -228,6 +237,10 @@ describe('the saved index in the Memory panel', () => {
     push({ usedBytes: 8 * MB, globalBytes: 512 * MB, generation: 1, seq: 3, store: store({ files: 1205 }) })
     expect(changes).toBe(2)
     expect(service.getSnapshot().store?.files).toBe(1205)
+    // A key reset alone is a change too.
+    push({ usedBytes: 8 * MB, globalBytes: 512 * MB, generation: 1, seq: 4, store: store({ files: 1205, keyReset: true }) })
+    expect(changes).toBe(3)
+    expect(service.getSnapshot().store?.keyReset).toBe(true)
     // An event from a backend main has not configured yet carries no store, and none is shown.
     push({ usedBytes: 0, globalBytes: 512 * MB, generation: 2, seq: 1 })
     expect(service.getSnapshot().store).toBeUndefined()
@@ -242,16 +255,21 @@ describe('the saved index in the Memory panel', () => {
     const line = row().querySelector<HTMLElement>('.memory-store')!
     expect(line.dataset.store).toBe('encrypted')
     expect(line.querySelector('[data-icon="lock"]')?.getAttribute('aria-hidden')).toBe('true')
-    expect(line.textContent).toBe('Saved on disk1,204 files · 312 MB / 2,048 MBEncrypted')
+    expect(line.textContent).toBe('Saved on disk1,204 units · 312 MB / 2,048 MBEncrypted')
     expect(mounted.panel().querySelector('.memory-row[data-feature="results"] .memory-store')).toBeNull()
     let seq = 2
-    for (const [mode, text, icon] of [['clearText', 'Saved on disk1,204 files · 312 MB / 2,048 MBNot encrypted (your choice in Options)', 'unlock'], ['disabled', 'Saved on diskOff in Options', 'circle-slash'],
+    for (const [mode, text, icon] of [['clearText', 'Saved on disk1,204 units · 312 MB / 2,048 MBNot encrypted (your choice in Options)', 'unlock'], ['disabled', 'Saved on diskOff in Options', 'circle-slash'],
       ['noKeyStore', 'Saved on diskOff: this system has no key store', 'circle-slash'], ['unavailable', 'Saved on diskUnavailable: its folder cannot be used', 'warning']] as const) {
       await act(async () => { mounted.indexMemory.update({ usedBytes: 32 * MB, globalBytes: 512 * MB, generation: 1, seq: ++seq, store: store({ mode }) }) })
       expect(row().querySelector<HTMLElement>('.memory-store')!.textContent, mode).toBe(text)
       expect(row().querySelector<HTMLElement>('.memory-store')!.dataset.store).toBe(mode)
       expect(row().querySelector(`.memory-store [data-icon="${icon}"]`), mode).not.toBeNull()
     }
+    // A key reset says so below the line, as a note.
+    await act(async () => { mounted.indexMemory.update({ usedBytes: 32 * MB, globalBytes: 512 * MB, generation: 1, seq: ++seq, store: store({ keyReset: true }) }) })
+    expect(row().querySelector('.memory-store [role="note"]')?.textContent).toBe('Saved indexes were reset because their key could no longer be read.')
+    await act(async () => { mounted.indexMemory.update({ usedBytes: 32 * MB, globalBytes: 512 * MB, generation: 1, seq: ++seq, store: store() }) })
+    expect(row().querySelector('.memory-store [role="note"]')).toBeNull()
   })
   it('draws the line with theme tokens only', () => {
     const rules = stylesheetRules().filter(rule => rule.selector.includes('.memory-store'))

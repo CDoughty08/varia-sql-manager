@@ -169,6 +169,9 @@ internal sealed class ObjectDetails
 
         public int TypeCount => types.Count;
 
+        /// <summary>The text ids the types name (names and schemas), by the builder's numbering.</summary>
+        public IEnumerable<int> TextIds() => types.Select(type => type.Name).Concat(types.Where(type => type.Schema >= 0).Select(type => type.Schema));
+
         /// <summary>Adds a type whose name (and schema) already have text ids; its index for <see cref="SetTyped"/>.</summary>
         public ushort AddType(int name, int schema, int userTypeId, byte systemTypeId, bool userDefined, bool tableType)
         {
@@ -199,14 +202,15 @@ internal sealed class ObjectDetails
         public void ShareKey(int at, int item) => keys.Add((at, keys[item].From, keys[item].Count, -1));
 
         /// <summary>The details, their entries renumbered by <paramref name="map"/> (-1 for a removed entry, whose details are left
-        /// out; a foreign key's removed table becomes -1), sorted by entry; null when there are none.</summary>
-        public ObjectDetails? Build(Func<int, int> map)
+        /// out; a foreign key's removed table becomes -1), sorted by entry, and the types' text ids by <paramref name="text"/>; null
+        /// when there are none.</summary>
+        public ObjectDetails? Build(Func<int, int> map, Func<int, int> text)
         {
             if (types.Count == 0 && typed.Count == 0 && keys.Count == 0) return null;
             var keptTyped = typed.Select(item => item with { At = map(item.At) }).Where(item => item.At >= 0).OrderBy(item => item.At).ToArray();
             var keptKeys = keys.Select(item => item with { At = map(item.At), Referenced = item.Referenced < 0 ? -1 : map(item.Referenced) }).Where(item => item.At >= 0).OrderBy(item => item.At).ToArray();
             return new(
-                [.. types.Select(type => type.Name)], [.. types.Select(type => type.Schema)], [.. types.Select(type => type.Id)], [.. types.Select(type => type.System)], [.. types.Select(type => type.Flags)],
+                [.. types.Select(type => text(type.Name))], [.. types.Select(type => type.Schema < 0 ? -1 : text(type.Schema))], [.. types.Select(type => type.Id)], [.. types.Select(type => type.System)], [.. types.Select(type => type.Flags)],
                 [.. keptTyped.Select(item => item.At)], [.. keptTyped.Select(item => item.Type)], [.. keptTyped.Select(item => item.Length)], [.. keptTyped.Select(item => item.Precision)],
                 [.. keptTyped.Select(item => item.Scale)], [.. keptTyped.Select(item => item.Ordinal)], [.. keptTyped.Select(item => item.Flags)],
                 [.. keptKeys.Select(item => item.At)], [.. keptKeys.Select(item => item.From)], [.. keptKeys.Select(item => item.Count)], [.. keptKeys.Select(item => item.Referenced)],

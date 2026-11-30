@@ -6,7 +6,7 @@ import { environmentPreset } from '../../shared/environments'
 import type { ProviderId } from '../../shared/providers'
 import type { MultiDocumentTarget, QueryTab } from './documents'
 import { modalOpen } from './core/modal'
-import { watchModals, windows } from './core/windows'
+import { requestFrame, watchModals, windows } from './core/windows'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import EnvironmentTag from './EnvironmentTag'
 import Icon from './Icon'
@@ -22,9 +22,12 @@ export const maxMultiTargets = 32
 const metadataLoadConcurrency = 3
 const filterThreshold = 8
 
-type OpenRequestListener = (tabId: string, provider?: ProviderId) => boolean
+type OpenRequestListener = {
+  readonly ownerDocument: () => Document | undefined
+  readonly open: (tabId: string, provider?: ProviderId) => boolean
+}
 const openRequestListeners = new Set<OpenRequestListener>()
-let pendingOpen: { readonly tabId: string; readonly provider?: ProviderId } | undefined
+let pendingOpen: { readonly tabId: string; readonly provider?: ProviderId; readonly ownerDocument?: Document } | undefined
 let pendingOpenCancel: (() => void) | undefined
 
 const clearPendingOpen = () => {
@@ -33,34 +36,31 @@ const clearPendingOpen = () => {
   pendingOpenCancel = undefined
 }
 
-/** Asks the mounted MultiTargetPopover for `tabId` (e.g. from CrossEngineEditor's "+ Add / Change" button) to open. */
-export function requestMultiTargetPopover(tabId: string, provider?: ProviderId): void {
+/** Asks the mounted MultiTargetPopover for `tabId` (preferring the one in `ownerDocument`, e.g. a popout's QueryBar over Main's Classic Toolbar) to open. */
+export function requestMultiTargetPopover(tabId: string, provider?: ProviderId, ownerDocument?: Document): void {
   clearPendingOpen()
-  let matched = false
-  for (const listener of [...openRequestListeners]) {
-    if (listener(tabId, provider)) matched = true
-  }
-  if (matched) return
-  pendingOpen = { tabId, provider }
-  if (typeof requestAnimationFrame === 'function') {
-    let cancelled = false
-    let innerFrame: number | undefined
-    const outerFrame = requestAnimationFrame(() => {
-      if (cancelled) return
-      innerFrame = requestAnimationFrame(() => {
-        if (!cancelled && pendingOpen?.tabId === tabId) clearPendingOpen()
-      })
-    })
-    pendingOpenCancel = () => {
-      cancelled = true
-      cancelAnimationFrame(outerFrame)
-      if (innerFrame !== undefined) cancelAnimationFrame(innerFrame)
+  const listeners = [...openRequestListeners]
+  if (ownerDocument) {
+    for (const listener of listeners) {
+      if (listener.ownerDocument() === ownerDocument && listener.open(tabId, provider)) return
     }
-  } else {
-    const timer = setTimeout(() => {
-      if (pendingOpen?.tabId === tabId) clearPendingOpen()
-    }, 0)
-    pendingOpenCancel = () => clearTimeout(timer)
+  }
+  for (const listener of listeners) {
+    if (listener.open(tabId, provider)) return
+  }
+  pendingOpen = { tabId, provider, ownerDocument }
+  let cancelled = false
+  let cancelInner: (() => void) | undefined
+  const cancelOuter = requestFrame(() => {
+    if (cancelled) return
+    cancelInner = requestFrame(() => {
+      if (!cancelled && pendingOpen?.tabId === tabId) clearPendingOpen()
+    })
+  })
+  pendingOpenCancel = () => {
+    cancelled = true
+    cancelOuter()
+    cancelInner?.()
   }
 }
 
@@ -344,13 +344,16 @@ export default function MultiTargetPopover({ tabId, variant = 'bar', onActivate,
   }, [menus, onActivate])
 
   useLayoutEffect(() => {
-    const listener: OpenRequestListener = (requestedTabId, provider) => {
-      if (requestedTabId !== tabId) return false
-      openPopover(false, provider)
-      return true
+    const listener: OpenRequestListener = {
+      ownerDocument: () => trigger.current?.ownerDocument,
+      open: (requestedTabId, provider) => {
+        if (requestedTabId !== tabId) return false
+        openPopover(false, provider)
+        return true
+      }
     }
     openRequestListeners.add(listener)
-    if (pendingOpen?.tabId === tabId) {
+    if (pendingOpen?.tabId === tabId && (!pendingOpen.ownerDocument || !trigger.current?.ownerDocument || pendingOpen.ownerDocument === trigger.current.ownerDocument)) {
       const requestedProvider = pendingOpen.provider
       clearPendingOpen()
       openPopover(false, requestedProvider)
@@ -531,12 +534,14 @@ export default function MultiTargetPopover({ tabId, variant = 'bar', onActivate,
     const onCloseRequest = () => close(openedByKeyboard.current || panel.contains(own.activeElement))
     const onBlur = () => close(false)
     own.addEventListener('pointerdown', onOutside, true)
-    const watcher = typeof CloseWatcher === 'function' ? new CloseWatcher() : undefined
+    const ViewCloseWatcher = (view as unknown as { CloseWatcher?: typeof CloseWatcher }).CloseWatcher
+    const watcher = typeof ViewCloseWatcher === 'function' ? new ViewCloseWatcher() : undefined
     watcher?.addEventListener('close', onCloseRequest)
     view.addEventListener('resize', place)
     own.addEventListener('scroll', onScroll, true)
     view.addEventListener('blur', onBlur)
     const modals = watchModals(own, () => close(false))
+    const mainModals = own !== document ? watchModals(document, () => close(false)) : undefined
     const adoption = windows.onDidAdopt(() => close(false))
     const stopMenus = menus?.controller?.subscribe?.(() => { if (menus.ownsKeyboard()) close(false) })
     return () => {
@@ -546,6 +551,7 @@ export default function MultiTargetPopover({ tabId, variant = 'bar', onActivate,
       own.removeEventListener('scroll', onScroll, true)
       view.removeEventListener('blur', onBlur)
       modals.dispose()
+      mainModals?.dispose()
       adoption.dispose()
       stopMenus?.()
     }
@@ -618,8 +624,7 @@ export default function MultiTargetPopover({ tabId, variant = 'bar', onActivate,
       const check = targetRow?.querySelector<HTMLElement>('.multi-target-check:not(:disabled)')
       ;(check ?? panel).focus({ preventScroll: true })
     }
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(moveFocus)
-    else moveFocus()
+    requestFrame(moveFocus)
   }
 
   const changeRowDatabase = (row: PopoverRow, database: string) => {

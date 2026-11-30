@@ -24,9 +24,12 @@
     <PackageReference Include="Google.Cloud.BigQuery.Storage.V1" Version="3.20.0" />
     <PackageReference Include="Google.Cloud.BigQuery.V2" Version="3.12.0" />
     <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.2" />
+    <!-- The saved index store (docs/object-search.md, Saved index): one SQLite database, with SQLite's native e_sqlite3. -->
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="11.0.0" />
     <PackageReference Include="Microsoft.Identity.Client" Version="4.92.0" />
     <PackageReference Include="Microsoft.SqlServer.SqlManagementObjects" Version="181.38.1" />
     <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.154.0" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="9.0.21" />
   </ItemGroup>
   <ItemGroup>

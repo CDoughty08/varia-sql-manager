@@ -169,31 +169,143 @@ internal sealed record BigQueryDetail(string? Subtype, long? Modified, string? D
     string? Partitioning = null, string? Clustering = null, string? Signature = null, bool ColumnsCut = false, bool DefinitionCut = false, bool Bulk = false, bool Carried = false,
     bool Stale = false, bool TextLeftOut = false, string? Description = null);
 
-/// <summary>An object's facts beside its entry: when it was created (what a refresh compares), whether pass 2 read it, and what it read.</summary>
+/// <summary>An object's facts beside its entry, as a reader sees them: when it was created (what a refresh compares), whether pass 2
+/// read it, and what it read. Held packed in <see cref="BigQueryFacts"/>; this is the view <see cref="BigQueryFacts.Of"/> answers.</summary>
 /// <c>Whole</c>: the read kept all pass 2 gave (its text was not left out for memory, <c>TextLeftOut</c>), so a later build may reuse it.
 /// <c>Listed</c>: the listing's last change to the millisecond (routines and models), which the index's dates keep only to the second.
 /// <c>Stale</c>: its details are carried from an earlier generation of the object (<see cref="BigQueryDetail.Stale"/>).
+/// <c>Unconfirmed</c>, <c>PutBack</c>, <c>Digest</c> and <c>DetailFetch</c>: held and saved for the tiering lanes that set them
+/// (docs/index-tiering-plan.md); nothing sets them yet. A table's description is not a fact: it is the Children tier's
+/// (<see cref="BigQueryFacts.Description"/>).
 internal readonly record struct BigQueryObjectFacts(long Created, bool Detailed, long? Rows = null, long? Bytes = null, string? Partitioning = null, string? Clustering = null, string? Signature = null,
-    bool Whole = true, bool ColumnsCut = false, long? Listed = null, bool Stale = false, bool TextLeftOut = false, string? Description = null);
+    bool Whole = true, bool ColumnsCut = false, long? Listed = null, bool Stale = false, bool TextLeftOut = false, bool Unconfirmed = false, bool PutBack = false, ulong Digest = 0,
+    long DetailFetch = 0);
+
+/// <summary>A <see cref="BigQueryFactSlot"/>'s flags.</summary>
+[Flags]
+internal enum BigQueryFactFlags : byte
+{
+    None = 0,
+    /// <summary>The entry is an object with facts (the dataset's own entry has none).</summary>
+    Present = 1,
+    Detailed = 2,
+    Whole = 4,
+    ColumnsCut = 8,
+    Stale = 16,
+    TextLeftOut = 32,
+    Unconfirmed = 64,
+    PutBack = 128
+}
+
+/// <summary>One Names entry's facts, packed: 64 bytes and no references the collector follows. Rows, bytes and listed are -1 for
+/// none; partitioning, clustering and signature are ids into the table's texts (-1 for none), pooled as names.</summary>
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+internal struct BigQueryFactSlot : IEquatable<BigQueryFactSlot>
+{
+    public long Created, Rows, Bytes, Listed;
+    public ulong Digest;
+    public long DetailFetch;
+    public int Partitioning, Clustering, Signature;
+    public BigQueryFactFlags Flags;
+
+    /// <summary>The slot of an entry that is not an object (the dataset's own): no flags, no values, no texts.</summary>
+    public static readonly BigQueryFactSlot Empty = new() { Rows = -1, Bytes = -1, Listed = -1, Partitioning = -1, Clustering = -1, Signature = -1 };
+
+    public readonly bool Equals(BigQueryFactSlot other) =>
+        (Created, Rows, Bytes, Listed, Digest, DetailFetch, Partitioning, Clustering, Signature, Flags) ==
+        (other.Created, other.Rows, other.Bytes, other.Listed, other.Digest, other.DetailFetch, other.Partitioning, other.Clustering, other.Signature, other.Flags);
+    public override readonly bool Equals(object? other) => other is BigQueryFactSlot slot && Equals(slot);
+    public override readonly int GetHashCode() => HashCode.Combine(Created, Rows, Bytes, Listed, Digest, DetailFetch, HashCode.Combine(Partitioning, Clustering, Signature, Flags));
+
+    /// <summary>A slot of <paramref name="fact"/> whose texts have the ids given. A negative count or time is held as none.</summary>
+    public static BigQueryFactSlot Of(in BigQueryObjectFacts fact, int partitioning, int clustering, int signature) => new()
+    {
+        Created = fact.Created, Rows = fact.Rows is >= 0 ? fact.Rows.Value : -1, Bytes = fact.Bytes is >= 0 ? fact.Bytes.Value : -1, Listed = fact.Listed is >= 0 ? fact.Listed.Value : -1,
+        Digest = fact.Digest, DetailFetch = fact.DetailFetch, Partitioning = partitioning, Clustering = clustering, Signature = signature,
+        Flags = BigQueryFactFlags.Present | (fact.Detailed ? BigQueryFactFlags.Detailed : 0) | (fact.Whole ? BigQueryFactFlags.Whole : 0) | (fact.ColumnsCut ? BigQueryFactFlags.ColumnsCut : 0)
+            | (fact.Stale ? BigQueryFactFlags.Stale : 0) | (fact.TextLeftOut ? BigQueryFactFlags.TextLeftOut : 0) | (fact.Unconfirmed ? BigQueryFactFlags.Unconfirmed : 0)
+            | (fact.PutBack ? BigQueryFactFlags.PutBack : 0)
+    };
+
+    public readonly bool Has(BigQueryFactFlags flag) => (Flags & flag) != 0;
+}
 
 /// <summary>
-/// A BigQuery read's facts beside its <see cref="ObjectTable"/> (by entry): creation times and whether details were read, rows, size,
-/// partitioning, clustering, a routine's signature, column descriptions and date-sharded groups. Charged to the budget with the read
-/// (<see cref="Bytes"/>). The editor's hover reads them with the entries' types.
+/// A BigQuery read's facts beside its <see cref="ObjectTable"/>: one <see cref="BigQueryFactSlot"/> per Names entry (the dataset's own
+/// entry 0 and its objects, which the table holds in <c>[0, NamesCount)</c>), holding creation times and whether details were read,
+/// rows, size, the details' flags, and the partitioning, clustering and signature as ids into the table's pooled texts; and, by entry,
+/// the descriptions (a table's and its columns', the Children tier's) and date-sharded groups. Charged to the budget with the read:
+/// the slots at the array's real size (<see cref="Bytes(int)"/>). The editor's hover reads them with the entries' types.
 /// </summary>
-internal sealed class BigQueryFacts(Dictionary<int, BigQueryObjectFacts> objects, Dictionary<int, string> descriptions, Dictionary<int, Varia.Backend.BigQueryShardsDto> shards)
+internal sealed class BigQueryFacts
 {
-    public const long ObjectBytes = 64, DescriptionBytes = 16, ShardBytes = 64;
+    /// <summary>What one slot takes, and the array's own header: the slots' charge is the array's real size.</summary>
+    public static readonly long SlotBytes = System.Runtime.CompilerServices.Unsafe.SizeOf<BigQueryFactSlot>();
+    public const long ArrayHeaderBytes = 24;
+    public const long DescriptionBytes = 16, ShardBytes = 64;
 
-    public BigQueryObjectFacts? Of(int at) => objects.TryGetValue(at, out var value) ? value : null;
+    private readonly BigQueryFactSlot[] slots;
+    private readonly IReadOnlyList<object?> texts;
+    private readonly Dictionary<int, string> descriptions;
+    private readonly Dictionary<int, Varia.Backend.BigQueryShardsDto> shards;
+
+    /// <summary>Facts of <paramref name="table"/>'s Names entries (<paramref name="slots"/>, one for each), whose text ids name its texts.</summary>
+    public BigQueryFacts(ObjectTable table, BigQueryFactSlot[] slots, Dictionary<int, string> descriptions, Dictionary<int, Varia.Backend.BigQueryShardsDto> shards)
+    {
+        if (slots.Length != table.NamesCount) throw new ArgumentException("The facts must cover the table's Names entries.");
+        (this.slots, texts, this.descriptions, this.shards) = (slots, table.Texts, descriptions, shards);
+        foreach (ref readonly var slot in slots.AsSpan())
+            if (slot.Has(BigQueryFactFlags.Present)) Objects++;
+    }
+
+    /// <summary>What <paramref name="count"/> slots cost: the array's real size.</summary>
+    public static long Bytes(int count) => ArrayHeaderBytes + count * SlotBytes;
+    public long SlotsBytes => Bytes(slots.Length);
+
+    /// <summary>The entries the slots cover: the table's Names entries.</summary>
+    public int Length => slots.Length;
+    /// <summary>The objects that have facts: the dataset's objects, not its own entry.</summary>
+    public int Objects { get; }
+
+    public BigQueryObjectFacts? Of(int at)
+    {
+        if ((uint)at >= (uint)slots.Length) return null;
+        ref readonly var slot = ref slots[at];
+        if (!slot.Has(BigQueryFactFlags.Present)) return null;
+        return new(slot.Created, slot.Has(BigQueryFactFlags.Detailed), slot.Rows < 0 ? null : slot.Rows, slot.Bytes < 0 ? null : slot.Bytes, Text(slot.Partitioning), Text(slot.Clustering),
+            Text(slot.Signature), slot.Has(BigQueryFactFlags.Whole), slot.Has(BigQueryFactFlags.ColumnsCut), slot.Listed < 0 ? null : slot.Listed, slot.Has(BigQueryFactFlags.Stale),
+            slot.Has(BigQueryFactFlags.TextLeftOut), slot.Has(BigQueryFactFlags.Unconfirmed), slot.Has(BigQueryFactFlags.PutBack), slot.Digest, slot.DetailFetch);
+    }
+
+    private string? Text(int id) => id < 0 ? null : (string?)texts[id];
+
+    /// <summary>An object's or a column's description (a table's is held with its columns, in the Children tier), or null.</summary>
     public string? Description(int at) => descriptions.GetValueOrDefault(at);
     public Varia.Backend.BigQueryShardsDto? Shards(int at) => shards.GetValueOrDefault(at);
-    public int Count => objects.Count;
 
-    /// <summary>The facts as they are held, by entry, for <see cref="IndexFile"/>: never changed once the read is built.</summary>
-    internal IReadOnlyDictionary<int, BigQueryObjectFacts> Objects => objects;
+    /// <summary>The slots as they are held, by entry, for <see cref="IndexFile"/>: never changed once the read is built.</summary>
+    internal ReadOnlySpan<BigQueryFactSlot> Slots => slots;
     internal IReadOnlyDictionary<int, string> Descriptions => descriptions;
     internal IReadOnlyDictionary<int, Varia.Backend.BigQueryShardsDto> ShardGroups => shards;
+
+    /// <summary>The text ids the slots name (partitioning, clustering, signature; -1 for none): the Names tier's.</summary>
+    public IEnumerable<int> TextIds()
+    {
+        for (var at = 0; at < slots.Length; at++)
+        {
+            if (!slots[at].Has(BigQueryFactFlags.Present)) continue;
+            yield return slots[at].Partitioning;
+            yield return slots[at].Clustering;
+            yield return slots[at].Signature;
+        }
+    }
+
+    /// <summary>The objects that have facts, in entry order.</summary>
+    public IEnumerable<int> Entries()
+    {
+        for (var at = 0; at < slots.Length; at++)
+            if (slots[at].Has(BigQueryFactFlags.Present)) yield return at;
+    }
 
     /// <summary>Whether a kind is BigQuery's (the catalogue's bq* kinds).</summary>
     public static bool IsBigQuery(string kind) => kind.StartsWith("bq", StringComparison.Ordinal);
@@ -217,8 +329,8 @@ internal sealed class BigQueryFacts(Dictionary<int, BigQueryObjectFacts> objects
 /// shared <see cref="StringPool"/>'s and every record is charged to the budget, from the share of the read it replaces first, as
 /// SQL Server's <see cref="DatabaseReader"/> charges; a read past the budget answers null. What it takes beyond that share must
 /// leave a floor of the budget free, so BigQuery never crowds out SQL Server's definitions (<see cref="ObjectIndexLimits.BigQueryNamesFloorBytes"/>):
-/// <paramref name="namesFloor"/> for the dataset, its objects and their records, and <paramref name="detailsFloor"/>, never
-/// lower and so the first to give way, for what pass 2 reads: columns, signatures and layout (a read past it answers null; what
+/// <paramref name="namesFloor"/> for the dataset, its objects, their records and facts, and <paramref name="detailsFloor"/>, never
+/// lower and so the first to give way, for what pass 2 reads: columns and descriptions (a read past it answers null; what
 /// the service holds then is <see cref="ObjectSearchService"/>'s Hold) and view and routine text (left out, counted as cut).
 /// The replaced read's share is two: its names' part pays for names first and the rest for details first, so a new name
 /// does not push a held column out of the share and held names are never charged twice while the read runs; each part
@@ -235,13 +347,15 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
     private int modules, cut, leftOut;
     private readonly ObjectTable.Builder objects = new();
     private readonly Dictionary<int, BigQueryObjectFacts> facts = [];
+    /// <summary>Each object's partitioning, clustering and signature text ids, by the builder's numbering (-1 for none).</summary>
+    private readonly Dictionary<int, (int Partitioning, int Clustering, int Signature)> factTexts = [];
     private readonly Dictionary<int, string> descriptions = [];
     private readonly Dictionary<int, Varia.Backend.BigQueryShardsDto> shards = [];
     private readonly Dictionary<string, ushort> types = new(StringComparer.Ordinal);
 
     private sealed class TooLarge : Exception;
 
-    /// <summary>Charges a detail's share (a column, a type, a description, a signature, a text's slot) to the details' part of
+    /// <summary>Charges a detail's share (a column, a type, a description, a text's slot) to the details' part of
     /// the replaced read's share, else to the budget above <paramref name="keepFree"/>, else to what is left of the names' part.</summary>
     private bool TryCharge(long bytes, long keepFree)
     {
@@ -321,8 +435,12 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
     {
         try
         {
+            // The facts' array is charged at its real size, as names: its header, and a slot for each Names entry (the dataset's
+            // own entry and its objects).
+            Charge(BigQueryFacts.ArrayHeaderBytes);
             Intern(dataset);
             Add("bqDataset", "", null, null, dataset, null);
+            Charge(BigQueryFacts.SlotBytes);
             var detailed = false;
             foreach (var entry in entries)
             {
@@ -333,14 +451,21 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
                 // Details carried from an earlier generation (a table created again) do not name this object: the listing's facts do.
                 var current = detail is { Stale: false } ? detail : null;
                 var at = Add(entry.Kind, entry.Folder, current?.Subtype ?? entry.Subtype, dataset, entry.Name, current?.Modified ?? entry.Modified ?? entry.Created);
-                var signature = detail?.Signature is { } sig ? Clip(sig) : null;
-                var partitioning = detail?.Partitioning is { } part ? Clip(part) : null;
-                var clustering = detail?.Clustering is { } cluster ? Clip(cluster) : null;
-                var tableDescription = detail?.Description is { Length: > 0 } desc ? Clip(desc) : null;
-                Charge(BigQueryFacts.ObjectBytes);
-                // What pass 2 read of it is a detail, kept above the details' floor like its columns.
-                if (signature is not null || partitioning is not null || clustering is not null || tableDescription is not null) ChargeDetail(Strings(signature, partitioning, clustering, tableDescription));
-                facts[at] = new(entry.Created, detail is not null, detail?.Rows, detail?.Bytes, partitioning, clustering, signature, ColumnsCut: detail?.ColumnsCut == true, Listed: entry.Modified, Description: tableDescription);
+                Charge(BigQueryFacts.SlotBytes);
+                // A routine's signature and a table's layout are the names' facts: pooled and charged as names (values such as
+                // "DAY on _PARTITIONTIME" repeat across most tables), so the Names tier answers listings and freshness checks alone.
+                var signature = FactText(detail?.Signature);
+                var partitioning = FactText(detail?.Partitioning);
+                var clustering = FactText(detail?.Clustering);
+                factTexts[at] = (partitioning, clustering, signature);
+                facts[at] = new(entry.Created, detail is not null, detail?.Rows, detail?.Bytes, ColumnsCut: detail?.ColumnsCut == true, Listed: entry.Modified);
+                // A table's description is the Children tier's, with its columns' descriptions: a read without children keeps none.
+                if (children && detail?.Description is { Length: > 0 } desc)
+                {
+                    var kept = Clip(desc);
+                    ChargeDetail(BigQueryFacts.DescriptionBytes + IndexMemory.StringBytes(kept.Length));
+                    descriptions[at] = kept;
+                }
                 if (entry.Shards is { } group)
                 {
                     Charge(BigQueryFacts.ShardBytes + Strings(group.Prefix, group.First, group.Last));
@@ -387,9 +512,30 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
                     }
                 }
             }
-            var index = new DatabaseIndex(project, objects.Build(), taken + credited, modules, cut, credited, credited > 0 ? credit : null, pooled: true)
+            var table = objects.Build();
+            // A text both a column and a definition name, and no object, is held in the Children range and in the Definitions
+            // range, each slot with its own reference (the pool's second costs nothing), so either tier can go alone.
+            // Charged past the details' floor if it must, as SQL Server's read does: no entry is at fault for a few slots that
+            // only the whole read's layout reveals, so refusing here would send the last entry read back for nothing.
+            var duplicated = objects.Duplicated;
+            if (duplicated.Count > 0)
             {
-                Dataset = dataset, Facts = new BigQueryFacts(new(facts), new(descriptions), new(shards)), ChildrenLeftOut = !children, DefinitionsLeftOut = !definitions,
+                var slotBytes = duplicated.Count * IndexMemory.SlotBytes;
+                if (!TryCharge(slotBytes, detailsFloor)) { budget.Force(slotBytes); taken += slotBytes; }
+                foreach (var text in duplicated) pool.TryAcquire(text, force: true);
+            }
+            // The table numbers its entries and texts by tier: the facts, descriptions and shards follow them.
+            var slots = new BigQueryFactSlot[table.NamesCount];
+            Array.Fill(slots, BigQueryFactSlot.Empty);
+            int Text(int id) => id < 0 ? -1 : objects.BuiltText(id);
+            foreach (var (at, fact) in facts)
+            {
+                var (partitioning, clustering, signature) = factTexts[at];
+                slots[objects.BuiltAt(at)] = BigQueryFactSlot.Of(fact, Text(partitioning), Text(clustering), Text(signature));
+            }
+            var index = new DatabaseIndex(project, table, taken + credited, modules, cut, credited, credited > 0 ? credit : null, pooled: true)
+            {
+                Dataset = dataset, Facts = new BigQueryFacts(table, slots, Moved(descriptions), Moved(shards)), ChildrenLeftOut = !children, DefinitionsLeftOut = !definitions,
                 LeftOut = leftOut, Detailed = detailed && children, NameBytes = nameBytes
             };
             objects.Clear();
@@ -408,6 +554,23 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
             Abandon();
             throw;
         }
+    }
+
+    /// <summary>A fact's text (clipped), pooled and charged as a name, and marked as one the Names tier names: its id, or -1.</summary>
+    private int FactText(string? value)
+    {
+        if (value is null) return -1;
+        var id = objects.Id(Intern(Clip(value)));
+        objects.NameText(id);
+        return id;
+    }
+
+    /// <summary><paramref name="byEntry"/> with each entry as the built table numbers it.</summary>
+    private Dictionary<int, T> Moved<T>(Dictionary<int, T> byEntry)
+    {
+        var moved = new Dictionary<int, T>(byEntry.Count);
+        foreach (var (at, value) in byEntry) moved[objects.BuiltAt(at)] = value;
+        return moved;
     }
 
     /// <summary>The most distinct column type texts one dataset's read keeps (ObjectDetails' 16-bit type ids, with room to spare).</summary>
@@ -436,23 +599,26 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
         return text[..cut] + "…";
     }
 
-    /// <summary>What a detail's own records cost a read (its columns with their descriptions, its signature and layout): not its
-    /// texts, which the pool holds, nor the type and text slots a dataset's objects share. What tells a detail that grew from
-    /// one that did not.</summary>
+    /// <summary>What a detail's own records cost a read's details (its columns and its table's and columns' descriptions): not
+    /// its texts, which the pool holds, nor its signature and layout, which are the names' facts, nor the type and text slots a
+    /// dataset's objects share. What tells a detail that grew from one that did not.</summary>
     internal static long Weight(BigQueryDetail detail)
     {
-        static long Text(string? value) => value is { Length: > 0 } ? IndexMemory.StringBytes(Math.Min(value.Length, BigQueryIndexLimits.FactChars)) : 0;
-        var bytes = Text(detail.Signature) + Text(detail.Partitioning) + Text(detail.Clustering) + Text(detail.Description);
+        var bytes = Described(detail.Description);
         foreach (var column in detail.Columns)
-            bytes += IndexMemory.RecordBytes + IndexMemory.TypedBytes + (column.Description is { Length: > 0 } text ? BigQueryFacts.DescriptionBytes + Text(text) : 0);
+            bytes += IndexMemory.RecordBytes + IndexMemory.TypedBytes + Described(column.Description);
         return bytes;
     }
 
+    private static long Clipped(string? value) => value is { Length: > 0 } ? IndexMemory.StringBytes(Math.Min(value.Length, BigQueryIndexLimits.FactChars)) : 0;
+    private static long Described(string? value) => value is { Length: > 0 } ? BigQueryFacts.DescriptionBytes + Clipped(value) : 0;
+
     /// <summary>Whether <paramref name="fresh"/> has the columns <paramref name="held"/> has (paths, types, order) and weighs no
-    /// more: holding it in place of the other takes no new text and no more room.</summary>
+    /// more, its signature and layout included: holding it in place of the other takes no new text and no more room.</summary>
     internal static bool SameShape(BigQueryDetail fresh, BigQueryDetail held)
     {
-        if (fresh.Columns.Count != held.Columns.Count || Weight(fresh) > Weight(held)) return false;
+        static long Facts(BigQueryDetail detail) => Clipped(detail.Signature) + Clipped(detail.Partitioning) + Clipped(detail.Clustering);
+        if (fresh.Columns.Count != held.Columns.Count || Weight(fresh) + Facts(fresh) > Weight(held) + Facts(held)) return false;
         for (var at = 0; at < fresh.Columns.Count; at++)
             if (fresh.Columns[at].Path != held.Columns[at].Path || fresh.Columns[at].Type != held.Columns[at].Type || fresh.Columns[at].Record != held.Columns[at].Record) return false;
         return true;
@@ -606,7 +772,7 @@ internal static partial class BigQueryEntries
             var modified = table.Modified(at) is { } date ? (long)(date - DateTime.UnixEpoch).TotalMilliseconds : (long?)null;
             var subtype = table.Subtype(at) == "clone" ? "clone" : null;
             known[Key(table.Kind(at), table.Name(at), facts.Shards(at))] = (fact.Created, fact.Listed, new BigQueryDetail(subtype, modified, Definition(at), columns.GetValueOrDefault(at) ?? [],
-                fact.Rows, fact.Bytes, fact.Partitioning, fact.Clustering, fact.Signature, fact.ColumnsCut, table.DefinitionCut(at), Carried: bare || !fact.Whole, Stale: fact.Stale, TextLeftOut: fact.TextLeftOut, Description: fact.Description));
+                fact.Rows, fact.Bytes, fact.Partitioning, fact.Clustering, fact.Signature, fact.ColumnsCut, table.DefinitionCut(at), Carried: bare || !fact.Whole, Stale: fact.Stale, TextLeftOut: fact.TextLeftOut, Description: facts.Description(at)));
         }
         return known;
     }

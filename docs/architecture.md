@@ -15,10 +15,10 @@ only when a summary line stops being true.
   `scripts/packaged-smoke.mjs`): no `file:` privileges, RunAsNode, `NODE_OPTIONS` or `--inspect`; asar only, integrity
   checked.
   The only windows the page may open are popouts and dialog windows (`src/main/popout-windows.ts`, docs/popout-windows.md):
-  same-origin `about:blank` children named `varia-popout-<uuid>` or `varia-dialog-<kind>-<uuid>` (Options, About), exact
-  bounds on a display, no preload, sandboxed, isolated, no popups or navigation of its own, closed with the page. Their
-  content is the page's DOM through React portals, so they send no IPC, and `trusted()` still accepts only the main
-  window's main frame.
+  same-origin `about:blank` children named `varia-popout-<uuid>` (workspace panels), `varia-editor-<uuid>` (OS query
+  popout windows) or `varia-dialog-<kind>-<uuid>` (Connect, Options, About), exact bounds on a display, no preload,
+  sandboxed, isolated, no popups or navigation of its own, closed with the page. Their content is the page's DOM through
+  React portals, so they send no IPC, and `trusted()` still accepts only the main window's main frame.
 - **Backend methods.** Add one in all five places: `RpcMethods` (`src/shared/contracts.ts`), a strict zod schema in
   `requestSchemas` (`src/main/validation.ts`), a `methodPolicies` entry (`src/shared/ipc/methods.ts`), a preload method,
   and a `SqlService.DispatchAsync` case with its `MethodNames` entry and record in `backend/Varia.Backend/Contracts.cs`.
@@ -62,12 +62,16 @@ only when a summary line stops being true.
     its ciphertext or the folder: the page learns only the store's mode and figures (`explorer.index.memory`'s `store`),
     whether a key store exists, and a clear's three counts, each through a strict schema. No usable key store (judged as
     for Remember password) means no key and nothing saved, unless `objectExplorer.search.saveUnencrypted` opts in to
-    clear text; a second value kept in clear (`names`) then only keys the hashes that name files. On disk there is one
-    file per unit (`IndexFile`, AES-256-GCM), named by HMACs of whose unit it is under a key derived from the data key,
-    never by a server's, database's, project's, dataset's, login's or principal's name. The store's sweep only deletes,
-    and only regular files directly in its own folder under its own names (`IndexStoreNames.IsUnit`, `IsTemporary`): a
-    link or reparse point is neither followed nor deleted, the folder itself must be a real directory, and a file that
-    cannot be deleted is skipped as a value. Nothing logs a name, a path or the key.
+    clear text; a second value kept in clear (`names`) then only keys the hashes that name units. On disk there is one
+    SQLite database (`index-<n>.db`, `IndexDb`) under `store.lock`, one row per unit with id and scope HMACs under a
+    key derived from the data key, never a server's, database's, project's, dataset's, login's or principal's name.
+    `IndexStoreKeys` derives the names, header, blocks, filters and key-check subkeys; every header and block is
+    AES-256-GCM under a per-generation salt's keys with a fixed-width nonce and associated data binding store, unit,
+    generation, section, block and length (clear text: a SHA-256 of the same). A key or mode that doesn't match `meta`
+    starts the store over in the next number. The store only opens, deletes or moves aside regular files directly in
+    its own folder under its own names (`IndexDbFiles`): a link or reparse point is neither followed nor deleted, the
+    folder itself must be a real directory, and a file that cannot be deleted is left to the next open as a value.
+    Nothing logs a name, a path or the key.
   - New Login's password lives only in `ObjectDialogService`'s secret slot (`setSecret`, never the snapshot), travels
     only in the sensitive `actions.execute`, reaches SQL only as one parameter in a constant batch, and is scrubbed from
     replies; Script writes `<password>`.
@@ -304,7 +308,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   of one the view's inverse, 4 bytes a row of the result, and keeps a narrowing memo of two bits a position as spare
   memory, one a result, freed with it and given back to the search's own reservations when they would be refused: docs/ipc.md, Search in results); small steps go through `WorkSteps`, which asks the memory load once per 64 MiB held.
   `tests/working-memory-lint.test.ts` pins each operation's reservations in `SqlService`.
-- **Multi-server and Cross-Engine queries** (`docs/multi-server-query.md`): `query.executeMulti` shares the per-`sessionId` active-run gate with `query.execute`, opens unpooled ephemeral SQL Server connections (capped globally at 8 concurrent runs and 64 ephemeral connections) or ephemeral BigQuery sessions in `transaction` mode (sessionless jobs for `fireAndForget` and `crossEngineReadOnly`; `Detachable = false`, `AbandonBigQueryOnShutdown = hasBigQuery`), and coordinates a two-stage barrier (`MultiQueryCoordinator`, `SqlServerMultiRunner`, `BigQueryMultiRunner`, `CrossEngineRunner`). Cross-Engine `crossEngineReadOnly` enforces read-only `SELECT`/`WITH` across renderer allowlist diagnostics (`varia-cross-engine-guard`), pre-execute refusal, and backend `TSql180Parser` AST + BigQuery dry-run `statementType == "SELECT"` verification (`READ_ONLY_VIOLATION`). `ResultCombiner` (`results.combine` on `ResultsPortHost`, and post-Phase-2 `autoCombine`) combines in-memory sets under the same `QueryBudget` with trusted `_server` metadata, whole-buffer rollback on budget refusal, and safe cross-dialect widening (unzoned `date`/`datetime`/`time` + zoned `timestamp` widen to `text`).
+- **Multi-server and Cross-Engine queries** (`docs/multi-server-query.md`): `query.executeMulti` shares the per-`sessionId` active-run gate with `query.execute`, opens unpooled ephemeral SQL Server connections (capped globally at 8 concurrent runs and 64 ephemeral connections) or ephemeral BigQuery sessions in `transaction` mode (sessionless jobs for `fireAndForget` and `crossEngineReadOnly`; `Detachable = false`, `AbandonBigQueryOnShutdown = hasBigQuery`), and coordinates a two-stage barrier (`MultiQueryCoordinator`, `SqlServerMultiRunner`, `BigQueryMultiRunner`, `CrossEngineRunner`). Cross-Engine `crossEngineReadOnly` enforces read-only `SELECT`/`WITH` with `DECLARE` variables (top-level scalar `DECLARE @var …` in any batch with at least one `SELECT` on SQL Server; leading `DECLARE` variable statements followed by a single `SELECT` on BigQuery) across renderer allowlist diagnostics (`varia-cross-engine-guard`), pre-execute refusal, and backend `TSql180Parser` AST (`SelectStatement` + scalar `DeclareVariableStatement` allowlist) + BigQuery static allowlist + dry-run verification (`statementType == "SELECT"`, or `"SCRIPT"` when prefixed by `DECLARE`) + runtime child/top-level job auditing and `EXPRESSION`-child skipping (`READ_ONLY_VIOLATION`). `ResultCombiner` (`results.combine` on `ResultsPortHost`, and post-Phase-2 `autoCombine`) combines in-memory sets under the same `QueryBudget` with trusted `_server` metadata, whole-buffer rollback on budget refusal, and safe cross-dialect widening (unzoned `date`/`datetime`/`time` + zoned `timestamp` widen to `text`).
 - **Rows are compared only in the backend.** Row identities (`Results/RowIdentity.cs`, `results.identify`,
   `results.findRows`) hash collation-normalized values; the renderer gets positions and ids, never rows. `GridView` draws
   highlights from sorted positions by binary search per painted row, theme colours only. A cell's own colour (a diff's
@@ -641,7 +645,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   held once in a reference-counted `StringPool` (long definitions as zstd `PackedText` frames, equal by content). Definitions leave a quarter of the
   limit to names, and every BigQuery charge must leave a floor above that reserve free (`ObjectIndexLimits.BigQuery*FloorBytes`:
   discovered details, then billing and starred details, then names), so BigQuery always leaves SQL Server's definitions room (at least an eighth of the limit) in
-  either build order (a new BigQuery charge path must take a floor). A BigQuery dataset that holds details is never swapped for a read without them: pass 1 carries its earlier details by name (a date-sharded group by its prefix) until pass 2 has read them again, the replaced read's share pays names and details apart, and `Hold` sends objects back to what was held of them (new ones, then those that grew, then the rest), or leaves the dataset as it was, rather than drop what it held. Definitions left out for memory are counted apart (`LeftOut`) and reported in the status. It reads on its own pool (" - Object Search", the explorer's prologue)
+  either build order (a new BigQuery charge path must take a floor). A BigQuery dataset that holds details is never swapped for a read without them: pass 1 carries its earlier details by name (a date-sharded group by its prefix) until pass 2 has read them again, the replaced read's share pays names and details apart, and `Hold` sends objects back to what was held of them (new ones, then those that grew, then the rest), or leaves the dataset as it was, rather than drop what it held. Definitions left out for memory are counted apart (`LeftOut`) and reported in the status. A rebuild takes its predecessor's share as credit only through `ConnectionIndex.GetAndPin` (`PinServer`, `PinAgent`), under the index's gate, and unpins it however the rebuild ends: a predecessor dropped meanwhile holds its share back for the rebuild, so its credit is not forced past the limit. Only two rebuilds credited from one predecessor can still force the second one's credit, which `IndexBudget.CreditForced` counts (the checks keep it 0 for one rebuild at a time). A read that was never held gives no credit: a reload's reader takes the loaded read's charge over as its own (`DatabaseReader.Adopt`). It reads on its own pool (" - Object Search", the explorer's prologue)
   from `ObjectSearchSql`'s constant batch, run per database only through `QUOTENAME(@db).sys.sp_executesql` (linted by
   `CatalogSql.Lint`), and server objects from `ObjectSearchSql.Server`. It indexes every kind Object Explorer lists but
   the SSIS Catalog's, Microsoft-shipped objects included; the resource database's are read once per build and shared by
@@ -654,39 +658,61 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   the next `stale` build (`MarkStale`). Its only jobs are the opt-in billed bulk path (`BigQueryBulk.cs`,
   `BigQueryService.Bulk.cs`): a full build's `bulk` locations exist only after `bigquery.indexEstimate` and the renderer's
   cost prompts, and the rows must fill the same entries pass 2 would (`BigQueryIndexChecks.Bulk`).
-  `IndexFile` (`IndexFileContainer` for the header, encryption and chunks, `IndexFileUnit` for the content; their doc
-  comments are the layout) saves one unit of the index (a `DatabaseIndex`, or the shared resource set) to a versioned file
-  and loads it back; only the `IndexStore` calls it. Its rules: a file is untrusted, so every length is
+  `ObjectTable.Builder.Build` lays every table out by tier ([Index layout](object-search.md#index-layout)): the Names
+  entries first and the texts in their tiers' ranges, so whatever a reader keeps by entry or by name text id (an entry's, a type's, a fact's) before `Build`
+  follows `BuiltAt` and `BuiltText` (BigQuery's facts, descriptions and shards do), a text both lower tiers name takes a pool
+  reference for each slot, and `IndexTiers.Problem` is the check. Each provider's kinds stay within 64 (`IndexTiers.MaskBits`).
+  `IndexUnitCodec` (its doc comment is the layout; `IndexFileUnit`'s accounting and `IndexFileLimits` are shared with it)
+  encodes one unit of the index (a `DatabaseIndex`, or the shared resource set) into the store's sections and blocks
+  (Names, Listing, Children's two ranges, Definitions as stored `PackedText` frames) and decodes it back; only the
+  `IndexStore` calls it. Its rules: a stored block is untrusted, so every length is
   checked against `IndexFileLimits`, whatever a load keeps is charged to the budget before there is anywhere to keep it
   (what it does not charge is bounded by those limits alone), and every reference a search or a lookup follows is checked
   before a table exists (in clear text nothing else vouches for the content); a load takes texts from the `StringPool` and
   charges as the reader that made the unit charges (a new field must be charged the same way, BigQuery's under its
   floors; a BigQuery replacement holds the replaced share whole rather than in the read's two parts, since it charges by
   section rather than by entry, so it fits wherever the read fits); the writer refuses whatever the loader would; every
-  failure is an `IndexFileProblem` value with everything taken given back; a file's keys are its own (HKDF of the caller's key and a per-file salt), so no nonce repeats; it logs nothing. A layout
-  change bumps `IndexFileContainer.Version` and commits that version's files (`Fixtures/IndexFile`, written by the test
-  program's `--write-index-goldens`), which `IndexFileChecks` loads on every run.
-  The `IndexStore` (`IndexStore.cs`, `IndexStoreNames.cs`; the security boundary's bullet has the key, the folder and what
-  the sweep may delete) is that folder of files, configured only by main's `explorer.indexStore.configure`. Its rules:
+  failure is an `IndexFileProblem` value with everything taken given back; it logs nothing. `IndexFile` and its goldens
+  remain only for the helpers the codec's checks share, until T-3a-2 retires them.
+  The `IndexStore` (`IndexStore.cs`, `IndexStoreNames.cs`, `IndexStoreKeys.cs`, over `IndexDbHost`; the security
+  boundary's bullet has the key, the folder and what may be deleted) is that one database, configured only by main's
+  `explorer.indexStore.configure`. A save encodes, writes its blocks under a new generation from the counter in short
+  `Blocks` items, then swaps the row in one statement guarded by `generation IS @expected`, and deletes the old
+  generation's blocks later in batches; the in-memory epoch fences every item, so a Clear, key reset or mode change
+  (which replace the file) abandons writes in flight. One coordinator slot per unit decides what a save may replace
+  (its number against the slot's listing, `applied`, last mark and `droppedAt`; a refused save still moves the slot),
+  and a save past the disk limit is refused with a hint row. Its rules:
   a connection's index tells its `Sink` of every read it holds and of every unit its source no longer has, under the
   index's own gate, so the store hears of a unit's reads in order: a read reaches the index only through
   `ConnectionIndex.Put`, `PutServer`, `PutAgent` or `PutResource`, and a drop says whether the source lost the unit
-  (`Keep`, `KeepWhere(gone: true)`, which delete its file) or it only left what this connection indexes. Whose files a
+  (`Keep`, `KeepWhere(gone: true)`, which delete its row) or it only left what this connection indexes. Whose files a
   connection's are is its `IndexStoreScope`, made only from what the connection established about itself (the server's
   own name and the account's SID or Entra ids, with the connection's database where the catalog is one database's view;
   BigQuery's verified principal alone); a connection without one saves nothing. A read that failed part way, a read its
   builder marks (`SaveWhenHeld`: a BigQuery dataset DDL marked stale while it was being read) and a read the store itself
-  loaded are not saved; a read without children or without definitions is saved as such in its header; DDL that marks a
-  BigQuery dataset stale deletes its file and, by the principal's own marks in the store (`IndexStore.MarkStale`,
+  loaded are not saved when held (a loaded read is saved only when announced, below); a read without children or without
+  definitions is saved as such in its header; DDL that marks a
+  BigQuery dataset stale replaces its row with a mark and, by the principal's own marks in the store (`IndexStore.MarkStale`,
   `DatabaseIndex.StaleSeen`), keeps every connection of the principal from saving a read begun before it. One thread
-  writes, one file at a time, below normal priority, one queue entry per unit, so a save never delays a build, a search or
-  a disconnect (a shared set already saved is marked used by that thread too); a read its index drops is withdrawn from the
-  queue (`IndexStore.Released`), so the queue never holds memory the index budget has given back; a stop cancels the write, which
-  `IndexFile.Replace` makes all or nothing. When a configuration starts the store saving (the first one, a new key, saving
-  turned on again), `IndexStore.Opened` has `ObjectSearchService.SaveHeld` announce what every index holds, so a read held
-  before main configured the store is not lost until its next build. What a builder will later compare with its source goes in
+  writes, one unit at a time, below normal priority, one queue entry per unit, so a save never delays a build, a search or
+  a disconnect (a shared set already saved is marked used by that thread too); a read its index drops, or a shared set its last
+  connection releases (`IndexStore.ReleasedResource`), is withdrawn from the queue (`IndexStore.Released`), so the queue never holds memory the index budget has given back; a stop cancels the write, which
+  the swap makes all or nothing. When a configuration starts the store saving (the first one, a new key, saving
+  turned on again) or opens a file later (the lock taken after a wait, a damaged file's replacement),
+  `IndexStore.Opened` has `ObjectSearchService.SaveHeld` announce what every index holds, so a read held before main
+  configured the store is not lost until its next build. An announce (`IndexStoreSink.Announced`) also saves a read the
+  store loaded, since the file it came from may be the one just replaced, so the new file gets back what the old one held;
+  it changes nothing else: a read that failed part way or that its builder marks is still not saved, and the coordinator
+  still refuses a read begun before a drop or mark. A Clear announces nothing into the file it makes, nor into any file
+  opened between its end of the epoch and its own replacement. What a builder will later compare with its source goes in
   `DatabaseIndex.Sync` (BigQuery's `BigQuerySync`; SQL Server's `SqlSync`, its fingerprint, empty when none was taken), which a listing
-  of saved units reads from the headers alone. A BigQuery connection's first full build loads its principal's saved units
+  of saved units reads from the sealed header rows alone. A SQL Server read keeps its fingerprint only when `HoldVerifiedAsync`'s
+  post-read check matches: `ObjectSearchSql.Verify` counts with the batch's own `FROM` and `WHERE` (shared helpers, held
+  by the lint), against the raw rows `DatabaseReader.Counts` saw before any filtering and its objects' summed hashes
+  (`ObjectSums`). Any change to what the batch reads raises `SqlSync.Version` (`BatchShape` pins it). The index's
+  `SearchPool` sessions are closed when they return past 15 minutes, since a session's Windows or Entra groups are fixed at sign-in, and a full build (on connect,
+  Rebuild Search Index) and an explicit refresh clear them before they read, as does a check that finds a permissions
+  change, once per check (`IObjectSearchHost.ClearSearchPools`). A BigQuery connection's first full build loads its principal's saved units
   (`ObjectSearchService.LoadSaved`) before any call, each through `IndexStore.Load` (charged as a read, under BigQuery's
   floors) and held only while `IndexStore.Settled` and the connection's own marks say nothing made it stale (no queued
   save or deletion of it, no DDL mark since it was listed); its listings then compare with each unit's facts and the
@@ -702,6 +728,24 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   `RoutineRead`), and the backend's one background re-read per connection (`SweepAsync`) gets details through the same
   limited `IBigQueryIndexSource`, one at a time, paused while a build runs and stopped on `Forget`. A change to a held
   read goes through `ConnectionIndex.Put` like any read, so it is saved.
+- **The saved index's SQLite store** (`IndexDb`, `IndexDbSql`, `IndexDbLock`, `IndexDbHost`, `IndexCounter`; D16 and D18 of
+  docs/index-tiering-plan.md; the `IndexStore` above is its one caller). `IndexDbHost.Replace` closes the open file
+  under the lock it keeps and deletes it, moves it aside as `damaged-index.db` (once a session; a second damaged file
+  gives the store up), or keeps it, then opens the next number. Every statement is a constant of `IndexDbSql` with values only as `@name` parameters, checked by
+  `IndexDbSql.Lint` (no literals, positional or `$`/`:` parameters, comments, `ATTACH`, extensions or several statements
+  in one text); a query meant for the partial index `units_scope` repeats `generation IS NOT NULL` as text, and
+  `IndexDbChecks` runs `EXPLAIN QUERY PLAN` on each. One backend writes it, under an exclusive OS lock on
+  `SearchIndex/store.lock`; configure only tries the lock, a retry covers a restart, and `SqlService.BeginShutdown` lets
+  go first (`IndexDb.Shutdown`: reader statements interrupted under their handle guards, the writer's transaction
+  finished or interrupted past 250 ms, queued marks committed, connections closed with checkpoint on close off, a
+  pending delete, then the lock, all within 1 s or the lock is kept). Fixed connections with `Pooling=False`: one writer
+  thread whose queue runs counter reservations and swaps first, every transaction `BEGIN IMMEDIATE` with bounded busy
+  retries, and three reader pools of two (scan, interactive, background), each read one synchronous slice in its own
+  transaction so no snapshot outlives it. Every connection pins `cache_size` and `mmap_size = 0`; a new file gets
+  `page_size` and `auto_vacuum` before WAL and its first table, read back after. Its files are numbered
+  `index-<n>.db` over every sidecar, link-checked, and 0600 on Unix. `SQLitePCL.Batteries_V2.Init()` runs once at start
+  (`IndexDbNative`), and `system.health` reports `sqlite3_libversion()`; a native that won't load (Linux older than
+  glibc 2.34, which `build/backend-check.cjs` holds the bundled one to) leaves the backend store-less, never failing.
 - **Script As.** Verbs, titles, URN types and preflight ids live only in `src/shared/scripting/catalog.ts`, options only in
   `options.ts` (regenerate `docs/scripting.md` and embedded `Scripting/scripting-catalog.json`). Its own pool
   (`READ COMMITTED`, `LOCK_TIMEOUT 10000`, database context restored before pooling); SMO only through `ScriptPipeline`
@@ -849,8 +893,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   generated into `src/shared/commands/monaco-keys.generated.ts` by `tests/fixtures/monaco-runtime.ts`.
 - **Output yield.** While the active document is not a query, `OutputYield` (`src/renderer/src/output-yield.ts`) hides
   the grid group of output panels directly below the query editor, across its width and at the bottom of the dock (so Dockview gives its
-  space to the editor) with Dockview's group visibility, which keeps its size for when a query is active again; moved,
-  floating and popped-out output panels are never touched, and a query shown in another editor group keeps them. The
+  space to the editor) with Dockview's group visibility, which keeps its size for when a query is active again; moved
+  and popped-out output panels are never touched, and a query shown in another editor group keeps them. The
   saved layout always shows that group (`withGroupShown`), so yielding writes nothing and a restart or saved layout never
   loses the output; any change to the docked arrangement while it hides (a panel moved into it, a docked group added or
   removed) shows it again (`check`). It re-decides only when the active document changes between a query and another

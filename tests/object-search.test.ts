@@ -1588,6 +1588,19 @@ describe('ObjectSearchService', () => {
     expect(freshnessTitle(status())).toBeUndefined()
   })
 
+  it('says in the index line, kept in view, that the saved indexes were reset because their key could no longer be read', () => {
+    const now = Date.parse('2026-11-26T10:05:09Z')
+    const reset = status({ readAt: '2026-11-26T10:05:09Z', checkedAt: '2026-11-26T10:05:09Z', keyReset: true })
+    expect(indexSummary(undefined, reset, now)).toBe('Index: 40 objects, 5 definitions in 2 databases · read just now · checked just now · saved indexes were reset because their key could no longer be read')
+    expect(bigQueryIndexSummary(undefined, { ...reset, provider: 'bigquery', indexed: 4 }, now)).toMatch(/ · saved indexes were reset because their key could no longer be read$/)
+    expect(indexIncomplete({ connectionId: 'a', done: 2, total: 2, objects: 40, status: reset }, reset)).toBe(true)
+    expect(indexSummary(undefined, { ...reset, keyReset: undefined }, now)).not.toMatch(/reset/)
+    // An All servers search says it once, after the servers, since the key is the store's.
+    const entries = ['a', 'b'].map(connectionId => ({ connectionId, done: 2, total: 2, objects: 40, status: reset }))
+    expect(allIndexesSummary(entries)).toBe('Indexes: 80 objects on 2 servers · saved indexes were reset because their key could no longer be read')
+    expect(allIndexesSummary(entries.map(entry => ({ ...entry, status: { ...reset, keyReset: undefined } })))).not.toMatch(/reset/)
+  })
+
   it('takes a check database or checkAll only with stale, never both, and a database name an identifier long', () => {
     const base = { connectionId: '00000000-0000-4000-8000-000000000001', requestId: '00000000-0000-4000-8000-000000000002' }
     const parse = (extra: object) => requestSchemas['explorer.index'].safeParse(Object.assign({}, base, extra)).success

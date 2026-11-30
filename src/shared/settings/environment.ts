@@ -24,7 +24,7 @@ export const environmentSettings = [
   {
     key: 'environment.layout.panelTabs', page: 'environment.general', label: 'Show panel tabs', type: 'boolean', default: false, varia: true, hidden: true,
     keywords: ['panel', 'tab', 'dock', 'header', 'drag'],
-    description: 'Window › Panel Tabs: a panel that is alone in its dock group shows its tab, which can be dragged to dock the panel elsewhere. Without it such a panel shows no tab and moves through its ⋯ menu. Panels that share a group, and floating panels, always show their tabs.'
+    description: 'Window › Panel Tabs: a panel that is alone in its dock group shows its tab, which can be dragged to dock the panel elsewhere. Without it such a panel shows no tab and moves through its ⋯ menu. Panels that share a group always show their tabs.'
   },
   {
     key: 'environment.statusBar.memoryNerdMetrics', page: 'environment.general', label: 'Show nerd metrics in the Memory panel', type: 'boolean', default: false, varia: true, hidden: true,

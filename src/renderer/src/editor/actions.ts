@@ -1,4 +1,5 @@
 import type { editor } from 'monaco-editor'
+import { focusWindowOf } from '../core/focus'
 import type { DocumentService } from '../services/documents'
 
 /**
@@ -8,6 +9,7 @@ import type { DocumentService } from '../services/documents'
 export function focusedEditor(documents: Pick<DocumentService, 'boundEditor'>): editor.IStandaloneCodeEditor | undefined {
   const target = documents.boundEditor
   if (!target?.getModel()) return undefined
+  focusWindowOf(target.getContainerDomNode?.())
   target.focus()
   return target
 }

@@ -9,7 +9,7 @@ interface ConnectionReceiptApi {
 }
 
 /** Main retains transport ownership until this receipt is accepted. Renderer cancellation never closes a handle. */
-export async function acceptConnectionReceipt({ api, connections, info, options, details, attempt, requestId, current = () => true, explicitlyCancelled = () => false, onAdopted, signal }: {
+export async function acceptConnectionReceipt({ api, connections, info, options, details, attempt, requestId, current = () => true, explicitlyCancelled = () => false, onAdopted, onDeclined, signal }: {
   api: ConnectionReceiptApi
   connections: ConnectionService
   info: TargetConnectionInfo & { readonly credentialUpdated?: true }
@@ -22,6 +22,8 @@ export async function acceptConnectionReceipt({ api, connections, info, options,
   explicitlyCancelled?: () => boolean
   /** Synchronous canonical ownership notification, before main's asynchronous receipt acknowledgement. */
   onAdopted?: (connection: OpenedConnection) => void
+  /** Main declined this current request. Notify its owner before marking an unretained handle lost. */
+  onDeclined?: () => void
   signal?: AbortSignal
 }): Promise<OpenedConnection | undefined> {
   const release = () => api.cancelConnectionRequests([requestId]).catch(() => {})
@@ -49,6 +51,7 @@ export async function acceptConnectionReceipt({ api, connections, info, options,
     const accepted = await api.acceptConnectionRequest(requestId)
     // A failed IPC says nothing about shared transport ownership. Only main's explicit retained:false is proof of loss.
     if (!accepted.ok) throw new Error(accepted.error)
+    if ((!accepted.value.accepted || !accepted.value.retained) && !signal?.aborted && current() && association.current()) onDeclined?.()
     if (!accepted.value.retained) {
       const registry = connections.connectionTargets, target = opened.targetId ? registry.get(opened.targetId) : undefined
       const state = target?.lifecycle

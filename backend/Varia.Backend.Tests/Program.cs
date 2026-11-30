@@ -20,6 +20,24 @@ if (args is [SearchBench.Argument])
     SearchBench.Run();
     return;
 }
+// The saved index's page size (docs/index-tiering-plan.md, T-1b), run by hand: measures only, no checks.
+if (args is [IndexPageSizeBench.Argument, ..])
+{
+    await IndexPageSizeBench.RunAsync(args);
+    return;
+}
+// What one large database read whole charges (docs/index-tiering-plan.md, D4), run by hand: measures only, no checks.
+if (args is [IndexAllowanceBench.Argument, var allowanceServer, var allowanceDatabase])
+{
+    await IndexAllowanceBench.RunAsync(allowanceServer, allowanceDatabase);
+    return;
+}
+// The Names tier's bytes per object (docs/index-tiering-plan.md, D1), run by hand: measures only, no checks.
+if (args is [IndexNamesBench.Argument, ..])
+{
+    await IndexNamesBench.RunAsync(args);
+    return;
+}
 // tests/bench/search.bench.ts: measures only, no checks.
 if (args is [IndexFileBench.Argument])
 {
@@ -83,6 +101,14 @@ if (args is [FairnessBench.Argument, ..])
     return;
 }
 
+// The object index's fingerprint, listing and post-read check against a large database, run by hand (docs/object-search.md):
+// measures only, no checks.
+if (args is [IndexVerifyBench.Argument, ..])
+{
+    IndexVerifyBench.Run(args);
+    return;
+}
+
 // The result-work benchmark (pivot Distinct Count, Compare Results, distinct value lists), run by hand: measures only.
 if (args is [ResultWorkBench.Argument, ..])
 {
@@ -126,6 +152,17 @@ if (args is ["--bigquery-checks"])
     await BigQueryResultNameChecks.RunAsync(Collect);
     foreach (var name in failed) Console.Error.WriteLine("FAIL: " + name);
     Console.WriteLine("Passed " + passed + " BigQuery checks, failed " + failed.Count + ".");
+    Environment.ExitCode = failed.IsEmpty ? 0 : 1;
+    return;
+}
+// The saved index's SQLite engine alone (docs/testing.md), reporting every failing check rather than the first.
+if (args is ["--index-db-checks"])
+{
+    var failed = new System.Collections.Concurrent.ConcurrentQueue<string>();
+    void Collect(bool condition, string name) { if (condition) Interlocked.Increment(ref passed); else failed.Enqueue(name); }
+    await IndexDbChecks.RunAsync(Collect);
+    foreach (var name in failed) Console.Error.WriteLine("FAIL: " + name);
+    Console.WriteLine("Passed " + passed + " SQLite store checks, failed " + failed.Count + ".");
     Environment.ExitCode = failed.IsEmpty ? 0 : 1;
     return;
 }
@@ -177,10 +214,23 @@ if (args is ["--sql-reload-checks"])
     Console.WriteLine("Passed " + passed + " SQL Server reload checks.");
     return;
 }
+if (args is [IndexUnitCodecChecks.Argument])
+{
+    await IndexUnitCodecChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index codec checks.");
+    return;
+}
+// The Definitions block format against stored PackedText frames (docs/index-tiering-plan.md, T-1b), run by hand: measures only.
+if (args is [IndexUnitCodecBench.Argument])
+{
+    IndexUnitCodecBench.Run();
+    return;
+}
 if (args is ["--index-file-checks"])
 {
     await IndexFileChecks.RunAsync(Check);
-    Console.WriteLine("Passed " + passed + " index file checks.");
+    await IndexTierChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index file and tier checks.");
     return;
 }
 // Writes the index file format's committed files (Fixtures/IndexFile) for the current format version: only when it changes.
@@ -588,7 +638,10 @@ if (liveGroup is null)
         ("Peek", () => PeekChecks.RunAsync(Check)),
         ("Search", Sync(() => SearchChecks.Run(Check))),
         ("IndexFile", () => IndexFileChecks.RunAsync(Check)),
+        ("IndexTier", () => IndexTierChecks.RunAsync(Check)),
+        ("IndexUnitCodec", () => IndexUnitCodecChecks.RunAsync(Check)),
         ("IndexStore", () => IndexStoreChecks.RunAsync(Check)),
+        ("IndexDb", () => IndexDbChecks.RunAsync(Check)),
         ("BigQueryReload", () => BigQueryReloadChecks.RunAsync(Check)),
         ("Freshness", () => FreshnessChecks.RunAsync(Check)),
         ("SqlReload", () => SqlReloadChecks.RunAsync(Check)),
@@ -720,13 +773,13 @@ if (liveGroup is null)
         && ScratchDatabase.Lasting(Names("master", "model")) != ScratchDatabase.Lasting(Names("master", "model", "Sales"))
         && ScratchDatabase.Lasting(Names("master", "model")) != ScratchDatabase.Lasting(Names("master")),
         "\"the server is unchanged\" checks ignore other runs' scratch databases but see any other database come or go");
-    Check(new[] { "", "_ro", "_off", "_su", "_rs", "_rv", "_rvs", "_snap", "_rt", "_inj", "_act", "_actr", "_dbp", "_tbd", "_tbd.]", "_live", "_ssis", "_ssisref", "_ssiscc", "_files", "_seam", "_seamt", "_nd", "_ap", "_at", "_at']", "_at2", "_rst", "_rstr", "_dbs", "_del", "_delc", "_delcs", "_delo", "_det", "_dets", "_ldu", "_ldk" }.All(suffix => ScratchDatabase.Sweepable("VariaScratch_20261018120000_0123abcd" + suffix))
+    Check(new[] { "", "_ro", "_off", "_su", "_rs", "_rv", "_rvs", "_snap", "_rt", "_inj", "_act", "_actr", "_dbp", "_tbd", "_tbd.]", "_live", "_ssis", "_ssisref", "_ssiscc", "_files", "_seam", "_seamt", "_nd", "_ap", "_at", "_at']", "_at2", "_rst", "_rstr", "_dbs", "_del", "_delc", "_delcs", "_delo", "_det", "_dets", "_ldu", "_ldk", "_hd", "_lo" }.All(suffix => ScratchDatabase.Sweepable("VariaScratch_20261018120000_0123abcd" + suffix))
         && !new[] { "VariaScratch_20261018120000_0123abcd_acts", "VariaScratch_20261018120000_0123abcd_iso", "VariaScratch_20261018120000_0123abcd_dbpx", "VariaScratch_x_act", "varia_scratch_0123456789ab", "VariaScratch_20261018120000_0123ABCD",
             "VariaScratch_20261018120000_0123abcd_ssisx", "VariaScratch_20261018120000_0123abcd_ssis_ref", "VariaScratch_20261018120000_0123abcd_ssiscc_", "VariaScratch_20261018120000_0123abcd_file", "VariaScratch_20261018120000_0123abcd_seamx", "VariaScratch_20261018120000_0123abcd_ndx", "VariaScratch_20261018120000_0123abcd_apx", "VariaScratch_20261018120000_0123abcd_at']]", "VariaScratch_20261018120000_0123abcd_at3", "VariaScratch_20261018120000_0123abcd_rstx", "VariaScratch_20261018120000_0123abcd_detx", "VariaScratch_20261018120000_0123abcd_ld", "SSISDB" }.Any(ScratchDatabase.Sweepable)
         && ScratchDatabase.IsScratchJob("VariaScratch_20261018120000_0123abcd_job")
         && !new[] { "VariaScratch_x_job", "VariaScratch_cleanup_job", "VariaScratch_nightly_job", "VariaScratch_20261018120000_0123abcd", "VariaScratch_20261018120000_0123ABCD_job",
             "VariaScratch_20261018120000_0123abcd_job2", "VariaScratch_20261018120000_0123abcd_x_job", "xVariaScratch_20261018120000_0123abcd_job" }.Any(ScratchDatabase.IsScratchJob),
-        "the sweep finds every scratch database a crashed run can leave, the object actions' _act and _actr, Database Properties' _dbp, the table designer's _tbd and _tbd.], the live tables' _live, the SSIS checks' _ssis, _ssisref and _ssiscc, the server file picker's _files, the wave 5 seam checks' _seam and _seamt, New Database's _nd, the action progress checks' _ap, Attach Databases' _at, _at'] and _at2, Restore Database's _rst and _rstr, Take Offline's _dbs, Delete parity's _del, _delc, _delcs and _delo, Detach's _det and _dets, and Object Explorer status's _rs, _rv and _rvs included, and nothing else (never SSISDB); only an Agent job named as a run names its own (VariaScratch_<14 digits>_<8 hex>_job) can be swept");
+        "the sweep finds every scratch database a crashed run can leave, the object actions' _act and _actr, Database Properties' _dbp, the table designer's _tbd and _tbd.], the live tables' _live, the SSIS checks' _ssis, _ssisref and _ssiscc, the server file picker's _files, the wave 5 seam checks' _seam and _seamt, New Database's _nd, the action progress checks' _ap, Attach Databases' _at, _at'] and _at2, Restore Database's _rst and _rstr, Take Offline's _dbs, Delete parity's _del, _delc, _delcs and _delo, Detach's _det and _dets, the index hardening checks' _hd, and Object Explorer status's _rs, _rv and _rvs included, and nothing else (never SSISDB); only an Agent job named as a run names its own (VariaScratch_<14 digits>_<8 hex>_job) can be swept");
     Check(new[] { "_lgn", "_lgm", "_lgmo", "_lgmr", "_lpr" }.All(suffix => ScratchDatabase.Sweepable("VariaScratch_20261018120000_0123abcd" + suffix)) && !ScratchDatabase.Sweepable("VariaScratch_20261018120000_0123abcd_lgmx") && !ScratchDatabase.Sweepable("VariaScratch_20261018120000_0123abcd_lprx") && new[] { "VariaScratch_20261018120000_0123abcd", "VariaScratch_20261018120000_0123abcd_lnew", "VariaScratch_20261018120000_0123abcd_l1", "VariaScratch_20261018120000_0123abcd_lpa" }.All(ScratchDatabase.SweepableLogin)
         && !new[] { "VariaScratch_20261018120000_0123abcd_l", "VariaScratch_20261018120000_0123abcd_lNEW", "VariaScratch_20261018120000_0123abcd_l123456789", "VariaScratch_20261018120000_0123abcd_x", "sa", "VariaScratch_x_lnew" }.Any(ScratchDatabase.SweepableLogin)
         && ScratchDatabase.StaleXeSession("VariaScratch_20261018120000_0123abcd_xe", new DateTime(2026, 10, 18, 18, 0, 1, DateTimeKind.Utc))

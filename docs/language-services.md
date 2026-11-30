@@ -56,7 +56,7 @@ separate installation, path setting, or first-launch download.
 - **Lazy schema preview drawer.** Arrowing through completion suggestions lazily resolves a full schema preview in Monaco's details pane from the local Search Objects RAM index (~1 ms, zero extra SQL Server or BigQuery calls): BigQuery items show their path, PR #738 discovery tier (`Billing`, `★ Starred`, `Discovered`), rows, size, partitioning/clustering, description, nested `STRUCT` field summaries, and top columns; SQL Server items enrich suggestions with columns, types, `PK`/`UK`/`FK`/`IDENTITY` markers, indexes, and incoming/outgoing foreign keys.
 - **Unified status bar IntelliSense popover.** Clicking the status bar's SQL IntelliSense chip opens a Calm Pro popover (dismissible with **Esc** or an outside click) summarizing index and provider health, the shared Search Objects memory budget bar, one-click **Refresh Cache** / **Refresh Local Cache** (`Ctrl+Shift+R`), **Build index** / **Refresh index** when unindexed or memory-capped (`CHILDREN_LEFT_OUT`), and **Settings**. On BigQuery tabs it breaks down the 3-wave index (billing, ★ starred, and discovered / memory-capped projects) and checks the health of each `FROM`/`JOIN` table in the active query; on SQL Server tabs it reports `ScriptDom + Index` for completion, hover, and error checking (`ScriptDom (syntax)` when disconnected or unindexed) and indexed database counts.
 - Hover and completion widgets can extend beyond a short query panel within the window; each editor owns its widgets
-  across split and floating groups, and menus and dialogs stay above them.
+  across split groups, and menus and dialogs stay above them.
 
 ### Go To Definition
 
@@ -158,7 +158,7 @@ Editor › Transact-SQL › IntelliSense › Enable error checking**.
 the query's metadata cache after schema changes, for its provider, connection and database (or BigQuery datasets). It
 preserves unsaved SQL, execution sessions, transactions and temporary tables. On SQL Server it calls `language.refresh`,
 which refreshes the database in the Search Objects index (via fingerprint + selective reload, or a full index build if
-unindexed), clears the renderer's `LookupCache`, and triggers fresh diagnostics against the updated index; on BigQuery it
+unindexed, on sessions that sign in again; see [Token age](object-search.md#reloading-a-sql-server-index)), clears the renderer's `LookupCache`, and triggers fresh diagnostics against the updated index; on BigQuery it
 clears the connection's `LookupCache` immediately and runs a scoped `explorer.index` refresh for the datasets referenced
 by the tab (or its default dataset and billing project). The status bar shows `SQL: Refreshing` (`IntelliSense
 refreshing`) and failures; changing the query's target, disconnecting or closing it discards an obsolete result.
@@ -267,7 +267,7 @@ path) or BigQuery (project, dataset) can supply their own; each must define its 
 interpretation and capabilities. The reserved identifiers do not enable those engines. Implement a second provider
 before promoting any SQL Server-specific assumption into the common contract.
 
-- Each query document has a stable model URI, kept when an editor group switches models or floats. Completion, hover,
+- Each query document has a stable model URI, kept when an editor group switches models or moves between split groups. Completion, hover,
   and diagnostics resolve the requesting model, not the active query. Responses are discarded after an edit, context
   change, close, cancellation or backend-generation change. Query editors stay in the main OS window; other panels
   support [OS popouts](popout-windows.md).
@@ -321,7 +321,7 @@ For SQL authentication also set `VARIA_TEST_SQL_USER` and `VARIA_TEST_SQL_PASSWO
 The backend suite covers table/column completion, hover after unsaved edits, live syntax and catalog-binding diagnostics,
 external schema changes plus refresh, identical SQL in different databases, close, disconnect and cleanup; refresh checks
 preserve a real session's transaction and temporary table. The UI suites drive Monaco's suggestion and hover widgets in
-split and floating groups, switch to a panel's OS popout and back, then refresh and dock back keeping each query's
+split groups, switch to a panel's OS popout and back, then refresh and dock back keeping each query's
 context. CI (`ci.yml`) runs the backend suite and, on Linux smoke shard 3, the UI suite against its disposable SQL Server
 2022 instance; packaging checks verify zero bundled legacy language-server files and offline startup.
 

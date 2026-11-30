@@ -20,6 +20,31 @@ namespace Varia.Backend.MultiQuery;
 internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner? crossEngine = null) : IMultiTargetRunner
 {
     private const string BeginTransactionSql = "BEGIN TRANSACTION;";
+    private static readonly HashSet<string> CrossEngineForbiddenStatements = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "INSERT", "UPDATE", "DELETE", "MERGE", "CALL", "EXECUTE_IMMEDIATE", "SET",
+        "BEGIN_TRANSACTION", "COMMIT_TRANSACTION", "ROLLBACK_TRANSACTION",
+        "ASSERT", "RAISE", "GRANT", "REVOKE"
+    };
+
+    private static bool IsForbiddenCrossEngineStatement(string? statement) =>
+        statement is { Length: > 0 }
+        && (CrossEngineForbiddenStatements.Contains(statement)
+            || statement.StartsWith("CREATE_", StringComparison.OrdinalIgnoreCase)
+            || statement.StartsWith("DROP_", StringComparison.OrdinalIgnoreCase)
+            || statement.StartsWith("ALTER_", StringComparison.OrdinalIgnoreCase)
+            || statement.StartsWith("UNDROP_", StringComparison.OrdinalIgnoreCase)
+            || statement.StartsWith("EXPORT_", StringComparison.OrdinalIgnoreCase)
+            || statement.StartsWith("LOAD_", StringComparison.OrdinalIgnoreCase)
+            || statement.StartsWith("TRUNCATE", StringComparison.OrdinalIgnoreCase));
+
+    private static void AuditCrossEngineStatement(long? dmlAffected, string? ddl, string? statement, string context)
+    {
+        if (dmlAffected is >= 0)
+            throw new RequestException("READ_ONLY_VIOLATION", $"Cross-Engine BigQuery detected a mutating DML statement {context}.");
+        if (ddl is { Length: > 0 } || IsForbiddenCrossEngineStatement(statement))
+            throw new RequestException("READ_ONLY_VIOLATION", $"Cross-Engine BigQuery detected a forbidden or mutating statement ({statement ?? ddl ?? "unknown"}) {context}.");
+    }
     private readonly BigQueryService bigQuery = service.BigQuery;
     private readonly CrossEngineRunner crossEngine = crossEngine ?? new CrossEngineRunner(service, new ReadOnlySqlValidator());
     private readonly ConditionalWeakTable<QueryBudget, RunState> runs = new();
@@ -29,6 +54,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
     private sealed class RunState(int bigQueryTargets)
     {
         public ConcurrentDictionary<string, string?> ResolvedLocations { get; } = new(StringComparer.Ordinal);
+        public ConcurrentDictionary<string, bool> IncompleteScripts { get; } = new(StringComparer.Ordinal);
         public SqlService.MultiResidenceCoordinator Residence { get; } = new(bigQueryTargets);
     }
 
@@ -111,8 +137,12 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
 
         if (ctx.Mode == "crossEngineReadOnly")
         {
-            var (outcome, resolvedLocation) = await crossEngine.DryRunBigQueryTargetWithLocationAsync(ctx, ctx.Sql, ctx.StartLine, token);
-            if (outcome.Passed) state.ResolvedLocations[ctx.Target.TargetKey] = resolvedLocation;
+            var (outcome, resolvedLocation, incompleteScript) = await crossEngine.DryRunBigQueryTargetWithLocationAsync(ctx, ctx.Sql, ctx.StartLine, token);
+            if (outcome.Passed)
+            {
+                state.ResolvedLocations[ctx.Target.TargetKey] = resolvedLocation;
+                if (incompleteScript) state.IncompleteScripts[ctx.Target.TargetKey] = true;
+            }
             return outcome;
         }
 
@@ -151,7 +181,8 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 var (ok, estimate, error) = await TryDryRunAsync(ctx, connection, dataset, location, token);
                 if (!ok) return new(ctx.Target.TargetKey, false, error);
                 estimatedBytes = estimate!.BytesProcessed;
-                NoteIncompleteDryRun(ctx, estimate);
+                if (string.Equals(estimate.Incomplete, "script", StringComparison.Ordinal))
+                    state.IncompleteScripts[ctx.Target.TargetKey] = true;
             }
             return new(ctx.Target.TargetKey, true, EstimatedBytes: estimatedBytes);
         }
@@ -165,7 +196,8 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
             estimatedBytes = estimate!.BytesProcessed;
             if (location is null && estimate.Location is not null && estimate.StatementType != "SCRIPT")
                 state.ResolvedLocations[ctx.Target.TargetKey] = estimate.Location;
-            NoteIncompleteDryRun(ctx, estimate);
+            if (string.Equals(estimate.Incomplete, "script", StringComparison.Ordinal))
+                state.IncompleteScripts[ctx.Target.TargetKey] = true;
         }
         return new(ctx.Target.TargetKey, true, EstimatedBytes: estimatedBytes);
     }
@@ -196,13 +228,10 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
         }
     }
 
-    private static void NoteIncompleteDryRun(MultiTargetContext ctx, BigQueryEstimate estimate)
+    private static void NoteIncompleteDryRun(MultiTargetContext ctx)
     {
-        if (estimate.Incomplete == "script")
-        {
-            ctx.Messages.Add("Dry run stopped at the first DDL or control statement; the actual bytes processed may be higher.",
-                MessageKind.Info, targetKey: ctx.Target.TargetKey, dialect: Providers.BigQuery);
-        }
+        ctx.Messages.Add("Dry run stopped at the first DDL, DECLARE, or control statement; the actual bytes processed may be higher.",
+            MessageKind.Info, targetKey: ctx.Target.TargetKey, dialect: Providers.BigQuery);
     }
 
     public async Task<MultiTargetPhase1Outcome> ExecutePhase1Async(MultiTargetContext target, CancellationToken token)
@@ -284,6 +313,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
         var discarded = 0;
         var succeededChildren = 0;
         var statementSlot = 0;
+        var crossEngineSelectCount = 0;
         var stopAsked = 0;
 
         void StopJob()
@@ -307,6 +337,14 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
             if (child.Error is not null) { nameBinder?.NoteChildError(); return; }
             succeededChildren++;
             var statement = child.StatementType;
+            var isExpression = string.Equals(child.ScriptEvaluationKind, "EXPRESSION", StringComparison.OrdinalIgnoreCase);
+            if (target.Mode == "crossEngineReadOnly")
+            {
+                AuditCrossEngineStatement(child.DmlAffected, child.Ddl, statement, "during script execution");
+                if (statement == "SELECT" && !isExpression && ++crossEngineSelectCount > 1)
+                    throw new RequestException("READ_ONLY_VIOLATION", "Cross-Engine BigQuery supports at most one SELECT result statement.");
+            }
+            if (isExpression) return;
             if (statement == "SELECT")
             {
                 var slot = statementSlot++;
@@ -511,6 +549,8 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
             }
 
             // Submit the user script job (inside the ephemeral session for Transaction mode, or sessionless otherwise).
+            if (state.IncompleteScripts.TryRemove(target.Target.TargetKey, out var incompleteScript) && incompleteScript)
+                NoteIncompleteDryRun(target);
             var job = new Job
             {
                 JobReference = new JobReference { ProjectId = project, JobId = jobId, Location = location },
@@ -715,6 +755,15 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 if (script && children is not null && !listedAll)
                     target.Messages.Add(SqlService.IncompleteScript, MessageKind.Info, targetKey: target.Target.TargetKey, dialect: Providers.BigQuery);
 
+                if (target.Mode == "crossEngineReadOnly" && (!script || children is null || children.Count == 0))
+                {
+                    var topDml = finished.Statistics?.Query?.NumDmlAffectedRows is >= 0
+                        ? finished.Statistics.Query.NumDmlAffectedRows
+                        : page?.NumDmlAffectedRows;
+                    var topDdl = finished.Statistics?.Query?.DdlOperationPerformed;
+                    AuditCrossEngineStatement(topDml, topDdl, statement, "on completed job");
+                }
+
                 if (script && children is { Count: > 0 })
                 {
                     if (childRowsAffected >= 0) recordsAffected = childRowsAffected;
@@ -846,7 +895,8 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 currentSet = null;
             }
 
-            if (wasSent && !indexMarked && (wasCreated || error is BigQueryJobMayExist { Exists: true }))
+            if (wasSent && !indexMarked && (wasCreated || error is BigQueryJobMayExist { Exists: true })
+                && !(target.Mode == "crossEngineReadOnly" && error is not RequestException { Code: "READ_ONLY_VIOLATION" }))
                 service.MarkBigQueryIndexWhenDone(target.Target.ConnectionId, connection, project, jobId, curLocation, dataset, target.Sql);
 
             var committedOrUnverified = false;

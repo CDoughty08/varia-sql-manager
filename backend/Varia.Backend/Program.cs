@@ -8,6 +8,8 @@ var output = Console.OpenStandardOutput();
 var input = new BufferedStream(Console.OpenStandardInput(), 64 * 1024);
 Console.SetOut(Console.Error);
 Console.SetIn(TextReader.Null);
+// SQLite's native library loads once, off this thread, before any store opens (system.health waits for it).
+Varia.Backend.Search.IndexDbNative.Start();
 var json = new JsonSerializerOptions(JsonSerializerDefaults.Web)
 {
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,

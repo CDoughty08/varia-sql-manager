@@ -1,3 +1,4 @@
+import { dialogWindowKind } from '../../../shared/popouts'
 import type { DocumentService } from '../services/documents'
 import { modalOpen, openModal, transientSurfaces as transient } from './modal'
 import { mainDocument, windows } from './windows'
@@ -19,19 +20,33 @@ export function domFocusAdapter(documents: Pick<DocumentService, 'getSnapshot' |
       return isElement(element) && element !== element.ownerDocument.body && !element.closest(transient) ? element : undefined
     },
     restore: target => {
-      if (isElement(target) && target !== target.ownerDocument.body && target.isConnected) {
-        const modal = target.closest('[aria-modal="true"]'), open = openModal()
+      const topModalOf = (doc: Document | null | undefined) => {
+        const list = doc?.querySelectorAll?.('[aria-modal="true"]')
+        return list?.length ? list[list.length - 1] : undefined
+      }
+      const mainModal = topModalOf(mainDocument())
+      if (isElement(target) && target !== target.ownerDocument.body && target.isConnected && !target.ownerDocument.defaultView?.closed) {
+        const modal = target.closest('[aria-modal="true"]')
+        const open = topModalOf(target.ownerDocument) ?? mainModal ?? openModal()
         if (modal ? modal === open : !open) {
+          focusWindowOf(target)
           target.focus({ preventScroll: true })
           if (target.ownerDocument.activeElement === target) return
         }
       }
-      // The active document: the query editor, or a table designer's grid.
-      if (!modalOpen() && documents.getSnapshot().documents.length) { documents.focusActive(); return }
+      // The active document: the query editor, or a table designer's grid (never behind an open modal over Main or a query popout; modeless DialogWindows only block while active via modalOpen()).
+      const anyModal = !!mainModal || modalOpen() || windows.all().some(view => !dialogWindowKind(view.name ?? '') && !!topModalOf(view.document))
+      if (!anyModal && documents.getSnapshot().documents.length) { documents.focusActive(); return }
       const element = windows.activeElement()
       if (isElement(element) && element.closest('.menu-layer, .title-bar-menus')) element.blur()
     }
   }
+}
+
+/** A DOM node of any of the workbench's windows: a popout's nodes are not the main window's `Node`s. */
+export function isNode(value: unknown): value is Node {
+  if (typeof Node !== 'undefined' && value instanceof Node) return true
+  return !!value && typeof value === 'object' && typeof (value as Node).nodeType === 'number' && typeof (value as Node).contains === 'function'
 }
 
 /** An HTML element of any of the workbench's windows: a popout's elements are not the main window's `HTMLElement`s. */
@@ -50,8 +65,31 @@ export function focusToReturn(registry: Pick<typeof windows, 'activeElement'> = 
 export function returnFocusTo(element: HTMLElement | null | undefined, main: Window | undefined = typeof window === 'undefined' ? undefined : window): void {
   if (!element?.isConnected) return
   const view = element.ownerDocument.defaultView
-  if (view && view !== main && !view.closed) view.focus()
+  if (view?.closed) return
+  if (view && view !== main) view.focus()
   element.focus()
+}
+let foregrounded: { readonly view: Window; readonly inputRevision: number; readonly focusRevision: number } | undefined
+/** Brings the OS window holding `node` to the front when it is open and not already the focused active workbench window. */
+export function focusWindowOf(node: Node | null | undefined, registry: Pick<typeof windows, 'active'> = windows): void {
+  const doc = node?.nodeType === 9 ? (node as Document) : node?.ownerDocument
+  const view = doc?.defaultView
+  if (!view || view.closed) return
+  if (registry.active() !== view || view.document?.hasFocus?.() === false) {
+    if (registry === windows) foregrounded = { view, inputRevision: windows.inputRevision, focusRevision: windows.focusRevision }
+    view.focus()
+  } else if (registry === windows) {
+    foregrounded = undefined
+  }
+}
+/** The window most recently foregrounded by `focusWindowOf` before OS focus or user input catches up, if still open. */
+export function pendingFocusedWindow(): Window | undefined {
+  if (!foregrounded) return undefined
+  if (foregrounded.inputRevision !== windows.inputRevision || foregrounded.focusRevision !== windows.focusRevision || foregrounded.view.closed) {
+    foregrounded = undefined
+    return undefined
+  }
+  return foregrounded.view
 }
 const focusable = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href], [tabindex]:not([tabindex="-1"])'
 /**
@@ -77,7 +115,7 @@ export function returnFocusBeside(element: HTMLElement | null | undefined, closi
     ;(isElement(target) ? target : blocking).focus()
     return
   }
-  if (element?.isConnected) returnFocusTo(element, main)
+  if (element?.isConnected && !element.ownerDocument.defaultView?.closed) returnFocusTo(element, main)
   else otherwise()
 }
 /** The first element matching `selector` in any of the workbench's windows: Object Explorer's tree may be in a popout. */

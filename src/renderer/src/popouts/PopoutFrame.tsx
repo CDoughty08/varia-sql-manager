@@ -36,7 +36,7 @@ function PopoutTab({ view, pane, commands }: { view: PopoutView; pane: PopoutPan
   // The tooltip names Move Back into Main Window's gesture: a remap re-renders it.
   useServiceSnapshot(gestures)
   const element = useRef<HTMLDivElement | null>(null)
-  const register = useMenuTarget<HTMLDivElement>(() => ({ kind: 'dockTab', pane, floating: false, popout: true }))
+  const register = useMenuTarget<HTMLDivElement>(() => ({ kind: 'dockTab', pane, popout: true }))
   const ref = useCallback((node: HTMLDivElement | null) => { element.current = node; register(node) }, [register])
   const selected = view.active === pane
   // An output panel's tab chosen by the user is the active query's view, as its dock tab is.

@@ -108,37 +108,43 @@ internal sealed partial class ObjectSearchService
         lock (state.Gate)
         {
             if (!state.BigQuery || state.Building || state.Saved.ContainsKey(key) || state.Stale.ContainsKey((project, dataset)) || state.StaleProjects.ContainsKey(project)) return false;
-            held = state.Index.Get(key);
+            // Pinned with the lookup: the new read takes its share as credit, which a drop meanwhile holds back.
+            held = state.Index.GetAndPin(key);
             definitions = state.Definitions;
             discovered = state.DiscoveredProjects.Contains(project);
         }
-        if (held is not { ChildrenLeftOut: false, Facts: not null }) return false;
-        var entries = EntriesOf(held, definitions);
-        var changed = false;
-        for (var at = 0; at < entries.Count; at++)
+        try
         {
-            var entry = entries[at];
-            if (!fresh.TryGetValue((entry.Kind, entry.Name), out var detail)) continue;
-            if (entry.Detail is { Carried: false, Stale: false } had && SameDetails(had, detail, definitions)) continue;
-            // A routine's listing carries its last change: the next listing compares it with this.
-            entries[at] = entry with { Detail = detail, Modified = entry.Kind is "bqRoutine" ? detail.Modified ?? entry.Modified : entry.Modified };
-            changed = true;
-        }
-        if (!changed) return false;
-        var built = new BigQueryReader(Limits, pool, held, Limits.BigQueryNamesFloorBytes, Limits.BigQueryDetailsFloor(discovered, held.Detailed)).Read(project, dataset, entries, true, definitions);
-        if (built is null) return false;
-        lock (state.Gate)
-        {
-            if (!state.Building && ReferenceEquals(state.Index.Get(key), held) && !state.Stale.ContainsKey((project, dataset)) && !state.StaleProjects.ContainsKey(project))
+            if (held is not { ChildrenLeftOut: false, Facts: not null }) return false;
+            var entries = EntriesOf(held, definitions);
+            var changed = false;
+            for (var at = 0; at < entries.Count; at++)
             {
-                built.Sync = held.Sync;
-                built.StaleSeen = held.StaleSeen;
-                state.Index.Put(built);
-                return true;
+                var entry = entries[at];
+                if (!fresh.TryGetValue((entry.Kind, entry.Name), out var detail)) continue;
+                if (entry.Detail is { Carried: false, Stale: false } had && SameDetails(had, detail, definitions)) continue;
+                // A routine's listing carries its last change: the next listing compares it with this.
+                entries[at] = entry with { Detail = detail, Modified = entry.Kind is "bqRoutine" ? detail.Modified ?? entry.Modified : entry.Modified };
+                changed = true;
             }
+            if (!changed) return false;
+            var built = new BigQueryReader(Limits, pool, held, Limits.BigQueryNamesFloorBytes, Limits.BigQueryDetailsFloor(discovered, held.Detailed)).Read(project, dataset, entries, true, definitions);
+            if (built is null) return false;
+            lock (state.Gate)
+            {
+                if (!state.Building && ReferenceEquals(state.Index.Get(key), held) && !state.Stale.ContainsKey((project, dataset)) && !state.StaleProjects.ContainsKey(project))
+                {
+                    built.Sync = held.Sync;
+                    built.StaleSeen = held.StaleSeen;
+                    built.BuiltOn = held.VersionCell;
+                    state.Index.Put(built);
+                    return true;
+                }
+            }
+            state.Index.Abandon(built);
+            return false;
         }
-        state.Index.Abandon(built);
-        return false;
+        finally { state.Index.Unpin(held); }
     }
 
     /// <summary>Starts a BigQuery connection's background re-read once, after a full build ran its course.</summary>
@@ -244,7 +250,9 @@ internal sealed partial class ObjectSearchService
             {
                 // An object gone (dropped meanwhile) means the listing is out of date: the dataset is due, and its next search re-lists it.
                 if (source.Map(error, project, null, stop) is RequestException { Code: "NOT_FOUND" })
-                    lock (state.Gate) if (!state.Due.ContainsKey(key)) state.Due[key] = ++state.StaleMarks;
+                    lock (state.Gate)
+                        // A dataset DDL marked already waits for its read whole, which re-lists it: it is not due by age as well.
+                        if (!state.Due.ContainsKey(key) && !state.Stale.ContainsKey((project, dataset)) && !state.StaleProjects.ContainsKey(project)) state.Due[key] = ++state.StaleMarks;
                 if (++failures >= SweepFailures) break;
             }
             await Task.Delay(SweepPace, stop);

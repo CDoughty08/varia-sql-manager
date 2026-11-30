@@ -64,9 +64,6 @@ export const part = {
   editorArea: '.editor-groups-root',
   editorGroup: '.editor-groups .dv-groupview',
   activeEditorGroup: '.editor-groups .dv-groupview.dv-active-group',
-  floatingEditorGroup: '.editor-groups .dv-resize-container .dv-groupview',
-  /** A floating editor group's right-edge resize handle, beside the group rather than inside it. */
-  floatingEditorResizeRight: '.editor-groups .dv-resize-container .dv-resize-handle-right',
   tabSid: '.tab-sid',
   /** The kind icon before a tab's name (kindIcon finds it by name; page code needs its box and stroke). */
   tabIcon: '.tab-icon',
@@ -264,6 +261,8 @@ export const part = {
   dockingGuideCell: '.docking-guide-cell',
   activeDockingGuideCell: '.docking-guide-cell.active',
   dockingPreview: '.docking-preview:not([hidden])',
+  editorGroupsRoot: '.editor-groups-root',
+  queryPopoutDragHandle: '[data-query-popout-drag-handle]',
   /** Varia's class on Dockview's shell, next to Dockview's theme class: the dock's colours hang off it. */
   dockShell: '.varia-dock',
   // Live charts (src/renderer/src/live/LiveChart.tsx): the crosshair's tooltip (hidden from assistive technology, as the
@@ -532,11 +531,13 @@ export const documentTab = (page, name) => documentTabs(page).getByRole('tab', n
 /** The active document's tab: the tab its group shows, in the active group (each group has a tab strip and a selected tab). */
 export const activeDocument = page => page.locator(part.activeEditorGroup).getByRole('tablist', { name: 'Query documents', exact: true }).getByRole('tab', { selected: true })
 export const activeDocumentName = page => activeDocument(page).getAttribute('aria-label')
-/** The editor groups, the grid's in order and then the floating ones, and the tabs of one. */
+/** The editor groups in order, and the tabs of one. */
 export const editorGroups = page => page.locator(part.editorGroup)
-/** The grid or floating editor group showing a particular query. Query editors stay in the main window. */
+/** The editor group showing a particular query. Query editors stay in the main window. */
 export const editorGroupForDocument = (page, name) => page.getByRole('region', { name: `Editor group: ${name}`, exact: true })
 export const editorGroupTabs = group => group.getByRole('tablist', { name: 'Query documents', exact: true }).getByRole('tab')
+export const editorGroupSash = (page, orientation = 'horizontal') =>
+  page.locator(part.editorArea).locator(`.dv-split-view-container.dv-${orientation} > .dv-sash-container > .dv-sash:not(.dv-disabled)`)
 export const documentTabFullyShown = tab => tab.evaluate(tab => {
   const box = tab.getBoundingClientRect(), view = tab.closest('[role="tablist"]').getBoundingClientRect()
   return box.left >= view.left - 1 && box.right <= view.right + 1 && box.top >= view.top - 1 && box.bottom <= view.bottom + 1
@@ -565,7 +566,6 @@ export const tabShelfRows = (scope, pinned = false) => tabShelf(scope, pinned).g
 export const tabStackFeedback = scope => scope.getByRole('status', { name: 'Tab stack height', exact: true })
 /** The visible native tab strip viewport, including its vertical scroll offset for stacks taller than the group. */
 export const tabStackScrollTop = scope => documentTabs(scope).evaluate(strip => parseFloat(strip.style.getPropertyValue('--tab-stack-scroll-top')) || 0)
-export const floatingEditorGroups = page => page.locator(part.floatingEditorGroup)
 /** A document's tab with its Close button: the target of the tab's menu. */
 export const documentTabSlots = page => documentTabs(page).locator('[data-tab-id]')
 /** The tab (Dockview's tab element, which has the role, name, selection and focus) around a slot. */
@@ -659,14 +659,14 @@ const paneTitles = { explorer: 'Object Explorer', editor: 'Query editor', result
 const paneMenuTitles = { explorer: 'Object Explorer', editor: 'Query Editor', results: 'Results', messages: 'Messages', plan: 'Execution Plan' }
 /** The output panels, which share one group by default, its toolbar tabbing between them. */
 export const outputPaneIds = ['results', 'messages', 'plan']
-const paneMoves = { left: 'Dock Left', right: 'Dock Right', top: 'Dock Top', bottom: 'Dock Bottom', float: 'Float', dock: 'Dock', close: 'Close', window: 'Move into New Window', main: 'Move Back into Main Window' }
+const paneMoves = { left: 'Dock Left', right: 'Dock Right', top: 'Dock Top', bottom: 'Dock Bottom', close: 'Close', window: 'Move into New Window', main: 'Move Back into Main Window' }
 export const pane = (page, id) => page.locator(`[data-pane="${id}"]`)
 export const paneTab = (page, id) => page.locator(`[data-pane-tab="${id}"]`)
-/** The close button on a panel's dock tab, which shows only while the tab does (a group of several panels, a floating one, or Window › Panel Tabs). */
+/** The close button on a panel's dock tab, which shows only while the tab does (a group of several panels, or Window › Panel Tabs). */
 export const closePaneButton = (page, id) => page.getByRole('button', { name: 'Close ' + paneTitles[id], exact: true })
 /** The ⋯ button in a panel's own header, which opens the panel's menu. */
 export const paneMenuButton = (page, id) => page.getByRole('button', { name: paneTitles[id] + ' panel menu', exact: true })
-/** Moves a pane through its ⋯ menu: left, right, top, bottom, float, dock, close, or tab:<pane>. */
+/** Moves a pane through its ⋯ menu: left, right, top, bottom, close, window, main, or tab:<pane>. */
 export const movePane = async (page, id, where) => {
   const button = paneMenuButton(page, id)
   await expect(button).toBeVisible()
@@ -689,6 +689,17 @@ export const popoutDockButton = page => page.getByRole('button', { name: 'Move b
 export async function dockPopoutBack(page) {
   const closed = page.isClosed() ? Promise.resolve() : page.waitForEvent('close', { timeout: 30000 })
   try { await popoutDockButton(page).click() } catch (error) {
+    if (!page.isClosed() && !/has been closed/.test(String(error?.message))) { closed.catch(() => {}); throw error }
+  }
+  await closed
+}
+export const queryPopoutDockButton = page => page.getByRole('button', { name: 'Move window back into main window', exact: true })
+export const queryPopoutDragHandle = page => page.locator(part.queryPopoutDragHandle)
+export const editorAreaRoot = page => page.locator(part.editorGroupsRoot)
+/** Docks a query popout window's tabs back into the main window and waits for its OS window to close. */
+export async function dockQueryPopoutBack(page) {
+  const closed = page.isClosed() ? Promise.resolve() : page.waitForEvent('close', { timeout: 30000 })
+  try { await queryPopoutDockButton(page).click() } catch (error) {
     if (!page.isClosed() && !/has been closed/.test(String(error?.message))) { closed.catch(() => {}); throw error }
   }
   await closed

@@ -58,11 +58,15 @@ import, no page components or routes.
 
 Release builds package and smoke-test every push to main, and pull requests that change packaging ([CI](ci.md)).
 
-1. Update `package.json` and `package-lock.json` to the new version together, with the release record and changelog
+1. Run the .NET checks across SQL Server versions: the `sql-matrix.yml` workflow (2017 to 2025) or
+   `npm run test:live:matrix -- --all` (2017, 2019 and 2022 containers; without `--all` it runs only the object index's
+   suites), and, by hand, SQL Server 2016, which has no Linux image
+   ([testing.md](testing.md#version-matrix)).
+2. Update `package.json` and `package-lock.json` to the new version together, with the release record and changelog
    prepared as above, and merge.
-2. Push the matching tag, `v<version>` (for example `v0.7.0` for `0.7.0`). The publishing step refuses a tag that differs
+3. Push the matching tag, `v<version>` (for example `v0.7.0` for `0.7.0`). The publishing step refuses a tag that differs
    from `package.json`'s version or has no release record.
-3. The tag builds every platform. Once the builds and their packaged-app smoke checks pass, the workflow publishes a
+4. The tag builds every platform. Once the builds and their packaged-app smoke checks pass, the workflow publishes a
    GitHub Release with the installers, the update manifests (`varia-update-v2.json`, which installed copies check, and
    `varia-update.json` for copies up to 0.7.0) and the curated notes. A version with a prerelease suffix (such as
    `v0.7.0-beta.1`) publishes a prerelease.

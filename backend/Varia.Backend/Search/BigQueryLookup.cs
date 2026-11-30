@@ -165,7 +165,7 @@ internal sealed class BigQueryLookup
         {
             if (!reads.TryGetValue(project, out var datasets)) continue;
             foreach (var read in datasets.Values)
-                if (read.Facts is { Objects.Count: > 0 } || read.Table.Count > 1) return true;
+                if (read.Facts is { Objects: > 0 } || read.Table.Count > 1) return true;
         }
         return false;
     }
@@ -314,21 +314,13 @@ internal sealed class BigQueryLookup
                 }
             }
 
-            if (read.Facts?.Objects is Dictionary<int, BigQueryObjectFacts> objDict && objDict.Count > 0)
+            if (read.Facts is { Objects: > 0 } facts)
             {
-                // Concrete Dictionary<int, T>.KeyCollection enumerator avoids boxing.
-                foreach (var at in objDict.Keys)
+                // The facts are a slot per Names entry: the objects are the ones with facts.
+                foreach (var at in facts.Entries())
                 {
                     if (++scanned > JumpLookupLimits.MaxScanObjects) { dsTruncated = true; return dsTruncated; }
                     Consider(at);
-                }
-            }
-            else if (read.Facts is { Objects.Count: > 0 } facts)
-            {
-                foreach (var pair in facts.Objects)
-                {
-                    if (++scanned > JumpLookupLimits.MaxScanObjects) { dsTruncated = true; return dsTruncated; }
-                    Consider(pair.Key);
                 }
             }
             else
@@ -411,7 +403,7 @@ internal sealed class BigQueryLookup
 
     private bool TierHasAnyObject(int tierRank, Dictionary<string, DatabaseIndex>? billingRead, string? resolvedDefault)
     {
-        static bool ReadHasObject(DatabaseIndex read) => read.Facts is { Objects.Count: > 0 } || read.Table.Count > 1;
+        static bool ReadHasObject(DatabaseIndex read) => read.Facts is { Objects: > 0 } || read.Table.Count > 1;
         switch (tierRank)
         {
             case 0:
@@ -596,6 +588,9 @@ internal sealed class BigQueryLookup
 
     /// <summary>A column's description, or null.</summary>
     public static string? Description(LookupColumn column) => column.Entry.Source?.Facts?.Description(column.Entry.At);
+
+    /// <summary>A table's description (held with its columns, in the Children tier), or null.</summary>
+    public static string? Description(LookupObject entry) => entry.Source?.Facts?.Description(entry.At);
 
     /// <summary>The name as given when <paramref name="names"/> holds it, else the one name that differs from it only in case.</summary>
     private static string? Resolve(IEnumerable<string> names, string name)

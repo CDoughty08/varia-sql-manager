@@ -282,4 +282,42 @@ describe('preparePopoutDocument', () => {
     expect(sWrite).not.toHaveBeenCalled()
     expect(sClose).not.toHaveBeenCalled()
   })
+
+  it('clones non-Monaco stylesheets while excluding [data-monaco-style] initially and on mutations', async () => {
+    const main = document.implementation.createHTMLDocument('Main')
+    const appStyle = main.createElement('style')
+    appStyle.textContent = '.app { color: red; }'
+    const monacoStyle = main.createElement('style')
+    monacoStyle.dataset.monacoStyle = '1'
+    monacoStyle.textContent = '.monaco-editor { color: blue; }'
+    main.head.append(appStyle, monacoStyle)
+
+    const childDoc = document.implementation.createHTMLDocument('')
+    Object.defineProperty(childDoc, 'compatMode', { value: 'CSS1Compat', configurable: true })
+    const existingMonacoClone = childDoc.createElement('style')
+    existingMonacoClone.dataset.monacoStyle = '1'
+    existingMonacoClone.textContent = '.monaco-editor { color: blue; }'
+    childDoc.head.append(existingMonacoClone)
+
+    const frame = preparePopoutDocument({ document: childDoc, closed: false } as unknown as Window, main, 'Popout')
+    try {
+      expect([...childDoc.head.querySelectorAll('style:not([data-monaco-style])')].map(el => el.textContent)).toEqual(['.app { color: red; }'])
+      // Existing Monaco clone in popout <head> stays untouched and is not duplicated.
+      expect([...childDoc.head.querySelectorAll('style[data-monaco-style]')]).toEqual([existingMonacoClone])
+
+      const dynamicMonacoStyle = main.createElement('style')
+      dynamicMonacoStyle.dataset.monacoStyle = '1'
+      dynamicMonacoStyle.textContent = '.monaco-dynamic { color: green; }'
+      const dynamicAppStyle = main.createElement('style')
+      dynamicAppStyle.textContent = '.app-2 { color: purple; }'
+      main.head.append(dynamicMonacoStyle, dynamicAppStyle)
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 0))
+
+      expect([...childDoc.head.querySelectorAll('style:not([data-monaco-style])')].map(el => el.textContent)).toEqual(['.app { color: red; }', '.app-2 { color: purple; }'])
+      expect([...childDoc.head.querySelectorAll('style[data-monaco-style]')]).toEqual([existingMonacoClone])
+    } finally {
+      frame.dispose()
+    }
+  })
 })

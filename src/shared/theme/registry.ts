@@ -30,8 +30,8 @@ const groups = {
     'infoForeground': ['X', '$info', 'Information text.', ''],
     'focusBorder': ['V', '$focus', 'Focus ring around the focused control.', 'css monaco'],
     'icon.foreground': ['V', '$icon', 'Default glyph color.', 'css monaco'],
-    'widget.shadow': ['V', '$shadow', 'Shadow of dialogs, floating dock groups, and editor widgets.', 'css monaco'],
-    'widget.border': ['V', '@editorWidget.border', 'Border of floating dock groups and widgets.', 'css monaco'],
+    'widget.shadow': ['V', '$shadow', 'Shadow of dialogs and editor widgets.', 'css monaco'],
+    'widget.border': ['V', '@editorWidget.border', 'Border of popovers and widgets.', 'css monaco'],
     'textPreformat.foreground': ['V', '$textSecondary', 'Preformatted text in the editor.', 'monaco'],
     'sash.hoverBorder': ['V', '$focus', 'Dock splitter while it is hovered or dragged.', 'css'],
     'scrollbarSlider.background': ['V', '$textMuted/40', 'Scrollbar thumb.', 'css monaco'],
@@ -121,7 +121,7 @@ const groups = {
     'searchKind.otherBackground': ['X', '$neutral', 'Kind badge of every other kind in Search Objects results.', 'css']
   },
   'Dock and docking compass': {
-    'editorGroupHeader.tabsBackground': ['V', '$chrome', 'Tab strip of dock groups, including floating groups.', 'css'],
+    'editorGroupHeader.tabsBackground': ['V', '$chrome', 'Tab strip of dock groups.', 'css'],
     'tab.activeBackground': ['V', '$canvas', 'Visible tab of the focused dock group.', 'css'],
     'tab.inactiveBackground': ['V', '@editorGroupHeader.tabsBackground', 'Hidden tabs of the focused dock group.', 'css'],
     'tab.unfocusedActiveBackground': ['V', '$canvas', 'Visible tab of an unfocused dock group.', 'css'],

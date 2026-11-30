@@ -1,5 +1,5 @@
 import type { ProviderId } from './providers.ts'
-import { isSignificant, lexSql, type SqlToken } from './sql/lexer.ts'
+import { isSignificant, lexSql, reservedKeywords, type SqlToken } from './sql/lexer.ts'
 import { scanGoogleSql, type GoogleSqlToken } from './googlesql/lexer.ts'
 
 export const crossEngineMarkers = {
@@ -2207,7 +2207,7 @@ const tsqlBlockedKeywords = new Set([
   'GRANT', 'REVOKE', 'DENY',
   'EXEC', 'EXECUTE',
   'BEGIN', 'COMMIT', 'ROLLBACK', 'SAVE',
-  'SET', 'DECLARE', 'WHILE', 'IF', 'RETURN', 'RAISERROR', 'PRINT',
+  'SET', 'WHILE', 'IF', 'RETURN', 'RAISERROR', 'PRINT',
   'USE', 'DBCC', 'BACKUP', 'RESTORE', 'KILL', 'SHUTDOWN', 'RECONFIGURE',
   'CHECKPOINT', 'REVERT', 'SETUSER', 'GOTO', 'BREAK', 'CONTINUE', 'OPEN', 'CLOSE', 'DEALLOCATE', 'LINENO',
   'INTO', 'OPENROWSET', 'OPENQUERY', 'OPENDATASOURCE', 'OPENXML', 'BULK',
@@ -2471,14 +2471,15 @@ function isScalarFuncSubqueryOpen(
   const prev2 = openIdx > 1 ? tokens[openIdx - 2] : undefined
   if (!prev2) return false
   const p2Kind = prev2.token.kind
-  if (prev!.token.kind === 'word' && p2Kind !== 'dot' && tsqlNonFunctionKeywords.has(prev!.upper)) return false
+  if (prev!.token.kind === 'word' && p2Kind !== 'dot' && p2Kind !== 'scope' && tsqlNonFunctionKeywords.has(prev!.upper)) return false
   if (allowAfterTop) return true
-  if (p2Kind === 'dot') {
-    // Walk back across qualified identifier chain (`ident . ident` / `ident .. ident`); reject `FROM|JOIN|APPLY` and comma-joined `FROM` tables.
+  if (p2Kind === 'dot' || p2Kind === 'scope') {
+    // Walk back across qualified identifier chain (`ident . ident` / `ident .. ident` / `ident :: ident`); reject `FROM|JOIN|APPLY` and comma-joined `FROM` tables.
     let head = openIdx - 1
-    while (head > 0 && tokens[head - 1]?.token.kind === 'dot') {
+    while (head > 0 && (tokens[head - 1]?.token.kind === 'dot' || tokens[head - 1]?.token.kind === 'scope')) {
+      const sepKind = tokens[head - 1]!.token.kind
       head--
-      if (head > 0 && tokens[head - 1]?.token.kind === 'dot') head--
+      if (sepKind === 'dot' && head > 0 && tokens[head - 1]?.token.kind === 'dot') head--
       if (head > 0 && isIdentToken(tokens[head - 1])) head--
       else break
     }
@@ -2646,6 +2647,187 @@ function isReceiveAliasFollower(
 const compoundAssignLeft = new Set(['+', '-', '*', '/', '%', '&', '|', '^'])
 const selectListEndKeywords = new Set(['FROM', 'INTO', 'WHERE', 'GROUP', 'HAVING', 'ORDER', 'UNION', 'EXCEPT', 'INTERSECT', 'FOR', 'OPTION'])
 
+const tsqlParameterizedTypes = new Set([
+  'CHAR', 'CHARACTER', 'VARCHAR', 'NCHAR', 'NVARCHAR',
+  'BINARY', 'VARBINARY',
+  'DECIMAL', 'DEC', 'NUMERIC', 'FLOAT',
+  'TIME', 'DATETIME2', 'DATETIMEOFFSET'
+])
+
+const tsqlAnsiVaryingBaseTypes = new Set([
+  'CHAR', 'CHARACTER', 'NCHAR', 'BINARY'
+])
+
+const tsqlNiladicOperandKeywords = new Set([
+  'NULL', 'CURRENT_TIMESTAMP', 'CURRENT_USER', 'SESSION_USER', 'SYSTEM_USER', 'USER', 'CURRENT_DATE'
+])
+
+function unwrapTSqlIdentUpper(tok: TSqlSigToken | undefined): string {
+  if (!tok) return ''
+  if (tok.token.kind === 'word') return tok.upper
+  if (tok.token.kind === 'bracketed' && tok.text.length >= 2 && tok.text.startsWith('[') && tok.text.endsWith(']')) {
+    return tok.text.slice(1, -1).replaceAll(']]', ']').toUpperCase()
+  }
+  if (tok.token.kind === 'quoted' && tok.text.length >= 2 && tok.text.startsWith('"') && tok.text.endsWith('"')) {
+    return tok.text.slice(1, -1).replaceAll('""', '"').toUpperCase()
+  }
+  return ''
+}
+
+function isTSqlValidTypeIdent(tok: TSqlSigToken | undefined): boolean {
+  if (!tok) return false
+  const unwrapped = unwrapTSqlIdentUpper(tok)
+  if (!unwrapped) return false
+  return !(tok.token.kind === 'word' && reservedKeywords.has(tok.upper))
+}
+
+function isTSqlTypeNumber(tok: TSqlSigToken | undefined): boolean {
+  return tok !== undefined && tok.token.kind === 'number' && /^[0-9]+$/.test(tok.text)
+}
+
+function isTSqlExprOperandTerminator(
+  prev: TSqlSigToken | undefined,
+  prev2: TSqlSigToken | undefined,
+  prevWord: string,
+  prev2Word: string,
+  isSingleParen: boolean
+): boolean {
+  if (!prev) return false
+  const k = prev.token.kind
+  if (k === 'number' || k === 'string' || k === 'variable' || k === 'close' || (k === 'operator' && prev.text === '}')) {
+    return true
+  }
+  if (isSingleParen && isIdentToken(prev) && prev2?.token.kind === 'dot') {
+    return true
+  }
+  if (k === 'word' && prev2?.token.kind !== 'dot' && prev2?.token.kind !== 'scope') {
+    if (prevWord === 'END' || tsqlNiladicOperandKeywords.has(prevWord)) return true
+    if (prev2Word === 'COLLATE') return true
+  }
+  return false
+}
+
+type ParseTSqlDeclareTypeResult =
+  | { readonly ok: true; readonly next: number }
+  | { readonly ok: false; readonly token: TSqlSigToken; readonly keyword: string; readonly message: string }
+
+function parseTSqlDeclareType(stmt: readonly TSqlSigToken[], pos: number): ParseTSqlDeclareTypeResult {
+  const tok = stmt[pos]
+  if (!tok) {
+    const prev = stmt[Math.max(0, pos - 1)]!
+    return { ok: false, token: prev, keyword: 'DECLARE', message: 'DECLARE variable requires a scalar data type.' }
+  }
+  if (tok.token.kind === 'word' && (tok.upper === 'TABLE' || tok.upper === 'CURSOR')) {
+    return { ok: false, token: tok, keyword: tok.upper, message: `DECLARE ... ${tok.upper} is not allowed in Cross-Engine read-only mode.` }
+  }
+
+  let next = pos
+  let builtinKind: 'none' | 'param' | 'vector' | 'xml' = 'none'
+
+  if (tok.token.kind === 'word' && tok.upper === 'DOUBLE'
+    && stmt[pos + 1]?.token.kind === 'word' && stmt[pos + 1]!.upper === 'PRECISION') {
+    next = pos + 2
+    builtinKind = 'none'
+  } else if (tok.token.kind === 'word' && tok.upper === 'NATIONAL'
+    && stmt[pos + 1]?.token.kind === 'word'
+    && (stmt[pos + 1]!.upper === 'CHAR' || stmt[pos + 1]!.upper === 'CHARACTER' || stmt[pos + 1]!.upper === 'TEXT')) {
+    const base = stmt[pos + 1]!.upper
+    next = pos + 2
+    if (base === 'TEXT') {
+      builtinKind = 'none'
+    } else {
+      if (stmt[next]?.token.kind === 'word' && stmt[next]!.upper === 'VARYING') next++
+      builtinKind = 'param'
+    }
+  } else if (stmt[pos + 1]?.token.kind === 'dot') {
+    if (!isTSqlValidTypeIdent(tok)) {
+      const kw = tok.token.kind === 'word' ? tok.upper : tok.text
+      return { ok: false, token: tok, keyword: kw, message: `Invalid data type schema '${tok.text}' in DECLARE statement.` }
+    }
+    const nameTok = stmt[pos + 2]
+    if (!isTSqlValidTypeIdent(nameTok)) {
+      const bad = nameTok ?? stmt[pos + 1]!
+      const kw = bad.token.kind === 'word' ? bad.upper : bad.text
+      return { ok: false, token: bad, keyword: kw, message: 'Invalid data type name in DECLARE statement.' }
+    }
+    const schemaUpper = unwrapTSqlIdentUpper(tok)
+    const nameUpper = unwrapTSqlIdentUpper(nameTok)
+    next = pos + 3
+    if (schemaUpper === 'SYS') {
+      if (nameUpper === 'TABLE' || nameUpper === 'CURSOR') {
+        return { ok: false, token: nameTok!, keyword: nameUpper, message: `DECLARE ... ${nameUpper} is not allowed in Cross-Engine read-only mode.` }
+      }
+      if (nameUpper === 'VECTOR') builtinKind = 'vector'
+      else if (tsqlParameterizedTypes.has(nameUpper)) builtinKind = 'param'
+      else if (nameUpper === 'XML') builtinKind = 'xml'
+    }
+  } else {
+    if (!isTSqlValidTypeIdent(tok)) {
+      const kw = tok.token.kind === 'word' ? tok.upper : tok.text
+      return { ok: false, token: tok, keyword: kw, message: `Invalid data type '${tok.text}' in DECLARE statement.` }
+    }
+    const nameUpper = unwrapTSqlIdentUpper(tok)
+    if (nameUpper === 'TABLE' || nameUpper === 'CURSOR') {
+      return { ok: false, token: tok, keyword: nameUpper, message: `DECLARE ... ${nameUpper} is not allowed in Cross-Engine read-only mode.` }
+    }
+    next = pos + 1
+    if (tok.token.kind === 'word' && tsqlAnsiVaryingBaseTypes.has(tok.upper)
+      && stmt[next]?.token.kind === 'word' && stmt[next]!.upper === 'VARYING') {
+      next++
+      builtinKind = 'param'
+    } else if (nameUpper === 'VECTOR') {
+      builtinKind = 'vector'
+    } else if (tsqlParameterizedTypes.has(nameUpper)) {
+      builtinKind = 'param'
+    } else if (nameUpper === 'XML') {
+      builtinKind = 'xml'
+    }
+  }
+
+  // Restricted optional (...) parameter list; never consume (...) for non-parameterized built-ins or UDTs.
+  if (builtinKind === 'vector' && stmt[next]?.token.kind === 'open') {
+    const t1 = stmt[next + 1]
+    const t2 = stmt[next + 2]
+    const t3 = stmt[next + 3]
+    const t4 = stmt[next + 4]
+    if (isTSqlTypeNumber(t1) && t2?.token.kind === 'close') {
+      next += 3
+    } else if (isTSqlTypeNumber(t1) && t2?.token.kind === 'comma'
+      && t3?.token.kind === 'word' && (t3.upper === 'FLOAT32' || t3.upper === 'FLOAT16')
+      && t4?.token.kind === 'close') {
+      next += 5
+    }
+  } else if (builtinKind === 'param' && stmt[next]?.token.kind === 'open') {
+    const t1 = stmt[next + 1]
+    const t2 = stmt[next + 2]
+    if (t1?.token.kind === 'word' && t1.upper === 'MAX' && t2?.token.kind === 'close') {
+      next += 3
+    } else if (isTSqlTypeNumber(t1) && t2?.token.kind === 'close') {
+      next += 3
+    } else if (isTSqlTypeNumber(t1) && t2?.token.kind === 'comma' && isTSqlTypeNumber(stmt[next + 3]) && stmt[next + 4]?.token.kind === 'close') {
+      next += 5
+    }
+  } else if (builtinKind === 'xml' && stmt[next]?.token.kind === 'open') {
+    let p = next + 1
+    if (stmt[p]?.token.kind === 'word' && (stmt[p]!.upper === 'CONTENT' || stmt[p]!.upper === 'DOCUMENT')) {
+      p++
+    }
+    if (isTSqlValidTypeIdent(stmt[p])) {
+      p++
+      let valid = true
+      if (stmt[p]?.token.kind === 'dot') {
+        if (isTSqlValidTypeIdent(stmt[p + 1])) p += 2
+        else valid = false
+      }
+      if (valid && stmt[p]?.token.kind === 'close') {
+        next = p + 1
+      }
+    }
+  }
+
+  return { ok: true, next }
+}
+
 function checkTSqlReadOnly(sql: string): ReadOnlyViolation[] {
   const tokens = lexSql(sql)
   const starts = lineStarts(sql)
@@ -2657,6 +2839,16 @@ function checkTSqlReadOnly(sql: string): ReadOnlyViolation[] {
     violations.push({ ...span, keyword, message })
   }
 
+  // Track SelectSetVariable (SELECT @v = ...) per paren depth.
+  interface SelectScope {
+    readonly depth: number
+    expectItemStart: boolean
+    awaitingTopArg: boolean
+    topParenSeen: boolean
+  }
+
+  type TSqlScanStop = 'end' | 'comma' | 'statement' | 'error'
+
   for (const batch of batches) {
     if (!batch.goValid && batch.goToken) {
       const endOffset = batch.goRepeatToken ? batch.goRepeatToken.end : batch.goToken.end
@@ -2666,350 +2858,821 @@ function checkTSqlReadOnly(sql: string): ReadOnlyViolation[] {
       pushViolation(batch.goToken.start, endOffset, 'GO', `GO repeat count (${batch.goCount}) is not allowed in Cross-Engine read-only mode.`)
     }
 
-    // Split batch tokens into semicolon-separated statements.
-    const statements: TSqlSigToken[][] = []
-    let currentStmt: TSqlSigToken[] = []
+    // Split batch tokens into semicolon-separated chunks.
+    const chunks: TSqlSigToken[][] = []
+    let currentChunk: TSqlSigToken[] = []
     for (const sig of batch.tokens) {
       if (sig.token.kind === 'semicolon') {
-        if (currentStmt.length > 0) {
-          statements.push(currentStmt)
-          currentStmt = []
+        if (currentChunk.length > 0) {
+          chunks.push(currentChunk)
+          currentChunk = []
         }
       } else {
-        currentStmt.push(sig)
+        currentChunk.push(sig)
       }
     }
-    if (currentStmt.length > 0) statements.push(currentStmt)
+    if (currentChunk.length > 0) chunks.push(currentChunk)
 
-    for (const stmt of statements) {
-      // First non-`(` token must be SELECT or WITH.
-      let firstIdx = 0
-      while (firstIdx < stmt.length && stmt[firstIdx]!.token.kind === 'open') firstIdx++
-      const first = stmt[firstIdx]
-      if (!first) {
-        const openTok = stmt[0]!
-        pushViolation(openTok.token.start, openTok.token.end, openTok.text, `Only SELECT and WITH statements are allowed in Cross-Engine read-only mode (found ${openTok.text}).`)
-        continue
-      }
-      if (first.token.kind === 'sqlcmd') {
-        pushViolation(first.token.start, first.token.end, 'SQLCMD', 'SQLCMD directives are not allowed in Cross-Engine read-only mode.')
-        continue
-      }
-      if (first.token.kind !== 'word' || (first.upper !== 'SELECT' && first.upper !== 'WITH')) {
-        const kw = first.token.kind === 'word' ? first.upper : first.text
-        pushViolation(first.token.start, first.token.end, kw, `Only SELECT and WITH statements are allowed in Cross-Engine read-only mode (found ${kw}).`)
-        continue
-      }
+    let batchSelectCount = 0
+    const violationsBeforeChunks = violations.length
 
-      // Track SelectSetVariable (SELECT @v = ...) per paren depth.
-      interface SelectScope {
-        readonly depth: number
-        expectItemStart: boolean
-        awaitingTopArg: boolean
-        topParenSeen: boolean
-      }
-      const selectScopes: SelectScope[] = []
-      const offsetSeenAtDepth = new Set<number>()
-      const orderBySeenAtDepth = new Set<number>()
-      const inFromClauseAtDepth = new Set<number>()
+    for (const stmt of chunks) {
       const commaFromCache: CommaFromCache = { end: -1, hasFrom: false }
       let stmtMatchingClose: Int32Array | null = null
       const getStmtMatchingClose = () => (stmtMatchingClose ??= buildMatchingClose(stmt))
-      let optionParenDepth: number | null = null
-      const caseDepthAtDepth: number[] = [0]
-      let depth = 0
 
-      for (let i = 0; i < stmt.length; i++) {
-        const cur = stmt[i]!
-        const prev = i > 0 ? stmt[i - 1] : undefined
-        const prev2 = i > 1 ? stmt[i - 2] : undefined
-        const prev3 = i > 2 ? stmt[i - 3] : undefined
-        const next = i + 1 < stmt.length ? stmt[i + 1] : undefined
-        const afterDot = prev?.token.kind === 'dot'
-        const prevWord = prev?.token.kind === 'word' && prev2?.token.kind !== 'dot' ? prev.upper : ''
-        const prev2Word = prev2?.token.kind === 'word' && prev3?.token.kind !== 'dot' ? prev2.upper : ''
+      // Unified expression/statement scanner; always starts with fresh per-statement state so nothing leaks across transitions.
+      const scanTokens = (
+        startIdx: number,
+        mode: 'select' | 'declareExpr',
+        stmtFirstIdx: number
+      ): { readonly stop: TSqlScanStop; readonly nextIdx: number } => {
+        const selectScopes: SelectScope[] = []
+        const offsetSeenAtDepth = new Set<number>()
+        const orderBySeenAtDepth = new Set<number>()
+        const inFromClauseAtDepth = new Set<number>()
+        let optionParenDepth: number | null = null
+        const caseDepthAtDepth: number[] = [0]
+        let depth = 0
 
-        if (cur.token.kind === 'sqlcmd') {
-          pushViolation(cur.token.start, cur.token.end, 'SQLCMD', 'SQLCMD directives are not allowed in Cross-Engine read-only mode.')
-          continue
-        }
+        for (let i = startIdx; i < stmt.length; i++) {
+          const cur = stmt[i]!
+          const prev = i > startIdx ? stmt[i - 1] : undefined
+          const prev2 = i > startIdx + 1 ? stmt[i - 2] : undefined
+          const prev3 = i > startIdx + 2 ? stmt[i - 3] : undefined
+          const next = i + 1 < stmt.length ? stmt[i + 1] : undefined
+          const afterDot = prev?.token.kind === 'dot'
+          const prevWord = prev?.token.kind === 'word' && prev2?.token.kind !== 'dot' ? prev.upper : ''
+          const prev2Word = prev2?.token.kind === 'word' && prev3?.token.kind !== 'dot' ? prev2.upper : ''
+          const curCaseDepth = caseDepthAtDepth[depth] ?? 0
 
-        if (cur.token.kind === 'colon' && depth === 0) {
-          pushViolation(cur.token.start, cur.token.end, ':', 'Statement labels (:) are not allowed in Cross-Engine read-only mode.')
-          continue
-        }
-
-        if (cur.token.kind === 'open') {
-          depth++
-          caseDepthAtDepth.push(0)
-          if (prevWord === 'OPTION' && optionParenDepth === null) {
-            optionParenDepth = depth
-          }
-          const topScope = selectScopes[selectScopes.length - 1]
-          if (topScope && depth === topScope.depth + 1) {
-            if (topScope.awaitingTopArg && !topScope.topParenSeen) {
-              topScope.topParenSeen = true
-            } else if (topScope.expectItemStart) {
-              topScope.expectItemStart = false
-            }
-          }
-          continue
-        }
-
-        if (cur.token.kind === 'close') {
-          offsetSeenAtDepth.delete(depth)
-          orderBySeenAtDepth.delete(depth)
-          inFromClauseAtDepth.delete(depth)
-          if (optionParenDepth !== null && depth === optionParenDepth) {
-            optionParenDepth = null
-          }
-          while (selectScopes.length > 0 && selectScopes[selectScopes.length - 1]!.depth >= depth) {
-            selectScopes.pop()
-          }
-          const topScope = selectScopes[selectScopes.length - 1]
-          if (topScope && topScope.awaitingTopArg && topScope.topParenSeen && depth === topScope.depth + 1) {
-            if (next?.token.kind === 'word' && (next.upper === 'PERCENT' || next.upper === 'WITH')) {
-              topScope.topParenSeen = false
-            } else {
-              topScope.awaitingTopArg = false
-              topScope.expectItemStart = true
-            }
-          }
-          if (depth > 0) {
-            caseDepthAtDepth.pop()
-            depth--
-          }
-          continue
-        }
-
-        const curCaseDepth = caseDepthAtDepth[depth] ?? 0
-        const topScope = selectScopes[selectScopes.length - 1]
-        if (topScope && topScope.depth === depth) {
-          if (cur.token.kind === 'comma') {
-            topScope.expectItemStart = true
-            topScope.awaitingTopArg = false
+          if (cur.token.kind === 'sqlcmd') {
+            pushViolation(cur.token.start, cur.token.end, 'SQLCMD', 'SQLCMD directives are not allowed in Cross-Engine read-only mode.')
             continue
           }
-          if (cur.token.kind === 'word' && !afterDot) {
-            if (topScope.expectItemStart && (cur.upper === 'ALL' || cur.upper === 'DISTINCT')) {
-              continue
+
+          if (cur.token.kind === 'colon' && depth === 0) {
+            pushViolation(cur.token.start, cur.token.end, ':', 'Statement labels (:) are not allowed in Cross-Engine read-only mode.')
+            continue
+          }
+
+          if (mode === 'declareExpr' && depth === 0 && curCaseDepth === 0) {
+            if (cur.token.kind === 'comma') {
+              return { stop: 'comma', nextIdx: i }
             }
-            if (topScope.expectItemStart && cur.upper === 'TOP') {
-              topScope.awaitingTopArg = true
-              topScope.topParenSeen = false
-              topScope.expectItemStart = false
-              continue
-            }
-            if (topScope.awaitingTopArg) {
-              if (cur.upper === 'PERCENT') {
-                if (next?.token.kind !== 'word' || next.upper !== 'WITH') {
-                  topScope.awaitingTopArg = false
-                  topScope.expectItemStart = true
-                }
-                continue
+            if (cur.token.kind === 'open' && i > startIdx) {
+              let peek = i + 1
+              while (peek < stmt.length && stmt[peek]!.token.kind === 'open') peek++
+              const isSingleParen = peek === i + 1
+              if (stmt[peek]?.token.kind === 'word' && stmt[peek]!.upper === 'SELECT'
+                && isTSqlExprOperandTerminator(prev, prev2, prevWord, prev2Word, isSingleParen)
+                && !isScalarFuncSubqueryOpen(stmt, i, peek, getStmtMatchingClose, false, false)) {
+                return { stop: 'statement', nextIdx: i }
               }
-              if (cur.upper === 'WITH') continue
-              if (cur.upper === 'TIES') {
-                topScope.awaitingTopArg = false
-                topScope.expectItemStart = true
-                continue
-              }
-              topScope.awaitingTopArg = false
-              topScope.expectItemStart = true
             }
-            const isWindowClause = cur.upper === 'WINDOW'
-              && prevWord !== 'AS'
-              && isIdentToken(next)
-              && stmt[i + 2]?.upper === 'AS'
-              && stmt[i + 3]?.token.kind === 'open'
-            const isWithinGroup = cur.upper === 'GROUP' && prevWord === 'WITHIN'
-            if (curCaseDepth === 0 && ((!isWithinGroup && selectListEndKeywords.has(cur.upper)) || isWindowClause)) {
+          }
+
+          if (cur.token.kind === 'open') {
+            depth++
+            caseDepthAtDepth.push(0)
+            if (prevWord === 'OPTION' && optionParenDepth === null) {
+              optionParenDepth = depth
+            }
+            const topScope = selectScopes[selectScopes.length - 1]
+            if (topScope && depth === topScope.depth + 1) {
+              if (topScope.awaitingTopArg && !topScope.topParenSeen) {
+                topScope.topParenSeen = true
+              } else if (topScope.expectItemStart) {
+                topScope.expectItemStart = false
+              }
+            }
+            continue
+          }
+
+          if (cur.token.kind === 'close') {
+            offsetSeenAtDepth.delete(depth)
+            orderBySeenAtDepth.delete(depth)
+            inFromClauseAtDepth.delete(depth)
+            if (optionParenDepth !== null && depth === optionParenDepth) {
+              optionParenDepth = null
+            }
+            while (selectScopes.length > 0 && selectScopes[selectScopes.length - 1]!.depth >= depth) {
               selectScopes.pop()
             }
-          } else if (topScope.awaitingTopArg && !topScope.topParenSeen && cur.token.kind === 'number') {
-            // TOP <number> [PERCENT] [WITH TIES]
-            if (next?.token.kind !== 'word' || (next.upper !== 'PERCENT' && next.upper !== 'WITH')) {
-              topScope.awaitingTopArg = false
-              topScope.expectItemStart = true
+            const topScope = selectScopes[selectScopes.length - 1]
+            if (topScope && topScope.awaitingTopArg && topScope.topParenSeen && depth === topScope.depth + 1) {
+              if (next?.token.kind === 'word' && (next.upper === 'PERCENT' || next.upper === 'WITH')) {
+                topScope.topParenSeen = false
+              } else {
+                topScope.awaitingTopArg = false
+                topScope.expectItemStart = true
+              }
+            }
+            if (depth > 0) {
+              caseDepthAtDepth.pop()
+              depth--
+            } else if (mode === 'declareExpr') {
+              pushViolation(cur.token.start, cur.token.end, ')', 'Unmatched closing parenthesis in DECLARE initializer expression.')
+              return { stop: 'error', nextIdx: i + 1 }
             }
             continue
           }
-        }
 
-        if (cur.token.kind === 'variable' && topScope && topScope.depth === depth && topScope.expectItemStart) {
-          topScope.expectItemStart = false
-          let opIdx = i + 1
-          while (stmt[opIdx]?.token.kind === 'dot' && isIdentToken(stmt[opIdx + 1])) opIdx += 2
-          const op1 = stmt[opIdx]
-          const op2 = stmt[opIdx + 1]
-          const isPlainAssign = op1?.token.kind === 'operator' && op1.text === '='
-          const isCompoundAssign = op1?.token.kind === 'operator' && compoundAssignLeft.has(op1.text)
-            && op2?.token.kind === 'operator' && op2.text === '=' && op1.token.end === op2.token.start
-          if (isPlainAssign || isCompoundAssign) {
-            const opEnd = isCompoundAssign ? op2!.token.end : op1!.token.end
-            pushViolation(cur.token.start, opEnd, 'SELECT_ASSIGN', `Variable assignment (${cur.text} =) is not allowed in Cross-Engine read-only mode.`)
-          }
-          continue
-        }
-
-        if (topScope && topScope.depth === depth && cur.token.kind !== 'word') {
-          topScope.expectItemStart = false
-        }
-
-        if (cur.token.kind !== 'word' || afterDot) {
-          continue
-        }
-
-        if (cur.upper === 'SELECT') {
-          offsetSeenAtDepth.delete(depth)
-          orderBySeenAtDepth.delete(depth)
-          inFromClauseAtDepth.delete(depth)
+          const topScope = selectScopes[selectScopes.length - 1]
           if (topScope && topScope.depth === depth) {
-            selectScopes[selectScopes.length - 1] = { depth, expectItemStart: true, awaitingTopArg: false, topParenSeen: false }
-          } else if (!topScope || topScope.depth < depth) {
-            selectScopes.push({ depth, expectItemStart: true, awaitingTopArg: false, topParenSeen: false })
+            if (cur.token.kind === 'comma') {
+              topScope.expectItemStart = true
+              topScope.awaitingTopArg = false
+              continue
+            }
+            if (cur.token.kind === 'word' && !afterDot) {
+              if (topScope.expectItemStart && (cur.upper === 'ALL' || cur.upper === 'DISTINCT')) {
+                continue
+              }
+              if (topScope.expectItemStart && cur.upper === 'TOP') {
+                topScope.awaitingTopArg = true
+                topScope.topParenSeen = false
+                topScope.expectItemStart = false
+                continue
+              }
+              if (topScope.awaitingTopArg) {
+                if (cur.upper === 'PERCENT') {
+                  if (next?.token.kind !== 'word' || next.upper !== 'WITH') {
+                    topScope.awaitingTopArg = false
+                    topScope.expectItemStart = true
+                  }
+                  continue
+                }
+                if (cur.upper === 'WITH') continue
+                if (cur.upper === 'TIES') {
+                  topScope.awaitingTopArg = false
+                  topScope.expectItemStart = true
+                  continue
+                }
+                topScope.awaitingTopArg = false
+                topScope.expectItemStart = true
+              }
+              const isWindowClause = cur.upper === 'WINDOW'
+                && prevWord !== 'AS'
+                && isIdentToken(next)
+                && stmt[i + 2]?.upper === 'AS'
+                && stmt[i + 3]?.token.kind === 'open'
+              const isWithinGroup = cur.upper === 'GROUP' && prevWord === 'WITHIN'
+              if (curCaseDepth === 0 && ((!isWithinGroup && selectListEndKeywords.has(cur.upper)) || isWindowClause)) {
+                selectScopes.pop()
+              }
+            } else if (topScope.awaitingTopArg && !topScope.topParenSeen && cur.token.kind === 'number') {
+              // TOP <number> [PERCENT] [WITH TIES]
+              if (next?.token.kind !== 'word' || (next.upper !== 'PERCENT' && next.upper !== 'WITH')) {
+                topScope.awaitingTopArg = false
+                topScope.expectItemStart = true
+              }
+              continue
+            }
           }
-          continue
-        }
 
-        if (curCaseDepth === 0) {
-          if (cur.upper === 'FROM' && prevWord !== 'DISTINCT') inFromClauseAtDepth.add(depth)
-          else if (cur.upper === 'WHERE' || (cur.upper === 'GROUP' && prevWord !== 'WITHIN') || cur.upper === 'HAVING' || cur.upper === 'ORDER'
-            || cur.upper === 'UNION' || cur.upper === 'EXCEPT' || cur.upper === 'INTERSECT'
-            || (cur.upper === 'FOR' && next?.upper !== 'SYSTEM_TIME') || cur.upper === 'OPTION'
-            || (cur.upper === 'WINDOW' && isIdentToken(next) && stmt[i + 2]?.upper === 'AS' && stmt[i + 3]?.token.kind === 'open')) {
-            inFromClauseAtDepth.delete(depth)
-          }
-          if (cur.upper === 'ORDER' && next?.upper === 'BY') {
-            orderBySeenAtDepth.add(depth)
-          } else if (cur.upper === 'UNION' || cur.upper === 'EXCEPT' || cur.upper === 'INTERSECT') {
-            orderBySeenAtDepth.delete(depth)
-            offsetSeenAtDepth.delete(depth)
-          }
-        }
-
-        const atSelectItemStart = !!(topScope && topScope.depth === depth && topScope.expectItemStart)
-        if (atSelectItemStart) {
-          topScope!.expectItemStart = false
-        }
-
-        if (cur.upper === 'CASE') {
-          caseDepthAtDepth[depth] = curCaseDepth + 1
-          continue
-        }
-
-        if (cur.upper === 'OFFSET' && curCaseDepth === 0 && orderBySeenAtDepth.has(depth)
-          && prev?.token.kind !== 'comma' && !isTSqlInfixOrPrefixOperator(prev)
-          && prevWord !== 'BY' && prevWord !== 'AS' && prevWord !== 'SELECT') {
-          offsetSeenAtDepth.add(depth)
-          continue
-        }
-
-        // Allow OPTION (USE HINT(...)), OPTION (USE PLAN N'...'), OPTION (MERGE JOIN|UNION), and INNER/LEFT/RIGHT/FULL/OUTER MERGE JOIN.
-        if (cur.upper === 'USE' && optionParenDepth !== null && depth >= optionParenDepth && (next?.upper === 'HINT' || next?.upper === 'PLAN')) {
-          continue
-        }
-        if (cur.upper === 'MERGE' && (isTSqlMergeJoinHint(prevWord, next)
-          || (optionParenDepth !== null && depth >= optionParenDepth && next?.token.kind === 'word' && (next.upper === 'JOIN' || next.upper === 'UNION')))) {
-          continue
-        }
-
-        if (tsqlBlockedKeywords.has(cur.upper)) {
-          pushViolation(cur.token.start, cur.token.end, cur.upper, `${cur.upper} is not allowed in Cross-Engine read-only mode.`)
-          continue
-        }
-
-        const atPossibleStmtBoundary = depth === 0 && !atSelectItemStart && isTSqlStmtBoundary(prev, prevWord, prev2Word)
-
-        if ((cur.upper === 'DISABLE' || cur.upper === 'ENABLE') && next?.token.kind === 'word' && next.upper === 'TRIGGER') {
-          pushViolation(cur.token.start, next.token.end, `${cur.upper} TRIGGER`, `${cur.upper} TRIGGER is not allowed in Cross-Engine read-only mode.`)
-          continue
-        }
-
-        if (atPossibleStmtBoundary && cur.upper === 'SEND' && next?.token.kind === 'word' && next.upper === 'ON' && stmt[i + 2]?.upper === 'CONVERSATION'
-          && isSendConversationHandle(stmt, i)) {
-          pushViolation(cur.token.start, stmt[i + 2]!.token.end, 'SEND ON CONVERSATION', 'SEND ON CONVERSATION is not allowed in Cross-Engine read-only mode.')
-          continue
-        }
-
-        if (atPossibleStmtBoundary && cur.upper === 'MOVE' && next?.token.kind === 'word' && next.upper === 'CONVERSATION') {
-          pushViolation(cur.token.start, next.token.end, 'MOVE CONVERSATION', 'MOVE CONVERSATION is not allowed in Cross-Engine read-only mode.')
-          continue
-        }
-
-        if (atPossibleStmtBoundary && cur.upper === 'GET' && next?.token.kind === 'word' && next.upper === 'CONVERSATION' && stmt[i + 2]?.token.kind === 'word' && stmt[i + 2]!.upper === 'GROUP') {
-          pushViolation(cur.token.start, stmt[i + 2]!.token.end, 'GET CONVERSATION GROUP', 'GET CONVERSATION GROUP is not allowed in Cross-Engine read-only mode.')
-          continue
-        }
-
-        if (atPossibleStmtBoundary && cur.upper === 'ADD' && next?.token.kind === 'word' && next.upper === 'SIGNATURE') {
-          pushViolation(cur.token.start, next.token.end, 'ADD SIGNATURE', 'ADD SIGNATURE is not allowed in Cross-Engine read-only mode.')
-          continue
-        }
-
-        if (atPossibleStmtBoundary && cur.upper === 'ADD' && next?.token.kind === 'word' && next.upper === 'COUNTER' && stmt[i + 2]?.token.kind === 'word' && stmt[i + 2]!.upper === 'SIGNATURE') {
-          pushViolation(cur.token.start, stmt[i + 2]!.token.end, 'ADD COUNTER SIGNATURE', 'ADD COUNTER SIGNATURE is not allowed in Cross-Engine read-only mode.')
-          continue
-        }
-
-        if (atPossibleStmtBoundary && cur.upper === 'ADD' && next?.token.kind === 'word' && next.upper === 'SENSITIVITY' && stmt[i + 2]?.token.kind === 'word' && stmt[i + 2]!.upper === 'CLASSIFICATION') {
-          pushViolation(cur.token.start, stmt[i + 2]!.token.end, 'ADD SENSITIVITY CLASSIFICATION', 'ADD SENSITIVITY CLASSIFICATION is not allowed in Cross-Engine read-only mode.')
-          continue
-        }
-
-        if (cur.upper === 'RECEIVE' && atPossibleStmtBoundary && !isReceiveAliasFollower(stmt, i, prev?.token.kind, prevWord, inFromClauseAtDepth.has(depth), commaFromCache, getStmtMatchingClose)) {
-          pushViolation(cur.token.start, cur.token.end, 'RECEIVE', 'Service Broker RECEIVE is not allowed in Cross-Engine read-only mode.')
-          continue
-        }
-
-        if (cur.upper === 'THROW' && atPossibleStmtBoundary && next !== undefined && (next.token.kind === 'number' || next.token.kind === 'variable')) {
-          pushViolation(cur.token.start, cur.token.end, 'THROW', 'THROW is not allowed in Cross-Engine read-only mode.')
-          continue
-        }
-
-        if (cur.upper === 'NEXT' && next?.token.kind === 'word' && next.upper === 'VALUE' && stmt[i + 2]?.token.kind === 'word' && stmt[i + 2]!.upper === 'FOR'
-          && !(inFromClauseAtDepth.has(depth)
-            && stmt[i + 3]?.token.kind === 'word' && (stmt[i + 3]!.upper === 'JSON' || stmt[i + 3]!.upper === 'XML' || stmt[i + 3]!.upper === 'BROWSE')
-            && ((prevWord === 'FROM' && prev2Word !== 'DISTINCT') || prevWord === 'JOIN' || prev?.token.kind === 'comma'
-              || (prevWord === 'APPLY' && (prev2Word === 'CROSS' || prev2Word === 'OUTER'))))) {
-          pushViolation(cur.token.start, stmt[i + 2]!.token.end, 'NEXT VALUE FOR', 'NEXT VALUE FOR is not allowed in Cross-Engine read-only mode.')
-          continue
-        }
-
-        if (cur.upper === 'FETCH') {
-          const hadOffset = curCaseDepth === 0 && offsetSeenAtDepth.has(depth)
-          if (curCaseDepth === 0) offsetSeenAtDepth.delete(depth)
-          if (hadOffset && (prevWord === 'ROW' || prevWord === 'ROWS') && isTSqlPagingFetch(stmt, i, getStmtMatchingClose)) {
-            // Valid OFFSET ... ROW[S] FETCH NEXT|FIRST <expr> ROW[S] ONLY pagination.
-          } else {
-            pushViolation(cur.token.start, cur.token.end, 'FETCH', 'Cursor FETCH is not allowed in Cross-Engine read-only mode.')
-          }
-          continue
-        }
-
-        if (cur.upper === 'END') {
-          if (curCaseDepth > 0) {
-            caseDepthAtDepth[depth] = curCaseDepth - 1
+          if (cur.token.kind === 'variable' && topScope && topScope.depth === depth && topScope.expectItemStart) {
+            topScope.expectItemStart = false
+            let opIdx = i + 1
+            while (stmt[opIdx]?.token.kind === 'dot' && isIdentToken(stmt[opIdx + 1])) opIdx += 2
+            const op1 = stmt[opIdx]
+            const op2 = stmt[opIdx + 1]
+            const isPlainAssign = op1?.token.kind === 'operator' && op1.text === '='
+            const isCompoundAssign = op1?.token.kind === 'operator' && compoundAssignLeft.has(op1.text)
+              && op2?.token.kind === 'operator' && op2.text === '=' && op1.token.end === op2.token.start
+            if (isPlainAssign || isCompoundAssign) {
+              const opEnd = isCompoundAssign ? op2!.token.end : op1!.token.end
+              pushViolation(cur.token.start, opEnd, 'SELECT_ASSIGN', `Variable assignment (${cur.text} =) is not allowed in Cross-Engine read-only mode.`)
+            }
             continue
           }
-          if (next?.token.kind === 'word' && (next.upper === 'CASE' || next.upper === 'CONVERSATION')) {
-            pushViolation(cur.token.start, next.token.end, `END ${next.upper}`, `END ${next.upper} is not allowed in Cross-Engine read-only mode.`)
+
+          if (topScope && topScope.depth === depth && cur.token.kind !== 'word') {
+            topScope.expectItemStart = false
+          }
+
+          if (cur.token.kind !== 'word' || afterDot) {
+            continue
+          }
+
+          const atSelectItemStart = !!(topScope && topScope.depth === depth && topScope.expectItemStart)
+
+          // Semicolon-less top-level statement transitions.
+          if (mode === 'declareExpr' && depth === 0 && curCaseDepth === 0
+            && (cur.upper === 'SELECT' || cur.upper === 'WITH' || cur.upper === 'DECLARE')) {
+            if (i > startIdx && isTSqlStmtBoundary(prev, prevWord, prev2Word)) {
+              return { stop: 'statement', nextIdx: i }
+            }
+            pushViolation(cur.token.start, cur.token.end, cur.upper, `${cur.upper} is not allowed here in a DECLARE initializer expression.`)
+            return { stop: 'error', nextIdx: i + 1 }
+          }
+
+          if (cur.upper === 'DECLARE') {
+            if (mode === 'select' && depth === 0 && curCaseDepth === 0 && i > stmtFirstIdx && !atSelectItemStart
+              && isTSqlStmtBoundary(prev, prevWord, prev2Word)) {
+              return { stop: 'statement', nextIdx: i }
+            }
+            pushViolation(cur.token.start, cur.token.end, 'DECLARE', 'DECLARE is only allowed as a top-level scalar variable declaration in Cross-Engine read-only mode.')
+            continue
+          }
+
+          if (mode === 'select' && depth === 0 && curCaseDepth === 0 && cur.upper === 'WITH'
+            && i > stmtFirstIdx && !atSelectItemStart && isTSqlStmtBoundary(prev, prevWord, prev2Word)) {
+            const isSelectClauseWith = next?.token.kind === 'open'
+              || (next?.token.kind === 'word' && (next.upper === 'TIES' || next.upper === 'CUBE' || next.upper === 'ROLLUP'))
+            if (!isSelectClauseWith) {
+              return { stop: 'statement', nextIdx: i }
+            }
+          }
+
+          if (cur.upper === 'SELECT') {
+            offsetSeenAtDepth.delete(depth)
+            orderBySeenAtDepth.delete(depth)
+            inFromClauseAtDepth.delete(depth)
+            if (topScope && topScope.depth === depth) {
+              selectScopes[selectScopes.length - 1] = { depth, expectItemStart: true, awaitingTopArg: false, topParenSeen: false }
+            } else if (!topScope || topScope.depth < depth) {
+              selectScopes.push({ depth, expectItemStart: true, awaitingTopArg: false, topParenSeen: false })
+            }
+            continue
+          }
+
+          if (curCaseDepth === 0) {
+            if (cur.upper === 'FROM' && prevWord !== 'DISTINCT') inFromClauseAtDepth.add(depth)
+            else if (cur.upper === 'WHERE' || (cur.upper === 'GROUP' && prevWord !== 'WITHIN') || cur.upper === 'HAVING' || cur.upper === 'ORDER'
+              || cur.upper === 'UNION' || cur.upper === 'EXCEPT' || cur.upper === 'INTERSECT'
+              || (cur.upper === 'FOR' && next?.upper !== 'SYSTEM_TIME') || cur.upper === 'OPTION'
+              || (cur.upper === 'WINDOW' && isIdentToken(next) && stmt[i + 2]?.upper === 'AS' && stmt[i + 3]?.token.kind === 'open')) {
+              inFromClauseAtDepth.delete(depth)
+            }
+            if (cur.upper === 'ORDER' && next?.upper === 'BY') {
+              orderBySeenAtDepth.add(depth)
+            } else if (cur.upper === 'UNION' || cur.upper === 'EXCEPT' || cur.upper === 'INTERSECT') {
+              orderBySeenAtDepth.delete(depth)
+              offsetSeenAtDepth.delete(depth)
+            }
+          }
+
+          if (atSelectItemStart) {
+            topScope!.expectItemStart = false
+          }
+
+          if (cur.upper === 'CASE') {
+            caseDepthAtDepth[depth] = curCaseDepth + 1
+            continue
+          }
+
+          if (cur.upper === 'OFFSET' && curCaseDepth === 0 && orderBySeenAtDepth.has(depth)
+            && prev?.token.kind !== 'comma' && !isTSqlInfixOrPrefixOperator(prev)
+            && prevWord !== 'BY' && prevWord !== 'AS' && prevWord !== 'SELECT') {
+            offsetSeenAtDepth.add(depth)
+            continue
+          }
+
+          // Allow OPTION (USE HINT(...)), OPTION (USE PLAN N'...'), OPTION (MERGE JOIN|UNION), and INNER/LEFT/RIGHT/FULL/OUTER MERGE JOIN.
+          if (cur.upper === 'USE' && optionParenDepth !== null && depth >= optionParenDepth && (next?.upper === 'HINT' || next?.upper === 'PLAN')) {
+            continue
+          }
+          if (cur.upper === 'MERGE' && (isTSqlMergeJoinHint(prevWord, next)
+            || (optionParenDepth !== null && depth >= optionParenDepth && next?.token.kind === 'word' && (next.upper === 'JOIN' || next.upper === 'UNION')))) {
+            continue
+          }
+
+          if (tsqlBlockedKeywords.has(cur.upper)) {
+            pushViolation(cur.token.start, cur.token.end, cur.upper, `${cur.upper} is not allowed in Cross-Engine read-only mode.`)
+            continue
+          }
+
+          const atPossibleStmtBoundary = depth === 0 && !atSelectItemStart && isTSqlStmtBoundary(prev, prevWord, prev2Word)
+
+          if ((cur.upper === 'DISABLE' || cur.upper === 'ENABLE') && next?.token.kind === 'word' && next.upper === 'TRIGGER') {
+            pushViolation(cur.token.start, next.token.end, `${cur.upper} TRIGGER`, `${cur.upper} TRIGGER is not allowed in Cross-Engine read-only mode.`)
+            continue
+          }
+
+          if (atPossibleStmtBoundary && cur.upper === 'SEND' && next?.token.kind === 'word' && next.upper === 'ON' && stmt[i + 2]?.upper === 'CONVERSATION'
+            && isSendConversationHandle(stmt, i)) {
+            pushViolation(cur.token.start, stmt[i + 2]!.token.end, 'SEND ON CONVERSATION', 'SEND ON CONVERSATION is not allowed in Cross-Engine read-only mode.')
+            continue
+          }
+
+          if (atPossibleStmtBoundary && cur.upper === 'MOVE' && next?.token.kind === 'word' && next.upper === 'CONVERSATION') {
+            pushViolation(cur.token.start, next.token.end, 'MOVE CONVERSATION', 'MOVE CONVERSATION is not allowed in Cross-Engine read-only mode.')
+            continue
+          }
+
+          if (atPossibleStmtBoundary && cur.upper === 'GET' && next?.token.kind === 'word' && next.upper === 'CONVERSATION' && stmt[i + 2]?.token.kind === 'word' && stmt[i + 2]!.upper === 'GROUP') {
+            pushViolation(cur.token.start, stmt[i + 2]!.token.end, 'GET CONVERSATION GROUP', 'GET CONVERSATION GROUP is not allowed in Cross-Engine read-only mode.')
+            continue
+          }
+
+          if (atPossibleStmtBoundary && cur.upper === 'ADD' && next?.token.kind === 'word' && next.upper === 'SIGNATURE') {
+            pushViolation(cur.token.start, next.token.end, 'ADD SIGNATURE', 'ADD SIGNATURE is not allowed in Cross-Engine read-only mode.')
+            continue
+          }
+
+          if (atPossibleStmtBoundary && cur.upper === 'ADD' && next?.token.kind === 'word' && next.upper === 'COUNTER' && stmt[i + 2]?.token.kind === 'word' && stmt[i + 2]!.upper === 'SIGNATURE') {
+            pushViolation(cur.token.start, stmt[i + 2]!.token.end, 'ADD COUNTER SIGNATURE', 'ADD COUNTER SIGNATURE is not allowed in Cross-Engine read-only mode.')
+            continue
+          }
+
+          if (atPossibleStmtBoundary && cur.upper === 'ADD' && next?.token.kind === 'word' && next.upper === 'SENSITIVITY' && stmt[i + 2]?.token.kind === 'word' && stmt[i + 2]!.upper === 'CLASSIFICATION') {
+            pushViolation(cur.token.start, stmt[i + 2]!.token.end, 'ADD SENSITIVITY CLASSIFICATION', 'ADD SENSITIVITY CLASSIFICATION is not allowed in Cross-Engine read-only mode.')
+            continue
+          }
+
+          if (cur.upper === 'RECEIVE' && atPossibleStmtBoundary && !isReceiveAliasFollower(stmt, i, prev?.token.kind, prevWord, inFromClauseAtDepth.has(depth), commaFromCache, getStmtMatchingClose)) {
+            pushViolation(cur.token.start, cur.token.end, 'RECEIVE', 'Service Broker RECEIVE is not allowed in Cross-Engine read-only mode.')
+            continue
+          }
+
+          if (cur.upper === 'THROW' && atPossibleStmtBoundary && next !== undefined && (next.token.kind === 'number' || next.token.kind === 'variable')) {
+            pushViolation(cur.token.start, cur.token.end, 'THROW', 'THROW is not allowed in Cross-Engine read-only mode.')
+            continue
+          }
+
+          if (cur.upper === 'NEXT' && next?.token.kind === 'word' && next.upper === 'VALUE' && stmt[i + 2]?.token.kind === 'word' && stmt[i + 2]!.upper === 'FOR'
+            && !(inFromClauseAtDepth.has(depth)
+              && stmt[i + 3]?.token.kind === 'word' && (stmt[i + 3]!.upper === 'JSON' || stmt[i + 3]!.upper === 'XML' || stmt[i + 3]!.upper === 'BROWSE')
+              && ((prevWord === 'FROM' && prev2Word !== 'DISTINCT') || prevWord === 'JOIN' || prev?.token.kind === 'comma'
+                || (prevWord === 'APPLY' && (prev2Word === 'CROSS' || prev2Word === 'OUTER'))))) {
+            pushViolation(cur.token.start, stmt[i + 2]!.token.end, 'NEXT VALUE FOR', 'NEXT VALUE FOR is not allowed in Cross-Engine read-only mode.')
+            continue
+          }
+
+          if (cur.upper === 'FETCH') {
+            const hadOffset = curCaseDepth === 0 && offsetSeenAtDepth.has(depth)
+            if (curCaseDepth === 0) offsetSeenAtDepth.delete(depth)
+            if (hadOffset && (prevWord === 'ROW' || prevWord === 'ROWS') && isTSqlPagingFetch(stmt, i, getStmtMatchingClose)) {
+              // Valid OFFSET ... ROW[S] FETCH NEXT|FIRST <expr> ROW[S] ONLY pagination.
+            } else {
+              pushViolation(cur.token.start, cur.token.end, 'FETCH', 'Cursor FETCH is not allowed in Cross-Engine read-only mode.')
+            }
+            continue
+          }
+
+          if (cur.upper === 'END') {
+            if (curCaseDepth > 0) {
+              caseDepthAtDepth[depth] = curCaseDepth - 1
+              continue
+            }
+            if (next?.token.kind === 'word' && (next.upper === 'CASE' || next.upper === 'CONVERSATION')) {
+              pushViolation(cur.token.start, next.token.end, `END ${next.upper}`, `END ${next.upper} is not allowed in Cross-Engine read-only mode.`)
+            }
           }
         }
+
+        return { stop: 'end', nextIdx: stmt.length }
       }
+
+      const parseDeclareStatement = (startIdx: number): { readonly ok: true; readonly nextCursor: number } | { readonly ok: false } => {
+        let pos = startIdx + 1
+        while (true) {
+          const varTok = stmt[pos]
+          if (!varTok || varTok.token.kind !== 'variable' || varTok.text.length <= 1 || varTok.text.startsWith('@@')) {
+            const bad = varTok ?? stmt[pos - 1]!
+            const kw = varTok ? (varTok.token.kind === 'word' ? varTok.upper : varTok.text) : 'DECLARE'
+            pushViolation(bad.token.start, bad.token.end, kw, 'Only scalar DECLARE @variable statements are allowed in Cross-Engine read-only mode.')
+            return { ok: false }
+          }
+          pos++
+
+          if (stmt[pos]?.token.kind === 'word' && stmt[pos]!.upper === 'AS') {
+            pos++
+          }
+
+          const parsedType = parseTSqlDeclareType(stmt, pos)
+          if (!parsedType.ok) {
+            pushViolation(parsedType.token.token.start, parsedType.token.token.end, parsedType.keyword, parsedType.message)
+            return { ok: false }
+          }
+          pos = parsedType.next
+
+          const afterType = stmt[pos]
+          if (!afterType) {
+            return { ok: true, nextCursor: stmt.length }
+          }
+          if (afterType.token.kind === 'comma') {
+            pos++
+            continue
+          }
+          if (afterType.token.kind !== 'operator' || afterType.text !== '=') {
+            return { ok: true, nextCursor: pos }
+          }
+
+          // Optional initializer: = <expr>
+          const exprStart = pos + 1
+          if (exprStart >= stmt.length || stmt[exprStart]!.token.kind === 'comma') {
+            pushViolation(afterType.token.start, afterType.token.end, '=', 'DECLARE initializer (=) requires an expression.')
+            return { ok: false }
+          }
+
+          const scan = scanTokens(exprStart, 'declareExpr', exprStart)
+          if (scan.stop === 'error') {
+            return { ok: false }
+          }
+          if (scan.stop === 'comma') {
+            pos = scan.nextIdx + 1
+            continue
+          }
+          return { ok: true, nextCursor: scan.nextIdx }
+        }
+      }
+
+      let cursor = 0
+      let stmtIndexInChunk = 0
+      while (cursor < stmt.length) {
+        let firstIdx = cursor
+        while (firstIdx < stmt.length && stmt[firstIdx]!.token.kind === 'open') firstIdx++
+        const first = stmt[firstIdx]
+        if (!first) {
+          const openTok = stmt[cursor]!
+          pushViolation(openTok.token.start, openTok.token.end, openTok.text, `Only SELECT, WITH, and scalar DECLARE statements are allowed in Cross-Engine read-only mode (found ${openTok.text}).`)
+          break
+        }
+        if (first.token.kind === 'sqlcmd') {
+          pushViolation(first.token.start, first.token.end, 'SQLCMD', 'SQLCMD directives are not allowed in Cross-Engine read-only mode.')
+          break
+        }
+        if (first.token.kind === 'word' && first.upper === 'DECLARE') {
+          if (firstIdx !== cursor) {
+            pushViolation(first.token.start, first.token.end, 'DECLARE', 'Parenthesized DECLARE is not allowed in Cross-Engine read-only mode.')
+            break
+          }
+          const decl = parseDeclareStatement(cursor)
+          if (!decl.ok) break
+          cursor = decl.nextCursor
+          stmtIndexInChunk++
+          continue
+        }
+        if (first.token.kind !== 'word' || (first.upper !== 'SELECT' && first.upper !== 'WITH')) {
+          const kw = first.token.kind === 'word' ? first.upper : first.text
+          pushViolation(first.token.start, first.token.end, kw, `Only SELECT, WITH, and scalar DECLARE statements are allowed in Cross-Engine read-only mode (found ${kw}).`)
+          break
+        }
+        if (first.upper === 'WITH' && stmtIndexInChunk > 0) {
+          pushViolation(first.token.start, first.token.end, 'WITH', 'WITH must be preceded by a semicolon (;) after the previous statement.')
+          break
+        }
+
+        batchSelectCount++
+        const scan = scanTokens(cursor, 'select', firstIdx)
+        if (scan.stop === 'statement') {
+          cursor = scan.nextIdx
+          stmtIndexInChunk++
+          continue
+        }
+        break
+      }
+    }
+
+    if (chunks.length > 0 && batchSelectCount === 0 && violations.length === violationsBeforeChunks) {
+      const firstTok = chunks[0]![0]!
+      const kw = firstTok.token.kind === 'word' ? firstTok.upper : firstTok.text
+      pushViolation(firstTok.token.start, firstTok.token.end, kw, 'Cross-Engine read-only mode requires at least one SELECT statement in each batch.')
     }
   }
 
   return violations
 }
 
+const bqMaxTypeDepth = 16
+
+const bqDeclarePlainScalarTypes = new Set([
+  'BOOL', 'BOOLEAN', 'INT64', 'INT', 'SMALLINT', 'INTEGER', 'BIGINT', 'TINYINT', 'BYTEINT',
+  'FLOAT64', 'DATE', 'DATETIME', 'TIME', 'TIMESTAMP', 'INTERVAL', 'GEOGRAPHY', 'JSON'
+])
+
+const bqDeclareNumericTypes = new Set(['NUMERIC', 'DECIMAL', 'BIGNUMERIC', 'BIGDECIMAL'])
+
+const bqDeclareReservedBlocked = new Set(['CREATE', 'MERGE', 'SET'])
+
+const bqDeclareNonReservedStarters = new Set([
+  'DECLARE', 'INSERT', 'UPDATE', 'DELETE', 'ALTER', 'DROP', 'UNDROP', 'TRUNCATE',
+  'CALL', 'EXECUTE', 'EXPORT', 'LOAD', 'GRANT', 'REVOKE', 'COMMIT', 'ROLLBACK',
+  'BEGIN', 'ASSERT', 'RAISE', 'WHILE', 'LOOP', 'REPEAT', 'RETURN', 'LEAVE', 'ITERATE'
+])
+
+const bqDeclareExprContinuingKeywords = new Set([
+  'AND', 'OR', 'NOT', 'IS', 'IN', 'LIKE', 'ESCAPE', 'BETWEEN',
+  'CASE', 'WHEN', 'THEN', 'ELSE', 'AS', 'INTERVAL',
+  'CAST', 'SAFE_CAST', 'EXTRACT',
+  'DATE', 'DATETIME', 'TIME', 'TIMESTAMP', 'NUMERIC', 'BIGNUMERIC', 'JSON',
+  'RANGE', 'STRUCT', 'ARRAY'
+])
+
+const bqExportTargets = new Set(['DATA', 'MODEL', 'TABLE'])
+const bqDropTargets = new Set([
+  'TABLE', 'VIEW', 'SCHEMA', 'FUNCTION', 'PROCEDURE', 'MODEL', 'SNAPSHOT', 'MATERIALIZED',
+  'EXTERNAL', 'ROW', 'SEARCH', 'VECTOR', 'INDEX', 'RESERVATION', 'CAPACITY', 'ASSIGNMENT', 'ALL'
+])
+const bqAlterTargets = new Set([
+  'TABLE', 'SCHEMA', 'VIEW', 'MODEL', 'MATERIALIZED', 'PROJECT', 'ORGANIZATION', 'RESERVATION', 'BI_CAPACITY', 'ALL'
+])
+const bqUndropTargets = new Set(['SCHEMA', 'TABLE'])
+
+function isBqTypeInteger(tok: BqSigToken | undefined, min: number): boolean {
+  if (!tok || tok.token.kind !== 'number' || !/^[0-9]+$/.test(tok.text)) return false
+  const value = Number(tok.text)
+  return Number.isSafeInteger(value) && value >= min
+}
+
+function parseBigQueryType(
+  stmt: readonly BqSigToken[],
+  pos: number,
+  depth: number
+): { readonly ok: true; readonly next: number } | { readonly ok: false; readonly token: BqSigToken; readonly message: string } {
+  const fallbackTok = stmt[Math.min(pos, stmt.length - 1)]!
+  if (depth > bqMaxTypeDepth) {
+    return { ok: false, token: fallbackTok, message: 'BigQuery DECLARE type nesting exceeds the supported depth limit.' }
+  }
+  const tok = stmt[pos]
+  if (!tok || tok.token.kind !== 'word') {
+    const label = tok ? tok.text : 'end of statement'
+    return { ok: false, token: fallbackTok, message: `Invalid type in BigQuery DECLARE statement (found ${label}).` }
+  }
+  const typeName = tok.upper
+
+  if (bqDeclarePlainScalarTypes.has(typeName)) {
+    return { ok: true, next: pos + 1 }
+  }
+
+  if (typeName === 'STRING' || typeName === 'BYTES') {
+    let next = pos + 1
+    if (stmt[next]?.token.kind === 'punctuation' && stmt[next]!.text === '(') {
+      if (!isBqTypeInteger(stmt[next + 1], 1) || stmt[next + 2]?.token.kind !== 'punctuation' || stmt[next + 2]!.text !== ')') {
+        return { ok: false, token: stmt[next + 1] ?? stmt[next]!, message: `Invalid ${typeName} length parameter in BigQuery DECLARE statement.` }
+      }
+      next += 3
+    }
+    if (typeName === 'STRING' && stmt[next]?.token.kind === 'word' && stmt[next]!.upper === 'COLLATE') {
+      if (stmt[next + 1]?.token.kind !== 'string') {
+        return { ok: false, token: stmt[next + 1] ?? stmt[next]!, message: 'Expected a collation string literal after COLLATE in BigQuery DECLARE statement.' }
+      }
+      next += 2
+    }
+    return { ok: true, next }
+  }
+
+  if (bqDeclareNumericTypes.has(typeName)) {
+    let next = pos + 1
+    if (stmt[next]?.token.kind === 'punctuation' && stmt[next]!.text === '(') {
+      if (!isBqTypeInteger(stmt[next + 1], 1)) {
+        return { ok: false, token: stmt[next + 1] ?? stmt[next]!, message: `Invalid ${typeName} precision in BigQuery DECLARE statement.` }
+      }
+      next += 2
+      if (stmt[next]?.token.kind === 'punctuation' && stmt[next]!.text === ',') {
+        if (!isBqTypeInteger(stmt[next + 1], 0)) {
+          return { ok: false, token: stmt[next + 1] ?? stmt[next]!, message: `Invalid ${typeName} scale in BigQuery DECLARE statement.` }
+        }
+        next += 2
+      }
+      if (stmt[next]?.token.kind !== 'punctuation' || stmt[next]!.text !== ')') {
+        return { ok: false, token: stmt[next] ?? stmt[stmt.length - 1]!, message: `Expected ')' in ${typeName} type parameter in BigQuery DECLARE statement.` }
+      }
+      next++
+    }
+    return { ok: true, next }
+  }
+
+  if (typeName === 'ARRAY' || typeName === 'RANGE') {
+    if (stmt[pos + 1]?.token.kind !== 'punctuation' || stmt[pos + 1]!.text !== '<') {
+      return { ok: false, token: stmt[pos + 1] ?? stmt[stmt.length - 1]!, message: `Expected '<' after ${typeName} in BigQuery DECLARE statement.` }
+    }
+    const inner = parseBigQueryType(stmt, pos + 2, depth + 1)
+    if (!inner.ok) return inner
+    if (stmt[inner.next]?.token.kind !== 'punctuation' || stmt[inner.next]!.text !== '>') {
+      return { ok: false, token: stmt[inner.next] ?? stmt[stmt.length - 1]!, message: `Expected '>' to close ${typeName} type in BigQuery DECLARE statement.` }
+    }
+    return { ok: true, next: inner.next + 1 }
+  }
+
+  if (typeName === 'STRUCT') {
+    if (stmt[pos + 1]?.token.kind !== 'punctuation' || stmt[pos + 1]!.text !== '<') {
+      return { ok: false, token: stmt[pos + 1] ?? stmt[stmt.length - 1]!, message: "Expected '<' after STRUCT in BigQuery DECLARE statement." }
+    }
+    let next = pos + 2
+    if (stmt[next]?.token.kind === 'punctuation' && stmt[next]!.text === '>') {
+      return { ok: true, next: next + 1 }
+    }
+    while (true) {
+      const fieldTok = stmt[next]
+      if (!fieldTok) {
+        return { ok: false, token: stmt[stmt.length - 1]!, message: "Unterminated STRUCT type in BigQuery DECLARE statement." }
+      }
+      const isFieldName = fieldTok.token.kind === 'word' || fieldTok.token.kind === 'quotedIdentifier'
+      const after = stmt[next + 1]
+      const afterIsUnnamedContinuation = after === undefined
+        || (after.token.kind === 'punctuation' && (after.text === ',' || after.text === '>' || after.text === '<' || after.text === '('))
+        || (after.token.kind === 'word' && after.upper === 'COLLATE')
+      if (isFieldName && !afterIsUnnamedContinuation) {
+        next++
+      }
+      const fieldType = parseBigQueryType(stmt, next, depth + 1)
+      if (!fieldType.ok) return fieldType
+      next = fieldType.next
+      if (stmt[next]?.token.kind === 'punctuation' && stmt[next]!.text === ',') {
+        next++
+        continue
+      }
+      if (stmt[next]?.token.kind === 'punctuation' && stmt[next]!.text === '>') {
+        return { ok: true, next: next + 1 }
+      }
+      return { ok: false, token: stmt[next] ?? stmt[stmt.length - 1]!, message: "Expected ',' or '>' in STRUCT type in BigQuery DECLARE statement." }
+    }
+  }
+
+  return { ok: false, token: tok, message: `Unsupported type '${tok.text}' in BigQuery DECLARE statement.` }
+}
+
+function isBqTwoWordStatementPair(upper: string, nextUpper: string): boolean {
+  if (!nextUpper) return false
+  if (upper === 'INSERT' && nextUpper === 'INTO') return true
+  if (upper === 'DELETE' && nextUpper === 'FROM') return true
+  if (upper === 'EXECUTE' && nextUpper === 'IMMEDIATE') return true
+  if (upper === 'EXPORT' && bqExportTargets.has(nextUpper)) return true
+  if (upper === 'LOAD' && nextUpper === 'DATA') return true
+  if (upper === 'DROP' && bqDropTargets.has(nextUpper)) return true
+  if (upper === 'ALTER' && bqAlterTargets.has(nextUpper)) return true
+  if (upper === 'UNDROP' && bqUndropTargets.has(nextUpper)) return true
+  if (upper === 'TRUNCATE' && nextUpper === 'TABLE') return true
+  if ((upper === 'BEGIN' || upper === 'COMMIT' || upper === 'ROLLBACK') && nextUpper === 'TRANSACTION') return true
+  return false
+}
+
+function isBqPostOperandBoundary(stmt: readonly BqSigToken[], idx: number): boolean {
+  if (idx <= 0) return false
+  const prev = stmt[idx - 1]!
+  const kind = prev.token.kind
+  if (kind === 'number' || kind === 'string' || kind === 'quotedIdentifier' || kind === 'parameter' || kind === 'systemVariable') {
+    return true
+  }
+  if (kind === 'punctuation' && (prev.text === ')' || prev.text === ']')) {
+    return true
+  }
+  if (kind === 'word') {
+    const prevAfterDot = idx >= 2 && stmt[idx - 2]!.token.kind === 'punctuation' && stmt[idx - 2]!.text === '.'
+    if (prevAfterDot) return true
+    if (prev.upper === 'FROM' && idx >= 2) {
+      const beforePrev = stmt[idx - 2]!
+      const beforePrevAfterDot = idx >= 3 && stmt[idx - 3]!.token.kind === 'punctuation' && stmt[idx - 3]!.text === '.'
+      if (beforePrev.token.kind === 'word' && !beforePrevAfterDot && beforePrev.upper === 'DISTINCT') {
+        return false
+      }
+    }
+    return prev.upper !== 'DEFAULT' && !bqDeclareExprContinuingKeywords.has(prev.upper)
+  }
+  return false
+}
+
+function isBqDeclareVarName(tok: BqSigToken | undefined): boolean {
+  if (!tok) return false
+  if (tok.token.kind === 'quotedIdentifier') return true
+  return tok.token.kind === 'word' && tok.upper !== 'DEFAULT'
+}
+
+function validateBigQueryDeclareStatement(stmt: readonly BqSigToken[], starts: readonly number[]): ReadOnlyViolation | undefined {
+  const makeViolation = (tok: BqSigToken, keyword: string, message: string): ReadOnlyViolation => ({
+    ...spanAt(starts, tok.token.start, tok.token.end),
+    keyword,
+    message
+  })
+
+  let pos = 1
+  if (!isBqDeclareVarName(stmt[pos])) {
+    const bad = stmt[pos] ?? stmt[0]!
+    return makeViolation(bad, 'DECLARE', 'Invalid variable name in BigQuery DECLARE statement.')
+  }
+  if (stmt[pos + 1]?.token.kind === 'punctuation' && stmt[pos + 1]!.text === ':') {
+    return makeViolation(stmt[pos + 1]!, ':', 'Statement labels are not allowed in Cross-Engine BigQuery DECLARE statements.')
+  }
+  pos++
+  while (pos < stmt.length && stmt[pos]!.token.kind === 'punctuation' && stmt[pos]!.text === ',') {
+    pos++
+    if (!isBqDeclareVarName(stmt[pos])) {
+      const bad = stmt[pos] ?? stmt[pos - 1]!
+      return makeViolation(bad, 'DECLARE', 'Invalid variable name in BigQuery DECLARE statement.')
+    }
+    if (stmt[pos + 1]?.token.kind === 'punctuation' && stmt[pos + 1]!.text === ':') {
+      return makeViolation(stmt[pos + 1]!, ':', 'Statement labels are not allowed in Cross-Engine BigQuery DECLARE statements.')
+    }
+    pos++
+  }
+
+  if (pos >= stmt.length) {
+    return makeViolation(stmt[stmt.length - 1]!, 'DECLARE', 'BigQuery DECLARE statement must specify a type or DEFAULT expression.')
+  }
+
+  // Optional <type> clause when current token is not DEFAULT.
+  if (!(stmt[pos]!.token.kind === 'word' && stmt[pos]!.upper === 'DEFAULT')) {
+    const parsedType = parseBigQueryType(stmt, pos, 0)
+    if (!parsedType.ok) {
+      return makeViolation(parsedType.token, 'DECLARE', parsedType.message)
+    }
+    pos = parsedType.next
+    if (pos < stmt.length && !(stmt[pos]!.token.kind === 'word' && stmt[pos]!.upper === 'DEFAULT')) {
+      const bad = stmt[pos]!
+      const kw = bad.token.kind === 'word' ? bad.upper : bad.text
+      return makeViolation(bad, kw, `Unexpected token '${bad.text}' after type in BigQuery DECLARE statement; expected DEFAULT or ';'.`)
+    }
+  }
+
+  // Optional DEFAULT <expr> clause.
+  if (pos < stmt.length) {
+    const defaultTok = stmt[pos]!
+    const exprStart = pos + 1
+    if (exprStart >= stmt.length) {
+      return makeViolation(defaultTok, 'DEFAULT', 'BigQuery DECLARE DEFAULT requires an initializer expression.')
+    }
+    let stackDepth = 0
+    for (let i = exprStart; i < stmt.length; i++) {
+      const cur = stmt[i]!
+      if (cur.token.kind === 'punctuation') {
+        if (cur.text === '(' || cur.text === '[') {
+          stackDepth++
+          continue
+        }
+        if (cur.text === ')' || cur.text === ']') {
+          if (stackDepth > 0) stackDepth--
+          continue
+        }
+      }
+      if (stackDepth > 0) continue
+      if (cur.token.kind !== 'word') continue
+      const prev = stmt[i - 1]
+      if (prev?.token.kind === 'punctuation' && prev.text === '.') continue
+      const next = stmt[i + 1]
+      const nextIsOpenParen = next?.token.kind === 'punctuation' && next.text === '('
+      if (bqDeclareReservedBlocked.has(cur.upper) || (cur.upper === 'IF' && !nextIsOpenParen)) {
+        return makeViolation(cur, cur.upper, `${cur.upper} is not allowed in a Cross-Engine BigQuery DECLARE DEFAULT expression.`)
+      }
+      if (bqDeclareNonReservedStarters.has(cur.upper)) {
+        const nextUpper = next?.token.kind === 'word' ? next.upper : ''
+        if (isBqTwoWordStatementPair(cur.upper, nextUpper)) {
+          return makeViolation(cur, `${cur.upper} ${nextUpper}`, `${cur.upper} ${nextUpper} is not allowed in Cross-Engine BigQuery mode.`)
+        }
+        if (!nextIsOpenParen && isBqPostOperandBoundary(stmt, i)) {
+          return makeViolation(cur, cur.upper, `${cur.upper} is not allowed in a Cross-Engine BigQuery DECLARE DEFAULT expression.`)
+        }
+      }
+    }
+  }
+
+  return undefined
+}
+
 function checkBigQueryReadOnly(sql: string): ReadOnlyViolation[] {
   const starts = lineStarts(sql)
   const rawTokens = scanGoogleSql(sql)
+  const violations: ReadOnlyViolation[] = []
+  const pushViolation = (startOffset: number, endOffset: number, keyword: string, message: string) => {
+    const span = spanAt(starts, startOffset, endOffset)
+    violations.push({ ...span, keyword, message })
+  }
+
+  // Step 1: Strict fail-closed lexing, printable ASCII punctuation check, single delimiter stack, and no nested `;`.
   const sig: BqSigToken[] = []
+  const delimStack: { readonly ch: '(' | '['; readonly token: GoogleSqlToken }[] = []
   for (const token of rawTokens) {
-    if (token.kind === 'whitespace' || token.kind === 'comment') continue
+    if (token.kind === 'whitespace') continue
+    if (token.kind === 'comment') {
+      if (token.open === true && sql.startsWith('/*', token.start)) {
+        pushViolation(token.start, token.end, '/*', 'Unterminated block comment is not allowed in Cross-Engine BigQuery mode.')
+        return violations
+      }
+      continue
+    }
+    if (token.kind === 'string' && token.open === true) {
+      pushViolation(token.start, token.end, 'UNTERMINATED_STRING', 'Unterminated string literal is not allowed in Cross-Engine BigQuery mode.')
+      return violations
+    }
+    if (token.kind === 'quotedIdentifier' && token.open === true) {
+      pushViolation(token.start, token.end, 'UNTERMINATED_IDENTIFIER', 'Unterminated quoted identifier is not allowed in Cross-Engine BigQuery mode.')
+      return violations
+    }
+
     const text = sql.slice(token.start, token.end)
+    if (token.kind === 'punctuation') {
+      const code = text.charCodeAt(0)
+      if (text.length !== 1 || code < 0x21 || code > 0x7e) {
+        pushViolation(token.start, token.end, text, 'Unexpected character in Cross-Engine BigQuery statement.')
+        return violations
+      }
+      if (text === '(' || text === '[') {
+        delimStack.push({ ch: text, token })
+      } else if (text === ')' || text === ']') {
+        const expected = text === ')' ? '(' : '['
+        const top = delimStack.pop()
+        if (!top || top.ch !== expected) {
+          pushViolation(token.start, token.end, text, `Unmatched '${text}' in Cross-Engine BigQuery statement.`)
+          return violations
+        }
+      } else if (text === ';' && delimStack.length > 0) {
+        pushViolation(token.start, token.end, ';', 'Unexpected semicolon inside parentheses or brackets in Cross-Engine BigQuery mode.')
+        return violations
+      }
+    }
+
     sig.push({
       token,
       text,
@@ -3018,21 +3681,23 @@ function checkBigQueryReadOnly(sql: string): ReadOnlyViolation[] {
     })
   }
 
-  const violations: ReadOnlyViolation[] = []
-  const pushViolation = (startOffset: number, endOffset: number, keyword: string, message: string) => {
-    const span = spanAt(starts, startOffset, endOffset)
-    violations.push({ ...span, keyword, message })
+  if (delimStack.length > 0) {
+    const unclosed = delimStack[delimStack.length - 1]!
+    pushViolation(unclosed.token.start, unclosed.token.end, unclosed.ch, `Unclosed '${unclosed.ch}' in Cross-Engine BigQuery statement.`)
+    return violations
   }
 
-  // Split into statements by `;` (GoogleSQL requires `;` between statements and forbids DML/DDL/procedural blocks inside SELECT/WITH).
+  // Step 2: Strict empty-statement rejection (only a single optional trailing `;` after the final statement is permitted).
   const statements: BqSigToken[][] = []
   let current: BqSigToken[] = []
   for (const t of sig) {
-    if (t.text === ';') {
-      if (current.length > 0) {
-        statements.push(current)
-        current = []
+    if (t.token.kind === 'punctuation' && t.text === ';') {
+      if (current.length === 0) {
+        pushViolation(t.token.start, t.token.end, ';', 'Empty statements and extra semicolons are not allowed in Cross-Engine BigQuery mode.')
+        return violations
       }
+      statements.push(current)
+      current = []
     } else {
       current.push(t)
     }
@@ -3041,33 +3706,52 @@ function checkBigQueryReadOnly(sql: string): ReadOnlyViolation[] {
 
   if (statements.length === 0) return violations
 
-  const firstStmt = statements[0]!
+  // Step 3: Validate zero or more leading DECLARE statements.
+  let sIdx = 0
+  while (sIdx < statements.length && statements[sIdx]![0]!.token.kind === 'word' && statements[sIdx]![0]!.upper === 'DECLARE') {
+    const declareViolation = validateBigQueryDeclareStatement(statements[sIdx]!, starts)
+    if (declareViolation) {
+      violations.push(declareViolation)
+      return violations
+    }
+    sIdx++
+  }
+
+  if (sIdx === statements.length) {
+    const firstDecl = statements[0]![0]!
+    pushViolation(firstDecl.token.start, firstDecl.token.end, 'DECLARE', 'Cross-Engine BigQuery requires a SELECT or WITH statement after DECLARE.')
+    return violations
+  }
+
+  // Step 4: Validate the single SELECT / WITH ... SELECT statement.
+  const queryStmt = statements[sIdx]!
   let firstIdx = 0
-  while (firstIdx < firstStmt.length && firstStmt[firstIdx]!.text === '(') firstIdx++
-  const first = firstStmt[firstIdx]
+  while (firstIdx < queryStmt.length && queryStmt[firstIdx]!.token.kind === 'punctuation' && queryStmt[firstIdx]!.text === '(') firstIdx++
+  const first = queryStmt[firstIdx]
   if (!first) {
-    const openTok = firstStmt[0]!
-    pushViolation(openTok.token.start, openTok.token.end, openTok.text, `Only a single SELECT or WITH statement is allowed in Cross-Engine BigQuery mode (found ${openTok.text}).`)
+    const openTok = queryStmt[0]!
+    pushViolation(openTok.token.start, openTok.token.end, openTok.text, `Only a single SELECT or WITH statement (with optional leading DECLARE statements) is allowed in Cross-Engine BigQuery mode (found ${openTok.text}).`)
   } else if (first.token.kind !== 'word' || (first.upper !== 'SELECT' && first.upper !== 'WITH')) {
     const kw = first.token.kind === 'word' ? first.upper : first.text
-    pushViolation(first.token.start, first.token.end, kw, `Only a single SELECT or WITH statement is allowed in Cross-Engine BigQuery mode (found ${kw}).`)
+    pushViolation(first.token.start, first.token.end, kw, `Only a single SELECT or WITH statement (with optional leading DECLARE statements) is allowed in Cross-Engine BigQuery mode (found ${kw}).`)
   } else if (first.upper === 'WITH') {
-    const resolved = resolveBigQueryWithMain(firstStmt, firstIdx)
+    const resolved = resolveBigQueryWithMain(queryStmt, firstIdx)
     if (resolved.verb !== 'SELECT') {
       const targetTok = resolved.token ?? first
-      pushViolation(targetTok.token.start, targetTok.token.end, resolved.verb, `Only a single SELECT or WITH ... SELECT statement is allowed in Cross-Engine BigQuery mode (found ${resolved.verb}).`)
+      pushViolation(targetTok.token.start, targetTok.token.end, resolved.verb, `Only a single SELECT or WITH ... SELECT statement (with optional leading DECLARE statements) is allowed in Cross-Engine BigQuery mode (found ${resolved.verb}).`)
     }
   }
 
-  for (let sIdx = 1; sIdx < statements.length; sIdx++) {
-    const extra = statements[sIdx]![0]!
-    pushViolation(extra.token.start, extra.token.end, 'MULTI_STATEMENT', 'Cross-Engine BigQuery supports a single SELECT or WITH statement only.')
+  for (let extraIdx = sIdx + 1; extraIdx < statements.length; extraIdx++) {
+    const extra = statements[extraIdx]![0]!
+    pushViolation(extra.token.start, extra.token.end, 'MULTI_STATEMENT', 'Cross-Engine BigQuery supports optional leading DECLARE statements followed by a single SELECT or WITH statement.')
   }
 
   return violations
 }
 
 export function checkCrossEngineReadOnly(sql: string, dialect: ProviderId): ReadOnlyViolation[] {
+  if (dialect === 'bigquery') return checkBigQueryReadOnly(sql)
   if (!hasExecutableSql(sql, dialect)) return []
-  return dialect === 'bigquery' ? checkBigQueryReadOnly(sql) : checkTSqlReadOnly(sql)
+  return checkTSqlReadOnly(sql)
 }

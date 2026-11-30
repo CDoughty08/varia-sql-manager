@@ -1762,7 +1762,7 @@ try {
   await expect(memoryDetails.getByRole('button', { name: 'Nerd metrics', exact: true })).toHaveAttribute('tabindex', '-1')
   await expect(memoryUsage(page, 'index')).toHaveText(/^[1-9]\d* MB \/ 512 MB$/)
   // The saved index, as main configured it under the key store's key: what is on disk against the default limit.
-  await expect(memorySaved(page)).toHaveText(/^Saved on disk[1-9]\d* files · [1-9]\d* MB \/ 2,048 MBEncrypted$/)
+  await expect(memorySaved(page)).toHaveText(/^Saved on disk[1-9]\d* units? · [1-9]\d* MB \/ 2,048 MBEncrypted$/)
   await expect(resultsMemory).toHaveText('236 MB / 256 MB')
   await memoryDetails.hover()
   await expect(memoryDetails).toBeVisible()
@@ -3400,8 +3400,6 @@ try {
   await queryTabs().nth(1).click()
   await expect(backendReady(page, 'fake')).toBeVisible({ timeout: 30000 })
   await lostServerRows(page).getByRole('button', { name: /^Reconnect/ }).click()
-  const { window: reconnectWin, dialog: connect } = await connectDialogWindow(application)
-  await submitConnect(reconnectWin, connect)
   await expect(server().locator('option:checked')).toHaveText(resultsServerLabel)
   await expect(server().locator('option:checked')).not.toBeDisabled()
   // Reconnect deliberately reveals and focuses Explorer on its next frame; wait for that before focusing the editor.

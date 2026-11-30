@@ -99,7 +99,7 @@ internal static partial class IndexFileChecks
     /// a database trigger, a plan guide, and definitions: short, shared by two constraints, long (packed), cut at the limit,
     /// long with an unpaired surrogate (kept as a string), a computed column's. The collation is Turkish, case ignored.
     /// </summary>
-    internal static SearchCostChecks.Batch DatabaseBatch(bool children, bool definitions, int extraTables = 0)
+    internal static SearchCostChecks.Batch DatabaseBatch(bool children, bool definitions, int extraTables = 0, string? sharedColumn = null)
     {
         object?[] Object(int id, string name, string type, int parent = 0, byte variant = 0, int? current = null, DateTime? modified = null) =>
             [id, "dbo", name, type, modified ?? At, parent, false, variant, current];
@@ -142,6 +142,8 @@ internal static partial class IndexFileChecks
             };
             for (var extra = 0; extra < extraTables; extra++)
                 for (var column = 1; column <= 4; column++) columns.Add(Column(1000 + extra, "extra_column_" + extra + "_" + column, column, 231, 100, 0, 0, true));
+            // A column named as a definition is (a default's text), so one text is a child's name and a definition, and no name.
+            if (sharedColumn is not null) columns.Add(Column(10, sharedColumn, 7, 56, 4, 10, 0, true));
             var columnTypes = new List<(string, Type)>
             {
                 ("id", typeof(int)), ("name", typeof(string)), ("column", typeof(int)), ("type", typeof(int)), ("length", typeof(short)), ("precision", typeof(byte)), ("scale", typeof(byte)),
@@ -173,9 +175,9 @@ internal static partial class IndexFileChecks
         return new SearchCostChecks.Batch([.. sets]);
     }
 
-    internal static async Task<DatabaseIndex> Database(World world, bool children = true, bool definitions = true, DatabaseIndex? credit = null, int extraTables = 0, string name = "Sales")
+    internal static async Task<DatabaseIndex> Database(World world, bool children = true, bool definitions = true, DatabaseIndex? credit = null, int extraTables = 0, string name = "Sales", string? sharedColumn = null)
     {
-        var read = await new DatabaseReader(name, world.Limits, world.Pool, credit).ReadAsync(DatabaseBatch(children, definitions, extraTables), definitions, CancellationToken.None, children)
+        var read = await new DatabaseReader(name, world.Limits, world.Pool, credit).ReadAsync(DatabaseBatch(children, definitions, extraTables, sharedColumn), definitions, CancellationToken.None, children)
             ?? throw new InvalidOperationException("The checks' database did not fit.");
         read.ChildrenLeftOut = !children;
         return read;
@@ -361,7 +363,7 @@ internal static partial class IndexFileChecks
         if (table.Details is { } details)
             text.Append("details|").Append(details.Types).Append('|').Append(details.TypedCount).Append('|').Append(details.KeyCount).Append('|').Append(details.KeyColumns).Append('|').Append(details.Bytes)
                 .Append('|').Append(string.Join(",", details.ForeignKeys().Select(key => key.At + ">" + key.Referenced))).Append('\n');
-        if (facts is not null) text.Append("facts|").Append(facts.Count).Append('\n');
+        if (facts is not null) text.Append("facts|").Append(facts.Objects).Append('\n');
         return text.ToString();
     }
 
@@ -515,7 +517,7 @@ internal static partial class IndexFileChecks
                 if (name == "a BigQuery dataset")
                 {
                     var ordersAt = Enumerable.Range(0, loaded.Value.Table.Count).Single(at => loaded.Value.Table.Name(at) == "orders");
-                    check(loaded.Value.Facts?.Of(ordersAt)?.Description == "Orders placed online."
+                    check(loaded.Value.Facts?.Description(ordersAt) == "Orders placed online."
                         && BigQueryEntries.Known(loaded.Value, true)[("bqTable", "orders")].Detail.Description == "Orders placed online.",
                         $"a BigQuery dataset round-trips table descriptions through IndexFile and BigQueryEntries.Known ({mode})");
                 }
@@ -847,6 +849,24 @@ internal static partial class IndexFileChecks
             check(world.Empty && liveWorld.Empty && exact.Empty, "the loads without children give everything back");
         }
 
+        // K21: the bytes kept beside a unit (a SQL Server read's listing, Extra) are held whatever the load keeps, so a load without
+        // children charges them too, once.
+        {
+            var source = new World();
+            var unit = await Database(source);
+            var extra = new byte[777];
+            var file = Save(unit, IndexUnitKind.Database, Sealed, extra);
+            var world = new World();
+            var loaded = Load(world, file, IndexUnitKind.Database, Sealed, children: false);
+            check(loaded.Value is { } held && loaded.Extra is { Length: 777 }
+                && held.Bytes == held.Table.Count * IndexMemory.RecordBytes + held.Pooled.Length * IndexMemory.SlotBytes + extra.Length
+                && world.Budget.Used == held.Bytes + held.Pooled.Sum(StringPool.Cost),
+                "a load without children charges the bytes kept beside it (a listing) with what it keeps, once");
+            if (loaded.Value is not null) world.Connection.Abandon(loaded.Value);
+            source.Connection.Abandon(unit);
+            check(world.Empty && source.Empty, "and gives them back with it");
+        }
+
         // A read kept after it failed part way (KeepPartial): every row still waiting for its parent was charged and then left
         // out, so its charge is far above its content. It is saved with the most a load believes, and loads.
         {
@@ -943,7 +963,8 @@ internal static partial class IndexFileChecks
         // BigQuery: a dataset with its columns replacing its read without them (a share that is almost all names), with room
         // above the names' floor and none above the details'. A read charges entry by entry, so its first columns borrow the
         // names' part and its later names go to the budget; a load charges section by section and holds the share whole, so
-        // wherever the read fits the load fits, taking no more of the budget.
+        // wherever the read fits the load fits, taking no more of the budget but for a definition the read left out because names
+        // listed before it had taken the room (here every text is pooled, so its slot; otherwise its text too, above the floor).
         {
             var source = new World();
             var unit = Dataset(source, DatasetEntries());
@@ -977,8 +998,13 @@ internal static partial class IndexFileChecks
                 if (live is not null)
                 {
                     fitted++;
-                    if (loaded.Value is not { } back || back.Bytes != live.Bytes || back.NameBytes != live.NameBytes || loadWorld.Budget.Used - held > liveWorld.Budget.Used - liveHeld)
-                        failures.Add($"{extra} ({aboveDetails} above the details' floor): {loaded.Problem}, {loaded.Value?.Bytes}/{loaded.Value?.NameBytes} against {live.Bytes}/{live.NameBytes}, {loadWorld.Budget.Used - held} taken against {liveWorld.Budget.Used - liveHeld}");
+                    // The load checks a text as if the details came before every name, so it keeps whatever the read keeps; near
+                    // the floor it may keep a text the read left out because names listed before it had taken the room. Such a
+                    // text (pooled already) costs its slot and nothing else.
+                    var kept = loaded.Value is { } got ? live.LeftOut - got.LeftOut : 0;
+                    var slots = kept * IndexMemory.SlotBytes;
+                    if (loaded.Value is not { } back || kept < 0 || back.Bytes != live.Bytes + slots || back.NameBytes != live.NameBytes || loadWorld.Budget.Used - held > liveWorld.Budget.Used - liveHeld + slots)
+                        failures.Add($"{extra} ({aboveDetails} above the details' floor): {loaded.Problem}, {loaded.Value?.Bytes}/{loaded.Value?.NameBytes} against {live.Bytes}/{live.NameBytes}, {loadWorld.Budget.Used - held} taken against {liveWorld.Budget.Used - liveHeld}, left out {loaded.Value?.LeftOut} against {live.LeftOut}");
                     liveWorld.Connection.Abandon(live);
                 }
                 else refused++;
@@ -995,8 +1021,8 @@ internal static partial class IndexFileChecks
         }
 
         // BigQuery: below the details' floor, where a discovered project's dataset has no room for columns or text, the load
-        // without columns still holds the names, every view and routine text left out, as the read without columns does (of a
-        // dataset with no signatures or layout, which are details too: one with them is refused, as its read is).
+        // without columns still holds the names, every view and routine text left out, as the read without columns does; with
+        // the signatures and layout too, which are the names' facts (a table's description is the columns' tier, and goes).
         foreach (var layout in new[] { false, true })
         {
             var entries = layout ? DatasetEntries() : DatasetEntries().Select(entry => entry.Detail is null ? entry : entry with { Detail = entry.Detail with { Signature = null, Partitioning = null, Clustering = null, Description = null } }).ToList();
@@ -1016,17 +1042,12 @@ internal static partial class IndexFileChecks
             var bare = Load(world, file, IndexUnitKind.Dataset, Sealed, children: false, discovered: true);
             var live = new BigQueryReader(liveWorld.Limits, liveWorld.Pool, null, liveWorld.Limits.BigQueryNamesFloorBytes, liveWorld.Limits.BigQueryDetailsFloor(true, false))
                 .Read("varia-alpha", "sales", entries, false, true);
-            if (layout)
-            {
-                check(whole.Problem == IndexFileProblem.Budget && bare.Problem == IndexFileProblem.Budget && live is null && world.Budget.Used == held,
-                    $"a dataset with signatures or layout has no room below the details' floor, with or without its columns, as its read without columns has none: {whole.Problem}, {bare.Problem}");
-                source.Connection.Abandon(unit);
-                continue;
-            }
             check(live is not null && whole.Problem == IndexFileProblem.Budget && bare.Value is { ChildrenLeftOut: true, Modules: 0 } kept && kept.LeftOut == unit.Modules + unit.LeftOut && live.LeftOut == unit.Modules + unit.LeftOut
                 && (kept.Modules, kept.Cut, kept.LeftOut) == (live.Modules, live.Cut, live.LeftOut) && kept.Table.Rows().SequenceEqual(live.Table.Rows())
+                && Enumerable.Range(0, live.Facts!.Length).All(at => kept.Facts!.Of(at) == live.Facts.Of(at) && kept.Facts.Description(at) is null && live.Facts.Description(at) is null)
+                && (!layout || kept.Facts!.Entries().Any(at => kept.Facts.Of(at) is { Signature: not null }) && kept.Facts.Entries().Any(at => kept.Facts.Of(at) is { Partitioning: not null }))
                 && world.Budget.Free >= world.Limits.BigQueryNamesFloorBytes && world.Budget.Used - held == kept.Bytes + kept.Pooled.Sum(StringPool.Cost),
-                $"a dataset loaded without its columns below the details' floor keeps its names and leaves its definitions out, as the read without columns does: {whole.Problem}, {bare.Problem}, "
+                $"a dataset loaded without its columns below the details' floor keeps its names (layout {layout}) and leaves its definitions out, as the read without columns does: {whole.Problem}, {bare.Problem}, "
                 + $"{bare.Value?.Modules}/{bare.Value?.Cut}/{bare.Value?.LeftOut} against {live?.Modules}/{live?.Cut}/{live?.LeftOut} (of {unit.Modules}), rows {(bare.Value is { } shown && live is not null ? shown.Table.Rows().SequenceEqual(live.Table.Rows()) : false)}, {world.Budget.Free} free, {world.Budget.Used - held} held of {(bare.Value is { } charged ? charged.Bytes + charged.Pooled.Sum(StringPool.Cost) : 0)}");
             if (bare.Value is not null) world.Connection.Abandon(bare.Value);
             if (live is not null) liveWorld.Connection.Abandon(live);

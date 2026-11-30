@@ -2480,8 +2480,8 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
   for any generation a restart is still closing. Meanwhile the app has no window and releases the single-instance lock.
   Closing the last window starts no new backend unless the app keeps running (macOS).
 - **Reconnect.** A lost connection stays in Object Explorer as "{server} — connection lost" with **Reconnect…** and
-  **Remove**. Only Reconnect (prefilled; main fills a remembered password for the same credentials) replaces it, moving
-  its query tabs; their first execution starts with "This query opened a new SQL session. The previous session ended
+  **Remove**. [Reconnecting the server](connections-explorer.md#disconnect-reconnect-and-remove) reattaches its query
+  tabs. Their first execution starts with "This query opened a new SQL session. The previous session ended
   when the SQL backend restarted, so its SET options, temporary tables, and open transaction no longer exist."
 
 ## Limits
@@ -2608,7 +2608,7 @@ terminal for live probes. Display login text is never identity proof.
 
 | Origin | Codes |
 | --- | --- |
-| Backend | `INVALID_REQUEST`, `INVALID_PARAMS`, `METHOD_NOT_FOUND`, `BUSY`, `CANCELLED`, `TIMEOUT`, `SQL_ERROR`, `SMO_ERROR`, `BACKEND_ERROR`, `NOT_CONNECTED`, `NOT_FOUND`, `DUPLICATE_QUERY`, `DUPLICATE_REQUEST`, `SESSION_BUSY`, `SESSION_LOST`, `SESSION_CLOSED`, `SESSION_TARGET`, `SESSION_LIMIT`, `AUTH_UNSUPPORTED`, `AUTH_KERBEROS`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `AUTH_EXPIRED`, `AUTH_KEY_FILE`, `API_DISABLED`, `BILLING_DISABLED`, `QUOTA`, `LEGACY_SQL`, `PERMISSION_DENIED`, `LOCATION_MISMATCH`, `RESULT_TOO_LARGE`, `COST_CAP`, `ROW_ACCESS`, `JOB_RUNNING`, `JOB_FINISHED` (BigQuery; [Error codes](#error-codes-and-fixed-sentences)), `REMOTE_RESULT`, `REMOTE_EXPIRED` (windowed BigQuery results; [Remote results](#remote-results)), `UNSUPPORTED_PROVIDER` (a method for another engine's connection; [Providers](#providers)), `INVALID_SCRIPT`, `READ_ONLY_VIOLATION` (a cross-engine SELECT run refused a non-read-only statement), `TOO_LARGE`, `RESPONSE_TOO_LARGE`, `RESULT_NOT_FOUND`, `RESULT_RELEASED`, `VIEW_NOT_FOUND`, `IDENTITY_NOT_FOUND`, `EXPORT_FAILED` (message: one token), `RESULT_OPEN`, `BUDGET_STOPPED` (a pivot or diff of a query that stopped storing; [Pivots](#pivots)), `DIFF_KEY_TRUNCATED` (a `results.diff` key column holds a truncated value; [Result diffs](#result-diffs)), `DIFF_ROWS_TOO_LARGE` (an All rows `results.diff` whose stored rows do not fit; [Result diffs](#result-diffs)), `NOT_READY` (`explorer.indexStore.clear` before the store is configured) |
+| Backend | `INVALID_REQUEST`, `INVALID_PARAMS`, `METHOD_NOT_FOUND`, `BUSY`, `CANCELLED`, `TIMEOUT`, `SQL_ERROR`, `SMO_ERROR`, `BACKEND_ERROR`, `NOT_CONNECTED`, `NOT_FOUND`, `DUPLICATE_QUERY`, `DUPLICATE_REQUEST`, `SESSION_BUSY`, `SESSION_LOST`, `SESSION_CLOSED`, `SESSION_TARGET`, `SESSION_LIMIT`, `AUTH_UNSUPPORTED`, `AUTH_KERBEROS`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `AUTH_EXPIRED`, `AUTH_KEY_FILE`, `API_DISABLED`, `BILLING_DISABLED`, `QUOTA`, `LEGACY_SQL`, `PERMISSION_DENIED`, `LOCATION_MISMATCH`, `RESULT_TOO_LARGE`, `COST_CAP`, `ROW_ACCESS`, `JOB_RUNNING`, `JOB_FINISHED` (BigQuery; [Error codes](#error-codes-and-fixed-sentences)), `REMOTE_RESULT`, `REMOTE_EXPIRED` (windowed BigQuery results; [Remote results](#remote-results)), `UNSUPPORTED_PROVIDER` (a method for another engine's connection; [Providers](#providers)), `INVALID_SCRIPT`, `READ_ONLY_VIOLATION` (a cross-engine SELECT run refused a non-read-only statement), `TOO_LARGE`, `RESPONSE_TOO_LARGE`, `RESULT_NOT_FOUND`, `RESULT_RELEASED`, `VIEW_NOT_FOUND`, `IDENTITY_NOT_FOUND`, `EXPORT_FAILED` (message: one token), `RESULT_OPEN`, `BUDGET_STOPPED` (a pivot or diff of a query that stopped storing; [Pivots](#pivots)), `DIFF_KEY_TRUNCATED` (a `results.diff` key column holds a truncated value; [Result diffs](#result-diffs)), `DIFF_ROWS_TOO_LARGE` (an All rows `results.diff` whose stored rows do not fit; [Result diffs](#result-diffs)), `NOT_READY` (`explorer.indexStore.clear` before the store is configured, or while another process holds it) |
 | GOAWAY | `PROTOCOL_ERROR`, `PROTOCOL_UNSUPPORTED`, `BACKEND_CRASH` |
 | Main | `BACKEND_LOST`, `BACKEND_UNAVAILABLE`, `CONNECTION_LOST`, `SESSION_LOST` (`query.session.state` of an ended generation or with no backend), `RESULT_UNAVAILABLE`, `TOO_MANY_REQUESTS`, `STREAM_PROTOCOL`, `PORT_CLOSED`, `TIMEOUT`, `CANCELLED` and `DUPLICATE_REQUEST` (Object Explorer loads, scripting, object actions and SSIS requests), `JOB_BUSY`, `TOO_LARGE` and `INVALID_REQUEST` (results jobs), `STALE` (a shortcuts save based on an older revision), `UNSUPPORTED_PROVIDER` (refused before sending), `DUPLICATE_REQUEST` and `NOT_FOUND` (live streams of the results port); an unknown backend code becomes `BACKEND_ERROR` |
 | Renderer | `PAGE_INVALID`, `RESULT_DECODER_FAILED` |
@@ -2652,7 +2652,7 @@ terminal for live probes. Display login text is never identity proof.
 | Banner: crash loop | "The SQL backend stopped repeatedly and was not restarted again." **Restart SQL Backend** **Copy details** |
 | Banner: cannot start | Development: "Could not start the .NET backend. Install .NET 11 and run npm run backend:build." Packaged: "Could not start the SQL backend. Reinstall Varia SQL Manager." |
 | Banner: different build | "The SQL backend is from a different build (protocol {x}, expected 2{; missing: method}). Run npm run backend:build, then restart." (packaged: "Reinstall Varia SQL Manager.") |
-| `NOT_READY` | `explorer.indexStore.clear` before main has configured the store: "The saved search indexes cannot be cleared yet: Varia is still waiting for the system key store or its settings. Nothing was deleted." |
+| `NOT_READY` | `explorer.indexStore.clear` before main has configured the store: "The saved search indexes cannot be cleared yet: Varia is still waiting for the system key store or its settings. Nothing was deleted." While another process holds the store's lock (Varia waiting for it or running without saving): "The saved search indexes cannot be cleared now: another process is using them (another Varia, or a tool opened on their folder). Nothing was deleted." |
 | `SESSION_LIMIT` | "This query was not executed: 1,000 query tabs already hold SQL sessions, the most Varia SQL Manager keeps open. Close query tabs you no longer need, or disconnect idle ones (Query > Connection > Disconnect), then execute again." |
 | `SESSION_LOST` (commit) | "The SQL session was lost, so SQL Server rolled back its transaction. Nothing was committed." While the commit ran: "The SQL session was lost while committing, so it is not known whether its transaction was committed. Check the data before running the work again." After a commit that never answered (state read too): "The SQL session was lost after a commit that did not finish (it was cancelled or timed out), so it is not known whether that commit took effect. Check the data before running the work again." |
 | Execute hint, lost connection | "This query's connection was lost when the SQL backend restarted. Reconnect to run queries." |
@@ -2859,9 +2859,12 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
   then a search inside 10,000 compressed procedure definitions (42 M characters) that matches none, so every one is
   unpacked and scanned (`node.search.definitionScanP95Ms`).
   Its `--index-file-bench` mode (`IndexFileBench.cs`) reads one database of about 300,000 objects (tables with typed
-  columns, indexes, constraints, 30,000 distinct definitions) through the index's real reader, saves it with the index's
-  on-disk format (`IndexFile`) to a file, flushed, and loads it back into an empty pool, encrypted and in clear text
-  (`node.indexFile.*`): the times, the file's size against the memory the unit holds, and reading the header alone.
+  columns, indexes, constraints, 30,000 distinct definitions) through the index's real reader, saves it through the
+  saved index's store (`IndexStore`: sections encoded, sealed, written in block batches and swapped in, WAL committed)
+  and loads it back whole into an empty pool, encrypted and in clear text (`node.indexFile.*`): the times, the
+  unit's stored bytes against the memory it holds, and reading one unit's sealed header row. It then saves 5,000 small
+  SQL Server database units one after another (`node.indexStore.savesPerSecond`) and lists their scope as a start does
+  (`node.indexStore.startupMs`), which a BigQuery project's datasets take the same way.
   Its `--find-bench` mode (`FindBench.cs`) times Find's culture matcher over 400,000 fictional multilingual cells in a
   Latin1_General_CI_AS column on one thread, with and without the pre-check (`node.find.*`). A quarter of its cells hold
   characters the fold does not vouch for (Thai, Hindi, ligatures, voiced half-width kana), so its ratio (about 1.9) sits
@@ -2912,10 +2915,12 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
 | Results picker: 1,251 views of 1,000 results listed, filtered and windowed per keystroke | ≥ 2,000 ops/s | ≥ 500 ops/s | – | – |
 | Object search: one letter over 1,000,000 indexed objects (700,000 hits), p95 | ≤ 75 ms | ≤ 500 ms | 55 ms (Windows, 24 CPUs) | not measured |
 | Object search: memory allocated by that search, median | ≤ 16 MB | ≤ 64 MB | 9 MB | not measured |
-| Index file: save a 300,000-object database unit, encrypted and flushed to disk, median of 5 | ≤ 150 ms | ≤ 1,500 ms | 48 ms, clear text 53 ms (Windows, 24 CPUs) | not measured |
-| Index file: load that unit into an empty pool and budget, every check made, median of 5 | ≤ 300 ms | ≤ 3,000 ms | 135 ms, clear text 120 ms (Windows, 24 CPUs) | not measured |
-| Index file: that unit's bytes on disk ÷ the bytes of the index's budget it holds | ≤ 0.35 | ≤ 0.6 | 0.29 (9.7 MB for 33.6 MB) | not measured |
-| Index file: open that file and read its header alone, mean of 200 | ≤ 1 ms | reported only | 0.2 ms (Windows, 24 CPUs) | not measured |
+| Index store: save a 300,000-object database unit, encrypted, its blocks and swap committed, median of 5 | ≤ 150 ms | ≤ 1,500 ms | 122 ms (Windows, 24 CPUs) | not measured |
+| Index store: load that unit whole into an empty pool and budget, every check made, median of 5 | ≤ 300 ms | ≤ 3,000 ms | 152 ms (Windows, 24 CPUs) | not measured |
+| Index store: that unit's stored bytes ÷ the bytes of the index's budget it holds | ≤ 0.35 | ≤ 0.6 | 0.30 | not measured |
+| Index store: read that unit's row and open its sealed header alone, mean of 200 | ≤ 1 ms | reported only | 0.016 ms (Windows, 24 CPUs) | not measured |
+| Index store: 5,000 small database units saved one after another, encrypted, saves a second | ≥ 2,000 saves/s | reported only | 2,292 saves/s (Windows, 24 CPUs) | not measured |
+| Index store: a new session's List of those 5,000 units (names sizes, then keyset batches of 256) | ≤ 50 ms | reported only | 31 ms (Windows, 24 CPUs) | not measured |
 | Plan ordered layout: 2,000 operators, 1,999 ordered inputs, p95 | ≤ 20 ms | ≤ 500 ms | 2.8 – 4.1 ms (Windows, 24 CPUs) | not measured |
 | Plan ordered layout: 10,000 operators, four-way tree, p95 | ≤ 75 ms | ≤ 1,000 ms | 9.9 – 12 ms (Windows, 24 CPUs) | not measured |
 | Plan cached layout lookup: 10,000 operators, p95 | ≤ 5 ms | ≤ 50 ms | 0.92 – 1.08 ms (Windows, 24 CPUs) | not measured |
