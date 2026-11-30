@@ -46,11 +46,12 @@ internal interface IIndexBlockSource
 /// <summary>
 /// What a unit's content says of itself, computed by the encoder and kept in the unit's sealed header, so a listing of saved units
 /// (and, from T-3a-2, a stub) reads it without any block. The store adds its own fields around it (identity, sync, numbers).
-/// <para>Fixed layout, little-endian, <see cref="Bytes"/> long:</para>
+/// <para>Fixed layout, little-endian, <see cref="Bytes"/> long (legacy v1 headers of <see cref="LegacyBytes"/> without trailing
+/// <c>needed bytes</c> decode with <see cref="NeededBytes"/> = 0):</para>
 /// <code>
 /// u16 format | u8 kind | u8 provider | u16 flags | i64 read at (UTC ticks) | i32 objects | i32 names entries | i32 child entries |
 /// i32 foreign keys | i64 memory bytes | i64 names bytes | u64 kind mask | i32 blocks[5] (by <see cref="IndexSection"/>) |
-/// i64 raw bytes[5] (each section's payload bytes before compression)
+/// i64 raw bytes[5] (each section's payload bytes before compression) | i64 needed bytes
 /// </code>
 /// </summary>
 internal sealed record IndexUnitSummary
@@ -58,7 +59,9 @@ internal sealed record IndexUnitSummary
     /// <summary>The codec's own format: a store holding another is incompatible (development builds delete it).</summary>
     public const ushort CurrentFormat = 1;
     public const int Sections = 5;
-    public const int Bytes = 2 + 1 + 1 + 2 + 8 + 4 * 4 + 8 + 8 + 8 + 4 * Sections + 8 * Sections;
+    /// <summary>Pre-T-2 summary length (without trailing <c>i64 needed bytes</c>), still accepted on decode with <c>NeededBytes = 0</c>.</summary>
+    public const int LegacyBytes = 2 + 1 + 1 + 2 + 8 + 4 * 4 + 8 + 8 + 8 + 4 * Sections + 8 * Sections;
+    public const int Bytes = LegacyBytes + 8;
 
     [Flags]
     public enum Flag : ushort
@@ -101,6 +104,8 @@ internal sealed record IndexUnitSummary
     public int[] Blocks { get; init; } = new int[Sections];
     /// <summary>Each section's payload bytes before compression.</summary>
     public long[] RawBytes { get; init; } = new long[Sections];
+    /// <summary>Room (in bytes) this unit needed when it came out cut; 0 when read whole.</summary>
+    public long NeededBytes { get; init; }
 
     public bool Definitions => (Flags & Flag.Definitions) != 0;
     public bool Children => (Flags & Flag.Children) != 0;
@@ -127,6 +132,7 @@ internal sealed record IndexUnitSummary
             BinaryPrimitives.WriteInt32LittleEndian(span[(54 + 4 * at)..], Blocks[at]);
             BinaryPrimitives.WriteInt64LittleEndian(span[(54 + 4 * Sections + 8 * at)..], RawBytes[at]);
         }
+        BinaryPrimitives.WriteInt64LittleEndian(span[(54 + 12 * Sections)..], Math.Max(0, NeededBytes));
         return bytes;
     }
 
@@ -134,20 +140,22 @@ internal sealed record IndexUnitSummary
     /// count no unit could hold).</summary>
     public static IndexUnitSummary? From(ReadOnlySpan<byte> span)
     {
-        if (span.Length != Bytes || BinaryPrimitives.ReadUInt16LittleEndian(span) != CurrentFormat) return null;
+        if (span.Length is not (Bytes or LegacyBytes) || BinaryPrimitives.ReadUInt16LittleEndian(span) != CurrentFormat) return null;
         var kind = (IndexUnitKind)span[2];
         var provider = (IndexProvider)span[3];
         var flags = (Flag)BinaryPrimitives.ReadUInt16LittleEndian(span[4..]);
         var ticks = BinaryPrimitives.ReadInt64LittleEndian(span[6..]);
         if (kind is < IndexUnitKind.Database or > IndexUnitKind.Resource || provider != IndexFileUnit.ProviderOf(kind) || ((ushort)flags & ~1023) != 0
             || (flags & Flag.CaseSensitive) != 0 && (flags & Flag.CaseKnown) == 0 || ticks < 0 || ticks > DateTime.MaxValue.Ticks) return null;
+        var neededBytes = span.Length == Bytes ? BinaryPrimitives.ReadInt64LittleEndian(span[(54 + 12 * Sections)..]) : 0;
+        if (neededBytes < 0) return null;
         var summary = new IndexUnitSummary
         {
             Kind = kind, Provider = provider, Flags = flags, ReadAt = new DateTime(ticks, DateTimeKind.Utc),
             Objects = BinaryPrimitives.ReadInt32LittleEndian(span[14..]), NamesEntries = BinaryPrimitives.ReadInt32LittleEndian(span[18..]),
             ChildEntries = BinaryPrimitives.ReadInt32LittleEndian(span[22..]), ForeignKeys = BinaryPrimitives.ReadInt32LittleEndian(span[26..]),
             MemoryBytes = BinaryPrimitives.ReadInt64LittleEndian(span[30..]), NamesBytes = BinaryPrimitives.ReadInt64LittleEndian(span[38..]),
-            KindMask = BinaryPrimitives.ReadUInt64LittleEndian(span[46..])
+            KindMask = BinaryPrimitives.ReadUInt64LittleEndian(span[46..]), NeededBytes = neededBytes
         };
         for (var at = 0; at < Sections; at++)
         {
@@ -463,7 +471,7 @@ internal static class IndexUnitCodec
                 | (unit.CaseSensitive is not null ? IndexUnitSummary.Flag.CaseKnown : 0) | (unit.CaseSensitive == true ? IndexUnitSummary.Flag.CaseSensitive : 0)
                 | (unit.DottedI ? IndexUnitSummary.Flag.DottedI : 0) | (unit.LeftOut > 0 ? IndexUnitSummary.Flag.LeftOut : 0),
             Objects = entries.Length, NamesEntries = namesCount, ChildEntries = file.DetailEntries, ForeignKeys = foreignKeys, MemoryBytes = charge, NamesBytes = namesBytes,
-            KindMask = IndexTiers.KindMask(table, unit.Provider)
+            KindMask = IndexTiers.KindMask(table, unit.Provider), NeededBytes = Math.Max(0, unit.NeededBytes)
         };
         return new(summary, new State
         {
@@ -1740,5 +1748,25 @@ internal static class IndexUnitCodec
         return new(name, datasetName, table, dataset ? new BigQueryFacts(table, slots, descriptions, shards) : null, modules, cut, leftOut,
             Has(IndexFileUnit.ChildrenLeftOutFlag) || !children, !definitionsKept, Has(IndexFileUnit.DetailedFlag) && children, Has(IndexFileUnit.FailedPartFlag),
             Has(IndexFileUnit.CaseKnownFlag) ? Has(IndexFileUnit.CaseSensitiveFlag) : null, Has(IndexFileUnit.DottedIFlag), key, extra);
+    }
+
+    /// <summary>Decodes only the saved <see cref="IndexSection.Listing"/> section (K22), so a selective re-read merges listings and
+    /// checks <see cref="SqlReloadPlan.Worth"/> before loading Names, Children or Definitions.</summary>
+    public static byte[]? DecodeListing(IndexUnitSummary summary, IIndexBlockSource source, CancellationToken token = default)
+    {
+        if (summary.Format != IndexUnitSummary.CurrentFormat || summary.Blocks.Length != IndexUnitSummary.Sections || summary.RawBytes.Length != IndexUnitSummary.Sections)
+            throw Corrupt();
+        var listingBytes = summary.RawBytes[(int)IndexSection.Listing];
+        if (listingBytes < 0 || listingBytes > IndexFileLimits.ExtraBytes) throw Limits();
+        if (summary.Blocks[(int)IndexSection.Listing] == 0)
+        {
+            if (listingBytes != 0) throw Corrupt();
+            return null;
+        }
+        var extra = new byte[listingBytes];
+        var listing = new Input(source, IndexSection.Listing, summary.Blocks[(int)IndexSection.Listing], listingBytes, stream: true, token);
+        listing.Read(extra);
+        listing.End();
+        return extra;
     }
 }

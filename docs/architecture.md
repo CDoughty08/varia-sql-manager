@@ -181,7 +181,14 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   actions pause language requests and mark Search Objects stale, and analysis never executes the buffer.
   - Diagnostics carry their model version and a dedicated marker owner; edits, context changes and backend loss clear
     obsolete markers at once. Diagnostics never block waiting for an index build (running syntax-only immediately while
-    building, and re-running automatically when `indexStateStore` signals completion/refresh). Foreground requests
+    building, and re-running automatically when `indexStateStore` signals completion/refresh), and never wait in the
+    index admission queue (taking a non-blocking budget check and falling back to `TableLookup` scans when refused).
+    Foreground completion, hover and `language.lookup` wait for any initial build first and then reserve
+    `TableLookup.BytesFor` up front through `IndexAdmissionQueue` before acquiring any index gate (moving waits outside
+    `LanguageServiceBroker`'s `binding.Serial` and `document.Serial` via a broker pre-pass lands in T-3c), and
+    `ResourceCatalog` reserves resource definitions before `ResourceCatalog.gate`. Search Objects lock order is strictly
+    `State.Gate` → `ConnectionIndex.gate` → `DatabaseIndex.gate` → `ResourceCatalog.gate` → `StringPool.gate` →
+    `IndexAdmissionQueue.gate` (with `IndexStore.gate` → slot locks and `IndexLedger.gate` independent). Foreground requests
     preempt a document's background diagnostics, which resume once they settle.
 - **Go To Definition** (`language.definition`, `DefinitionService`) runs in-process with ScriptDom and catalog views;
   docs/language-services.md has the user-facing rules.
@@ -640,8 +647,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   bullet), which a connection's first build reads back (a SQL Server database only once its fingerprint matches). Limits are `objectSearchLimits` (`src/shared/explorer/search.ts`, mirrored in C#,
   `tests/object-search.test.ts`); everything it holds (an `ObjectTable` per database with its editor metadata, `ObjectDetails`, and the lookup arrays the
   editor's in-process `IndexLookup` builds on first use, names, definitions, by
-  `IndexMemory`'s estimates) is under one budget for all connections (`IndexBudget`; `objectExplorer.search.memoryLimitMiB`, 512 MiB by default,
-  which each `explorer.index` carries and applies from that build on, dropping nothing held), with names and definitions
+  `IndexMemory`'s estimates) is under one budget for all connections (`IndexBudget`; `objectExplorer.search.memoryLimitMiB`, 512–16,384 MiB, 512 MiB by default,
+  sent immediately by main via `IndexMemoryLimit` / `explorer.index.setMemoryLimit` at backend start and on every change, and carried by `explorer.index`), with build admission coordinated by `IndexBuildCoordinator` (`IndexShares`: build allowance `min(limit / 4, 256 MiB)` minus 16 MiB pending-details hold-back, interactive reserve `min(32 MiB, limit / 8)`, cold-scan scratch `min(16 MiB, limit / 16)`, reader share lending, largest-reader outgrowing, one service-wide read-alone slot with reserved write-queue encoding scratch held until write completion, write-queue cap `(allowance − 16 MiB) / 2` shared with bounded 100-dataset BigQuery `pendingPass2` and batched pass-1 flushes via `IndexStore.SaveBatch`, cut-unit `NeededBytes` due-mark gating, K22 `BigQueryBulkDataset` row charging, zero-copy listing saves, `IndexStore.LoadListing` + `SqlListingView` direct sorted merge before cold loads, and flat `DatabaseReader.Seed` CSR/id arrays), with names and definitions
   held once in a reference-counted `StringPool` (long definitions as zstd `PackedText` frames, equal by content). Definitions leave a quarter of the
   limit to names, and every BigQuery charge must leave a floor above that reserve free (`ObjectIndexLimits.BigQuery*FloorBytes`:
   discovered details, then billing and starred details, then names), so BigQuery always leaves SQL Server's definitions room (at least an eighth of the limit) in

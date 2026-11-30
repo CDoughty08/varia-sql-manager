@@ -170,7 +170,9 @@ States come from the build's skip list, which keeps the first 255 skips and the 
 ### Memory
 
 - All connections share one budget, Options › SQL Server Object Explorer › Commands › Index memory limit
-  (`objectExplorer.search.memoryLimitMiB`, 512 MiB by default, 64 to 16,384). Each object is a packed 24-byte entry in
+  (`objectExplorer.search.memoryLimitMiB`, 512 MiB by default, 512 to 16,384; stored integers in the old 64–511 MiB range are
+  clamped to 512 MiB before validation, while 0, negatives, fractions and non-numbers still follow the invalid-value salvage
+  path). Each object is a packed 24-byte entry in
   its database's `ObjectTable`; names and definitions live in one reference-counted pool shared by every connection, so
   each distinct text (msdb's procedures, master's `spt_` objects, common column names) is held and charged once.
 - A definition of 512 characters or more is held compressed (`PackedText`: one zstd frame of its UTF-8 text, level 3),
@@ -230,11 +232,50 @@ States come from the build's skip list, which keeps the first 255 skips and the 
   definitions misses them and names the option to raise. The same note shows when children were left out, a database or
   dataset did not fit, or BigQuery projects were read by name only. The system objects are shared between servers: a
   set whose definitions were left out is read again by the next build that finds room above the names' reserve.
-- **Changing the limit.** Each `explorer.index` carries the option's value (`memoryLimitMiB`), so a change applies from
-  the next build of any connection, with the reserve and floors in proportion. Raising it lets that build use the room.
-  Lowering it drops nothing: a rebuild reuses its predecessor's share, so an index over the new limit keeps what it has
+- **Changing the limit.** Main sends `explorer.index.setMemoryLimit` (a main-only control method, mirroring
+  `results.setMemoryLimit`) at backend start and whenever `objectExplorer.search.memoryLimitMiB` changes, so the backend
+  updates its budget, shares and `explorer.index.memory` immediately (and `explorer.index` still carries `memoryLimitMiB`
+  as well). Raising it lets subsequent builds and due-mark room checks use the new room right away.
+  Lowering it drops nothing yet: a rebuild reuses its predecessor's share, so an index over the new limit keeps what it has
   (the Memory panel then shows more than 100 %) and takes nothing new, so a database that has grown since is kept
   without its children, or skipped, at its next read; an index gives its memory back when its server disconnects.
+- **Building inside the limit (`IndexShares`, `IndexBuildCoordinator`).** The limit is partitioned without special-case floors
+  (since the minimum is 512 MiB): build allowance `min(limit / 4, 256 MiB)` (128 MiB at 512 MiB, 256 MiB at 1 GiB) with 16 MiB
+  held back up front for pending details (112 MiB net at 512 MiB, 240 MiB at 1 GiB), interactive reserve `min(32 MiB, limit / 8)`
+  (32 MiB), cold-scan scratch `min(16 MiB, limit / 16)` (16 MiB), and names cap
+  `min(limit / 2, limit − buildAllowance − interactiveReserve − coldScanScratch − stubs − forced)` (up to 256 MiB at 512 MiB,
+  512 MiB at 1 GiB). Interactive reserve and cold-scan scratch are held back together so builds, background loads and queued
+  writes never use them.
+  - **Reader shares, lending & outgrowing:** Active build readers share the net build allowance and lend unused share to
+    whichever reader needs it, waiting only between units (never while a `SqlDataReader` or BigQuery page is open, so the
+    120 s `DatabaseBudget` never runs down while waiting). When the whole net allowance is in use and a reader needs more while
+    global room remains, the normal reader holding the most is abandoned, its charge returned, and its unit queued to run alone.
+  - **Read alone:** One read-alone unit runs at a time across the whole service (not per connection), after its connection's
+    other reads finish, bounded by `min(limit / 2, limit − reserve − scratch − pendingDetailsHoldBack − stubs − forced −
+    unevictable − buildsInFlight − queuedWrites)`. It reserves encoding scratch in the write queue when starting, moves its
+    finished charge to the queue without double-charging into `QueuedWriteBytes`, and holds the read-alone slot until its write
+    commits, is refused, or is abandoned (or once put for `pendingPass2` / no store). A read-alone BigQuery pass-1 dataset
+    larger than the write-queue cap is flushed alone while its slot is still held rather than entering `pendingPass2`. A unit
+    larger than `limit / 2` even alone falls back to today's rules (definitions left out, then children, then `TOO_LARGE`),
+    records `NeededBytes` in its sealed header, and receives a freshness due mark only once free retry room grows past that.
+  - **Write-queue bound & `pendingPass2` batched flushes:** Queued writes and `pendingPass2` (including `pendingPass2`'s names)
+    share a cap of `(allowance − 16 MiB) / 2` (56 MiB at 512 MiB, 120 MiB at 1 GiB); past that cap, `pendingPass2` flushes
+    oldest first before any new unit waits. `pendingPass2` holds at most 100 datasets (pass 2's next window); older pass-1
+    datasets flush in batches of up to 100 via `IndexStore.SaveBatch` using shared block transactions and one shared swap
+    transaction (datasets refused by disk/bounds or whose turn is taken are handled alone), and any remaining `pendingPass2`
+    datasets flush when the build stops, ends, or its connection closes.
+  - **Charged build structures & zero-copy listing merge:** `BigQueryBulkDataset` charges streaming rows to the build allowance;
+    `IndexStore.Save` streams `ReadOnlyMemory<byte>` listings without copying; SQL Server selective re-reads load Listing blocks
+    alone via `IndexStore.LoadListing` and merge the two sorted listings directly through `SqlListingView` (stopping early once
+    `Units` passes `SqlReloadPlan.MostReread`, checking `Worth` before loading cold parts), and `DatabaseReader.Seed` uses flat
+    parent-offset CSR arrays and sorted binary-search id arrays charged to the build.
+- **Per-tier accounting, recency ledger, and single admission queue (`IndexLedger`, `IndexAdmissionQueue`, `IndexNamesCapTracker`).**
+  - **Names text accounting (`StringPool.NamesRefs`, `NamesTextBytes`):** Each pooled entry tracks `NamesRefs` beside `Refs`, incremented only by Names tiers (never by Children, Definitions, or forced `ResourceCatalog` sets), maintaining exact `NamesTextBytes` in O(1) on every acquire and release across reads, `IndexStore` loads, and legacy `IndexFile` loads.
+  - **Per-tier structural charges (`DatabaseIndex.TierCharges`):** Each `DatabaseIndex` tracks structural bytes by tier — Names (entries, Names `Pooled` slots, dense `BigQueryFacts`, shard groups), Children (detail child entries, Children `Pooled` slots, `ObjectDetails`, BigQuery descriptions, and lazy `TableLookup` arrays), Definitions (Definition `Pooled` slots), and Listing (`Extra`) — reconciling identically with `Bytes` and `Bytes + LookupBytes` across reads, loads, reloads, and `Extra` discard.
+  - **Recency ledger (`IndexLedger`):** Tracks held units and tiers under its own independent leaf lock (never nested with any index gate, `StringPool.gate`, or admission queue lock). Searches, SQL Server/BigQuery lookups, and loads stamp recency with lock-free `Interlocked` writes on a shared `IndexRecencyStamp` per logical store scope unit so recency reflects the most recent use across windows; `PickVictims` orders `(unit, tier)` candidates in strict least-recently-used order.
+  - **Single admission queue (`IndexAdmissionQueue`):** Serializes room reservations with interactive requests ahead of background ones (FIFO within each), a 2 s background anti-starvation threshold, priority demotion (`DemoteToBackground`), interactive fast-path (blocked for background while an interactive request is queued), and a head-only eviction hook (not yet evicting tiers until the cache-core lane). Every release (`IndexBudget.Release`, `StringPool.Release`, build lease end, and `IndexReservation.Dispose`) routes freed bytes directly into the head's reservation (respecting `keepFree`), and head timeout or cancellation hands accumulated partial bytes to the next waiter (or returns them to the budget if none). The admission queue lock sits strictly below `StringPool.gate` (`State.Gate` → `ConnectionIndex.gate` → `DatabaseIndex.gate` → `ResourceCatalog.gate` → `StringPool.gate` → `IndexAdmissionQueue.gate`).
+  - **Up-front reservations without hold-and-wait:** SQL Server completion, hover (`TsqlLanguageService`), and `language.lookup` (`EditorLookup`, SQL Server and BigQuery) wait for any initial build first and then reserve `TableLookup.BytesFor(names, children, foreignKeys)` for touched units before acquiring any index gate (never pinning a reservation across `waitForLookup` or `document.Serial`; moving waits outside `binding.Serial`/`document.Serial` via a broker pre-pass lands in T-3c), consuming from that reservation inside `DatabaseIndex.Lookup` without waiting; `TsqlDiagnosticService` and unreserved callers take a non-blocking `TryTake` and fall back to scanning (`TableLookup.Scan*`). `ResourceCatalog` reserves room for resource definitions before acquiring `ResourceCatalog.gate`, returning unused bytes outside the gate on dedup, error, or abandonment.
+  - **Names cap overage recorded in `Put`:** `ConnectionIndex.Put` never enforces or evicts the names cap inline (since four BigQuery paths call `Put` under `State.Gate`); `IndexNamesCapTracker` records `max(0, NamesStructuralBytes + NamesTextBytes − NamesCap)` under a tiny leaf lock for background enforcement once tier eviction lands.
 - The editor metadata is charged per item: 13 bytes a typed column, parameter or function, 14 an index or key,
   5 a key column and 16 a type. On msdb that is about 85 KB (5,600 columns and parameters, 460 indexes and foreign keys,
   840 key columns) beside about 195 KB of entries.
@@ -286,7 +327,7 @@ Each unit's table (`ObjectTable`) is laid out by the tiers the saved index will 
 
 | Limit | Value |
 |---|---|
-| Memory across all connections (past it, a database is kept without its children, or skipped as `TOO_LARGE`) | 512 MiB by default, 64 to 16,384 MiB (`objectExplorer.search.memoryLimitMiB`) |
+| Memory across all connections (past it, a database is kept without its children, or skipped as `TOO_LARGE`) | 512 MiB by default, 512 to 16,384 MiB (`objectExplorer.search.memoryLimitMiB`) |
 | Memory definitions leave free for names | 1/4 of the limit (128 MiB) |
 | Memory a BigQuery index's names, records and lookup arrays leave free | 3/8 of the limit (192 MiB) |
 | Memory the billing and starred projects' details leave free | 7/16 of the limit (224 MiB) |
@@ -976,8 +1017,9 @@ takes BigQuery's `starredProjects`, `allProjects`, `maxProjects`, `scope` (a pro
 (a check) on either engine, and on SQL Server with `stale` either `database` (a database to check whatever its age, at most
 128 UTF-16 units) or `checkAll` (every database and the server; BigQuery refuses both), and
 `explorer.search` its `project` and `dataset` (SQL Server's `database` is refused for BigQuery, and theirs for SQL Server).
-On either engine `explorer.index` takes `memoryLimitMiB` (64 to 16,384, checked in zod and in C#), the limit every
-connection's index shares from that build on; a status carries `leftOut` and `leftOutIn` when definitions were left out
+On either engine `explorer.index` takes `memoryLimitMiB` (512 to 16,384, checked in zod and in C#), and main sends
+`explorer.index.setMemoryLimit` (main-only, control lane) at backend start and on every change of
+`objectExplorer.search.memoryLimitMiB`, updating the shared limit immediately; a status carries `leftOut` and `leftOutIn` when definitions were left out
 for memory, and a BigQuery status `savedAt` (UTC, to the second) while some of what it holds was loaded from the saved index and
 not yet checked. Every status carries its freshness: `readAt` (UTC, the oldest unit's read), `saved` (it came from the
 saved index), `checkedAt`, `checking`, `stale` (units marked or due) and `unverified`. The saved index has two methods of its own that only main sends, `explorer.indexStore.configure` and

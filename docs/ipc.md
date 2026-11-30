@@ -310,6 +310,7 @@ noted where it matters.
 | `agent.counterValues` | invoke | unary: one performance counter's current value per instance for the alert document ([SQL Server Agent](sql-server-agent.md)); SQL Server only | metadata (the actions path, read-only) | 45 s, budget 40 s (the describe budget). At most `counterInstances` values, more set `truncated`; without VIEW SERVER STATE `PERMISSION_DENIED` |
 | `entra.cache.clear` | main only (`varia:entra-cache-clear`, after its confirmation) | unary | control | 10 s. Takes `{}` (unknown members refused); answers `{ cleared: true }` |
 | `results.setMemoryLimit` | main only (`ResultMemoryLimit`, `src/main/backend/result-memory.ts`) | unary | control | 10 s (note 3 below) |
+| `explorer.index.setMemoryLimit` | main only (`IndexMemoryLimit`, `src/main/backend/index-memory.ts`) | unary | control | 10 s (note 6 below) |
 | `debug.results.synthesize` | `__variaTest` and tests only | unary | metadata | 120 s; only with `VARIA_BACKEND_TEST_HOOKS=1` |
 
 Notes:
@@ -349,11 +350,17 @@ Notes:
 5. `explorer.indexStore.clear {}` (60 s): deletes every file of the saved index and answers `{ files, bytes, kept }`
    (deleted, their bytes, and files that could not be deleted). Main sends it for Clear Saved Search Indexes
    (`varia:index-store-clear`) and hands the page only those three counts.
+6. `explorer.index.setMemoryLimit { limitMiB }`: a whole number 512 to 16,384 (`indexMemoryLimitSchema`, `ObjectIndexLimits`;
+   else `INVALID_PARAMS`, `Providers.BothMethods`); answers `{ limitBytes }`. Updates the index budget and its shares
+   immediately, and emits a changed `explorer.index.memory` event before answering (or within a second). Main sends it, one in
+   flight, as each generation becomes ready, when `objectExplorer.search.memoryLimitMiB` changes, and after each successful
+   settings read (`IndexMemoryLimit`, `src/main/backend/index-memory.ts`). A failed request is not re-sent: a value set while
+   it was in flight, recovery from unresponsive, the next change or the next launch sends a new one.
 
 `mainOnlyMethods` (`results.copy`, `results.export`, `entra.cache.clear`, `results.setMemoryLimit`,
-`debug.results.synthesize`, `bigquery.endIdleSessions`, `bigquery.cancelJobs`, `explorer.indexStore.configure`,
-`explorer.indexStore.clear`) are sent only by main: they are in no renderer schema (`requestSchemas`) and no port schema
-(`portRequestSchema`).
+`explorer.index.setMemoryLimit`, `debug.results.synthesize`, `bigquery.endIdleSessions`, `bigquery.cancelJobs`,
+`explorer.indexStore.configure`, `explorer.indexStore.clear`) are sent only by main: they are in no renderer schema
+(`requestSchemas`) and no port schema (`portRequestSchema`).
 
 **Microsoft Entra ID.** The six Entra types (`entraMfa`, `entraPassword`, `entraIntegrated`, `entraServicePrincipal`,
 `entraManagedIdentity`, `entraDefault`; `src/shared/auth.ts` and `EntraModes.cs` list all eight `authentication` types)
@@ -992,7 +999,7 @@ authoritative; a query's events after it are ignored.
 | type | Emitted |
 | --- | --- |
 | `results.memory` | Checked once a second, and after `results.close` and `results.setMemoryLimit` before their answers; reports the first sample and any change of use or of the global figure. A query summary's `budget` counts as a report and shares this sequence (so an older summary can be discarded); as it has no `detail`, the next check after one always sends, and main keeps the last event's `detail` until then |
-| `explorer.index.memory` | Checked once a second and after a disconnect drops a connection's index; reports the first sample, changes in the shared index budget's use (a fall below the last walk's figure waits for the next walk, at the first check 5 s after the last) or in its limit (`globalBytes`, which a build's `memoryLimitMiB` sets), a build's end, a disconnect and a finished search (whose time `detail` carries), and a change in the saved index's figures. Once main has configured the saved index it also carries `store` (`indexStoreStatusSchema`): `{ mode, files, bytes, limitBytes, keyReset?, pagesBytes?, fileBytes? }`, where `pagesBytes` (`(page_count - freelist_count) * page_size`) and `fileBytes` (the database file's size on disk, `index-<n>.db` alone: its `-wal` file is outside the limit) appear while saving, and never a path, a key or a name. Own sequence |
+| `explorer.index.memory` | Checked once a second, after `explorer.index.setMemoryLimit` before its answer, and after a disconnect drops a connection's index; reports the first sample, changes in the shared index budget's use (a fall below the last walk's figure waits for the next walk, at the first check 5 s after the last) or in its limit (`globalBytes`, set by `explorer.index.setMemoryLimit` or a build's `memoryLimitMiB`), a build's end, a disconnect and a finished search (whose time `detail` carries), and a change in the saved index's figures. Once main has configured the saved index it also carries `store` (`indexStoreStatusSchema`): `{ mode, files, bytes, limitBytes, keyReset?, pagesBytes?, fileBytes? }`, where `pagesBytes` (`(page_count - freelist_count) * page_size`) and `fileBytes` (the database file's size on disk, `index-<n>.db` alone: its `-wal` file is outside the limit) appear while saving, and never a path, a key or a name. Own sequence |
 
 Both are droppable; a refused sample consumes no sequence number and stays eligible. Main pairs each sequence with the
 generation, keeps the latest per feature, and replays both when a results port opens.

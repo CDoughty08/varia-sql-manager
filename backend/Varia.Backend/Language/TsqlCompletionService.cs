@@ -44,9 +44,49 @@ internal static class TsqlCompletionService
         string? Markers = null,
         string? ForeignKeyTarget = null);
 
-    internal static LanguageCompletionResult Complete(LanguageRequest request, IndexLookup? lookup, string? defaultDatabase, CancellationToken cancellationToken = default)
+    /// <summary>Collects the database names whose lookup arrays <paramref name="ctx"/> may touch, so the caller can reserve
+    /// <see cref="TableLookup.BytesFor(int, int, int)"/> up front before acquiring any index gate or lease.</summary>
+    internal static HashSet<string> TouchedDatabases(TsqlCompletionContext ctx)
     {
-        var ctx = TsqlScopeReader.ReadCompletion(request.Text, request.Position, defaultDatabase, cancellationToken);
+        var dbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (ctx.Site == TsqlSiteKind.None) return dbs;
+        void Add(string? db) { if (!string.IsNullOrEmpty(db)) dbs.Add(db); }
+        void AddSource(TsqlSourceRef? src)
+        {
+            if (src is null) return;
+            Add(src.ObjectRef?.Database);
+            if (src.StarSources is not null)
+                foreach (var star in src.StarSources) AddSource(star);
+        }
+        Add(ctx.ActiveDatabase);
+        if (ctx.QualifierParts.Count >= 2) Add(ctx.QualifierParts[0]);
+        foreach (var src in ctx.Sources) AddSource(src);
+        foreach (var src in ctx.OuterSources) AddSource(src);
+        AddSource(ctx.JoinRightSource);
+        foreach (var src in ctx.JoinLeftSources) AddSource(src);
+        AddSource(ctx.InsertTarget);
+        foreach (var cte in ctx.Ctes)
+            foreach (var star in cte.StarSources) AddSource(star);
+        foreach (var tv in ctx.TableVariables.Values)
+        {
+            Add(tv.TableTypeRef?.Database);
+            if (tv.SelectIntoSources is not null)
+                foreach (var src in tv.SelectIntoSources) AddSource(src);
+        }
+        foreach (var temp in ctx.TempTables.Values)
+        {
+            Add(temp.TableTypeRef?.Database);
+            if (temp.SelectIntoSources is not null)
+                foreach (var src in temp.SelectIntoSources) AddSource(src);
+        }
+        return dbs;
+    }
+
+    internal static LanguageCompletionResult Complete(LanguageRequest request, IndexLookup? lookup, string? defaultDatabase, CancellationToken cancellationToken = default) =>
+        Complete(TsqlScopeReader.ReadCompletion(request.Text, request.Position, defaultDatabase, cancellationToken), lookup, cancellationToken);
+
+    internal static LanguageCompletionResult Complete(TsqlCompletionContext ctx, IndexLookup? lookup, CancellationToken cancellationToken = default)
+    {
         if (ctx.Site == TsqlSiteKind.None) return new([], false);
 
         var candidates = new List<Candidate>();

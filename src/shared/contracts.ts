@@ -949,10 +949,12 @@ export interface ResultMemoryMethods {
  *  `explorer.indexStore.configure` tells each backend where the store is (a folder main names under the user-data
  *  directory), how it is protected (`key`: 32 bytes in base64, the files' key when encrypted, a value that only names files
  *  in clear text) and its disk limit; the request is sensitive. `explorer.indexStore.clear` deletes every saved file
- *  (Clear Saved Search Indexes). */
+ *  (Clear Saved Search Indexes). `explorer.index.setMemoryLimit` applies Tools › Options' `objectExplorer.search.memoryLimitMiB`
+ *  (512 to 16,384 MiB) to the running backend immediately. */
 export interface IndexStoreMethods {
   'explorer.indexStore.configure': { params: { mode: IndexStoreConfigureMode; folder: string; limitMiB: number; key?: string; keyReset?: true }; result: IndexStoreStatus }
   'explorer.indexStore.clear': { params: Record<string, never>; result: IndexStoreCleared }
+  'explorer.index.setMemoryLimit': { params: { limitMiB: number }; result: { limitBytes: number } }
 }
 /** BigQuery's pre-connect methods as main sends them: the renderer's parameters with the credential material main read. */
 export interface BigQueryMainMethods {

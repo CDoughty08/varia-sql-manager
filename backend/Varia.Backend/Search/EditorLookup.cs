@@ -100,6 +100,33 @@ internal static class EditorLookup
     private static int ReserveBytes(LanguageLookupPath request) =>
         request.Path.Count * (5 + EditorLookupLimits.SegmentChars * 3) + 640;
 
+    /// <summary>SQL Server databases whose lookup arrays <paramref name="args"/> may touch (three-part object summary paths),
+    /// so the caller can reserve <see cref="TableLookup.BytesFor(int, int, int)"/> up front before taking any gate or lease.</summary>
+    public static HashSet<string> TouchedSqlDatabases(LanguageLookupArgs args)
+    {
+        var touched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (args.Requests is null) return touched;
+        foreach (var request in args.Requests)
+            if (request is { Mode: not "jump", Path.Count: >= 3 } && !string.IsNullOrEmpty(request.Path[0]))
+                touched.Add(request.Path[0]);
+        return touched;
+    }
+
+    /// <summary>BigQuery <c>(project, dataset)</c> units whose lookup arrays <paramref name="args"/> may touch (exact two-part
+    /// object lookups and three-part object/column lookups), for up-front <see cref="TableLookup.BytesFor(int, int, int)"/> reservation.</summary>
+    public static HashSet<(string Project, string Dataset)> TouchedBigQueryDatasets(LanguageLookupArgs args)
+    {
+        var touched = new HashSet<(string Project, string Dataset)>();
+        if (args.Requests is null) return touched;
+        foreach (var request in args.Requests)
+        {
+            if (request is null || request.Mode == "jump") continue;
+            if ((request.Path.Count == 2 && request.Exact == true) || request.Path.Count >= 3)
+                touched.Add((request.Path[0], request.Path[1]));
+        }
+        return touched;
+    }
+
     /// <summary>Answers every request from one snapshot of a BigQuery connection's index.</summary>
     public static LanguageLookupResult Answer(BigQueryLookup lookup, LanguageLookupArgs args)
     {

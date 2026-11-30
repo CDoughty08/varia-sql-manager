@@ -166,22 +166,31 @@ internal sealed partial class BigQueryService
                     if (await cursor.DatasetAsync() is { } dataset && (next is null || string.CompareOrdinal(dataset, next) < 0)) next = dataset;
                 if (next is null) break;
                 // Only the objects the build still needs are kept (not a sharded group's older shards, nor objects with reused details),
-                // under the dataset's character budget.
-                var rows = new BigQueryBulkDataset(next);
-                await columns.TakeAsync(next, row =>
+                // under the dataset's character budget and the build allowance (K22).
+                var rows = new BigQueryBulkDataset(next, budget.TryChargeMemory, budget.ReleaseMemory);
+                try
                 {
-                    if (BulkCursor.Cell(row, 1) is { } table && wanted(next, table) && BulkCursor.Cell(row, 5) is { } path && BulkCursor.Cell(row, 6) is { } type)
-                        rows.Add(table, BulkCursor.Cell(row, 2), new(path, type, BulkCursor.Cell(row, 7),
-                            long.TryParse(BulkCursor.Cell(row, 3), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var ordinal) ? ordinal : long.MaxValue,
-                            // tables.get's REPEATED mode is nullable to pass 2 (Mode != REQUIRED), while COLUMNS says an array is never NULL.
-                            BulkCursor.Cell(row, 4) != "NO" || type.StartsWith("ARRAY<", StringComparison.OrdinalIgnoreCase)));
-                });
-                if (views is not null) await views.TakeAsync(next, row => { if (BulkCursor.Cell(row, 1) is { } name && wanted(next, name) && BulkCursor.Cell(row, 2) is { } text) rows.AddText(rows.Views, name, text); });
-                if (routines is not null) await routines.TakeAsync(next, row => { if (BulkCursor.Cell(row, 1) is { } name && wanted(next, name) && BulkCursor.Cell(row, 2) is { } text) rows.AddText(rows.Routines, name, text); });
+                    await columns.TakeAsync(next, row =>
+                    {
+                        if (BulkCursor.Cell(row, 1) is { } table && wanted(next, table) && BulkCursor.Cell(row, 5) is { } path && BulkCursor.Cell(row, 6) is { } type)
+                            rows.Add(table, BulkCursor.Cell(row, 2), new(path, type, BulkCursor.Cell(row, 7),
+                                long.TryParse(BulkCursor.Cell(row, 3), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var ordinal) ? ordinal : long.MaxValue,
+                                // tables.get's REPEATED mode is nullable to pass 2 (Mode != REQUIRED), while COLUMNS says an array is never NULL.
+                                BulkCursor.Cell(row, 4) != "NO" || type.StartsWith("ARRAY<", StringComparison.OrdinalIgnoreCase)));
+                    });
+                    if (views is not null) await views.TakeAsync(next, row => { if (BulkCursor.Cell(row, 1) is { } name && wanted(next, name) && BulkCursor.Cell(row, 2) is { } text) rows.AddText(rows.Views, name, text); });
+                    if (routines is not null) await routines.TakeAsync(next, row => { if (BulkCursor.Cell(row, 1) is { } name && wanted(next, name) && BulkCursor.Cell(row, 2) is { } text) rows.AddText(rows.Routines, name, text); });
+                }
+                catch
+                {
+                    rows.Dispose();
+                    throw;
+                }
                 // The time limit is BigQuery's: it stops while the build files the dataset's rows (and reads what they lack).
                 waited.Stop();
                 deadline.CancelAfter(Timeout.InfiniteTimeSpan);
-                yield return rows;
+                try { yield return rows; }
+                finally { rows.Dispose(); }
                 waited.Start();
                 var left = BulkLimit - waited.Elapsed;
                 if (left <= TimeSpan.Zero) deadline.Cancel();
