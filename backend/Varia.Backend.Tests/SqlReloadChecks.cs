@@ -102,18 +102,18 @@ internal static class SqlReloadChecks
     {
         SqlListingRow[] rows = [new(30, 10, At.Ticks, -4, 2), new(10, 0, At.Ticks, 99, 0), new(5, 10, Later.Ticks, 1, -1)];
         var bytes = SqlListing.ToBytes(rows)!;
-        var back = SqlListing.From(bytes, 3);
-        check(back is { Count: 3 } && rows.All(row => back[row.Id] == row), "a listing round-trips, each row with its entry");
+        var back = SqlListing.View(bytes, 3);
+        check(back is { Count: 3 } view && rows.All(row => view.TryGetValue(row.Id, out var got) && got == row), "a listing round-trips as a zero-copy sorted view, each row with its entry");
         var duplicate = SqlListing.ToBytes([.. rows, rows[0]])!;
         var version = (byte[])bytes.Clone();
         version[0] = 9;
-        check(SqlListing.From(bytes, 2) is null && SqlListing.From(duplicate, 3) is null && SqlListing.From(version, 3) is null && SqlListing.From(bytes.AsSpan(0, bytes.Length - 1), 3) is null
-            && SqlListing.From([], 3) is null, "a listing naming an entry past its table, repeating an id, of another version or cut short is refused");
+        check(SqlListing.View(bytes, 2) is null && SqlListing.View(duplicate, 3) is null && SqlListing.View(version, 3) is null && SqlListing.View(bytes.AsMemory(0, bytes.Length - 1), 3) is null
+            && SqlListing.View(ReadOnlyMemory<byte>.Empty, 3) is null, "a listing naming an entry past its table, repeating an id, of another version or cut short is refused");
         check(SqlListing.BytesFor(SqlListing.MostRows) <= IndexFileLimits.ExtraBytes && SqlListing.BytesFor(SqlListing.MostRows + 1) > IndexFileLimits.ExtraBytes && SqlListing.MostRows > 1_000_000,
             "a listing holds as many rows as a file's extra bytes fit (" + SqlListing.MostRows + ")");
     }
 
-    private static Dictionary<int, SqlListingRow> Saved(params SqlListingRow[] rows) => rows.ToDictionary(row => row.Id);
+    private static SqlListingView Saved(params SqlListingRow[] rows) => SqlListing.View(SqlListing.ToBytes(rows)!, int.MaxValue)!.Value;
 
     private static void Plans(Action<bool, string> check)
     {
@@ -373,9 +373,15 @@ internal static class SqlReloadChecks
     /// <summary>A read's listing by id, each row with its entry's label in place of the entry.</summary>
     private static string ListingContent(DatabaseIndex read, byte[]? listing)
     {
-        if (listing is null || SqlListing.From(listing, read.Table.Count) is not { } rows) return "none";
-        return string.Join("\n", rows.Values.OrderBy(row => row.Id).Select(row => row.Id + "|" + row.Parent + "|" + row.Modified + "|" + row.Checksum + "|"
-            + (row.Entry < 0 ? "-" : read.Table.Kind(row.Entry) + ":" + read.Table.Label(row.Entry))));
+        if (listing is null || SqlListing.View(listing, read.Table.Count) is not { } rows) return "none";
+        var lines = new List<string>(rows.Count);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            lines.Add(row.Id + "|" + row.Parent + "|" + row.Modified + "|" + row.Checksum + "|"
+                + (row.Entry < 0 ? "-" : read.Table.Kind(row.Entry) + ":" + read.Table.Label(row.Entry)));
+        }
+        return string.Join("\n", lines);
     }
 
     private static async Task Merges(Action<bool, string> check)
@@ -397,9 +403,10 @@ internal static class SqlReloadChecks
         check(!first.Counts.Matches(lost, true, true, lengths: false) && !first.Counts.Matches(shorter, true, true, lengths: true) && first.Counts.Matches(shorter, true, true, lengths: false)
             && first.Counts.Matches(lost, true, children: false, lengths: false),
             "a row the read did not see fails the post-read check; a text of another length fails it only where it sums lengths; a mode compares only what it reads");
-        check(savedListing is not null && SqlListing.From(savedListing, saved.Table.Count) is { } rows && rows.Count == start.Objects.Count
-            && rows[10].Entry >= 0 && saved.Table.Name(rows[10].Entry) == "Orders" && rows[30].Entry >= 0 && saved.Table.Name(rows[30].Entry) == "pk_orders"
-            && rows[901].Entry >= 0 && saved.Table.Kind(saved.Table.Parent(rows[901].Entry)) == "tableType",
+        check(savedListing is not null && SqlListing.View(savedListing, saved.Table.Count) is { } rows && rows.Count == start.Objects.Count
+            && rows.TryGetValue(10, out var r10) && r10.Entry >= 0 && saved.Table.Name(r10.Entry) == "Orders"
+            && rows.TryGetValue(30, out var r30) && r30.Entry >= 0 && saved.Table.Name(r30.Entry) == "pk_orders"
+            && rows.TryGetValue(901, out var r901) && r901.Entry >= 0 && saved.Table.Kind(saved.Table.Parent(r901.Entry)) == "tableType",
             "a whole read lists every sys.objects row it read, each with the entry it is in the table");
         check(new DatabaseReader("Sales", world.Limits, world.Pool) is var plain && await plain.ReadAsync(IndexFileChecks.DatabaseBatch(true, true), true, CancellationToken.None) is { } older
             && plain.Listing is null && older.Table.Count > 0 && ReleaseRead(world, older),
@@ -408,7 +415,7 @@ internal static class SqlReloadChecks
         var changed = Changed(start);
         var whole = new DatabaseReader("Sales", world.Limits, world.Pool);
         var expected = (await whole.ReadAsync(Batch(changed), true, CancellationToken.None))!;
-        var listing = SqlListing.From(savedListing!, saved.Table.Count)!;
+        var listing = SqlListing.View(savedListing!, saved.Table.Count)!.Value;
         var plan = SqlReloadPlan.Of(listing, changed.Listing());
         check(plan.Units.SetEquals([10, 12, 44, 45, 46, 80]) && plan.Reread.SetEquals([10, 5, 30, 31, 35, 12, 44, 45, 46, 80, 81]),
             "the diff reads again the altered view, the renamed, new and dropped objects, and each altered table with its children: " + string.Join(",", plan.Reread.Order()));
@@ -472,7 +479,7 @@ internal static class SqlReloadChecks
         var world = new IndexFileChecks.World();
         var first = new DatabaseReader("Sales", world.Limits, world.Pool);
         var saved = (await first.ReadAsync(Batch(start), true, CancellationToken.None))!;
-        var listing = SqlListing.From(first.Listing!, saved.Table.Count)!;
+        var listing = SqlListing.View(first.Listing!, saved.Table.Count)!.Value;
         var expected = (await new DatabaseReader("Sales", world.Limits, world.Pool).ReadAsync(Batch(changed), true, CancellationToken.None))!;
         var plan = SqlReloadPlan.Of(listing, changed.Listing());
         if (widen) plan = plan.Widen(related, listing, saved.Table, changed.Listing());
@@ -528,7 +535,7 @@ internal static class SqlReloadChecks
         var world = new IndexFileChecks.World(new ObjectIndexLimits { DefinitionChars = 2000, NamesReserveBytes = 0 });
         var reader = new DatabaseReader("Sales", world.Limits, world.Pool);
         var loaded = (await reader.ReadAsync(Batch(start), true, CancellationToken.None))!;
-        var listing = SqlListing.From(reader.Listing!, loaded.Table.Count)!;
+        var listing = SqlListing.View(reader.Listing!, loaded.Table.Count)!.Value;
         var plan = SqlReloadPlan.Of(listing, changed.Listing());
         // Room for the loaded read and what the changes add, never for a second copy of it.
         world.Budget.Limit = world.Budget.Used + Math.Max(0, mergedAlone - savedAlone) + 4096;
@@ -558,7 +565,7 @@ internal static class SqlReloadChecks
             tight.Budget.Limit = tight.Budget.Used + tight.Limits.NamesReserveBytes / 2;
             var reread = new DatabaseReader("Sales", tight.Limits, tight.Pool, adopt ? null : saved);
             if (adopt) reread.Adopt(saved.Bytes);
-            reread.Seed(saved, SqlListing.From(first.Listing!, saved.Table.Count)!, plan.Keeps);
+            reread.Seed(saved, SqlListing.View(first.Listing!, saved.Table.Count)!.Value, plan.Keeps);
             var read = await reread.ReadAsync(Batch(changed, plan.Reread), true, CancellationToken.None);
             return read is null ? "none" : Content(read);
         }
@@ -571,7 +578,7 @@ internal static class SqlReloadChecks
         var held = (await first.ReadAsync(Batch(start), true, CancellationToken.None))!;
         var failing = new DatabaseReader("Sales", again.Limits, again.Pool);
         failing.Adopt(held.Bytes - held.Credited);
-        failing.Seed(held, SqlListing.From(first.Listing!, held.Table.Count)!, plan.Keeps);
+        failing.Seed(held, SqlListing.View(first.Listing!, held.Table.Count)!.Value, plan.Keeps);
         failing.Abandon();
         again.Connection.Disown(held);
         check(again.Empty, "a re-read abandoned after taking the loaded read's charge over leaves nothing charged");

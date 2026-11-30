@@ -29,12 +29,12 @@ internal enum TextUse : byte
 /// the flags a read may still change read once, so the file is one consistent picture of it.</summary>
 internal sealed record IndexUnit(IndexUnitKind Kind, string Name, string? Dataset, ObjectTable Table, BigQueryFacts? Facts, int Modules, int Cut, int LeftOut, long Bytes,
     DateTime ReadAt, bool ChildrenLeftOut = false, bool DefinitionsLeftOut = false, bool Detailed = false, bool FailedPart = false, bool? CaseSensitive = null, bool DottedI = false,
-    ResourceKey? Resource = null)
+    ResourceKey? Resource = null, long NeededBytes = 0)
 {
     public IndexProvider Provider => IndexFileUnit.ProviderOf(Kind);
 
     public static IndexUnit Of(DatabaseIndex read, IndexUnitKind kind) => new(kind, read.Database, read.Dataset, read.Table, read.Facts, read.Modules, read.Cut, read.LeftOut, read.Bytes,
-        read.ReadAt, read.ChildrenLeftOut, read.DefinitionsLeftOut, read.Detailed, read.FailedPart, read.CaseSensitive, read.DottedI);
+        read.ReadAt, read.ChildrenLeftOut, read.DefinitionsLeftOut, read.Detailed, read.FailedPart, read.CaseSensitive, read.DottedI, NeededBytes: read.NeededBytes);
 
     public static IndexUnit Of(ResourceSet set, DateTime readAt) => new(IndexUnitKind.Resource, set.Key.Version, null, set.Table, null, set.Modules, set.Cut, set.LeftOut, set.Bytes,
         readAt, DefinitionsLeftOut: !set.Key.Definitions, Resource: set.Key);

@@ -42,7 +42,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssis.describe", "ssis.execute", "ssis.catalogSetup", "ssis.execution", "ssis.packageRuns",
         "bigquery.account", "bigquery.projects", "bigquery.connectionProjects", "bigquery.dryRun", "bigquery.properties", "bigquery.indexEstimate", "agent.profile", "agent.historyMessage", "agent.errorLogs", "agent.counterValues", "results.remoteQuery",
         "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel",
-        "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "explorer.indexStore.configure", "explorer.indexStore.clear"
+        "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit"
     ];
     /// <summary>Synthetic results for tests and benchmarks; it exists only with VARIA_BACKEND_TEST_HOOKS=1.</summary>
     public const string SynthesizeMethod = "debug.results.synthesize";
@@ -531,7 +531,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "live.subscribe" or "activity.details" => RequestLane.Live,
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,
-        "system.health" or "connections.disconnect" or "bigquery.account" or "bigquery.projects" or "bigquery.endIdleSessions" or "bigquery.cancelJobs" or "bigquery.jobs.cancel" or "query.cancel" or "query.session.close" or "query.session.state" or "results.close" or "results.rowBytes" or "results.viewClose" or "results.distinctClose" or "results.rowIds" or "results.setMemoryLimit" or "results.visibility" or "entra.cache.clear" or "explorer.indexStore.configure" or "explorer.indexStore.clear"
+        "system.health" or "connections.disconnect" or "bigquery.account" or "bigquery.projects" or "bigquery.endIdleSessions" or "bigquery.cancelJobs" or "bigquery.jobs.cancel" or "query.cancel" or "query.session.close" or "query.session.state" or "results.close" or "results.rowBytes" or "results.viewClose" or "results.distinctClose" or "results.rowIds" or "results.setMemoryLimit" or "results.visibility" or "entra.cache.clear" or "explorer.indexStore.configure" or "explorer.indexStore.clear" or "explorer.index.setMemoryLimit"
             or "live.update" or "language.status" or "language.refresh" or "language.close" => RequestLane.Control,
         SynthesizeMethod when hooks => RequestLane.Metadata,
         _ when Array.IndexOf(MethodNames, method) < 0 => RequestLane.Control,
@@ -686,6 +686,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "entra.cache.clear" => ClearEntra(Read<EntraCacheArgs>(parameters, json)),
         "explorer.indexStore.configure" => ConfigureIndexStore(Read<IndexStoreConfigureArgs>(parameters, json)),
         "explorer.indexStore.clear" => await ClearIndexStoreAsync(Read<IndexStoreClearArgs>(parameters, json)),
+        "explorer.index.setMemoryLimit" => SetIndexMemoryLimit(Read<IndexMemoryLimitArgs>(parameters, json)),
         "ssis.describe" => await ssis.DescribeAsync(Read<SsisDescribeArgs>(parameters, json), Token(context)),
         "ssis.execute" => await ssisActions.ExecuteAsync(Read<SsisExecuteArgs>(parameters, json), Token(context)),
         "ssis.catalogSetup" => await ssis.CatalogSetupAsync(Read<SsisCatalogSetupArgs>(parameters, json), Token(context)),
@@ -978,6 +979,18 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         var status = search.Store.Configure(args);
         ReportIndexMemory(wait: false);
         return status;
+    }
+
+    /// <summary>explorer.index.setMemoryLimit (main only): Tools › Options' index memory limit in MiB, applied at once
+    /// as each backend becomes ready and whenever the setting changes. The Memory panel's figure follows by an
+    /// explorer.index.memory event.</summary>
+    private IndexMemoryLimitResult SetIndexMemoryLimit(IndexMemoryLimitArgs args)
+    {
+        if (args.LimitMiB is not { } mib || mib < ObjectIndexLimits.MinMemoryMiB || mib > ObjectIndexLimits.MaxMemoryMiB)
+            throw new RequestException("INVALID_PARAMS", $"The index memory limit must be {ObjectIndexLimits.MinMemoryMiB} to {ObjectIndexLimits.MaxMemoryMiB} MiB.");
+        search.SetMemoryLimit(mib);
+        ReportIndexMemory(wait: false);
+        return new IndexMemoryLimitResult(search.Budget.Limit);
     }
 
     /// <summary>explorer.indexStore.clear (Clear Saved Search Indexes): every file of the saved index is deleted; the indexes

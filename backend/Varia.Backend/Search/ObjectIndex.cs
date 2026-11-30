@@ -176,6 +176,22 @@ internal sealed class DatabaseIndex(string database, ObjectTable table, long byt
     /// <summary>The cell of the read this one was built on (a BigQuery pass 2 on its pass 1, a merge on the held copy): read when
     /// the store writes this read's save, so it sees the version its base was saved as by then. Null: <see cref="BuiltOnVersion"/>.</summary>
     public SavedVersion? BuiltOn { get; set; }
+    /// <summary>Room (in bytes) this unit needed when it came out cut (definitions left out, children left out, or details left
+    /// out); 0 when read whole. Kept in the sealed header so due marks wait until free room grows past it.</summary>
+    public long NeededBytes { get; set; }
+    /// <summary>BigQuery pass 1 whose pass 2 is scheduled in the same build: held in memory without an immediate single-unit save,
+    /// tracked in the bounded pendingPass2 window and flushed in batches if needed.</summary>
+    public bool PendingPass2 { get; set; }
+    /// <summary>True when this BigQuery read is a pass-1 read whose pass 2 is scheduled in the same build (D14 metric).</summary>
+    internal bool IsPass1 { get; set; }
+    /// <summary>The total memory this unit holds for build-queue/pendingPass2 accounting (its structural charge plus any new pool
+    /// bytes charged during its build, or <see cref="Bytes"/> when loaded/estimated).</summary>
+    internal long QueueBytes { get; set; }
+    private Action? readAloneRelease;
+    /// <summary>When this read was built in the service-wide read-alone slot, releases that slot once its save completes (or once
+    /// put when there is no save to wait for). Claimed at most once via <see cref="TakeReadAloneRelease"/>.</summary>
+    internal Action? ReadAloneRelease { get => Volatile.Read(ref readAloneRelease); set => Volatile.Write(ref readAloneRelease, value); }
+    internal Action? TakeReadAloneRelease() => Interlocked.Exchange(ref readAloneRelease, null);
 
     /// <summary>What its lookup arrays (<see cref="TableLookup"/>) hold of the budget: 0 until the first lookup builds them.</summary>
     public long LookupBytes { get { lock (gate) return lookupBytes; } }
@@ -270,12 +286,60 @@ internal static class IndexMemory
     public static long StringBytes(int length) => (22L + 2L * length + 7) & ~7L;
 }
 
+/// <summary>
+/// The index memory shares for a given limit (docs/index-tiering-plan.md, What the limit covers &amp; D4).
+/// At the 512 MiB minimum (and default): 128 MiB build allowance (16 MiB held back for pending details, 112 MiB net, 56 MiB
+/// write-queue cap), 32 MiB interactive reserve, 16 MiB cold-scan scratch, and names cap up to 256 MiB.
+/// At 1 GiB: 256 MiB build allowance (240 MiB net, 120 MiB write-queue cap), 32 MiB reserve, 16 MiB scratch, names cap up to 512 MiB.
+/// </summary>
+internal readonly record struct IndexShares(long Limit, long BuildAllowance, long InteractiveReserve, long ColdScanScratch, long PendingDetailsHoldBack)
+{
+    public const long MaxBuildAllowance = 256L << 20;
+    public const long MaxInteractiveReserve = 32L << 20;
+    public const long MaxColdScanScratch = 16L << 20;
+    public const long MaxPendingDetailsHoldBack = 16L << 20;
+    /// <summary>Encoding scratch a read-alone unit reserves in the write queue when it starts (4 MiB at normal limits).</summary>
+    public const long MaxEncodingScratch = 4L << 20;
+
+    public static IndexShares For(long limit)
+    {
+        limit = Math.Max(0, limit);
+        var allowance = Math.Min(limit / 4, MaxBuildAllowance);
+        var reserve = Math.Min(MaxInteractiveReserve, limit / 8);
+        var scratch = Math.Min(MaxColdScanScratch, limit / 16);
+        var pendingDetails = Math.Min(MaxPendingDetailsHoldBack, allowance / 8);
+        return new(limit, allowance, reserve, scratch, pendingDetails);
+    }
+
+    /// <summary>Build allowance left after holding back pending details up front (112 MiB at 512 MiB; 240 MiB at 1 GiB).</summary>
+    public long NetBuildAllowance => Math.Max(0, BuildAllowance - PendingDetailsHoldBack);
+
+    /// <summary>Cap on queued writes and pendingPass2 together: half the net allowance (56 MiB at 512 MiB; 120 MiB at 1 GiB).</summary>
+    public long WriteQueueCap => NetBuildAllowance / 2;
+
+    /// <summary>Held back for interactive loads and cold scans: builds, background loads and queued writes never use it.</summary>
+    public long HeldBack => InteractiveReserve + ColdScanScratch;
+
+    /// <summary>Encoding scratch reserved in the write queue when a read-alone unit starts.</summary>
+    public long EncodingScratch => Math.Min(MaxEncodingScratch, WriteQueueCap / 4);
+
+    /// <summary>Names cap: min(limit / 2, limit - buildAllowance - interactiveReserve - coldScanScratch - stubs - forced).</summary>
+    public long NamesCap(long stubsBytes, long forcedBytes) =>
+        Math.Max(0, Math.Min(Limit / 2, Limit - BuildAllowance - InteractiveReserve - ColdScanScratch - Math.Max(0, stubsBytes) - Math.Max(0, forcedBytes)));
+
+    /// <summary>Read-alone ceiling: min(limit / 2, limit - reserve - scratch - pendingDetailsHoldBack - stubs - forced - unevictable - buildsInFlight - queuedWrites).</summary>
+    public long ReadAloneBound(long stubsBytes, long forcedBytes, long unevictableBytes, long buildsInFlightBytes, long queuedWritesBytes) =>
+        Math.Max(0, Math.Min(Limit / 2, Limit - InteractiveReserve - ColdScanScratch - PendingDetailsHoldBack
+            - Math.Max(0, stubsBytes) - Math.Max(0, forcedBytes) - Math.Max(0, unevictableBytes)
+            - Math.Max(0, buildsInFlightBytes) - Math.Max(0, queuedWritesBytes)));
+}
+
 /// <summary>Bounds on the index and its searches (objectSearchLimits in src/shared/explorer/search.ts).</summary>
 internal sealed class ObjectIndexLimits
 {
     /// <summary>The memory limit in MiB as Options sets it (objectExplorer.search.memoryLimitMiB): its default and bounds.</summary>
     public const int DefaultMemoryMiB = 512;
-    public const int MinMemoryMiB = 64;
+    public const int MinMemoryMiB = 512;
     public const int MaxMemoryMiB = 16_384;
     /// <summary>The names' reserve is one part in this many of the limit.</summary>
     public const int NamesReserveShare = 4;
@@ -284,6 +348,8 @@ internal sealed class ObjectIndexLimits
     /// read again without its children (CHILDREN_LEFT_OUT), and one that still would is skipped as TOO_LARGE. A build may
     /// change it (<see cref="ObjectSearchService.SetMemoryLimit"/>).</summary>
     public long MemoryBytes { get; set; } = DefaultMemoryMiB * 1024L * 1024;
+    /// <summary>The shares table for the current <see cref="MemoryBytes"/>.</summary>
+    public IndexShares Shares => IndexShares.For(MemoryBytes);
     /// <summary>The part of <see cref="MemoryBytes"/> definitions leave to names: a definition is left out (counted as cut) once
     /// less than this is free.</summary>
     public long NamesReserveBytes { get; set; } = DefaultMemoryMiB * 1024L * 1024 / NamesReserveShare;
@@ -446,27 +512,39 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
     /// <summary>Holds Agent's objects in place of those held before, as <see cref="PutServer"/>.</summary>
     public void PutAgent(DatabaseIndex value)
     {
+        Action? release = null;
         lock (gate)
         {
             Unlisted(value);
-            if (Disposed) { Drop(value, value.Bytes - value.Credited); return; }
-            Settle(agent, value);
-            agent = value;
-            Sink?.Held(IndexUnitKind.Agent, value);
+            if (Disposed) { Drop(value, value.Bytes - value.Credited); release = value.TakeReadAloneRelease(); }
+            else
+            {
+                Settle(agent, value);
+                agent = value;
+                if (Sink is { } sink) sink.Held(IndexUnitKind.Agent, value);
+                else release = value.TakeReadAloneRelease();
+            }
         }
+        release?.Invoke();
     }
 
     /// <summary>Holds the server's objects in place of those held before, whose share goes back (or over to the new read).</summary>
     public void PutServer(DatabaseIndex value)
     {
+        Action? release = null;
         lock (gate)
         {
             Unlisted(value);
-            if (Disposed) { Drop(value, value.Bytes - value.Credited); return; }
-            Settle(server, value);
-            server = value;
-            Sink?.Held(IndexUnitKind.Server, value);
+            if (Disposed) { Drop(value, value.Bytes - value.Credited); release = value.TakeReadAloneRelease(); }
+            else
+            {
+                Settle(server, value);
+                server = value;
+                if (Sink is { } sink) sink.Held(IndexUnitKind.Server, value);
+                else release = value.TakeReadAloneRelease();
+            }
         }
+        release?.Invoke();
     }
 
     /// <summary>Gives back <paramref name="old"/>'s share, less what <paramref name="value"/>'s read took from it. When the read's
@@ -587,19 +665,32 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
     }
 
     /// <summary>Releases a freshly built read that was never placed in the index (e.g. superseded build), returning only the net bytes it took.</summary>
-    public void Abandon(DatabaseIndex value) => Drop(value, value.Bytes - value.Credited);
+    public void Abandon(DatabaseIndex value)
+    {
+        Drop(value, value.Bytes - value.Credited);
+        value.TakeReadAloneRelease()?.Invoke();
+    }
 
     public void Put(DatabaseIndex value)
     {
+        Action? release = null;
         lock (gate)
         {
             Unlisted(value);
-            if (Disposed) { Drop(value, value.Bytes - value.Credited); return; }
-            databases.Remove(value.Key, out var old);
-            Settle(old, value);
-            databases[value.Key] = value;
-            Sink?.Held(value);
+            if (Disposed) { Drop(value, value.Bytes - value.Credited); release = value.TakeReadAloneRelease(); }
+            else
+            {
+                databases.Remove(value.Key, out var old);
+                Settle(old, value);
+                databases[value.Key] = value;
+                if (!value.PendingPass2)
+                {
+                    if (Sink is { } sink) sink.Held(value);
+                    else release = value.TakeReadAloneRelease();
+                }
+            }
         }
+        release?.Invoke();
     }
 
     /// <summary>Drops the reads <paramref name="keep"/> refuses. <paramref name="gone"/> when the source no longer has them (a
@@ -1096,5 +1187,7 @@ internal static class IndexSearch
 internal sealed class SavedVersion
 {
     private int value = -1;
+    private volatile bool pass1Saved;
     public int Value { get => Volatile.Read(ref value); set => Volatile.Write(ref this.value, value); }
+    public bool Pass1Saved { get => pass1Saved; set => pass1Saved = value; }
 }

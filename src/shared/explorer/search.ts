@@ -26,9 +26,9 @@ export const objectSearchLimits = {
   /** The longest part of one definition the index keeps, in characters. */
   definitionChars: 1_000_000,
   /** The memory every connection's index holds together, in MiB, as Options sets it (objectExplorer.search.memoryLimitMiB) and
-   *  explorer.index carries it (records, names and definitions, each charged once): a database that would pass it is kept
+   *  explorer.index.setMemoryLimit carries it (records, names and definitions, each charged once): a database that would pass it is kept
    *  without its children (CHILDREN_LEFT_OUT), or skipped as TOO_LARGE. */
-  memoryMiB: { default: 512, min: 64, max: 16_384 },
+  memoryMiB: { default: 512, min: 512, max: 16_384 },
   /** The default limit, in bytes. */
   memoryBytes: 512 * 1024 * 1024,
   /** The part of the limit definitions leave to names, one part in `namesReserveShare`: a definition is left out once less

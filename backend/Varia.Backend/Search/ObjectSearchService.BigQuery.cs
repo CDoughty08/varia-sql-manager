@@ -21,6 +21,132 @@ internal sealed partial class ObjectSearchService
     public static readonly string[] BigQueryKinds = ["bqDataset", "bqTable", "bqView", "bqMaterializedView", "bqExternalTable", "bqRoutine", "bqModel", "bqColumn", .. SearchQuery.Variants];
 
     private const int MaxRecentProjects = 64;
+    /// <summary>Maximum number of BigQuery pass-1 datasets kept in <c>pendingPass2</c> before flushing the oldest batch of up to 100 (D14).</summary>
+    internal const int MaxPendingPass2 = 100;
+    private readonly object pendingPass2Gate = new();
+    private readonly LinkedList<PendingPass2Entry> pendingPass2Order = new();
+    private readonly Dictionary<(State State, string Key), LinkedListNode<PendingPass2Entry>> pendingPass2Map = [];
+
+    private sealed record PendingPass2Entry(State State, IndexStoreScope Scope, string Key, DatabaseIndex Read, long Bytes);
+
+    /// <summary>How many BigQuery datasets had both a pass-1 save and a pass-2 save committed to the store (D14 metric).</summary>
+    internal long DatasetsWrittenTwice => Store.DatasetsWrittenTwice;
+    /// <summary>Number of BigQuery pass-1 datasets currently awaiting pass 2 without a save yet.</summary>
+    internal int PendingPass2Count { get { lock (pendingPass2Gate) return pendingPass2Map.Count; } }
+
+    /// <summary>Tracks a pass-1 BigQuery dataset in the bounded <c>pendingPass2</c> window (at most <see cref="MaxPendingPass2"/>
+    /// datasets and inside the write-queue cap), flushing oldest batches of up to 100 via <see cref="IndexStore.SaveBatch"/>.</summary>
+    private void TrackPendingPass2(State state, IndexStoreScope scope, DatabaseIndex read, long bytes)
+    {
+        bytes = Math.Max(0, bytes);
+        List<(IndexStoreScope Scope, List<DatabaseIndex> Reads, long Bytes)>? flushes = null;
+        lock (pendingPass2Gate)
+        {
+            var mapKey = (state, read.Key);
+            if (pendingPass2Map.Remove(mapKey, out var existing))
+            {
+                pendingPass2Order.Remove(existing);
+                coordinator.RemovePendingPass2(existing.Value.Bytes);
+            }
+            var node = pendingPass2Order.AddLast(new PendingPass2Entry(state, scope, read.Key, read, bytes));
+            pendingPass2Map[mapKey] = node;
+            coordinator.AddPendingPass2(bytes);
+            var cap = Limits.Shares.WriteQueueCap;
+            while (pendingPass2Order.Count > MaxPendingPass2 || (cap > 0 && pendingPass2Order.Count > 0 && Store.QueuedWriteBytes + coordinator.PendingPass2Bytes >= cap))
+            {
+                var take = Math.Min(MaxPendingPass2, pendingPass2Order.Count);
+                var batch = DequeuePendingPass2Locked(take, filter: null);
+                if (batch is null) break;
+                (flushes ??= []).Add(batch.Value);
+            }
+        }
+        DispatchPendingPass2Flushes(flushes);
+    }
+
+    /// <summary>Removes a dataset from <c>pendingPass2</c> (when pass 2 replaces it or it is dropped).</summary>
+    private void RemovePendingPass2(State state, string key, bool savedByPass2)
+    {
+        _ = savedByPass2;
+        long removedBytes = 0;
+        lock (pendingPass2Gate)
+        {
+            var mapKey = (state, key);
+            if (pendingPass2Map.Remove(mapKey, out var node))
+            {
+                pendingPass2Order.Remove(node);
+                removedBytes = node.Value.Bytes;
+            }
+        }
+        if (removedBytes > 0) coordinator.RemovePendingPass2(removedBytes);
+    }
+
+    /// <summary>Flushes up to <see cref="MaxPendingPass2"/> oldest <c>pendingPass2</c> datasets before any build unit waits at
+    /// the write-queue cap (D14). Returns true when at least one dataset was flushed.</summary>
+    private Task<bool> FlushPendingPass2Async(CancellationToken _)
+    {
+        (IndexStoreScope Scope, List<DatabaseIndex> Reads, long Bytes)? batch;
+        lock (pendingPass2Gate) batch = DequeuePendingPass2Locked(MaxPendingPass2, filter: null);
+        if (batch is null) return Task.FromResult(false);
+        coordinator.RemovePendingPass2(batch.Value.Bytes);
+        Store.SaveBatch(batch.Value.Scope, batch.Value.Reads);
+        return Task.FromResult(true);
+    }
+
+    /// <summary>Flushes all remaining <c>pendingPass2</c> datasets for <paramref name="state"/> in batches of up to 100 (called
+    /// when a build stops, ends, or its connection closes).</summary>
+    private void FlushPendingPass2For(State state, bool clearFlushed = false)
+    {
+        List<(IndexStoreScope Scope, List<DatabaseIndex> Reads, long Bytes)>? flushes = null;
+        lock (pendingPass2Gate)
+        {
+            while (true)
+            {
+                var batch = DequeuePendingPass2Locked(MaxPendingPass2, state);
+                if (batch is null) break;
+                (flushes ??= []).Add(batch.Value);
+            }
+            _ = clearFlushed;
+        }
+        DispatchPendingPass2Flushes(flushes);
+    }
+
+    private (IndexStoreScope Scope, List<DatabaseIndex> Reads, long Bytes)? DequeuePendingPass2Locked(int maxCount, State? filter)
+    {
+        LinkedListNode<PendingPass2Entry>? first = null;
+        for (var cur = pendingPass2Order.First; cur is not null; cur = cur.Next)
+            if (filter is null || ReferenceEquals(cur.Value.State, filter)) { first = cur; break; }
+        if (first is null) return null;
+        var scope = first.Value.Scope;
+        var reads = new List<DatabaseIndex>(Math.Min(maxCount, pendingPass2Order.Count));
+        long totalBytes = 0;
+        var node = first;
+        while (node is not null && reads.Count < maxCount)
+        {
+            var next = node.Next;
+            var entry = node.Value;
+            if ((filter is null || ReferenceEquals(entry.State, filter)) && ReferenceEquals(entry.Scope, scope))
+            {
+                pendingPass2Order.Remove(node);
+                pendingPass2Map.Remove((entry.State, entry.Key));
+                entry.Read.PendingPass2 = false;
+                reads.Add(entry.Read);
+                totalBytes += entry.Bytes;
+            }
+            node = next;
+        }
+        return reads.Count > 0 ? (scope, reads, totalBytes) : null;
+    }
+
+    private void DispatchPendingPass2Flushes(List<(IndexStoreScope Scope, List<DatabaseIndex> Reads, long Bytes)>? flushes)
+    {
+        if (flushes is null) return;
+        foreach (var (scope, reads, bytes) in flushes)
+        {
+            coordinator.RemovePendingPass2(bytes);
+            Store.SaveBatch(scope, reads);
+        }
+    }
+
     /// <summary>Negative cache TTL for 404/403 JIT hydration misses (test seam).</summary>
     internal TimeSpan HydrateNegativeTtl { get; set; } = TimeSpan.FromMinutes(2);
     /// <summary>Max free JIT REST calls per minute per connection (test seam).</summary>
@@ -500,9 +626,16 @@ internal sealed partial class ObjectSearchService
             var admission = new BigQueryDetailAdmission(BigQueryIndexLimits.DetailObjects);
             // One dataset's pass 2 details: the bulk path's rows where they cover an object, free tables.get and routines.get for the rest.
             async Task<ObjectIndexSkip?> DetailAsync((string Project, string Dataset) target, (List<BigQueryEntry> Listed, int[] Read, bool Cut) value,
-                BigQueryBulkDataset? rows, Func<int> tickDone, int wanted, CancellationToken loop, Action? onDetailFailure = null)
+                BigQueryBulkDataset? rows, Func<int> tickDone, int wanted, CancellationToken loop, Action? onDetailFailure = null, bool readAlone = false)
             {
                 var (project, dataset) = target;
+                var existingForCredit = state.Index.Get(project + "\u0001" + dataset);
+                // Wait only between units BEFORE opening any BigQuery pages or detail calls (D4).
+                using var lease = readAlone
+                    ? await coordinator.EnterReadAloneAsync(existingForCredit?.Bytes ?? 0, loop)
+                    : await coordinator.EnterNormalAsync(existingForCredit?.Bytes ?? 0, loop);
+                using var readStop = CancellationTokenSource.CreateLinkedTokenSource(loop, lease.OutgrownToken);
+                var readToken = readStop.Token;
                 // The read pass 1 held is of this same listing: each object keeps what that read holds of it, whole or carried,
                 // until its own read below replaces it. One whose read fails so keeps the columns it had (still marked carried,
                 // so the next build reads it again) instead of giving them back and needing room above the floor to return.
@@ -525,7 +658,7 @@ internal sealed partial class ObjectSearchService
                 // A fixed set of workers per dataset takes the objects in turn, so a dataset of 100,000 tables parks at most
                 // Details tasks, not one per object; datasets are admitted by how many objects they read, so the details read but
                 // not yet held (outside the budget) stay bounded however many datasets pass 2 runs at once.
-                using var admitted = calls.Count > 0 ? await admission.EnterAsync(calls.Count, loop) : null;
+                using var admitted = calls.Count > 0 ? await admission.EnterAsync(calls.Count, readToken) : null;
                 var taken = -1;
                 var workers = Enumerable.Range(0, Math.Min(BigQueryIndexLimits.Details, calls.Count)).Select(_ => Task.Run(async () =>
                 {
@@ -533,15 +666,15 @@ internal sealed partial class ObjectSearchService
                     {
                         var index = calls[next];
                         var item = entries[index];
-                        await slots.WaitAsync(loop);
+                        await slots.WaitAsync(readToken);
                         try
                         {
                             var detail = item.Kind == "bqRoutine"
-                                ? BigQueryEntries.FromRoutine(await source.RoutineAsync(args.ConnectionId, project, dataset, item.Name, loop))
-                                : BigQueryEntries.FromTable(await source.TableAsync(args.ConnectionId, project, dataset, item.Name, loop));
+                                ? BigQueryEntries.FromRoutine(await source.RoutineAsync(args.ConnectionId, project, dataset, item.Name, readToken))
+                                : BigQueryEntries.FromTable(await source.TableAsync(args.ConnectionId, project, dataset, item.Name, readToken));
                             entries[index] = item with { Detail = detail };
                         }
-                        catch (Exception error) when (!loop.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
+                        catch (Exception error) when (!readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
                         {
                             // An object dropped since the listing keeps its name alone; any other failure is counted for the dataset's skip.
                             var skip = SkipOf(error, project, dataset, item.Kind == "bqRoutine" ? "bigquery.routines.get" : "bigquery.tables.get");
@@ -554,9 +687,9 @@ internal sealed partial class ObjectSearchService
                                 Interlocked.CompareExchange(ref failed, skip, null);
                             }
                         }
-                        catch (Exception error) when (loop.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
+                        catch (Exception error) when (readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
                         {
-                            throw new OperationCanceledException(loop);
+                            throw new OperationCanceledException(readToken);
                         }
                         finally
                         {
@@ -564,11 +697,12 @@ internal sealed partial class ObjectSearchService
                             Report(tickDone(), wanted, "details", false);
                         }
                     }
-                }, loop)).ToArray();
-                await Task.WhenAll(workers);
+                }, readToken)).ToArray();
+                try { await Task.WhenAll(workers); }
+                catch (OperationCanceledException) when (lease.Outgrown && !loop.IsCancellationRequested) { throw new BuildOutgrownException(); }
                 loop.ThrowIfCancellationRequested();
                 var held = Hold(state, source2, project, dataset, entries, definitions, Discovered(project), loop, new(value.Cut, 0, Volatile.Read(ref failures), seen.GetValueOrDefault(target),
-                    storeSeen.GetValueOrDefault(target, long.MaxValue), BigQueryEntries.ListingDigest(value.Listed, value.Cut)), details: value.Read);
+                    storeSeen.GetValueOrDefault(target, long.MaxValue), BigQueryEntries.ListingDigest(value.Listed, value.Cut)), details: value.Read, lease: lease, willPass2: false);
                 if (held is not null)
                 {
                     Skip(held);
@@ -610,19 +744,32 @@ internal sealed partial class ObjectSearchService
             }
 
             async Task ReadPass1Async((string Project, string Dataset) target, ConcurrentDictionary<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut)> pending,
-                Func<int> tickDone, Func<int> total, CancellationToken loop, Action? onTooLarge = null, Action<string>? onChildrenLeftOut = null, Action<string>? onIncomplete = null, Action<(string, string)>? onDone = null, Action<(string, string)>? onAttempted = null)
+                Func<int> tickDone, Func<int> total, CancellationToken loop, Action? onTooLarge = null, Action<string>? onChildrenLeftOut = null, Action<string>? onIncomplete = null, Action<(string, string)>? onDone = null, Action<(string, string)>? onAttempted = null, bool readAlone = false)
             {
                 var (project, dataset) = target;
+                var key = project + "\u0001" + dataset;
+                var existingForCredit = state.Index.Get(key);
+                // Wait only between units BEFORE opening any BigQuery listing page (D4).
+                using var lease = readAlone
+                    ? await coordinator.EnterReadAloneAsync(existingForCredit?.Bytes ?? 0, loop)
+                    : await coordinator.EnterNormalAsync(existingForCredit?.Bytes ?? 0, loop);
+                using var readStop = CancellationTokenSource.CreateLinkedTokenSource(loop, lease.OutgrownToken);
+                var readToken = readStop.Token;
                 var beforeObjects = CurrentStaleMark();
                 var marked = Seen(target);
                 BigQueryListing listing;
-                try { listing = await source.ObjectsAsync(args.ConnectionId, project, dataset, loop); }
-                catch (Exception error) when (!loop.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
+                try { listing = await source.ObjectsAsync(args.ConnectionId, project, dataset, readToken); }
+                catch (OperationCanceledException) when (lease.Outgrown && !loop.IsCancellationRequested)
+                {
+                    throw new BuildOutgrownException();
+                }
+                catch (Exception error) when (!readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
                 {
                     var skip = SkipOf(error, project, dataset, "bigquery.tables.list");
                     // A dataset that is gone (dropped since the listing, or by the DDL that marked it) leaves the index without a skip.
                     if (skip.Code == "NOT_FOUND")
                     {
+                        RemovePendingPass2(state, key, savedByPass2: false);
                         lock (state.Gate)
                         {
                             if (Current())
@@ -648,11 +795,11 @@ internal sealed partial class ObjectSearchService
                     Report(failedDone, Math.Max(failedDone, total()), "names", false);
                     return;
                 }
-                catch (Exception error) when (loop.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
+                catch (Exception error) when (readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
                 {
+                    if (lease.Outgrown && !loop.IsCancellationRequested) throw new BuildOutgrownException();
                     throw new OperationCanceledException(loop);
                 }
-                var key = project + "\u0001" + dataset;
                 var earlier = state.Index.Get(key);
                 // DDL from another connection of the principal marks only the store: a held read it postdates is read whole.
                 var force = (scope is not null && !missingOnly) || marked || stale.Contains(target)
@@ -706,8 +853,9 @@ internal sealed partial class ObjectSearchService
                 carried.Clear();
                 // A superseded build writes nothing more: the newer one has reset the counters and skips.
                 loop.ThrowIfCancellationRequested();
-                var held = Hold(state, source2, project, dataset, entries, definitions, Discovered(project), loop, new(listing.Cut, again.Count(read => read), 0, seen.GetValueOrDefault(target),
-                    storeSeen.GetValueOrDefault(target, long.MaxValue), digest));
+                var pendingCount = again.Count(read => read);
+                var held = Hold(state, source2, project, dataset, entries, definitions, Discovered(project), loop, new(listing.Cut, pendingCount, 0, seen.GetValueOrDefault(target),
+                    storeSeen.GetValueOrDefault(target, long.MaxValue), digest), lease: lease, willPass2: pendingCount > 0);
                 NamesHeld?.Invoke(project, dataset);
                 if (held is { Code: not ChildrenLeftOut })
                 {
@@ -886,22 +1034,48 @@ internal sealed partial class ObjectSearchService
                 Report(0, targets.Count, "names", true);
                 var listedDone = 0;
                 var scopedPassIncomplete = 0;
+                var deferredPass1 = new ConcurrentQueue<(string Project, string Dataset)>();
                 await Parallel.ForEachAsync(targets, new ParallelOptions { MaxDegreeOfParallelism = BigQueryIndexLimits.Datasets, CancellationToken = stop },
-                    (target, loop) => new ValueTask(ReadPass1Async(target, pending, () => Interlocked.Increment(ref listedDone), () => targets.Count, loop,
-                        onIncomplete: _ => Interlocked.Exchange(ref scopedPassIncomplete, 1))));
+                    async (target, loop) =>
+                    {
+                        try
+                        {
+                            await ReadPass1Async(target, pending, () => Interlocked.Increment(ref listedDone), () => targets.Count, loop,
+                                onIncomplete: _ => Interlocked.Exchange(ref scopedPassIncomplete, 1));
+                        }
+                        catch (BuildOutgrownException) when (!loop.IsCancellationRequested) { deferredPass1.Enqueue(target); }
+                    });
+                foreach (var target in deferredPass1)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    await ReadPass1Async(target, pending, () => Interlocked.Increment(ref listedDone), () => targets.Count, stop,
+                        onIncomplete: _ => Interlocked.Exchange(ref scopedPassIncomplete, 1), readAlone: true);
+                }
                 Report(listedDone, targets.Count, "names", true);
                 lock (state.Gate) if (Current()) state.Phase = "details";
                 var wanted = pending.Sum(pair => pair.Value.Read.Length);
                 var detailsDone = 0;
                 Report(0, wanted, "details", true);
+                var deferredPass2 = new ConcurrentQueue<KeyValuePair<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut)>>();
                 await Parallel.ForEachAsync(pending.OrderBy(pair => pair.Key.Item1, StringComparer.Ordinal).ThenBy(pair => pair.Key.Item2, StringComparer.Ordinal),
                     new ParallelOptions { MaxDegreeOfParallelism = BigQueryIndexLimits.Datasets, CancellationToken = stop },
                     async (pair, loop) =>
                     {
-                        var held = await DetailAsync(pair.Key, pair.Value, null, () => Interlocked.Increment(ref detailsDone), wanted, loop,
-                            onDetailFailure: () => Interlocked.Exchange(ref scopedPassIncomplete, 1));
-                        if (held is not null) Interlocked.Exchange(ref scopedPassIncomplete, 1);
+                        try
+                        {
+                            var held = await DetailAsync(pair.Key, pair.Value, null, () => Interlocked.Increment(ref detailsDone), wanted, loop,
+                                onDetailFailure: () => Interlocked.Exchange(ref scopedPassIncomplete, 1));
+                            if (held is not null) Interlocked.Exchange(ref scopedPassIncomplete, 1);
+                        }
+                        catch (BuildOutgrownException) when (!loop.IsCancellationRequested) { deferredPass2.Enqueue(pair); }
                     });
+                foreach (var pair in deferredPass2)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    var held = await DetailAsync(pair.Key, pair.Value, null, () => Interlocked.Increment(ref detailsDone), wanted, stop,
+                        onDetailFailure: () => Interlocked.Exchange(ref scopedPassIncomplete, 1), readAlone: true);
+                    if (held is not null) Interlocked.Exchange(ref scopedPassIncomplete, 1);
+                }
                 Report(detailsDone, wanted, "details", true);
                 // Whole-project scoped refresh whose dataset listing succeeded clears any Wave 2 partial-project mark (every dataset was attempted);
                 // clearing NamesOnly additionally requires full details without incomplete passes.
@@ -926,7 +1100,9 @@ internal sealed partial class ObjectSearchService
             {
                 // Full build: 3 prioritized waves.
                 var located = new ConcurrentDictionary<(string, string), string>();
-                var bulkBudget = bulk is not null ? new BigQueryBulkBudget(bulk.BudgetBytes!.Value) : null;
+                var bulkBudget = bulk is not null
+                    ? new BigQueryBulkBudget(bulk.BudgetBytes!.Value) { TryChargeMemory = coordinator.TryChargeBulk, ReleaseMemory = coordinator.ReleaseBulk }
+                    : null;
                 var bulkAsked = new HashSet<(string, string)>();
                 var bulkRead = 0;
                 var bulkFailed = 0;
@@ -947,12 +1123,38 @@ internal sealed partial class ObjectSearchService
                         {
                             await foreach (var rows in source.BulkAsync(args.ConnectionId, project, location, definitions, bulk.MaximumBytesBilled, bulkBudget,
                                 (dataset, name) => names.TryGetValue(dataset, out var set) && set.Contains(name), stop).WithCancellation(stop))
-                                if (inLocation.Remove((project, rows.Dataset)) && pending.TryRemove((project, rows.Dataset), out var value))
+                            {
+                                // K22: Charge fake/unhooked bulk datasets to build allowance while DetailAsync consumes them, and dispose in finally.
+                                long fallbackBulkCharge = 0;
+                                try
                                 {
-                                    var held = await DetailAsync((project, rows.Dataset), value, rows, tickDone, wanted, stop,
-                                        onDetailFailure: onIncomplete is null ? null : () => onIncomplete(project));
-                                    if (held is not null) onIncomplete?.Invoke(project);
+                                    if (rows.ChargedBytes == 0 && !rows.Over && rows.EstimatedBytes is > 0 and var est)
+                                    {
+                                        if (coordinator.TryChargeBulk(est)) fallbackBulkCharge = est;
+                                        else rows.Dispose();
+                                    }
+                                    if (inLocation.Remove((project, rows.Dataset)) && pending.TryRemove((project, rows.Dataset), out var value))
+                                    {
+                                        ObjectIndexSkip? held;
+                                        try
+                                        {
+                                            held = await DetailAsync((project, rows.Dataset), value, rows, tickDone, wanted, stop,
+                                                onDetailFailure: onIncomplete is null ? null : () => onIncomplete(project));
+                                        }
+                                        catch (BuildOutgrownException) when (!stop.IsCancellationRequested)
+                                        {
+                                            held = await DetailAsync((project, rows.Dataset), value, rows, tickDone, wanted, stop,
+                                                onDetailFailure: onIncomplete is null ? null : () => onIncomplete(project), readAlone: true);
+                                        }
+                                        if (held is not null) onIncomplete?.Invoke(project);
+                                    }
                                 }
+                                finally
+                                {
+                                    if (fallbackBulkCharge > 0) coordinator.ReleaseBulk(fallbackBulkCharge);
+                                    rows.Dispose();
+                                }
+                            }
                             bulkRead++;
                         }
                         catch (Exception error) when (!stop.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
@@ -1010,8 +1212,18 @@ internal sealed partial class ObjectSearchService
                 var wave1Pending = new ConcurrentDictionary<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut)>();
                 Report(0, wave1Targets.Count, "names", true);
                 var wave1ListedDone = 0;
+                var wave1DeferredPass1 = new ConcurrentQueue<(string Project, string Dataset)>();
                 await Parallel.ForEachAsync(wave1Targets, new ParallelOptions { MaxDegreeOfParallelism = BigQueryIndexLimits.Datasets, CancellationToken = stop },
-                    (target, loop) => new ValueTask(ReadPass1Async(target, wave1Pending, () => Interlocked.Increment(ref wave1ListedDone), () => wave1Targets.Count, loop)));
+                    async (target, loop) =>
+                    {
+                        try { await ReadPass1Async(target, wave1Pending, () => Interlocked.Increment(ref wave1ListedDone), () => wave1Targets.Count, loop); }
+                        catch (BuildOutgrownException) when (!loop.IsCancellationRequested) { wave1DeferredPass1.Enqueue(target); }
+                    });
+                foreach (var target in wave1DeferredPass1)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    await ReadPass1Async(target, wave1Pending, () => Interlocked.Increment(ref wave1ListedDone), () => wave1Targets.Count, stop, readAlone: true);
+                }
                 Report(wave1ListedDone, wave1Targets.Count, "names", true);
                 lock (state.Gate) if (Current()) state.Phase = "details";
                 var wave1Wanted = wave1Pending.Sum(pair => pair.Value.Read.Length);
@@ -1019,9 +1231,19 @@ internal sealed partial class ObjectSearchService
                 Report(0, wave1Wanted, "details", true);
                 if (bulk is not null)
                     await RunBulkAsync(bulk.Locations.Where(item => item.Project == billing), wave1Pending, () => Interlocked.Increment(ref wave1DetailsDone), wave1Wanted);
+                var wave1DeferredPass2 = new ConcurrentQueue<KeyValuePair<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut)>>();
                 await Parallel.ForEachAsync(wave1Pending.OrderBy(pair => pair.Key.Item1, StringComparer.Ordinal).ThenBy(pair => pair.Key.Item2, StringComparer.Ordinal),
                     new ParallelOptions { MaxDegreeOfParallelism = BigQueryIndexLimits.Datasets, CancellationToken = stop },
-                    async (pair, loop) => { await DetailAsync(pair.Key, pair.Value, null, () => Interlocked.Increment(ref wave1DetailsDone), wave1Wanted, loop); });
+                    async (pair, loop) =>
+                    {
+                        try { await DetailAsync(pair.Key, pair.Value, null, () => Interlocked.Increment(ref wave1DetailsDone), wave1Wanted, loop); }
+                        catch (BuildOutgrownException) when (!loop.IsCancellationRequested) { wave1DeferredPass2.Enqueue(pair); }
+                    });
+                foreach (var pair in wave1DeferredPass2)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    await DetailAsync(pair.Key, pair.Value, null, () => Interlocked.Increment(ref wave1DetailsDone), wave1Wanted, stop, readAlone: true);
+                }
                 Report(wave1DetailsDone, wave1Wanted, "details", true);
 
                 // Wave 2 — Starred + Discovered projects (Pass 1: Names).
@@ -1214,16 +1436,21 @@ internal sealed partial class ObjectSearchService
                             if (discovered.Count == 0) Volatile.Write(ref listingProjects, 0);
                         }
                     }, wave2StarredStop.Token);
+                    var starredDeferred = new ConcurrentQueue<(string Project, string Dataset)>();
                     var starredConsumers = Enumerable.Range(0, BigQueryIndexLimits.Datasets).Select(_ => Task.Run(async () =>
                     {
                         try
                         {
                             await foreach (var target in starredChannel.Reader.ReadAllAsync(wave2StarredStop.Token))
                             {
-                                await ReadPass1Async(target, wave3StarredPending, () => Interlocked.Increment(ref listedDone), () => Volatile.Read(ref wave2Total), wave2StarredStop.Token,
-                                    onIncomplete: project => wave2IncompleteProjects[project] = 0,
-                                    onDone: doneTarget => projectCompletedCount.AddOrUpdate(doneTarget.Item1, 1, (_, count) => count + 1),
-                                    onAttempted: attemptedTarget => projectAttemptedCount.AddOrUpdate(attemptedTarget.Item1, 1, (_, count) => count + 1));
+                                try
+                                {
+                                    await ReadPass1Async(target, wave3StarredPending, () => Interlocked.Increment(ref listedDone), () => Volatile.Read(ref wave2Total), wave2StarredStop.Token,
+                                        onIncomplete: project => wave2IncompleteProjects[project] = 0,
+                                        onDone: doneTarget => projectCompletedCount.AddOrUpdate(doneTarget.Item1, 1, (_, count) => count + 1),
+                                        onAttempted: attemptedTarget => projectAttemptedCount.AddOrUpdate(attemptedTarget.Item1, 1, (_, count) => count + 1));
+                                }
+                                catch (BuildOutgrownException) when (!wave2StarredStop.IsCancellationRequested) { starredDeferred.Enqueue(target); }
                             }
                         }
                         catch
@@ -1233,6 +1460,14 @@ internal sealed partial class ObjectSearchService
                         }
                     }, wave2StarredStop.Token)).ToArray();
                     await Task.WhenAll([starredProducer, .. starredConsumers]);
+                    foreach (var target in starredDeferred)
+                    {
+                        stop.ThrowIfCancellationRequested();
+                        await ReadPass1Async(target, wave3StarredPending, () => Interlocked.Increment(ref listedDone), () => Volatile.Read(ref wave2Total), stop,
+                            onIncomplete: project => wave2IncompleteProjects[project] = 0,
+                            onDone: doneTarget => projectCompletedCount.AddOrUpdate(doneTarget.Item1, 1, (_, count) => count + 1),
+                            onAttempted: attemptedTarget => projectAttemptedCount.AddOrUpdate(attemptedTarget.Item1, 1, (_, count) => count + 1), readAlone: true);
+                    }
                 }
 
                 // Wave 2b — Discovered projects: bounded streaming DatasetsAsync -> ReadPass1Async so early memory-limit stops halt listing too.
@@ -1317,6 +1552,7 @@ internal sealed partial class ObjectSearchService
                             Volatile.Write(ref listingProjects, 0);
                         }
                     }, wave2DiscoveredStop.Token);
+                    var discoveredDeferred = new ConcurrentQueue<(string Project, string Dataset)>();
                     var discoveredConsumers = Enumerable.Range(0, BigQueryIndexLimits.Datasets).Select(_ => Task.Run(async () =>
                     {
                         try
@@ -1343,6 +1579,7 @@ internal sealed partial class ObjectSearchService
                                         onDone: doneTarget => projectCompletedCount.AddOrUpdate(doneTarget.Item1, 1, (_, count) => count + 1),
                                         onAttempted: attemptedTarget => projectAttemptedCount.AddOrUpdate(attemptedTarget.Item1, 1, (_, count) => count + 1));
                                 }
+                                catch (BuildOutgrownException) when (!wave2DiscoveredStop.IsCancellationRequested) { discoveredDeferred.Enqueue(target); }
                                 catch (OperationCanceledException) when (isNew && wave2NewStop.IsCancellationRequested && !wave2DiscoveredStop.IsCancellationRequested)
                                 {
                                     // Its read was cut off by the stop for new datasets alone: the pass goes on.
@@ -1358,6 +1595,24 @@ internal sealed partial class ObjectSearchService
                     try
                     {
                         await Task.WhenAll([discoveredProducer, .. discoveredConsumers]);
+                        foreach (var target in discoveredDeferred)
+                        {
+                            stop.ThrowIfCancellationRequested();
+                            var isNew = state.Index.Get(target.Project + "\u0001" + target.Dataset) is null;
+                            if (isNew && Volatile.Read(ref wave2BudgetExhausted) != 0) continue;
+                            await ReadPass1Async(target, wave3DiscoveredPending, () => Interlocked.Increment(ref listedDone), () => Volatile.Read(ref wave2Total), stop,
+                                onTooLarge: () =>
+                                {
+                                    if (Interlocked.Exchange(ref wave2BudgetExhausted, 1) != 0) return;
+                                    Skip(new("", "TOO_LARGE", "Indexing stopped early for auto-discovered projects: " + BigQueryPart + ", and the rest is in use.", Project: ""));
+                                    wave2NewStop.Cancel();
+                                    NamesStopped?.Invoke();
+                                },
+                                onChildrenLeftOut: project => wave2NamesOnly[project] = 0,
+                                onIncomplete: project => wave2IncompleteProjects[project] = 0,
+                                onDone: doneTarget => projectCompletedCount.AddOrUpdate(doneTarget.Item1, 1, (_, count) => count + 1),
+                                onAttempted: attemptedTarget => projectAttemptedCount.AddOrUpdate(attemptedTarget.Item1, 1, (_, count) => count + 1), readAlone: true);
+                        }
                     }
                     catch (OperationCanceledException) when (Volatile.Read(ref wave2BudgetExhausted) == 1 && !stop.IsCancellationRequested)
                     {
@@ -1452,14 +1707,26 @@ internal sealed partial class ObjectSearchService
                             onIncomplete: project => wave2IncompleteProjects[project] = 0);
                     if (!wave3StarredPending.IsEmpty)
                     {
+                        var deferred = new ConcurrentQueue<KeyValuePair<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut)>>();
                         await Parallel.ForEachAsync(wave3StarredPending.OrderBy(pair => pair.Key.Item1, StringComparer.Ordinal).ThenBy(pair => pair.Key.Item2, StringComparer.Ordinal),
                             new ParallelOptions { MaxDegreeOfParallelism = BigQueryIndexLimits.Datasets, CancellationToken = stop },
                             async (pair, loop) =>
                             {
-                                var held = await DetailAsync(pair.Key, pair.Value, null, () => Interlocked.Increment(ref wave3DetailsDone), wave3Wanted, loop,
-                                    onDetailFailure: () => wave2IncompleteProjects[pair.Key.Item1] = 0);
-                                if (held is not null) wave2IncompleteProjects[pair.Key.Item1] = 0;
+                                try
+                                {
+                                    var held = await DetailAsync(pair.Key, pair.Value, null, () => Interlocked.Increment(ref wave3DetailsDone), wave3Wanted, loop,
+                                        onDetailFailure: () => wave2IncompleteProjects[pair.Key.Item1] = 0);
+                                    if (held is not null) wave2IncompleteProjects[pair.Key.Item1] = 0;
+                                }
+                                catch (BuildOutgrownException) when (!loop.IsCancellationRequested) { deferred.Enqueue(pair); }
                             });
+                        foreach (var pair in deferred)
+                        {
+                            stop.ThrowIfCancellationRequested();
+                            var held = await DetailAsync(pair.Key, pair.Value, null, () => Interlocked.Increment(ref wave3DetailsDone), wave3Wanted, stop,
+                                onDetailFailure: () => wave2IncompleteProjects[pair.Key.Item1] = 0, readAlone: true);
+                            if (held is not null) wave2IncompleteProjects[pair.Key.Item1] = 0;
+                        }
                     }
                     var wave3BudgetTight = Volatile.Read(ref wave2BudgetExhausted);
                     // Datasets that already hold details first, whatever is free: what they held is charged to the share of the
@@ -1470,21 +1737,34 @@ internal sealed partial class ObjectSearchService
                     var wave3HoldingKeys = wave3Holding.Select(pair => pair.Key).ToHashSet();
                     if (wave3Holding.Count > 0)
                     {
+                        var deferred = new ConcurrentQueue<KeyValuePair<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut)>>();
                         await Parallel.ForEachAsync(wave3Holding, new ParallelOptions { MaxDegreeOfParallelism = BigQueryIndexLimits.Datasets, CancellationToken = stop },
                             async (pair, loop) =>
                             {
-                                // Whatever the outcome (its skip says), the dataset holds details: its project is not one read by
-                                // name only.
-                                await DetailAsync(pair.Key, pair.Value, null, () => Interlocked.Increment(ref wave3DetailsDone), wave3Wanted, loop,
-                                    onDetailFailure: () => wave2IncompleteProjects[pair.Key.Item1] = 0);
-                                completedDiscovered[pair.Key] = 0;
+                                try
+                                {
+                                    // Whatever the outcome (its skip says), the dataset holds details: its project is not one read by
+                                    // name only.
+                                    await DetailAsync(pair.Key, pair.Value, null, () => Interlocked.Increment(ref wave3DetailsDone), wave3Wanted, loop,
+                                        onDetailFailure: () => wave2IncompleteProjects[pair.Key.Item1] = 0);
+                                    completedDiscovered[pair.Key] = 0;
+                                }
+                                catch (BuildOutgrownException) when (!loop.IsCancellationRequested) { deferred.Enqueue(pair); }
                             });
+                        foreach (var pair in deferred)
+                        {
+                            stop.ThrowIfCancellationRequested();
+                            await DetailAsync(pair.Key, pair.Value, null, () => Interlocked.Increment(ref wave3DetailsDone), wave3Wanted, stop,
+                                onDetailFailure: () => wave2IncompleteProjects[pair.Key.Item1] = 0, readAlone: true);
+                            completedDiscovered[pair.Key] = 0;
+                        }
                     }
                     var wave3Fresh = wave3DiscoveredPending.Where(pair => !wave3HoldingKeys.Contains(pair.Key)).ToList();
                     if (wave3Fresh.Count > 0 && wave3BudgetTight == 0)
                     {
                         var reserveFloor = Limits.BigQueryDiscoveredFloorBytes;
                         using var wave3DiscoveredStop = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                        var deferred = new ConcurrentQueue<KeyValuePair<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut)>>();
                         try
                         {
                             await Parallel.ForEachAsync(wave3Fresh.OrderBy(pair => pair.Key.Item1, StringComparer.Ordinal).ThenBy(pair => pair.Key.Item2, StringComparer.Ordinal),
@@ -1497,19 +1777,32 @@ internal sealed partial class ObjectSearchService
                                         if (Interlocked.Exchange(ref wave3BudgetTight, 1) == 0) wave3DiscoveredStop.Cancel();
                                         return;
                                     }
-                                    var held = await DetailAsync(pair.Key, pair.Value, null, () => Interlocked.Increment(ref wave3DetailsDone), wave3Wanted, loop,
-                                        onDetailFailure: () => wave2IncompleteProjects[pair.Key.Item1] = 0);
-                                    if (held is { Code: ChildrenLeftOut or "TOO_LARGE" })
+                                    try
                                     {
-                                        if (Interlocked.Exchange(ref wave3BudgetTight, 1) == 0) wave3DiscoveredStop.Cancel();
-                                        return;
+                                        var held = await DetailAsync(pair.Key, pair.Value, null, () => Interlocked.Increment(ref wave3DetailsDone), wave3Wanted, loop,
+                                            onDetailFailure: () => wave2IncompleteProjects[pair.Key.Item1] = 0);
+                                        if (held is { Code: ChildrenLeftOut or "TOO_LARGE" })
+                                        {
+                                            if (Interlocked.Exchange(ref wave3BudgetTight, 1) == 0) wave3DiscoveredStop.Cancel();
+                                            return;
+                                        }
+                                        completedDiscovered[pair.Key] = 0;
                                     }
-                                    completedDiscovered[pair.Key] = 0;
+                                    catch (BuildOutgrownException) when (!loop.IsCancellationRequested) { deferred.Enqueue(pair); }
                                 });
                         }
                         catch (OperationCanceledException) when (Volatile.Read(ref wave3BudgetTight) == 1 && !stop.IsCancellationRequested)
                         {
                             // Wave 3 budget early-stop: Wave 1, Wave 2 names, and already-read details stay intact.
+                        }
+                        foreach (var pair in deferred)
+                        {
+                            stop.ThrowIfCancellationRequested();
+                            if (Volatile.Read(ref wave3BudgetTight) != 0) break;
+                            var held = await DetailAsync(pair.Key, pair.Value, null, () => Interlocked.Increment(ref wave3DetailsDone), wave3Wanted, stop,
+                                onDetailFailure: () => wave2IncompleteProjects[pair.Key.Item1] = 0, readAlone: true);
+                            if (held is { Code: ChildrenLeftOut or "TOO_LARGE" }) { Volatile.Write(ref wave3BudgetTight, 1); break; }
+                            completedDiscovered[pair.Key] = 0;
                         }
                     }
                     if (wave3Wanted > 0) Report(wave3DetailsDone, wave3Wanted, "details", true);
@@ -1567,6 +1860,8 @@ internal sealed partial class ObjectSearchService
         }
         finally
         {
+            // Flush any remaining pass-1 datasets in batches of up to 100 when the build stops or ends (D14).
+            FlushPendingPass2For(state);
             watchStop.Cancel();
             await watcher;
             lock (state.Gate)
@@ -1608,22 +1903,23 @@ internal sealed partial class ObjectSearchService
     /// <param name="saved">What the dataset's file is to say beside the read (<see cref="BigQuerySync"/>), and the stale mark the
     /// dataset had when this read of it began: a mark made since means DDL the read may predate, so no file stands for it.</param>
     private ObjectIndexSkip? Hold(State state, CancellationTokenSource owner, string project, string dataset, IReadOnlyList<BigQueryEntry> entries, bool definitions, bool discovered,
-        CancellationToken token, BigQuerySaved saved, IReadOnlyList<int>? details = null)
+        CancellationToken token, BigQuerySaved saved, IReadOnlyList<int>? details = null, IndexBuildLease? lease = null, bool willPass2 = false)
     {
         // Pinned with the lookup: every read below takes its share as credit, which a listing that drops it meanwhile holds back.
         var old = state.Index.GetAndPin(project + "\u0001" + dataset);
-        try { return Hold(state, owner, project, dataset, entries, definitions, discovered, token, saved, details, old); }
+        try { return Hold(state, owner, project, dataset, entries, definitions, discovered, token, saved, details, old, lease, willPass2); }
         finally { state.Index.Unpin(old); }
     }
 
-    /// <summary><see cref="Hold(State, CancellationTokenSource, string, string, IReadOnlyList{BigQueryEntry}, bool, bool, CancellationToken, BigQuerySaved, IReadOnlyList{int}?)"/>
+    /// <summary><see cref="Hold(State, CancellationTokenSource, string, string, IReadOnlyList{BigQueryEntry}, bool, bool, CancellationToken, BigQuerySaved, IReadOnlyList{int}?, IndexBuildLease?, bool)"/>
     /// with the dataset's read it replaces, pinned (or null).</summary>
     private ObjectIndexSkip? Hold(State state, CancellationTokenSource owner, string project, string dataset, IReadOnlyList<BigQueryEntry> entries, bool definitions, bool discovered,
-        CancellationToken token, BigQuerySaved saved, IReadOnlyList<int>? details, DatabaseIndex? old)
+        CancellationToken token, BigQuerySaved saved, IReadOnlyList<int>? details, DatabaseIndex? old, IndexBuildLease? lease = null, bool willPass2 = false)
     {
         var (namesFloor, detailsFloor) = (Limits.BigQueryNamesFloorBytes, Limits.BigQueryDetailsFloor(discovered, old is { Detailed: true }));
-        var reader = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor);
+        var reader = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor, lease);
         var built = reader.Read(project, dataset, entries, true, definitions);
+        var failedNeed = reader.NeededBytes;
         var childrenLeftOut = false;
         var detailsLeftOut = 0;
         if (built is null && old is { Detailed: true })
@@ -1631,7 +1927,10 @@ internal sealed partial class ObjectSearchService
             // In pass 1 what does not fit is the names of what is new: the dataset stays as it was until there is room, rather
             // than lose its columns to list a new object.
             if (details is null)
+            {
+                if (failedNeed > 0) RecordNeed(state, project + "\u0001" + dataset, failedNeed);
                 return new(dataset, "TOO_LARGE", "The dataset's changes did not fit, so it was kept as it was read before: " + BigQueryPart + ", and the rest is in use.", Project: project);
+            }
             // What pass 1's read of this listing holds of each object, and what of that is still the object's own: details
             // carried from an object created or changed since are, only when what pass 2 read has the same shape (and is
             // then what is kept). Which object a read runs out of room at says little, since the replaced read's share is
@@ -1653,7 +1952,7 @@ internal sealed partial class ObjectSearchService
                 if (!changed) return false;
                 token.ThrowIfCancellationRequested();
                 changed = false;
-                reader = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor);
+                reader = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor, lease);
                 built = reader.Read(project, dataset, attempt, true, definitions);
                 return built is not null;
             }
@@ -1682,18 +1981,30 @@ internal sealed partial class ObjectSearchService
                 Fits();
             }
             // Not even what was held (it always fits its share, short of a fault): pass 1's read stays, its details missing.
-            if (built is null) return DetailsLeftOut(project, dataset, -1);
+            if (built is null)
+            {
+                if (failedNeed > 0) RecordNeed(state, project + "\u0001" + dataset, failedNeed);
+                return DetailsLeftOut(project, dataset, -1);
+            }
             // Only what pass 2 read counts: an object it did not read went back to an equal copy of what was held.
             detailsLeftOut = details.Count(at => !ReferenceEquals(attempt[at].Detail, entries[at].Detail));
         }
         if (built is null)
         {
-            built = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor).Read(project, dataset, entries, false, definitions);
+            reader = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor, lease);
+            built = reader.Read(project, dataset, entries, false, definitions);
             childrenLeftOut = built is not null;
+            if (built is null) failedNeed = Math.Max(failedNeed, reader.NeededBytes);
         }
         if (built is not null)
         {
+            if (childrenLeftOut || detailsLeftOut != 0)
+                built.NeededBytes = Math.Max(built.NeededBytes, failedNeed);
+            var totalQueueBytes = lease is not null ? Math.Max(built.Bytes, lease.ChargedBytes + built.Credited) : built.Bytes;
+            built.QueueBytes = totalQueueBytes;
             var superseded = token.IsCancellationRequested;
+            IndexStoreScope? pendingScope = null;
+            var putAsPendingPass2 = false;
             if (!superseded)
             {
                 lock (state.Gate)
@@ -1706,10 +2017,27 @@ internal sealed partial class ObjectSearchService
                         if (old is not null) built.BuiltOn = old.VersionCell;
                         // A read that fit only without columns has no details left to read: they would not fit either.
                         built.Sync = new BigQuerySync(saved.Cut, childrenLeftOut ? 0 : saved.Pending, saved.Failed, detailsLeftOut, saved.Listing).ToBytes();
+                        // D14 & D4: Keep pass-1 datasets in pendingPass2 when pass 2 is scheduled in the same build and the store saves,
+                        // EXCEPT a read-alone pass-1 dataset whose charge exceeds the write-queue cap (flushed alone while its slot is held).
+                        var hasPendingPass2 = willPass2 && !childrenLeftOut && built.SaveWhenHeld && Store.Saves && state.Index.Sink?.Scope is not null;
+                        built.IsPass1 = willPass2 && !childrenLeftOut;
+                        var flushReadAlonePass1 = hasPendingPass2 && lease is { ReadAlone: true } && totalQueueBytes > Limits.Shares.WriteQueueCap;
+                        if (hasPendingPass2 && !flushReadAlonePass1)
+                        {
+                            built.PendingPass2 = true;
+                            putAsPendingPass2 = true;
+                            pendingScope = state.Index.Sink!.Scope;
+                        }
+                        else if (lease is { ReadAlone: true })
+                        {
+                            built.ReadAloneRelease = lease.HandOffReadAlone();
+                        }
                         state.Index.Put(built);
                         state.HydratedOnlyDatasets.Remove((project, dataset));
                         state.ExternalHydratedProjects.Remove(project);
                         CheckedLocked(state, built.Key);
+                        if (built.NeededBytes > 0) state.RecordedNeed[built.Key] = built.NeededBytes;
+                        else state.RecordedNeed.Remove(built.Key);
                         // A loaded read it replaces has been checked.
                         if (state.Saved.Remove(built.Database + "\u0001" + built.Dataset, out var replaced))
                         {
@@ -1725,11 +2053,16 @@ internal sealed partial class ObjectSearchService
                 state.Index.Abandon(built);
                 throw new OperationCanceledException(token);
             }
+            if (putAsPendingPass2 && pendingScope is not null)
+                TrackPendingPass2(state, pendingScope, built, totalQueueBytes);
+            else if (details is not null)
+                RemovePendingPass2(state, built.Key, savedByPass2: built.SaveWhenHeld && Store.Saves);
             return childrenLeftOut
                 ? new(dataset, ChildrenLeftOut, "The dataset's columns were left out: " + BigQueryPart + ", and the rest does not hold them.", Project: project)
                 : detailsLeftOut != 0 ? DetailsLeftOut(project, dataset, detailsLeftOut)
                 : null;
         }
+        if (failedNeed > 0) RecordNeed(state, project + "\u0001" + dataset, failedNeed);
         return new(dataset, "TOO_LARGE", old is not null
             ? "The dataset's changes did not fit, so its earlier names were kept: " + BigQueryPart + ", and the rest is in use."
             : "The dataset was not indexed: " + BigQueryPart + ", and the rest is in use.", Project: project);

@@ -6,12 +6,14 @@ internal sealed record ResourceKey(string Version, int Edition, long Count, Date
 
 /// <summary>The resource database's objects for one key: the sys and INFORMATION_SCHEMA views, procedures and functions that
 /// every database of every server with that key shows. Search lists them once per connection, not once per database.</summary>
-internal sealed class ResourceSet(ResourceKey key, ObjectTable table, int modules, int cut, long bytes = 0, int leftOut = 0)
+internal sealed class ResourceSet(ResourceKey key, ObjectTable table, int modules, int cut, long bytes = 0, int leftOut = 0, long forcedBytes = 0)
 {
     public ResourceKey Key { get; } = key;
     /// <summary>The memory its records hold, charged once whatever the connections that share it; its names and definitions are
     /// the pool's.</summary>
     public long Bytes { get; } = bytes;
+    /// <summary>The forced charge this set took from the budget (its records and forced name texts).</summary>
+    public long ForcedBytes { get; } = forcedBytes > 0 ? forcedBytes : bytes;
     public ObjectTable Table { get; } = table;
     public int Modules { get; } = modules;
     public int Cut { get; } = cut;
@@ -59,6 +61,22 @@ internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = nu
 
     /// <summary>The sets read and charged to the budget, each once however many connections hold it (the Memory panel's Nerd metrics).</summary>
     public List<ResourceSet> Held { get { lock (gate) return [.. sets.Values.Select(entry => entry.Shared).OfType<ResourceSet>(), .. retired.Keys]; } }
+
+    /// <summary>Total forced bytes currently held by shared and retired resource sets.</summary>
+    public long ForcedBytes
+    {
+        get
+        {
+            lock (gate)
+            {
+                long total = 0;
+                foreach (var entry in sets.Values)
+                    if (entry.Shared is { } shared) total += shared.ForcedBytes;
+                foreach (var set in retired.Keys) total += set.ForcedBytes;
+                return total;
+            }
+        }
+    }
 
     /// <summary>Whether <paramref name="set"/> is the one its key is shared as now (not retired for a newer read).</summary>
     public bool Current(ResourceSet set)
@@ -201,8 +219,17 @@ internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = nu
         var texts = table.Texts;
         var copies = new object?[texts.Count];
         var reserve = keepFree?.Invoke() ?? 0;
+        var forcedTextBytes = 0L;
         for (var at = 0; at < copies.Length; at++)
-            if (texts[at] is { } text) copies[at] = names[at] ? pool.TryAcquire(text, force: true) : pool.TryAcquire(text, reserve);
+        {
+            if (texts[at] is not { } text) continue;
+            if (names[at])
+            {
+                copies[at] = pool.TryAcquire(text, 0, out var took, force: true);
+                forcedTextBytes += took;
+            }
+            else copies[at] = pool.TryAcquire(text, reserve);
+        }
         var shared = table.WithTexts(copies);
         var modules = 0;
         // A saved set's entries no longer say which of them lost a definition to memory before it was saved: only how many.
@@ -213,6 +240,6 @@ internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = nu
             if (shared.HasDefinition(at)) { modules++; if (shared.DefinitionCut(at)) cut++; }
             else if (table.HasDefinition(at)) { cut++; leftOut++; }
         }
-        return new ResourceSet(key, shared, modules, cut, bytes, leftOut);
+        return new ResourceSet(key, shared, modules, cut, bytes, leftOut, bytes + forcedTextBytes);
     }
 }

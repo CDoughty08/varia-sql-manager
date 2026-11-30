@@ -131,12 +131,17 @@ internal sealed partial class ObjectSearchService : IDisposable
         /// <summary>When the oldest of <see cref="Saved"/> was read, and as the status's text (read by the progress without Gate).</summary>
         public DateTime? SavedAt;
         public volatile string? SavedAtText;
+        /// <summary>Room (bytes) a cut or TOO_LARGE unit needed when it last failed for memory, by unit key (under Gate).
+        /// Cleared when the unit is read cleanly; DueOnUseLocked gates due marks until free room grows past it.</summary>
+        public readonly Dictionary<string, long> RecordedNeed = new(StringComparer.Ordinal);
         /// <summary>The newest stale mark not yet spent, or null: index status carries it so the renderer asks a stale-only
         /// build once per new mark (never again for a mark a failed read left).</summary>
         public long? StaleMark => Stale.Count + StaleProjects.Count + SqlStale.Count + Due.Count == 0 ? null
             : Math.Max(Math.Max(Stale.Count == 0 ? 0 : Stale.Values.Max(), StaleProjects.Count == 0 ? 0 : StaleProjects.Values.Max()),
                 Math.Max(SqlStale.Count == 0 ? 0 : SqlStale.Values.Max(), Due.Count == 0 ? 0 : Due.Values.Max()));
     }
+
+    private readonly IndexBuildCoordinator coordinator;
 
     public ObjectSearchService(IObjectSearchHost host, ObjectIndexLimits? limits = null)
     {
@@ -147,10 +152,16 @@ internal sealed partial class ObjectSearchService : IDisposable
         resources = new ResourceCatalog(pool, () => Limits.NamesReserveBytes);
         total = new SemaphoreSlim(Limits.Total);
         running = new RequestRegistry(64, "object index");
+        coordinator = new IndexBuildCoordinator(budget, Limits, () => Store.QueuedWriteBytes, () => resources.ForcedBytes);
+        coordinator.FlushPendingPass2 = FlushPendingPass2Async;
         Store.Opened = SaveHeld;
         Store.Budget = budget;
+        Store.WriteQueueChanged = coordinator.NotifyWriteQueueChanged;
         resources.Dropped = Store.ReleasedResource;
     }
+
+    /// <summary>Coordinates build allowance, reader sharing/outgrowing, the single read-alone slot, and write-queue cap (D4).</summary>
+    internal IndexBuildCoordinator BuildCoordinator => coordinator;
 
     /// <summary>Queues a save of what every connection's index holds: the store has just started saving (main configures it a
     /// moment after a backend starts, and a connection restored at startup may have built by then), or saves under another
@@ -200,6 +211,7 @@ internal sealed partial class ObjectSearchService : IDisposable
             Limits.MemoryBytes = bytes;
             Limits.NamesReserveBytes = reserve;
         }
+        coordinator.NotifyWriteQueueChanged();
     }
 
     private readonly object limitGate = new();
@@ -380,7 +392,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                 if (ReferenceEquals(state.Build, source)) state.ResourceDone = true;
                 PulseLocked(state);
             }
-            await ReadDatabasesAsync(names, Limits.Total, (name, loop) => ReadAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop), (at, skip) =>
+            await ReadDatabasesAsync(names, Limits.Total, (name, loop) => ReadAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop, readAlone: false), (at, skip) =>
             {
                 lock (state.Gate)
                 {
@@ -390,7 +402,8 @@ internal sealed partial class ObjectSearchService : IDisposable
                     PulseLocked(state);
                 }
                 Spend(names[at], skip is null or { Code: ChildrenLeftOut });
-            }, progress is null ? null : done => progress(new { Type = "explorer.index.progress", Done = done, Total = names.Count, Objects = state.Index.Objects }), source.Token);
+            }, progress is null ? null : done => progress(new { Type = "explorer.index.progress", Done = done, Total = names.Count, Objects = state.Index.Objects }), source.Token,
+                readAlone: (name, loop) => ReadAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop, readAlone: true));
             lock (state.Gate)
             {
                 if (ReferenceEquals(state.Build, source)) { state.Building = false; state.Built = true; state.Stopped = false; state.BuiltAt = DateTime.UtcNow; PulseLocked(state); }
@@ -597,6 +610,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         running.Forget(connectionId);
         if (!states.TryRemove(connectionId, out var state)) return;
         lock (state.Gate) { state.Closed = true; PulseLocked(state); }
+        FlushPendingPass2For(state, clearFlushed: true);
         StopSweep(state);
         state.Index.Dispose();
         // Forgets before finished, as with builds; finished sends a report even when the dropped index freed no byte (a shared set).
@@ -691,15 +705,16 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// <see cref="ProgressEvery"/> but always the last. Each read takes the loop's token, so one that fails stops the read
     /// still in flight and its error comes out at once, rather than after that read's own budget.</summary>
     internal static async Task ReadDatabasesAsync<T>(IReadOnlyList<string> names, int degree, Func<string, CancellationToken, Task<T>> read,
-        Action<int, T> completed, Action<int>? progress, CancellationToken token)
+        Action<int, T> completed, Action<int>? progress, CancellationToken token, Func<string, CancellationToken, Task<T>>? readAlone = null)
     {
         var last = Stopwatch.StartNew();
         progress?.Invoke(0);
         var done = 0;
         var reported = new object();
-        await Parallel.ForEachAsync(Enumerable.Range(0, names.Count), new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, degree), CancellationToken = token }, async (at, loop) =>
+        var deferred = new ConcurrentQueue<int>();
+        void Finish(int at, T outcome)
         {
-            completed(at, await read(names[at], loop));
+            completed(at, outcome);
             lock (reported)
             {
                 done++;
@@ -709,7 +724,21 @@ internal sealed partial class ObjectSearchService : IDisposable
                     last.Restart();
                 }
             }
+        }
+        await Parallel.ForEachAsync(Enumerable.Range(0, names.Count), new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, degree), CancellationToken = token }, async (at, loop) =>
+        {
+            try { Finish(at, await read(names[at], loop)); }
+            catch (BuildOutgrownException) when (readAlone is not null && !loop.IsCancellationRequested) { deferred.Enqueue(at); }
         });
+        if (readAlone is not null && !deferred.IsEmpty)
+        {
+            var ordered = deferred.Order().ToList();
+            foreach (var at in ordered)
+            {
+                token.ThrowIfCancellationRequested();
+                Finish(at, await readAlone(names[at], token));
+            }
+        }
     }
 
     /// <summary>Opens a batch's rows and reads them. A read that stops early (past the budget, answering null) cancels the batch
@@ -767,8 +796,16 @@ internal sealed partial class ObjectSearchService : IDisposable
 
     /// <summary>Reads one database and swaps it into the index; the reason it could not, as a value. A database too large to keep
     /// with its children is read again without them (<see cref="WithFallbackAsync"/>).</summary>
-    private Task<ObjectIndexSkip?> ReadAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, CancellationToken token) =>
-        WithFallbackAsync(database, children => ReadOnceAsync(connectionId, state, database, render, definitions, perDatabase, children, token));
+    private Task<ObjectIndexSkip?> ReadAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, CancellationToken token, bool readAlone = false)
+    {
+        long failedNeed = 0;
+        return WithFallbackAsync(database, async children =>
+        {
+            var (skip, need) = await ReadOnceAsync(connectionId, state, database, render, definitions, perDatabase, children, token, readAlone, carryNeed: children ? 0 : failedNeed);
+            if (children && skip is { Code: "TOO_LARGE" }) failedNeed = need;
+            return skip;
+        });
+    }
 
     /// <summary>Runs <paramref name="read"/> with children, and when that is TOO_LARGE once more without them: the database's
     /// tables, procedures and every other object then stay searchable, reported as <see cref="ChildrenLeftOut"/>.</summary>
@@ -780,33 +817,57 @@ internal sealed partial class ObjectSearchService : IDisposable
             "The database's columns, indexes, statistics and parameters were left out: with them it does not fit in the memory the index shares across connections.");
     }
 
-    private async Task<ObjectIndexSkip?> ReadOnceAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, bool children,
-        CancellationToken token)
+    private void RecordNeed(State state, string key, long needed)
+    {
+        lock (state.Gate)
+        {
+            if (needed > 0) state.RecordedNeed[key] = needed;
+            else state.RecordedNeed.Remove(key);
+        }
+    }
+
+    private async Task<(ObjectIndexSkip? Skip, long Need)> ReadOnceAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, bool children,
+        CancellationToken token, bool readAlone = false, long carryNeed = 0)
     {
         using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
         await total.WaitAsync(token);
-        // The budget is the read's own: time spent waiting for a slot behind other reads does not count.
-        budgetSource.CancelAfter(Limits.DatabaseBudget);
         // Pinned with the lookup: a listing that drops it meanwhile leaves its share as this read's credit until the read ends.
         var held = state.Index.GetAndPin(database);
-        var reader = new DatabaseReader(database, Limits, pool, held) { Number = Store.ReadNumber() };
-        var Put = Holding(state.Index, children);
+        IndexBuildLease? lease = null;
+        DatabaseReader? reader = null;
         SqlConnection? connection = null;
         try
         {
+            // Reserve build allowance / read-alone slot BEFORE opening any reader and BEFORE starting DatabaseBudget's timer (D4).
+            lease = readAlone
+                ? await coordinator.EnterReadAloneAsync(held?.Bytes ?? 0, token)
+                : await coordinator.EnterNormalAsync(held?.Bytes ?? 0, token);
+            budgetSource.CancelAfter(Limits.DatabaseBudget);
+            using var readTokenSource = CancellationTokenSource.CreateLinkedTokenSource(budgetSource.Token, lease.OutgrownToken);
+            var readToken = readTokenSource.Token;
+            reader = new DatabaseReader(database, Limits, pool, held, lease) { Number = Store.ReadNumber() };
+            var Put = Holding(state.Index, children);
+            void PutWithLease(DatabaseIndex value)
+            {
+                if (!children && carryNeed > 0) value.NeededBytes = Math.Max(value.NeededBytes, carryNeed);
+                if (lease.ReadAlone) value.ReadAloneRelease = lease.HandOffReadAlone();
+                value.QueueBytes = Math.Max(value.Bytes, lease.ChargedBytes + value.Credited);
+                Put(value);
+                RecordNeed(state, database, value.NeededBytes);
+            }
             connection = host.Connection(connectionId, perDatabase ? database : null);
-            await host.OpenAsync(connection, budgetSource.Token);
+            await host.OpenAsync(connection, readToken);
             // Nothing held yet (the connection's first build, or a database it could not read before): what was saved of it stands
             // in only once its fingerprint says it still may, or once what changed has been read again.
             // A read again without children (WithFallbackAsync) follows a reload that already answered for the database.
-            if (held is null && children && await ReloadAsync(connection, state, database, render, definitions, perDatabase, children, budgetSource.Token, token) is { } reloaded)
+            if (held is null && children && await ReloadAsync(connection, state, database, render, definitions, perDatabase, children, readToken, token, lease) is { } reloaded)
             {
-                if (!reloaded.Reopen) return reloaded.Skip;
+                if (!reloaded.Reopen) return (reloaded.Skip, 0);
                 // The login's permissions changed and its pools were cleared (by this build or check, or now): the whole read signs
                 // in again, with the token as it is now.
                 await connection.DisposeAsync();
                 connection = host.Connection(connectionId, perDatabase ? database : null);
-                await host.OpenAsync(connection, budgetSource.Token);
+                await host.OpenAsync(connection, readToken);
             }
             // The fingerprint is taken before the batch, and again after it (HoldVerifiedAsync), only where a file would keep it; one
             // that fails leaves the read as it was, with nothing to compare next time.
@@ -816,10 +877,10 @@ internal sealed partial class ObjectSearchService : IDisposable
                 if (connection.State == System.Data.ConnectionState.Open) return;
                 await connection.DisposeAsync();
                 connection = host.Connection(connectionId, perDatabase ? database : null);
-                await host.OpenAsync(connection, budgetSource.Token);
+                await host.OpenAsync(connection, readToken);
             }
             await OpenAgainIfClosed();
-            var fingerprint = state.Index.Sink?.Scope is not null && Store.Saves ? await TryFingerprintAsync(connection, database, render, state.InMaster, perDatabase, budgetSource.Token) : null;
+            var fingerprint = state.Index.Sink?.Scope is not null && Store.Saves ? await TryFingerprintAsync(connection, database, render, state.InMaster, perDatabase, readToken) : null;
             if (fingerprint is null) reader.ListNothing();
             await OpenAgainIfClosed();
             if (BeforeRead is { } before) await before(database);
@@ -828,38 +889,66 @@ internal sealed partial class ObjectSearchService : IDisposable
             InDatabase(command, database, perDatabase, ObjectSearchSql.Batch(render, definitions, children));
             DatabaseIndex? kept = null;
             DatabaseIndex? index;
-            try { index = await ReadBatchAsync(command, rows => reader.ReadAsync(rows, definitions, budgetSource.Token, children), read => kept = read, budgetSource.Token); }
+            try { index = await ReadBatchAsync(command, rows => reader.ReadAsync(rows, definitions, readToken, children), read => kept = read, readToken); }
+            catch (BuildOutgrownException)
+            {
+                if (kept is not null) state.Index.Abandon(kept);
+                else reader.Abandon();
+                throw;
+            }
+            catch (OperationCanceledException) when (lease.Outgrown && !token.IsCancellationRequested)
+            {
+                if (kept is not null) state.Index.Abandon(kept);
+                else reader.Abandon();
+                throw new BuildOutgrownException();
+            }
             catch (Exception) when (kept is not null)
             {
                 // Read whole, then an error closing the batch: held, with nothing to compare.
-                Put(kept);
+                PutWithLease(kept);
                 throw;
             }
-            if (index is null) return new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection).");
-            await HoldVerifiedAsync(connection, state, database, render, perDatabase, fingerprint, index, reader, definitions, children, null, Put, token);
-            return null;
+            if (index is null)
+            {
+                var need = Math.Max(carryNeed, reader.NeededBytes);
+                if (!children && need > 0) RecordNeed(state, database, need);
+                return (new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."), need);
+            }
+            await HoldVerifiedAsync(connection, state, database, render, perDatabase, fingerprint, index, reader, definitions, children, null, PutWithLease, token);
+            return (null, index.NeededBytes);
+        }
+        catch (BuildOutgrownException)
+        {
+            reader?.Abandon();
+            throw;
+        }
+        catch (OperationCanceledException) when (lease is { Outgrown: true } && !token.IsCancellationRequested)
+        {
+            reader?.Abandon();
+            throw new BuildOutgrownException();
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && budgetSource.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            reader.Abandon();
-            return new(database, "TIMEOUT", "Reading the database's objects took longer than " + Limits.DatabaseBudget.TotalSeconds.ToString(CultureInfo.InvariantCulture) + " seconds.");
+            reader?.Abandon();
+            return (new(database, "TIMEOUT", "Reading the database's objects took longer than " + Limits.DatabaseBudget.TotalSeconds.ToString(CultureInfo.InvariantCulture) + " seconds."), 0);
         }
         catch (SqlException error) when (!token.IsCancellationRequested)
         {
             // A statement that fails part way (a catalog view this edition lacks) keeps what came before it, unless an earlier build
             // read the database whole.
-            KeepPartial(reader, state.Index.Databases.Any(value => value.Database == database), Put);
+            if (reader is not null) KeepPartial(reader, state.Index.Databases.Any(value => value.Database == database), Holding(state.Index, children));
             var value = ExplorerErrors.From(error, ErrorPhase.Scope, database, database);
-            return new(database, value.Code is "NO_DB_ACCESS" or "DATABASE_UNAVAILABLE" ? value.Code : "CATALOG_ERROR", value.Message);
+            return (new(database, value.Code is "NO_DB_ACCESS" or "DATABASE_UNAVAILABLE" ? value.Code : "CATALOG_ERROR", value.Message), 0);
         }
         catch
         {
-            reader.Abandon();
+            reader?.Abandon();
             throw;
         }
         finally
         {
             if (connection is not null) await connection.DisposeAsync();
+            lease?.Dispose();
             state.Index.Unpin(held);
             total.Release();
         }
@@ -1108,7 +1197,7 @@ internal sealed class SkipList(int capacity)
 /// constraints, triggers, indexes, statistics, parameters) are kept only under a parent Object Explorer lists them below, and share
 /// its strings; repeated names (schemas, common column names) are held once per read. A history table (and its children) names
 /// the table whose history row lists it.</summary>
-internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, StringPool pool, DatabaseIndex? credit = null)
+internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, StringPool pool, DatabaseIndex? credit = null, IndexBuildLease? lease = null)
 {
     /// <summary>The read's number as it began (<see cref="IndexStore.ReadNumber"/>), carried to what it makes.</summary>
     public long Number { get; init; }
@@ -1116,14 +1205,22 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
     public int BuiltOnVersion { get; init; } = -1;
     private readonly IndexBudget budget = pool.Budget;
     private long taken;
+    private long pooledTaken;
     private long credited;
     private long creditLeft = credit?.Bytes ?? 0;
     /// <summary>What is left of a charge the read took over (<see cref="Adopt"/>): spent before the budget, as its own charge.</summary>
     private long adopted;
+    /// <summary>Temporary reload/merge structures charged during Seed/ReadAsync and released when Partial or Abandon finishes (K22).</summary>
+    private long tempCharged;
+    /// <summary>Room (in bytes) this read needed when it came out cut or TOO_LARGE (D4).</summary>
+    private long neededBytes;
+    private long leftOutDefBytes;
     private int modules;
     private int cut;
     /// <summary>The part of <see cref="cut"/> left out whole below the names' reserve.</summary>
     private int leftOut;
+    /// <summary>Room (in bytes) this read needed if cut or TOO_LARGE; 0 when read whole.</summary>
+    public long NeededBytes => neededBytes;
     /// <summary>The objects read so far, and the pool's copy of each distinct text the read holds a reference to (its texts).</summary>
     private readonly ObjectTable.Builder objects = new();
     /// <summary>Rows waiting for the object that lists them: children for their parent, history tables for their table.</summary>
@@ -1157,22 +1254,40 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
     /// id), or null where it built none: the post-read check compares them with the committed objects' (<see cref="SqlFingerprint.Objects"/>).</summary>
     public SqlHashSum? ObjectSums { get; private set; }
 
-    /// <summary>What a selective re-read carries over from the saved read it replaces: each kept entry where it went, the saved
-    /// entries' object ids, and what can only be set once the batch has read its own part (types, keys, a history table's table).</summary>
-    private sealed class Merge(DatabaseIndex from)
+    /// <summary>What a selective re-read carries over from the saved read it replaces: flat arrays for saved entry -> object id
+    /// and kept object id -> new entry (sorted for binary search; K22), plus what can only be set once the batch has read its own
+    /// part (types, keys, a history table's table).</summary>
+    private sealed class Merge(DatabaseIndex from, int[] savedIdByEntry, int[] keptIds, int[] keptEntries, long charge)
     {
         public readonly ObjectTable Table = from.Table;
-        /// <summary>Object ids to the read's entries: the kept objects and their kept child objects, then the batch's own.</summary>
-        public readonly Dictionary<int, int> Ids = [];
-        /// <summary>Saved entries to their object ids.</summary>
-        public readonly Dictionary<int, int> SavedIds = [];
-        public readonly Dictionary<int, int> Moved = [];
+        /// <summary>Saved entry index -> object id (0 for entries with no listing row).</summary>
+        public readonly int[] SavedIdByEntry = savedIdByEntry;
+        /// <summary>Kept object ids in strictly ascending order, parallel with <see cref="KeptEntries"/>.</summary>
+        public readonly int[] KeptIds = keptIds;
+        public readonly int[] KeptEntries = keptEntries;
+        public readonly long Charge = charge;
         public readonly List<(int To, int From)> Typed = [];
         public readonly List<(int To, int From)> Keys = [];
         /// <summary>A kept history table and the object id of the table it is shown below.</summary>
         public readonly List<(int To, int ViaId)> Via = [];
         /// <summary>The saved listing's rows the read keeps, by their saved entries.</summary>
         public readonly List<SqlListingRow> Carried = [];
+
+        public bool TryGetKept(int id, out int entry)
+        {
+            var at = Array.BinarySearch(KeptIds, id);
+            if (at >= 0) { entry = KeptEntries[at]; return true; }
+            entry = -1;
+            return false;
+        }
+    }
+
+    private bool TryGetId(Dictionary<int, int> byId, int id, out int at)
+    {
+        if (byId.TryGetValue(id, out at)) return true;
+        if (merge is { } m && m.TryGetKept(id, out at)) return true;
+        at = -1;
+        return false;
     }
 
     /// <summary>A read past the budget.</summary>
@@ -1186,9 +1301,13 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         objects.Clear();
         listed = null;
         Listing = null;
-        budget.Release(taken + adopted);
+        merge = null;
+        budget.Release(taken + adopted + tempCharged);
+        lease?.ReleaseBytes(taken + tempCharged + pooledTaken);
         taken = 0;
+        pooledTaken = 0;
         adopted = 0;
+        tempCharged = 0;
         credited = 0;
         creditLeft = 0;
     }
@@ -1209,13 +1328,52 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         adopted = 0;
     }
 
-    /// <summary>Charges <paramref name="bytes"/> to the credit, then to a charge taken over, else to the budget when that leaves
-    /// <paramref name="keepFree"/> free.</summary>
-    private bool TryCharge(long bytes, long keepFree)
+    private void RecordNeed(long bytes)
+    {
+        if (bytes > neededBytes) neededBytes = bytes;
+    }
+
+    /// <summary>Charges temporary reload/merge structures (K22) to the build without adding to <see cref="taken"/>.</summary>
+    private bool TryChargeTemp(long bytes)
+    {
+        if (bytes <= 0) return true;
+        if (lease is not null)
+        {
+            if (!lease.TryChargeBudget(bytes, 0, allowOutgrow: true)) { RecordNeed(taken + credited + tempCharged + bytes); return false; }
+        }
+        else if (!budget.TryTake(bytes, 0))
+        {
+            RecordNeed(taken + credited + tempCharged + bytes);
+            return false;
+        }
+        tempCharged += bytes;
+        return true;
+    }
+
+    private void ReleaseTemp(long bytes)
+    {
+        if (bytes <= 0) return;
+        var drop = Math.Min(bytes, tempCharged);
+        tempCharged -= drop;
+        budget.Release(drop);
+        lease?.ReleaseBytes(drop);
+    }
+
+    /// <summary>Charges <paramref name="bytes"/> to the credit, then to a charge taken over, else to the budget (and build lease
+    /// when present) when that leaves <paramref name="keepFree"/> free.</summary>
+    private bool TryCharge(long bytes, long keepFree, bool allowOutgrow = true)
     {
         if (creditLeft >= bytes) { creditLeft -= bytes; credited += bytes; return true; }
         if (adopted >= bytes) { adopted -= bytes; taken += bytes; return true; }
-        if (!budget.TryTake(bytes, keepFree)) return false;
+        if (lease is not null)
+        {
+            if (!lease.TryChargeBudget(bytes, keepFree, allowOutgrow)) { RecordNeed(taken + credited + bytes); return false; }
+        }
+        else if (!budget.TryTake(bytes, keepFree))
+        {
+            RecordNeed(taken + credited + bytes);
+            return false;
+        }
         taken += bytes;
         return true;
     }
@@ -1235,19 +1393,27 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         if (objects.Duplicated is { Count: > 0 } duplicated)
         {
             var slots = duplicated.Count * IndexMemory.SlotBytes;
-            if (!TryCharge(slots, 0)) { budget.Force(slots); taken += slots; }
+            if (!TryCharge(slots, 0, allowOutgrow: false)) { budget.Force(slots); taken += slots; }
             foreach (var text in duplicated) pool.TryAcquire(text, force: true);
         }
         Listing = KeptListing();
+        if (merge is not null)
+        {
+            ReleaseTemp(merge.Charge);
+            merge = null;
+        }
+        if (leftOut > 0) RecordNeed(taken + credited + leftOutDefBytes);
         var index = new DatabaseIndex(database, table, taken + credited, modules, cut, credited, credited > 0 ? credit : null, pooled: true)
         {
             Number = Number, BuiltOnVersion = BuiltOnVersion,
             ListingCharge = Listing?.Length ?? 0,
             // A read that failed part way (KeepPartial) says what it read as much as a whole one.
-            DefinitionsLeftOut = !definitionsRead, CaseSensitive = caseSensitive, DottedI = dottedI, LeftOut = leftOut
+            DefinitionsLeftOut = !definitionsRead, CaseSensitive = caseSensitive, DottedI = dottedI, LeftOut = leftOut,
+            NeededBytes = leftOut > 0 ? neededBytes : 0
         };
         objects.Clear();
         taken = 0;
+        pooledTaken = 0;
         credited = 0;
         creditLeft = 0;
         return index;
@@ -1275,57 +1441,107 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
     }
 
     /// <summary>
-    /// Makes this read a selective re-read of <paramref name="from"/> (loaded from the saved index, its listing
+    /// Makes this read a selective re-read of <paramref name="from"/> (loaded from the saved index, its sorted listing view
     /// <paramref name="saved"/>): every top-level object <paramref name="keeps"/> accepts is copied with its children, its
     /// definition, its type and key details and the table a history table is shown below, charged as the batch's own rows are;
-    /// then <see cref="ReadAsync"/> reads the batch's part (<see cref="ObjectSearchSql.Batch"/>'s only) beside them. The named
-    /// objects, types, table types, DDL triggers and plan guides are never copied: the batch reads them whole. A read past the
-    /// budget answers false, having given back what it took.
+    /// then <see cref="ReadAsync"/> reads the batch's part (<see cref="ObjectSearchSql.Batch"/>'s only) beside them. Uses flat
+    /// CSR parent-offset arrays and sorted id arrays (binary-searched) charged to the build (K22).
     /// </summary>
-    public bool Seed(DatabaseIndex from, IReadOnlyDictionary<int, SqlListingRow> saved, Func<int, bool> keeps)
+    public bool Seed(DatabaseIndex from, SqlListingView saved, Func<int, bool> keeps)
     {
-        var seed = new Merge(from);
-        var table = seed.Table;
-        merge = seed;
+        var table = from.Table;
+        var count = table.Count;
+        long csrCharge = 0;
+        long mergeCharge = 0;
         try
         {
-            var children = new Dictionary<int, List<int>>();
-            for (var at = 0; at < table.Count; at++)
-                if (table.Parent(at) is var parent and >= 0)
-                {
-                    if (!children.TryGetValue(parent, out var list)) children[parent] = list = [];
-                    list.Add(at);
-                }
-            foreach (var (id, row) in saved)
-                if (row.Entry >= 0) seed.SavedIds[row.Entry] = id;
-            foreach (var row in saved.Values.OrderBy(row => row.Id))
+            // Flat CSR parent-offset arrays (offsets[count + 1], writePos[count], childEntries[childTotal]) + moved[count].
+            var childTotal = 0;
+            for (var at = 0; at < count; at++)
+                if (table.Parent(at) >= 0) childTotal++;
+            csrCharge = ((long)count + 1 + count + childTotal + count) * sizeof(int);
+            if (!TryChargeTemp(csrCharge)) throw new TooLarge();
+            var offsets = new int[count + 1];
+            for (var at = 0; at < count; at++)
+                if (table.Parent(at) is var parent and >= 0) offsets[parent + 1]++;
+            for (var at = 0; at < count; at++) offsets[at + 1] += offsets[at];
+            var childEntries = new int[childTotal];
+            var writePos = new int[count];
+            Array.Copy(offsets, writePos, count);
+            for (var at = 0; at < count; at++)
+                if (table.Parent(at) is var parent and >= 0) childEntries[writePos[parent]++] = at;
+            var moved = new int[count];
+            Array.Fill(moved, -1);
+
+            // Saved entry -> object id array, plus kept (id, entry) arrays (kept in ascending id order from saved).
+            var keptCount = 0;
+            for (var i = 0; i < saved.Count; i++)
             {
+                var row = saved[i];
+                if (keeps(row.Id) && row.Entry >= 0) keptCount++;
+            }
+            mergeCharge = ((long)count + keptCount * 2L) * sizeof(int);
+            if (!TryChargeTemp(mergeCharge)) throw new TooLarge();
+            var savedIdByEntry = new int[count];
+            for (var i = 0; i < saved.Count; i++)
+            {
+                var row = saved[i];
+                if (row.Entry >= 0) savedIdByEntry[row.Entry] = row.Id;
+            }
+            var keptIds = new int[keptCount];
+            var keptEntries = new int[keptCount];
+            var seed = new Merge(from, savedIdByEntry, keptIds, keptEntries, mergeCharge);
+            merge = seed;
+
+            // saved is already strictly ordered by row.Id.
+            for (var i = 0; i < saved.Count; i++)
+            {
+                var row = saved[i];
                 if (row.Entry < 0 || table.Parent(row.Entry) >= 0 || !keeps(row.Id)) continue;
                 var to = Copy(table, row.Entry);
-                seed.Moved[row.Entry] = to;
-                if (table.Via(row.Entry) is var via and >= 0) seed.Via.Add((to, seed.SavedIds.GetValueOrDefault(via)));
-                if (!children.TryGetValue(row.Entry, out var kids)) continue;
-                foreach (var child in kids)
+                moved[row.Entry] = to;
+                if (table.Via(row.Entry) is var via and >= 0) seed.Via.Add((to, savedIdByEntry[via]));
+                var start = offsets[row.Entry];
+                var end = offsets[row.Entry + 1];
+                for (var k = start; k < end; k++)
                 {
+                    var child = childEntries[k];
                     var copied = Copy(table, child);
                     objects.Attach(copied, to, table.System(child));
-                    seed.Moved[child] = copied;
+                    moved[child] = copied;
                 }
             }
-            foreach (var (id, row) in saved)
+            var keptAt = 0;
+            for (var i = 0; i < saved.Count; i++)
             {
-                if (!keeps(id)) continue;
-                var moved = row.Entry >= 0 && seed.Moved.TryGetValue(row.Entry, out var at) ? at : -1;
-                if (moved >= 0) seed.Ids[id] = moved;
-                seed.Carried.Add(row with { Entry = moved });
+                var row = saved[i];
+                if (!keeps(row.Id)) continue;
+                var dest = row.Entry >= 0 ? moved[row.Entry] : -1;
+                if (dest >= 0)
+                {
+                    keptIds[keptAt] = row.Id;
+                    keptEntries[keptAt] = dest;
+                    keptAt++;
+                }
+                seed.Carried.Add(row with { Entry = dest });
+            }
+            if (keptAt < keptCount)
+            {
+                // Shrink unused tail (kept rows whose parent was not kept).
+                Array.Fill(keptIds, int.MaxValue, keptAt, keptCount - keptAt);
+                Array.Fill(keptEntries, -1, keptAt, keptCount - keptAt);
             }
             return true;
         }
         catch (TooLarge)
         {
             Abandon();
-            merge = null;
             return false;
+        }
+        finally
+        {
+            // Flat CSR arrays and moved[] are no longer needed once Seed finishes.
+            if (csrCharge > 0 && tempCharged > 0) ReleaseTemp(csrCharge);
         }
     }
 
@@ -1339,8 +1555,9 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         if (table.StoredDefinition(from) is { } stored)
         {
             var reserve = limits.NamesReserveBytes;
-            var copy = stored is PackedText packed ? (object?)Pooled(packed, reserve) : Pooled((string)stored, reserve);
-            if (copy is null) { cut++; leftOut++; }
+            var allowOutgrow = lease is { ReadAlone: false } && budget.Free >= reserve;
+            var copy = stored is PackedText packed ? (object?)Pooled(packed, reserve, allowOutgrow) : Pooled((string)stored, reserve, allowOutgrow);
+            if (copy is null) { cut++; leftOut++; leftOutDefBytes += StringPool.Cost(stored) + IndexMemory.SlotBytes; }
             else
             {
                 modules++;
@@ -1374,7 +1591,8 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         foreach (var (to, from) in merge.Keys)
         {
             var referenced = merge.Table.Referenced(from);
-            var target = referenced >= 0 && merge.SavedIds.TryGetValue(referenced, out var id) && byId.TryGetValue(id, out var at) && !objects.Removed(at) && objects.Kind(at) == "table" ? at : -1;
+            var id = referenced >= 0 && referenced < merge.SavedIdByEntry.Length ? merge.SavedIdByEntry[referenced] : 0;
+            var target = id != 0 && TryGetId(byId, id, out var at) && !objects.Removed(at) && objects.Kind(at) == "table" ? at : -1;
             Charge(IndexMemory.KeyBytes);
             objects.Details.StartKey(to, target);
             foreach (var column in merge.Table.KeyColumns(from))
@@ -1392,7 +1610,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         definitionsRead = definitions;
         try
         {
-            var byId = merge?.Ids ?? [];
+            var byId = new Dictionary<int, int>();
             listed = listing && reader.FieldCount > 9 ? [] : null;
             while (await reader.ReadAsync(token))
             {
@@ -1504,7 +1722,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
     /// whose owner lists no such folder, is left out.</summary>
     private void Place(Dictionary<int, int> byId)
     {
-        int Owner(int id) => id != 0 && byId.TryGetValue(id, out var at) && !objects.Removed(at) ? at : -1;
+        int Owner(int id) => id != 0 && TryGetId(byId, id, out var at) && !objects.Removed(at) ? at : -1;
         // A kept history table is shown below its table as the read holds it now, kept or read again; with neither, it goes.
         if (merge is not null)
             foreach (var (to, via) in merge.Via)
@@ -1542,7 +1760,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             Counts.Definitions++;
             var id = reader.GetInt32(0);
             if (length) Counts.DefinitionBytes += Length(reader, 1);
-            if (!byId.TryGetValue(id, out var at) || objects.Removed(at)) continue;
+            if (!TryGetId(byId, id, out var at) || objects.Removed(at)) continue;
             var (text, longer) = Text(reader, length ? 2 : 1);
             if (text is not null) objects.SetDefinition(at, text, longer);
         }
@@ -1631,7 +1849,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             var typed = ReadTyped(reader, parameter: false);
             // Read before any row is skipped, so the sum never depends on the read's own filtering.
             if (expression == 13) Counts.ColumnBytes += Length(reader, 12);
-            if (id != last) { last = id; parent = byId.TryGetValue(id, out var at) && !objects.Removed(at) ? at : -1; }
+            if (id != last) { last = id; parent = TryGetId(byId, id, out var at) && !objects.Removed(at) ? at : -1; }
             if (parent < 0 || name.Length == 0) continue;
             var held = Intern(name);
             if (!Lists("column", parent)) continue;
@@ -1657,7 +1875,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             var name = reader.GetString(1);
             var subtype = ExplorerLabels.IndexSubtype(reader.GetByte(2));
             var indexId = reader.GetInt32(3);
-            if (id != last) { last = id; parent = byId.TryGetValue(id, out var at) && !objects.Removed(at) ? at : -1; }
+            if (id != last) { last = id; parent = TryGetId(byId, id, out var at) && !objects.Removed(at) ? at : -1; }
             if (parent < 0 || name.Length == 0) continue;
             var held = Intern(name);
             if (!Lists("index", parent)) continue;
@@ -1681,7 +1899,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             var id = reader.GetInt32(0);
             var name = reader.GetString(1);
             var typed = ReadTyped(reader, parameter: true);
-            if (id != last) { last = id; parent = byId.TryGetValue(id, out var at) && !objects.Removed(at) ? at : -1; }
+            if (id != last) { last = id; parent = TryGetId(byId, id, out var at) && !objects.Removed(at) ? at : -1; }
             if (parent < 0) continue;
             if (typed.Ordinal == 0)
             {
@@ -1701,7 +1919,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
     /// key's index (whose columns it shares), and each foreign key's column pairs with the table it references.</summary>
     private async Task Keys(DbDataReader reader, Dictionary<int, int> byId, Dictionary<(int, int), int> indexes, CancellationToken token)
     {
-        int Kept(int id) => byId.TryGetValue(id, out var at) && !objects.Removed(at) ? at : -1;
+        int Kept(int id) => TryGetId(byId, id, out var at) && !objects.Removed(at) ? at : -1;
         await reader.NextResultAsync(token);
         var items = new Dictionary<int, int>();
         var last = (int.MinValue, int.MinValue);
@@ -1772,7 +1990,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         {
             var id = reader.GetInt32(0);
             var name = reader.GetString(1);
-            if (id != last) { last = id; parent = byId.TryGetValue(id, out var at) && !objects.Removed(at) ? at : -1; }
+            if (id != last) { last = id; parent = TryGetId(byId, id, out var at) && !objects.Removed(at) ? at : -1; }
             string? subtype = kind switch
             {
                 "index" => ExplorerLabels.IndexSubtype(reader.GetByte(2)),
@@ -1954,23 +2172,73 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
 
     /// <summary>The pool's copy of <paramref name="value"/>, taking the read's one reference to it and charging its slot when the
     /// read does not hold it yet; null when either would leave less than <paramref name="keepFree"/> free.</summary>
-    private PackedText? Pooled(PackedText value, long keepFree)
+    private PackedText? Pooled(PackedText value, long keepFree, bool allowOutgrow = true)
     {
         if (objects.TryText(value, out var copy)) return copy;
-        var acquired = pool.TryAcquire(value, keepFree);
-        if (acquired is null) return null;
-        if (!TryCharge(IndexMemory.SlotBytes, keepFree)) { pool.Release([acquired]); return null; }
+        PackedText? acquired;
+        long took = 0;
+        if (lease is not null)
+        {
+            if (!lease.TryAcquireText(pool, value, keepFree, out var raw, out took, allowOutgrow)) return null;
+            acquired = (PackedText)raw!;
+        }
+        else
+        {
+            acquired = pool.TryAcquire(value, keepFree);
+            if (acquired is null) return null;
+        }
+        try
+        {
+            if (!TryCharge(IndexMemory.SlotBytes, keepFree, allowOutgrow))
+            {
+                pool.Release([acquired]);
+                if (took > 0) lease?.ReleaseBytes(took);
+                return null;
+            }
+        }
+        catch
+        {
+            pool.Release([acquired]);
+            if (took > 0) lease?.ReleaseBytes(took);
+            throw;
+        }
         objects.Text(acquired);
+        pooledTaken += took;
         return acquired;
     }
 
-    private string? Pooled(string value, long keepFree)
+    private string? Pooled(string value, long keepFree, bool allowOutgrow = true)
     {
         if (objects.TryText(value, out var copy)) return copy;
-        var acquired = pool.TryAcquire(value, keepFree);
-        if (acquired is null) return null;
-        if (!TryCharge(IndexMemory.SlotBytes, keepFree)) { pool.Release([acquired]); return null; }
+        string? acquired;
+        long took = 0;
+        if (lease is not null)
+        {
+            if (!lease.TryAcquireText(pool, value, keepFree, out var raw, out took, allowOutgrow)) return null;
+            acquired = (string)raw!;
+        }
+        else
+        {
+            acquired = pool.TryAcquire(value, keepFree);
+            if (acquired is null) return null;
+        }
+        try
+        {
+            if (!TryCharge(IndexMemory.SlotBytes, keepFree, allowOutgrow))
+            {
+                pool.Release([acquired]);
+                if (took > 0) lease?.ReleaseBytes(took);
+                return null;
+            }
+        }
+        catch
+        {
+            pool.Release([acquired]);
+            if (took > 0) lease?.ReleaseBytes(took);
+            throw;
+        }
         objects.Text(acquired);
+        pooledTaken += took;
         return acquired;
     }
 
@@ -1990,7 +2258,11 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         var (text, longer) = ReadText(reader, ordinal, ref buffer, limits.DefinitionChars);
         if (text.Length == 0) return (None, false);
         var reserve = limits.NamesReserveBytes;
-        if ((PackedText.TryPack(text) is { } packed ? (object?)Pooled(packed, reserve) : Pooled(text, reserve)) is not { } copy) { cut++; leftOut++; return (None, false); }
+        // Normal readers outgrow to read-alone if the build allowance is hit while global room above NamesReserveBytes remains (D4).
+        var allowOutgrow = lease is { ReadAlone: false } && budget.Free >= reserve;
+        var held = PackedText.TryPack(text) is { } packed ? (object)packed : text;
+        var copy = held is PackedText p ? (object?)Pooled(p, reserve, allowOutgrow) : Pooled((string)held, reserve, allowOutgrow);
+        if (copy is null) { cut++; leftOut++; leftOutDefBytes += StringPool.Cost(held) + IndexMemory.SlotBytes; return (None, false); }
         modules++;
         if (longer) cut++;
         return (copy, longer);
@@ -2016,6 +2288,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         }
         cut++;
         leftOut++;
+        leftOutDefBytes += IndexMemory.StringBytes(read) + StringPool.EntryBytes + IndexMemory.SlotBytes;
         return (None, false);
     }
 

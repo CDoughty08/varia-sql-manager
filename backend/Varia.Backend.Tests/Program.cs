@@ -190,6 +190,17 @@ if (args is ["--seal-packing-checks"])
     Console.WriteLine("Passed " + passed + " seal packing checks.");
     return;
 }
+if (args is [IndexBuildLimitChecks.Argument])
+{
+    await IndexBuildLimitChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index build limit checks.");
+    return;
+}
+if (args is [IndexBuildLimitChecks.BenchArgument])
+{
+    await IndexBuildLimitChecks.BenchBatchAsync();
+    return;
+}
 if (args is ["--index-store-checks"])
 {
     await IndexStoreChecks.RunAsync(Check);
@@ -641,6 +652,7 @@ if (liveGroup is null)
         ("IndexTier", () => IndexTierChecks.RunAsync(Check)),
         ("IndexUnitCodec", () => IndexUnitCodecChecks.RunAsync(Check)),
         ("IndexStore", () => IndexStoreChecks.RunAsync(Check)),
+        ("IndexBuildLimit", () => IndexBuildLimitChecks.RunAsync(Check)),
         ("IndexDb", () => IndexDbChecks.RunAsync(Check)),
         ("BigQueryReload", () => BigQueryReloadChecks.RunAsync(Check)),
         ("Freshness", () => FreshnessChecks.RunAsync(Check)),

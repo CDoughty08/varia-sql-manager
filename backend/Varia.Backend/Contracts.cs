@@ -47,6 +47,10 @@ internal sealed record IndexStoreClearArgs;
 /// <summary>explorer.indexStore.clear: the units the cleared store held, their bytes, and Kept (always 0: a file that can't be
 /// deleted goes at the next open).</summary>
 internal sealed record IndexStoreClearResult(int Files, long Bytes, int Kept);
+/// <summary>explorer.index.setMemoryLimit (main only): Tools › Options' index memory limit in MiB, 512 to 16,384.</summary>
+internal sealed record IndexMemoryLimitArgs(int? LimitMiB);
+/// <summary>explorer.index.setMemoryLimit: the index budget's byte limit now.</summary>
+internal sealed record IndexMemoryLimitResult(long LimitBytes);
 /// <summary>entra.cache.clear (main only) takes no parameters; reading them into this record refuses unknown members.</summary>
 internal sealed record EntraCacheArgs;
 /// <summary>entra.cache.clear: every Microsoft Entra token and credential in this process is gone.</summary>

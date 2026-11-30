@@ -243,11 +243,37 @@ internal sealed partial class ObjectSearchService
             if (state.BigQuery && state.Saved.ContainsKey(key)) continue;
             // A BigQuery dataset DDL marked was asked again above, with its mark: it is never due by age as well.
             if (state.BigQuery && (state.Stale.ContainsKey((read.Database, read.Dataset!)) || state.StaleProjects.ContainsKey(read.Database))) continue;
+            // A unit that came out cut records the room it needed and gets a due mark only once free room has grown past that (D4).
+            var recordedNeed = read.NeededBytes > 0 ? read.NeededBytes : state.RecordedNeed.GetValueOrDefault(key);
+            if (recordedNeed > 0 && coordinator.AvailableRoomForRetry(read.Bytes) <= recordedNeed) continue;
             if (!Retry(key)) continue;
             // Marked, or due, and its check has not passed within the threshold (it failed, or nothing asked it): a new number, so
             // the renderer asks one check again; otherwise due now.
             if (!state.BigQuery && state.SqlStale.ContainsKey(key)) state.SqlStale[key] = ++state.StaleMarks;
             else state.Due[key] = ++state.StaleMarks;
+        }
+        // A unit skipped as TOO_LARGE (not currently held) also gets a due mark once free room has grown past what it needed.
+        foreach (var (needKey, needed) in state.RecordedNeed.ToList())
+        {
+            if (needed <= 0 || state.Index.Get(needKey) is not null) continue;
+            if (!state.BigQuery)
+            {
+                if (needKey == ServerScope || (database is not null && needKey != database)) continue;
+                if (!state.Listed.Contains(needKey)) continue;
+            }
+            else
+            {
+                var sep = needKey.IndexOf('\u0001', StringComparison.Ordinal);
+                if (sep <= 0) continue;
+                var p = needKey[..sep];
+                var d = needKey[(sep + 1)..];
+                if (project is not null && p != project || dataset is not null && d != dataset) continue;
+                if (state.Stale.ContainsKey((p, d)) || state.StaleProjects.ContainsKey(p)) continue;
+            }
+            if (coordinator.AvailableRoomForRetry(0) <= needed) continue;
+            if (!Retry(needKey)) continue;
+            if (!state.BigQuery && state.SqlStale.ContainsKey(needKey)) state.SqlStale[needKey] = ++state.StaleMarks;
+            else state.Due[needKey] = ++state.StaleMarks;
         }
     }
 
@@ -393,7 +419,7 @@ internal sealed partial class ObjectSearchService
                     lock (state.Gate) state.Skipped.Add(SkipList.Agent, agentSkip);
                 Spend(ServerScope, checkedNow: serverSkip is null);
             }
-            await ReadDatabasesAsync(databases, Limits.Total, (name, loop) => CheckDatabaseAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop), (at, outcome) =>
+            await ReadDatabasesAsync(databases, Limits.Total, (name, loop) => CheckDatabaseAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop, readAlone: false), (at, outcome) =>
             {
                 lock (state.Gate)
                 {
@@ -408,7 +434,8 @@ internal sealed partial class ObjectSearchService
                 // A check whose fingerprint failed leaves the database marked: its next use shows it is still not checked.
                 if (outcome is { Unchecked: true }) { lock (state.Gate) if (Current()) state.Tried[databases[at]] = UtcNow().Ticks; }
                 else Spend(databases[at], checkedNow: outcome?.Skip is null or { Code: ChildrenLeftOut });
-            }, progress is null ? null : done => progress(new { Type = "explorer.index.progress", Done = done, Total = databases.Count, Objects = state.Index.Objects }), source.Token);
+            }, progress is null ? null : done => progress(new { Type = "explorer.index.progress", Done = done, Total = databases.Count, Objects = state.Index.Objects }), source.Token,
+                readAlone: (name, loop) => CheckDatabaseAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop, readAlone: true));
             return Answer();
         }
         catch (Exception error) when (error is OperationCanceledException || (error is SqlException && source.IsCancellationRequested))
@@ -439,7 +466,7 @@ internal sealed partial class ObjectSearchService
 
     /// <summary>Checks one database: a held read with a fingerprint of the same mode is verified against the server (<see cref="RecheckAsync"/>);
     /// any other (none held, no fingerprint, or one the check could not use) is read as a full build reads it.</summary>
-    private async Task<CheckedDatabase?> CheckDatabaseAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, CancellationToken token)
+    private async Task<CheckedDatabase?> CheckDatabaseAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, CancellationToken token, bool readAlone = false)
     {
         // Pinned with the lookup: the selective re-read takes its share as credit, which a listing that drops it meanwhile holds back.
         var held = state.Index.GetAndPin(database);
@@ -475,7 +502,7 @@ internal sealed partial class ObjectSearchService
             }
         }
         finally { state.Index.Unpin(held); }
-        return new(await ReadAsync(connectionId, state, database, render, definitions, perDatabase, token));
+        return new(await ReadAsync(connectionId, state, database, render, definitions, perDatabase, token, readAlone));
     }
 
     /// <summary>
@@ -508,19 +535,33 @@ internal sealed partial class ObjectSearchService
         if (compared == "unchanged")
             // Definitions left out for memory come back once there is room for them, as a reload does.
             return held.LeftOut > 0 && budget.Free >= Limits.NamesReserveBytes + held.Bytes ? "whole" : "kept";
-        if (held.LeftOut > 0 || held.Extra.IsEmpty || SqlListing.From(held.Extra.Span, held.Table.Count) is not { } listing) return "whole";
+        if (held.LeftOut > 0 || held.Extra.IsEmpty || SqlListing.View(held.Extra, held.Table.Count) is not { } listing) return "whole";
         DatabaseReader? reader = null;
         DatabaseIndex? kept = null;
+        long listingCharged = 0;
+        void ReleaseListingCharge()
+        {
+            if (listingCharged <= 0) return;
+            budget.Release(listingCharged);
+            listingCharged = 0;
+        }
         using var selective = CancellationTokenSource.CreateLinkedTokenSource(token);
         selective.CancelAfter(SelectiveBudget ?? Limits.DatabaseBudget / 3);
         try
         {
-            var rows = await ListingAsync(connection, database, perDatabase, selective.Token);
+            var rows = await ListingAsync(connection, database, perDatabase, selective.Token, addBytes =>
+            {
+                if (!budget.TryTake(addBytes, 0)) return false;
+                listingCharged += addBytes;
+                return true;
+            });
+            if (rows is null) return "whole";
             var plan = await WidenAsync(connection, database, render, perDatabase, SqlReloadPlan.Of(listing, rows), listing, held.Table, rows, selective.Token);
             if (AfterListing is { } listed) await listed(database);
             if (!plan.Worth(rows.Count)) return "whole";
             reader = new DatabaseReader(database, Limits, pool, held) { Number = number, BuiltOnVersion = held.Version };
             if (!reader.Seed(held, listing, plan.Keeps)) return "whole";
+            ReleaseListingCharge();
             await using var command = connection.CreateCommand();
             command.CommandTimeout = 0;
             var ids = Ids(plan.Reread);
@@ -544,6 +585,10 @@ internal sealed partial class ObjectSearchService
             if (kept is { } read) Holding(state.Index, children)(read);
             else reader?.Abandon();
             throw;
+        }
+        finally
+        {
+            ReleaseListingCharge();
         }
     }
 }
