@@ -8,7 +8,7 @@ import { BackendSupervisor } from './backend/supervisor'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
 import { ResultMemoryLimit } from './backend/result-memory'
-import { IndexMemoryLimit } from './backend/index-memory'
+import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings } from './backend/index-store'
 import { SearchIndexKeyStore, searchIndexKeyFile } from './search-index-key'
 import { rendererUrlVerifier } from './trusted-renderer'
@@ -1494,6 +1494,9 @@ app.whenReady().then(async () => {
           const { bulk: _bulk, ...rest } = prepared.params as Record<string, unknown>
           prepared.params = rest
         }
+      }
+      if (method === 'explorer.index') {
+        prepared.params = stampIndexMemoryLimit(prepared.params as Record<string, unknown>, settings.current()['objectExplorer.search.memoryLimitMiB'])
       }
       // A script's events reach the results worker; its results become readable by this renderer.
       // A remote query (Load into memory, a sort or filter, a value list) is a query over a result: its events and summary go the

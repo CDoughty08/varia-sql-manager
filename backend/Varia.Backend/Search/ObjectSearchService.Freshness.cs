@@ -464,6 +464,14 @@ internal sealed partial class ObjectSearchService
     /// <summary>What a check did with one database: the skip to report, and whether it left the database unchecked.</summary>
     private sealed record CheckedDatabase(ObjectIndexSkip? Skip, bool Unchecked = false);
 
+    /// <summary>Test seam: invokes <see cref="CheckDatabaseAsync"/> for a held database without needing a live database listing.</summary>
+    internal async Task<bool> CheckHeldDatabaseForTestsAsync(string connectionId, string database, CancellationToken token, bool readAlone = false)
+    {
+        var state = states.GetOrAdd(connectionId, id => new State(pool, resources) { Connection = id });
+        var result = await CheckDatabaseAsync(connectionId, state, database, IndexRender(host.Profile(connectionId)), definitions: true, perDatabase: false, token, readAlone);
+        return result is { Unchecked: true };
+    }
+
     /// <summary>Checks one database: a held read with a fingerprint of the same mode is verified against the server (<see cref="RecheckAsync"/>);
     /// any other (none held, no fingerprint, or one the check could not use) is read as a full build reads it.</summary>
     private async Task<CheckedDatabase?> CheckDatabaseAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, CancellationToken token, bool readAlone = false)
@@ -474,18 +482,28 @@ internal sealed partial class ObjectSearchService
         {
             if (held is not null && SqlSync.From(held.Sync.Span) is { } saved && saved.Definitions == definitions && saved.Children == !held.ChildrenLeftOut)
             {
-                using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
-                await total.WaitAsync(token);
-                budgetSource.CancelAfter(Limits.DatabaseBudget);
                 string outcome;
-                try
+                // Reserve build allowance / read-alone slot BEFORE opening any connection or starting DatabaseBudget (D4).
+                using (var lease = readAlone
+                    ? await coordinator.EnterReadAloneAsync(held.Bytes, token)
+                    : await coordinator.EnterNormalAsync(held.Bytes, token))
                 {
-                    await using var connection = host.Connection(connectionId, perDatabase ? database : null);
-                    await host.OpenAsync(connection, budgetSource.Token);
-                    outcome = await RecheckAsync(connection, state, database, held, render, definitions, perDatabase, saved.Children, budgetSource.Token, token);
+                    using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    await total.WaitAsync(token);
+                    budgetSource.CancelAfter(Limits.DatabaseBudget);
+                    using var readTokenSource = CancellationTokenSource.CreateLinkedTokenSource(budgetSource.Token, lease.OutgrownToken);
+                    var readToken = readTokenSource.Token;
+                    try
+                    {
+                        await using var connection = host.Connection(connectionId, perDatabase ? database : null);
+                        await host.OpenAsync(connection, readToken);
+                        outcome = await RecheckAsync(connection, state, database, held, render, definitions, perDatabase, saved.Children, readToken, token, lease);
+                    }
+                    catch (BuildOutgrownException) { throw; }
+                    catch (OperationCanceledException) when (lease.Outgrown && !token.IsCancellationRequested) { throw new BuildOutgrownException(); }
+                    catch (Exception error) when (error is OperationCanceledException or SqlException or InvalidOperationException && !token.IsCancellationRequested) { outcome = "failed"; }
+                    finally { total.Release(); }
                 }
-                catch (Exception error) when (error is OperationCanceledException or SqlException or InvalidOperationException && !token.IsCancellationRequested) { outcome = "failed"; }
-                finally { total.Release(); }
                 if (outcome == "kept") Interlocked.Increment(ref checkKept);
                 else if (outcome == "reread") Interlocked.Increment(ref checkReread);
                 else if (outcome == "failed") Interlocked.Increment(ref checkFailed);
@@ -514,7 +532,7 @@ internal sealed partial class ObjectSearchService
     /// read is never given up here: a merged read replaces it only when held.
     /// </summary>
     private async Task<string> RecheckAsync(SqlConnection connection, State state, string database, DatabaseIndex held, SqlRender render, bool definitions, bool perDatabase, bool children,
-        CancellationToken token, CancellationToken stop)
+        CancellationToken token, CancellationToken stop, IndexBuildLease? lease = null)
     {
         var saved = SqlSync.From(held.Sync.Span)!.Value;
         // A selective re-read carries its fingerprint check's number, taken before anything is read, and is built on the held
@@ -522,6 +540,7 @@ internal sealed partial class ObjectSearchService
         var number = Store.ReadNumber();
         SqlFingerprint? fingerprint;
         try { fingerprint = await FingerprintAsync(connection, database, render, state.InMaster, perDatabase, token); }
+        catch (OperationCanceledException) when (lease is { Outgrown: true } && !stop.IsCancellationRequested) { throw new BuildOutgrownException(); }
         catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException && !stop.IsCancellationRequested) { return "failed"; }
         if (fingerprint is not { } now) return "whole";
         var compared = now.Compare(saved, definitions, children);
@@ -543,6 +562,7 @@ internal sealed partial class ObjectSearchService
         {
             if (listingCharged <= 0) return;
             budget.Release(listingCharged);
+            lease?.ReleaseBytes(listingCharged);
             listingCharged = 0;
         }
         using var selective = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -551,7 +571,8 @@ internal sealed partial class ObjectSearchService
         {
             var rows = await ListingAsync(connection, database, perDatabase, selective.Token, addBytes =>
             {
-                if (!budget.TryTake(addBytes, 0)) return false;
+                var ok = lease is not null ? lease.TryChargeBudget(addBytes, 0, allowOutgrow: true) : budget.TryTake(addBytes, 0);
+                if (!ok) return false;
                 listingCharged += addBytes;
                 return true;
             });
@@ -559,7 +580,7 @@ internal sealed partial class ObjectSearchService
             var plan = await WidenAsync(connection, database, render, perDatabase, SqlReloadPlan.Of(listing, rows), listing, held.Table, rows, selective.Token);
             if (AfterListing is { } listed) await listed(database);
             if (!plan.Worth(rows.Count)) return "whole";
-            reader = new DatabaseReader(database, Limits, pool, held) { Number = number, BuiltOnVersion = held.Version };
+            reader = new DatabaseReader(database, Limits, pool, held, lease) { Number = number, BuiltOnVersion = held.Version };
             if (!reader.Seed(held, listing, plan.Keeps)) return "whole";
             ReleaseListingCharge();
             await using var command = connection.CreateCommand();
@@ -570,8 +591,27 @@ internal sealed partial class ObjectSearchService
             var merged = await ReadBatchAsync(command, rows => reader.ReadAsync(rows, definitions, selective.Token, children), read => kept = read, selective.Token);
             if (merged is null) return "whole";
             kept = null;
-            await HoldVerifiedAsync(connection, state, database, render, perDatabase, now, merged, reader, definitions, children, ids, Holding(state.Index, children), stop);
+            void PutMerged(DatabaseIndex read)
+            {
+                if (lease is { ReadAlone: true }) read.ReadAloneRelease = lease.HandOffReadAlone();
+                read.QueueBytes = lease is not null ? Math.Max(read.Bytes, lease.ChargedBytes + read.Credited) : read.Bytes;
+                Holding(state.Index, children)(read);
+                RecordNeed(state, database, read.NeededBytes);
+            }
+            await HoldVerifiedAsync(connection, state, database, render, perDatabase, now, merged, reader, definitions, children, ids, PutMerged, stop);
             return "reread";
+        }
+        catch (BuildOutgrownException)
+        {
+            if (kept is not null) { state.Index.Abandon(kept); kept = null; }
+            else reader?.Abandon();
+            throw;
+        }
+        catch (OperationCanceledException) when (lease is { Outgrown: true } && !stop.IsCancellationRequested)
+        {
+            if (kept is not null) { state.Index.Abandon(kept); kept = null; }
+            else reader?.Abandon();
+            throw new BuildOutgrownException();
         }
         catch (Exception error) when (error is SqlException or InvalidOperationException or OperationCanceledException && !stop.IsCancellationRequested)
         {

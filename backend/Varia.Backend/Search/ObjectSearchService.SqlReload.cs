@@ -143,7 +143,7 @@ internal sealed partial class ObjectSearchService
     /// <summary>A reload's answer when it held the database (or found it too large): the skip to report, or null. With
     /// <see cref="Reopen"/> it held nothing: the login's permissions changed, the pools are cleared, and the whole read that
     /// follows opens a session that signs in again.</summary>
-    private sealed record Reloaded(ObjectIndexSkip? Skip, bool Reopen = false);
+    private sealed record Reloaded(ObjectIndexSkip? Skip, bool Reopen = false, long NeededBytes = 0);
 
     /// <summary>
     /// Holds the saved read of <paramref name="database"/> when its fingerprint (<see cref="ObjectSearchSql.Fingerprint"/>) still
@@ -302,8 +302,9 @@ internal sealed partial class ObjectSearchService
             reader.Adopt(loaded.Bytes - loaded.Credited);
             if (!reader.Seed(loaded, listing, plan.Keeps))
             {
+                var need = reader.NeededBytes;
                 DropLoaded();
-                return new(new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."));
+                return new(new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."), NeededBytes: need);
             }
             // Current listing rows and saved listing view are no longer needed once Seed has copied kept entries and ids.
             ReleaseListingCharge();
@@ -315,8 +316,9 @@ internal sealed partial class ObjectSearchService
             var merged = await ReadBatchAsync(command, rows => reader.ReadAsync(rows, definitions, selective.Token, children), read => kept = read, selective.Token);
             if (merged is null)
             {
+                var need = reader.NeededBytes;
                 DropLoaded();
-                return new(new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."));
+                return new(new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."), NeededBytes: need);
             }
             kept = null;
             void PutMerged(DatabaseIndex read)
@@ -337,10 +339,17 @@ internal sealed partial class ObjectSearchService
         }
         catch (BuildOutgrownException)
         {
-            HoldKept();
-            reader?.Abandon();
+            if (kept is not null) { state.Index.Abandon(kept); kept = null; }
+            else reader?.Abandon();
             DropLoaded();
             throw;
+        }
+        catch (OperationCanceledException) when (lease is { Outgrown: true } && !stop.IsCancellationRequested)
+        {
+            if (kept is not null) { state.Index.Abandon(kept); kept = null; }
+            else reader?.Abandon();
+            DropLoaded();
+            throw new BuildOutgrownException();
         }
         catch (Exception error) when (error is SqlException or InvalidOperationException or OperationCanceledException && !token.IsCancellationRequested)
         {

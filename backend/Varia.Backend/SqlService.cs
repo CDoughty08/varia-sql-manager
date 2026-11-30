@@ -151,7 +151,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// <summary>Orders memory reports (events and summary budgets) for this process; main pairs it with the generation.</summary>
     private long memorySeq;
     private long reportedIndexBytes = -1;
-    /// <summary>The index's limit as last sent: a build that changes it (explorer.index's memoryLimitMiB) sends a report.</summary>
+    /// <summary>The index's limit as last sent: a limit change (explorer.index.setMemoryLimit or explorer.index's memoryLimitMiB) sends a report.</summary>
     private long reportedIndexLimit = -1;
     private long reportedStoreChanges = -1;
     private long indexMemorySeq;

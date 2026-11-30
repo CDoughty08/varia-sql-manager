@@ -260,7 +260,7 @@ export const localSaveRequestSchema = z.object({
  *  1024 as the setting allows. The backend clamps it as at launch (ResultStore.GlobalBytesFor) and checks the same bounds. */
 export const resultsMemoryLimitSchema = z.object({ limitGiB: z.number().int().min(0).max(1024) }).strict()
 /** explorer.index.setMemoryLimit, which only main sends (Tools › Options' index memory limit): whole MiB within
- *  objectSearchLimits.memoryMiB (512 to 16,384). The backend checks the same bounds (ObjectSearchService.SetMemoryLimit). */
+ *  objectSearchLimits.memoryMiB (512 to 16,384). The backend checks the same bounds (SqlService.SetIndexMemoryLimit). */
 export const indexMemoryLimitSchema = z.object({ limitMiB: z.number().int().min(objectSearchLimits.memoryMiB.min).max(objectSearchLimits.memoryMiB.max) }).strict()
 /** explorer.indexStore.configure, which only main sends (the saved Search Objects index): the folder is main's own, at most
  *  2,048 characters; the key is 32 bytes in base64, present exactly when the mode saves; the limit is within the setting's

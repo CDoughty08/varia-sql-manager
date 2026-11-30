@@ -362,6 +362,35 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
         if (bytes > neededBytes) neededBytes = bytes;
     }
 
+    /// <summary>Records the room needed after a charge of <paramref name="missingBytes"/> fails against <paramref name="keepFree"/>
+    /// (causing TOO_LARGE and abandoning <see cref="taken"/> + <see cref="pooledTaken"/>), matching <see cref="IndexBuildCoordinator.AvailableRoomForRetry"/>.</summary>
+    private void RecordFailureNeed(long missingBytes, long keepFree)
+    {
+        missingBytes = Math.Max(1, missingBytes);
+        var shares = limits.Shares;
+        var buildFloor = shares.HeldBack + shares.PendingDetailsHoldBack;
+        var effectiveFloor = lease is not null ? Math.Max(keepFree, buildFloor) : keepFree;
+        var freeAfterAbandon = budget.Free + taken + pooledTaken + (credit?.Bytes ?? 0);
+        var roomNow = Math.Max(0, freeAfterAbandon - buildFloor);
+        var deficit = Math.Max(missingBytes, effectiveFloor + missingBytes - budget.Free);
+        var totalUnitBytes = taken + pooledTaken + credited + missingBytes;
+        RecordNeed(Math.Max(totalUnitBytes, roomNow + deficit));
+    }
+
+    /// <summary>Records the room needed when this dataset is held with definitions left out against <paramref name="keepFree"/>,
+    /// matching <see cref="IndexBuildCoordinator.AvailableRoomForRetry"/> for the held copy (<see cref="taken"/> + <see cref="credited"/>).</summary>
+    private void RecordHeldNeed(long missingBytes, long keepFree)
+    {
+        missingBytes = Math.Max(1, missingBytes);
+        var shares = limits.Shares;
+        var buildFloor = shares.HeldBack + shares.PendingDetailsHoldBack;
+        var effectiveFloor = lease is not null ? Math.Max(keepFree, buildFloor) : keepFree;
+        var roomNow = Math.Max(0, budget.Free + taken + credited - buildFloor);
+        var deficit = Math.Max(missingBytes, effectiveFloor + missingBytes - budget.Free);
+        var totalUnitBytes = taken + pooledTaken + credited + missingBytes;
+        RecordNeed(Math.Max(totalUnitBytes, roomNow + deficit));
+    }
+
     private bool TakeBudget(long bytes, long keepFree, bool allowOutgrow = true)
     {
         if (lease is not null) return lease.TryChargeBudget(bytes, keepFree, allowOutgrow);
@@ -370,11 +399,11 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
 
     /// <summary>Charges a detail's share (a column, a type, a description, a text's slot) to the details' part of
     /// the replaced read's share, else to the budget above <paramref name="keepFree"/>, else to what is left of the names' part.</summary>
-    private bool TryCharge(long bytes, long keepFree, bool allowOutgrow = true)
+    private bool TryCharge(long bytes, long keepFree, bool allowOutgrow = true, bool recordNeed = true)
     {
         if (detailCredit >= bytes) { detailCredit -= bytes; credited += bytes; }
         else if (TakeBudget(bytes, keepFree, allowOutgrow)) taken += bytes;
-        else if (!Lend(bytes, ref detailCredit, ref nameCredit)) { RecordNeed(taken + credited + bytes); return false; }
+        else if (!Lend(bytes, ref detailCredit, ref nameCredit)) { if (recordNeed) RecordFailureNeed(bytes, keepFree); return false; }
         return true;
     }
 
@@ -396,7 +425,7 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
     {
         if (nameCredit >= bytes) { nameCredit -= bytes; credited += bytes; }
         else if (TakeBudget(bytes, namesFloor, allowOutgrow: true)) taken += bytes;
-        else if (!Lend(bytes, ref nameCredit, ref detailCredit)) { RecordNeed(taken + credited + bytes); return false; }
+        else if (!Lend(bytes, ref nameCredit, ref detailCredit)) { RecordFailureNeed(bytes, namesFloor); return false; }
         nameBytes += bytes;
         return true;
     }
@@ -412,7 +441,7 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
         if (!TryCharge(bytes, detailsFloor)) throw new TooLarge();
     }
 
-    private object? Pooled(object value, long keepFree, bool name = false, bool allowOutgrow = true)
+    private object? Pooled(object value, long keepFree, bool name = false, bool allowOutgrow = true, bool recordNeed = true)
     {
         object? found = value is string text ? (objects.TryText(text, out var held) ? held : null) : (objects.TryText((PackedText)value, out var packed) ? packed : null);
         if (found is not null) return found;
@@ -422,18 +451,18 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
         {
             if (!lease.TryAcquireText(pool, value, keepFree, out acquired, out took, allowOutgrow))
             {
-                RecordNeed(taken + credited + StringPool.Cost(value) + IndexMemory.SlotBytes);
+                if (recordNeed) RecordFailureNeed(StringPool.Cost(value) + IndexMemory.SlotBytes, keepFree);
                 return null;
             }
         }
         else
         {
             acquired = pool.TryAcquire(value, keepFree);
-            if (acquired is null) { RecordNeed(taken + credited + StringPool.Cost(value) + IndexMemory.SlotBytes); return null; }
+            if (acquired is null) { if (recordNeed) RecordFailureNeed(StringPool.Cost(value) + IndexMemory.SlotBytes, keepFree); return null; }
         }
         try
         {
-            if (!(name ? TryChargeName(IndexMemory.SlotBytes) : TryCharge(IndexMemory.SlotBytes, keepFree, allowOutgrow)))
+            if (!(name ? TryChargeName(IndexMemory.SlotBytes) : TryCharge(IndexMemory.SlotBytes, keepFree, allowOutgrow, recordNeed)))
             {
                 pool.Release([acquired!]);
                 if (took > 0) lease?.ReleaseBytes(took);
@@ -478,12 +507,15 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
         try
         {
             // Fast-fail before charging/outgrowing when the dataset's bare records alone cannot fit even alone
-            // (past limit / 2 or past the budget above the floor plus this dataset's own credit).
+            // (past limit / 2 or past the budget above the floor plus this dataset's own credit and any sibling normal readers).
+            var otherActive = lease is { ReadAlone: false } ? lease.OtherActiveBuildBytes : 0;
             var minNameBytes = BigQueryFacts.ArrayHeaderBytes + ((long)entries.Count + 1) * (IndexMemory.RecordBytes + BigQueryFacts.SlotBytes);
             var effectiveNamesFloor = lease is not null ? lease.BuildKeepFree(namesFloor) : namesFloor;
-            var maxNamesRoom = nameCredit + detailCredit + Math.Max(0, budget.Free - effectiveNamesFloor);
+            var maxNamesRoom = nameCredit + detailCredit + Math.Max(0, budget.Free + otherActive - effectiveNamesFloor);
             if (minNameBytes > maxNamesRoom || (lease is not null && minNameBytes > limits.MemoryBytes / 2))
             {
+                var deficit = Math.Max(1, minNameBytes - (nameCredit + detailCredit + Math.Max(0, budget.Free - effectiveNamesFloor)));
+                RecordFailureNeed(deficit, namesFloor);
                 RecordNeed(minNameBytes);
                 return null;
             }
@@ -502,9 +534,11 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
                     var minDetailSlots = Math.Max(0, widestTable - entries.Count - 1) * IndexMemory.SlotBytes;
                     var minTotalBytes = minNameBytes + totalColumns * (IndexMemory.RecordBytes + IndexMemory.TypedBytes) + minDetailSlots;
                     var effectiveDetailsFloor = lease is not null ? lease.BuildKeepFree(detailsFloor) : detailsFloor;
-                    var maxDetailsRoom = nameCredit + detailCredit + Math.Max(0, budget.Free - effectiveDetailsFloor);
+                    var maxDetailsRoom = nameCredit + detailCredit + Math.Max(0, budget.Free + otherActive - effectiveDetailsFloor);
                     if (minTotalBytes > maxDetailsRoom || (lease is not null && minTotalBytes > limits.MemoryBytes / 2))
                     {
+                        var deficit = Math.Max(1, minTotalBytes - (nameCredit + detailCredit + Math.Max(0, budget.Free - effectiveDetailsFloor)));
+                        RecordFailureNeed(deficit, detailsFloor);
                         RecordNeed(minTotalBytes);
                         return null;
                     }
@@ -596,7 +630,7 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
             if (duplicated.Count > 0)
             {
                 var slotBytes = duplicated.Count * IndexMemory.SlotBytes;
-                if (!TryCharge(slotBytes, detailsFloor)) { budget.Force(slotBytes); taken += slotBytes; }
+                if (!TryCharge(slotBytes, detailsFloor, allowOutgrow: false, recordNeed: false)) { budget.Force(slotBytes); taken += slotBytes; }
                 foreach (var text in duplicated) pool.TryAcquire(text, force: true);
             }
             // The table numbers its entries and texts by tier: the facts, descriptions and shards follow them.
@@ -608,7 +642,7 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
                 var (partitioning, clustering, signature) = factTexts[at];
                 slots[objects.BuiltAt(at)] = BigQueryFactSlot.Of(fact, Text(partitioning), Text(clustering), Text(signature));
             }
-            if (leftOut > 0) RecordNeed(taken + credited + leftOutDefBytes);
+            if (leftOut > 0) RecordHeldNeed(leftOutDefBytes, Math.Max(detailsFloor, limits.NamesReserveBytes));
             var index = new DatabaseIndex(project, table, taken + credited, modules, cut, credited, credited > 0 ? credit : null, pooled: true)
             {
                 Dataset = dataset, Facts = new BigQueryFacts(table, slots, Moved(descriptions), Moved(shards)), ChildrenLeftOut = !children, DefinitionsLeftOut = !definitions,
@@ -662,8 +696,8 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
         // In a build the details' floor is above the names' reserve; a read given no floor still leaves the reserve.
         var floor = Math.Max(detailsFloor, limits.NamesReserveBytes);
         var held = DefinitionText.Hold(kept);
-        var allowOutgrow = lease is { ReadAlone: false } && budget.Free >= floor;
-        if (Pooled(held, floor, allowOutgrow: allowOutgrow) is not { } copy) { cut++; leftOut++; leftOutDefBytes += StringPool.Cost(held) + IndexMemory.SlotBytes; return false; }
+        var allowOutgrow = lease is { ReadAlone: false } && budget.Free + lease.OtherActiveBuildBytes >= floor;
+        if (Pooled(held, floor, allowOutgrow: allowOutgrow, recordNeed: false) is not { } copy) { cut++; leftOut++; leftOutDefBytes += StringPool.Cost(held) + IndexMemory.SlotBytes; return false; }
         objects.SetDefinition(at, copy, longer);
         modules++;
         if (longer) cut++;

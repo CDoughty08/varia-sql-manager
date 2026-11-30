@@ -46,11 +46,12 @@ internal interface IIndexBlockSource
 /// <summary>
 /// What a unit's content says of itself, computed by the encoder and kept in the unit's sealed header, so a listing of saved units
 /// (and, from T-3a-2, a stub) reads it without any block. The store adds its own fields around it (identity, sync, numbers).
-/// <para>Fixed layout, little-endian, <see cref="Bytes"/> long:</para>
+/// <para>Fixed layout, little-endian, <see cref="Bytes"/> long (legacy v1 headers of <see cref="LegacyBytes"/> without trailing
+/// <c>needed bytes</c> decode with <see cref="NeededBytes"/> = 0):</para>
 /// <code>
 /// u16 format | u8 kind | u8 provider | u16 flags | i64 read at (UTC ticks) | i32 objects | i32 names entries | i32 child entries |
 /// i32 foreign keys | i64 memory bytes | i64 names bytes | u64 kind mask | i32 blocks[5] (by <see cref="IndexSection"/>) |
-/// i64 raw bytes[5] (each section's payload bytes before compression)
+/// i64 raw bytes[5] (each section's payload bytes before compression) | i64 needed bytes
 /// </code>
 /// </summary>
 internal sealed record IndexUnitSummary
@@ -58,7 +59,9 @@ internal sealed record IndexUnitSummary
     /// <summary>The codec's own format: a store holding another is incompatible (development builds delete it).</summary>
     public const ushort CurrentFormat = 1;
     public const int Sections = 5;
-    public const int Bytes = 2 + 1 + 1 + 2 + 8 + 4 * 4 + 8 + 8 + 8 + 4 * Sections + 8 * Sections + 8;
+    /// <summary>Pre-T-2 summary length (without trailing <c>i64 needed bytes</c>), still accepted on decode with <c>NeededBytes = 0</c>.</summary>
+    public const int LegacyBytes = 2 + 1 + 1 + 2 + 8 + 4 * 4 + 8 + 8 + 8 + 4 * Sections + 8 * Sections;
+    public const int Bytes = LegacyBytes + 8;
 
     [Flags]
     public enum Flag : ushort
@@ -137,14 +140,14 @@ internal sealed record IndexUnitSummary
     /// count no unit could hold).</summary>
     public static IndexUnitSummary? From(ReadOnlySpan<byte> span)
     {
-        if (span.Length != Bytes || BinaryPrimitives.ReadUInt16LittleEndian(span) != CurrentFormat) return null;
+        if (span.Length is not (Bytes or LegacyBytes) || BinaryPrimitives.ReadUInt16LittleEndian(span) != CurrentFormat) return null;
         var kind = (IndexUnitKind)span[2];
         var provider = (IndexProvider)span[3];
         var flags = (Flag)BinaryPrimitives.ReadUInt16LittleEndian(span[4..]);
         var ticks = BinaryPrimitives.ReadInt64LittleEndian(span[6..]);
         if (kind is < IndexUnitKind.Database or > IndexUnitKind.Resource || provider != IndexFileUnit.ProviderOf(kind) || ((ushort)flags & ~1023) != 0
             || (flags & Flag.CaseSensitive) != 0 && (flags & Flag.CaseKnown) == 0 || ticks < 0 || ticks > DateTime.MaxValue.Ticks) return null;
-        var neededBytes = BinaryPrimitives.ReadInt64LittleEndian(span[(54 + 12 * Sections)..]);
+        var neededBytes = span.Length == Bytes ? BinaryPrimitives.ReadInt64LittleEndian(span[(54 + 12 * Sections)..]) : 0;
         if (neededBytes < 0) return null;
         var summary = new IndexUnitSummary
         {

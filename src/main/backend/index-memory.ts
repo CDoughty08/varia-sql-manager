@@ -13,6 +13,12 @@ export function indexMemoryLimitParams(limitMiB: unknown): LimitParams {
   return indexMemoryLimitSchema.parse({ limitMiB: value })
 }
 
+/** Stamps main's authoritative index memory limit onto an `explorer.index` request so a stale value from the renderer
+ *  (e.g. captured before an async bulk cost prompt or racing a settings change) never reverts `explorer.index.setMemoryLimit`. */
+export function stampIndexMemoryLimit<T extends Record<string, unknown>>(params: T, limitMiB: unknown): T & { memoryLimitMiB: number } {
+  return { ...params, memoryLimitMiB: indexMemoryLimitParams(limitMiB).limitMiB }
+}
+
 export interface IndexMemoryLimitDeps {
   /** The supervisor's request, bound to one generation so a later one is never sent another's figure. */
   request(params: LimitParams, generation: number): Promise<unknown>

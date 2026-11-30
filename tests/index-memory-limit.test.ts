@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { BackendState } from '../src/shared/contracts'
-import { IndexMemoryLimit, indexMemoryLimitParams } from '../src/main/backend/index-memory'
+import { IndexMemoryLimit, indexMemoryLimitParams, stampIndexMemoryLimit } from '../src/main/backend/index-memory'
 import { indexMemoryLimitSchema } from '../src/main/validation'
 import { mainOnlyMethods, methodPolicies } from '../src/shared/ipc/methods'
 import { settingDef } from '../src/shared/settings/catalog'
@@ -100,5 +100,18 @@ describe('index memory limit (explorer.index.setMemoryLimit)', () => {
     const source = readFileSync(join(__dirname, '../src/main/index.ts'), 'utf8')
     expect(source).toMatch(/settings\.onDidLoad\(\(\) => indexMemoryLimit\.settingsChanged\(\)\)/)
     expect(source).toMatch(/settings\.onDidChange\([^]*?indexMemoryLimit\.settingsChanged\(\)/)
+  })
+
+  it('stamps main authoritative memoryLimitMiB onto explorer.index so stale renderer values never revert setMemoryLimit', () => {
+    // Stale renderer request captured 512 MiB before Options raised the limit to 2048 MiB.
+    const stamped = stampIndexMemoryLimit({ connectionId: 'c1', requestId: 'r1', memoryLimitMiB: 512, definitions: true }, 2048)
+    expect(stamped).toEqual({ connectionId: 'c1', requestId: 'r1', memoryLimitMiB: 2048, definitions: true })
+    // Out-of-bounds or missing setting still clamps to valid bounds (never falls back to stale renderer param).
+    expect(stampIndexMemoryLimit({ connectionId: 'c1', memoryLimitMiB: 4096 }, 64).memoryLimitMiB).toBe(512)
+    expect(stampIndexMemoryLimit({ connectionId: 'c1', memoryLimitMiB: 512 }, 32768).memoryLimitMiB).toBe(16384)
+    const mainSource = readFileSync(join(__dirname, '../src/main/index.ts'), 'utf8')
+    expect(mainSource).toMatch(/if \(method === 'explorer\.index'\)\s*\{[^}]*stampIndexMemoryLimit\(/s)
+    const rendererSource = readFileSync(join(__dirname, '../src/renderer/src/search/ObjectSearchService.ts'), 'utf8')
+    expect(rendererSource).toMatch(/const send = \(billed: BigQueryBulkIndex \| undefined\) => \{[^]*?this\.o\.settings\.get\('objectExplorer\.search\.memoryLimitMiB'\)/s)
   })
 })

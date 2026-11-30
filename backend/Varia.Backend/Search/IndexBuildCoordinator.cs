@@ -215,14 +215,14 @@ internal sealed class IndexBuildCoordinator(
                     if (await flush(token)) continue;
                 }
                 Waiter? waiter = null;
+                var forced = getForcedBytes();
+                var stubs = getStubsBytes?.Invoke() ?? 0;
                 lock (gate)
                 {
                     shares = Shares;
                     queued = getQueuedWriteBytes();
                     if (queued == 0 || queued + pendingPass2Bytes + own.EncodingScratchBytes <= shares.WriteQueueCap)
                     {
-                        var forced = getForcedBytes();
-                        var stubs = getStubsBytes?.Invoke() ?? 0;
                         var buildsInFlight = activeBuildBytes + bulkBytes;
                         var queuedTotal = queued + pendingPass2Bytes;
                         // Queued writes and pendingPass2 are already counted in budget.Used; subtract them so unevictable isn't double-counted.
@@ -252,6 +252,65 @@ internal sealed class IndexBuildCoordinator(
             lock (gate) waiter.Done = true;
             throw;
         }
+    }
+
+    internal long OtherActiveBuildBytes(IndexBuildLease self)
+    {
+        lock (gate)
+        {
+            var own = !self.ReadAlone && !self.Outgrown && !self.Released ? self.ChargedBytes : 0;
+            return Math.Max(0, activeBuildBytes - own);
+        }
+    }
+
+    /// <summary>Abandons the largest active normal reader when global budget pressure is caused by sibling active readers.
+    /// Returns true if a reader was abandoned (setting <paramref name="selfOutgrew"/> when <paramref name="lease"/> itself was chosen).</summary>
+    internal bool TryOutgrowOnBudgetPressure(IndexBuildLease lease, out bool selfOutgrew)
+    {
+        selfOutgrew = false;
+        IndexBuildLease? victim = null;
+        List<Waiter>? wake = null;
+        try
+        {
+            lock (gate)
+            {
+                if (lease.Outgrown || lease.Released) { selfOutgrew = lease.Outgrown; return false; }
+                var largest = LargestReaderLocked();
+                if (largest is null) return false;
+                if (ReferenceEquals(largest, lease))
+                {
+                    AbandonReaderLocked(lease);
+                    Interlocked.Increment(ref outgrowCount);
+                    wake = DrainWaitersLocked();
+                    selfOutgrew = true;
+                    return true;
+                }
+                AbandonReaderLocked(largest);
+                Interlocked.Increment(ref outgrowCount);
+                victim = largest;
+                wake = DrainWaitersLocked();
+                return true;
+            }
+        }
+        finally
+        {
+            victim?.CancelOutgrown();
+            Wake(wake);
+        }
+    }
+
+    /// <summary>Marks <paramref name="lease"/> itself outgrown so it defers to read-alone when sibling bytes have not yet unwound.</summary>
+    internal void AbandonSelf(IndexBuildLease lease)
+    {
+        List<Waiter>? wake = null;
+        lock (gate)
+        {
+            if (lease.Outgrown || lease.Released || lease.ReadAlone) return;
+            AbandonReaderLocked(lease);
+            Interlocked.Increment(ref outgrowCount);
+            wake = DrainWaitersLocked();
+        }
+        Wake(wake);
     }
 
     /// <summary>Attempts to account for <paramref name="bytes"/> on a normal reader. If the shared allowance is full, abandons
@@ -435,6 +494,8 @@ internal sealed class IndexBuildLease : IDisposable
     internal bool Released { get; set; }
     public bool Outgrown { get => outgrown; internal set => outgrown = value; }
     public CancellationToken OutgrownToken => outgrownSource?.Token ?? CancellationToken.None;
+    /// <summary>Bytes currently held by other active normal readers (which outgrowing can reclaim).</summary>
+    public long OtherActiveBuildBytes => coordinator.OtherActiveBuildBytes(this);
 
     internal void SetReadAloneBound(long bound) => ReadAloneBound = bound;
 
@@ -465,7 +526,8 @@ internal sealed class IndexBuildLease : IDisposable
             ChargedBytes += bytes;
             return true;
         }
-        if (coordinator.Budget.Free - bytes < keepFree) return false;
+        var otherActive = coordinator.OtherActiveBuildBytes(this);
+        if (coordinator.Budget.Free + otherActive - bytes < keepFree) return false;
         if (!coordinator.TryGrowNormal(this, bytes, allowOutgrow, out var didOutgrow))
         {
             if (didOutgrow) throw new BuildOutgrownException();
@@ -474,6 +536,17 @@ internal sealed class IndexBuildLease : IDisposable
         if (!coordinator.Budget.TryTake(bytes, keepFree))
         {
             coordinator.RollbackNormal(this, bytes);
+            if (allowOutgrow && otherActive > 0)
+            {
+                coordinator.TryOutgrowOnBudgetPressure(this, out var selfOutgrew);
+                if (selfOutgrew) throw new BuildOutgrownException();
+                // Abandoned sibling releases its IndexBudget bytes asynchronously; if budget is still tight right now, defer cleanly to read-alone instead of failing TOO_LARGE.
+                if (coordinator.TryGrowNormal(this, bytes, allowOutgrow: false, out _) && coordinator.Budget.TryTake(bytes, keepFree))
+                    return true;
+                coordinator.RollbackNormal(this, bytes);
+                coordinator.AbandonSelf(this);
+                throw new BuildOutgrownException();
+            }
             return false;
         }
         return true;
@@ -487,7 +560,26 @@ internal sealed class IndexBuildLease : IDisposable
         var shares = coordinator.Shares;
         var keepFree = Math.Max(extraKeepFree, shares.HeldBack + shares.PendingDetailsHoldBack);
         acquired = pool.TryAcquire(value, keepFree, out took);
-        if (acquired is null) return false;
+        if (acquired is null)
+        {
+            if (!ReadAlone && allowOutgrow)
+            {
+                var cost = StringPool.Cost(value);
+                var otherActive = coordinator.OtherActiveBuildBytes(this);
+                if (otherActive > 0 && coordinator.Budget.Free + otherActive - cost >= keepFree)
+                {
+                    coordinator.TryOutgrowOnBudgetPressure(this, out var selfOutgrew);
+                    if (selfOutgrew) throw new BuildOutgrownException();
+                    acquired = pool.TryAcquire(value, keepFree, out took);
+                    if (acquired is null)
+                    {
+                        coordinator.AbandonSelf(this);
+                        throw new BuildOutgrownException();
+                    }
+                }
+            }
+            if (acquired is null) return false;
+        }
         if (took == 0) return true;
         if (ReadAlone)
         {

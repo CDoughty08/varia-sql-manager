@@ -34,33 +34,49 @@ internal sealed partial class ObjectSearchService
     /// <summary>Number of BigQuery pass-1 datasets currently awaiting pass 2 without a save yet.</summary>
     internal int PendingPass2Count { get { lock (pendingPass2Gate) return pendingPass2Map.Count; } }
 
-    /// <summary>Tracks a pass-1 BigQuery dataset in the bounded <c>pendingPass2</c> window (at most <see cref="MaxPendingPass2"/>
-    /// datasets and inside the write-queue cap), flushing oldest batches of up to 100 via <see cref="IndexStore.SaveBatch"/>.</summary>
-    private void TrackPendingPass2(State state, IndexStoreScope scope, DatabaseIndex read, long bytes)
+    /// <summary>Test seam: invokes <see cref="TrackPendingPass2Locked"/> and <see cref="DispatchPendingPass2Flushes"/> for a connection's held read.</summary>
+    internal void TrackPendingPass2ForTests(string connectionId, IndexStoreScope scope, DatabaseIndex read, long bytes)
+    {
+        var state = states.GetOrAdd(connectionId, id => new State(pool, resources) { Connection = id });
+        long replacedBytes;
+        List<(IndexStoreScope Scope, List<DatabaseIndex> Reads, long Bytes)>? flushes;
+        lock (state.Gate) TrackPendingPass2Locked(state, scope, read, bytes, out replacedBytes, out flushes);
+        if (replacedBytes > 0) coordinator.RemovePendingPass2(replacedBytes);
+        DispatchPendingPass2Flushes(flushes);
+    }
+
+    /// <summary>Under <c>state.Gate</c>: tracks a pass-1 BigQuery dataset in the bounded <c>pendingPass2</c> window (at most
+    /// <see cref="MaxPendingPass2"/> datasets and inside the write-queue cap), dequeuing oldest batches of up to 100 for
+    /// <see cref="DispatchPendingPass2Flushes"/> outside <c>state.Gate</c>. Lock order: <c>state.Gate</c> -> <c>pendingPass2Gate</c> -> <c>coordinator.gate</c>.</summary>
+    private void TrackPendingPass2Locked(State state, IndexStoreScope scope, DatabaseIndex read, long bytes,
+        out long replacedBytes, out List<(IndexStoreScope Scope, List<DatabaseIndex> Reads, long Bytes)>? flushes)
     {
         bytes = Math.Max(0, bytes);
-        List<(IndexStoreScope Scope, List<DatabaseIndex> Reads, long Bytes)>? flushes = null;
+        replacedBytes = 0;
+        flushes = null;
         lock (pendingPass2Gate)
         {
             var mapKey = (state, read.Key);
             if (pendingPass2Map.Remove(mapKey, out var existing))
             {
                 pendingPass2Order.Remove(existing);
-                coordinator.RemovePendingPass2(existing.Value.Bytes);
+                replacedBytes = existing.Value.Bytes;
             }
             var node = pendingPass2Order.AddLast(new PendingPass2Entry(state, scope, read.Key, read, bytes));
             pendingPass2Map[mapKey] = node;
             coordinator.AddPendingPass2(bytes);
             var cap = Limits.Shares.WriteQueueCap;
-            while (pendingPass2Order.Count > MaxPendingPass2 || (cap > 0 && pendingPass2Order.Count > 0 && Store.QueuedWriteBytes + coordinator.PendingPass2Bytes >= cap))
+            long dequeuedBytes = replacedBytes;
+            while (pendingPass2Order.Count > MaxPendingPass2
+                || (cap > 0 && pendingPass2Order.Count > 0 && Store.QueuedWriteBytes + Math.Max(0, coordinator.PendingPass2Bytes - dequeuedBytes) >= cap))
             {
                 var take = Math.Min(MaxPendingPass2, pendingPass2Order.Count);
                 var batch = DequeuePendingPass2Locked(take, filter: null);
                 if (batch is null) break;
+                dequeuedBytes += batch.Value.Bytes;
                 (flushes ??= []).Add(batch.Value);
             }
         }
-        DispatchPendingPass2Flushes(flushes);
     }
 
     /// <summary>Removes a dataset from <c>pendingPass2</c> (when pass 2 replaces it or it is dropped).</summary>
@@ -87,8 +103,9 @@ internal sealed partial class ObjectSearchService
         (IndexStoreScope Scope, List<DatabaseIndex> Reads, long Bytes)? batch;
         lock (pendingPass2Gate) batch = DequeuePendingPass2Locked(MaxPendingPass2, filter: null);
         if (batch is null) return Task.FromResult(false);
-        coordinator.RemovePendingPass2(batch.Value.Bytes);
+        // Enqueue into IndexStore BEFORE subtracting from coordinator.PendingPass2Bytes so queued bytes never dip momentarily to 0.
         Store.SaveBatch(batch.Value.Scope, batch.Value.Reads);
+        coordinator.RemovePendingPass2(batch.Value.Bytes);
         return Task.FromResult(true);
     }
 
@@ -142,8 +159,9 @@ internal sealed partial class ObjectSearchService
         if (flushes is null) return;
         foreach (var (scope, reads, bytes) in flushes)
         {
-            coordinator.RemovePendingPass2(bytes);
+            // Enqueue into IndexStore BEFORE subtracting from coordinator.PendingPass2Bytes so queued bytes never dip momentarily to 0.
             Store.SaveBatch(scope, reads);
+            coordinator.RemovePendingPass2(bytes);
         }
     }
 
@@ -2003,13 +2021,14 @@ internal sealed partial class ObjectSearchService
             var totalQueueBytes = lease is not null ? Math.Max(built.Bytes, lease.ChargedBytes + built.Credited) : built.Bytes;
             built.QueueBytes = totalQueueBytes;
             var superseded = token.IsCancellationRequested;
-            IndexStoreScope? pendingScope = null;
+            long replacedPendingBytes = 0;
+            List<(IndexStoreScope Scope, List<DatabaseIndex> Reads, long Bytes)>? pendingFlushes = null;
             var putAsPendingPass2 = false;
             if (!superseded)
             {
                 lock (state.Gate)
                 {
-                    if (ReferenceEquals(state.Build, owner))
+                    if (!state.Closed && ReferenceEquals(state.Build, owner))
                     {
                         built.SaveWhenHeld = !(state.Stale.TryGetValue((project, dataset), out var mark) && mark != saved.Seen) && !state.StaleProjects.ContainsKey(project);
                         built.StaleSeen = saved.StoreSeen;
@@ -2022,6 +2041,7 @@ internal sealed partial class ObjectSearchService
                         var hasPendingPass2 = willPass2 && !childrenLeftOut && built.SaveWhenHeld && Store.Saves && state.Index.Sink?.Scope is not null;
                         built.IsPass1 = willPass2 && !childrenLeftOut;
                         var flushReadAlonePass1 = hasPendingPass2 && lease is { ReadAlone: true } && totalQueueBytes > Limits.Shares.WriteQueueCap;
+                        IndexStoreScope? pendingScope = null;
                         if (hasPendingPass2 && !flushReadAlonePass1)
                         {
                             built.PendingPass2 = true;
@@ -2033,6 +2053,9 @@ internal sealed partial class ObjectSearchService
                             built.ReadAloneRelease = lease.HandOffReadAlone();
                         }
                         state.Index.Put(built);
+                        // Track pendingPass2 while still holding state.Gate so Forget() cannot race between Put() and tracking.
+                        if (putAsPendingPass2 && pendingScope is not null)
+                            TrackPendingPass2Locked(state, pendingScope, built, totalQueueBytes, out replacedPendingBytes, out pendingFlushes);
                         state.HydratedOnlyDatasets.Remove((project, dataset));
                         state.ExternalHydratedProjects.Remove(project);
                         CheckedLocked(state, built.Key);
@@ -2053,9 +2076,9 @@ internal sealed partial class ObjectSearchService
                 state.Index.Abandon(built);
                 throw new OperationCanceledException(token);
             }
-            if (putAsPendingPass2 && pendingScope is not null)
-                TrackPendingPass2(state, pendingScope, built, totalQueueBytes);
-            else if (details is not null)
+            if (replacedPendingBytes > 0) coordinator.RemovePendingPass2(replacedPendingBytes);
+            if (pendingFlushes is not null) DispatchPendingPass2Flushes(pendingFlushes);
+            if (!putAsPendingPass2 && details is not null)
                 RemovePendingPass2(state, built.Key, savedByPass2: built.SaveWhenHeld && Store.Saves);
             return childrenLeftOut
                 ? new(dataset, ChildrenLeftOut, "The dataset's columns were left out: " + BigQueryPart + ", and the rest does not hold them.", Project: project)
