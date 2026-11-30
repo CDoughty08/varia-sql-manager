@@ -221,6 +221,11 @@ internal sealed partial class ObjectSearchService
         lock (state.Gate) return [.. state.StaleProjects.Keys];
     }
 
+    /// <summary>Whether a BigQuery index request is a refresh the user asked for (Ctrl+Shift+R's scoped read, Object Explorer's
+    /// Refresh on a project or dataset): only that, or a DDL mark's read, writes again a dataset flagged too large to save. An
+    /// automatic scoped read (a project just starred, an open tab's scope, <c>missingOnly</c>) is not one.</summary>
+    internal static bool ExplicitRefresh(ObjectIndexArgs args) => args.Refresh == true && args.Scope is not null && args.MissingOnly != true;
+
     public async Task<ObjectIndexResult> IndexBigQueryAsync(ObjectIndexArgs args, IBigQueryIndexSource source, CancellationToken token, Action<object>? progress = null)
     {
         var watch = Stopwatch.StartNew();
@@ -238,10 +243,14 @@ internal sealed partial class ObjectSearchService
         var starredSet = starred.ToHashSet(StringComparer.Ordinal);
         var scope = args.Scope;
         var missingOnly = args.MissingOnly == true;
+        // An explicit refresh the user asked for (Ctrl+Shift+R, Object Explorer's Refresh), as opposed to an automatic scoped read
+        // (a newly starred project, an open tab's scope): only it retries a dataset flagged too large to save (ExplicitRefresh).
+        var userRefresh = ExplicitRefresh(args);
         var staleOnly = args.Stale == true;
         if (scope is not null && (!BqNames.IsProject(scope.Project) || scope.Dataset is { } only && !BqNames.IsDataset(only))) throw Invalid("scope.");
         if (scope is not null && staleOnly) throw Invalid("stale.");
         if (missingOnly && scope is null) throw Invalid("missingOnly.");
+        if (args.Refresh is not null && (args.Refresh != true || scope is null || missingOnly)) throw Invalid("refresh.");
         // The billed bulk path reads only what the estimate covered: billing and starred projects, never auto-discovered ones.
         var bulkProjects = new HashSet<string>(StringComparer.Ordinal) { billing };
         foreach (var project in starred) bulkProjects.Add(project);
@@ -568,7 +577,7 @@ internal sealed partial class ObjectSearchService
                 }, loop)).ToArray();
                 await Task.WhenAll(workers);
                 loop.ThrowIfCancellationRequested();
-                var forceSave = (scope is not null && !missingOnly) || stale.Contains(target) || wholeProjects.ContainsKey(project) || seen.GetValueOrDefault(target) != 0;
+                var forceSave = userRefresh || stale.Contains(target) || wholeProjects.ContainsKey(project) || seen.GetValueOrDefault(target) != 0;
                 var held = Hold(state, source2, project, dataset, entries, definitions, Discovered(project), loop, new(value.Cut, 0, Volatile.Read(ref failures), seen.GetValueOrDefault(target),
                     storeSeen.GetValueOrDefault(target, long.MaxValue), BigQueryEntries.ListingDigest(value.Listed, value.Cut), ForceSave: forceSave), details: value.Read);
                 if (held is not null)
@@ -657,8 +666,9 @@ internal sealed partial class ObjectSearchService
                 var key = project + "\u0001" + dataset;
                 var earlier = state.Index.Get(key);
                 // DDL from another connection of the principal marks only the store: a held read it postdates is read whole.
-                var force = (scope is not null && !missingOnly) || marked || stale.Contains(target)
+                var ddlMarked = marked || stale.Contains(target)
                     || earlier is not null && state.Index.Sink?.Scope is { } sinkScope && Store.MarkedSince(sinkScope, earlier);
+                var force = (scope is not null && !missingOnly) || ddlMarked;
                 var carried = BigQueryEntries.Known(earlier, definitions, carry: true);
                 var listed = BigQueryEntries.FromListing(listing);
                 // What pass 2 reads: every object with details that this build may not reuse: one the earlier read did not read
@@ -709,7 +719,8 @@ internal sealed partial class ObjectSearchService
                 carried.Clear();
                 // A superseded build writes nothing more: the newer one has reset the counters and skips.
                 loop.ThrowIfCancellationRequested();
-                var forceSave = (scope is not null && !missingOnly) || marked || stale.Contains(target) || wholeProjects.ContainsKey(project);
+                // A flagged dataset is written again only by an explicit refresh (Ctrl+Shift+R, Object Explorer's Refresh) or a DDL mark's read.
+                var forceSave = userRefresh || ddlMarked || wholeProjects.ContainsKey(project);
                 var held = Hold(state, source2, project, dataset, entries, definitions, Discovered(project), loop, new(listing.Cut, again.Count(read => read), 0, seen.GetValueOrDefault(target),
                     storeSeen.GetValueOrDefault(target, long.MaxValue), digest, ForceSave: forceSave));
                 NamesHeld?.Invoke(project, dataset);

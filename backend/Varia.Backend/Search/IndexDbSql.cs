@@ -259,8 +259,13 @@ internal static partial class IndexDbSql
         VALUES (@id, @scope, @generation, @salt, @header, @stored, @stored, @namesBytes, @now, 0, 0, @listing, @applied, @mark, @droppedAt)
         ON CONFLICT (id) DO NOTHING
         """;
-    /// <summary>A save's use: a unit just written counts as used.</summary>
-    public const string Used = "INSERT INTO unit_use (unit, used_at) VALUES (@unit, @at) ON CONFLICT (unit) DO UPDATE SET used_at = MAX(unit_use.used_at, excluded.used_at)";
+    /// <summary>A unit's use (a save's, or a batch's): a unit just written counts as used. Only a unit that has a row gets one, so a
+    /// use recorded for a unit never saved, or one whose row went before the batch was written, leaves no <c>unit_use</c> row that
+    /// no removal would ever reach (every sweep is driven by <c>units</c>).</summary>
+    public const string Used = """
+        INSERT INTO unit_use (unit, used_at) SELECT @unit, @at WHERE EXISTS (SELECT id FROM units WHERE id = @unit)
+        ON CONFLICT (unit) DO UPDATE SET used_at = MAX(unit_use.used_at, excluded.used_at)
+        """;
 
     // ---- Hint rows: no generation and no blocks ----
     /// <summary>A BigQuery DDL mark: the unit's number survives its slot, whether or not it had a row; the row's flags stay.</summary>
@@ -351,6 +356,9 @@ internal static partial class IndexDbSql
         """;
     /// <summary>Clears the disk-limit flag when the disk limit grows (never names_too_large, whose bound is constant).</summary>
     public const string ClearTooLarge = "UPDATE units SET too_large = 0 WHERE too_large <> 0";
+    /// <summary>The open's sweep: <c>unit_use</c> rows whose unit has no row (left by an earlier build, whose use upsert was not
+    /// guarded), which no other removal reaches. <c>unit_use</c> is small (a row a unit), and each probe is the units key.</summary>
+    public const string DeleteOrphanUses = "DELETE FROM unit_use WHERE NOT EXISTS (SELECT id FROM units WHERE units.id = unit_use.unit)";
 
     // ---- Removing ----
     /// <summary>A unit gone from its source: its row and use go (no foreign keys, so every row removal removes its use too);

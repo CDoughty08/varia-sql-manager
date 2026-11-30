@@ -30,6 +30,8 @@ internal static class IndexPageSizeBench
         """;
     private const string ReadParts = "SELECT block FROM parts WHERE unit = @unit AND generation = @generation AND section = 4 ORDER BY block_no";
     private const string Truncate = "PRAGMA wal_checkpoint(TRUNCATE)";
+    // The use batch's upsert without the store's guard (IndexDbSql.Used writes only units that have a row; this bench's ids have none).
+    private const string UseUpsert = "INSERT INTO unit_use (unit, used_at) VALUES (@unit, @at) ON CONFLICT (unit) DO UPDATE SET used_at = MAX(unit_use.used_at, excluded.used_at)";
 
     public static async Task RunAsync(string[] args)
     {
@@ -167,7 +169,7 @@ internal static class IndexPageSizeBench
                     {
                         for (var at = start; at < start + UseBatch; at++)
                         {
-                            using var command = writer.Command(IndexDbSql.Used);
+                            using var command = writer.Command(UseUpsert);
                             command.Parameters.AddWithValue("@unit", useIds[at]);
                             command.Parameters.AddWithValue("@at", stamp);
                             command.ExecuteNonQuery();

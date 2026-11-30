@@ -206,6 +206,8 @@ internal sealed class IndexStore : IDisposable
     private readonly Queue<Pending> deferred = new();
     private readonly Dictionary<string, (byte[] UnitId, long Ticks)> uses = new(StringComparer.Ordinal);
     private bool useQueued;
+    /// <summary>The disk limit grew and <c>too_large</c> has not been cleared on the rows yet (<see cref="ClearTooLargeLocked"/>).</summary>
+    private bool clearTooLargeDue;
     /// <summary>Each listing's units that hold a names reservation not yet given back: when the epoch ends or the store stops each
     /// gives back its share and drops its sealed Names block with it, so no ciphertext outlives its charge.</summary>
     private readonly HashSet<List<SavedUnit>> holds = new(ReferenceEqualityComparer.Instance);
@@ -814,12 +816,13 @@ internal sealed class IndexStore : IDisposable
         else flagged.Remove(name);
     }
 
+    /// <summary>The disk limit grew: <c>too_large</c> clears in memory now and on every row by a writer item. Until that item has
+    /// committed the clear stays due, so a file that opens meanwhile (its open reloading the flags from rows that still hold it)
+    /// clears them too.</summary>
     private void ClearTooLargeLocked(long epoch)
     {
-        foreach (var slot in slots.Values) slot.TooLarge = false;
-        foreach (var (name, flags) in flagged.ToList())
-            if (flags.NamesTooLarge) flagged[name] = (false, true);
-            else flagged.Remove(name);
+        clearTooLargeDue = true;
+        ClearTooLargeInMemoryLocked();
         if (CurrentLocked() is { At: var at } && at.Epoch == epoch) Control(new ClearTooLargeWork(epoch));
     }
 
@@ -1298,16 +1301,14 @@ internal sealed class IndexStore : IDisposable
     private readonly record struct AdmitOutcome(bool Admitted, bool RefusedInTx, bool TooLarge);
     private readonly record struct SweepRow(string Name, byte[] UnitId, long? Generation, long StoredBytes, long LastBytes, long Listing, long Applied, long LastMark, long DroppedAt);
 
+    /// <summary>The database file's size on disk (<c>index-&lt;n&gt;.db</c> alone: the <c>-wal</c> file is outside the limit, and
+    /// the idle checkpoint truncates it).</summary>
     private static long MeasureFileBytes(IndexDb db, long fallback)
     {
         try
         {
-            var total = 0L;
             var main = new FileInfo(db.Path);
-            if (main.Exists) total += main.Length;
-            var wal = new FileInfo(db.Path + "-wal");
-            if (wal.Exists) total += wal.Length;
-            return total > 0 ? total : fallback;
+            return main.Exists && main.Length > 0 ? main.Length : fallback;
         }
         catch (Exception error) when (IsIo(error)) { return fallback; }
     }
@@ -1337,6 +1338,8 @@ internal sealed class IndexStore : IDisposable
         catch (Exception error) when (Abandoned(error) || error is IndexDbException || IsIo(error)) { }
     }
 
+    /// <summary>Clears <c>too_large</c> on every row, then (once committed) in memory: the open path may have reloaded the flags from
+    /// rows that still held it, and a slot may have been seeded from one meanwhile, so both are cleared again here.</summary>
     private void ClearTooLarge(Open at, IndexDb db)
     {
         db.WriteAsync(IndexDbWork.Mark, writer =>
@@ -1348,42 +1351,104 @@ internal sealed class IndexStore : IDisposable
                 return command.ExecuteNonQuery();
             });
         }).GetAwaiter().GetResult();
+        lock (gate)
+        {
+            if (open?.Epoch != at.Epoch) return;
+            clearTooLargeDue = false;
+            ClearTooLargeInMemoryLocked();
+        }
     }
 
-    /// <summary>Whether <paramref name="more"/> sealed bytes fit the disk limit with stored, in-flight and pending-delete bytes
-    /// and pages in use; runs the disk sweep (and drains swept blocks) when needed, or refuses the save in the sweep transaction.</summary>
+    private void ClearTooLargeInMemoryLocked()
+    {
+        foreach (var slot in slots.Values) slot.TooLarge = false;
+        foreach (var (name, flags) in flagged.ToList())
+            if (flags.NamesTooLarge) flagged[name] = (false, true);
+            else flagged.Remove(name);
+    }
+
+    /// <summary>The disk limit's one test (Size), shared by admission and the sweep so they never disagree: the payload (stored
+    /// bytes less those a sweep removed, plus writes in flight and blocks waiting for deletion) and, when pages are enforced, the
+    /// pages in use less what the sweep removed and what is already pending (both freed once deleted), each with the new bytes.</summary>
+    internal static bool Fits(long limit, long stored, long pending, long inFlight, long pages, bool enforcePages, long removed, long more) =>
+        Math.Max(0, stored - removed) + pending + inFlight + more <= limit
+        && (!enforcePages || Math.Max(0, pages - removed - pending) + more <= limit);
+
+    /// <summary>Whether pages in use are held to the limit too: only a limit that holds the schema's own pages (16) is compared with
+    /// them, so the checks' tiny limits test the payload alone. Every limit Options allows (64 MiB up) is.</summary>
+    private static bool EnforcesPages(long limit, IndexDb db) => limit >= db.PageSize * 16L;
+
+    /// <summary>Whether <paramref name="more"/> sealed bytes fit the disk limit. Blocks already waiting for deletion are deleted
+    /// first (bounded steps) and pages measured again; only then does the sweep run, which makes room (its blocks deleted the
+    /// same way before the next try) or refuses the save in its own transaction.</summary>
     private AdmitOutcome Admit(Open at, IndexDb db, long more, long unitBytesBefore, AdmitContext incoming, CancellationToken token)
     {
         var totalUnitSoFar = unitBytesBefore + more;
-        for (var pass = 0; pass < MaxSweepPasses; pass++)
+        bool TryTake()
         {
-            token.ThrowIfCancellationRequested();
             lock (gate)
             {
                 Fence(at);
                 var limit = Math.Min(open!.LimitBytes, LimitForChecks);
-                var enforcePages = limit >= db.PageSize * 16L;
-                if (bytes + pendingBytes + inFlightBytes + more <= limit && (!enforcePages || pagesInUse + more <= limit))
-                {
-                    inFlightBytes += more;
-                    return new(Admitted: true, RefusedInTx: false, TooLarge: false);
-                }
+                if (!Fits(limit, bytes, pendingBytes, inFlightBytes, pagesInUse, EnforcesPages(limit, db), 0, more)) return false;
+                inFlightBytes += more;
+                return true;
             }
+        }
+        var admitted = new AdmitOutcome(Admitted: true, RefusedInTx: false, TooLarge: false);
+        for (var pass = 0; ; pass++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (TryTake()) return admitted;
+            if (DrainDeferred(at, db, token) && TryTake()) return admitted;
+            if (pass >= MaxSweepPasses) break;
             var (refusedInTx, tooLarge, madeRoom) = SweepPass(at, db, spacePass: true, more, totalUnitSoFar, incoming, countSweep: true, token);
             if (refusedInTx) return new(Admitted: false, RefusedInTx: true, TooLarge: tooLarge);
-            if (!madeRoom) break;
+            if (!madeRoom)
+            {
+                if (TryTake()) return admitted;
+                break;
+            }
         }
         lock (gate)
         {
             Fence(at);
-            var limit = Math.Min(open!.LimitBytes, LimitForChecks);
-            var enforcePages = limit >= db.PageSize * 16L;
-            if (bytes + pendingBytes + inFlightBytes + more <= limit && (!enforcePages || pagesInUse + more <= limit))
+            return new(Admitted: false, RefusedInTx: false, TooLarge: totalUnitSoFar > Math.Min(open!.LimitBytes, LimitForChecks));
+        }
+    }
+
+    /// <summary>Deletes every block waiting for deletion now, in the deferred path's bounded steps (each its own short transaction),
+    /// so admission measures what is left rather than refusing for blocks about to go. True when it deleted anything.</summary>
+    private bool DrainDeferred(Open at, IndexDb db, CancellationToken token)
+    {
+        var any = false;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            Pending? next;
+            lock (gate)
             {
-                inFlightBytes += more;
-                return new(Admitted: true, RefusedInTx: false, TooLarge: false);
+                Fence(at);
+                if (!deferred.TryDequeue(out next)) return any;
             }
-            return new(Admitted: false, RefusedInTx: false, TooLarge: totalUnitSoFar > limit);
+            any = true;
+            try
+            {
+                while (DeleteStep(at, db, next, requeueOnMore: false)) token.ThrowIfCancellationRequested();
+            }
+            catch (Exception error) when (Abandoned(error))
+            {
+                // Still counted as pending: back in the queue for the writer's own deferred path (an ended epoch resets it all).
+                lock (gate)
+                    if (!disposed && open?.Epoch == at.Epoch) deferred.Enqueue(next);
+                throw;
+            }
+            catch (Exception)
+            {
+                // The step stopped counting these blocks (DeleteStep); the next open's orphan pass deletes them.
+                Interlocked.Increment(ref failed);
+                return any;
+            }
         }
     }
 
@@ -1400,12 +1465,16 @@ internal sealed class IndexStore : IDisposable
     private (bool RefusedInTx, bool TooLarge, bool MadeRoom) SweepPass(Open at, IndexDb db, bool spacePass, long more, long totalUnitSoFar = 0, AdmitContext? incoming = null,
         bool countSweep = true, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (spacePass) WriteUses(at, db);
         var (heldIds, heldNames) = HeldUnitIds(at);
         var now = Clock().Ticks;
         var expiredCutoff = now - UnusedAfter.Ticks;
         var heldCutoff = now - HeldGrace.Ticks;
         var pinned = new List<Slot>();
+        // Slots TryPin made for units that had none: a placeholder the sweep does not then change is dropped again once unpinned,
+        // so sweeping over thousands of rows never leaves a slot a unit (unseeded slots are never trimmed).
+        var created = new List<(string Name, Slot Slot)>();
         var actuallyExpired = new List<SweepRow>();
         var actuallyPushed = new List<SweepRow>();
         var refusedInTx = false;
@@ -1421,7 +1490,9 @@ internal sealed class IndexStore : IDisposable
             lock (gate)
             {
                 Fence(at);
+                var made = !slots.ContainsKey(name);
                 var s = SlotLocked(name);
+                if (made) created.Add((name, s));
                 if (s.TurnHeld) { slot = null; return false; }
                 s.TurnHeld = true;
                 s.PinCount++;
@@ -1431,6 +1502,7 @@ internal sealed class IndexStore : IDisposable
             }
         }
 
+        var committed = false;
         try
         {
             db.WriteAsync(IndexDbWork.Sweep, writer =>
@@ -1463,11 +1535,9 @@ internal sealed class IndexStore : IDisposable
                     }
                     var (pageCount, freelistCount) = writer.PageStats();
                     var pagesNow = Math.Max(0, pageCount - freelistCount) * db.PageSize;
-                    var enforcePages = limit >= db.PageSize * 16L;
+                    var enforcePages = EnforcesPages(limit, db);
 
-                    bool Fits(long removed) =>
-                        Math.Max(0, curBytes - removed) + curPending + curInFlight + more <= limit
-                        && (!enforcePages || Math.Max(0, pagesNow - removed - curPending) + more <= limit);
+                    bool Fits(long removed) => IndexStore.Fits(limit, curBytes, curPending, curInFlight, pagesNow, enforcePages, removed, more);
 
                     var removedBytes = 0L;
                     var seenNames = new HashSet<string>(StringComparer.Ordinal);
@@ -1507,11 +1577,15 @@ internal sealed class IndexStore : IDisposable
                         actuallyExpired.Add(row);
                         if (row.Generation is not null) removedBytes += row.StoredBytes;
                     }
+                    // The open's (or an explicit) sweep also drops use rows no unit row has left (an earlier build's unguarded upsert).
+                    if (!spacePass)
+                        using (var orphans = writer.Command(IndexDbSql.DeleteOrphanUses)) orphans.ExecuteNonQuery();
 
                     // Pass (b) & (c): only when admitting a save and it still doesn't fit.
                     if (spacePass && incoming is { } inc && !Fits(removedBytes))
                     {
-                        var canEverFitPayload = curPending + curInFlight + more <= limit && totalUnitSoFar <= limit;
+                        // Removing every stored unit still leaves what is pending and in flight: the same test with all stored bytes gone.
+                        var canEverFitPayload = Fits(curBytes) && totalUnitSoFar <= limit;
                         var pushCandidates = new List<SweepRow>();
                         var plannedRemoved = removedBytes;
 
@@ -1628,150 +1702,106 @@ internal sealed class IndexStore : IDisposable
                     return true;
                 });
             }).GetAwaiter().GetResult();
+            committed = true;
         }
         finally
         {
-            if (pinned.Count > 0)
-                lock (gate)
-                    foreach (var s in pinned)
-                    {
-                        s.TurnHeld = false;
-                        s.PinCount = Math.Max(0, s.PinCount - 1);
-                    }
+            // Slots move only once the transaction committed, and under the same lock that gives the turns and pins back, so no
+            // other thread sees a pinned unit's slot half moved, nor one trimmed between its unpin and its update.
+            lock (gate)
+            {
+                if (committed && open?.Epoch == at.Epoch) ApplySweepLocked();
+                foreach (var s in pinned)
+                {
+                    s.TurnHeld = false;
+                    s.PinCount = Math.Max(0, s.PinCount - 1);
+                }
+                foreach (var (name, s) in created)
+                    if (!s.Seeded && s.PinCount == 0 && !s.TurnHeld && s.LastMark == 0 && s.DroppedAt == 0 && s.ScopeId is null
+                        && slots.TryGetValue(name, out var current) && ReferenceEquals(current, s))
+                        slots.Remove(name);
+                if (committed) TrimSlotsLocked();
+            }
         }
 
-        // Only after commit: update slots, counts, flags, and defer/drain removed blocks.
-        var sweptBlocks = new List<Pending>();
-        lock (gate)
+        // Under the gate, after commit: the slots, counts and flags move, and what the sweep removed waits for the deferred path
+        // (admission deletes it before its next try).
+        void ApplySweepLocked()
         {
-            if (open?.Epoch == at.Epoch)
+            foreach (var row in actuallyExpired)
             {
-                foreach (var row in actuallyExpired)
+                var s = SlotLocked(row.Name);
+                var stored = s.Seeded && s.Generation is not null ? s.StoredBytes : row.StoredBytes;
+                if (row.Generation is { } gen)
                 {
-                    var s = SlotLocked(row.Name);
-                    var stored = s.Seeded && s.Generation is not null ? s.StoredBytes : row.StoredBytes;
-                    if (row.Generation is { } gen)
-                    {
-                        sweptBlocks.Add(new Pending(row.UnitId, gen, stored));
-                        files = Math.Max(0, files - 1);
-                        bytes = Math.Max(0, bytes - stored);
-                    }
-                    s.Row = false;
-                    s.Generation = null;
-                    s.HasBlocks = false;
-                    s.StoredBytes = 0;
-                    s.LastBytes = 0;
-                    s.TooLarge = false;
-                    s.NamesTooLarge = false;
-                    s.Listing = Math.Max(s.Listing, row.Listing);
-                    s.Applied = Math.Max(s.Applied, row.Applied);
-                    s.LastMark = Math.Max(s.LastMark, row.LastMark);
-                    s.DroppedAt = Math.Max(s.DroppedAt, row.DroppedAt);
-                    s.Version++;
-                    flagged.Remove(row.Name);
-                    uses.Remove(row.Name);
-                }
-                foreach (var row in actuallyPushed)
-                {
-                    var s = SlotLocked(row.Name);
-                    var stored = s.Seeded && s.Generation is not null ? s.StoredBytes : row.StoredBytes;
-                    sweptBlocks.Add(new Pending(row.UnitId, row.Generation!.Value, stored));
+                    Defer(new Pending(row.UnitId, gen, stored));
                     files = Math.Max(0, files - 1);
                     bytes = Math.Max(0, bytes - stored);
-                    s.Row = true;
-                    s.Generation = null;
-                    s.HasBlocks = false;
-                    s.StoredBytes = 0;
-                    s.LastBytes = Math.Max(s.LastBytes, row.LastBytes);
-                    s.Listing = Math.Max(s.Listing, row.Listing);
-                    s.Applied = Math.Max(s.Applied, row.Applied);
-                    s.LastMark = Math.Max(s.LastMark, row.LastMark);
-                    s.DroppedAt = Math.Max(s.DroppedAt, row.DroppedAt);
-                    s.Version++;
                 }
-                if (refusedInTx && incoming is { } inc && !incomingStaleSkip)
+                // The row's state is known exactly now (gone), so the slot counts as seeded from this file and can be trimmed.
+                (s.Row, s.Generation, s.HasBlocks, s.StoredBytes, s.LastBytes, s.TooLarge, s.NamesTooLarge) = (false, null, false, 0, 0, false, false);
+                s.Listing = Math.Max(s.Listing, row.Listing);
+                s.Applied = Math.Max(s.Applied, row.Applied);
+                s.LastMark = Math.Max(s.LastMark, row.LastMark);
+                s.DroppedAt = Math.Max(s.DroppedAt, row.DroppedAt);
+                s.SeededMark = row.LastMark;
+                s.Seeded = true;
+                s.Version++;
+                flagged.Remove(row.Name);
+                uses.Remove(row.Name);
+            }
+            foreach (var row in actuallyPushed)
+            {
+                var s = SlotLocked(row.Name);
+                var stored = s.Seeded && s.Generation is not null ? s.StoredBytes : row.StoredBytes;
+                Defer(new Pending(row.UnitId, row.Generation!.Value, stored));
+                files = Math.Max(0, files - 1);
+                bytes = Math.Max(0, bytes - stored);
+                // A hint row now, its numbers and flags as the row keeps them.
+                (s.Row, s.Generation, s.HasBlocks, s.StoredBytes) = (true, null, false, 0);
+                s.LastBytes = Math.Max(s.LastBytes, row.LastBytes);
+                s.Listing = Math.Max(s.Listing, row.Listing);
+                s.Applied = Math.Max(s.Applied, row.Applied);
+                s.LastMark = Math.Max(s.LastMark, row.LastMark);
+                s.DroppedAt = Math.Max(s.DroppedAt, row.DroppedAt);
+                s.SeededMark = row.LastMark;
+                s.Seeded = true;
+                s.Version++;
+            }
+            if (refusedInTx && incoming is { } inc && !incomingStaleSkip)
+            {
+                if (incomingHintWrote)
                 {
-                    if (incomingHintWrote)
+                    if (inc.Slot.Generation is { } old)
                     {
-                        if (inc.Slot.Generation is { } old)
-                        {
-                            Defer(new Pending(inc.Work.UnitId, old, inc.Slot.StoredBytes));
-                            files = Math.Max(0, files - 1);
-                            bytes = Math.Max(0, bytes - inc.Slot.StoredBytes);
-                        }
-                        inc.Slot.Row = true;
-                        inc.Slot.Generation = null;
-                        inc.Slot.HasBlocks = false;
-                        inc.Slot.StoredBytes = 0;
-                        inc.Slot.LastBytes = totalUnitSoFar;
-                        if (incomingTooLarge) inc.Slot.TooLarge = true;
-                        inc.Slot.Listing = incomingListing;
-                        inc.Slot.Applied = incomingApplied;
-                        inc.Slot.Version++;
-                        SetFlaggedLocked(inc.Work.Name, inc.Slot.TooLarge, inc.Slot.NamesTooLarge);
+                        Defer(new Pending(inc.Work.UnitId, old, inc.Slot.StoredBytes));
+                        files = Math.Max(0, files - 1);
+                        bytes = Math.Max(0, bytes - inc.Slot.StoredBytes);
                     }
-                    else
-                    {
-                        inc.Slot.Seeded = false;
-                    }
+                    inc.Slot.Row = true;
+                    inc.Slot.Generation = null;
+                    inc.Slot.HasBlocks = false;
+                    inc.Slot.StoredBytes = 0;
+                    inc.Slot.LastBytes = totalUnitSoFar;
+                    if (incomingTooLarge) inc.Slot.TooLarge = true;
+                    inc.Slot.Listing = incomingListing;
+                    inc.Slot.Applied = incomingApplied;
+                    inc.Slot.Version++;
+                    SetFlaggedLocked(inc.Work.Name, inc.Slot.TooLarge, inc.Slot.NamesTooLarge);
                 }
-                if (!spacePass || refusedInTx)
-                {
-                    foreach (var block in sweptBlocks) Defer(block);
-                    sweptBlocks.Clear();
-                }
-                else
-                {
-                    foreach (var block in sweptBlocks) pendingBytes += block.Bytes;
-                }
+                else inc.Slot.Seeded = false;
             }
         }
 
-        if (actuallyExpired.Count > 0) Interlocked.Add(ref expired, actuallyExpired.Count);
-        if (actuallyPushed.Count > 0) Interlocked.Add(ref pushedOut, actuallyPushed.Count);
-        if (countSweep) Interlocked.Increment(ref sweeps);
-        if (actuallyExpired.Count > 0 || actuallyPushed.Count > 0 || incomingHintWrote) Interlocked.Increment(ref changes);
-        UpdateSpace(at, db, postPages, postFreelist, measureFile: !spacePass || refusedInTx || sweptBlocks.Count == 0);
-
-        if (spacePass && !refusedInTx && sweptBlocks.Count > 0)
-            DrainSweptBlocks(at, db, sweptBlocks, token);
-
-        return (refusedInTx, incomingTooLarge, actuallyExpired.Count > 0 || actuallyPushed.Count > 0);
-    }
-
-    private void DrainSweptBlocks(Open at, IndexDb db, List<Pending> blocks, CancellationToken token)
-    {
-        for (var i = 0; i < blocks.Count; i++)
+        if (committed)
         {
-            var current = blocks[i];
-            try
-            {
-                while (true)
-                {
-                    token.ThrowIfCancellationRequested();
-                    if (!DeleteStep(at, db, current, requeueOnMore: false)) break;
-                }
-            }
-            catch (Exception error) when (Abandoned(error))
-            {
-                // Requeue the remaining swept blocks if the epoch is still active so pendingBytes stays accurate.
-                lock (gate)
-                    if (open?.Epoch == at.Epoch)
-                        for (var j = i; j < blocks.Count; j++) deferred.Enqueue(blocks[j]);
-                throw;
-            }
-            catch (Exception)
-            {
-                // DeleteStep already subtracted current.Bytes on non-abandon failure; requeue remaining swept blocks.
-                lock (gate)
-                    if (open?.Epoch == at.Epoch)
-                        for (var j = i + 1; j < blocks.Count; j++) deferred.Enqueue(blocks[j]);
-                throw;
-            }
+            if (actuallyExpired.Count > 0) Interlocked.Add(ref expired, actuallyExpired.Count);
+            if (actuallyPushed.Count > 0) Interlocked.Add(ref pushedOut, actuallyPushed.Count);
+            if (actuallyExpired.Count > 0 || actuallyPushed.Count > 0 || incomingHintWrote) Interlocked.Increment(ref changes);
         }
-        // Re-measure pages in use after this pass's deletes finish.
-        var (pageCount, freelistCount) = db.Read(IndexDbPool.Background, slice => slice.PageStats(), token);
-        UpdateSpace(at, db, pageCount, freelistCount, measureFile: true);
+        if (countSweep) Interlocked.Increment(ref sweeps);
+        UpdateSpace(at, db, postPages, postFreelist, measureFile: true);
+        return (refusedInTx, incomingTooLarge, actuallyExpired.Count > 0 || actuallyPushed.Count > 0);
     }
 
     /// <summary>
@@ -2511,8 +2541,12 @@ internal sealed class IndexStore : IDisposable
         }
         UpdateSpace(at, db, pageCount, freelistCount, measureFile: true);
         Interlocked.Increment(ref changes);
-        // Remove unheld units unused for 30 days (live and hint rows) with their unit_use rows.
-        SweepPass(at, db, spacePass: false, more: 0, countSweep: false);
+        // The disk limit grew before this file opened: the flags just read still hold too_large, so the rows are cleared now.
+        bool clearDue;
+        lock (gate) clearDue = clearTooLargeDue;
+        if (clearDue)
+            try { ClearTooLarge(at, db); }
+            catch (Exception error) when (!Abandoned(error)) { Interlocked.Increment(ref failed); }
         foreach (var query in new[] { IndexDbSql.OrphanParts, IndexDbSql.OrphanChildNames, IndexDbSql.OrphanNames, IndexDbSql.OrphanFilters })
         {
             var (unit, generation) = (Array.Empty<byte>(), -1L);
@@ -2549,6 +2583,11 @@ internal sealed class IndexStore : IDisposable
                 (unit, generation) = (last, batch[^1].Generation);
             }
         }
+        // Then the 30-day removal of unheld units (live and hint rows) with their unit_use rows. After the orphan pass, so the
+        // generations it removes are deferred once (by the sweep) rather than found again as orphans; and in its own try, so a
+        // sweep the disk refuses never costs the orphan pass, which has already run.
+        try { SweepPass(at, db, spacePass: false, more: 0, countSweep: false); }
+        catch (Exception error) when (!Abandoned(error)) { Interlocked.Increment(ref failed); }
         Interlocked.Increment(ref sweeps);
     }
 

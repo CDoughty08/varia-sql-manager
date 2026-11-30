@@ -130,7 +130,9 @@ export interface ObjectSearchOptions extends CustomDocumentTargetOptions {
 }
 /** A partial build: BigQuery's scoped re-read or full rebuild, or either engine's check (`stale`), which for SQL Server may name a
  *  database or every one (Object Explorer's Refresh) to check whatever its age. */
-export type BigQueryRefresh = { readonly scope: BigQueryIndexScope; readonly missingOnly?: true } | { readonly stale: true; readonly database?: string; readonly checkAll?: true } | { readonly full: true }
+/** `refresh`: a scoped read the user asked for (Ctrl+Shift+R, Object Explorer's Refresh), which may write again a dataset the saved
+ *  index flagged too large; automatic scoped reads (a project just starred, an open tab's scope) leave it out. */
+export type BigQueryRefresh = { readonly scope: BigQueryIndexScope; readonly missingOnly?: true; readonly refresh?: true } | { readonly stale: true; readonly database?: string; readonly checkAll?: true } | { readonly full: true }
 /** Outcome of `refreshBigQueryScopesOutcome`: distinguishes deliberate cancellation/disconnect from a real backend/index failure. */
 export type BigQueryScopeRefreshResult = { readonly ok: true } | { readonly ok: false; readonly cancelled?: true; readonly error?: string }
 
@@ -593,11 +595,11 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     if (!entry?.requestId && (entry?.error || !entry?.status || entry.status.state === 'none')) {
       this.build(connectionId)
       for (const scope of scopes) {
-        if (scope.project !== billing && this.refreshBigQuery(connectionId, { scope })) requestedScopes.add(scopeKeyOf(scope))
+        if (scope.project !== billing && this.refreshBigQuery(connectionId, { scope, refresh: true })) requestedScopes.add(scopeKeyOf(scope))
       }
     } else {
       for (const scope of scopes) {
-        if (this.refreshBigQuery(connectionId, { scope })) requestedScopes.add(scopeKeyOf(scope))
+        if (this.refreshBigQuery(connectionId, { scope, refresh: true })) requestedScopes.add(scopeKeyOf(scope))
       }
     }
     const active = this.getSnapshot().indexes[connectionId]
@@ -702,9 +704,9 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
       return
     }
     if (object.kind === 'server') { this.refreshBigQuery(connectionId, { full: true }); return }
-    if (object.kind === 'bqProject' && object.name) this.refreshBigQuery(connectionId, { scope: { project: object.name } })
-    else if (object.kind === 'bqDataset' && object.project && object.name) this.refreshBigQuery(connectionId, { scope: { project: object.project, dataset: object.name } })
-    else if (object.project && object.dataset) this.refreshBigQuery(connectionId, { scope: { project: object.project, dataset: object.dataset } })
+    if (object.kind === 'bqProject' && object.name) this.refreshBigQuery(connectionId, { scope: { project: object.name }, refresh: true })
+    else if (object.kind === 'bqDataset' && object.project && object.name) this.refreshBigQuery(connectionId, { scope: { project: object.project, dataset: object.name }, refresh: true })
+    else if (object.project && object.dataset) this.refreshBigQuery(connectionId, { scope: { project: object.project, dataset: object.dataset }, refresh: true })
   }
 
   /** Stops a running build: what it read so far stays searchable. */
