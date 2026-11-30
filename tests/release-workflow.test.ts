@@ -7,8 +7,8 @@ import { backendSpawnSpec } from '../src/main/backend/spawn-spec'
 
 // Pull request runs compete for GitHub's 20 concurrent jobs (5 macOS) across every open pull request, so the queue, not the
 // jobs, set most of a run's wall time (docs/ci.md). These checks keep the cost a pull request push adds outside ci.yml small:
-// packaging only when a pull request changes what packaging reads, every superseded run cancelled, and no Intel macOS
-// packaging and no unused uploads before a tag.
+// packaging only when a pull request changes what packaging reads, every superseded run cancelled, and no unused uploads
+// before a tag.
 
 const dir = '.github/workflows'
 const text = (name: string) => readFileSync(`${dir}/${name}`, 'utf8')
@@ -32,7 +32,7 @@ describe('Release builds', () => {
     }
   })
   it('packages every main push, tag and manual run, and a pull request only when it changes what packaging reads', () => {
-    expect(triggers(release)).toMatch(/\n {2}push:\n {4}branches: \[main\]\n {4}tags: \['v\*'\]\n {2}schedule:\n {4}- cron: '[^']+'\n {2}workflow_dispatch:/)
+    expect(triggers(release)).toMatch(/\n {2}push:\n {4}branches: \[main\]\n {4}tags: \['v\*'\]\n {2}workflow_dispatch:/)
     // Everything electron-builder, the fuses and the packaged smoke tests read, and nothing every pull request touches:
     // the smoke selectors (scripts/fixtures/ui.mjs) and main's index changed in a third of recent pull requests.
     for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'scripts/appimage-check.mjs']) expect(releasePaths).toContain(path)
@@ -47,25 +47,19 @@ describe('Release builds', () => {
     expect(release).not.toContain('needs.scope')
     expect(release).toContain("group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id }}")
   })
-  it('publishes tags only when both packaging jobs succeeded', () => {
+  it('publishes tags only when every packaging job succeeded', () => {
     const publish = release.slice(release.indexOf('  release:\n'))
-    expect(publish).toContain("if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && needs.build.result == 'success' && needs.build-intel.result == 'success' }}")
-    expect(publish).toContain('needs: [build, build-intel]')
+    expect(publish).toContain("if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && needs.build.result == 'success' }}")
+    expect(publish).toContain('needs: [build]')
   })
-  it('adds at most three jobs and one macOS job to a pull request push, and cross-builds Intel macOS on arm64 for tags, manual runs and weekly', () => {
-    const matrix = release.slice(release.indexOf('  build:\n'), release.indexOf('  build-intel:\n'))
+  it('adds at most three jobs and one macOS job to a pull request push, and packages no Intel macOS', () => {
+    const matrix = release.slice(release.indexOf('  build:\n'), release.indexOf('  release:\n'))
     const runners = [...matrix.matchAll(/- runner: (\S+)/g)].map(match => match[1])
     expect(runners.length).toBeLessThanOrEqual(3)
     expect(runners.filter(runner => runner.startsWith('macos')).length).toBeLessThanOrEqual(1)
     expect(runners).not.toContain('macos-15-intel')
-    const intel = release.slice(release.indexOf('  build-intel:\n'), release.indexOf('  release:\n'))
-    expect(intel).toMatch(/runner: macos-15\n/)
-    expect(intel).toMatch(/rid: osx-x64\n/)
-    // Weekly, so an x64-only break (an Electron or runner image change) shows before the tag it would block; the other
-    // packages, which every main push builds, skip that run.
-    expect(intel).toMatch(/\n {4}if: startsWith\(github\.ref, 'refs\/tags\/'\) \|\| github\.event_name == 'workflow_dispatch' \|\| github\.event_name == 'schedule'\n/)
-    expect(matrix).toMatch(/\n {4}if: github\.event_name != 'schedule'\n/)
-    expect(release).toMatch(/needs: \[build, build-intel\]/)
+    // Intel Macs are not supported: no osx-x64 package, no Rosetta, and no weekly run that only it needed.
+    for (const [name, workflow] of [['release.yml', release], ['package.yml', pack]]) expect(workflow, name).not.toMatch(/osx-x64|--mac[^\n]*--x64|rosetta|schedule/i)
   })
   it('keeps the packaged checks, caches NuGet, and skips only unused non-tag archive compression and macOS DMG/ZIP', () => {
     // Each packaged check runs on every packaging run: a condition on the ref or the event would quietly drop it before tags.
@@ -136,8 +130,8 @@ describe('Release builds', () => {
     }
     try {
       expect(backendProblem('osx-arm64', project)).toMatch(/not published \(artifacts\/release-backend\/Varia\.Backend\)\. Publish it for osx-arm64 first .*: node scripts\/package-prepare\.mjs --rid osx-arm64$/)
-      publish('osx-x64', true)
-      expect(backendProblem('osx-arm64', project)).toMatch(/is for osx-x64, not osx-arm64/)
+      publish('linux-x64', true)
+      expect(backendProblem('osx-arm64', project)).toMatch(/is for linux-x64, not osx-arm64/)
       publish('osx-arm64', true, '10.0')
       expect(backendProblem('osx-arm64', project)).toMatch(/different build \(\.NETCoreApp,Version=v10\.0, not \.NET 11\.0\)/)
       publish('osx-arm64', false)
@@ -152,8 +146,8 @@ describe('Release builds', () => {
       expect(backendProblem('osx-arm64', project)).toMatch(/Could not read the \.NET version/)
       writeFileSync(join(project, 'backend', 'Varia.Backend', 'Varia.Backend.csproj'), '<TargetFramework>net11.0</TargetFramework>')
       // SQLite's native library sits at the RID publish's root, by the RID's own name; on Apple silicon it must be signed.
-      expect(['win-x64', 'linux-x64', 'osx-arm64', 'osx-x64'].map(rid => sqliteNative(rid))).toEqual(['e_sqlite3.dll', 'libe_sqlite3.so', 'libe_sqlite3.dylib', 'libe_sqlite3.dylib'])
-      for (const rid of ['win-x64', 'linux-x64', 'osx-arm64', 'osx-x64']) {
+      expect(['win-x64', 'linux-x64', 'osx-arm64'].map(rid => sqliteNative(rid))).toEqual(['e_sqlite3.dll', 'libe_sqlite3.so', 'libe_sqlite3.dylib'])
+      for (const rid of ['win-x64', 'linux-x64', 'osx-arm64']) {
         publish(rid, true, '11.0', 'none')
         expect(backendProblem(rid, project), rid).toContain(`has no ${sqliteNative(rid)} (SQLite's native library for ${rid})`)
         publish(rid, true)
@@ -161,8 +155,6 @@ describe('Release builds', () => {
       }
       publish('osx-arm64', true, '11.0', 'unsigned')
       expect(backendProblem('osx-arm64', project)).toMatch(/carries no code signature, which Apple silicon refuses to load/)
-      publish('osx-x64', true, '11.0', 'unsigned')
-      expect(backendProblem('osx-x64', project)).toBeNull()
       expect(machOSigned(join(project, 'no-such-file'))).toBe(false)
       // The Linux native may need glibc up to the documented floor, never past it.
       expect(glibcFloor).toBe('2.34')
@@ -178,10 +170,10 @@ describe('Release builds', () => {
     expect(updaterProject).toContain('<PublishAot Condition="\'$(RuntimeIdentifier)\' != \'\'">true</PublishAot>')
     expect(updaterProject).toContain('<TreatWarningsAsErrors>true</TreatWarningsAsErrors>')
   })
-  // What the docs say about packaging must match the workflow: the weekly Intel run, and the paths filter's 3,000-file limit.
-  it('documents the weekly Intel run and the paths filter\'s 3,000-file limit', () => {
+  // What the docs say about packaging must match the workflow: Apple silicon only, and the paths filter's 3,000-file limit.
+  it('documents macOS packaging for Apple silicon only and the paths filter\'s 3,000-file limit', () => {
     const ci = readFileSync('docs/ci.md', 'utf8').replace(/\n\s*/g, ' ')
-    expect(ci).toContain('Intel macOS packages only for tags, manual runs and a weekly scheduled run on main')
+    expect(ci).toContain('macOS packages for Apple silicon only; Intel Macs are not supported')
     for (const [name, doc] of [['release.yml', release.replace(/\n# /g, ' ')], ['docs/ci.md', ci]]) expect(doc, name).toMatch(/first 3,000/)
     // Unreachable.Source is a malformed pipe address on purpose (a well-formed missing pipe crashed offline-stress copies).
     for (const file of ['docs/ci.md', 'backend/Varia.Backend.Tests/Unreachable.cs', 'tests/idle-waits.test.ts']) expect(readFileSync(file, 'utf8'), file).not.toMatch(/missing named pipe/)

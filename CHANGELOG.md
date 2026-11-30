@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Things to know
+
+- **Intel Macs are no longer supported:** Varia for macOS now ships for Apple silicon only. Releases from 0.10.0 on have no Intel Mac download; a copy on an Intel Mac still says when a release is out, but finds nothing to install for it.
 ### New and improved
 
 - **Search Objects per-tier memory accounting, recency ledger, and single admission queue:** Added exact O(1) Names-tier text accounting (`StringPool.NamesRefs` and `NamesTextBytes`, excluding Children, Definitions, and forced resource sets) plus exact `StringPool.ForcedTextBytes` for `ResourceCatalog`, exact per-tier structural byte reconciliation on `DatabaseIndex` (`Names`, `Children` including lazy `TableLookup` arrays, `Definitions`, and `Listing`), a service-wide recency ledger (`IndexLedger`) with an independent lock and shared lock-free `Interlocked` recency stamps across connections holding the same unit, and a single service-wide admission queue (`IndexAdmissionQueue`, interactive-first with 2 s background anti-starvation, priority demotion, direct release-to-head routing including from `StringPool.Release`, and partial-byte handoff on timeout/cancellation). Completion, hover, and `language.lookup` now reserve `TableLookup.BytesFor` up front before acquiring index gates without holding reservations across `waitForLookup` (while diagnostics keep non-blocking `TryTake` + scan fallback), `ResourceCatalog` reserves definitions before `ResourceCatalog.gate`, and `ConnectionIndex.Put` records names-cap overages without ever evicting inside `Put` ([Search Objects](docs/object-search.md#memory)).
