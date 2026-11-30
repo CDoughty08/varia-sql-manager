@@ -525,7 +525,7 @@ internal sealed partial class ObjectSearchService
                         outcome = await RecheckAsync(connection, state, database, held, render, definitions, perDatabase, saved.Children, readToken, token, lease);
                     }
                     catch (BuildOutgrownException) { throw; }
-                    catch (OperationCanceledException) when (lease.Outgrown && !token.IsCancellationRequested) { throw new BuildOutgrownException(); }
+                    catch (Exception error) when (error is OperationCanceledException or SqlException && lease.Outgrown && !token.IsCancellationRequested) { throw new BuildOutgrownException(); }
                     catch (Exception error) when (error is OperationCanceledException or SqlException or InvalidOperationException && !token.IsCancellationRequested) { outcome = "failed"; }
                     finally { if (acquiredTotal) total.Release(); }
                 }
@@ -556,6 +556,19 @@ internal sealed partial class ObjectSearchService
     /// "failed" when the fingerprint failed, timed out or was denied, so the held read stays as it is. The held
     /// read is never given up here: a merged read replaces it only when held.
     /// </summary>
+    /// <summary>Whether an unchanged held/reloaded SQL Server unit that left definitions or children out for memory now has
+    /// enough room above its cutoff floor to read whole again (matching <see cref="DueOnUseLocked"/> so due marks never loop).</summary>
+    internal bool ShouldRecoverUnchanged(DatabaseIndex unit)
+    {
+        if (unit.LeftOut > 0)
+            return unit.NeededBytes > 0
+                ? coordinator.AvailableRoomForRetry(unit.Bytes, Limits.NamesReserveBytes) > unit.NeededBytes
+                : budget.Free >= Limits.NamesReserveBytes + unit.Bytes;
+        if (unit.ChildrenLeftOut)
+            return unit.NeededBytes == 0 || coordinator.AvailableRoomForRetry(unit.Bytes, 0) > unit.NeededBytes;
+        return false;
+    }
+
     private async Task<string> RecheckAsync(SqlConnection connection, State state, string database, DatabaseIndex held, SqlRender render, bool definitions, bool perDatabase, bool children,
         CancellationToken token, CancellationToken stop, IndexBuildLease? lease = null)
     {
@@ -565,7 +578,7 @@ internal sealed partial class ObjectSearchService
         var number = Store.ReadNumber();
         SqlFingerprint? fingerprint;
         try { fingerprint = await FingerprintAsync(connection, database, render, state.InMaster, perDatabase, token); }
-        catch (OperationCanceledException) when (lease is { Outgrown: true } && !stop.IsCancellationRequested) { throw new BuildOutgrownException(); }
+        catch (Exception error) when (error is OperationCanceledException or SqlException && lease is { Outgrown: true } && !stop.IsCancellationRequested) { throw new BuildOutgrownException(); }
         catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException && !stop.IsCancellationRequested) { return "failed"; }
         if (fingerprint is not { } now) return "whole";
         var compared = now.Compare(saved, definitions, children);
@@ -577,8 +590,8 @@ internal sealed partial class ObjectSearchService
             return "permissions";
         }
         if (compared == "unchanged")
-            // Definitions left out for memory come back once there is room for them, as a reload does.
-            return held.LeftOut > 0 && budget.Free >= Limits.NamesReserveBytes + held.Bytes ? "whole" : "kept";
+            // Definitions or children left out for memory come back once free room has grown past NeededBytes, matching DueOnUseLocked.
+            return ShouldRecoverUnchanged(held) ? "whole" : "kept";
         if (held.LeftOut > 0 || held.Extra.IsEmpty || SqlListing.View(held.Extra, held.Table.Count) is not { } listing) return "whole";
         DatabaseReader? reader = null;
         DatabaseIndex? kept = null;
@@ -633,7 +646,7 @@ internal sealed partial class ObjectSearchService
             if (lease is { ChargedBytes: > 0 }) lease.ReleaseBytes(lease.ChargedBytes);
             throw;
         }
-        catch (OperationCanceledException) when (lease is { Outgrown: true } && !stop.IsCancellationRequested)
+        catch (Exception error) when (error is OperationCanceledException or SqlException && lease is { Outgrown: true } && !stop.IsCancellationRequested)
         {
             if (kept is not null) { state.Index.Abandon(kept); kept = null; }
             reader?.Abandon();

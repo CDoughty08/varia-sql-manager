@@ -162,6 +162,7 @@ internal sealed partial class ObjectSearchService
         if (saved.Definitions != definitions || saved.Children != children) return Count(ref reloadMode, database, "mode");
         SqlFingerprint? fingerprint;
         try { fingerprint = await FingerprintAsync(connection, database, render, state.InMaster, perDatabase, token); }
+        catch (Exception error) when (error is OperationCanceledException or SqlException && lease is { Outgrown: true } && !stop.IsCancellationRequested) { throw new BuildOutgrownException(); }
         catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException && !token.IsCancellationRequested) { return Count(ref reloadFailed, database, "failed"); }
         if (fingerprint is not { } now) return Count(ref reloadFailed, database, "failed");
         var compared = now.Compare(saved, definitions, children);
@@ -185,9 +186,8 @@ internal sealed partial class ObjectSearchService
                 state.Index.Abandon(loadedUnchanged);
                 return Count(ref reloadRefused, database, "refused:rewritten");
             }
-            // Unchanged, but saved with definitions left out for memory: read whole once there is room above the names' reserve (as
-            // much again as the read takes), as a held resource set is, so raising the limit brings them back.
-            if (loadedUnchanged.LeftOut > 0 && budget.Free >= Limits.NamesReserveBytes + loadedUnchanged.Bytes)
+            // Unchanged, but saved with definitions or children left out for memory: read whole once free room has grown past NeededBytes.
+            if (ShouldRecoverUnchanged(loadedUnchanged))
             {
                 state.Index.Abandon(loadedUnchanged);
                 return Count(ref reloadWhole, database, "whole");
@@ -345,7 +345,7 @@ internal sealed partial class ObjectSearchService
             DropLoaded();
             throw;
         }
-        catch (OperationCanceledException) when (lease is { Outgrown: true } && !stop.IsCancellationRequested)
+        catch (Exception error) when (error is OperationCanceledException or SqlException && lease is { Outgrown: true } && !stop.IsCancellationRequested)
         {
             AbandonKeptAndLease();
             DropLoaded();

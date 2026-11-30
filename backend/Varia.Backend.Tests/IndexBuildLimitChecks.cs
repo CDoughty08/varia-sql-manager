@@ -45,6 +45,7 @@ internal static class IndexBuildLimitChecks
         await K22BuildChargingAndListingMergeAsync(check);
         await ReviewRegressionChecksAsync(check);
         await Round2RegressionChecksAsync(check);
+        await Round3RegressionChecksAsync(check);
     }
 
     /// <summary>Measures D14 batched pass-1 saves per second and datasets written twice on disk (SQLite WAL NORMAL).</summary>
@@ -1576,6 +1577,158 @@ internal static class IndexBuildLimitChecks
         finally
         {
             TryDeleteFolder(folder);
+        }
+    }
+
+    private static async Task Round3RegressionChecksAsync(Action<bool, string> check)
+    {
+        static Microsoft.Data.SqlClient.SqlException FakeCancelledSqlException()
+        {
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var collection = (Microsoft.Data.SqlClient.SqlErrorCollection)Activator.CreateInstance(typeof(Microsoft.Data.SqlClient.SqlErrorCollection), nonPublic: true)!;
+            var add = typeof(Microsoft.Data.SqlClient.SqlErrorCollection).GetMethod("Add", flags)!;
+            var ctor = typeof(Microsoft.Data.SqlClient.SqlError).GetConstructors(flags).First(c => c.GetParameters().Length >= 8);
+            var args = ctor.GetParameters().Select(p => p.Name switch
+            {
+                "infoNumber" => (object)0,
+                "errorState" => (byte)0,
+                "errorClass" => (byte)11,
+                "server" => "s",
+                "errorMessage" => "Operation cancelled by user.",
+                "procedure" => "",
+                "lineNumber" => 0,
+                _ => p.ParameterType == typeof(uint) ? 0u : p.ParameterType == typeof(int) ? 0 : p.ParameterType.IsValueType ? Activator.CreateInstance(p.ParameterType) : null
+            }).ToArray();
+            add.Invoke(collection, [ctor.Invoke(args)]);
+            var create = typeof(Microsoft.Data.SqlClient.SqlException).GetMethod("CreateException", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic, [typeof(Microsoft.Data.SqlClient.SqlErrorCollection), typeof(string)])!;
+            return (Microsoft.Data.SqlClient.SqlException)create.Invoke(null, [collection, "16.0"])!;
+        }
+
+        // R3-1 (High #1): SqlException thrown when readToken cancels (TDS attention) while lease.Outgrown is true
+        // converts to BuildOutgrownException in both ReadOnceAsync and CheckDatabaseAsync (never CATALOG_ERROR / "failed").
+        {
+            var limits = new ObjectIndexLimits { MemoryBytes = 100_000, NamesReserveBytes = 25_000 };
+            var host = new AsyncProbeOpenHost();
+            using var search = new ObjectSearchService(host, limits);
+            var connId = Guid.NewGuid().ToString();
+
+            // 1a. ReadOnceAsync: OpenAsync waits for readToken cancel, then throws SqlException (simulating SqlClient TDS attention).
+            var openEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            host.OnOpenAsync = async ct =>
+            {
+                openEntered.TrySetResult();
+                var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var reg = ct.Register(() => tcs.TrySetResult());
+                await tcs.Task;
+                throw FakeCancelledSqlException();
+            };
+            var readTask = search.ReadOnceForTestsAsync(connId, "OutgrownSqlDb", CancellationToken.None, readAlone: false);
+            await openEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            using (var pusher = await search.BuildCoordinator.EnterNormalAsync(0, CancellationToken.None))
+            {
+                var bulkFill = limits.Shares.NetBuildAllowance;
+                var charged = search.BuildCoordinator.TryChargeBulk(bulkFill);
+                try { _ = pusher.TryChargeBudget(1); }
+                catch (BuildOutgrownException) { }
+                finally { if (charged) search.BuildCoordinator.ReleaseBulk(bulkFill); }
+            }
+            var readThrewOutgrown = false;
+            try { _ = await readTask.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (BuildOutgrownException) { readThrewOutgrown = true; }
+
+            // 1b. CheckDatabaseAsync: same TDS attention SqlException while lease.Outgrown is true -> BuildOutgrownException (not "failed").
+            var syncBytes = new SqlSync(true, true, 1, DateTime.UtcNow.Ticks, Guid.NewGuid(), 1, new byte[SqlSync.DigestBytes], 0, new byte[SqlSync.DigestBytes]).ToBytes();
+            search.Held(connId).Put(new DatabaseIndex("OutgrownCheckDb", ObjectTable.Of([new IndexedObject("table", "tables", "dbo", "T1")]), 1024, 0, 0) { Sync = syncBytes });
+            var checkEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            host.OnOpenAsync = async ct =>
+            {
+                checkEntered.TrySetResult();
+                var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var reg = ct.Register(() => tcs.TrySetResult());
+                await tcs.Task;
+                throw FakeCancelledSqlException();
+            };
+            var checkTask = search.CheckHeldDatabaseForTestsAsync(connId, "OutgrownCheckDb", CancellationToken.None, readAlone: false);
+            await checkEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            using (var pusher = await search.BuildCoordinator.EnterNormalAsync(0, CancellationToken.None))
+            {
+                var bulkFill = limits.Shares.NetBuildAllowance;
+                var charged = search.BuildCoordinator.TryChargeBulk(bulkFill);
+                try { _ = pusher.TryChargeBudget(1); }
+                catch (BuildOutgrownException) { }
+                finally { if (charged) search.BuildCoordinator.ReleaseBulk(bulkFill); }
+            }
+            var checkThrewOutgrown = false;
+            try { _ = await checkTask.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (BuildOutgrownException) { checkThrewOutgrown = true; }
+
+            check(readThrewOutgrown && checkThrewOutgrown,
+                $"SqlException from TDS attention cancel while lease.Outgrown converts to BuildOutgrownException in ReadOnceAsync ({readThrewOutgrown}) and CheckDatabaseAsync ({checkThrewOutgrown})");
+        }
+
+        // R3-2 (Medium #2): ShouldRecoverUnchanged (used by RecheckAsync & ReloadAsync) recovers both LeftOut > 0 (200 MiB DB at 512 MiB)
+        // and ChildrenLeftOut once free room grows past NeededBytes instead of looping "kept".
+        {
+            var limits = new ObjectIndexLimits { MemoryBytes = 512 * MiB };
+            using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost(), limits);
+            // 2a. 200 MiB DB with LeftOut = 1, NeededBytes = 201 MiB at 512 MiB (NamesReserve = 128 MiB).
+            var dbLeftOut = new DatabaseIndex("Db200", ObjectTable.Of([new IndexedObject("table", "tables", "dbo", "T1")]), 200 * MiB, 0, 1)
+            {
+                DefinitionsLeftOut = true,
+                LeftOut = 1,
+                NeededBytes = 201 * MiB
+            };
+            search.Budget.Force(200 * MiB + 185 * MiB); // Free = 127 MiB < NamesReserve 128 MiB
+            var recoverAt127 = search.ShouldRecoverUnchanged(dbLeftOut);
+            search.Budget.Release(185 * MiB); // Free = 312 MiB (< NamesReserve 128 + 200 = 328, yet AvailableRoomForRetry(200, 128) = 256 > 201!)
+            var recoverAt312 = search.ShouldRecoverUnchanged(dbLeftOut);
+            search.Budget.Release(200 * MiB);
+
+            // 2b. ChildrenLeftOut DB (20 MiB names-only, NeededBytes = 200 MiB) at 512 MiB.
+            var dbNoChildren = new DatabaseIndex("DbNoKids", ObjectTable.Of([new IndexedObject("table", "tables", "dbo", "T1")]), 20 * MiB, 0, 0)
+            {
+                ChildrenLeftOut = true,
+                NeededBytes = 200 * MiB
+            };
+            search.Budget.Force(362 * MiB); // Free = 150 MiB -> AvailableRoomForRetry(20, 0) = 106 MiB <= 200 MiB
+            var kidsAt150 = search.ShouldRecoverUnchanged(dbNoChildren);
+            search.Budget.Release(200 * MiB); // Free = 350 MiB -> AvailableRoomForRetry(20, 0) = 256 MiB > 200 MiB
+            var kidsAt350 = search.ShouldRecoverUnchanged(dbNoChildren);
+            search.Budget.Release(162 * MiB);
+
+            check(!recoverAt127 && recoverAt312 && !kidsAt150 && kidsAt350,
+                $"ShouldRecoverUnchanged recovers 200 MiB LeftOut DB ({!recoverAt127}->{recoverAt312}) and ChildrenLeftOut DB ({!kidsAt150}->{kidsAt350}) via NeededBytes");
+        }
+
+        // R3-3 (Medium #3): Unheld BigQuery TOO_LARGE when both children: true (> Limit / 2) and children: false (transient pressure) fail
+        // records ONLY the names-only need so freeing transient pressure grants a due mark at the same limit.
+        {
+            var start = new DateTime(2026, 11, 29, 10, 0, 0, DateTimeKind.Utc);
+            var now = start;
+            // MemoryBytes = 100_000 -> Limit/2 = 50_000, BigQueryNamesFloorBytes = 37_500.
+            var limits = new ObjectIndexLimits { MemoryBytes = 100_000, NamesReserveBytes = 25_000 };
+            using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost(), limits) { UtcNow = () => now };
+            var connId = Guid.NewGuid().ToString();
+            // 10 tables x 50 columns = 500 columns -> children: true minTotalBytes > 50_000 (> Limit / 2), while children: false is ~2,500 B.
+            var source = new BatchBigQuerySource("proj-r33", datasetCount: 1, tablesPerDataset: 10, columnsPerTable: 50);
+            // Hold transient pressure so Free = 38_000 (500 B above BigQueryNamesFloorBytes = 37_500) -> even children: false (~2,500 B) fails TOO_LARGE!
+            const long transientPressure = 62_000;
+            search.Budget.Force(transientPressure);
+            await search.IndexBigQueryAsync(new ObjectIndexArgs(connId, Guid.NewGuid().ToString(), AllProjects: false), source, CancellationToken.None);
+            var unheld = search.HeldOf(connId).Count == 0;
+            // First search at t = start seeds the freshness clock while transient pressure is still held (no due mark yet).
+            _ = search.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "ds_0000", In: "names"), CancellationToken.None, bigQuery: true);
+            // Release transient pressure -> Free = 100_000 -> AvailableRoomForRetry(0, 37_500) = 50_000!
+            // If RecordedNeed had inherited children: true's > 50_000 need, this would stay permanently locked out!
+            search.Budget.Release(transientPressure);
+            now = start.AddMinutes(90);
+            _ = search.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "ds_0000", In: "names"), CancellationToken.None, bigQuery: true);
+            // Retry clock starts on first sight above RecordedNeed; advance once more past BigQueryCheckAfter (60 min) to receive due mark.
+            now = start.AddMinutes(160);
+            _ = search.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "ds_0000", In: "names"), CancellationToken.None, bigQuery: true);
+            var dueGranted = search.DueOf(connId).Contains("proj-r33\u0001ds_0000");
+            check(unheld && dueGranted,
+                $"unheld TOO_LARGE after failed children: false fallback records names-only need so freeing transient pressure grants due mark (unheld={unheld}, due={dueGranted})");
         }
     }
 

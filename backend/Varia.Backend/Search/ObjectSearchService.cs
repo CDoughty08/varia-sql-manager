@@ -899,7 +899,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                 else reader.Abandon();
                 throw;
             }
-            catch (OperationCanceledException) when (lease.Outgrown && !token.IsCancellationRequested)
+            catch (Exception error) when (error is OperationCanceledException or SqlException && lease.Outgrown && !token.IsCancellationRequested)
             {
                 if (kept is not null) state.Index.Abandon(kept);
                 else reader.Abandon();
@@ -913,7 +913,9 @@ internal sealed partial class ObjectSearchService : IDisposable
             }
             if (index is null)
             {
-                var need = Math.Max(carryNeed, reader.NeededBytes);
+                // When children: false also fails (unheld TOO_LARGE), record only the names-only fallback's own need
+                // rather than inheriting children: true's larger (> Limit / 2) carryNeed.
+                var need = reader.NeededBytes;
                 if (!children && need > 0) RecordNeed(state, database, need);
                 return (new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."), need);
             }
@@ -925,7 +927,7 @@ internal sealed partial class ObjectSearchService : IDisposable
             reader?.Abandon();
             throw;
         }
-        catch (OperationCanceledException) when (lease is { Outgrown: true } && !token.IsCancellationRequested)
+        catch (Exception error) when (error is OperationCanceledException or SqlException && lease is { Outgrown: true } && !token.IsCancellationRequested)
         {
             reader?.Abandon();
             throw new BuildOutgrownException();

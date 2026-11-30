@@ -2017,7 +2017,9 @@ internal sealed partial class ObjectSearchService
             reader = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor, lease);
             built = reader.Read(project, dataset, entries, false, definitions);
             childrenLeftOut = built is not null;
-            if (built is null) failedNeed = Math.Max(failedNeed, reader.NeededBytes);
+            // When children: false also fails (unheld TOO_LARGE), record only the names-only fallback's own need
+            // rather than inheriting children: true's larger (> Limit / 2) failedNeed.
+            if (built is null) failedNeed = reader.NeededBytes;
         }
         if (built is not null)
         {
