@@ -4,6 +4,13 @@ import DocumentFrame, { type FrameSection } from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
 import { initialFrameState } from '../kit/document-frame'
 import { releaseSections } from './ReleaseNotesService'
+import { releaseNoteGroups, type ReleaseNote } from '../../../shared/releases/schema'
+
+/** A change's heading sits one level below its area's, or directly under the category when it has no area. */
+function Note({ change, level }: { readonly change: ReleaseNote; readonly level: 3 | 4 }) {
+  const Heading = level === 3 ? 'h3' : 'h4'
+  return <section className="release-note"><Heading>{change.title}</Heading><p>{change.text}</p></section>
+}
 
 export default function ReleaseNotes({ documentId }: { readonly documentId: string }) {
   const { releaseNotes, updates, commands } = useWorkbench()
@@ -11,7 +18,9 @@ export default function ReleaseNotes({ documentId }: { readonly documentId: stri
   const version = requestedVersion ?? (update.currentVersion || undefined)
   const record = releaseNotesFor(version), installed = update.currentVersion
   const sections: FrameSection[] = releaseSections(version).map(section => ({ ...section, content: <div className="release-note-list">
-    {record?.changes.filter(change => change.category === section.id).map(change => <section key={change.title} className="release-note"><h3>{change.title}</h3><p>{change.text}</p></section>)}
+    {releaseNoteGroups(record?.changes.filter(change => change.category === section.id) ?? []).map(group => group.area
+      ? <section key={group.area} className="release-note-area" aria-label={group.area}><h3 className="release-note-area-title">{group.area}</h3>{group.changes.map(change => <Note key={change.title} change={change} level={4} />)}</section>
+      : group.changes.map(change => <Note key={change.title} change={change} level={3} />))}
   </div> }))
   const options = [...new Set([version, installed, ...bundledReleaseNotes.map(note => note.version)].filter((value): value is string => !!value))]
   const installedNotes = installed && releaseNotesFor(installed)
