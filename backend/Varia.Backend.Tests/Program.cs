@@ -196,6 +196,12 @@ if (args is [IndexBuildLimitChecks.Argument])
     Console.WriteLine("Passed " + passed + " index build limit checks.");
     return;
 }
+if (args is [IndexAccountingAdmissionChecks.Argument])
+{
+    await IndexAccountingAdmissionChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index accounting and admission checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.BenchArgument])
 {
     await IndexBuildLimitChecks.BenchBatchAsync();
@@ -653,6 +659,7 @@ if (liveGroup is null)
         ("IndexUnitCodec", () => IndexUnitCodecChecks.RunAsync(Check)),
         ("IndexStore", () => IndexStoreChecks.RunAsync(Check)),
         ("IndexBuildLimit", () => IndexBuildLimitChecks.RunAsync(Check)),
+        ("IndexAccountingAdmission", () => IndexAccountingAdmissionChecks.RunAsync(Check)),
         ("IndexDb", () => IndexDbChecks.RunAsync(Check)),
         ("BigQueryReload", () => BigQueryReloadChecks.RunAsync(Check)),
         ("Freshness", () => FreshnessChecks.RunAsync(Check)),

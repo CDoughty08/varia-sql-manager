@@ -201,6 +201,7 @@ internal sealed partial class ObjectSearchService
             }
         }
         Interlocked.Increment(ref savedUnchanged);
+        ledger.Touch(earlier, IndexLedgerTier.Names);
         return true;
     }
 

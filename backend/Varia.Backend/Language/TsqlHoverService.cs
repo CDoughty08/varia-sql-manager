@@ -13,9 +13,46 @@ internal static class TsqlHoverService
     private const int MaxRelationsShown = 6;
     private const int MaxSamplesShown = 8;
 
-    internal static LanguageHover? Hover(LanguageRequest request, IndexLookup? lookup, string? defaultDatabase, CancellationToken cancellationToken = default)
+    /// <summary>Collects the database names whose lookup arrays <paramref name="ctx"/> may touch, so the caller can reserve
+    /// <see cref="TableLookup.BytesFor(int, int, int)"/> up front before acquiring <c>document.Serial</c> or any lease.</summary>
+    internal static HashSet<string> TouchedDatabases(TsqlHoverContext? ctx)
     {
-        var ctx = TsqlScopeReader.ReadHover(request.Text, request.Position, defaultDatabase, cancellationToken);
+        var dbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (ctx is null || ctx.Parts.Count == 0) return dbs;
+        void Add(string? db) { if (!string.IsNullOrEmpty(db)) dbs.Add(db); }
+        void AddSource(TsqlSourceRef? src)
+        {
+            if (src is null) return;
+            Add(src.ObjectRef?.Database);
+            if (src.StarSources is not null)
+                foreach (var star in src.StarSources) AddSource(star);
+        }
+        Add(ctx.ActiveDatabase);
+        if (ctx.IsUseDatabase || ctx.Parts.Count >= 2) Add(ctx.Parts[0]);
+        foreach (var src in ctx.Sources) AddSource(src);
+        foreach (var src in ctx.OuterSources) AddSource(src);
+        foreach (var cte in ctx.Ctes)
+            foreach (var star in cte.StarSources) AddSource(star);
+        foreach (var tv in ctx.TableVariables.Values)
+        {
+            Add(tv.TableTypeRef?.Database);
+            if (tv.SelectIntoSources is not null)
+                foreach (var src in tv.SelectIntoSources) AddSource(src);
+        }
+        foreach (var temp in ctx.TempTables.Values)
+        {
+            Add(temp.TableTypeRef?.Database);
+            if (temp.SelectIntoSources is not null)
+                foreach (var src in temp.SelectIntoSources) AddSource(src);
+        }
+        return dbs;
+    }
+
+    internal static LanguageHover? Hover(LanguageRequest request, IndexLookup? lookup, string? defaultDatabase, CancellationToken cancellationToken = default) =>
+        Hover(TsqlScopeReader.ReadHover(request.Text, request.Position, defaultDatabase, cancellationToken), lookup);
+
+    internal static LanguageHover? Hover(TsqlHoverContext? ctx, IndexLookup? lookup)
+    {
         if (ctx is null || ctx.Parts.Count == 0) return null;
 
         var markdown = BuildMarkdown(ctx, lookup);

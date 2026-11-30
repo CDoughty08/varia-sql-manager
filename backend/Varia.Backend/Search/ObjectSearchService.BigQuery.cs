@@ -37,7 +37,7 @@ internal sealed partial class ObjectSearchService
     /// <summary>Test seam: invokes <see cref="TrackPendingPass2Locked"/> and <see cref="DispatchPendingPass2Flushes"/> for a connection's held read.</summary>
     internal void TrackPendingPass2ForTests(string connectionId, IndexStoreScope scope, DatabaseIndex read, long bytes)
     {
-        var state = states.GetOrAdd(connectionId, id => new State(pool, resources) { Connection = id });
+        var state = GetOrAddState(connectionId);
         long replacedBytes;
         List<(IndexStoreScope Scope, List<DatabaseIndex> Reads, long Bytes)>? flushes;
         lock (state.Gate) TrackPendingPass2Locked(state, scope, read, bytes, out replacedBytes, out flushes);
@@ -274,7 +274,7 @@ internal sealed partial class ObjectSearchService
     /// <summary>Test seam: a connection's index counts as a BigQuery one, so DDL marks land on it without a build.</summary>
     internal void TrackBigQuery(string connectionId)
     {
-        var state = states.GetOrAdd(connectionId, _ => new State(pool, resources));
+        var state = GetOrAddState(connectionId);
         lock (state.Gate) state.BigQuery = true;
     }
 
@@ -319,12 +319,12 @@ internal sealed partial class ObjectSearchService
 
     /// <summary>The editor's lookup into a BigQuery connection's index (<see cref="BigQueryLookup"/>): a snapshot of its build's state
     /// and the reads held now. A connection with no index yet still answers its billing project.</summary>
-    internal BigQueryLookup LookupBigQuery(string connectionId, string billing)
+    internal BigQueryLookup LookupBigQuery(string connectionId, string billing, IndexReservation? reservation = null)
     {
-        if (!states.TryGetValue(connectionId, out var state)) return new(billing, [], [], null, [], false, false, budget, Changed);
+        if (!states.TryGetValue(connectionId, out var state)) return new(billing, [], [], null, [], false, false, budget, Changed, ledger: ledger, reservation: reservation);
         lock (state.Gate)
         {
-            if (!state.BigQuery) return new(billing, [], [], null, [], false, false, budget, Changed);
+            if (!state.BigQuery) return new(billing, [], [], null, [], false, false, budget, Changed, ledger: ledger, reservation: reservation);
             var databases = state.Index.Databases;
             var externalOnly = new HashSet<string>(state.ExternalHydratedProjects, StringComparer.Ordinal);
             externalOnly.Remove(billing);
@@ -341,7 +341,8 @@ internal sealed partial class ObjectSearchService
                 [.. state.PartialProjects], new Dictionary<string, ObjectIndexSkip>(state.ProjectListingSkips, StringComparer.Ordinal),
                 new Dictionary<(string Project, string Dataset), ObjectIndexSkip>(state.DatasetSkips), Limits.BigQueryNamesFloorBytes,
                 starredProjects: [.. state.StarredProjects], recentProjects: recent, phase: state.FullBuild ? state.Phase : null,
-                externalHydratedProjects: [.. externalOnly], hydratedOnlyDatasets: [.. state.HydratedOnlyDatasets]);
+                externalHydratedProjects: [.. externalOnly], hydratedOnlyDatasets: [.. state.HydratedOnlyDatasets],
+                ledger: ledger, reservation: reservation);
         }
     }
 
@@ -396,7 +397,7 @@ internal sealed partial class ObjectSearchService
             || bulk.MaximumBytesBilled is < 1 or > BigQueryLimits.MaxSafeInteger || bulk.BudgetBytes is not (>= 1 and <= BigQueryLimits.MaxSafeInteger))) throw Invalid("bulk.");
         var definitions = args.Definitions ?? true;
         SetMemoryLimit(args.MemoryLimitMiB);
-        var state = states.GetOrAdd(args.ConnectionId, _ => new State(pool, resources));
+        var state = GetOrAddState(args.ConnectionId);
         // A dataset's file is its verified principal's, whatever project the connection bills.
         state.Index.Sink ??= Store.Sink(IndexStoreScope.BigQuery(source.Principal(args.ConnectionId)));
         // Discovered projects' details keep the most free, so they give way before the billing and starred projects' do. A
@@ -2140,7 +2141,7 @@ internal sealed partial class ObjectSearchService
             if (!validName) throw Invalid("name.");
         }
         var billing = source.BillingProject(args.ConnectionId);
-        var state = states.GetOrAdd(args.ConnectionId, _ => new State(pool, resources));
+        var state = GetOrAddState(args.ConnectionId);
         var outcomes = new List<LanguageHydrateOutcome>(args.Targets.Count);
         foreach (var target in args.Targets)
         {

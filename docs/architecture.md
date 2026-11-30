@@ -181,8 +181,14 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   actions pause language requests and mark Search Objects stale, and analysis never executes the buffer.
   - Diagnostics carry their model version and a dedicated marker owner; edits, context changes and backend loss clear
     obsolete markers at once. Diagnostics never block waiting for an index build (running syntax-only immediately while
-    building, and re-running automatically when `indexStateStore` signals completion/refresh). Foreground requests
-    preempt a document's background diagnostics, which resume once they settle.
+    building, and re-running automatically when `indexStateStore` signals completion/refresh), and never wait in the
+    index admission queue (taking a non-blocking budget check and falling back to `TableLookup` scans when refused).
+    Foreground completion, hover and `language.lookup` reserve `TableLookup.BytesFor` up front through
+    `IndexAdmissionQueue` before acquiring `document.Serial` or index gates, and `ResourceCatalog` reserves resource
+    definitions before `ResourceCatalog.gate`. Search Objects lock order is strictly `State.Gate` → `ConnectionIndex.gate`
+    → `DatabaseIndex.gate` → `ResourceCatalog.gate` → `StringPool.gate` → `IndexAdmissionQueue.gate` (with `IndexStore.gate`
+    → slot locks and `IndexLedger.gate` independent). Foreground requests preempt a document's background diagnostics,
+    which resume once they settle.
 - **Go To Definition** (`language.definition`, `DefinitionService`) runs in-process with ScriptDom and catalog views;
   docs/language-services.md has the user-facing rules.
   - ScriptDom finds the name under the caret (white space and comments allowed around dots) in the caret's batch or, when the batch does

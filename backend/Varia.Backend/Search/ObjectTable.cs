@@ -89,6 +89,50 @@ internal sealed class ObjectTable
     /// until the store writes the tiers' (docs/index-tiering-plan.md, T-1b); its entries are laid out by tier either way.</summary>
     public bool TextsTiered => NameTextCount >= 0;
 
+    /// <summary>Per-tier structural bytes for this table and optional <paramref name="facts"/> (excluding listing <c>Extra</c> and
+    /// lookup arrays, which live on <see cref="DatabaseIndex"/>): Names (names entries, names text slots, dense facts, shards),
+    /// Children (detail child entries, child text slots, <see cref="ObjectDetails"/>, descriptions), and Definitions (definition
+    /// text slots). When <paramref name="pooled"/> is false (synthetic unpooled test tables), text slot charges are 0.</summary>
+    internal (long Names, long Children, long Definitions) ComputeTierStructuralBytes(BigQueryFacts? facts, bool pooled = true)
+    {
+        var childEntries = entries.Length - NamesCount;
+        int nameSlots = 0, childSlots = 0, defSlots = 0;
+        if (pooled)
+        {
+            if (TextsTiered)
+            {
+                nameSlots = NameTextCount;
+                childSlots = ChildTextEnd - NameTextCount;
+                defSlots = texts.Length - ChildTextEnd;
+            }
+            else if (texts.Length > 0)
+            {
+                var tiers = new IndexTier[texts.Length];
+                IndexTiers.MarkNames(entries.AsSpan(0, NamesCount), facts?.TextIds(), tiers);
+                IndexTiers.MarkChildren(entries.AsSpan(NamesCount), details?.TextIds(), tiers);
+                IndexTiers.MarkDefinitions(entries, tiers);
+                for (var id = 0; id < texts.Length; id++)
+                {
+                    var range = IndexTiers.Range(tiers[id], texts[id] is PackedText);
+                    if (range == IndexTier.Names) nameSlots++;
+                    else if (range == IndexTier.Children) childSlots++;
+                    else defSlots++;
+                }
+            }
+        }
+        long shardBytes = 0;
+        long descriptionBytes = 0;
+        if (facts is not null)
+        {
+            foreach (var group in facts.ShardGroups.Values) shardBytes += IndexFileUnit.ShardBytesOf(group);
+            foreach (var desc in facts.Descriptions.Values) descriptionBytes += IndexFileUnit.DescriptionBytesOf(desc);
+        }
+        var namesBytes = NamesCount * IndexMemory.RecordBytes + nameSlots * IndexMemory.SlotBytes + (facts?.SlotsBytes ?? 0) + shardBytes;
+        var childrenBytes = childEntries * IndexMemory.RecordBytes + childSlots * IndexMemory.SlotBytes + (details?.Bytes ?? 0) + descriptionBytes;
+        var definitionsBytes = defSlots * IndexMemory.SlotBytes;
+        return (namesBytes, childrenBytes, definitionsBytes);
+    }
+
     /// <summary>The editor metadata (types, index and key columns), or null where the read kept no children.</summary>
     public ObjectDetails? Details => details;
 

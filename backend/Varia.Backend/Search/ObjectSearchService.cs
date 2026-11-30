@@ -73,10 +73,10 @@ internal sealed partial class ObjectSearchService : IDisposable
     public const string ChildrenLeftOut = "CHILDREN_LEFT_OUT";
 
     /// <summary>One connection's index and its build.</summary>
-    private sealed partial class State(StringPool pool, ResourceCatalog resources)
+    private sealed partial class State(string connectionId, StringPool pool, ResourceCatalog resources, IndexLedger ledger, IndexNamesCapTracker namesCap)
     {
         public readonly object Gate = new();
-        public ConnectionIndex Index { get; } = new(pool.Budget, resources, pool);
+        public ConnectionIndex Index { get; } = new(pool.Budget, resources, pool, ledger, namesCap, connectionId);
         public CancellationTokenSource? Build;
         public bool Building;
         public bool Built;
@@ -141,6 +141,9 @@ internal sealed partial class ObjectSearchService : IDisposable
                 Math.Max(SqlStale.Count == 0 ? 0 : SqlStale.Values.Max(), Due.Count == 0 ? 0 : Due.Values.Max()));
     }
 
+    private readonly IndexAdmissionQueue admission;
+    private readonly IndexLedger ledger;
+    private readonly IndexNamesCapTracker namesCap;
     private readonly IndexBuildCoordinator coordinator;
 
     public ObjectSearchService(IObjectSearchHost host, ObjectIndexLimits? limits = null)
@@ -148,11 +151,14 @@ internal sealed partial class ObjectSearchService : IDisposable
         this.host = host;
         Limits = limits ?? new ObjectIndexLimits();
         budget = new IndexBudget(Limits.MemoryBytes);
+        admission = new IndexAdmissionQueue(budget);
         pool = new StringPool(budget);
-        resources = new ResourceCatalog(pool, () => Limits.NamesReserveBytes);
+        resources = new ResourceCatalog(pool, () => Limits.NamesReserveBytes, admission);
+        ledger = new IndexLedger();
+        namesCap = new IndexNamesCapTracker(pool, Limits, () => resources.ForcedBytes);
         total = new SemaphoreSlim(Limits.Total);
         running = new RequestRegistry(64, "object index");
-        coordinator = new IndexBuildCoordinator(budget, Limits, () => Store.QueuedWriteBytes, () => resources.ForcedBytes);
+        coordinator = new IndexBuildCoordinator(budget, Limits, () => Store.QueuedWriteBytes, () => resources.ForcedBytes, admission: admission);
         coordinator.FlushPendingPass2 = FlushPendingPass2Async;
         Store.Opened = SaveHeld;
         Store.Budget = budget;
@@ -160,8 +166,20 @@ internal sealed partial class ObjectSearchService : IDisposable
         resources.Dropped = Store.ReleasedResource;
     }
 
+    private State GetOrAddState(string connectionId) =>
+        states.GetOrAdd(connectionId, id => new State(id, pool, resources, ledger, namesCap) { Connection = id });
+
+    /// <summary>Single service-wide admission queue (interactive ahead of background, release-to-head).</summary>
+    internal IndexAdmissionQueue AdmissionQueue => admission;
+    /// <summary>Independent-lock recency ledger with shared Interlocked stamps across connections.</summary>
+    internal IndexLedger Ledger => ledger;
+    /// <summary>Names-cap overage tracker (records overage in Put without enforcing/evicting inside Put).</summary>
+    internal IndexNamesCapTracker NamesCap => namesCap;
     /// <summary>Coordinates build allowance, reader sharing/outgrowing, the single read-alone slot, and write-queue cap (D4).</summary>
     internal IndexBuildCoordinator BuildCoordinator => coordinator;
+    /// <summary>Wait timeout for up-front lookup-array reservations before falling back to non-blocking TryTake / scan.
+    /// Defaults to immediate (0) while no tier evictor is active in T-3a-1, or 300 ms once eviction is wired.</summary>
+    internal TimeSpan? LookupReserveTimeout { get; set; }
 
     /// <summary>Queues a save of what every connection's index holds: the store has just started saving (main configures it a
     /// moment after a backend starts, and a connection restored at startup may have built by then), or saves under another
@@ -211,6 +229,7 @@ internal sealed partial class ObjectSearchService : IDisposable
             Limits.MemoryBytes = bytes;
             Limits.NamesReserveBytes = reserve;
         }
+        namesCap.Recalculate();
         coordinator.NotifyWriteQueueChanged();
     }
 
@@ -319,7 +338,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         if (args.Database is { } checkDatabase && (!ExplorerRefs.Ident(checkDatabase) || args.Stale != true)) throw Invalid("database.");
         if (args.CheckAll is not null && (args.CheckAll != true || args.Stale != true || args.Database is not null)) throw Invalid("checkAll.");
         SetMemoryLimit(args.MemoryLimitMiB);
-        var state = states.GetOrAdd(args.ConnectionId, _ => new State(pool, resources));
+        var state = GetOrAddState(args.ConnectionId);
         state.Index.Sink ??= Store.Sink(ScopeOf(args.ConnectionId, profile));
         state.Connection = args.ConnectionId;
         state.InMaster = profile.ServerScopeInMaster;
@@ -464,7 +483,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         if (matcher is null) return new([], 0, false, 0, status, problem);
         try
         {
-            var result = IndexSearch.Run(state.Index, query, matcher, Limits, status, token);
+            var result = IndexSearch.Run(state.Index, query, matcher, Limits, status, token, ledger);
             Finish(build: false, result.ElapsedMs);
             return result;
         }
@@ -472,7 +491,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     }
 
     /// <summary>A connection's index, made if it has none (the checks hold reads in it).</summary>
-    internal ConnectionIndex Held(string connectionId) => states.GetOrAdd(connectionId, _ => new State(pool, resources)).Index;
+    internal ConnectionIndex Held(string connectionId) => GetOrAddState(connectionId).Index;
 
     /// <summary>How the index's batches are written for a server: its catalog band, and vector dimensions where it has them.</summary>
     internal static SqlRender IndexRender(ServerProfile profile) => new(profile.Explorer(ExplorerCatalog.Current).Band, profile.VectorDimensions);
@@ -492,12 +511,90 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// the resource catalog and active database before returning whatever the index currently holds.</summary>
     internal TimeSpan LookupWaitBudget { get; set; } = TimeSpan.FromSeconds(15);
 
-    internal IndexLookup? Lookup(string connectionId)
+    internal IndexLookup? Lookup(string connectionId) => Lookup(connectionId, reservation: null);
+
+    internal IndexLookup? Lookup(string connectionId, IndexReservation? reservation)
     {
         if (!states.TryGetValue(connectionId, out var state)) return null;
         lock (state.Gate)
             // The editor's lookup reads SQL Server's catalog shape; a BigQuery index answers through LookupBigQuery.
-            return state.BigQuery ? null : new IndexLookup(state.Index, budget, state.Building, state.Ledger.Snapshot(), Changed);
+            return state.BigQuery ? null : new IndexLookup(state.Index, budget, state.Building, state.Ledger.Snapshot(), Changed, ledger, reservation);
+    }
+
+    /// <summary>Reserves <see cref="TableLookup.BytesFor(int, int, int)"/> up front (before acquiring <c>document.Serial</c>,
+    /// leases, or any index gate) for the held SQL Server databases named in <paramref name="databases"/> whose lookup arrays are
+    /// not yet built. Returns null if no bytes are needed or if the reservation times out.</summary>
+    internal Task<IndexReservation?> ReserveSqlLookupAsync(string connectionId, IEnumerable<string> databases,
+        IndexAdmissionPriority priority = IndexAdmissionPriority.Interactive, TimeSpan? timeout = null, CancellationToken token = default)
+    {
+        if (!states.TryGetValue(connectionId, out var state)) return Task.FromResult<IndexReservation?>(null);
+        long needed = 0;
+        var seen = new HashSet<DatabaseIndex>(ReferenceEqualityComparer.Instance);
+        IReadOnlyCollection<DatabaseIndex> held;
+        lock (state.Gate)
+        {
+            if (state.BigQuery || state.Closed) return Task.FromResult<IndexReservation?>(null);
+            held = state.Index.Databases;
+        }
+        foreach (var requested in databases)
+        {
+            if (string.IsNullOrEmpty(requested)) continue;
+            DatabaseIndex? match = null;
+            var ciMatches = 0;
+            foreach (var unit in held)
+            {
+                if (string.Equals(unit.Database, requested, StringComparison.Ordinal)) { match = unit; ciMatches = 1; break; }
+                if (string.Equals(unit.Database, requested, StringComparison.OrdinalIgnoreCase)) { match = unit; ciMatches++; }
+            }
+            if (ciMatches == 1 && match is not null && seen.Add(match))
+                needed += match.LookupBytesNeeded;
+        }
+        if (needed <= 0) return Task.FromResult<IndexReservation?>(null);
+        var wait = timeout ?? LookupReserveTimeout ?? (admission.Evict is not null ? TimeSpan.FromMilliseconds(300) : TimeSpan.Zero);
+        return admission.ReserveAsync(needed, keepFree: 0, priority, wait, token);
+    }
+
+    /// <summary>Reserves <see cref="TableLookup.BytesFor(int, int, int)"/> up front (before any gate or lease) for the held
+    /// BigQuery datasets named in <paramref name="datasets"/> whose lookup arrays are not yet built, respecting
+    /// <see cref="ObjectIndexLimits.BigQueryNamesFloorBytes"/>.</summary>
+    internal Task<IndexReservation?> ReserveBigQueryLookupAsync(string connectionId, IEnumerable<(string Project, string Dataset)> datasets,
+        IndexAdmissionPriority priority = IndexAdmissionPriority.Interactive, TimeSpan? timeout = null, CancellationToken token = default)
+    {
+        if (!states.TryGetValue(connectionId, out var state)) return Task.FromResult<IndexReservation?>(null);
+        long needed = 0;
+        var seen = new HashSet<DatabaseIndex>(ReferenceEqualityComparer.Instance);
+        IReadOnlyCollection<DatabaseIndex> held;
+        lock (state.Gate)
+        {
+            if (!state.BigQuery || state.Closed) return Task.FromResult<IndexReservation?>(null);
+            held = state.Index.Databases;
+        }
+        foreach (var (proj, ds) in datasets)
+        {
+            if (string.IsNullOrEmpty(proj) || string.IsNullOrEmpty(ds)) continue;
+            DatabaseIndex? match = null;
+            var ciMatches = 0;
+            foreach (var unit in held)
+            {
+                if (unit.Dataset is null) continue;
+                if (string.Equals(unit.Database, proj, StringComparison.Ordinal) && string.Equals(unit.Dataset, ds, StringComparison.Ordinal))
+                {
+                    match = unit;
+                    ciMatches = 1;
+                    break;
+                }
+                if (string.Equals(unit.Database, proj, StringComparison.OrdinalIgnoreCase) && string.Equals(unit.Dataset, ds, StringComparison.OrdinalIgnoreCase))
+                {
+                    match = unit;
+                    ciMatches++;
+                }
+            }
+            if (ciMatches == 1 && match is not null && seen.Add(match))
+                needed += match.LookupBytesNeeded;
+        }
+        if (needed <= 0) return Task.FromResult<IndexReservation?>(null);
+        var wait = timeout ?? LookupReserveTimeout ?? (admission.Evict is not null ? TimeSpan.FromMilliseconds(300) : TimeSpan.Zero);
+        return admission.ReserveAsync(needed, keepFree: Limits.BigQueryNamesFloorBytes, priority, wait, token);
     }
 
     /// <summary>Returns an <see cref="IndexLookup"/> for <paramref name="connectionId"/>, waiting up to
@@ -516,7 +613,7 @@ internal sealed partial class ObjectSearchService : IDisposable
             lock (state.Gate)
             {
                 if (state.BigQuery || state.Closed) return null;
-                var lookup = new IndexLookup(state.Index, budget, state.Building, state.Ledger.Snapshot(), Changed);
+                var lookup = new IndexLookup(state.Index, budget, state.Building, state.Ledger.Snapshot(), Changed, ledger);
                 if (!state.Building) return lookup;
                 var resourceReady = state.Checking || state.Index.Resource is not null || state.ResourceDone;
                 var dbReady = string.IsNullOrEmpty(database);
@@ -542,7 +639,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// <summary>Offline check helpers that advance a connection's build state under Gate + BuildPulse without a live server.</summary>
     internal void BeginSimulatedBuild(string connectionId, bool checking = false)
     {
-        var state = states.GetOrAdd(connectionId, _ => new State(pool, resources));
+        var state = GetOrAddState(connectionId);
         lock (state.Gate)
         {
             state.Building = true;
@@ -1437,6 +1534,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             DefinitionsLeftOut = !definitionsRead, CaseSensitive = caseSensitive, DottedI = dottedI, LeftOut = leftOut,
             NeededBytes = leftOut > 0 ? neededBytes : 0
         };
+        pool.AddNamesRefs(index.Pooled.AsSpan(0, index.PooledNamesCount));
         objects.Clear();
         taken = 0;
         pooledTaken = 0;

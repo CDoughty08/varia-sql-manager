@@ -303,7 +303,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             indexLookup: search.Lookup,
             activeDatabase: LanguageActiveDatabase,
             refreshIndex: RefreshLanguageIndexAsync,
-            waitForLookup: search.WaitForLookupAsync)]);
+            waitForLookup: search.WaitForLookupAsync,
+            reserveLookup: search.ReserveSqlLookupAsync)]);
         Open = async (connection, token) =>
         {
             CommandTracker.ThrowIfRejected(connection);
@@ -701,24 +702,26 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "agent.errorLogs" => await actions.ErrorLogsAsync(Read<AgentErrorLogsArgs>(parameters, json), Token(context)),
         "agent.counterValues" => await actions.CounterValuesAsync(Read<AgentCounterValuesArgs>(parameters, json), Token(context)),
         "language.parse" => await StepParser.ParseAsync(Read<LanguageParseArgs>(parameters, json), Token(context)),
-        "language.lookup" => LookupIndex(Read<LanguageLookupArgs>(parameters, json)),
+        "language.lookup" => await LookupIndexAsync(Read<LanguageLookupArgs>(parameters, json), Token(context)),
         "language.hydrate" => await HydrateIndexAsync(Read<LanguageHydrateArgs>(parameters, json), Token(context)),
         SynthesizeMethod when hooks => Synthesize(Read<SynthesizeArgs>(parameters, json), Token(context)),
         _ => throw new RequestException("METHOD_NOT_FOUND", "Unsupported backend method.")
     };
 
     /// <summary>language.lookup: the editor's completion, hover and lazy schema preview drawer read the connection's Search Objects index
-    /// in process, from one snapshot (both BigQuery and SQL Server).</summary>
-    private LanguageLookupResult LookupIndex(LanguageLookupArgs args)
+    /// in process, from one snapshot (both BigQuery and SQL Server). Reserves lookup-array bytes up front before taking any gate.</summary>
+    private async Task<LanguageLookupResult> LookupIndexAsync(LanguageLookupArgs args, CancellationToken token)
     {
         EditorLookup.Validate(args);
         if (bigQuery.Owns(args.ConnectionId))
         {
             var billing = ((IBigQueryIndexSource)bigQuery).BillingProject(args.ConnectionId);
-            return EditorLookup.Answer(search.LookupBigQuery(args.ConnectionId, billing), args);
+            using var reservation = await search.ReserveBigQueryLookupAsync(args.ConnectionId, EditorLookup.TouchedBigQueryDatasets(args), token: token);
+            return EditorLookup.Answer(search.LookupBigQuery(args.ConnectionId, billing, reservation), args);
         }
         _ = Profile(args.ConnectionId);
-        return EditorLookup.Answer(search.Lookup(args.ConnectionId), args);
+        using var sqlReservation = await search.ReserveSqlLookupAsync(args.ConnectionId, EditorLookup.TouchedSqlDatabases(args), token: token);
+        return EditorLookup.Answer(search.Lookup(args.ConnectionId, sqlReservation), args);
     }
 
     /// <summary>language.hydrate: free on-demand tables.get / routines.get schema hydration for referenced BigQuery objects.</summary>
