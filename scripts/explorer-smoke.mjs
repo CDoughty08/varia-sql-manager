@@ -2675,9 +2675,16 @@ try {
       // The key is on disk only as the key store's ciphertext, in main's own file, and nowhere in the store's folder.
       const keyFile = JSON.parse(await readFile(join(home, 'search-index-key.json'), 'utf8'))
       expect(Object.keys(keyFile).sort()).toEqual(['key', 'version'])
+      // Clear asks first, in main's own message box, saying what the rebuild costs: answer Clear.
+      await application.evaluate(({ dialog }) => {
+        globalThis.clearPrompts = []
+        dialog.showMessageBox = async (_window, options) => { globalThis.clearPrompts.push(options.detail); return { response: options.title === 'Clear Saved Search Indexes' ? 0 : 1, checkboxChecked: false } }
+      })
       await palette('Clear Saved Search Indexes')
       // The toast itself: the polite live region repeats its sentence for screen readers.
       await expect(toasts(page).filter({ hasText: /Saved search indexes cleared: [\d,]+ units?, / })).toBeVisible(wait)
+      expect(await application.evaluate(() => globalThis.clearPrompts)).toEqual(['Saved indexes are deleted. Indexes in memory are rebuilt from the server, as on a first connect; a large BigQuery project makes many calls.'])
+      await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
       // The cleared database and its sidecars are gone, and the next number holds the store, with no unit; the lock stays.
       await expect.poll(async () => {
         const files = await storeFiles(storeFolder)

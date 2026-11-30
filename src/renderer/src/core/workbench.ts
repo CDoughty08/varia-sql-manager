@@ -143,6 +143,7 @@ import type { JobsWithoutTabReview } from '../../../shared/bigquery/jobs'
 import { agentProxyContribution } from '../contributions/agent-proxy'
 import { SearchDetailsService } from '../search/SearchDetailsService'
 import { ObjectSearchService } from '../search/ObjectSearchService'
+import { listenIndexChanged } from '../search/index-changed'
 import { MenuService } from '../menus/MenuService'
 import { trackWindowFocus } from '../menus/menubar'
 import { followReducedMotion, reducedMotionQuery } from '../services/reduced-motion'
@@ -705,6 +706,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       return true
     }
   })
+  // explorer.index.changed: evictions un-record hydrate targets; an invalidated index clears the lookup caches and rebuilds.
+  const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, search: objectSearch })
   const bigQueryProperties = new BigQueryPropertiesService({
     api, documents, connections, results, scriptingOptions,
     billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal),
@@ -999,6 +1002,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       // Before the live views: its documents' views and stops are cancelled while the service still runs them.
       // Before Search Objects and Peek, whose reads its details pane shares.
       searchDetails.dispose()
+      indexChanged.dispose()
       objectSearch.dispose()
       operations.dispose()
       ssisPlaces.dispose()

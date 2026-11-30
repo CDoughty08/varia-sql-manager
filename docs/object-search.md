@@ -494,7 +494,9 @@ index](#reloading-a-sql-server-index)).
 - **Turning it off.** **Save index between sessions** (`objectExplorer.search.saveIndex`, on by default) off stops
   saving and deletes the store file, and any store files left behind are deleted again at the next start and when Varia
   exits. All three settings apply at once, without a restart.
-- **Clear Saved Search Indexes** (the command palette) deletes the store file (rather than its rows, so freed pages keep
+- **Clear Saved Search Indexes** (the command palette) first asks: "Saved indexes are deleted. Indexes in memory are
+  rebuilt from the server, as on a first connect; a large BigQuery project makes many calls." (Cancel is the default.) It
+  then deletes the store file (rather than its rows, so freed pages keep
   nothing) and starts an empty one under the next number, reporting how many units it held. The indexes in memory stay,
   and their next builds save again. A file another program holds open (a scanner, a backup tool) is deleted once it is let go
   (tried again about once a minute) or at the next open; the new store is made anyway. Before the backend has been told where the saved index lives (Varia is

@@ -99,7 +99,9 @@ export function searchContribution(workbench: Pick<Workbench, 'commands' | 'obje
     }),
     commands.register('explorer.clearSavedIndexes', {
       run: async () => {
+        // Main asks first (clearSavedIndexesPrompt): null is the user's Cancel, which says nothing.
         const cleared = unwrap(await api.clearSavedSearchIndexes())
+        if (!cleared) return
         // Done is news, not a warning; a file left behind is.
         if (cleared.kept > 0) commands.reportWarning(savedIndexesCleared(cleared))
         else workbench.notifications.notify({ severity: 'info', message: savedIndexesCleared(cleared) })
