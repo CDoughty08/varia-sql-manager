@@ -3064,6 +3064,13 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-step-ssis { display: flex; flex-direction: column; gap: var(--varia-space-3); }
 .agent-step-ssis .agent-step-sec { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-step-ssis .agent-step-sec > h4 { margin: 0; }
+/* The Parameters table keeps to the step editor's right edge: fixed columns, names and sources wrap, values fill their cell. */
+.agent-step-ssis .agent-table { table-layout: fixed; }
+.agent-step-ssis .agent-table th:nth-child(1) { width: 36%; }
+.agent-step-ssis .agent-table th:nth-child(2) { width: 30%; }
+.agent-step-ssis .agent-table tbody th, .agent-step-ssis .agent-table tbody td { overflow-wrap: break-word; }
+.agent-step-ssis .agent-table thead th { overflow: hidden; text-overflow: ellipsis; }
+.agent-step-ssis .agent-table .property-input { width: 100%; max-width: none; min-width: 0; }
 .agent-step-sec h4 { margin: 0 0 var(--varia-space-2); font-size: var(--varia-size-sm); font-weight: 600; display: flex; gap: var(--varia-space-2); align-items: baseline; }
 /* The SSIS step's package combobox (SsisPackagePicker; mock docs/mockups/ssis-package-picker.html). */
 .agent-ssis-combo { position: relative; }
@@ -4984,7 +4991,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .agent-job-steps-fill .varia-split-main .agent-step-foot-targets .agent-step-row { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-0); }
 }
 /* Too narrow for two type labels side by side: one per line rather than truncated. */
-@container step-edit (max-width: 260px) {
+@container step-edit (max-width: 300px) {
   .agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented > .segmented-option { flex-basis: 100%; }
 }
 
