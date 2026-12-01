@@ -166,8 +166,8 @@ internal static class SsisLiveChecks
         await Exec(File.ReadAllText(Path.Combine(folder, "procedures.sql")));
         var shape = await SsisShapeReader.ReadAsync((text, database) => sql(text, database, null), db, "fake", fake: true);
         var differences = SsisManifest.Compare(expected, shape, fake: true);
-        check(differences.Count == 0 && shape.Procedures.Count == 4 && shape.SqlAuthRefused.Count == 4,
-            "the fake catalog has every catalog view of manifest band " + expected.Band + " as a table with its columns and types, and four stub procedures with the real signatures that refuse SQL Server authentication as the real ones do ("
+        check(differences.Count == 0 && shape.Procedures.Count == 5 && shape.SqlAuthRefused.Count == 5,
+            "the fake catalog has every catalog view of manifest band " + expected.Band + " as a table with its columns and types, and five stub procedures with the real signatures that refuse SQL Server authentication as the real ones do ("
             + string.Join("; ", differences.Take(8)) + ")");
 
         // SQL Server authentication: refused with 27123 as the real catalog does; a run connected that way then switches it off for the rest.
