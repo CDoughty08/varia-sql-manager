@@ -89,8 +89,8 @@ internal sealed partial class ObjectSearchService
         var forced = resources.ForcedBytes;
         if (!EvictionEnabled)
         {
-            var freeAvailable = Math.Max(0, budget.Free - shares.InteractiveReserve - shares.ColdScanScratch
-                - shares.PendingDetailsHoldBack - coordinator.ActiveBuildBytes - Store.QueuedWriteBytes);
+            // budget.Free already reflects budget.Used (which includes active builds and queued writes), so only subtract reserves.
+            var freeAvailable = Math.Max(0, budget.Free - shares.InteractiveReserve - shares.ColdScanScratch - shares.PendingDetailsHoldBack);
             return Math.Min(shares.Limit / 2, freeAvailable);
         }
         long stubs = 0, unevictable = 0;
@@ -193,8 +193,11 @@ internal sealed partial class ObjectSearchService
 
         // Listing is loaded directly when requested alone; Names/Children/Definitions go through the charged unit load path.
         var storeGivenUp = StoreGivenUpForChecks?.Invoke() ?? Store.Db.Terminal;
-        if (diskCopy == IndexDiskCopy.Gone || storeGivenUp || sink is null || !Store.Configured)
+        if (diskCopy == IndexDiskCopy.Gone || storeGivenUp)
             return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, sink?.Scope, storeGivenUp, token).ConfigureAwait(false);
+        // When saving is off/unavailable/paused (and the unit is not Gone and store is not terminal), answer Partial without marking DiskCopy=Gone.
+        if (sink is null || !Store.Saves)
+            return PartLoadOutcome.Partial;
 
         var scope = sink.Scope;
         // Check for BigQuery DDL mark before touching disk.
@@ -206,11 +209,11 @@ internal sealed partial class ObjectSearchService
 
         var epochBefore = Store.CurrentEpoch;
         if (epochBefore <= 0)
-            return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
+            return PartLoadOutcome.Partial;
 
         var saved = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);
-        // Check if epoch moved while probing (Clear, key reset, mode change, damaged-file replacement).
-        if (Store.CurrentEpoch != epochBefore)
+        // Check if epoch moved or saving stopped while probing (Clear, key reset, mode change, damaged-file replacement).
+        if (Store.CurrentEpoch != epochBefore || !Store.Saves)
             return PartLoadOutcome.Partial;
 
         if (saved is null)
@@ -221,7 +224,7 @@ internal sealed partial class ObjectSearchService
                 HandleMarkedUnit(state, unit);
                 return PartLoadOutcome.Marked;
             }
-            if (Store.CurrentEpoch != epochBefore)
+            if (Store.CurrentEpoch != epochBefore || !Store.Saves)
                 return PartLoadOutcome.Partial;
             // Row is gone or became a hint row (pushed out, expired, damaged): deleted-cold-part rule.
             unit.MarkDiskGone(IndexLeftOutCause.DiskSpace);
@@ -237,7 +240,9 @@ internal sealed partial class ObjectSearchService
         {
             if (tiers != IndexLedgerTier.Listing && !unit.IsHot(IndexLedgerTier.Names))
                 tiers |= IndexLedgerTier.Names;
-            var needChildren = ((tiers | unit.HotTiers) & IndexLedgerTier.Children) != 0;
+            // When adopting a newer generation, load children if the saved generation has them so Put materializes the true
+            // ChildrenLeftOut/Detailed flags and IndexStub before CompleteAdoption evicts any unrequested lower tiers.
+            var needChildren = adoptingNewer ? saved.Summary.Children : ((tiers | unit.HotTiers) & IndexLedgerTier.Children) != 0;
             var estimate = EstimateLoadBytes(saved, stub, tiers | (needChildren ? IndexLedgerTier.Children : IndexLedgerTier.None), adoptingNewer);
             var keepFree = priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack;
 
@@ -293,7 +298,7 @@ internal sealed partial class ObjectSearchService
                     HandleMarkedUnit(state, unit);
                     return PartLoadOutcome.Marked;
                 }
-                if (Store.CurrentEpoch != epochBefore) return PartLoadOutcome.Partial;
+                if (Store.CurrentEpoch != epochBefore || !Store.Saves) return PartLoadOutcome.Partial;
                 var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);
                 if (retry is not null && retry.Generation != saved.Generation)
                     return await AdoptNewerGenerationAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, retry, tiers, epochBefore, readerPool, priority, reserveTimeout, token).ConfigureAwait(false);
@@ -319,8 +324,11 @@ internal sealed partial class ObjectSearchService
                 ledger.Touch(unit, tiers);
                 return PartLoadOutcome.Attached;
             }
-            // If Attach refused because Children attached concurrently while we loaded with children: false, retry once with Children included.
-            if (attempt == 0 && !needChildren && ReferenceEquals(state.Index.Get(unitKey), unit) && unit.Stamp == stamp && unit.IsHot(IndexLedgerTier.Children))
+            // Retry once if Children attached concurrently while we loaded with children: false, or if Names was evicted concurrently mid-load.
+            var retryForConcurrentChild = !needChildren && unit.IsHot(IndexLedgerTier.Children);
+            var retryForEvictedNames = (tiers & IndexLedgerTier.Names) == 0 && !unit.IsHot(IndexLedgerTier.Names);
+            if (attempt == 0 && ReferenceEquals(state.Index.Get(unitKey), unit) && unit.Stamp == stamp
+                && (retryForConcurrentChild || retryForEvictedNames))
                 continue;
             return PartLoadOutcome.Partial;
         }
@@ -331,8 +339,8 @@ internal sealed partial class ObjectSearchService
         IndexStoreScope scope, bool storeGivenUp, long stamp, SavedUnit newer, IndexLedgerTier tiers, long epochBefore,
         IndexDbPool readerPool, IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token)
     {
-        var needChildren = (tiers & IndexLedgerTier.Children) != 0;
-        var estimate = EstimateLoadBytes(newer, unit.Stub, tiers | IndexLedgerTier.Names, adoptingNewer: true);
+        var needChildren = newer.Summary.Children;
+        var estimate = EstimateLoadBytes(newer, unit.Stub, tiers | IndexLedgerTier.Names | (needChildren ? IndexLedgerTier.Children : IndexLedgerTier.None), adoptingNewer: true);
         var keepFree = priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack;
         IndexReservation? reservation = estimate > 0
             ? await admission.ReserveAsync(estimate, keepFree, priority, reserveTimeout ?? TimeSpan.FromSeconds(5), token).ConfigureAwait(false)
@@ -455,10 +463,10 @@ internal sealed partial class ObjectSearchService
 
     private void HandleMarkedUnit(State state, DatabaseIndex unit)
     {
-        // Mark copy immediately so it is never saved/re-offered before OnUnitMarked runs, drop lower tiers, and mark stale.
+        // Mark copy immediately so it is never saved/re-offered before OnUnitMarked runs, drop lower tiers when saving/terminal, and mark stale.
         Store.MarkCopyMarked(unit);
         unit.SaveWhenHeld = false;
-        if (Store.Saves || unit.DiskCopy != IndexDiskCopy.None)
+        if (Store.Saves || Store.Db.Terminal)
         {
             state.Index.Evict(unit, IndexLedgerTier.Children);
             state.Index.Evict(unit, IndexLedgerTier.Definitions);
@@ -597,6 +605,11 @@ internal sealed partial class ObjectSearchService
                 ok = await ReadSingleSqlUnitAsync(connectionId, state, unit.Database, memoryOnly, memoryOnlyCause, readToken).ConfigureAwait(false);
             }
             outcome = ok ? PartLoadOutcome.Reloaded : PartLoadOutcome.Partial;
+            if (ok && state.Index.Get(unit.Key) is { } reloaded)
+            {
+                PartAttached?.Invoke(connectionId, reloaded, reloaded.HotTiers);
+                NotifyAttached(connectionId, reloaded);
+            }
         }
         catch
         {
@@ -639,7 +652,12 @@ internal sealed partial class ObjectSearchService
                 var readToken = readStop.Token;
                 try
                 {
-                    var listing = await source.ObjectsAsync(connectionId, project, dataset, readToken).ConfigureAwait(false);
+                    BigQueryListing listing;
+                    try { listing = await source.ObjectsAsync(connectionId, project, dataset, readToken).ConfigureAwait(false); }
+                    catch (Exception error) when (readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
+                    {
+                        throw new OperationCanceledException(readToken);
+                    }
                     var entries = BigQueryEntries.FromListing(listing);
                     var detailIndexes = new List<int>();
                     for (var i = 0; i < entries.Count; i++)
@@ -669,6 +687,10 @@ internal sealed partial class ObjectSearchService
                                     var mapped = source.Map(error, project, item.Kind == "bqRoutine" ? "bigquery.routines.get" : "bigquery.tables.get", readToken);
                                     if (mapped is RequestException { Code: "NOT_FOUND" }) entries[at] = item with { Detail = null };
                                     else Interlocked.Increment(ref failures);
+                                }
+                                catch (Exception error) when (readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
+                                {
+                                    throw new OperationCanceledException(readToken);
                                 }
                                 finally { slots.Release(); }
                             }
@@ -727,6 +749,7 @@ internal sealed partial class ObjectSearchService
                             state.HydratedOnlyDatasets.Remove((project, dataset));
                             state.ExternalHydratedProjects.Remove(project);
                             CheckedLocked(state, built.Key);
+                            if (!childrenLeftOut) state.DetailsAt[built.Key] = Utc(built.ReadAt).Ticks;
                             if (built.NeededBytes > 0) state.RecordedNeed[built.Key] = built.NeededBytes;
                             else state.RecordedNeed.Remove(built.Key);
                             if (state.Saved.Remove(key, out var replaced))
@@ -791,7 +814,11 @@ internal sealed partial class ObjectSearchService
         }
         if (skip is not null && skip.Code != ChildrenLeftOut) return false;
         var held = state.Index.Get(database);
-        return held is not null && held.FullyHot;
+        if (held is null || !held.FullyHot) return false;
+        lock (state.Gate)
+            if (!state.Closed) CheckedLocked(state, database);
+        Changed();
+        return true;
     }
 
     private void NotifyAttached(string connectionId, DatabaseIndex unit)

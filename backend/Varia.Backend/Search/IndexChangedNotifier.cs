@@ -5,8 +5,8 @@ namespace Varia.Backend.Search;
 /// <summary>
 /// The global explorer.index.changed EVENT (docs/index-tiering-plan.md, Tiers: Index changes are pushed; docs/ipc.md, Global
 /// index events). The index calls it after its gates are released: <see cref="Attached"/> when a unit's tier attaches,
-/// <see cref="Evicted"/> when hydrated targets leave memory, <see cref="Invalidated"/> when a Clear or a key or mode change
-/// starts the index over. <c>invalidated</c> goes at once; <c>attached</c> and <c>evicted</c> coalesce per connection, at most
+/// <see cref="Evicted"/> when hydrated targets leave memory, <see cref="Invalidated"/> when a Clear, key reset, mode change,
+/// or turning saving off starts the index over. <c>invalidated</c> goes at once; <c>attached</c> and <c>evicted</c> coalesce per connection, at most
 /// one of each every <see cref="CoalesceMs"/>.
 /// <para>
 /// Every global event is droppable (<c>ProtocolHost.Publish</c> refuses it while the control lane is full), and an edge must

@@ -29,6 +29,7 @@ internal static class IndexCacheCoreChecks
         await DeletedColdPartAndNotifierAsync(check);
         await LeaseReleaseStressAsync(check);
         await Round1HardeningChecksAsync(check);
+        await Round2HardeningChecksAsync(check);
     }
 
     // ---- 1. Tiers, leases, eviction in place ----
@@ -539,7 +540,7 @@ internal static class IndexCacheCoreChecks
                 var u = Unit(search.Budget, search.Pool, "S" + i, 100 + i);
                 u.Number = search.Store.ReadNumber();
                 return u;
-            }).ToList();
+            }).ToArray();
             foreach (var unit in units) conn.Put(unit);
             await search.Store.Idle();
 
@@ -551,7 +552,7 @@ internal static class IndexCacheCoreChecks
                 var random = new Random(r);
                 while (!cts.IsCancellationRequested)
                 {
-                    var unit = units[random.Next(units.Count)];
+                    var unit = Volatile.Read(ref units[random.Next(units.Length)]);
                     using var lease = unit.Lease();
                     try { _ = lease.Table.Count; }
                     catch { Interlocked.Increment(ref errors); }
@@ -562,7 +563,7 @@ internal static class IndexCacheCoreChecks
                 var random = new Random(99);
                 var tiers = new[] { IndexLedgerTier.Children, IndexLedgerTier.Definitions, IndexLedgerTier.Names };
                 while (!cts.IsCancellationRequested)
-                    conn.Evict(units[random.Next(units.Count)], tiers[random.Next(tiers.Length)], skipLeased: true, requireEvictable: true);
+                    conn.Evict(Volatile.Read(ref units[random.Next(units.Length)]), tiers[random.Next(tiers.Length)], skipLeased: true, requireEvictable: true);
             });
             var writer = Task.Run(() =>
             {
@@ -570,11 +571,11 @@ internal static class IndexCacheCoreChecks
                 var salt = 500;
                 while (!cts.IsCancellationRequested)
                 {
-                    var idx = random.Next(units.Count);
+                    var idx = random.Next(units.Length);
                     var fresh = Unit(search.Budget, search.Pool, "S" + idx, ++salt);
                     fresh.Number = search.Store.ReadNumber();
                     conn.Put(fresh);
-                    units[idx] = fresh;
+                    Volatile.Write(ref units[idx], fresh);
                     var batchReads = new List<DatabaseIndex>(2);
                     for (var b = 0; b < 2; b++)
                     {
@@ -590,8 +591,9 @@ internal static class IndexCacheCoreChecks
             var finished = Task.WhenAll([.. readers, evictor, writer]);
             var watch = Stopwatch.StartNew();
             var done = await Task.WhenAny(finished, Task.Delay(TimeSpan.FromSeconds(30))) == finished;
-            await search.Store.Idle();
             check(done && errors == 0, $"T-3a-2: real IndexStore Put/WriteBatch/Evict/Lease stress runs without deadlock or error ({watch.ElapsedMilliseconds} ms)");
+            if (!done) return;
+            await search.Store.Idle();
             search.Forget("s-sql");
             search.Forget("s-bq");
             await search.Store.Idle();
@@ -894,6 +896,182 @@ internal static class IndexCacheCoreChecks
         }
     }
 
+    // ---- 10. Round 2 adversarial review regression checks (#75 #1/#4, #76 #1/#2/#3) ----
+
+    private static async Task Round2HardeningChecksAsync(Action<bool, string> check)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "varia-t3a2-r2-" + Guid.NewGuid().ToString("N"));
+        var dir = Path.Combine(root, IndexStoreLimits.FolderName);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            search.EvictionEnabled = true;
+            search.Store.Configure(new IndexStoreConfigureArgs("encrypted", dir, 64, KeyBase64));
+            await search.Store.WaitAsync(CancellationToken.None);
+
+            var sqlScope = IndexStoreScope.SqlServer("srv-r2", "sa", ownDatabase: false)!;
+            var c1 = search.IndexForChecks("conn-r2-1", sqlScope);
+            var c2 = search.IndexForChecks("conn-r2-2", sqlScope);
+
+            // (a) #76 #1: Upgrading hot Definitions (ChildDefinition computed column) and hot Names (use==0 text) when Children attaches.
+            const string compDefText = "([Price] * [Qty] + 42)";
+            const string orphanText = "ORPHAN_USE0_TEXT_R2";
+            DatabaseIndex BuildUnitWithComputedAndOrphan(string dbName)
+            {
+                var b = new ObjectTable.Builder();
+                b.Text("dbo");
+                b.Text("LineItems");
+                b.Text("v_LineItems");
+                b.Text(orphanText); // use == 0 -> omitted by children:false loads, included by children:true loads
+                var tAt = b.Add("table", "Tables", null, "dbo", "LineItems", null, false);
+                var vAt = b.Add("view", "Views", null, "dbo", "v_LineItems", null, false);
+                var vDef = DefinitionText.Hold("CREATE VIEW dbo.v_LineItems AS SELECT 1 -- " + new string('v', 500));
+                b.Text(vDef);
+                b.SetDefinition(vAt, vDef, cut: false);
+                var details = b.Details;
+                var intTypeId = b.Text("int");
+                var intType = details.AddType(intTypeId, -1, 56, 56, false, false);
+                b.Text("LineTotal");
+                var compCol = b.Add("column", "Columns", null, null, "LineTotal", null, false);
+                b.Attach(compCol, tAt, false);
+                details.SetTyped(compCol, intType, 4, 10, 0, 1, TypedFlags.None);
+                var compDef = DefinitionText.Hold(compDefText);
+                b.Text(compDef);
+                b.SetDefinition(compCol, compDef, cut: false);
+                var table = b.Build();
+                var copies = new object?[table.Texts.Count];
+                for (var i = 0; i < copies.Length; i++)
+                    if (table.Texts[i] is { } text) copies[i] = search.Pool.TryAcquire(text, 0, out _, force: true, namesTier: i < table.NameTextCount);
+                var pooled = table.WithTexts(copies);
+                var (names, children, definitions) = pooled.ComputeTierStructuralBytes(null, true);
+                search.Budget.Force(names + children + definitions);
+                return new DatabaseIndex(dbName, pooled, names + children + definitions, modules: 1, cut: 0, pooled: true);
+            }
+
+            var compDb = BuildUnitWithComputedAndOrphan("ComputedUpgradeDb");
+            compDb.Number = search.Store.ReadNumber();
+            c1.Put(compDb);
+            await search.Store.Idle();
+
+            // Sequence A: Evict Children & Definitions -> load Definitions (children:false) -> load Children (children:true, upgrades Definitions hold!).
+            c1.Evict(compDb, IndexLedgerTier.Children);
+            c1.Evict(compDb, IndexLedgerTier.Definitions);
+            var rDef = await search.LoadPartAsync("conn-r2-1", "ComputedUpgradeDb", IndexLedgerTier.Definitions);
+            var rChildAfterDef = await search.LoadPartAsync("conn-r2-1", "ComputedUpgradeDb", IndexLedgerTier.Children);
+            check(rDef == PartLoadOutcome.Attached && rChildAfterDef == PartLoadOutcome.Attached
+                && search.Pool.RefCounts(compDefText).Refs >= 1
+                && compDb.TierCharges.Residual == 0,
+                $"T-3a-2 R2 #76.1a: attaching Children upgrades hot Definitions hold with computed-column text (rDef={rDef}, rChild={rChildAfterDef}, refs={search.Pool.RefCounts(compDefText).Refs}, residual={compDb.TierCharges.Residual})");
+
+            // Sequence B: Evict Names to stub -> load Names (children:false, omits use==0 text) -> load Children (children:true, upgrades Names hold!).
+            c1.Evict(compDb, IndexLedgerTier.Names);
+            var rNames = await search.LoadPartAsync("conn-r2-1", "ComputedUpgradeDb", IndexLedgerTier.Names);
+            var rChildAfterNames = await search.LoadPartAsync("conn-r2-1", "ComputedUpgradeDb", IndexLedgerTier.Children);
+            check(rNames == PartLoadOutcome.Attached && rChildAfterNames == PartLoadOutcome.Attached
+                && search.Pool.RefCounts(orphanText).Refs >= 1
+                && compDb.TierCharges.Residual == 0,
+                $"T-3a-2 R2 #76.1b: attaching Children upgrades hot Names hold with use==0 text (rNames={rNames}, rChild={rChildAfterNames}, refs={search.Pool.RefCounts(orphanText).Refs}, residual={compDb.TierCharges.Residual})");
+            c1.Evict(compDb, IndexLedgerTier.Definitions);
+            c1.Evict(compDb, IndexLedgerTier.Names);
+            check(search.Pool.RefCounts(compDefText).Refs == 0 && search.Pool.RefCounts(orphanText).Refs == 0,
+                $"T-3a-2 R2 #76.1: evicting upgraded holds releases computed-column and use==0 texts cleanly (compRefs={search.Pool.RefCounts(compDefText).Refs}, orphanRefs={search.Pool.RefCounts(orphanText).Refs})");
+
+            // (b) #76 #2: Tiny unit (namesBase < IndexStub.Bytes) with hot Listing does not over-subtract stubCharge on Names Attach or over-release on Evict.
+            var tinyBuilder = new ObjectTable.Builder();
+            tinyBuilder.Text("dbo");
+            tinyBuilder.Text("T");
+            tinyBuilder.Add("table", "Tables", null, "dbo", "T", null, false);
+            var tinyTable = tinyBuilder.Build();
+            var tinyCopies = new object?[tinyTable.Texts.Count];
+            for (var i = 0; i < tinyCopies.Length; i++)
+                if (tinyTable.Texts[i] is { } text) tinyCopies[i] = search.Pool.TryAcquire(text, 0, out _, force: true, namesTier: true);
+            var tinyPooled = tinyTable.WithTexts(tinyCopies);
+            var (tinyNames, tinyChildren, tinyDefs) = tinyPooled.ComputeTierStructuralBytes(null, true);
+            const int tinyListing = 4096;
+            search.Budget.Force(tinyNames + tinyChildren + tinyDefs + tinyListing);
+            var tinyDb = new DatabaseIndex("TinyListingDb", tinyPooled, tinyNames + tinyChildren + tinyDefs + tinyListing, modules: 0, cut: 0, pooled: true)
+            {
+                Extra = new byte[tinyListing],
+                ListingCharge = tinyListing
+            };
+            tinyDb.Number = search.Store.ReadNumber();
+            c1.Put(tinyDb);
+            await search.Store.Idle();
+            check(tinyNames < IndexStub.Bytes, $"T-3a-2 R2 #76.2: fixture tinyNames ({tinyNames}) < IndexStub.Bytes ({IndexStub.Bytes})");
+            c1.Evict(tinyDb, IndexLedgerTier.Listing);
+            c1.Evict(tinyDb, IndexLedgerTier.Names);
+            check(tinyDb.StubOnly && tinyDb.Bytes == tinyNames,
+                $"T-3a-2 R2 #76.2: stub Bytes equals tinyNames ({tinyDb.Bytes} == {tinyNames})");
+            var rTinyListing = await search.LoadPartAsync("conn-r2-1", "TinyListingDb", IndexLedgerTier.Listing);
+            var rTinyNames = await search.LoadPartAsync("conn-r2-1", "TinyListingDb", IndexLedgerTier.Names);
+            check(rTinyListing == PartLoadOutcome.Attached && rTinyNames == PartLoadOutcome.Attached
+                && tinyDb.Bytes == tinyNames + tinyListing,
+                $"T-3a-2 R2 #76.2: attaching Names over stub+Listing keeps exact Bytes ({tinyDb.Bytes}, expected {tinyNames + tinyListing})");
+            c1.Evict(tinyDb, IndexLedgerTier.Listing);
+            check(tinyDb.Bytes == tinyNames, $"T-3a-2 R2 #76.2: evicting Listing leaves exact tinyNames ({tinyDb.Bytes} == {tinyNames})");
+
+            // (c) #76 #3 & #75 #1: Adopting newer generation with Extra listing + Children when only Definitions was requested
+            //     releases unattached ListingCharge via Unlisted and preserves true ChildrenLeftOut==false + Stub.ChildEntries > 0.
+            var gen1 = Unit(search.Budget, search.Pool, "AdoptListingDb", 901);
+            gen1.Number = search.Store.ReadNumber();
+            c1.Put(gen1);
+            await search.Store.Idle();
+            const int gen2Extra = 8192;
+            var gen2 = Unit(search.Budget, search.Pool, "AdoptListingDb", 902, listingBytes: gen2Extra);
+            gen2.Number = search.Store.ReadNumber();
+            c2.Put(gen2);
+            await search.Store.Idle();
+
+            c1.Evict(gen1, IndexLedgerTier.Children);
+            c1.Evict(gen1, IndexLedgerTier.Definitions);
+            var rAdopt = await search.LoadPartAsync("conn-r2-1", "AdoptListingDb", IndexLedgerTier.Definitions);
+            var adopted = c1.Get("AdoptListingDb")!;
+            check(rAdopt == PartLoadOutcome.Adopted
+                && !adopted.ChildrenLeftOut && adopted.Stub.ChildEntries > 0 && adopted.Stub.HasDetailChildren
+                && adopted.Extra.IsEmpty && adopted.ListingCharge == 0 && adopted.Bytes < gen2Extra
+                && adopted.TierCharges.Residual == 0,
+                $"T-3a-2 R2 #75.1/#76.3: gen adoption preserves ChildrenLeftOut=false/Stub.ChildEntries={adopted.Stub.ChildEntries} and releases unattached Extra ({adopted.Bytes} < {gen2Extra}, residual={adopted.TierCharges.Residual})");
+            var rChildAfterAdopt = await search.LoadPartAsync("conn-r2-1", "AdoptListingDb", IndexLedgerTier.Children);
+            check(rChildAfterAdopt == PartLoadOutcome.Attached && adopted.IsHot(IndexLedgerTier.Children),
+                $"T-3a-2 R2 #75.1: Children loads cleanly after Definitions-only generation adoption ({rChildAfterAdopt})");
+
+            // (d) #75 #4: Deleted-cold-part single-unit recovery emits PartAttached and queues notifier attached.
+            var attachedUnits = new List<(string Key, IndexLedgerTier Tiers)>();
+            search.PartAttached += (cid, unit, tiers) => { if (cid == "conn-r2-1") attachedUnits.Add((unit.Key, tiers)); };
+            search.PredictDiskRoomForChecks = (_, _, _, _, _) => true;
+            search.SqlDatabaseReaderForChecks = (_, dbName, _, _, reader, _) =>
+            {
+                var fresh = Unit(search.Budget, search.Pool, dbName, 910);
+                fresh.Number = reader.Number;
+                fresh.Sync = new SqlSync(true, true, 1, 100, Guid.Empty, 1, new byte[32], 0).ToBytes();
+                return Task.FromResult<DatabaseIndex?>(fresh);
+            };
+            var recoverDb = Unit(search.Budget, search.Pool, "RecoverNotifyDb", 909);
+            recoverDb.Sync = new SqlSync(true, true, 1, 100, Guid.Empty, 1, new byte[32], 0).ToBytes();
+            recoverDb.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+            recoverDb.SaveWhenHeld = false;
+            c1.Put(recoverDb);
+            c1.Evict(recoverDb, IndexLedgerTier.Children);
+            var rRecover = await search.LoadPartAsync("conn-r2-1", "RecoverNotifyDb", IndexLedgerTier.Children);
+            check(rRecover == PartLoadOutcome.Reloaded
+                && attachedUnits.Any(e => e.Key == "RecoverNotifyDb" && e.Tiers.HasFlag(IndexLedgerTier.Children)),
+                $"T-3a-2 R2 #75.4: single-unit Reloaded emits PartAttached ({rRecover}, events={string.Join(",", attachedUnits)})");
+            search.SqlDatabaseReaderForChecks = null;
+            search.PredictDiskRoomForChecks = null;
+
+            search.Forget("conn-r2-1");
+            search.Forget("conn-r2-2");
+            await search.Store.Idle();
+            check(search.Budget.Used == 0 && search.Pool.Stats.Texts == 0 && search.NamesCap.NamesStructuralBytes == 0,
+                $"T-3a-2 R2 hardening checks drain cleanly to zero (Used={search.Budget.Used}, texts={search.Pool.Stats.Texts}, namesStruct={search.NamesCap.NamesStructuralBytes})");
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
     private sealed class SingleUnitBigQuerySource(string project, string dataset, string tableName) : IBigQueryIndexSource
     {
         public int ListingCalls;
@@ -944,7 +1122,7 @@ internal static class IndexCacheCoreChecks
     // ---- Fixtures ----
 
     /// <summary>A pooled SQL Server unit with Names, Children (with details and a foreign key) and Definitions, charged to the budget.</summary>
-    internal static DatabaseIndex Unit(IndexBudget budget, StringPool pool, string database, int salt)
+    internal static DatabaseIndex Unit(IndexBudget budget, StringPool pool, string database, int salt, int listingBytes = 0)
     {
         var b = new ObjectTable.Builder();
         b.Text("dbo");
@@ -986,8 +1164,12 @@ internal static class IndexCacheCoreChecks
             if (table.Texts[i] is { } text) copies[i] = pool.TryAcquire(text, 0, out _, force: true, namesTier: i < table.NameTextCount);
         var pooled = table.WithTexts(copies);
         var (names, children, definitions) = pooled.ComputeTierStructuralBytes(null, true);
-        budget.Force(names + children + definitions);
-        return new DatabaseIndex(database, pooled, names + children + definitions, modules: 1, cut: 0, pooled: true);
+        budget.Force(names + children + definitions + listingBytes);
+        return new DatabaseIndex(database, pooled, names + children + definitions + listingBytes, modules: 1, cut: 0, pooled: true)
+        {
+            Extra = listingBytes > 0 ? new byte[listingBytes] : ReadOnlyMemory<byte>.Empty,
+            ListingCharge = listingBytes
+        };
     }
 
     /// <summary>A pooled unit of <paramref name="count"/> distinctly named tables (Names only), charged to the budget.</summary>

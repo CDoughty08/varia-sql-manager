@@ -316,6 +316,22 @@ internal sealed class LookupLeaseTracker
         return false;
     }
 
+    /// <summary>Transfers ownership of an existing <paramref name="lease"/> into the active scope (e.g. a matched
+    /// dataset from a scan that leaves unmatched datasets unpinned). Returns true if adopted (caller must not dispose it).</summary>
+    public bool Adopt(DatabaseIndex unit, IndexLedgerTier tiers, IndexTierLease lease)
+    {
+        if (depth == 0) return false;
+        active ??= new(ReferenceEqualityComparer.Instance);
+        if (active.TryGetValue(unit, out var held))
+        {
+            if (ReferenceEquals(held.Lease, lease)) return true;
+            (prior ??= []).Add(lease);
+            return true;
+        }
+        active[unit] = (lease, tiers);
+        return true;
+    }
+
     private void Leave()
     {
         if (depth == 0 || --depth > 0) return;
@@ -535,8 +551,7 @@ internal sealed class IndexLookup
             }
             else
             {
-                table = read.Table;
-                stubOnly = read.StubOnly;
+                (table, stubOnly) = read.SnapshotTable();
             }
         }
         var gaps = read is null ? LookupGaps.None

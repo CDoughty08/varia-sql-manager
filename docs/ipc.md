@@ -1045,7 +1045,7 @@ it to the page as the report's `index`.
 | --- | --- | --- |
 | `attached` | A unit's tier attached; at most one every 500 ms per connection, coalescing what attached meanwhile | `databases` (SQL Server) or `datasets` (`{ project, dataset }`, BigQuery) |
 | `evicted` | Hydrated targets left memory; at most one every 500 ms per connection | `targets`: `{ project, dataset, name }` |
-| `invalidated` | The index starts over (Clear Saved Search Indexes, a new key, a mode change); at once, never coalesced | nothing |
+| `invalidated` | The index starts over (Clear Saved Search Indexes, a new key, a mode change, or turning saving off); at once, never coalesced | nothing |
 
 - `sequence` is the connection's attach sequence, raised by every attach; each list names at most 64, and `truncated: true`
   says there were more (a truncated `evicted` means every target of the connection). A name past main's bounds (database

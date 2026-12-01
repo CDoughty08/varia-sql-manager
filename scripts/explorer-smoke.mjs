@@ -2636,7 +2636,7 @@ try {
 
       // The saved index (docs/object-search.md, Saved index): a real build writes its units to one database in the profile's
       // own folder, encrypted, whose file names and bytes hold no object's name; Clear Saved Search Indexes deletes it and
-      // starts the next number, empty.
+      // starts the next number (which a connected indexed server repopulates per D6).
       const probe = randomBytes(6).toString('hex'), probeTable = `VariaStoreTable_${probe}`, probeProcedure = `VariaStoreProc_${probe}`, probeText = `VariaStoreText_${probe}`
       await run(`USE [${name}];\nCREATE TABLE dbo.[${probeTable}] (ProbeColumn_${probe} int);\nEXEC(N'CREATE PROCEDURE dbo.[${probeProcedure}] AS SELECT N''${probeText}'' AS marker');\nUSE master;`, 'probed')
       // The profile this launch runs on (step 13d moved to a fresh one).
@@ -2694,6 +2694,16 @@ try {
         nextNumber = databaseNumber(files)
         return databaseFamily(files, number).length === 0 && nextNumber > number && files.includes('store.lock') && files.every(file => storeFile.test(file)) || files.join(' ')
       }, wait).toBe(true)
+      // Wait for the D6 re-announce and invalidated rebuild to finish writing into index-<nextNumber>.db before dropping
+      // the scratch database in finally (prevents SQL Server error 3702 if SearchPool is still reading it) and verify real bytes.
+      let afterClearSeen
+      await expect.poll(async () => {
+        const { bytes: nextBytes } = await databaseBytes(storeFolder, nextNumber)
+        const now = await databaseLook(storeFolder)
+        const settled = nextBytes > 64 * 1024 && now !== '' && now === afterClearSeen
+        afterClearSeen = now
+        return settled
+      }, { timeout: 120000, intervals: [1000] }).toBe(true)
       await memoryIndicator(page).click()
       await expect(memorySaved(page)).toHaveText(/^Saved on disk[1-9][\d,]* units? · .+ \/ [\d,]+ MBEncryptedStored .+ · Pages in use .+ · File .+$/, wait)
       await page.keyboard.press('Escape')

@@ -166,6 +166,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         Store.Cleared = OnStoreCleared;
         Store.DiskCopyGone = OnDiskCopyGone;
         Store.UnitMarked = OnUnitMarked;
+        Store.UnitSaved = OnUnitSaved;
         Store.RefusedOrPushed = EnsureReofferTimer;
         Store.Budget = budget;
         Store.WriteQueueChanged = coordinator.NotifyWriteQueueChanged;
@@ -285,6 +286,41 @@ internal sealed partial class ObjectSearchService : IDisposable
         foreach (var (connectionId, unit) in told) hook(connectionId, unit, notice.Cause);
     }
 
+    /// <summary>Off-gate notice from <see cref="IndexStore"/>: when an announced or re-offered save commits, updates any other
+    /// connection's hot copy of the same unit so secondary copies across connections do not stay permanently pinned at
+    /// <see cref="IndexDiskCopy.None"/> (after Clear/reset) or stuck at <see cref="IndexDiskCopy.Gone"/> (after damaged-file
+    /// replacement). Matching copies take the exact committed generation/version; copies with different content mark
+    /// <see cref="IndexDiskCopy.Saved"/> with generation 0 so any later part load cleanly adopts the new generation whole.</summary>
+    private void OnUnitSaved(IndexUnitSavedNotice notice)
+    {
+        var key = notice.Kind == IndexUnitKind.Dataset && notice.Dataset is not null ? notice.Database + "\u0001" + notice.Dataset : notice.Database;
+        var srcTable = notice.Source.Table;
+        var srcSync = notice.Source.Sync.Span;
+        foreach (var state in states.Values)
+        {
+            if (state.Index.Sink?.Scope is not { } scope || scope.SeedHex != notice.Scope.SeedHex) continue;
+            var unit = notice.Kind switch
+            {
+                IndexUnitKind.Server => state.Index.Server,
+                IndexUnitKind.Agent => state.Index.Agent,
+                _ => state.Index.Get(key)
+            };
+            if (unit is null || ReferenceEquals(unit, notice.Source) || unit.DiskCopy == IndexDiskCopy.Saved || !unit.FullyHot) continue;
+            if (Store.IsSaveLost(unit) || Store.IsCopyMarked(unit)) continue;
+            if (unit.DiskCopy == IndexDiskCopy.Gone && unit.GoneCause != IndexLeftOutCause.Damage && unit.GoneCause != IndexLeftOutCause.DiskSpace) continue;
+            var unitTable = unit.Table;
+            var sameContent = unitTable.NamesCount == srcTable.NamesCount && unitTable.Count == srcTable.Count
+                && unit.Sync.Span.SequenceEqual(srcSync);
+            unit.MarkStored(sameContent ? notice.Generation : 0);
+            unit.LastBytes = notice.StoredBytes;
+            if (sameContent)
+            {
+                unit.Version = notice.Version;
+                Store.SetCopyKeyGen(unit, notice.KeyGen);
+            }
+        }
+    }
+
     /// <summary>Off-gate notice from <see cref="IndexStore"/>: delivered after both the caller's <c>State.Gate</c> and the store's
     /// gate are released when a BigQuery DDL mark lands. Marks every held copy of the dataset (or project) on every connection of
     /// the scope so it is never re-offered or saved again without a new read, marks its disk copy gone (its row is now a hint row),
@@ -310,8 +346,8 @@ internal sealed partial class ObjectSearchService : IDisposable
                     if (read.StaleSeen != long.MaxValue && read.StaleSeen > notice.Mark) continue;
                     Store.MarkCopyMarked(read);
                     read.SaveWhenHeld = false;
-                    // With saving off and no saved copy, a part is never dropped (Tiers, No key store, or saving off).
-                    if (Store.Saves || read.DiskCopy != IndexDiskCopy.None)
+                    // With saving off (Disabled, NoKeyStore, Unavailable) and store not terminal, a part is never dropped.
+                    if (Store.Saves || Store.Db.Terminal)
                     {
                         read.MarkDiskGone(IndexLeftOutCause.None);
                         // Drop cold/lower parts of a marked copy (Copies follow marks).

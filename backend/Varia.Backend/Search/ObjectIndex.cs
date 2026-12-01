@@ -483,7 +483,11 @@ internal sealed class DatabaseIndex
         {
             if (Volatile.Read(ref stub) is { } made) return made;
             var fresh = new IndexStub(this);
-            return Interlocked.CompareExchange(ref stub, fresh, null) ?? fresh;
+            var existing = Interlocked.CompareExchange(ref stub, fresh, null);
+            if (existing is not null) return existing;
+            var currentLast = LastBytes;
+            if (currentLast > 0) fresh.LastBytes = currentLast;
+            return fresh;
         }
     }
 
@@ -574,6 +578,13 @@ internal sealed class DatabaseIndex
     public bool StubOnly => Volatile.Read(ref namesHold) is null && Volatile.Read(ref holdsDetached) != 0;
     private int holdsDetached;
 
+    /// <summary>Atomically snapshots the current table and whether Names is cold (stub-only) under the read's gate,
+    /// avoiding torn reads across concurrent Evict(Names) or Attach(Names) in unlocked lookup paths.</summary>
+    internal (ObjectTable Table, bool StubOnly) SnapshotTable()
+    {
+        lock (gate) return (table, namesHold is null);
+    }
+
     /// <summary>Whether every part it is meant to have is hot (Listing apart, docs/index-tiering-plan.md, "Fully hot" leaves out the
     /// listing): what Clear, a re-announce and a re-offer require.</summary>
     public bool FullyHot
@@ -650,14 +661,18 @@ internal sealed class DatabaseIndex
             var childLookup = lookupBytes - namesLookupBytes;
             var listing = Extra.IsEmpty ? ListingCharge : Extra.Length;
             ObjectTable next = current;
+            long remainingBytes = Bytes;
             long gone = 0;
-            // Lookup arrays are charged beside Bytes (LookupBytes), so only the rest of a tier's charge leaves Bytes.
-            void Detach(IndexTierHold? hold, long charge, long lookupPart = 0)
+            // Lookup arrays are charged beside Bytes (LookupBytes), so only the structural part leaves Bytes.
+            // Clamp structural charge to remainingBytes so Evict can never release more structural bytes than Bytes holds.
+            void Detach(IndexTierHold? hold, long structuralCharge, long lookupPart = 0)
             {
-                gone += charge - lookupPart;
+                var actualStructural = Math.Clamp(structuralCharge, 0, remainingBytes);
+                remainingBytes -= actualStructural;
+                gone += actualStructural;
                 // A tier with no hold of its own (a listing never leased) still gives its charge back through one.
                 hold ??= new IndexTierHold(gate, tier, [], 0);
-                if (hold.DetachLocked(charge, pool, budget)) release.Add(hold);
+                if (hold.DetachLocked(actualStructural + lookupPart, pool, budget)) release.Add(hold);
             }
             switch (tier)
             {
@@ -674,7 +689,7 @@ internal sealed class DatabaseIndex
                     break;
                 case IndexLedgerTier.Children:
                     next = current.Without(children: true, definitions: false);
-                    Detach(childrenHold, bases.Children + childLookup, childLookup);
+                    Detach(childrenHold, bases.Children, childLookup);
                     childrenHold = null;
                     lookupBytes = namesLookupBytes;
                     if (lookup is { } held) Volatile.Write(ref lookup, held.WithoutChildren(next));
@@ -683,20 +698,20 @@ internal sealed class DatabaseIndex
                     next = ObjectTable.Empty;
                     if (Tiered)
                     {
-                        if (childrenHold is not null && !current.ChildrenCold) Detach(childrenHold, bases.Children + childLookup, childLookup);
+                        if (childrenHold is not null && !current.ChildrenCold) Detach(childrenHold, bases.Children, childLookup);
                         else if (childrenHold is not null && childrenHold.DetachLocked(0, pool, budget)) release.Add(childrenHold);
                         if (definitionsHold is not null && !current.DefinitionsCold) Detach(definitionsHold, bases.Definitions);
                         else if (definitionsHold is not null && definitionsHold.DetachLocked(0, pool, budget)) release.Add(definitionsHold);
                         if (listing > 0) Detach(listingHold, listing);
                         // The stub stays, charged: what Names gives back is less its stub.
-                        Detach(namesHold, Math.Max(0, bases.Names - IndexStub.Bytes) + namesLookupBytes, namesLookupBytes);
+                        Detach(namesHold, Math.Max(0, bases.Names - IndexStub.Bytes), namesLookupBytes);
                     }
                     else
                     {
                         if (listing > 0) Detach(listingHold, listing);
                         // Non-tiered units hold all pool slots in namesHold; evicting to stub frees all structural + lookup bytes above the stub.
-                        var nonListingStructural = Math.Max(0, Bytes - listing - IndexStub.Bytes);
-                        Detach(namesHold, nonListingStructural + lookupBytes, lookupBytes);
+                        var nonListingStructural = Math.Max(0, remainingBytes - IndexStub.Bytes);
+                        Detach(namesHold, nonListingStructural, lookupBytes);
                     }
                     namesRemoved = bases.Names;
                     namesHold = childrenHold = definitionsHold = listingHold = null;
@@ -706,7 +721,7 @@ internal sealed class DatabaseIndex
                     Volatile.Write(ref lookup, null);
                     break;
             }
-            Bytes = Math.Max(0, Bytes - gone);
+            Bytes -= gone;
             if (Credited > Bytes) Credited = Bytes;
             if (!ReferenceEquals(next, current))
             {
@@ -730,13 +745,18 @@ internal sealed class DatabaseIndex
     /// <paramref name="loaded"/>: what it holds beyond the attached tiers goes back to the pool and the budget. False (and
     /// <paramref name="loaded"/> left to the caller to abandon) when this read was dropped meanwhile, is not laid out by tier,
     /// already holds every asked tier, or <paramref name="loaded"/> lacks a tier that became hot concurrently.
+    /// Upgrades an already-hot <c>Names</c> or <c>Definitions</c> hold when attaching <c>Children</c> expands its text slots
+    /// (e.g. computed-column <c>ChildDefinition</c> texts or unnamed <c>use == 0</c> SQL Server texts omitted by an earlier
+    /// <c>children: false</c> load), detaching the superseded hold cleanly so live texts never drop to <c>Refs == 0</c> and
+    /// <see cref="IndexBudget"/> / <see cref="IndexNamesCapTracker"/> stay reconciled with zero drift.
     /// The children and foreign-key index is built on first use after Children attaches.
     /// </summary>
     internal bool Attach(DatabaseIndex loaded, IndexLedgerTier tiers, StringPool? pool, IndexBudget budget, IndexNamesCapTracker? namesCap)
     {
         if (ReferenceEquals(loaded, this) || !loaded.Tiered) return false;
         var giveBack = new List<IndexTierHold>(4);
-        long release, namesAdded = 0;
+        var detachRelease = new List<IndexTierHold>(2);
+        long release, namesDelta = 0;
         lock (gate)
         {
             if (dropped || !Tiered) return false;
@@ -744,6 +764,7 @@ internal sealed class DatabaseIndex
             var takeNames = (tiers & IndexLedgerTier.Names) != 0 && namesHold is null;
             if (namesHold is null && !takeNames) return false;
             var current = table;
+            var oldBases = BaseTierChargesLocked();
             bool childrenAfter = (childrenHold is not null && !current.ChildrenCold) || (tiers & IndexLedgerTier.Children) != 0;
             bool definitionsAfter = (definitionsHold is not null && !current.DefinitionsCold) || (tiers & IndexLedgerTier.Definitions) != 0;
             var takeChildren = childrenAfter && (childrenHold is null || current.ChildrenCold);
@@ -756,10 +777,19 @@ internal sealed class DatabaseIndex
                 return false;
             var next = loaded.Table.Without(children: !childrenAfter, definitions: !definitionsAfter);
             var (namesBase, childrenBase, definitionsBase) = loaded.Table.ComputeTierStructuralBytes(loaded.Facts, loaded.PooledCount > 0);
+            var listing = Extra.IsEmpty ? ListingCharge : Extra.Length;
+            var nonListingBytes = Math.Max(0, Bytes - listing);
             long taken = 0;
+            long detachedOldStructural = 0;
             lock (loaded.gate)
             {
                 if (loaded.dropped) return false;
+                var upgradeNames = !takeNames && namesHold is not null
+                    && (loaded.Table.NameTextCount != current.NameTextCount
+                        || (loaded.namesHold is not null && loaded.namesHold.Pooled.Length != namesHold.Pooled.Length));
+                var upgradeDefinitions = definitionsAfter && !takeDefinitions && definitionsHold is not null
+                    && ((next.Texts.Count - next.ChildTextEnd) != (current.Texts.Count - current.ChildTextEnd)
+                        || (loaded.definitionsHold is not null && loaded.definitionsHold.Pooled.Length != definitionsHold.Pooled.Length));
                 IndexTierHold? Take(ref IndexTierHold? from, bool take)
                 {
                     var hold = from;
@@ -769,9 +799,33 @@ internal sealed class DatabaseIndex
                     giveBack.Add(hold);
                     return null;
                 }
-                if (Take(ref loaded.namesHold, takeNames) is { } names) { namesHold = names; taken += namesBase; namesAdded = namesBase; }
+                if (Take(ref loaded.namesHold, takeNames || upgradeNames) is { } names)
+                {
+                    if (upgradeNames && namesHold is { } oldNames)
+                    {
+                        var oldCharge = Math.Clamp(oldBases.Names, 0, nonListingBytes);
+                        nonListingBytes -= oldCharge;
+                        detachedOldStructural += oldCharge;
+                        if (oldNames.DetachLocked(oldCharge, pool, budget)) detachRelease.Add(oldNames);
+                        namesDelta -= oldBases.Names;
+                    }
+                    namesHold = names;
+                    taken += namesBase;
+                    namesDelta += namesBase;
+                }
                 if (Take(ref loaded.childrenHold, takeChildren) is { } children) { childrenHold = children; taken += childrenBase; }
-                if (Take(ref loaded.definitionsHold, takeDefinitions) is { } definitions) { definitionsHold = definitions; taken += definitionsBase; }
+                if (Take(ref loaded.definitionsHold, takeDefinitions || upgradeDefinitions) is { } definitions)
+                {
+                    if (upgradeDefinitions && definitionsHold is { } oldDefs)
+                    {
+                        var oldCharge = Math.Clamp(oldBases.Definitions, 0, nonListingBytes);
+                        nonListingBytes -= oldCharge;
+                        detachedOldStructural += oldCharge;
+                        if (oldDefs.DetachLocked(oldCharge, pool, budget)) detachRelease.Add(oldDefs);
+                    }
+                    definitionsHold = definitions;
+                    taken += definitionsBase;
+                }
                 loaded.listingHold = null;
                 var loadedNet = Math.Max(0, loaded.Bytes - loaded.Credited);
                 if (taken > loadedNet) taken = loadedNet;
@@ -781,14 +835,16 @@ internal sealed class DatabaseIndex
                 if (loaded.lookupBytes > 0) { release += loaded.lookupBytes; loaded.lookupBytes = loaded.namesLookupBytes = 0; }
                 Volatile.Write(ref loaded.lookup, null);
             }
-            // A stub keeps up to IndexStub.Bytes of charge: Names attaching again takes over that exact charge (zero drift even on tiny units).
+            Bytes -= detachedOldStructural;
+            // A stub keeps up to IndexStub.Bytes of non-listing charge: Names attaching again takes over that exact charge (zero drift even on tiny units with a hot listing).
             if (takeNames)
             {
-                var stubCharge = Math.Min(Bytes, IndexStub.Bytes);
+                var stubCharge = Math.Min(Math.Max(0, Bytes - listing), IndexStub.Bytes);
                 Bytes -= stubCharge;
                 release += stubCharge;
             }
             Bytes += taken;
+            if (Credited > Bytes) Credited = Bytes;
             Volatile.Write(ref table, next);
             Volatile.Write(ref facts, loaded.Facts?.ForTable(next, !next.ChildrenCold));
             if (lookup is { } held)
@@ -800,7 +856,10 @@ internal sealed class DatabaseIndex
             }
             Volatile.Write(ref baseTierCharges, null);
         }
-        if (namesAdded > 0) namesCap?.AddNamesStructural(namesAdded);
+        if (namesDelta > 0) namesCap?.AddNamesStructural(namesDelta);
+        else if (namesDelta < 0) namesCap?.RemoveNamesStructural(-namesDelta);
+        // Any upgraded prior holds that were not leased release their old texts and structural charge now; leased ones release on last lease exit.
+        foreach (var oldHold in detachRelease) oldHold.ReleaseNow();
         // The loaded copy's other tiers (Names already held, a part not asked for) go back now: nothing leased them.
         foreach (var hold in giveBack)
             if (pool is not null && hold.Pooled.Length > 0) pool.Release(hold.Pooled.AsSpan(), hold.NamesSlots);

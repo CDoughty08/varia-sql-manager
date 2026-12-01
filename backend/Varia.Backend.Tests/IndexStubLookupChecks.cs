@@ -317,7 +317,16 @@ internal static class IndexStubLookupChecks
             && ansHotTable is { State: "ready", Object: { Name: "hot_orders", Detailed: true, Description: "Hot orders table" }, Items: [{ Name: "order_id", Description: "Primary order id" }] },
             "T-3a-2 EditorLookup BigQuery children-cold: finds table (Detailed=false, no columns) and routine (Detailed=true, signature kept), while hot table returns columns and descriptions");
 
-        // (h) BigQueryLookup.LeaseScope holds evicted Children texts until scope ends.
+        // (h) BigQueryLookup.LeaseScope holds evicted Children texts until scope ends, and adopts JumpObjects matched dataset leases (#76 #6).
+        using (bq.LeaseScope())
+        {
+            var scopedJump = bq.JumpObjects("hot_orders", null, limit: 10, out _);
+            check(scopedJump.Count == 1 && dsHot.Leased(IndexLedgerTier.Names) && !dsChildCold.Leased(IndexLedgerTier.Names),
+                "T-3a-2 R2 #76.6: JumpObjects inside LeaseScope retains Names lease on matched datasets and releases unmatched ones");
+        }
+        check(!dsHot.Leased(IndexLedgerTier.Names),
+            "T-3a-2 R2 #76.6: exiting LeaseScope releases the adopted JumpObjects Names lease");
+
         var hotChildText = "order_id";
         var hotUsedBefore = search.Budget.Used;
         using (bq.LeaseScope())

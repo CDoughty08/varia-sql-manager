@@ -787,6 +787,106 @@ internal static class IndexStoreCopiesChecks
             check(search3.Budget.Used == 0 && search3.Pool.Stats.Texts == 0,
                 $"store-copies R1 #68.8 drains to zero (Used={search3.Budget.Used})");
         }
+
+        // (e) #75 #2: Multi-connection Clear marks ALL connections' hot copies Saved via off-gate UnitSaved notice,
+        //     and Encrypted -> NoKeyStore triggers OnStoreCleared, sets CurrentEpoch==0, and keeps units unevictable & DiskCopy.None.
+        using var folderR2 = new TempFolder();
+        {
+            using var search4 = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            search4.EvictionEnabled = true;
+            search4.Store.Configure(new IndexStoreConfigureArgs("encrypted", folderR2.Path, 64, KeyA));
+            await search4.Store.WaitAsync(CancellationToken.None);
+
+            var cA = search4.IndexForChecks("r2-cA", scope);
+            var cB = search4.IndexForChecks("r2-cB", scope);
+            var syncBytes = new SqlSync(true, true, 9, 1_000, Guid.Empty, 3, Enumerable.Repeat((byte)0x33, 32).ToArray(), 0).ToBytes();
+            var dbA = IndexCacheCoreChecks.Unit(search4.Budget, search4.Pool, "SharedClearDb", 820);
+            dbA.Number = search4.Store.ReadNumber();
+            dbA.Sync = syncBytes;
+            var dbB = IndexCacheCoreChecks.Unit(search4.Budget, search4.Pool, "SharedClearDb", 820);
+            dbB.Number = search4.Store.ReadNumber();
+            dbB.Sync = syncBytes;
+            cA.Put(dbA);
+            cB.Put(dbB);
+            await search4.Store.Idle();
+            await search4.Store.ClearAsync();
+            await search4.Store.Idle();
+            check(Until(() => dbA.DiskCopy == IndexDiskCopy.Saved && dbB.DiskCopy == IndexDiskCopy.Saved, 5_000),
+                $"store-copies R2 #75.2: Clear re-announces and marks BOTH connections' hot copies Saved (cA={dbA.DiskCopy}/g{dbA.Generation}, cB={dbB.DiskCopy}/g{dbB.Generation})");
+            var evA = cA.Evict(dbA, IndexLedgerTier.Definitions, requireEvictable: true);
+            var evB = cB.Evict(dbB, IndexLedgerTier.Definitions, requireEvictable: true);
+            check(evA.Evicted && evB.Evicted,
+                $"store-copies R2 #75.2: both connections' hot copies remain evictable after Clear (evA={evA.Evicted}, evB={evB.Evicted})");
+
+            // Transition Encrypted -> NoKeyStore (mode="noKeyStore" with null key): clears cold units, resets hot copies to None, CurrentEpoch == 0.
+            var hotC = search4.IndexForChecks("r2-cC", bqScope);
+            var bqHot = BigQueryUnit(search4, "proj-r2-nokey", "ds_nokey", 2);
+            bqHot.StaleSeen = search4.Store.StaleSeq;
+            hotC.Put(bqHot);
+            await search4.Store.Idle();
+            search4.Store.Configure(new IndexStoreConfigureArgs("noKeyStore", folderR2.Path, 64, null));
+            await search4.Store.Idle();
+            check(search4.Store.CurrentEpoch == 0
+                && cA.Get("SharedClearDb") is null && cB.Get("SharedClearDb") is null
+                && bqHot.DiskCopy == IndexDiskCopy.None && bqHot.FullyHot,
+                $"store-copies R2 #75.2: Encrypted->NoKeyStore drops cold units, sets CurrentEpoch==0, and resets hot copies to None (epoch={search4.Store.CurrentEpoch}, bqCopy={bqHot.DiskCopy})");
+            var freedNoKey = search4.EvictBytes(long.MaxValue / 4);
+            check(freedNoKey == 0 && bqHot.FullyHot,
+                $"store-copies R2 #75.2: NoKeyStore hot copies are never evicted (freed={freedNoKey})");
+            search4.Store.MarkStale(bqScope, "proj-r2-nokey", "ds_nokey");
+            await Task.Delay(50);
+            check(bqHot.DiskCopy == IndexDiskCopy.None && bqHot.FullyHot,
+                $"store-copies R2 #75.2: MarkStale while NoKeyStore leaves hot copy DiskCopy.None (copy={bqHot.DiskCopy})");
+            var partNoKey = await search4.LoadPartAsync("r2-cC", bqHot.Key, IndexLedgerTier.Listing);
+            check(partNoKey == PartLoadOutcome.Partial && bqHot.DiskCopy == IndexDiskCopy.None,
+                $"store-copies R2 #75.2: LoadPartAsync while NoKeyStore answers Partial without setting Gone (r={partNoKey}, copy={bqHot.DiskCopy})");
+
+            search4.Forget("r2-cA");
+            search4.Forget("r2-cB");
+            search4.Forget("r2-cC");
+            check(search4.Budget.Used == 0 && search4.Pool.Stats.Texts == 0,
+                $"store-copies R2 #75.2 drains to zero (Used={search4.Budget.Used})");
+        }
+
+        // (f) #75 #3: Hint-row re-offer succeeds even when slot.DroppedAt >= begun (e.g. BigQuery copy with StaleSeen=10 and DroppedAt=1000).
+        using var folderHint = new TempFolder();
+        {
+            var tHint = new DateTime(2026, 8, 1, 12, 0, 0, DateTimeKind.Utc);
+            using var search5 = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            search5.EvictionEnabled = true;
+            search5.Store.Clock = () => tHint;
+            search5.Store.Configure(new IndexStoreConfigureArgs("encrypted", folderHint.Path, 64, KeyA));
+            await search5.Store.WaitAsync(CancellationToken.None);
+
+            var bqHintConn = search5.IndexForChecks("r2-bq-hint", bqScope);
+            var dsHint = BigQueryUnit(search5, "proj-hint", "ds_hint", 2);
+            dsHint.StaleSeen = 10;
+            bqHintConn.Put(dsHint);
+            await search5.Store.Idle();
+            var hintSaved = search5.Store.Find(bqScope, IndexUnitKind.Dataset, "proj-hint", "ds_hint")!;
+            search5.Store.QueueDamageForTests(hintSaved);
+            await search5.Store.Idle();
+            search5.Store.SetCopyDroppedAt(dsHint, 1000);
+            tHint = tHint.AddMinutes(11);
+            var firstHintOffer = search5.ReofferRefused();
+            await search5.Store.Idle();
+            check(firstHintOffer == 1 && dsHint.DiskCopy == IndexDiskCopy.Saved,
+                $"store-copies R2 #75.3: first hint-row re-offer writes dropped_at=1000 (offered={firstHintOffer}, copy={dsHint.DiskCopy})");
+            // Damage again (leaves hint row with slot.DroppedAt==1000 > StaleSeen==10), clear copyDropped to 0, re-offer again: MUST succeed!
+            search5.Store.QueueDamageForTests(search5.Store.Find(bqScope, IndexUnitKind.Dataset, "proj-hint", "ds_hint")!);
+            await search5.Store.Idle();
+            search5.Store.SetCopyDroppedAt(dsHint, 0);
+            tHint = tHint.AddMinutes(11);
+            var secondHintOffer = search5.ReofferRefused();
+            await search5.Store.Idle();
+            var finalDropped = ReadDroppedAt(folderHint.Path, search5.Store.Find(bqScope, IndexUnitKind.Dataset, "proj-hint", "ds_hint")!.Identity);
+            check(secondHintOffer == 1 && dsHint.DiskCopy == IndexDiskCopy.Saved && finalDropped == 1000,
+                $"store-copies R2 #75.3: second hint-row re-offer succeeds with slot.DroppedAt>=begun and preserves dropped_at=1000 (offered={secondHintOffer}, copy={dsHint.DiskCopy}, dropped={finalDropped})");
+
+            search5.Forget("r2-bq-hint");
+            check(search5.Budget.Used == 0 && search5.Pool.Stats.Texts == 0,
+                $"store-copies R2 #75.3 drains to zero (Used={search5.Budget.Used})");
+        }
     }
 
     // ---- Helpers ----

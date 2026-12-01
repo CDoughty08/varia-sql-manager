@@ -103,6 +103,7 @@ internal sealed partial class ObjectSearchService
         var unit = entry.Unit;
         if (unit.PendingPass2 || unit.Pins > 0 || !unit.IsHot(tier) || unit.Leased(tier)) return false;
         if (unit.HydratedOnly) return tier == IndexLedgerTier.Names;
+        if (Store.Configured && !Store.Saves && !Store.Db.Terminal) return false;
         return unit.DiskCopy == IndexDiskCopy.Gone || (unit.DiskCopy == IndexDiskCopy.Saved && (Store.Saves || !Store.Configured));
     }
 
@@ -111,6 +112,7 @@ internal sealed partial class ObjectSearchService
         if (!states.TryGetValue(entry.ConnectionId, out var state)) return (0, false);
         var unit = entry.Unit;
         if (unit.HydratedOnly) return EvictHydrated(state, unit);
+        if (Store.Configured && !Store.Saves && !Store.Db.Terminal) return (0, false);
         if (unit.DiskCopy == IndexDiskCopy.Saved && Store.Configured && !Store.Saves) return (0, false);
         Evicting?.Invoke(unit, tier);
         var (freed, evicted) = state.Index.Evict(unit, tier, skipLeased: true, requireEvictable: true);
@@ -177,14 +179,14 @@ internal sealed partial class ObjectSearchService
                     Interlocked.Exchange(ref namesCapDirty, 0);
                     EnforceNamesCap();
                     if (Volatile.Read(ref namesCapDirty) != 0) continue;
-                    Volatile.Write(ref namesCapRunning, 0);
+                    Interlocked.Exchange(ref namesCapRunning, 0);
                     if (Volatile.Read(ref namesCapDirty) == 0) return;
                     if (Interlocked.CompareExchange(ref namesCapRunning, 1, 0) != 0) return;
                 }
             }
             catch (Exception)
             {
-                Volatile.Write(ref namesCapRunning, 0);
+                Interlocked.Exchange(ref namesCapRunning, 0);
             }
         });
     }

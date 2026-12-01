@@ -497,7 +497,7 @@ export type IndexChangedReason = typeof indexChangedReasons[number]
 /** The global explorer.index.changed event as main sends it to the page (`varia:index-changed`; docs/ipc.md, Global index
  *  events), stamped with the backend generation it came from. `attached` names the SQL Server databases, or the BigQuery
  *  datasets, whose tier attached; `evicted` the hydrated targets that left memory; `invalidated` says the index starts over
- *  (Clear, a new key, a mode change). `sequence` is the connection's attach sequence. A list holds at most
+ *  (Clear, a new key, a mode change, or turning saving off). `sequence` is the connection's attach sequence. A list holds at most
  *  `indexChangedMaxItems` names: `truncated` says there were more (a truncated `evicted` means every target). */
 export type IndexChangedEvent = { connectionId: string; generation: number; sequence: number } & (
   | { reason: 'attached'; databases?: string[]; datasets?: { project: string; dataset: string }[]; truncated?: true }

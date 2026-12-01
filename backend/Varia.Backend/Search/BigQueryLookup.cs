@@ -249,8 +249,18 @@ internal sealed class BigQueryLookup
                 : null);
         if (read is not null)
         {
-            var table = leases.TryGetScoped(read, out var leased) ? leased.Table : read.Table;
-            var cold = leased is not null ? (leased.Hot & IndexLedgerTier.Names) == 0 || table.ChildrenCold : read.StubOnly || table.ChildrenCold;
+            ObjectTable table;
+            bool cold;
+            if (leases.TryGetScoped(read, out var leased))
+            {
+                table = leased.Table;
+                cold = (leased.Hot & IndexLedgerTier.Names) == 0 || table.ChildrenCold;
+            }
+            else
+            {
+                (table, var stubOnly) = read.SnapshotTable();
+                cold = stubOnly || table.ChildrenCold;
+            }
             MarkUsed(read);
             return new(known, name, cold || read.ChildrenLeftOut || namesOnly.Contains(known) || hydratedOnlyDatasets.Contains((known, name)) || own is not null ? LookupState.Partial : LookupState.Ready, read, own);
         }
@@ -307,66 +317,79 @@ internal sealed class BigQueryLookup
 
         bool ScanDataset(int tierRank, int remaining, string project, string dsName, DatabaseIndex read, int pIdx, bool alreadyTruncated)
         {
-            using var lease = read.Lease(IndexLedgerTier.Names);
-            var table = lease.Table;
-            var facts = lease.Facts;
-            if ((lease.Hot & IndexLedgerTier.Names) == 0 || table.Count == 0)
-                return alreadyTruncated || ReadHasObject(read);
-            Touch(read, IndexLedgerTier.Names);
-            var tierLabel = ProjectTier(project);
-            var isRecent = recent.Contains(project);
-            var isNamesOnly = namesOnly.Contains(project);
-            var dsTruncated = alreadyTruncated;
-
-            void Consider(int at)
+            var lease = read.Lease(IndexLedgerTier.Names);
+            var adopted = false;
+            try
             {
-                var kind = table.Kind(at);
-                if (kind is "bqDataset" or "bqColumn") return;
-                var name = table.Name(at);
-                var full = tierHits.Count >= remaining;
-                var worstScore = full ? tierHits[^1].Hit.MatchRank : 4;
-                // Only skip subsequence checks once the tier is both full with better-than-subsequence hits AND already marked truncated.
-                var allowSubsequence = !full || worstScore >= 4 || !dsTruncated;
-                var score = JumpMatchScore(name, needle, allowSubsequence);
-                if (score < 0) return;
-                if (full)
+                var table = lease.Table;
+                var facts = lease.Facts;
+                if ((lease.Hot & IndexLedgerTier.Names) == 0 || table.Count == 0)
+                    return alreadyTruncated || ReadHasObject(read);
+                Touch(read, IndexLedgerTier.Names);
+                var tierLabel = ProjectTier(project);
+                var isRecent = recent.Contains(project);
+                var isNamesOnly = namesOnly.Contains(project);
+                var dsTruncated = alreadyTruncated;
+                var matched = false;
+
+                void Consider(int at)
                 {
-                    dsTruncated = true;
-                    if (score > worstScore || !CompareBetter(score, pIdx, dsName, name, tierHits[^1])) return;
+                    var kind = table.Kind(at);
+                    if (kind is "bqDataset" or "bqColumn") return;
+                    var name = table.Name(at);
+                    var full = tierHits.Count >= remaining;
+                    var worstScore = full ? tierHits[^1].Hit.MatchRank : 4;
+                    // Only skip subsequence checks once the tier is both full with better-than-subsequence hits AND already marked truncated.
+                    var allowSubsequence = !full || worstScore >= 4 || !dsTruncated;
+                    var score = JumpMatchScore(name, needle, allowSubsequence);
+                    if (score < 0) return;
+                    if (full)
+                    {
+                        dsTruncated = true;
+                        if (score > worstScore || !CompareBetter(score, pIdx, dsName, name, tierHits[^1])) return;
+                    }
+                    var candidate = (new BigQueryJumpHit(project, dsName, new LookupObject(project, table, at, read), tierLabel, isRecent, isNamesOnly, tierRank, score), pIdx);
+                    var insertAt = tierHits.Count;
+                    while (insertAt > 0 && CompareBetter(score, pIdx, dsName, name, tierHits[insertAt - 1])) insertAt--;
+                    if (full)
+                    {
+                        tierHits.RemoveAt(tierHits.Count - 1);
+                        tierHits.Insert(insertAt, candidate);
+                    }
+                    else
+                    {
+                        tierHits.Insert(insertAt, candidate);
+                    }
+                    matched = true;
                 }
-                var candidate = (new BigQueryJumpHit(project, dsName, new LookupObject(project, table, at, read), tierLabel, isRecent, isNamesOnly, tierRank, score), pIdx);
-                var insertAt = tierHits.Count;
-                while (insertAt > 0 && CompareBetter(score, pIdx, dsName, name, tierHits[insertAt - 1])) insertAt--;
-                if (full)
+
+                if (facts is { Objects: > 0 })
                 {
-                    tierHits.RemoveAt(tierHits.Count - 1);
-                    tierHits.Insert(insertAt, candidate);
+                    // The facts are a slot per Names entry: the objects are the ones with facts.
+                    foreach (var at in facts.Entries())
+                    {
+                        if (++scanned > JumpLookupLimits.MaxScanObjects) { dsTruncated = true; break; }
+                        Consider(at);
+                    }
                 }
                 else
                 {
-                    tierHits.Insert(insertAt, candidate);
+                    for (var at = 0; at < table.NamesCount; at++)
+                    {
+                        if (table.Parent(at) >= 0 || table.Kind(at) == "bqDataset") continue;
+                        if (++scanned > JumpLookupLimits.MaxScanObjects) { dsTruncated = true; break; }
+                        Consider(at);
+                    }
                 }
+                // Pin matched datasets into the active LeaseScope (at most 50 hits) so returned LookupObject entries stay
+                // leased for the full EditorLookup.Answer scope, while unmatched datasets release immediately.
+                if (matched && leases.Adopt(read, IndexLedgerTier.Names, lease)) adopted = true;
+                return dsTruncated;
             }
-
-            if (facts is { Objects: > 0 })
+            finally
             {
-                // The facts are a slot per Names entry: the objects are the ones with facts.
-                foreach (var at in facts.Entries())
-                {
-                    if (++scanned > JumpLookupLimits.MaxScanObjects) { dsTruncated = true; return dsTruncated; }
-                    Consider(at);
-                }
+                if (!adopted) lease.Dispose();
             }
-            else
-            {
-                for (var at = 0; at < table.NamesCount; at++)
-                {
-                    if (table.Parent(at) >= 0 || table.Kind(at) == "bqDataset") continue;
-                    if (++scanned > JumpLookupLimits.MaxScanObjects) { dsTruncated = true; return dsTruncated; }
-                    Consider(at);
-                }
-            }
-            return dsTruncated;
         }
 
         void FlushTier(bool tierTruncated)
