@@ -508,12 +508,16 @@ export const ssisLimits = {
   executionTasks: 1_000,
   /** The run page's parameters used. */
   executionParameters: 1_000,
-  /** The runs the run strip shows: this run and the package's runs before it. The usual durations are the median of the
-   *  package's last succeeded runs before this one, as many, read up to executionMessages task rows. */
-  executionRuns: 16,
+  /** The runs a run page's run history shows: this run and the package's runs before it. The usual durations are the median
+   *  of the package's last succeeded runs before this one, as many, read up to executionMessages task rows. */
+  executionRuns: 30,
   /** The package step (ssis.packageRuns): the newest runs of one package it lists (more set `truncated`). */
   packageRuns: 1_000
 } as const
+/** The package page's run history choices (Settings › integrationServices.runHistoryRuns, and the chart's Runs control): the
+ *  newest this many runs, or every run the page read. */
+export const ssisRunHistoryCounts = ['20', '50', '100', 'all'] as const
+export type SsisRunHistoryCount = typeof ssisRunHistoryCounts[number]
 
 // Compact sorted-key JSON, as in explorerCatalogJson(), so each entry diffs as one line.
 const sortKeys = (value: unknown): unknown => Array.isArray(value) ? value.map(sortKeys)

@@ -13,7 +13,8 @@ import { ssisExecutionSchema, ssisPackageRunsSchema, type SsisExecutionModel, ty
 import { cellPasses, keptRows, localFacet, withFilter } from '../src/renderer/src/grid/local-filter'
 import type { LiveGrid, LiveGridSnapshot } from '../src/renderer/src/live/LiveGrid'
 import { SnapshotStore } from '../src/renderer/src/core/store'
-import { messageCell, messagesTable, overviewRows, parametersTable, runStrip, runsTable, timeline } from '../src/renderer/src/ssis/run-page'
+import { deltaText, durationCeiling, messageCell, messagesTable, overviewRows, parametersTable, percentile, runAxisLabels, runHistory, runOutcome, runsTable, shareText, timeline } from '../src/renderer/src/ssis/run-page'
+import { runVerdict } from '../src/renderer/src/ssis/RunHistory'
 import { deferred } from './fixtures/documents'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -130,14 +131,46 @@ describe('SSIS run page helpers', () => {
     expect(runs.columns.map(column => column.name)).toEqual(['ID', 'Status', 'Started', 'Duration', 'Errors', 'Warnings', 'Caller'])
     expect(runs.rows).toEqual([['7', 'Succeeded', '2026-11-15 02:31:00 +01:00', '00:01:05', '0', '2', 'agent'], ['6', 'Created', '2026-11-15 01:00:00 +01:00', '', null, null, null]])
   })
-  it('draws the run strip oldest first against the longest run, marking this run and the failed ones', () => {
-    const strip = runStrip(model().runs, 48213)
-    expect(strip.bars.map(bar => bar.id)).toEqual([48210, 48211, 48212, 48213])
-    expect(strip.bars.map(bar => bar.height)).toEqual([0.25, 1, 0.5, 65 / 120])
-    expect(strip.bars.filter(bar => bar.current).map(bar => bar.id)).toEqual([48213])
-    expect(strip.bars.filter(bar => bar.failed).map(bar => bar.id)).toEqual([48213])
-    expect(strip).toMatchObject({ usual: 60, usualAt: 0.5 })
-    expect(strip.bars[3].label).toContain('Execution 48213: Failed, 00:01:05')
+  it('draws the run history oldest first on a round scale, marking this run, the outcomes and the median of the others', () => {
+    const history = runHistory(model().runs, 48213)
+    expect(history.bars.map(bar => bar.id)).toEqual([48210, 48211, 48212, 48213])
+    // The longest run is 120 s, a round top already; this run (65 s, failed) is measured against the others.
+    expect(history.top).toBe(120)
+    expect(history.bars.map(bar => bar.height)).toEqual([0.25, 1, 0.5, 65 / 120])
+    expect(history.bars.map(bar => bar.outcome)).toEqual(['succeeded', 'succeeded', 'succeeded', 'failed'])
+    expect(history.bars.filter(bar => bar.current).map(bar => bar.id)).toEqual([48213])
+    expect(history.bars[3].label).toContain('Execution 48213 (this run): Failed, 00:01:05')
+    expect(history.bars[1].delta).toBe(1)
+    expect(history.bars[3].delta).toBeUndefined()
+    // Three succeeded runs: a median and a P90, too few for the middle half or a trend.
+    expect(history).toMatchObject({ median: 60, p90: 108, finished: 4, succeeded: 3, failed: 1, rate: 0.75, streak: 0, lastFailed: { id: 48213 } })
+    expect(history.band).toBeUndefined()
+    expect(history.trend).toBeUndefined()
+    // The runs span two days, so the labels are days, in the catalog's own offset.
+    expect(history.axis).toEqual([{ index: 0, text: 'Nov 14' }, { index: 1, text: 'Nov 14' }, { index: 2, text: 'Nov 15' }, { index: 3, text: 'Nov 15' }])
+    expect(runVerdict(history)).toBe('Failed after 00:01:05, +8% against the median 00:01:00 · Success rate 75% · 1 failed of 4')
+    expect(runHistory([])).toMatchObject({ bars: [], finished: 0, streak: 0 })
+  })
+  it('sums a package\'s run history: the middle half, the trend of the newest succeeded runs, the streak and a running run', () => {
+    const run = (id: number, status: number, ago: number, seconds?: number) => ({ id, status, started: at(-ago), ...seconds === undefined ? {} : { ended: at(-ago + seconds) } })
+    const runs = [
+      run(100, 2, 0), ...Array.from({ length: 10 }, (_, index) => run(99 - index, 7, 60 * (index + 1), 12)), ...Array.from({ length: 10 }, (_, index) => run(89 - index, 7, 60 * (index + 11), 10)),
+      run(79, 3, 60 * 21, 4), run(78, 4, 60 * 22, 6)
+    ]
+    const history = runHistory(runs, undefined, at(3))
+    expect(history).toMatchObject({ median: 10, band: [10, 12], finished: 22, succeeded: 20, failed: 1, streak: 20, top: 15 })
+    expect(history.trend).toBeCloseTo(0.2)
+    expect(history.rate).toBeCloseTo(20 / 22)
+    // The running run's bar runs to the server's clock and is measured against the median.
+    expect(history.bars.at(-1)).toMatchObject({ id: 100, outcome: 'running', seconds: 3, delta: -0.7 })
+    expect(history.bars.slice(0, 2).map(bar => bar.outcome)).toEqual(['failed', 'canceled'])
+    // Every run started the same day: the labels are times, at most six of them.
+    expect(history.axis.length).toBeLessThanOrEqual(runAxisLabels)
+    expect(history.axis[0]).toEqual({ index: 0, text: '01:09' })
+    expect([1, 2, 3, 4, 5, 6, 7, 8, 9].map(runOutcome)).toEqual(['canceled', 'running', 'canceled', 'failed', 'running', 'failed', 'succeeded', 'running', 'succeeded'])
+    expect([durationCeiling(65), durationCeiling(3601), durationCeiling(90_000)]).toEqual([120, 7200, 172_800])
+    expect([percentile([], 0.5), percentile([10, 20], 0.5), percentile([1, 2, 3, 4], 0.25)]).toEqual([undefined, 15, 2])
+    expect([deltaText(0.2), deltaText(-0.7), deltaText(0.001), shareText(20 / 22), shareText(0.75)]).toEqual(['+20%', '−70%', '0%', '90.9%', '75%'])
   })
   it('places each task on the run\'s time, with its usual end and how it compared, and a task never reached unplaced', () => {
     const rows = timeline(model())

@@ -26,7 +26,7 @@ internal static class SsisExecutionChecks
         check(catalog.MessageTypes.Keys.Order().SequenceEqual([-1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 200, 400])
             && catalog.ErrorMessageTypes.SequenceEqual([120]) && catalog.WarningMessageTypes.SequenceEqual([110]) && catalog.SucceededStatus == 7
             && catalog.Limit("executionMessages") == 5000 && catalog.Limit("executionMessageChars") == 4000 && catalog.Limit("executionTasks") == 1000
-            && catalog.Limit("executionParameters") == 1000 && catalog.Limit("executionRuns") == 16 && catalog.Limit("packageRuns") == 1000,
+            && catalog.Limit("executionParameters") == 1000 && catalog.Limit("executionRuns") == 30 && catalog.Limit("packageRuns") == 1000,
             "the embedded catalogue names SSIS's message types (PreValidate through NonDiagnostic, and Unknown), the run counts' error and warning types, and the reads' bounds");
 
         var statements = SsisSql.Execution(catalog);
@@ -92,7 +92,7 @@ internal static class SsisExecutionChecks
         var bound = service.BindExecution(48213, [120, -1], "Load facts");
         var every = service.BindExecution(48213, null, null);
         check(bound.Take(6).Select(parameter => parameter.ParameterName).SequenceEqual(["@execution_id", "@take", "@chars", "@runs", "@succeeded", "@source"]) && bound.Length == 6 + 17
-            && Value(bound, "@execution_id") is 48213L && Value(bound, "@take") is 5001 && Value(bound, "@chars") is 4000 && Value(bound, "@runs") is 16 && Value(bound, "@succeeded") is 7
+            && Value(bound, "@execution_id") is 48213L && Value(bound, "@take") is 5001 && Value(bound, "@chars") is 4000 && Value(bound, "@runs") is 30 && Value(bound, "@succeeded") is 7
             && Value(bound, "@source") is "Load facts" && Value(bound, "@t120") is true && Value(bound, "@tunknown") is true && Value(bound, "@t110") is false && Value(bound, "@t10") is false
             && Value(every, "@source") == DBNull.Value && every.Skip(6).All(parameter => parameter.Value is true),
             "an execution read binds its id, one row past its bound, the characters, the runs, the succeeded status, its task or NULL, and one bit per message type (every bit without a filter)");

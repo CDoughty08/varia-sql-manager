@@ -2,14 +2,14 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type Keyboa
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { liveProbes } from '../../../shared/live/catalog'
 import type { LocalTableData } from '../../../shared/results/local-table.ts'
-import { messageTypeOf, operationKinds, operationKindSpecs, operationStatuses, operationTiles, runCountTypes } from '../../../shared/ssis/catalog'
+import { messageTypeOf, operationKinds, ssisRunHistoryCounts, type SsisRunHistoryCount, operationKindSpecs, operationStatuses, operationTiles, runCountTypes } from '../../../shared/ssis/catalog'
 import {
   durationText, executionRunning, executionSeconds, executionText, firstError, isProblems, messageEventName, problemCount, problemTypes, statusLabel, statusTone,
   sourceTypeLabel, toggleType, totalMessages, typeCounts, usualSeconds
 } from '../../../shared/ssis/execution.ts'
 import { canGoBack, canGoForward, placeName, type SsisExecutionPlace, type SsisPackagePlace, type SsisPlace } from '../../../shared/ssis/navigation.ts'
 import { operationStatusOrder, operationsPresetSpecs, operationsTitle, operationsWindows, windowLabel } from '../../../shared/ssis/operations'
-import type { SsisExecutionMessage, SsisExecutionModel, SsisPackageRun } from '../../../shared/ssis/schema.ts'
+import type { SsisExecutionMessage, SsisExecutionModel } from '../../../shared/ssis/schema.ts'
 import type { StatusTone } from '../../../shared/theme/tones'
 import type { CommandId } from '../core/types'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -20,6 +20,7 @@ import DocumentFrame, { type Fact, type Verb } from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
 import InlineError, { type ErrorAction } from '../kit/InlineError'
 import { LivePill, StaleBadge } from '../kit/LivePill'
+import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Tile, { tileName } from '../kit/Tile'
@@ -35,7 +36,8 @@ import {
 } from './SsisOperationsService'
 import type { SsisPackageState, SsisPlaceError, SsisRunState } from './SsisPlacesService'
 import { ssisTime } from './properties-view'
-import { messagesTable, overviewRows, parametersTable, runStrip, runsTable, timeline, timelineRows } from './run-page'
+import { PackageRunHistory, RunHistoryChart, runVerdict } from './RunHistory'
+import { messagesTable, overviewRows, parametersTable, runHistory, runsTable, timeline, timelineRows } from './run-page'
 
 const probeSpec = liveProbes[operationsProbe]
 const textFields: readonly { readonly field: TextFilter; readonly label: string }[] = [
@@ -250,22 +252,7 @@ function ReadProblem({ error, gone, connected, server, context, onRetry, onBack 
   return <InlineError message={error.code === 'CATALOG_MISSING' ? executionText.noCatalog : error.message} code={error.code} details={error.details} context={context} actions={actions} role="status" />
 }
 
-// --- The run strip and the task timeline -------------------------------------------------------------------------------
-
-/** The package's recent runs as bars, oldest first, with the usual duration's line; a bar opens its run here. */
-function RunStrip({ runs, current, now, label, onOpen }: { readonly runs: readonly SsisPackageRun[]; readonly current?: number; readonly now?: string; readonly label: string; readonly onOpen: (id: number) => void }) {
-  const { bars, usual, usualAt } = runStrip(runs, current ?? -1, now)
-  if (bars.length === 0) return null
-  return <div className="ssis-run-strip">
-    <span className="ssis-strip-label">{label}</span>
-    <div className="ssis-spark" role="group" aria-label="Recent runs">
-      {bars.map(bar => <button key={bar.id} type="button" className="ssis-spark-bar" title={bar.label} aria-label={bar.label} aria-current={bar.current ? 'true' : undefined} disabled={bar.current}
-        data-failed={bar.failed ? '' : undefined} data-running={bar.running ? '' : undefined} style={{ height: `${Math.max(3, Math.round(bar.height * 40))}px` }} onClick={() => onOpen(bar.id)} />)}
-      {usualAt !== undefined && <b className="ssis-spark-usual" aria-hidden="true" style={{ bottom: `${Math.round(usualAt * 40)}px` }} />}
-    </div>
-    <span className="ssis-strip-note">{usual === undefined ? 'No earlier run succeeded.' : `Usual ${durationText(usual)}, the median of the succeeded runs.`} Choose a bar to open that run.</span>
-  </div>
-}
+// --- The task timeline ----------------------------------------------------------------------------------------------------
 
 const percent = (fraction: number) => `${(fraction * 100).toFixed(2)}%`
 /** The run's tasks against its time: each bar from its start to its end, the dashed tick at its usual end; a task's name
@@ -333,13 +320,15 @@ const tableOf = (owner: object, build: () => LocalTableData): LocalTableData => 
   return table
 }
 
-/** One package's runs: its facts, the run strip and every run the catalog keeps in a core grid; a row opens its run here. */
+/** One package's runs: its facts, the run history and every run the catalog keeps in a core grid; a row opens its run here. */
 function PackagePage({ documentId, state, place }: { readonly documentId: string; readonly state: SsisOperationsState; readonly place: SsisPackagePlace }) {
-  const { operations, ssisPlaces } = useWorkbench()
+  const { operations, ssisPlaces, settings } = useWorkbench()
   const read = ssisPlaces.package(place.key)
   const connected = operations.connected(documentId)
   const model = read?.model
   const open = (executionId: number) => operations.go(documentId, { kind: 'execution', executionId })
+  const choice = useServiceSnapshot(settings).values['integrationServices.runHistoryRuns']
+  const [activeRow, setActiveRow] = useState<number | undefined>(undefined)
   const failed = model?.runs.filter(run => run.status === 4 || run.status === 6).length ?? 0
   const usual = model ? usualSeconds(model.runs) : undefined
   const last = model?.runs[0]
@@ -354,10 +343,12 @@ function PackagePage({ documentId, state, place }: { readonly documentId: string
     <ReadProblem error={read?.error} gone={!!read?.gone} connected={connected} server={state.label} context={`Reading ${place.package}'s runs on ${state.label}`}
       onRetry={() => operations.refreshPlace(documentId)} onBack={canGoBack(state.trail) ? () => operations.step(documentId, -1) : undefined} />
     {!model ? !read?.gone && <Skeleton rows={6} label={`Reading ${place.package}'s runs`} /> : <>
-      <RunStrip runs={model.runs.slice(0, ssisRunStrip)} now={model.now} label={`The last ${Math.min(model.runs.length, ssisRunStrip)} runs of ${place.package}`} onOpen={open} />
+      <PackageRunHistory runs={choice === 'all' ? model.runs : model.runs.slice(0, Number(choice))} now={model.now} packageName={place.package} onOpen={open}
+        selected={activeRow === undefined ? undefined : model.runs[activeRow]?.id} countControl={<RunsShown id={`ssis-runs-shown-${documentId}`} value={choice} all={model.runs.length}
+          onChange={value => void settings.update({ 'integrationServices.runHistoryRuns': value })} />} />
       <div className="ssis-fill-grid">
         <LocalGrid table={tableOf(model, () => runsTable(model.runs))} label="Runs" preset="page" filterable empty={operationsText.noRuns(place.package)} suggestedName={`${place.package}-Runs`}
-          state={read!.grid} onActivateRow={row => { const run = model.runs[row]; if (!run) return false; open(run.id); return true }} />
+          state={read!.grid} onActiveRow={setActiveRow} onActivateRow={row => { const run = model.runs[row]; if (!run) return false; open(run.id); return true }} />
       </div>
       {model.truncated && <p className="ssis-properties-note" role="status">Showing the newest {model.runs.length.toLocaleString('en-US')} runs; older ones are left out.</p>}
     </>}
@@ -365,8 +356,31 @@ function PackagePage({ documentId, state, place }: { readonly documentId: string
   return <DocumentFrame id={`ssis-operations-${documentId}`} title={place.package} subtitle={pathText(place.folder, place.project)} state={readState(read, connected)}
     tools={tools} verbs={verbs} facts={facts} body={body} attributes={{ 'data-ssis-operations': documentId }} />
 }
-/** The bars the package page's strip draws: as many as a run page's. */
-const ssisRunStrip = 16
+/** The package page's Runs control: the newest 20, 50 or 100 runs, or all it read (Settings › integrationServices.runHistoryRuns). */
+function RunsShown({ id, value, all, onChange }: { readonly id: string; readonly value: SsisRunHistoryCount; readonly all: number; readonly onChange: (value: SsisRunHistoryCount) => void }) {
+  return <span className="ssis-history-control">
+    <span id={`${id}-label`} className="ssis-history-control-label">Runs</span>
+    <Segmented id={id} labelledBy={`${id}-label`} segments={ssisRunHistoryCounts.map(count => ({ value: count, label: count === 'all' ? `All ${all.toLocaleString('en-US')}` : count }))} value={value}
+      onChange={next => onChange(next as SsisRunHistoryCount)} />
+  </span>
+}
+/** The run page's Layout control (Settings › integrationServices.runPageLayout). */
+const layoutSegments = [{ value: 'auto', label: 'Auto' }, { value: 'side', label: 'Side by side' }, { value: 'stacked', label: 'Stacked' }] as const
+/** A run page section the user can fold to one line: its chevron and name, the line it folds to, and its tools. */
+function RunSection({ name, expanded, onToggle, folded, tools, className, children }: {
+  readonly name: string; readonly expanded: boolean; readonly onToggle: () => void; readonly folded: ReactNode; readonly tools?: ReactNode; readonly className?: string; readonly children: ReactNode
+}) {
+  return <section className={`ssis-run-section${className ? ` ${className}` : ''}`} aria-label={name} data-expanded={expanded ? '' : undefined}>
+    <div className="ssis-run-section-head">
+      <button type="button" className="ssis-run-section-toggle" aria-expanded={expanded} title={expanded ? `Fold ${name}` : `Show ${name}`} onClick={onToggle}>
+        <Icon name={expanded ? 'chevron-down' : 'chevron-right'} /><span>{name}</span>
+      </button>
+      {!expanded && <span className="ssis-run-section-folded">{folded}</span>}
+      {tools}
+    </div>
+    {expanded && children}
+  </section>
+}
 
 // --- The run page ------------------------------------------------------------------------------------------------------
 
@@ -381,7 +395,8 @@ const eventIcon = (type: number) => type === 120 || type === 130 ? 'error' as co
  * shows the page as it was left.
  */
 function RunPage({ documentId, state, place }: { readonly documentId: string; readonly state: SsisOperationsState; readonly place: SsisExecutionPlace }) {
-  const { operations, ssisPlaces } = useWorkbench()
+  const { operations, ssisPlaces, settings } = useWorkbench()
+  const values = useServiceSnapshot(settings).values
   const read = ssisPlaces.run(place.key)
   const connected = operations.connected(documentId)
   const model = read?.model
@@ -418,6 +433,8 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     <button type="button" className="ssis-tool" disabled={model.newer === undefined} title={model.newer === undefined ? 'No later run' : `Execution ${model.newer}, the run of ${overview.package} after this one`} onClick={() => model.newer !== undefined && open(model.newer)}>Newer run<Icon name="arrow-right" /></button>
   </>
   const rows = timeline(model)
+  const history = runHistory(model.runs, overview.id, overview.now)
+  const verdict = runVerdict(history)
   const failedAt = rows.filter(row => row.failed && row.depth > 0).map(row => row.name)
   const notRun = rows.filter(row => row.left === undefined && row.depth > 0).map(row => row.name)
   const failedRun = overview.status === 4 || overview.status === 6
@@ -439,12 +456,23 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
       {pinned && !errorsOnly && <button type="button" className="ssis-tool" disabled={!connected} onClick={() => set({ types: [120] })}>Show errors</button>}
     </div>}
     {executionRunning(overview.status) && <p className="ssis-properties-note" role="status">{executionText.running}</p>}
-    <div className="ssis-run-summary">
-      <RunStrip runs={model.runs} current={overview.id} now={overview.now} label={`This run against the last ${model.runs.length} runs of ${overview.package}`} onOpen={open} />
-      <section className="ssis-run-tasks" aria-label="Tasks">
+    <div className="ssis-run-layout">
+      <span id={`ssis-run-layout-${documentId}-label`} className="ssis-history-control-label">Layout</span>
+      <Segmented id={`ssis-run-layout-${documentId}`} labelledBy={`ssis-run-layout-${documentId}-label`} segments={layoutSegments} value={values['integrationServices.runPageLayout']}
+        onChange={value => void settings.update({ 'integrationServices.runPageLayout': value as typeof layoutSegments[number]['value'] })} />
+    </div>
+    <div className="ssis-run-summary" data-layout={values['integrationServices.runPageLayout']}>
+      <RunSection name={`This run against the last ${model.runs.length}`} className="ssis-run-history" expanded={values['integrationServices.runHistoryExpanded']}
+        onToggle={() => void settings.toggle('integrationServices.runHistoryExpanded')} folded={verdict}
+        tools={<button type="button" className="ssis-tool ssis-run-section-tool" title={`Every run of ${overview.package}`} onClick={() => operations.go(documentId, { kind: 'package', folder: overview.folder, project: overview.project, package: overview.package })}>All runs<Icon name="arrow-right" /></button>}>
+        <p className="ssis-history-verdict">{verdict}</p>
+        <RunHistoryChart history={history} height={112} label={`This run against the last ${model.runs.length} runs of ${overview.package}`} onOpen={open} />
+      </RunSection>
+      <RunSection name="Tasks" className="ssis-run-tasks" expanded={values['integrationServices.runTasksExpanded']} onToggle={() => void settings.toggle('integrationServices.runTasksExpanded')}
+        folded={[failedAt.length ? `Failed at ${failedAt.join(', ')}` : '', notRun.length ? `${notRun.length} did not run` : '', `${rows.length.toLocaleString('en-US')} ${rows.length === 1 ? 'task' : 'tasks'}`].filter(Boolean).join(' · ')}>
         <Timeline model={model} source={place.source} onTask={name => set({ source: place.source === name ? null : name })} />
         {model.tasksTruncated && <p className="ssis-properties-note">Showing the first {model.tasks.length.toLocaleString('en-US')} tasks.</p>}
-      </section>
+      </RunSection>
     </div>
     <div className="ssis-filter-row ssis-run-bar">
       <div className="ssis-view-switch" role="tablist" aria-label="Run view">
