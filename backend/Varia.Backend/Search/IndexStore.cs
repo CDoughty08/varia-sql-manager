@@ -1406,7 +1406,10 @@ internal sealed class IndexStore : IDisposable
             Interlocked.Increment(ref skipped);
             return ann.Tracker;
         }
-        if (earlier is SaveWork { NotifySaved: true } && work is SaveWork replacingSave && !replacingSave.Announced && !replacingSave.Reoffer && !replacingSave.NotifySaved)
+        // When replacing a queued save that carried Announced, Reoffer, or NotifySaved, preserve NotifySaved on the replacement
+        // so secondary copies whose announce/re-offer was displaced still receive IndexUnitSavedNotice.
+        if (earlier is SaveWork earlierSave && (earlierSave.Announced || earlierSave.Reoffer || earlierSave.NotifySaved)
+            && work is SaveWork replacingSave && !replacingSave.Announced && !replacingSave.NotifySaved)
             work = replacingSave with { NotifySaved = true };
         SaveTracker? replaced = null;
         if (queued) replaced = Unqueue(name, earlier!);
@@ -2506,6 +2509,7 @@ internal sealed class IndexStore : IDisposable
                 || IsSaveLost(reofferRead) || reofferRead.Version < 0
                 || CopyKeyGen(reofferRead) != CurrentKeyGen() || reofferRead.Version != slot.Version)
             {
+                if (work.NotifySaved) NotifyExistingGeneration(at, work, slot);
                 Interlocked.Increment(ref skipped);
                 return;
             }
@@ -2533,19 +2537,7 @@ internal sealed class IndexStore : IDisposable
         if (!accept)
         {
             if (!work.Announced && !work.Reoffer && work.Read is { } lost) MarkSaveLost(lost);
-            if (work.NotifySaved && work.Scope is { } lostScope && work.Read is { } lostRead && UnitSaved is not null)
-            {
-                IndexUnitSavedNotice? lostNotice = null;
-                lock (gate)
-                {
-                    if (!disposed && open?.Epoch == at.Epoch && epochDb is not null && slot.Generation is not null)
-                        lostNotice = new IndexUnitSavedNotice(at.Epoch, lostScope, work.Kind, lostRead.Database, lostRead.Dataset,
-                            Source: null, Generation: 0, Version: -1, KeyGen: 0, slot.StoredBytes, slot.Listing,
-                            NamesCount: 0, Count: 0, Modules: 0, Cut: 0, Detailed: false, ChildrenLeftOut: false, DefinitionsLeftOut: false,
-                            Sync: []);
-                }
-                if (lostNotice is { } ln) EnqueueNotice(ln);
-            }
+            if (work.NotifySaved) NotifyExistingGeneration(at, work, slot);
             Interlocked.Increment(ref skipped);
             return;
         }
@@ -2603,6 +2595,24 @@ internal sealed class IndexStore : IDisposable
                 slot.PinCount = Math.Max(0, slot.PinCount - 1);
             }
         }
+    }
+
+    /// <summary>Epoch-fenced off-gate <c>Generation = 0</c> notice emitted when a <see cref="SaveWork.NotifySaved"/> save
+    /// exits early while a live generation already exists in <paramref name="slot"/>, so secondary copies whose announce was
+    /// coalesced behind it still transition to <see cref="IndexDiskCopy.Saved"/>.</summary>
+    private void NotifyExistingGeneration(Open at, SaveWork work, Slot slot)
+    {
+        if (work.Scope is not { } scope || work.Read is not { } read || UnitSaved is null) return;
+        IndexUnitSavedNotice? notice = null;
+        lock (gate)
+        {
+            if (!disposed && open?.Epoch == at.Epoch && epochDb is not null && slot.Generation is not null)
+                notice = new IndexUnitSavedNotice(at.Epoch, scope, work.Kind, read.Database, read.Dataset,
+                    Source: null, Generation: 0, Version: -1, KeyGen: 0, slot.StoredBytes, slot.Listing,
+                    NamesCount: 0, Count: 0, Modules: 0, Cut: 0, Detailed: false, ChildrenLeftOut: false, DefinitionsLeftOut: false,
+                    Sync: []);
+        }
+        if (notice is { } n) EnqueueNotice(n);
     }
 
     private void Swapping(Open at, IndexDb db, SaveWork work, Slot slot, IndexUnit unit, IndexUnitCodec.Plan plan, long number, bool insertOnly, long? expected, CancellationToken token)

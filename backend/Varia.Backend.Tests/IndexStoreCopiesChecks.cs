@@ -1052,6 +1052,62 @@ internal static class IndexStoreCopiesChecks
                 await search6.Store.Idle();
                 check(unnumSrc.DiskCopy == IndexDiskCopy.Saved && numberedCopy.DiskCopy == IndexDiskCopy.None,
                     $"store-copies R4 #86.4: unnumbered (0) announce does not mark numbered copy Saved (unnum={unnumSrc.DiskCopy}, numbered={numberedCopy.DiskCopy})");
+
+                // Round 5 (#90 #1):
+                // (a) Reverse order: Announced queued FIRST, then displaced in QueueLocked by a live Put -> propagates NotifySaved!
+                // (b) !accept fallback: NotifySaved live save loses Accept against an existing live generation -> emits Generation=0 notice!
+                var cThree = search6.IndexForChecks("r3-c3", scope);
+                var existingNew = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "NotifyFallbackDb", 848);
+                var oldLostNum = search6.Store.ReadNumber();
+                var midAnnNum = search6.Store.ReadNumber();
+                existingNew.Number = search6.Store.ReadNumber();
+                existingNew.Sync = syncA;
+                cTwo.Put(existingNew);
+                await search6.Store.Idle();
+
+                gateBlock.Reset();
+                gateEntered.Reset();
+                blockerSaved = false;
+                var blocker2 = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "GateBlockerDb2", 844);
+                blocker2.Number = search6.Store.ReadNumber();
+                cOne.Put(blocker2);
+                check(gateEntered.Wait(TimeSpan.FromSeconds(5)), "store-copies R5 #90.1: writer paused on second blocker");
+
+                // (a) Queue Announced FIRST on cOne, then displace it with a live Put on cTwo.
+                var dispAnn = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "DisplacedAnnDb", 845);
+                dispAnn.Number = search6.Store.ReadNumber();
+                dispAnn.Sync = syncA;
+                dispAnn.SaveWhenHeld = false;
+                cOne.Put(dispAnn);
+                dispAnn.SaveWhenHeld = true;
+                cOne.Sink!.Announced(IndexUnitKind.Database, dispAnn); // queued first (Announced=true)
+                var dispLive = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "DisplacedAnnDb", 845);
+                dispLive.Number = search6.Store.ReadNumber();
+                dispLive.Sync = syncA;
+                cTwo.Put(dispLive); // displaces dispAnn in QueueLocked -> must carry NotifySaved=true!
+
+                // (b) Queue older live save (fails Accept against existingNew), coalesce Announced behind it -> !accept emits Generation=0 notice!
+                var fallAnn = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "NotifyFallbackDb", 849);
+                fallAnn.Number = midAnnNum;
+                fallAnn.Sync = syncA;
+                fallAnn.SaveWhenHeld = false;
+                cOne.Put(fallAnn);
+                fallAnn.SaveWhenHeld = true;
+                var fallOld = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "NotifyFallbackDb", 850);
+                fallOld.Number = oldLostNum;
+                fallOld.Sync = syncA;
+                cThree.Put(fallOld); // live save that will fail Accept (oldLostNum < existingNew.Number)
+                cOne.Sink!.Announced(IndexUnitKind.Database, fallAnn); // coalesced behind fallOld -> sets NotifySaved=true!
+
+                gateBlock.Set();
+                await search6.Store.Idle();
+                check(Until(() => dispLive.DiskCopy == IndexDiskCopy.Saved && dispAnn.DiskCopy == IndexDiskCopy.Saved, 5_000)
+                    && dispAnn.Generation == dispLive.Generation,
+                    $"store-copies R5 #90.1a: live Put displacing queued Announced propagates NotifySaved (live={dispLive.DiskCopy}/g{dispLive.Generation}, ann={dispAnn.DiskCopy}/g{dispAnn.Generation})");
+                check(Until(() => fallAnn.DiskCopy == IndexDiskCopy.Saved, 5_000)
+                    && fallAnn.Generation == 0 && search6.Store.IsSaveLost(fallOld),
+                    $"store-copies R5 #90.1b: NotifySaved live save losing Accept emits Generation=0 notice for coalesced secondary copy (ann={fallAnn.DiskCopy}/g{fallAnn.Generation}, lost={search6.Store.IsSaveLost(fallOld)})");
+                search6.Forget("r3-c3");
             }
             finally
             {
