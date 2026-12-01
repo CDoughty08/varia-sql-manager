@@ -1427,7 +1427,7 @@ internal sealed class ColdSearchSession
             ? rawInFirstHalf
                 ? ColdSearchSlot.TailNameScratch(slot.Scratch.AsSpan(ColdSearchPool.BufferABytes, InSlotNamesChildOffset - ColdSearchPool.BufferABytes))
                 : ColdSearchSlot.TailNameScratch(slot.Scratch.AsSpan(0, InSlotNamesTempBytes))
-            : ColdSearchSlot.TailNameScratch(rawInFirstHalf ? slot.BufferB : slot.BufferA);
+            : ColdSearchSlot.TailNameScratch(rawInFirstHalf ? slot.BufferB : slot.Scratch.AsSpan(0, ColdSearchPool.HalfScratchBytes));
         var childDates = namesLease is not null
             ? namesLease.Table.Dates
             : stubNames is InSlotStubNames inSlot ? inSlot.Dates : (stubNames as ResolvedStubNames)?.ChildDates;
