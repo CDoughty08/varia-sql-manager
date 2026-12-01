@@ -2,7 +2,7 @@
 // cannot run jobs, slim 52px clickable KPI tiles, the single grouped toolbar (FilterBox, Clear filters, selection count, Start, Stop,
 // Enable / Disable ▾, More actions ▾, and right-pinned Last run), the live grid of jobs, the split Last Run drawer with inline
 // step message preview, and bulk forms / result lines. JobActivityService keeps every state; this only draws it.
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { agentLimits } from '../../../shared/agent/catalog'
 import {
@@ -205,12 +205,19 @@ function JamToolbarMenu({ label, disabled, title, items }: {
   </>
 }
 
-/** Category ▾: the Category column's value filter, named on the button while on ("Category: Report Server", or how many categories). */
+/** Category ▾'s label: the filter named while on ("Category: Report Server", "Category: not 3 categories"). */
+export function categoryButtonLabel(filter: AgentJobColumnFilter | undefined): string {
+  if (!filter) return 'Category'
+  if (filter.nonBlanks && !filter.values?.length) return 'Category: (Non-blanks)'
+  const values = filter.values ?? [], one = values.length === 1 && !filter.blanks ? values[0] : `${values.length + (filter.blanks ? 1 : 0)} categories`
+  return `Category: ${filter.exclude ? 'not ' : ''}${one}`
+}
+/** Category ▾: the Category column's value filter. The label says the state (no aria-pressed: activating it opens the funnel, it does not toggle). */
 function CategoryButton({ filter, disabled, onOpen }: { readonly filter: AgentJobColumnFilter | undefined; readonly disabled: boolean; readonly onOpen: () => void }) {
   const values = filter?.values ?? []
-  const label = !filter ? 'Category' : filter.exclude ? `Category: not ${values.length === 1 ? values[0] : values.length}` : values.length === 1 && !filter.blanks ? `Category: ${values[0]}` : `Category: ${values.length + (filter.blanks ? 1 : 0)}`
-  return <button type="button" className="activity-tool agent-category-tool" aria-haspopup="dialog" aria-pressed={!!filter} disabled={disabled}
-    title={filter ? `Filtered by category: ${values.join(', ')}${filter.blanks ? ' (Blanks)' : ''}` : 'Show only the jobs of some categories'} onClick={onOpen}>
+  const label = categoryButtonLabel(filter)
+  return <button type="button" className="activity-tool agent-category-tool" aria-haspopup="dialog" data-filtered={filter ? '' : undefined} disabled={disabled}
+    title={filter ? `Filtered by category: ${filter.exclude ? 'not ' : ''}${[...values, ...filter.blanks ? ['(Blanks)'] : [], ...filter.nonBlanks ? ['(Non-blanks)'] : []].join(', ')}` : 'Show only the jobs of some categories'} onClick={onOpen}>
     <Icon name="tag" /><span className="agent-category-tool-label">{label}</span><Icon name="chevron-down" />
   </button>
 }
@@ -393,14 +400,18 @@ function BulkResults({ state, onStop, onClose }: { readonly state: JobActivitySt
       <button type="button" onClick={onClose} disabled={bulk.running && bulk.stopping}>Close</button>
     </div>
     <ol className="agent-bulk-lines" role="log" aria-label={`${title} results`}>
-      {bulk.lines.map(line => <li key={line.id} data-state={line.state}>
-        <span className="agent-bulk-name">{line.name}</span>
-        <span className="agent-bulk-state">{lineWords[line.state]}</span>
-        {line.message && <span className="agent-bulk-message">{line.message}</span>}
-      </li>)}
+      {bulk.lines.map(line => <BulkLineItem key={line.id} line={line} />)}
     </ol>
   </section>
 }
+/** One result line; memoised, since a run publishes every line and only the ones that changed are new objects. */
+const BulkLineItem = memo(function BulkLineItem({ line }: { readonly line: BulkLine }) {
+  return <li data-state={line.state}>
+    <span className="agent-bulk-name">{line.name}</span>
+    <span className="agent-bulk-state">{lineWords[line.state]}</span>
+    {line.message && <span className="agent-bulk-message">{line.message}</span>}
+  </li>
+})
 
 /** A Job Activity Monitor document. */
 type StartAgentWorkbench = Pick<ReturnType<typeof useWorkbench>, 'explorer' | 'explorerStatus' | 'longRuns' | 'dialogs' | 'commands' | 'jobActivity'>
@@ -459,6 +470,8 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   const selected = state.selected
   const bulkWhy = service.bulkUnavailable(documentId)
   const categoryWhy = service.bulkUnavailable(documentId, 'changeCategory')
+  // Past the kept jobs the count comes from the grid's selection (to one over Change category's cap), not from the jobs read.
+  const overCount = state.overCap ? state.selectionCount ?? selected.length : 0
   const one = selected.length === 1 ? selected[0] : undefined
   const expandedHere = !!one && state.expanded?.id === one.id
   const filters: LiveFilters = {
@@ -540,7 +553,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
             aria-label="Clear filters" title="Clear filters: the view, the filter box and the column filters"><Icon name="clear-all" /></button>
           <CategoryButton filter={state.columnFilters.find(filter => filter.column === 'category')} disabled={!!unavailable || !funnelReady} onOpen={() => openFunnel.current?.('category')} />
           <span className="agent-jobs-toolbar-sep" aria-hidden="true" />
-          <span className="agent-bulk-count">{state.overCap ? `${formatCount(selected.length)} jobs selected: only Change category takes more than ${formatCount(agentLimits.startJobs)}` : selected.length ? `${formatCount(selected.length)} ${plural(selected.length, 'job')} selected` : 'Select a job'}</span>
+          <span className="agent-bulk-count">{state.overCap ? `${overCount > agentLimits.listRows ? `More than ${formatCount(agentLimits.listRows)}` : formatCount(overCount)} jobs selected: only Change category takes more than ${formatCount(agentLimits.startJobs)}` : selected.length ? `${formatCount(selected.length)} ${plural(selected.length, 'job')} selected` : 'Select a job'}</span>
           <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? agentBulkTitles.startJob.dialog}
             onClick={() => void workbench.commands.execute(agentBulkCommands.startJob, { tabId: documentId }, 'toolbar')}><Icon name="play" />{agentBulkTitles.startJob.button}</button>
           <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? agentBulkTitles.stopJob.dialog}

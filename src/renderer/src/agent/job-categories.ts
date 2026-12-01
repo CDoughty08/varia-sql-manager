@@ -8,6 +8,8 @@ import type { DynamicSubmenu } from '../../../shared/commands/menus'
 import type { CommandService } from '../core/commands'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { ExplorerService } from '../explorer/ExplorerService'
+import type { VisibleRows } from '../explorer/tree-model'
+import type { ConnectionService } from '../services/connections'
 import type { QuickInputService } from '../quickinput/QuickInputService'
 import type { DynamicMenuItem } from '../menus/resolve'
 import { explorerNodeOf, type ExplorerMenuNode } from '../menus/targets'
@@ -25,6 +27,8 @@ export const categoriesFreshMs = 2_000
 export class JobCategoriesService {
   private readonly entries = new Map<string, CategoriesEntry>()
   private readonly reads = new Map<string, Promise<CategoriesEntry>>()
+  /** Each read's own token: one forgotten (its connection closed) or replaced does not write its entry back. */
+  private readonly tokens = new Map<string, object>()
   constructor(private readonly options: {
     readonly api: Pick<VariaApi, 'describeObject'>
     readonly newId?: () => string
@@ -46,6 +50,8 @@ export class JobCategoriesService {
     if (pending) return pending
     const before = this.entries.get(connectionId)
     this.entries.set(connectionId, { state: 'reading', ...before?.categories ? { categories: before.categories } : {} })
+    const token = {}
+    this.tokens.set(connectionId, token)
     const run = (async (): Promise<CategoriesEntry> => {
       let entry: CategoriesEntry
       try {
@@ -56,10 +62,14 @@ export class JobCategoriesService {
           ? { state: 'ready', categories: model.categories, ...model.truncated ? { truncated: true as const } : {}, at: (this.options.now ?? Date.now)() }
           : { state: 'failed', error: error ?? 'The job categories could not be read.', ...before?.categories ? { categories: before.categories } : {} }
       } catch (thrown) {
-        entry = { state: 'failed', error: thrown instanceof Error ? thrown.message : String(thrown) }
+        entry = { state: 'failed', error: thrown instanceof Error ? thrown.message : String(thrown), ...before?.categories ? { categories: before.categories } : {} }
       }
-      this.entries.set(connectionId, entry)
-      this.reads.delete(connectionId)
+      // A connection forgotten while its read was on its way stays forgotten.
+      if (this.tokens.get(connectionId) === token) {
+        this.entries.set(connectionId, entry)
+        this.reads.delete(connectionId)
+        this.tokens.delete(connectionId)
+      }
       return entry
     })()
     this.reads.set(connectionId, run)
@@ -67,9 +77,60 @@ export class JobCategoriesService {
   }
 
   /** A connection that closed: its categories are not kept. */
-  forget(connectionId: string): void { this.entries.delete(connectionId) }
+  forget(connectionId: string): void { this.entries.delete(connectionId); this.reads.delete(connectionId); this.tokens.delete(connectionId) }
   /** Forgets every connection `open` no longer knows. */
-  forgetClosed(open: (connectionId: string) => boolean): void { for (const id of [...this.entries.keys()]) if (!open(id)) this.entries.delete(id) }
+  forgetClosed(open: (connectionId: string) => boolean): void { for (const id of [...this.entries.keys()]) if (!open(id)) this.forget(id) }
+}
+
+/** After Change category: Object Explorer's Jobs folder, if listed, reloads with the new categories, and Filter by category reads its counts again. */
+export function categoriesChanged(explorer: Pick<ExplorerService, 'folderNode' | 'reconcile'>, categories: JobCategoriesService, connectionId: string): void {
+  const folder = explorer.folderNode(connectionId, { kind: 'agent' }, 'agentJobs')
+  if (folder !== undefined) explorer.reconcile(folder, { background: true })
+  void categories.read(connectionId)
+}
+
+/** The connections whose Jobs folder is a row in the tree now (not lost), each once. */
+export function shownJobsFolders(rows: Pick<VisibleRows, 'count' | 'nodes'>): string[] {
+  const shown = new Set<string>()
+  for (let at = 0; at < rows.count; at++) {
+    const node = rows.nodes[at]
+    if (node && node.kind === 'folder' && node.folder === 'agentJobs' && !node.lost) shown.add(node.connectionId)
+  }
+  return [...shown]
+}
+
+/** Reads a connection's categories once as its Jobs folder first shows in the tree, and again (when stale) as the folder is selected, so Filter
+ *  by category › lists them when it opens: a menu is resolved as it opens and an open one is not resolved again. A closed connection's are forgotten. */
+export function followJobCategories(
+  explorer: Pick<ExplorerService, 'subscribe' | 'getSnapshot' | 'menuNode'>,
+  connections: Pick<ConnectionService, 'subscribe' | 'get' | 'isLiveSqlServer'>,
+  categories: JobCategoriesService
+): Disposable {
+  let selected: number | undefined, rows: VisibleRows | undefined
+  const shown = new Set<string>()
+  const stops = [
+    explorer.subscribe(() => {
+      const snapshot = explorer.getSnapshot()
+      if (snapshot.rows !== rows) {
+        rows = snapshot.rows
+        for (const connectionId of shownJobsFolders(snapshot.rows)) {
+          if (shown.has(connectionId) || !connections.isLiveSqlServer(connectionId)) continue
+          shown.add(connectionId)
+          void categories.ensure(connectionId)
+        }
+      }
+      if (snapshot.selected === selected) return
+      selected = snapshot.selected
+      const node = explorer.menuNode(snapshot.selected)
+      if (node && !node.lost && node.kind === 'folder' && node.folder === 'agentJobs' && connections.isLiveSqlServer(node.connectionId)) void categories.ensure(node.connectionId)
+    }),
+    connections.subscribe(() => {
+      const open = (id: string) => !!connections.get(id)
+      categories.forgetClosed(open)
+      for (const id of [...shown]) if (!open(id)) shown.delete(id)
+    })
+  ]
+  return { dispose: () => stops.forEach(stop => stop()) }
 }
 
 /** A picker row's description: how many jobs, and whether it is the folder's filter now. */
@@ -85,7 +146,7 @@ const jobsFolderOf = (args: CommandArgs | undefined): ExplorerMenuNode | undefin
 
 /** Filter by category ›'s items: All categories, then each category with its job count, the filtered one checked; while there is no read
  *  yet one disabled item says so. Opening the menu reads the categories again for its next opening. */
-export function filterByCategoryItems(entry: CategoriesEntry | undefined, current: string | undefined, args: CommandArgs | undefined): readonly DynamicMenuItem[] {
+export function filterByCategoryItems(entry: CategoriesEntry | undefined, current: string | undefined, args: CommandArgs | undefined, custom = false): readonly DynamicMenuItem[] {
   const item = (key: string, title: string, name: string | null, checked: boolean, enabled = true): DynamicMenuItem => ({
     kind: 'command', key, id: 'explorer.setJobCategoryFilter', title, mnemonic: null, icon: null, radio: true, checked, enabled, args: { ...args, jobCategory: { name } }
   })
@@ -93,12 +154,15 @@ export function filterByCategoryItems(entry: CategoriesEntry | undefined, curren
   const categories = entry?.categories
   if (!categories) return [note('state', entry?.state === 'failed' ? entry.error : jobCategoryText.reading)]
   const total = categories.reduce((sum, category) => sum + category.jobs, 0)
-  const items: DynamicMenuItem[] = [item('all', `${jobCategoryText.allCategories} (${total})`, null, current === undefined), { kind: 'separator' }]
+  // A Contains or Does not contain filter from Filter Settings checks no item: choosing one replaces it.
+  const items: DynamicMenuItem[] = [item('all', `${jobCategoryText.allCategories} (${total})`, null, current === undefined && !custom), ...custom ? [note('custom', jobCategoryText.customFilter)] : [], { kind: 'separator' }]
   if (!categories.length) items.push(note('none', jobCategoryText.none))
   // A filter on a category the read does not list (dropped since, or typed in Filter Settings) still shows, checked.
   if (current !== undefined && !categories.some(category => category.name === current)) items.push(item(`c:${current}`, `${current} (0)`, current, true))
   for (const category of categories) items.push(item(`c:${category.name}`, `${category.name} (${category.jobs})`, category.name, category.name === current))
   if (entry.state === 'ready' && entry.truncated) items.push({ kind: 'separator' }, note('truncated', jobCategoryText.truncated))
+  // The last categories read stay listed through a failed read, which says so.
+  if (entry.state === 'failed') items.push({ kind: 'separator' }, note('failed', entry.error))
   return items
 }
 
@@ -110,7 +174,8 @@ export function jobCategoryMenuProviders(categories: JobCategoriesService, explo
       if (!folder) return []
       const entry = categories.get(folder.connectionId)
       void categories.ensure(folder.connectionId)
-      return filterByCategoryItems(entry, filteredCategory(explorer.filter(folder.id)), args)
+      const filter = explorer.filter(folder.id)
+      return filterByCategoryItems(entry, filteredCategory(filter), args, !!filter?.category && filter.category.op !== 'equals')
     }
   }
 }

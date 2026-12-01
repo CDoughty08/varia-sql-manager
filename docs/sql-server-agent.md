@@ -87,7 +87,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   and a tone per row (last run failed, running, disabled). Slim KPI tiles count Running, Last run failed, Between retries and
   Disabled, and pressing one filters to those jobs; a single grouped toolbar holds the filter box (matching the
   job's own columns, never the last run), Clear filters, selection count, Start, Stop, Enable / Disable ▾, More actions ▾
-  (Change owner…, Change category…, Attach schedule…, View history, Create Job Like This…) and the right-pinned Last run drawer toggle. The Last run drawer
+  (Change owner…, Attach schedule…, Change category…, View history, Create Job Like This…) and the right-pinned Last run drawer toggle. The Last run drawer
   shows the selected job's last run in a resizable split pane (`agent.jam.lastRunMessage`, persisted in localStorage) with the steps grid beside an inline step message preview (fetching full truncated messages via `agent.historyMessage`, with Copy, Open Job, and Log File Viewer shortcuts; `args.expand` reads the job outcome and step rows from the newest
   `lastRunRows` rows of `sp_help_jobhistory`; when that read stops inside the run, the panel says only its newest steps
   show, or that no finished run is among those rows; a job that left the list says so).
@@ -121,7 +121,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   and shows the category filtered on. **Change category…** (More actions ▾, the row menu, or the palette's Change Job
   Category…) opens a form below the bulk bar for the selected jobs: a category picker with each category's job count and a
   preview that lists every job with its current category → the new one, so nothing is sent until Change N jobs is pressed. A
-  job already in the chosen category shows "Already in this category: skipped" and gets no request; the others get one
+  job already in the chosen category shows "Already in this category" and gets no request; the others get one
   `changeJobCategory` each: AG-2's identity guard, then `sp_update_job @category_name` as a parameter (`AgentSql.ChangeCategory`,
   under the write lint), with one result line per job as for Change owner. Unlike the other bulk verbs (`startJobs`), Change
   category takes every job selected, up to the list's own cap (`listRows`); past `startJobs` the bar says only Change category
@@ -129,8 +129,10 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   Activity Monitor for that job; several jobs change from the monitor. The Jobs folder's filter has a Category property (Equals,
   Contains, Does not contain on `syscategories.name`), and its menu's **Filter by category ›** lists All categories and each
   category with its job count, the filtered one checked; choosing one sets the folder's Category filter (Equals) and keeps
-  its other filter properties, and All categories removes it. The categories are read when the Jobs folder is selected and
-  again each time the menu opens. On macOS, whose native context menus cannot list items when they open, the folder's menu
+  its other filter properties, and All categories removes it. A Contains or Does not contain filter from Filter Settings
+  checks no item. The categories are read once as a connection's Jobs folder first shows in the tree (an open menu is not
+  resolved again), again when the folder is selected or the menu opens and the last read is stale, and after a Change
+  category run, which also reloads a listed Jobs folder. A failed read keeps the last categories and says why. On macOS, whose native context menus cannot list items when they open, the folder's menu
   has **Filter by Category…**, a picker with the same choices.
 - **Agent overview** (AG-15; `agent.overview`, docs/live.md; the rules in `src/shared/agent/overview.ts`, `AgentOverviewService`
   and `AgentOverview.tsx` in the renderer). Agent Overview on the Agent node's menu, or the palette's SQL Server Agent: Agent

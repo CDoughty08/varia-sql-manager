@@ -14,6 +14,7 @@ import { resolve } from 'node:path'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { chooseJamMoreAction, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, gridPart, gridTones, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
+import { resizeContent } from './fixtures/window-resize.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'agent-jobs-profile-'))
@@ -277,7 +278,8 @@ try {
     await chooseExplorerMenuItem(page, jobsPath, ['Filter by category', 'ETL (2)'], 'menuitemradio')
   }
   await expect.poll(async () => (await calls('explorer.children')).some(call => call.filter?.category?.op === 'equals' && call.filter.category.value === 'ETL')).toBe(true)
-  await expect(async () => { await expect(await revealExplorerRow(page, ...jobsPath, 'Nightly')).toBeVisible() }).toPass({ timeout: 15000 })
+  // By role and name: the filtered listing and the folder's live job view may each render the row anew.
+  await expect(explorerTree(page).getByRole('treeitem', { name: /^Nightly(,|$)/ })).toBeVisible({ timeout: 15000 })
   await expect(explorerTree(page).getByRole('treeitem', { name: /^Purge(,|$)/ })).toHaveCount(0)
   // Change Category… is on a job's menu, not the folder's (several jobs change from the monitor), and opens the monitor's form for it.
   expect((await explorerMenuItems(page, ...jobsPath)).names).not.toContain('Change Category…')
@@ -422,6 +424,21 @@ try {
   await expect(documentTab(page, tabName)).toHaveAttribute('aria-selected', 'true')
   await expect.poll(async () => (await rows()).length).toBe(3)
   console.log('Close passed: closing ends the view, and the Job Activity Monitor node opens it again.')
+
+  step = 'short window'
+  // In a short window a bulk form's buttons stay in view inside it: its body scrolls, not its footer. Last, so no step runs after the resize.
+  await jobCell('Nightly').click()
+  await page.keyboard.press('Shift+ArrowDown')
+  await expect(bulkBar()).toContainText('2 jobs selected')
+  await chooseJamMoreAction(page, frame(), 'Change category…')
+  const shortForm = frame().getByRole('region', { name: 'Change the category of 2 jobs', exact: true })
+  await shortForm.getByLabel('New category', { exact: true }).selectOption('Database Maintenance')
+  await resizeContent(app, page, 860, 640)
+  const shortButton = shortForm.getByRole('button', { name: 'Change 2 jobs', exact: true })
+  await expect(shortButton).toBeInViewport({ ratio: 1 })
+  const [formBox, buttonBox] = [await shortForm.boundingBox(), await shortButton.boundingBox()]
+  expect(buttonBox.y + buttonBox.height, 'the Change button is inside its form').toBeLessThanOrEqual(formBox.y + formBox.height + 0.5)
+  console.log('Short window passed: the Change category form keeps its buttons in view at 860 x 640.')
 
   if (failures.length) throw new Error('Page errors: ' + failures.join(' | '))
   console.log('Job Activity Monitor suite passed.')

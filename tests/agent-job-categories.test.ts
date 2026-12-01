@@ -6,11 +6,13 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { actionExecuteRequestSchema, actionDescribeSchema } from '../src/shared/actions/schema'
 import { categoryChanges, categoryPlan, categoryUnavailable, changeJobCategoryRequestSchema, filteredCategory, jobCategoryText, withCategory } from '../src/shared/agent/categories'
-import { explorerJobFor, filterByCategoryItems, JobCategoriesService } from '../src/renderer/src/agent/job-categories'
+import { categoriesChanged, explorerJobFor, filterByCategoryItems, followJobCategories, JobCategoriesService, shownJobsFolders } from '../src/renderer/src/agent/job-categories'
 import { agentLimits } from '../src/shared/agent/catalog'
 import { bulkCap, bulkUnavailable } from '../src/shared/agent/jobs'
 import JobBulkForm from '../src/renderer/src/agent/JobBulkForms'
+import { categoryButtonLabel } from '../src/renderer/src/agent/JobActivityMonitor'
 import { SnapshotStore } from '../src/renderer/src/core/store'
+import { limits as wire } from '../src/shared/ipc/wire/protocol'
 import type { LiveGrid, LiveGridSnapshot } from '../src/renderer/src/live/LiveGrid'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -31,8 +33,9 @@ class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
   select(rows: string[][]) {
     const columns = 13
     const handle = {
+      // Clamped as the results worker clamps a window (limits.worker.windowRows).
       getWindow: async (first: number, count: number) => {
-        const slice = rows.slice(first, first + count)
+        const slice = rows.slice(first, first + Math.min(count, wire.worker.windowRows))
         return { first, count: slice.length, colStart: 0, colEnd: columns, text: slice.flatMap(cells => cells.slice(0, columns)), flags: new Uint8Array(slice.length * columns) }
       }
     }
@@ -109,6 +112,20 @@ describe('Filter by category ›', () => {
     expect(titles(filterByCategoryItems({ state: 'failed', error: 'The SELECT permission was denied.' }, undefined, undefined))).toEqual(['The SELECT permission was denied. (disabled)'])
     expect(titles(filterByCategoryItems({ state: 'ready', categories: [], at: 0 }, undefined, undefined))).toEqual(['All categories (0) ✓', '---', `${jobCategoryText.none} (disabled)`])
     expect(titles(filterByCategoryItems({ state: 'ready', categories, truncated: true, at: 0 }, undefined, undefined)).slice(-2)).toEqual(['---', `${jobCategoryText.truncated} (disabled)`])
+    // A Contains filter from Filter Settings checks nothing; a failed read keeps the last categories and says so.
+    expect(titles(filterByCategoryItems({ state: 'ready', categories: [{ name: 'ETL', jobs: 3 }], at: 0 }, undefined, undefined, true))).toEqual(['All categories (3)', `${jobCategoryText.customFilter} (disabled)`, '---', 'ETL (3)'])
+    expect(titles(filterByCategoryItems({ state: 'failed', error: 'Gone.', categories: [{ name: 'ETL', jobs: 3 }] }, undefined, undefined))).toEqual(['All categories (3) ✓', '---', 'ETL (3)', '---', 'Gone. (disabled)'])
+  })
+})
+
+describe('Job Activity Monitor: Category ▾', () => {
+  it('names the filter on its button', () => {
+    expect(categoryButtonLabel(undefined)).toBe('Category')
+    expect(categoryButtonLabel({ values: ['ETL'] } as never)).toBe('Category: ETL')
+    expect(categoryButtonLabel({ values: ['ETL'], exclude: true } as never)).toBe('Category: not ETL')
+    expect(categoryButtonLabel({ values: ['ETL', 'Report Server'] } as never)).toBe('Category: 2 categories')
+    expect(categoryButtonLabel({ values: ['ETL'], blanks: true, exclude: true } as never)).toBe('Category: not 2 categories')
+    expect(categoryButtonLabel({ nonBlanks: true } as never)).toBe('Category: (Non-blanks)')
   })
 })
 
@@ -134,6 +151,63 @@ describe('JobCategoriesService', () => {
     expect(service.get('c2')).toMatchObject({ state: 'ready' })
     service.forget('c2')
     expect(service.get('c2')).toBeUndefined()
+  })
+  it('keeps the last categories through a thrown read, and a read on its way when its connection closes writes nothing back', async () => {
+    let answer: (value: never) => void = () => {}
+    const describeObject = vi.fn(async () => described as never)
+    const service = new JobCategoriesService({ api: { describeObject }, now: () => 0, newId: () => ids.requestId })
+    await service.ensure('c1')
+    describeObject.mockImplementationOnce(async () => { throw new Error('Gone.') })
+    expect(await service.read('c1')).toEqual({ state: 'failed', error: 'Gone.', categories })
+    describeObject.mockImplementationOnce(() => new Promise(done => { answer = done }))
+    const reading = service.read('c1')
+    service.forgetClosed(() => false)
+    answer(described as never)
+    await reading
+    expect(service.get('c1')).toBeUndefined()
+  })
+  it('reads the categories once as a Jobs folder first shows, again as it is selected when stale, and forgets a closed connection', async () => {
+    let now = 0
+    const describeObject = vi.fn(async (_request: { connectionId: string }) => described as never)
+    const service = new JobCategoriesService({ api: { describeObject }, now: () => now, newId: () => ids.requestId })
+    const folder = (connectionId: string) => ({ kind: 'folder', folder: 'agentJobs', connectionId, lost: false })
+    const explorer = new (class extends SnapshotStore<{ rows: unknown; selected?: number }> {
+      menuNode = (id: number | undefined) => id === 9 ? { id: 9, kind: 'folder', folder: 'agentJobs', connectionId: 'c1', lost: false } : undefined
+      set(value: { rows: unknown; selected?: number }) { this.publish(value) }
+    })({ rows: { count: 0, nodes: [] } })
+    let open = ['c1']
+    const connections = new (class extends SnapshotStore<number> {
+      get = (id: string) => open.includes(id) ? {} : undefined
+      isLiveSqlServer = (id: string) => open.includes(id)
+      changed() { this.publish(this.getSnapshot() + 1) }
+    })(0)
+    const follow = followJobCategories(explorer as never, connections as never, service)
+    cleanups.push(() => follow.dispose())
+    explorer.set({ rows: { count: 2, nodes: [folder('c1'), folder('c2')] } })
+    await settled()
+    expect(describeObject.mock.calls.map(([request]) => request.connectionId)).toEqual(['c1'])
+    now += 60_000
+    explorer.set({ rows: { count: 2, nodes: [folder('c1'), folder('c1')] } })
+    expect(describeObject).toHaveBeenCalledTimes(1)
+    explorer.set({ rows: { count: 2, nodes: [folder('c1'), folder('c1')] }, selected: 9 })
+    await settled()
+    expect(describeObject).toHaveBeenCalledTimes(2)
+    open = []
+    connections.changed()
+    expect(service.get('c1')).toBeUndefined()
+  })
+  it('after Change category reloads a listed Jobs folder and reads the counts again', () => {
+    const reconcile = vi.fn(), read = vi.fn(async () => ({ state: 'ready' }) as never)
+    categoriesChanged({ folderNode: (connectionId: string, _owner: unknown, folder: string) => connectionId === 'c1' && folder === 'agentJobs' ? 12 : undefined, reconcile } as never, { read } as never, 'c1')
+    expect(reconcile).toHaveBeenCalledWith(12, { background: true })
+    expect(read).toHaveBeenCalledWith('c1')
+    categoriesChanged({ folderNode: () => undefined, reconcile } as never, { read } as never, 'c2')
+    expect(reconcile).toHaveBeenCalledTimes(1)
+  })
+  it('names each connection whose Jobs folder is a row in the tree, once, and not a lost one', () => {
+    const jobs = (connectionId: string, lost = false) => ({ kind: 'folder', folder: 'agentJobs', connectionId, lost })
+    const rows = [jobs('c1'), { kind: 'folder', folder: 'agentOperators', connectionId: 'c3', lost: false }, undefined, jobs('c1'), jobs('c2', true), jobs('c4')]
+    expect(shownJobsFolders({ count: rows.length, nodes: rows as never })).toEqual(['c1', 'c4'])
   })
 })
 
@@ -162,13 +236,58 @@ describe('Change category: as many jobs as the list holds', () => {
     const jobs = Array.from({ length: 150 }, (_, at) => row(`${String(at).padStart(8, '0')}-1111-1111-1111-111111111111`, `Job ${at}`))
     const { jobActivity, api, id, commands } = await monitor(jobs)
     expect(jobActivity.get(id)).toMatchObject({ overCap: true })
-    expect(jobActivity.get(id)?.selected).toHaveLength(150)
+    expect(jobActivity.get(id)?.selected).toHaveLength(agentLimits.startJobs)
+    expect(jobActivity.selectedCount(id, 'changeCategory')).toBe(150)
     expect(jobActivity.bulkUnavailable(id, 'changeOwner')).toBe('Select at most 100 jobs: each one is its own request.')
     expect(jobActivity.bulkUnavailable(id, 'changeCategory')).toBeUndefined()
     api.describeObject.mockImplementation(async () => described as never)
     await commands.execute('agent.changeJobCategory', { tabId: id }, 'api')
     expect(jobActivity.get(id)?.form).toMatchObject({ verb: 'changeCategory', state: 'ready' })
     expect(jobActivity.get(id)?.form?.jobs).toHaveLength(150)
+  })
+  it('counts a wider selection past the kept jobs at once, and refuses Change category past its cap', async () => {
+    const jobs = Array.from({ length: agentLimits.listRows + 10 }, (_, at) => row(`${String(at).padStart(8, '0')}-1111-1111-1111-111111111111`, `Job ${at}`))
+    const { jobActivity, id, grid } = await monitor(jobs.slice(0, 200))
+    expect(jobActivity.get(id)).toMatchObject({ overCap: true, selectionCount: 200 })
+    grid.select(jobs.slice(0, 3000))
+    expect(jobActivity.get(id)?.selectionCount).toBe(3000)
+    grid.select(jobs)
+    expect(jobActivity.get(id)?.selectionCount).toBe(agentLimits.listRows + 1)
+    expect(jobActivity.bulkUnavailable(id, 'changeCategory')).toBe('Select at most 5,000 jobs: each one is its own request.')
+  })
+  it('shows a job still on its way as running, however quickly the one before it finished', async () => {
+    const { jobActivity, api, id, commands } = await monitor([row(nightly, 'Nightly', 'Database Maintenance'), row(backup, 'Backup', 'Database Maintenance')])
+    api.describeObject.mockImplementation(async () => described as never)
+    await commands.execute('agent.changeJobCategory', { tabId: id }, 'api')
+    jobActivity.setFormCategory(id, 'ETL')
+    let finish: (value: never) => void = () => {}
+    api.executeObjectAction.mockImplementation(async request => request.target.name === 'Backup' ? new Promise(done => { finish = done }) : { ok: true, value: { steps: [], messages: [], elapsedMs: 1 } } as never)
+    const run = jobActivity.submitForm(id)
+    await vi.waitFor(() => expect(jobActivity.get(id)?.bulk?.lines.map(line => line.state)).toEqual(['done', 'running']))
+    finish({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } } as never)
+    await run
+    expect(jobActivity.get(id)?.bulk).toMatchObject({ running: false })
+  })
+  it('opens Change category for every one of 5,000 selected jobs, past the results worker window', async () => {
+    const jobs = Array.from({ length: agentLimits.listRows }, (_, at) => row(`${String(at).padStart(8, '0')}-1111-1111-1111-111111111111`, `Job ${at}`))
+    const { jobActivity, api, id, commands } = await monitor(jobs)
+    expect(jobActivity.selectedCount(id, 'changeCategory')).toBe(agentLimits.listRows)
+    expect(jobActivity.bulkUnavailable(id, 'changeCategory')).toBeUndefined()
+    api.describeObject.mockImplementation(async () => described as never)
+    await commands.execute('agent.changeJobCategory', { tabId: id }, 'api')
+    const form = jobActivity.get(id)?.form
+    expect(form?.jobs).toHaveLength(agentLimits.listRows)
+    expect(form?.jobs.at(-1)?.name).toBe(`Job ${agentLimits.listRows - 1}`)
+    // The run publishes its lines now and then, not twice per job.
+    jobActivity.setFormCategory(id, 'Database Maintenance')
+    api.executeObjectAction.mockImplementation(async () => ({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }) as never)
+    let publishes = 0
+    const stop = jobActivity.subscribe(() => publishes++)
+    await jobActivity.submitForm(id)
+    stop()
+    expect(api.executeObjectAction).toHaveBeenCalledTimes(agentLimits.listRows)
+    expect(jobActivity.get(id)?.bulk?.lines.filter(line => line.state === 'done')).toHaveLength(agentLimits.listRows)
+    expect(publishes).toBeLessThan(200)
   })
 })
 
@@ -198,7 +317,10 @@ describe('Job Activity Monitor: Change Category', () => {
     api.executeObjectAction.mockImplementation(async request => request.target.name === 'Archive'
       ? { ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'PERMISSION_DENIED', message: 'Only the owner can change this job.', retryable: false } } } as never
       : { ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+    const reads = api.describeObject.mock.calls.length
     await jobActivity.submitForm(id)
+    // Filter by category's counts are read again once a job changed.
+    expect(api.describeObject.mock.calls.slice(reads).map(([request]) => request.dialog)).toEqual(['agentJobCategories'])
     expect(api.executeObjectAction.mock.calls.map(([request]) => request)).toEqual([nightly, archive].map((jobId, at) => ({
       action: 'changeJobCategory', connectionId: 'c1', requestId: expect.any(String), target: { kind: 'agentJob', name: ['Nightly', 'Archive'][at] }, agentIdentity: { jobId }, jobCategory: 'Database Maintenance'
     })))

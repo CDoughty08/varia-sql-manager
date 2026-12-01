@@ -356,8 +356,8 @@ describe('Job Activity Monitor', () => {
     grid.select(many)
     await settled()
     expect(jobActivity.get(id)).toMatchObject({ overCap: true })
-    // Every selected job is read, as Change category takes them all; the other verbs refuse past the cap.
-    expect(jobActivity.get(id)?.selected).toHaveLength(agentLimits.startJobs + 1)
+    // The kept jobs stop at the cap (Change category reads the whole selection when it opens); the other verbs refuse past it.
+    expect(jobActivity.get(id)?.selected).toHaveLength(agentLimits.startJobs)
     expect(jobActivity.bulkUnavailable(id)).toContain(String(agentLimits.startJobs))
     expect(jobActivity.bulkUnavailable(id, 'changeCategory')).toBeUndefined()
   })

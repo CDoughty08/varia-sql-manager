@@ -3,7 +3,7 @@
 // a shared schedule as the job document's Schedules section does (search by name or by when, then its sentence, owner, next runs and
 // jobs); Change category picks a job category and lists every job with its current and new category before anything is sent. Change or Attach closes the form and sends one request per job, each with its own result line. JobActivityService keeps every
 // state; this only draws it.
-import { useId, type KeyboardEvent, type ReactNode } from 'react'
+import { memo, useId, type KeyboardEvent, type ReactNode } from 'react'
 import { agentBulkText } from '../../../shared/agent/bulk'
 import { agentLimits } from '../../../shared/agent/catalog'
 import { agentBulkTitles } from '../../../shared/agent/jobs'
@@ -11,6 +11,7 @@ import { categoryChanges, jobCategoryText } from '../../../shared/agent/categori
 import { momentOfText } from '../../../shared/actions/agent-schedule'
 import { formatRun, freq, nextRuns, noRunsReason, scheduleMatches, scheduleSentence, scheduleWhen } from '../../../shared/agent/schedule'
 import Icon from '../Icon'
+import DialogFooter from '../kit/DialogFooter'
 import InlineError from '../kit/InlineError'
 import PropertyField, { fieldAria } from '../kit/PropertyField'
 import { pickRows } from './JobSchedules'
@@ -49,11 +50,13 @@ function FormFrame({ id, service, form, title, submit, children }: FrameProps) {
       {form.state === 'loading' ? <p role="status" className="field-note">Reading…</p>
         : form.state === 'failed' ? <InlineError role="status" message={form.error ?? agentBulkText.readFailed} actions={[{ label: 'Retry', run: () => void service.retryForm(id) }]} />
         : children}
-      <p className="agent-bulk-form-buttons">
+    </div>
+    {/* As a dialog's footer: why the primary is off on the left, the primary then Cancel on the right; it stays in view while the body scrolls. */}
+    <DialogFooter className="agent-bulk-form-footer" status={<span className="field-note">{form.state === 'ready' ? why ?? '' : ''}</span>}
+      trailing={<>
         <button type="button" className="primary" disabled={!!why} title={why} onClick={() => void service.submitForm(id)}>{submit}</button>
         <button type="button" onClick={() => service.closeForm(id)}>Cancel</button>
-      </p>
-    </div>
+      </>} />
   </section>
 }
 
@@ -128,22 +131,27 @@ function CategoryFields({ id, service, form }: { readonly id: string; readonly s
         {categories.map(category => <option key={category.name} value={category.name}>{`${category.name} (${category.jobs} ${category.jobs === 1 ? 'job' : 'jobs'})`}</option>)}
       </select>
     </PropertyField>
-    <div className="agent-bulk-category-scroll">
+    <CategoryPreview jobs={form.jobs} chosen={chosen} />
+  </>
+}
+
+/** Each job's current → new category. Memoised: it may list thousands of jobs, and the monitor redraws on every live sample. */
+const CategoryPreview = memo(function CategoryPreview({ jobs, chosen }: { readonly jobs: CategoryForm['jobs']; readonly chosen: string }) {
+  return <div className="agent-bulk-category-scroll">
     <table className="agent-table agent-bulk-category-preview" aria-label="Jobs to change">
       <thead><tr><th scope="col">Job</th><th scope="col">Current category</th><th scope="col"><span className="visually-hidden">Change</span></th><th scope="col">New category</th></tr></thead>
-      <tbody>{form.jobs.map(job => {
+      <tbody>{jobs.map(job => {
         const same = !!chosen && job.category === chosen
         return <tr key={job.id} data-category-same={same || undefined}>
           <td>{job.name}</td>
           <td>{job.category ?? jobCategoryText.unknown}</td>
-          <td aria-hidden="true">{chosen && !same ? <Icon name="arrow-right" /> : null}</td>
+          <td>{chosen && !same ? <Icon name="arrow-right" /> : null}</td>
           <td>{!chosen ? '' : same ? jobCategoryText.skipped : chosen}</td>
         </tr>
       })}</tbody>
     </table>
-    </div>
-  </>
-}
+  </div>
+})
 
 /** The open form of a Job Activity Monitor document, if any. */
 export default function JobBulkForm({ id, service, form }: { readonly id: string; readonly service: JobActivityService; readonly form: BulkForm | undefined }) {

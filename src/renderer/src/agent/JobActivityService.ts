@@ -36,8 +36,28 @@ import type { PaneService } from '../services/panes'
 /** The list's stored columns the service reads back from a selected row (catalogue order, src/shared/live/catalog.ts). */
 const columnIndex = Object.fromEntries(liveProbes[agentJobsProbe].tables![0].columns.map((column, index) => [column.id, index])) as Record<string, number>
 const readColumns = columnIndex.jobId + 1
-/** The most selected jobs read: Change category's cap, the largest a bulk verb takes; the other verbs refuse past agentLimits.startJobs. */
-const readCap = bulkCap('changeCategory')
+/** The selected jobs kept as the selection changes: one over the cap most bulk verbs take. Change category takes more, read when it opens. */
+const keptCap = agentLimits.startJobs
+/** How often a running bulk verb publishes its lines at most (a frame or so: the count and the lines still move as they go). */
+const bulkPublishMs = 50
+type GridTable = NonNullable<ReturnType<LiveGrid['getSnapshot']>['table']>
+
+/** The jobs of the selected (sorted) rows: each contiguous run read in windows, which the results worker caps (wire.worker.windowRows). */
+async function readJobs(table: GridTable, rows: readonly number[]): Promise<SelectedJob[]> {
+  const selected: SelectedJob[] = []
+  for (let at = 0; at < rows.length;) {
+    let end = at
+    while (end + 1 < rows.length && rows[end + 1] === rows[end] + 1) end++
+    const window = await table.handle.getWindow(rows[at], end - at + 1, { colStart: 0, colEnd: readColumns, display: false })
+    for (let row = 0; row < window.count; row++) {
+      const cell = (column: string) => window.text[row * readColumns + columnIndex[column]] ?? ''
+      if (cell('jobId')) selected.push({ id: cell('jobId').toLowerCase(), name: cell('name'), status: cell('status'), lastRun: cell('lastRun'), owner: cell('owner'), category: cell('category') })
+    }
+    // A clamped window leaves the rest of its run for the next read; an empty one (rows gone) skips the run.
+    at += window.count > 0 ? window.count : end - at + 1
+  }
+  return selected
+}
 
 /** A job selected in the grid, as its cells read: what a bulk verb sends (its name and the identity msdb listed) and shows. */
 export interface SelectedJob {
@@ -80,6 +100,8 @@ export interface JobActivityState {
   readonly selected: readonly SelectedJob[]
   /** The selection holds more jobs than most bulk verbs take (agentLimits.startJobs); only Change category (bulkCap) takes them all. */
   readonly overCap: boolean
+  /** How many rows are selected, to one over Change category's cap: kept here so the bar's count and Change category redraw as it changes. */
+  readonly selectionCount?: number
   readonly bulk?: BulkRun
   readonly form?: BulkForm
   /** The tiles' counts from the last list sample, in the probe's series order (null where none yet). */
@@ -106,6 +128,8 @@ export interface JobActivityServiceOptions extends CustomDocumentTargetOptions {
   /** A Start that went through: the status bar follows the job from here (AgentJobStatusService.watch). */
   readonly started?: (connectionId: string, job: SelectedJob, sentAt: number) => void
   readonly focus?: (id: string) => void
+  /** A Change category run that changed at least one job (or found it already there): its connection's listed categories are read again. */
+  readonly categoriesChanged?: (connectionId: string) => void
   readonly newId?: () => string
 }
 
@@ -396,10 +420,23 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   }
   grid(id: string): LiveGrid | undefined { return this.grids.get(id)?.grid }
   /** The selected jobs once the grid's selection has been read: a click just before (Enter, a double-click) is read first. */
-  async settledSelection(id: string): Promise<readonly SelectedJob[]> {
+  async settledSelection(id: string, verb?: BulkRunVerb): Promise<readonly SelectedJob[]> {
     const entry = this.grids.get(id)
     for (let reading = entry?.reading; entry && reading; reading = entry.reading === reading ? undefined : entry.reading) await reading.catch(() => {})
-    return this.get(id)?.selected ?? []
+    const state = this.get(id)
+    // Past the kept jobs a verb that takes more (Change category) reads the whole selection now, up to its cap.
+    if (!entry || !state?.overCap || bulkCap(verb) <= keptCap) return state?.selected ?? []
+    const { table, selection, activeKey } = entry.grid.getSnapshot()
+    if (!table || !selection || activeKey === undefined) return []
+    const read = entry.read
+    try {
+      const jobs = await readJobs(table, selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, bulkCap(verb)))
+      // A selection changed during the read is read again from the start; the jobs read for the old one are not acted on.
+      return entry.read === read ? jobs : this.settledSelection(id, verb)
+    } catch {
+      // The table went away (a new sample, the connection lost): nothing is acted on.
+      return []
+    }
   }
 
   /**
@@ -407,12 +444,12 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
    * from this, since the selected jobs themselves are read from the rows after a click (a right-click selects its row just
    * before its menu opens); a verb's run waits for them (`settledSelection`).
    */
-  selectedCount(id: string): number {
+  selectedCount(id: string, verb?: BulkRunVerb): number {
     const entry = this.grids.get(id)
     if (!entry) return this.get(id)?.selected.length ?? 0
     const { table, selection, activeKey } = entry.grid.getSnapshot()
     if (!table || !selection || activeKey === undefined) return 0
-    return selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, readCap + 1).length
+    return selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, bulkCap(verb) + 1).length
   }
 
   private selectionChanged(id: string): void {
@@ -423,27 +460,18 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     if (!table || !selection || snapshot.activeKey === undefined) {
       // A read still in flight is for a selection that is gone: it must not bring it back.
       entry.read++
-      if (this.get(id)?.selected.length) this.patch(id, { selected: [], overCap: false })
+      if (this.get(id)?.selected.length || this.get(id)?.selectionCount) this.patch(id, { selected: [], overCap: false, selectionCount: 0 })
       return
     }
-    const rows = selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, readCap + 1)
+    const selectionCount = selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, bulkCap('changeCategory') + 1).length
+    if (this.get(id)?.selectionCount !== selectionCount) this.patch(id, { selectionCount })
+    const rows = selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, keptCap + 1)
     const read = ++entry.read
     entry.reading = (async () => {
-      const selected: SelectedJob[] = []
-      // Contiguous runs of rows, each one window.
-      for (let at = 0; at < rows.length;) {
-        let end = at
-        while (end + 1 < rows.length && rows[end + 1] === rows[end] + 1) end++
-        const window = await table.handle.getWindow(rows[at], end - at + 1, { colStart: 0, colEnd: readColumns, display: false })
-        for (let row = 0; row < window.count; row++) {
-          const cell = (column: string) => window.text[row * readColumns + columnIndex[column]] ?? ''
-          if (cell('jobId')) selected.push({ id: cell('jobId').toLowerCase(), name: cell('name'), status: cell('status'), lastRun: cell('lastRun'), owner: cell('owner'), category: cell('category') })
-        }
-        at = end + 1
-      }
+      const selected = await readJobs(table, rows)
       if (this.grids.get(id) !== entry || entry.read !== read) return
-      const overCap = selected.length > agentLimits.startJobs
-      const kept = selected.slice(0, readCap)
+      const overCap = selected.length > keptCap
+      const kept = selected.slice(0, keptCap)
       const before = this.get(id)
       if (!before || (before.overCap === overCap && JSON.stringify(before.selected) === JSON.stringify(kept))) return
       this.patch(id, { selected: kept, overCap })
@@ -457,7 +485,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const state = this.get(id)
     if (!state || !this.live(id)) return 'Connect to the server first.'
     if (state.bulk?.running) return 'A bulk action is running in this monitor.'
-    return bulkUnavailable(this.selectedCount(id), verb)
+    return bulkUnavailable(this.selectedCount(id, verb), verb)
   }
   canBulk(id: string, verb?: BulkRunVerb): boolean { return this.bulkUnavailable(id, verb) === undefined }
 
@@ -485,21 +513,35 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   /** The jobs one after another, each sent by `send` (or decided by it without a request) as its own result line; Stop, closing the
    *  document or losing the connection sends no more. */
   private async runLines(id: string, verb: BulkRunVerb, connectionId: string, jobs: readonly SelectedJob[], send: (job: SelectedJob) => Promise<Pick<BulkLine, 'state' | 'message'>>): Promise<void> {
-    let lines: BulkLine[] = jobs.map(job => ({ id: job.id, name: job.name, state: 'waiting' }))
-    const publish = (running: boolean) => this.patch(id, { bulk: { verb, lines, running, stopping: running && !!this.get(id)?.bulk?.stopping } })
+    // Lines change in place and publish as a copy, at most every bulkPublishMs while running: a run of thousands of jobs (Change category)
+    // would otherwise copy and render every line twice per job. A line not changed keeps its object, so its row is not rendered again.
+    const lines: BulkLine[] = jobs.map(job => ({ id: job.id, name: job.name, state: 'waiting' }))
+    let published = -Infinity, trailing: ReturnType<typeof setTimeout> | undefined
+    const publish = (running: boolean, force = true) => {
+      const now = Date.now()
+      if (!force && now - published < bulkPublishMs) {
+        // One trailing publish, so a job still on its way after the wait shows as running.
+        trailing ??= setTimeout(() => { trailing = undefined; if (!this.disposed && this.get(id)?.bulk?.running) publish(true) }, bulkPublishMs - (now - published))
+        return
+      }
+      if (trailing !== undefined) { clearTimeout(trailing); trailing = undefined }
+      published = now
+      this.patch(id, { bulk: { verb, lines: [...lines], running, stopping: running && !!this.get(id)?.bulk?.stopping } })
+    }
     publish(true)
     for (let index = 0; index < jobs.length; index++) {
       const job = jobs[index]
       if (this.disposed || !this.get(id)) return
       if (this.get(id)?.bulk?.stopping || !this.live(id) || this.get(id)?.connectionId !== connectionId) {
-        lines = lines.map(line => line.state === 'waiting' ? { ...line, state: 'skipped', message: this.live(id) ? jobActivityText.skipped : jobActivityText.lost } : line)
+        const message = this.live(id) ? jobActivityText.skipped : jobActivityText.lost
+        for (let at = index; at < lines.length; at++) if (lines[at].state === 'waiting') lines[at] = { ...lines[at], state: 'skipped', message }
         break
       }
-      lines = lines.map((line, at) => at === index ? { ...line, state: 'running' } : line)
-      publish(true)
+      lines[index] = { ...lines[index], state: 'running' }
+      publish(true, false)
       let outcome: Pick<BulkLine, 'state' | 'message'>
       try { outcome = await send(job) } catch (failure) { outcome = bulkLine(verb, undefined, failure) }
-      lines = lines.map((line, at) => at === index ? { ...line, ...outcome } : line)
+      lines[index] = { ...lines[index], ...outcome }
     }
     if (!this.get(id)) return
     publish(false)
@@ -523,7 +565,8 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
    *  which job uses which). A form opened again replaces the last; a read for one replaced or closed is dropped. With `given` it opens for
    *  those jobs instead of the selection (the Agent overview's Change owner… names the jobs its check found, AG-15). */
   async openForm(id: string, verb: AgentBulkFormVerb, given?: readonly SelectedJob[]): Promise<string | undefined> {
-    if (!given) await this.settledSelection(id)
+    const selection = given ? undefined : await this.settledSelection(id, verb)
+    if (selection && !selection.length) return undefined
     const state = this.get(id)
     if (!state?.connectionId) return agentBulkText.formUnavailable
     // With `given` the caller is another document, which shows why no form opened (the monitor's own bar greys its buttons instead).
@@ -532,7 +575,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       if (refused) return refused
     } else if (!this.canBulk(id, verb)) return undefined
     const connectionId = state.connectionId
-    const key = this.newId(), jobs = [...given ?? state.selected]
+    const key = this.newId(), jobs = [...given ?? selection ?? state.selected]
     this.patch(id, { form: verb === 'changeOwner' ? { verb, key, jobs, state: 'loading', owner: '' } : verb === 'changeCategory' ? { verb, key, jobs, state: 'loading', category: '' } : { verb, key, jobs, state: 'loading', search: '' } })
     const requestId = this.newId()
     let failure: string | undefined, value: Awaited<ReturnType<VariaApi['describeObject']>> | undefined
@@ -617,9 +660,17 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     }
     if (form.verb === 'changeCategory') {
       const category = form.category
-      await this.runLines(id, form.verb, connectionId, form.jobs, job => run(categoryPlan(job, category), jobCategory => this.options.api.executeObjectAction({
-        action: 'changeJobCategory', connectionId, requestId: this.newId(), target: { kind: 'agentJob', name: job.name }, agentIdentity: { jobId: job.id }, jobCategory
-      }), jobCategoryText.done(category)))
+      let changed = false
+      await this.runLines(id, form.verb, connectionId, form.jobs, async job => {
+        const outcome = await run(categoryPlan(job, category), jobCategory => this.options.api.executeObjectAction({
+          action: 'changeJobCategory', connectionId, requestId: this.newId(), target: { kind: 'agentJob', name: job.name }, agentIdentity: { jobId: job.id }, jobCategory
+        }), jobCategoryText.done(category))
+        if (outcome.state === 'done' && outcome.message === jobCategoryText.done(category)) changed = true
+        return outcome
+      })
+      // Object Explorer's Jobs folder and Filter by category's counts show the categories as listed: a job changed here lists them again,
+      // even when the monitor closed during the run.
+      if (changed) this.options.categoriesChanged?.(connectionId)
       return
     }
     const record = form.model!.schedules.find(item => item.id === form.picked)!
