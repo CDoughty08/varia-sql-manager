@@ -288,7 +288,7 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
         }
         var runs = Group(rows, read.States, read.Label, windowed: now.Days is not null);
         var since = now.Days is { } days && read.ServerNow is { } clock ? clock.AddDays(-days) : (DateTime?)null;
-        var kept = runs.Where(run => Passes(run, now, since)).OrderByDescending(run => run.Started ?? DateTime.MinValue).ThenByDescending(run => run.Key).ToList();
+        var kept = runs.Where(run => Passes(run, now, since, names.GetValueOrDefault(run.Job))).OrderByDescending(run => run.Started ?? DateTime.MinValue).ThenByDescending(run => run.Key).ToList();
         var maxChars = (int)catalog.Limit("gridMessageChars");
         // Checked jobs read one by one may hold more runs than the table keeps: the newest stay and the table says it was cut.
         var cap = (int)catalog.Limit("historyRows");
@@ -351,13 +351,15 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
     }
 
     /// <summary>Whether a run passes the filters: started in the window (a run with no start stays), the outcome (Unknown and In progress
-    /// also match In progress or unknown, Agent XPs off), a message of any of its rows
-    /// containing the text (case-insensitive), a row of the step.</summary>
-    internal static bool Passes(AgentHistoryRun run, AgentHistoryLiveArgs args, DateTime? since) =>
+    /// also match In progress or unknown, Agent XPs off), the text (case-insensitive) in its job's name, a step name or a message of any
+    /// of its rows, a row of the step. The job name counts because typing a job's name is how people look for it.</summary>
+    internal static bool Passes(AgentHistoryRun run, AgentHistoryLiveArgs args, DateTime? since, string? jobName = null) =>
         (since is null || run.Started is null || run.Started >= since)
         && (args.Outcome is null || run.OutcomeId == args.Outcome || run.OutcomeId == "xpsOff" && args.Outcome is "unknown" or "inProgress")
-        && (args.Text is null || run.Rows.Any(row => row.Message?.Contains(args.Text, StringComparison.CurrentCultureIgnoreCase) == true))
+        && (args.Text is not { } text || Contains(jobName, text) || run.Rows.Any(row => row.Step > 0 && Contains(row.StepName, text) || Contains(row.Message, text)))
         && (args.Step is null || run.Rows.Any(row => row.Step == args.Step));
+
+    private static bool Contains(string? value, string text) => value?.Contains(text, StringComparison.CurrentCultureIgnoreCase) == true;
 
     private LiveRow RunRow(AgentHistoryRun run, Dictionary<Guid, string> names, int maxChars)
     {

@@ -33,7 +33,7 @@ const toneLabel = (tone: LiveTone): string | undefined => toneWords[tone]
 /** The details pane's heading: the step whose message shows (the run's first row with none selected). */
 const detailsHeading = (step: HistoryStep | undefined): string => !step ? 'Message' : step.stepId === '0' ? 'Job outcome' : `Step ${step.stepId}: ${step.name}`
 
-/** The message filter: sent when typing pauses, on Enter, or on leaving it; Escape puts back what was sent. */
+/** The text filter (the job's name, a step name or a message, and the error logs' messages): sent when typing pauses, on Enter, or on leaving it; Escape puts back what was sent. */
 function TextBox({ id, value, onCommit }: { readonly id: string; readonly value: string; readonly onCommit: (text: string) => void }) {
   const [draft, setDraft] = useState(value)
   const commit = useRef(onCommit)
@@ -51,8 +51,8 @@ function TextBox({ id, value, onCommit }: { readonly id: string; readonly value:
   const inputId = `lfv-${id}-text`
   return <span className="activity-filter-box">
     <Icon name="search" />
-    <label htmlFor={inputId} className="visually-hidden">Message contains</label>
-    <input id={inputId} type="search" spellCheck={false} placeholder="Message contains" value={draft} maxLength={agentLimits.searchChars} onChange={event => setDraft(event.target.value)} onKeyDown={keyDown}
+    <label htmlFor={inputId} className="visually-hidden">Job, step or message contains</label>
+    <input id={inputId} type="search" spellCheck={false} placeholder="Job, step or message" title="Keeps runs whose job name, a step name or a message contains this text; the Agent error logs match their messages" value={draft} maxLength={agentLimits.searchChars} onChange={event => setDraft(event.target.value)} onKeyDown={keyDown}
       onBlur={() => { if (draft !== value) onCommit(draft) }} />
   </span>
 }
@@ -389,7 +389,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
         <input type="number" aria-label="Step" min={0} max={historyMaxStep} placeholder="Step #" value={state.step ?? ''} className="property-input agent-mono lfv-step"
           onChange={event => { const value = event.target.value === '' ? undefined : Math.trunc(Number(event.target.value)); service.setStep(documentId, value !== undefined && value >= 0 && value <= historyMaxStep ? value : undefined) }} />
         <button type="button" className="activity-tool icon-only" disabled={filtersOn === 0} onClick={() => service.clearFilters(documentId)}
-          aria-label="Clear filters" title="Clear filters: the window, the outcome, the message text and the step"><Icon name="clear-all" /></button>
+          aria-label="Clear filters" title="Clear filters: the window, the outcome, the text and the step"><Icon name="clear-all" /></button>
       </div>
       {!(none && logs) && <div className="lfv-grid">
         {unavailable ? <EmptyState icon="history" title="The Log File Viewer is not available" detail={unavailable} />

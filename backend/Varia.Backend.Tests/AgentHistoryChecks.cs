@@ -242,9 +242,20 @@ internal static class AgentHistoryChecks
             && steps[2][8].Length == (int)AgentCatalog.Current.Limit("gridMessageChars") && steps[2][8].EndsWith('…') && steps[2][9] == "4",
             "an outcome filter and a selected run regroup the last read without SQL; the steps table lists the run's outcome row first, then its steps, messages cut to gridMessageChars: "
             + string.Join(", ", ran) + " | " + string.Join(" | ", steps.Select(row => string.Join(",", row))));
+        // Typing a job's name in the text filter keeps its runs: no message names the job, and a name's prefix that happens to occur in a
+        // message must not be the only way it matches (the run showed for "SSIS Server Ma", matching a step's message, then went at "Mai").
+        reader.Apply(new AgentHistoryLiveArgs(Text: "nightly"));
+        ran.Clear();
+        var named = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        reader.Apply(new AgentHistoryLiveArgs(Text: "STEP 2"));
+        var stepNamed = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(ran.Count == 0 && named.Tables[0].Rows.Select(row => row.Cells[1].Text + ":" + row.Cells[6].Text![^1..]).SequenceEqual(["Nightly:5", "Nightly:2"])
+            && stepNamed.Tables[0].Rows.Select(row => row.Cells[1].Text + ":" + row.Cells[6].Text![^1..]).SequenceEqual(["Nightly:5"]),
+            "the text filter keeps runs whose job name, a step name or a message contains it (case-insensitive), regrouping the last read without SQL: "
+            + string.Join(" | ", named.Tables[0].Rows.Select(row => string.Join(",", Texts(row)))));
         reader.Apply(new AgentHistoryLiveArgs([Nightly.ToString()], 7));
         ran.Clear();
-        var one = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        var one =await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
         check(ran.SequenceEqual(["jobActivity", "clock", "historySince"]) && one.Tables[0].Rows.All(row => row.Cells[1].Text == "Nightly") && one.Tables[2].Rows.Count == 2,
             "one checked job with a window reads only that job's history from the window's start (and the clock, for the window), and still lists every job: " + string.Join(", ", ran));
         reader.Apply(new AgentHistoryLiveArgs([Nightly.ToString(), Backup.ToString()]));
