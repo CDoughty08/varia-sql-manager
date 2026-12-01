@@ -756,9 +756,11 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
       }).catch(() => undefined).then(result => {
         if (this.disposed) return undefined
         const currentAttempted = this.hydrateAttempted.get(key)
+        const sameAttempted = currentAttempted === attempted
         if (!result?.ok) {
-          // A whole-request failure (network/backend/busy) must not permanently suppress hydration for these targets.
-          if (currentAttempted) for (const item of fresh) currentAttempted.delete(hydrateKey(item))
+          // A whole-request failure (network/backend/busy) must not permanently suppress hydration for these targets,
+          // unless a refresh already replaced the attempted set in the meantime.
+          if (sameAttempted) for (const item of fresh) currentAttempted.delete(hydrateKey(item))
           return undefined
         }
         let anyHydrated = false
@@ -767,8 +769,10 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
           const outcome = outcomes[idx]
           const freshKey = hydrateKey(item)
           if (!outcome || outcome.status === 'error' || outcome.status === 'throttled') {
-            currentAttempted?.delete(freshKey)
-            if (outcome) currentAttempted?.delete(hydrateKey(outcome))
+            if (sameAttempted) {
+              currentAttempted.delete(freshKey)
+              if (outcome) currentAttempted.delete(hydrateKey(outcome))
+            }
             return
           }
           const outcomeKey = hydrateKey(outcome)
@@ -863,6 +867,7 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
   }
 
   private keepJumpCache(key: string, request: LanguageLookupPath, answer: LanguageLookupAnswer, expectedEpoch?: number): void {
+    if (!this.caches.has(key)) return
     if (answer.state === 'building' || answer.state === 'loading') return
     if (expectedEpoch !== undefined && (this.cacheEpoch.get(key) ?? 0) !== expectedEpoch) return
     const prefix = request.prefix?.trim()
@@ -926,29 +931,45 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
     const epochBefore = this.cacheEpoch.get(key) ?? 0
     const requestId = wait ? crypto.randomUUID() : undefined
     let cancelled = false
+    let slotReleased = false
     let cancelSub: { dispose(): void } | undefined
     if (wait) this.waitingInFlight++
     else this.inFlight++
+    const releaseSlot = () => {
+      if (slotReleased) return
+      slotReleased = true
+      if (wait) this.waitingInFlight--
+      else this.inFlight--
+    }
     let jumpAnswer: LanguageLookupAnswer | undefined
     try {
-      if (wait && requestId && options?.token) {
-        const sendCancel = () => {
-          if (cancelled) return
-          cancelled = true
-          void this.api.languageCancel?.([requestId]).catch(() => {})
-        }
-        cancelSub = options.token.onCancellationRequested(sendCancel)
-        if (options.token.isCancellationRequested) {
-          sendCancel()
-          return undefined
-        }
-      }
-      const result = await this.api.languageLookup({
+      const call = this.api.languageLookup({
         connectionId,
         requests: sent,
         ...wait ? { wait: true, requestId } : {}
       })
-      if (this.disposed || cancelled || options?.token?.isCancellationRequested) return undefined
+      const result = wait && requestId && options?.token
+        ? await new Promise<Awaited<typeof call> | undefined>((resolve, reject) => {
+          const onCancel = () => {
+            if (cancelled) return
+            cancelled = true
+            releaseSlot()
+            void this.api.languageCancel?.([requestId]).catch(() => {})
+            resolve(undefined)
+          }
+          cancelSub = options.token!.onCancellationRequested(onCancel)
+          if (options.token!.isCancellationRequested) {
+            onCancel()
+            void call.catch(() => {})
+            return
+          }
+          void call.then(
+            value => { if (!cancelled) resolve(value) },
+            error => { if (!cancelled) reject(error) }
+          )
+        })
+        : await call
+      if (this.disposed || cancelled || options?.token?.isCancellationRequested || !result) return undefined
       this.failure(documentId, key, result.ok ? undefined : result.error, 'lookup')
       if (!result.ok) return undefined
       if (attachJump && pending && result.value.answers.length === sent.length) {
@@ -966,8 +987,7 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
       return undefined
     } finally {
       cancelSub?.dispose()
-      if (wait) this.waitingInFlight--
-      else this.inFlight--
+      releaseSlot()
       if (attachJump && pending) pending.resolve(jumpAnswer)
     }
   }
@@ -1009,6 +1029,7 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
       this.batchedJump.delete(key)
       this.ensured.delete(key)
     }
+    for (const key of [...this.jumpCaches.keys()]) if (!live.has(key)) this.jumpCaches.delete(key)
     for (const [id, op] of [...this.refreshOps.entries()]) {
       if (!this.isCurrentTarget(id, op.key)) {
         this.refreshOps.delete(id)

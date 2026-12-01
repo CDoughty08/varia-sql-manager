@@ -31,6 +31,14 @@ interface ColdMeta {
   readonly count: number
   readonly attachSequence: number
 }
+interface RecentAttach {
+  readonly arrival: number
+  readonly sequence: number
+  readonly databases: readonly string[]
+  readonly truncated: boolean
+}
+const maxRecentAttachConnections = 16
+const maxRecentAttachEvents = 32
 interface Entry {
   readonly id: string
   readonly model: Monaco.editor.ITextModel
@@ -53,6 +61,8 @@ interface Entry {
 /** One debounced analysis per model, bounded concurrency, and markers owned only by this workbench's queries. */
 export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Disposable {
   private readonly entries = new Map<string, Entry>()
+  private readonly recentAttaches = new Map<string, RecentAttach[]>()
+  private attachArrival = 0
   private readonly subscriptions: (() => void)[] = []
   private readonly queue: Entry[] = []
   private active = 0
@@ -97,39 +107,63 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
   }
   /** explorer.index.changed (`attached`): re-runs only tabs whose last pass reported one of the attached databases as cold
    *  (or any tab with a truncated cold list / truncated attach event), strictly after that pass's attach sequence, capped at once
-   *  per `(version, database, activation)` or `coldCount` when truncated. */
+   *  per `(version, database, activation)` or `coldCount` when truncated. Also buffered briefly so an attach arriving while
+   *  `language.diagnostics` is still in flight replays as soon as the reply records `entry.cold`. */
   indexAttached(connectionId: string, generation: number, sequence: number, databases: readonly string[], truncated: boolean): void {
     if (this.disposed) return
     const attachedLower = databases.map(name => name.toLowerCase())
+    this.recordAttach(connectionId, generation, sequence, attachedLower, truncated)
     for (const entry of this.entries.values()) {
-      const cold = entry.cold
-      if (!cold || cold.connectionId !== connectionId || cold.generation !== generation) continue
-      if (cold.version !== entry.model.getVersionId()) continue
-      if (sequence <= cold.attachSequence) continue
-      if (entry.attachRerunVersion !== cold.version || entry.attachRerunActivation !== entry.activation) {
-        entry.attachRerunVersion = cold.version
-        entry.attachRerunActivation = entry.activation
-        entry.attachRerunDatabases = new Set()
-        entry.attachRerunTruncatedCount = 0
+      if (this.applyAttach(entry, connectionId, generation, sequence, attachedLower, truncated)) {
+        this.invalidate(entry, false, true)
       }
-      const rerunDbs = entry.attachRerunDatabases!
-      let shouldRerun = false
-      if (cold.truncated || truncated) {
-        const cap = Math.max(1, cold.count)
-        if (rerunDbs.size + entry.attachRerunTruncatedCount < cap) {
-          entry.attachRerunTruncatedCount++
+    }
+  }
+  private recordAttach(connectionId: string, generation: number, sequence: number, databases: readonly string[], truncated: boolean): void {
+    const key = `${connectionId}:${generation}`
+    let list = this.recentAttaches.get(key)
+    if (list) {
+      this.recentAttaches.delete(key)
+    } else {
+      while (this.recentAttaches.size >= maxRecentAttachConnections) {
+        const oldest = this.recentAttaches.keys().next().value
+        if (oldest === undefined) break
+        this.recentAttaches.delete(oldest)
+      }
+      list = []
+    }
+    list.push({ arrival: ++this.attachArrival, sequence, databases, truncated })
+    if (list.length > maxRecentAttachEvents) list.splice(0, list.length - maxRecentAttachEvents)
+    this.recentAttaches.set(key, list)
+  }
+  private applyAttach(entry: Entry, connectionId: string, generation: number, sequence: number, attachedLower: readonly string[], truncated: boolean): boolean {
+    const cold = entry.cold
+    if (!cold || cold.connectionId !== connectionId || cold.generation !== generation) return false
+    if (cold.version !== entry.model.getVersionId()) return false
+    if (sequence <= cold.attachSequence) return false
+    if (entry.attachRerunVersion !== cold.version || entry.attachRerunActivation !== entry.activation) {
+      entry.attachRerunVersion = cold.version
+      entry.attachRerunActivation = entry.activation
+      entry.attachRerunDatabases = new Set()
+      entry.attachRerunTruncatedCount = 0
+    }
+    const rerunDbs = entry.attachRerunDatabases!
+    let shouldRerun = false
+    if (cold.truncated || truncated) {
+      const cap = Math.max(1, cold.count)
+      if (rerunDbs.size + entry.attachRerunTruncatedCount < cap) {
+        entry.attachRerunTruncatedCount++
+        shouldRerun = true
+      }
+    } else {
+      for (const db of attachedLower) {
+        if (cold.databases.has(db) && !rerunDbs.has(db)) {
+          rerunDbs.add(db)
           shouldRerun = true
         }
-      } else {
-        for (const db of attachedLower) {
-          if (cold.databases.has(db) && !rerunDbs.has(db)) {
-            rerunDbs.add(db)
-            shouldRerun = true
-          }
-        }
       }
-      if (shouldRerun) this.invalidate(entry, false, true)
     }
+    return shouldRerun
   }
   private reconcile(): void {
     if (this.disposed) return
@@ -180,6 +214,12 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
       else if (becameActive && entry.cold && entry.cold.version === model.getVersionId()) this.invalidate(entry, false, true)
     }
     for (const entry of this.entries.values()) if (!open.has(entry.id)) this.remove(entry)
+    if (this.recentAttaches.size > 0) {
+      const liveConnections = new Set(this.connections.getSnapshot().map(connection => `${connection.id}:${connection.generation}`))
+      for (const key of [...this.recentAttaches.keys()]) {
+        if (!liveConnections.has(key)) this.recentAttaches.delete(key)
+      }
+    }
   }
   private paused(entry: Entry): string | undefined {
     if (!this.settings.enabled()) return 'SQL error checking is disabled in Options.'
@@ -244,6 +284,9 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
         }
       }
       this.active++
+      const activeAtStart = entry.wasActive
+      const activationAtStart = entry.activation
+      const attachMarkAtStart = this.attachArrival
       const current = () => !this.disposed && !controller.signal.aborted && this.entries.get(entry.id) === entry &&
         !entry.model.isDisposed() && entry.revision === revision && entry.key === key && entry.model.getVersionId() === version
       entry.running = Promise.resolve().then(async () => {
@@ -275,9 +318,25 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
           } else {
             entry.cold = undefined
           }
+          let needsRerun = false
+          if (entry.cold) {
+            const becameActiveInFlight = entry.wasActive && (!activeAtStart || entry.activation !== activationAtStart)
+            const recent = this.recentAttaches.get(`${entry.cold.connectionId}:${entry.cold.generation}`)
+            let attachMatched = false
+            if (recent?.length) {
+              for (const ev of recent) {
+                if (ev.arrival <= attachMarkAtStart) continue
+                if (this.applyAttach(entry, entry.cold.connectionId, entry.cold.generation, ev.sequence, ev.databases, ev.truncated)) {
+                  attachMatched = true
+                }
+              }
+            }
+            needsRerun = becameActiveInFlight || attachMatched
+          }
           this.put(entry.id, { phase: 'ready', errors: markers.filter(value => value.severity === this.monaco.MarkerSeverity.Error).length,
             warnings: markers.filter(value => value.severity === this.monaco.MarkerSeverity.Warning).length,
             isIncomplete: result.isIncomplete || markers.length !== result.items.length })
+          if (needsRerun) this.invalidate(entry, false, true)
         } catch (error) {
           if (current()) this.put(entry.id, { phase: 'unavailable', errors: 0, warnings: 0,
             detail: error instanceof Error ? error.message : 'SQL analysis could not complete. Edit the query or refresh IntelliSense to try again.' })
@@ -326,6 +385,7 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
     this.indexStateBinding = undefined
     this.subscriptions.forEach(unsubscribe => unsubscribe())
     for (const entry of this.entries.values()) this.remove(entry)
+    this.recentAttaches.clear()
     this.queue.length = 0
     this.clearListeners()
   }

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { ApiResult, BackendState, ConnectionInfo, VariaApi } from '../src/shared/contracts'
-import { languageDefinitionSchema, languageHoverRequestSchema, languageLimits, type LanguageCompletions, type LanguageDefinition, type LanguageHover, type LanguageStatus } from '../src/shared/language-service'
+import { languageDefinitionSchema, languageHoverRequestSchema, languageLimits, languageRequestSchema, type LanguageCompletions, type LanguageDefinition, type LanguageHover, type LanguageStatus } from '../src/shared/language-service'
 import { limits as ipcLimits } from '../src/shared/ipc/wire/protocol'
 import { definitionScheme, pendingLimits, SqlLanguageService } from '../src/renderer/src/languages/SqlLanguageService'
 import type { IndexStateEntry } from '../src/renderer/src/languages/IndexCompletionService'
@@ -1194,7 +1194,7 @@ describe('SQL language features in Peek', () => {
     f.api.languageDefinition.mockResolvedValueOnce({ ok: true, value: found })
     expect(await f.service.definition(model, { lineNumber: 1, column: 48 } as Monaco.Position)).toEqual({ connectionId: peekConnection, definition: found })
     const request = f.api.languageDefinition.mock.calls[0]![0]
-    expect(languageHoverRequestSchema.safeParse(request).success).toBe(true)
+    expect(languageRequestSchema.safeParse(request).success).toBe(true)
     expect(request).toMatchObject({ documentId: peekModelContext(model)!.documentId, context: { connectionId: peekConnection, database: 'Sales' } })
     expect(bookkeeping(f.service).used.has(request.documentId)).toBe(false)
     // Two Peek requests in flight fill Peek's cap; query tabs keep theirs.
@@ -1848,5 +1848,83 @@ describe('SQL Server lazy schema preview drawer (resolveCompletionItem)', () => 
     await refreshWork
     await diagPending
     expect(f.api.languageDiagnostics.mock.calls.at(-1)![0]).toMatchObject({ documentId: tab1.id, active: false })
+  })
+
+  it('T-3c R1 #3/#5: cancelled SQL preview drawers free waiting slots immediately and hover cancel during waitForIndexStateStep does not cancel already-settled requestId', async () => {
+    const f = await fixture()
+    f.addConnection('sql-1')
+    const tab = f.documents.create('r1-sql.sql', 'SELECT * FROM dbo.Orders', 'SalesDB', 'sql-1')
+    f.documents.activate(tab.id)
+
+    // 1. R1 #3: Rapidly cancelling 2 stalled SQL preview drawers frees waitingLookupInFlight immediately so item 3 resolves without hitting the 2-slot cap.
+    f.api.languageComplete.mockResolvedValueOnce({
+      ok: true,
+      value: {
+        isIncomplete: false,
+        items: [
+          { label: '[Orders]', kind: 7, detail: 'dbo · Table' },
+          { label: '[Customers]', kind: 7, detail: 'dbo · Table' },
+          { label: '[Products]', kind: 7, detail: 'dbo · Table' }
+        ]
+      }
+    })
+    const comp = await f.complete(tab.id)
+    const [oItem, cItem, pItem] = comp.suggestions
+    const d1 = deferred<Awaited<ReturnType<VariaApi['languageLookup']>>>()
+    const d2 = deferred<Awaited<ReturnType<VariaApi['languageLookup']>>>()
+    f.api.languageLookup
+      .mockReturnValueOnce(d1.promise)
+      .mockReturnValueOnce(d2.promise)
+      .mockResolvedValueOnce({
+        ok: true,
+        value: {
+          index: 'ready',
+          answers: [{ state: 'ready', path: ['SalesDB', 'dbo', 'Products'], object: { name: 'Products', kind: 'table', detailed: true }, items: [{ name: 'ProductId', kind: 'column', type: 'int' }], truncated: false }]
+        }
+      })
+    const c1 = cancellationSource(), c2 = cancellationSource(), preCancel = cancellationSource()
+    preCancel.cancel()
+    expect(await f.completion.resolveCompletionItem!(oItem, preCancel.token)).toBe(oItem)
+    expect(f.api.languageCancel).not.toHaveBeenCalled()
+
+    const r1 = f.completion.resolveCompletionItem!(oItem, c1.token)
+    const r2 = f.completion.resolveCompletionItem!(cItem, c2.token)
+    await landed(() => expect(f.api.languageLookup).toHaveBeenCalledTimes(2))
+    c1.cancel()
+    c2.cancel()
+    expect(await r1).toBe(oItem)
+    expect(await r2).toBe(cItem)
+    expect(f.api.languageCancel).toHaveBeenCalledTimes(2)
+    // Item 3 resolves immediately while d1/d2 are still pending!
+    const r3 = (await f.completion.resolveCompletionItem!(pItem, token()))!
+    expect((r3.documentation as Monaco.IMarkdownString).value).toContain('ProductId')
+    d1.resolve({ ok: true, value: { index: 'ready', answers: [] } })
+    d2.resolve({ ok: true, value: { index: 'ready', answers: [] } })
+
+    // 2. R1 #5: Hover cancelled during waitForIndexStateStep (after first hover already resolved null) must NOT send languageCancel for the already-completed requestId!
+    type Snap = { readonly indexes: Readonly<Record<string, IndexStateEntry | undefined>> }
+    const backing = new SnapshotStore<Snap>({ indexes: { 'sql-1': { requestId: 'build-1' } } })
+    const stepWaiters: (() => void)[] = []
+    let subs = 0
+    f.service.bindIndexState({
+      getSnapshot: () => backing.getSnapshot(),
+      subscribe: (listener: () => void) => {
+        subs++
+        const unsub = backing.subscribe(listener)
+        for (const w of stepWaiters.splice(0)) w()
+        return () => { subs--; unsub() }
+      }
+    })
+    f.api.languageCancel.mockClear()
+    f.api.languageHover.mockResolvedValueOnce({ ok: true, value: null })
+    const stepCancel = cancellationSource()
+    const stepHover = f.getHover(tab.id, position, stepCancel.token)
+    await new Promise<void>(resolve => {
+      if (subs >= 2) resolve()
+      else stepWaiters.push(resolve)
+    })
+    stepCancel.cancel()
+    expect(await stepHover).toBeNull()
+    expect(f.api.languageCancel).not.toHaveBeenCalled()
   })
 })

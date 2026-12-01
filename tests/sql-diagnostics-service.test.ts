@@ -510,4 +510,47 @@ describe('versioned SQL diagnostics markers', () => {
     await f.tick()
     expect(f.language.diagnostics).toHaveBeenCalledTimes(7)
   })
+
+  it('T-3c R1 #2: replays attach events that arrive while diagnostics is in flight and re-runs when an inactive tab activates mid-pass', async () => {
+    const f = fixture()
+    f.addConnection('conn-1')
+    const tabA = f.documents.create('inflight-attach.sql', 'SELECT Missing FROM DbA.dbo.T', 'DbA', 'conn-1')
+    const tabB = f.documents.create('inactive-activate.sql', 'SELECT Missing FROM DbB.dbo.T', 'DbB', 'conn-1')
+    f.documents.activate(tabA.id)
+
+    // (a) Attach event for DbA arrives BEFORE tabA's diagnostics() promise resolves!
+    const diagA = deferred<{ version: number; items: (typeof error)[]; isIncomplete: boolean; coldDatabases?: string[]; coldCount?: number; attachSequence?: number }>()
+    const diagB = deferred<{ version: number; items: (typeof error)[]; isIncomplete: boolean; coldDatabases?: string[]; coldCount?: number; attachSequence?: number }>()
+    let aCalls = 0
+    let bCalls = 0
+    f.language.diagnostics.mockImplementation(async model => {
+      if (model === f.model(tabA.id).asModel()) {
+        aCalls++
+        if (aCalls === 1) return diagA.promise
+        return { version: model.getVersionId(), items: [error], isIncomplete: false, attachSequence: 11 }
+      }
+      bCalls++
+      if (bCalls === 1) return diagB.promise
+      return { version: model.getVersionId(), items: [error], isIncomplete: false, attachSequence: 11 }
+    })
+
+    // Fire debounce so both tabA (active) and tabB (inactive) enter diagnostics() in flight.
+    await vi.advanceTimersByTimeAsync(sqlDiagnosticDebounceMs + 10)
+    expect(aCalls).toBe(1)
+    expect(bCalls).toBe(1)
+
+    // Attach event seq=11 for DbA arrives WHILE tabA's pass (attachSequence=10) is still in flight!
+    f.service.indexAttached('conn-1', 1, 11, ['DbA'], false)
+    // User switches to tabB WHILE tabB's inactive pass is still in flight!
+    f.documents.activate(tabB.id)
+
+    // Now both in-flight passes resolve reporting cold databases.
+    diagA.resolve({ version: f.model(tabA.id).getVersionId(), items: [], isIncomplete: true, coldDatabases: ['DbA'], coldCount: 1, attachSequence: 10 })
+    diagB.resolve({ version: f.model(tabB.id).getVersionId(), items: [], isIncomplete: true, coldDatabases: ['DbB'], coldCount: 1, attachSequence: 10 })
+    await f.tick()
+
+    // Both tabA (replayed attach event) and tabB (activated mid-pass) automatically re-ran!
+    expect(aCalls).toBe(2)
+    expect(bCalls).toBe(2)
+  })
 })

@@ -1646,5 +1646,52 @@ describe('language.lookup contract', () => {
     const sqlBareLoading = sqlLoadingMarkdown(['SalesDB', 'dbo', 'Orders'], 'table')
     expect(sqlBareLoading).toContain('**dbo\\.Orders** · Table')
     expect(sqlBareLoading).toContain('still loading SalesDB')
+
+    // R1 #1: mixed-case BigQuery table queried in lowercase (sales.orders -> canonical Sales.Orders) still reports loading on alias hover.
+    const mixedCaseLoading: IndexLookup = async requests => requests.map(r => {
+      if (r.path.length === 3 && r.path[1].toLowerCase() === 'sales' && r.path[2].toLowerCase() === 'orders') {
+        return {
+          state: 'loading',
+          path: ['varia-alpha', 'Sales', 'Orders'],
+          object: { name: 'Orders', kind: 'bqTable', detailed: false },
+          items: [],
+          truncated: false
+        }
+      }
+      return { state: 'ready', path: [...r.path], items: [], truncated: false }
+    })
+    const { text: aliasText, offset: aliasOff } = at('SELECT |o.id FROM sales.orders o')
+    const aliasHover = await hoverFromIndex(readGoogleSqlHover(aliasText, aliasOff)!, dialect, mixedCaseLoading)
+    expect(aliasHover?.markdown).toContain('still loading this dataset')
+
+    // R1 #4: hot table joined with loading table: missing column on hot table returns undefined (NOT loading), while loading table column & bare unknown column report loading.
+    const mixedHotAndCold: IndexLookup = async requests => requests.map(r => {
+      const k = r.path.join('.').toLowerCase()
+      if (k === 'varia-alpha.hot_ds.orders') {
+        return {
+          state: 'ready',
+          path: ['varia-alpha', 'hot_ds', 'orders'],
+          object: { name: 'orders', kind: 'bqTable', detailed: true },
+          items: [{ name: 'id', kind: 'bqColumn', type: 'INT64' }],
+          truncated: false
+        }
+      }
+      if (k === 'varia-alpha.cold_ds.items') {
+        return {
+          state: 'loading',
+          path: ['varia-alpha', 'cold_ds', 'items'],
+          object: { name: 'items', kind: 'bqTable', detailed: false },
+          items: [],
+          truncated: false
+        }
+      }
+      return { state: 'ready', path: [...r.path], items: [], truncated: false }
+    })
+    const hotMissing = at('SELECT h.miss|ing, c.sku FROM hot_ds.orders h JOIN cold_ds.items c ON h.id = c.order_id')
+    expect(await hoverFromIndex(readGoogleSqlHover(hotMissing.text, hotMissing.offset)!, dialect, mixedHotAndCold)).toBeUndefined()
+    const coldCol = at('SELECT h.id, c.sk|u FROM hot_ds.orders h JOIN cold_ds.items c ON h.id = c.order_id')
+    expect((await hoverFromIndex(readGoogleSqlHover(coldCol.text, coldCol.offset)!, dialect, mixedHotAndCold))?.markdown).toContain('still loading this dataset')
+    const bareUnknown = at('SELECT unk|nown_col FROM hot_ds.orders h JOIN cold_ds.items c ON h.id = c.order_id')
+    expect((await hoverFromIndex(readGoogleSqlHover(bareUnknown.text, bareUnknown.offset)!, dialect, mixedHotAndCold))?.markdown).toContain('still loading this dataset')
   })
 })

@@ -72,20 +72,31 @@ internal sealed partial class ObjectSearchService
         public bool Covers(string unitKey, IndexLedgerTier needed) =>
             Targets.TryGetValue(unitKey, out var loading) && (loading & needed) == needed;
 
+        public bool HasWaiters { get { lock (Gate) return Waiters > 0; } }
+        public IndexAdmissionPriority CurrentPriority => HasWaiters ? IndexAdmissionPriority.Interactive : IndexAdmissionPriority.Background;
+
         public void AttachTicket(IndexAdmissionTicket newTicket)
         {
             bool demote;
+            bool promote;
             lock (Gate)
             {
                 ticket = newTicket;
                 demote = Waiters == 0;
+                promote = Waiters > 0;
             }
             if (demote) newTicket.DemoteToBackground();
+            else if (promote) newTicket.PromoteToInteractive();
         }
 
         public void AddWaiter()
         {
-            lock (Gate) Waiters++;
+            IndexAdmissionTicket? toPromote = null;
+            lock (Gate)
+            {
+                if (++Waiters == 1) toPromote = ticket;
+            }
+            toPromote?.PromoteToInteractive();
         }
 
         public void RemoveWaiter(bool isInitiator)
@@ -208,7 +219,7 @@ internal sealed partial class ObjectSearchService
             started = new InFlightColdLoad(loadable, initialWaiters: 0);
             state.ActiveColdLoad = started;
         }
-        _ = RunColdLoadBatchAsync(connectionId, state, started, lookupReserveBytes: 0, keepFree: 0, IndexAdmissionPriority.Background, loadToken);
+        _ = RunColdLoadBatchAsync(connectionId, state, started, lookupReserveBytes: 0, keepFree: 0, loadToken);
     }
 
     /// <summary>
@@ -288,7 +299,7 @@ internal sealed partial class ObjectSearchService
                 }
             }
             if (started is not null)
-                _ = RunColdLoadBatchAsync(connectionId, state, started, lookupReserveBytes: 0, keepFree: 0, IndexAdmissionPriority.Background, loadToken);
+                _ = RunColdLoadBatchAsync(connectionId, state, started, lookupReserveBytes: 0, keepFree: 0, loadToken);
             foreach (var unitKey in loadable.Keys) loadingUnits.Add(unitKey);
             return new(null, loadingUnits, outcomes, TimedOut: false, Capped: capped);
         }
@@ -341,7 +352,7 @@ internal sealed partial class ObjectSearchService
 
             if (isInitiator && loadToWait is not null)
             {
-                _ = RunColdLoadBatchAsync(connectionId, state, loadToWait, lookupReserveBytes, keepFree: 0, IndexAdmissionPriority.Interactive, batchToken);
+                _ = RunColdLoadBatchAsync(connectionId, state, loadToWait, lookupReserveBytes, lookupKeepFree, batchToken);
             }
 
             foreach (var unitKey in uncovered) loadingUnits.Add(unitKey);
@@ -361,12 +372,9 @@ internal sealed partial class ObjectSearchService
             }
             catch (OperationCanceledException) when (!token.IsCancellationRequested)
             {
-                // Wait budget expired: answer loading (never partial) for any unit still cold; load continues demoted.
-                foreach (var (u, t) in loadable)
-                {
-                    if (state.Index.Get(u) is { } unit && ColdTiers(unit, t) != IndexLedgerTier.None)
-                        loadingUnits.Add(u);
-                }
+                // Wait budget expired: mark every loadable unit as loading (EditorLookup.IsLoading re-checks coldness on the fresh snapshot)
+                // so a unit that attached and re-evicted in the gap never slips through as partial; load continues demoted.
+                foreach (var unitKey in loadable.Keys) loadingUnits.Add(unitKey);
                 return new(null, loadingUnits, outcomes, TimedOut: true, Capped: connectionCapped);
             }
 
@@ -397,17 +405,19 @@ internal sealed partial class ObjectSearchService
         InFlightColdLoad load,
         long lookupReserveBytes,
         long keepFree,
-        IndexAdmissionPriority priority,
         CancellationToken loadToken)
     {
         var outcomes = new Dictionary<string, PartLoadOutcome>(StringComparer.Ordinal);
         IndexReservation? batchReservation = null;
         try
         {
-            // 1. Estimate total cold bytes across all store-backed units in the batch (outside any gate).
+            // 1. Estimate total cold bytes across all store-backed units in the batch (outside any gate),
+            //    and partition store-backed units from deleted-cold-part fallback units so batchReservation is NEVER
+            //    held while any unit enters admission/AdoptNewerGenerationAsync/TryReadDeletedColdPartAsync.
             long coldEstimate = 0;
             var adoptingUnits = new List<DatabaseIndex>();
-            var storeUnits = new HashSet<string>(StringComparer.Ordinal);
+            var storeUnits = new List<(string UnitKey, IndexLedgerTier Tiers)>();
+            var fallbackUnits = new List<(string UnitKey, IndexLedgerTier Tiers)>();
             var storeGivenUp = StoreGivenUpForChecks?.Invoke() ?? Store.Db.Terminal;
             var epochBefore = Store.CurrentEpoch;
 
@@ -426,69 +436,105 @@ internal sealed partial class ObjectSearchService
                 var tiers = requestedTiers;
                 if (tiers != IndexLedgerTier.Listing && !unit.IsHot(IndexLedgerTier.Names)) tiers |= IndexLedgerTier.Names;
                 if ((unit.HotTiers & tiers) == tiers) { ledger.Touch(unit, tiers); outcomes[unitKey] = PartLoadOutcome.Attached; continue; }
-                if (unit.DiskCopy == IndexDiskCopy.Gone || storeGivenUp) continue; // handled by deleted-cold-part path in LoadPartAsync
+                if (unit.DiskCopy == IndexDiskCopy.Gone || storeGivenUp) { fallbackUnits.Add((unitKey, requestedTiers)); continue; }
                 if (sink is null || !Store.Saves || epochBefore <= 0) { outcomes[unitKey] = PartLoadOutcome.Partial; continue; }
                 var kind = unit.Dataset is not null ? IndexUnitKind.Dataset : IndexUnitKind.Database;
                 var saved = Store.Find(sink.Scope, kind, unit.Database, unit.Dataset, IndexDbPool.Interactive);
-                if (saved is null) continue; // LoadPartAsync will mark Gone / run deleted-cold-part rule
+                if (saved is null) { fallbackUnits.Add((unitKey, requestedTiers)); continue; }
                 var adoptingNewer = unit.Generation >= 0 && saved.Generation != unit.Generation;
                 if (adoptingNewer) adoptingUnits.Add(unit);
                 var needChildren = adoptingNewer ? saved.Summary.Children : ((tiers | unit.HotTiers) & IndexLedgerTier.Children) != 0;
                 coldEstimate += EstimateLoadBytes(saved, unit.Stub, tiers | (needChildren ? IndexLedgerTier.Children : IndexLedgerTier.None), adoptingNewer);
-                storeUnits.Add(unitKey);
+                storeUnits.Add((unitKey, requestedTiers));
             }
 
-            // 2. Reserve coldEstimate + lookupReserveBytes in ONE admission queue entry before any lease or load!
-            var totalReserve = coldEstimate + Math.Max(0, lookupReserveBytes);
+            // 2. Reserve coldEstimate + lookupReserveBytes in ONE admission queue entry when storeUnits exist
+            //    (only reserving lookupReserveBytes here when no fallbackUnits will enter admission afterward).
+            var reserveLookupWithBatch = storeUnits.Count > 0 && fallbackUnits.Count == 0 && lookupReserveBytes > 0;
+            var totalReserve = coldEstimate + (reserveLookupWithBatch ? lookupReserveBytes : 0);
             var admissionFailed = false;
-            if (totalReserve > 0 && storeUnits.Count > 0)
+            if (storeUnits.Count > 0 && totalReserve > 0)
             {
-                var ticket = admission.Enqueue(totalReserve, keepFree, priority, PartLoadReserveTimeout, loadToken);
+                var ticket = admission.Enqueue(totalReserve, keepFree, load.CurrentPriority, PartLoadReserveTimeout, loadToken);
                 load.AttachTicket(ticket);
                 batchReservation = await ticket.Task.ConfigureAwait(false);
                 if (batchReservation is null)
                 {
                     admissionFailed = true;
                     foreach (var unit in adoptingUnits) state.Index.Evict(unit, IndexLedgerTier.Names);
-                    foreach (var unitKey in storeUnits) outcomes[unitKey] = PartLoadOutcome.Partial;
+                    foreach (var (unitKey, _) in storeUnits) outcomes[unitKey] = PartLoadOutcome.Partial;
                 }
             }
-            else if (lookupReserveBytes > 0)
+
+            // 3. Load store-backed units using the shared pre-acquired reservation; any unit that hits missing/corrupt/newer-gen
+            //    defers its fallback instead of re-entering admission while batchReservation is held.
+            var deferredFallbacks = new List<(string UnitKey, IndexLedgerTier Tiers)>();
+            if (!admissionFailed)
             {
-                var ticket = admission.Enqueue(lookupReserveBytes, keepFree, priority, PartLoadReserveTimeout, loadToken);
-                load.AttachTicket(ticket);
-                batchReservation = await ticket.Task.ConfigureAwait(false);
+                foreach (var (unitKey, tiers) in storeUnits)
+                {
+                    if (outcomes.ContainsKey(unitKey)) continue;
+                    loadToken.ThrowIfCancellationRequested();
+                    var needsFallback = false;
+                    var outcome = await LoadPartAsync(
+                        connectionId,
+                        unitKey,
+                        tiers,
+                        IndexDbPool.Interactive,
+                        load.CurrentPriority,
+                        PartLoadReserveTimeout,
+                        loadToken,
+                        preReserved: batchReservation,
+                        keepFreeOverride: keepFree,
+                        onTicket: load.AttachTicket,
+                        onDeferredFallback: () => needsFallback = true).ConfigureAwait(false);
+                    if (needsFallback) deferredFallbacks.Add((unitKey, tiers));
+                    else outcomes[unitKey] = outcome;
+                }
             }
 
-            // 3. Load each unit using the shared pre-acquired reservation (no nested admission waits).
-            foreach (var (unitKey, tiers) in load.Targets)
+            // 4. Transfer lookupReserveBytes (if no fallbacks remain) and dispose batchReservation BEFORE any fallback enters admission!
+            var lookupReservedTransferred = false;
+            if (batchReservation is not null)
+            {
+                if (reserveLookupWithBatch && fallbackUnits.Count == 0 && deferredFallbacks.Count == 0)
+                {
+                    var keep = batchReservation.TryConsumeUpTo(lookupReserveBytes);
+                    if (keep > 0)
+                    {
+                        load.SetLookupReservation(new IndexReservation(budget, keep));
+                        lookupReservedTransferred = true;
+                    }
+                }
+                batchReservation.Dispose();
+                batchReservation = null;
+            }
+
+            // 5. Run any deleted-cold-part / newer-generation-adoption fallbacks with ZERO batchReservation held.
+            foreach (var (unitKey, tiers) in fallbackUnits.Concat(deferredFallbacks))
             {
                 if (outcomes.ContainsKey(unitKey)) continue;
                 loadToken.ThrowIfCancellationRequested();
-                if (admissionFailed && storeUnits.Contains(unitKey))
-                {
-                    outcomes[unitKey] = PartLoadOutcome.Partial;
-                    continue;
-                }
                 outcomes[unitKey] = await LoadPartAsync(
                     connectionId,
                     unitKey,
                     tiers,
                     IndexDbPool.Interactive,
-                    priority,
+                    load.CurrentPriority,
                     PartLoadReserveTimeout,
                     loadToken,
-                    preReserved: storeUnits.Contains(unitKey) ? batchReservation : null,
+                    preReserved: null,
                     keepFreeOverride: keepFree,
                     onTicket: load.AttachTicket).ConfigureAwait(false);
             }
 
-            // 4. Transfer up to lookupReserveBytes of the remaining reservation to the initiating caller (disposing the excess now).
-            if (batchReservation is not null && lookupReserveBytes > 0)
+            // 6. If lookupReserveBytes wasn't transferred in step 4 (e.g. fallback path ran), reserve it now outside any load.
+            if (!lookupReservedTransferred && lookupReserveBytes > 0 && load.HasWaiters)
             {
-                var keep = batchReservation.TryConsumeUpTo(lookupReserveBytes);
-                if (keep > 0)
-                    load.SetLookupReservation(new IndexReservation(budget, keep));
+                var ticket = admission.Enqueue(lookupReserveBytes, keepFree, load.CurrentPriority, PartLoadReserveTimeout, loadToken);
+                load.AttachTicket(ticket);
+                var lookupRes = await ticket.Task.ConfigureAwait(false);
+                load.SetLookupReservation(lookupRes);
             }
         }
         catch (OperationCanceledException)

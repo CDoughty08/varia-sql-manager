@@ -460,6 +460,18 @@ internal sealed class IndexLookup
         return table;
     }
 
+    /// <summary>Returns the held <see cref="DatabaseIndex"/> for <paramref name="name"/> (resolving case-insensitively)
+    /// without leasing tiers or marking the database used.</summary>
+    internal DatabaseIndex? TryGetHeld(string name) =>
+        held.TryGetValue(Resolve(name), out var read) ? read : null;
+
+    /// <summary>Records recency and store-usage for a database that contributed a cross-database jump hit.</summary>
+    internal void MarkJumpHitUsed(DatabaseIndex read)
+    {
+        Touch(read, IndexLedgerTier.Names);
+        MarkUsed(read);
+    }
+
     /// <summary>Takes a short-lived lease on <paramref name="read"/>'s Names tier for cross-database fuzzy jump (caller disposes
     /// immediately so unmatched databases are never pinned for the whole completion). Returns null if Names is cold.</summary>
     internal IndexTierLease? TryLeaseHotNames(DatabaseIndex read)

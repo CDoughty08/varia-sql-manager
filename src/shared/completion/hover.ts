@@ -410,11 +410,11 @@ export async function hoverFromIndex(read: HoverRead, dialect: CompletionDialect
             field.columns.object,
             field.columns.columns,
             field.columns.truncated,
-            { tier: proj?.tier, namesOnly: proj?.namesOnly === true || proj?.detail === 'names', loading: resolver.isLoading(field.columns.path) }
+            { tier: proj?.tier, namesOnly: proj?.namesOnly === true || proj?.detail === 'names', loading: field.columns.loading === true }
           )
         }
       }
-      if (field.source.kind === 'object' && field.columns.path && resolver.isLoading(field.columns.path)) {
+      if (field.source.kind === 'object' && field.columns.path && field.columns.loading) {
         return { span, markdown: loadingObjectMarkdown(dialect, field.columns.path) }
       }
       const allTop = childrenOf(field.columns.columns, [])
@@ -427,6 +427,11 @@ export async function hoverFromIndex(read: HoverRead, dialect: CompletionDialect
     }
     const column = columnAt(field.columns.columns, field.path)
     if (column) return { span, markdown: columnMarkdown(column, owner) }
+    if (field.source.kind === 'object') {
+      return field.columns.loading
+        ? { span, markdown: `**${escapeMarkdown(upTo.join('.'))}**\n\nThe Search Objects index is still loading this dataset. Try again in a moment.` }
+        : undefined
+    }
     if (resolver.loading) {
       return { span, markdown: `**${escapeMarkdown(upTo.join('.'))}**\n\nThe Search Objects index is still loading this dataset. Try again in a moment.` }
     }

@@ -73,6 +73,7 @@ internal static class TsqlDiagnosticService
         if (allTokens.Count > MaxScriptTokens)
             return new(request.Version, [], true, AttachSequence: attachSequence);
 
+        using var leaseScope = lookup?.LeaseScope();
         var batches = SplitBatches(allTokens, text.Length);
         var state = new ScriptState(defaultDatabase, lookup);
 
@@ -643,7 +644,7 @@ internal static class TsqlDiagnosticService
             if (db.Held is null || db.State is not (LookupState.Ready or LookupState.Partial)) return false;
             if (db.NamesCold)
             {
-                state.RecordCold(db.Database, IndexLedgerTier.Names);
+                state.RecordCold(db.Database, IndexLedgerTier.Names | (db.ChildrenCold ? IndexLedgerTier.Children : IndexLedgerTier.None));
                 collector.MarkIncomplete();
                 return false;
             }
@@ -659,6 +660,16 @@ internal static class TsqlDiagnosticService
                 state.RecordCold(db.Database, IndexLedgerTier.Children);
                 collector.MarkIncomplete();
                 return false;
+            }
+            if (db.Held is { } read && !read.ChildrenLeftOut)
+            {
+                var leased = lookup!.LeaseDatabase(db.Database, IndexLedgerTier.Names | IndexLedgerTier.Children);
+                if (leased is null || (read.Tiered && (leased.Hot & IndexLedgerTier.Children) == 0) || leased.Table.ChildrenCold)
+                {
+                    state.RecordCold(db.Database, IndexLedgerTier.Children);
+                    collector.MarkIncomplete();
+                    return false;
+                }
             }
             if (db.Gaps.HasFlag(LookupGaps.ChildrenLeftOut)) return false;
             return true;
@@ -1922,8 +1933,8 @@ internal static class TsqlDiagnosticService
                     && answer.Value.Count(m => m.Kind is "table" or "view") > 1;
                 var checkCols = !altered
                     && !ambiguousNonDbo
-                    && CanCheckColumns(db, chosen.Schema)
-                    && chosen.Kind is "table" or "view";
+                    && chosen.Kind is "table" or "view"
+                    && CanCheckColumns(db, chosen.Schema);
                 var cols = new HashSet<string>(dbComp);
                 if (checkCols)
                 {

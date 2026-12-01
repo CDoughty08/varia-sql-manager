@@ -548,7 +548,7 @@ internal static class TsqlCompletionService
             incomplete = true;
     }
 
-    private readonly record struct JumpCandidate(string Database, string Schema, string Name, string Kind, int Rank);
+    private readonly record struct JumpCandidate(string Database, string Schema, string Name, string Kind, int Rank, DatabaseIndex Read);
 
     private static void EmitCrossDatabaseJump(
         IndexLookup lookup,
@@ -560,19 +560,19 @@ internal static class TsqlCompletionService
         ref bool incomplete,
         CancellationToken cancellationToken)
     {
-        var otherDbs = new List<LookupDatabase>();
+        var otherDbs = new List<DatabaseIndex>();
         foreach (var dbName in allDatabases)
         {
             if (activeDb is not null && string.Equals(dbName, activeDb, StringComparison.OrdinalIgnoreCase)) continue;
-            var db = lookup.Database(dbName);
-            if (db.Held is null) continue;
-            // Cross-database fuzzy FROM jump searches only databases with hot Names (no load or wait), marking incomplete when skipping any.
-            if (db.NamesCold)
+            var read = lookup.TryGetHeld(dbName);
+            if (read is null) continue;
+            // Cross-database fuzzy FROM jump searches only databases with hot Names (no load or wait, and never pins or marks unmatched/cold DBs used).
+            if (!read.IsHot(IndexLedgerTier.Names))
             {
                 incomplete = true;
                 continue;
             }
-            otherDbs.Add(db);
+            otherDbs.Add(read);
         }
         if (otherDbs.Count == 0) return;
 
@@ -590,9 +590,9 @@ internal static class TsqlCompletionService
             return StringComparer.OrdinalIgnoreCase.Compare(a.Database, b.Database);
         }
 
-        foreach (var db in otherDbs)
+        foreach (var read in otherDbs)
         {
-            using var lease = lookup.TryLeaseHotNames(db.Held!);
+            using var lease = lookup.TryLeaseHotNames(read);
             if (lease is null)
             {
                 incomplete = true;
@@ -614,7 +614,7 @@ internal static class TsqlCompletionService
                 var rank = MatchRank(name, name, prefix);
                 if (rank > 3) continue;
 
-                var candidate = new JumpCandidate(db.Database, schema, name, kind, rank);
+                var candidate = new JumpCandidate(read.Database, schema, name, kind, rank, read);
                 if (topK.Count < MaxJumpHits)
                 {
                     topK.Add(candidate);
@@ -633,6 +633,7 @@ internal static class TsqlCompletionService
         if (topK.Count > 1 && topK.Count < MaxJumpHits) topK.Sort(CompareHit);
         foreach (var hit in topK)
         {
+            lookup.MarkJumpHitUsed(hit.Read);
             EmitCatalogObjectParts(
                 hit.Database,
                 hit.Schema,

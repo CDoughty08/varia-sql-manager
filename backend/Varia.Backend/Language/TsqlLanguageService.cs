@@ -31,6 +31,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
     private readonly Func<string, long>? attachSequence;
     private readonly Func<TimeSpan> hoverWaitBudget;
     private readonly Func<TimeSpan> completionWaitBudget;
+    private readonly Func<TimeSpan, TimeSpan?, TimeSpan>? clampWaitBudget;
     private bool disposed;
 
     private sealed class Document(string id)
@@ -80,7 +81,8 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         Action<string, IReadOnlyDictionary<string, IndexLedgerTier>>? queueBackgroundLoad = null,
         Func<string, long>? attachSequence = null,
         Func<TimeSpan>? hoverWaitBudget = null,
-        Func<TimeSpan>? completionWaitBudget = null)
+        Func<TimeSpan>? completionWaitBudget = null,
+        Func<TimeSpan, TimeSpan?, TimeSpan>? clampWaitBudget = null)
     {
         this.indexLookup = indexLookup ?? (_ => null);
         this.waitForLookup = waitForLookup ?? ((id, _, _) => Task.FromResult(this.indexLookup(id)));
@@ -92,6 +94,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         this.attachSequence = attachSequence;
         this.hoverWaitBudget = hoverWaitBudget ?? (() => TimeSpan.FromSeconds(8));
         this.completionWaitBudget = completionWaitBudget ?? (() => TimeSpan.FromMilliseconds(300));
+        this.clampWaitBudget = clampWaitBudget;
     }
 
     public string Id => "sqlserver";
@@ -100,16 +103,28 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
 
     /// <summary>Parses once and warms cold index tiers + lookup-array reservation outside <c>document.Serial</c> and any lease.
     /// Registered in <see cref="Document.Pending"/> so close, refresh, reset and dispose cancel an in-flight wait.</summary>
-    public async Task<IDisposable?> PrepassAsync(LanguageRequest request, LanguagePrepassKind kind, CancellationToken token)
+    public Task<IDisposable?> PrepassAsync(LanguageRequest request, LanguagePrepassKind kind, CancellationToken token) =>
+        PrepassAsync(request, kind, token, remainingDeadline: null);
+
+    public async Task<IDisposable?> PrepassAsync(LanguageRequest request, LanguagePrepassKind kind, CancellationToken token, TimeSpan? remainingDeadline)
     {
         Validate(request);
-        var document = GetDocument(request.DocumentId);
+        token.ThrowIfCancellationRequested();
         var fingerprint = TextFingerprint(request.Text);
         using var pending = new CancellationTokenSource();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, pending.Token);
+        Document document;
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
+            token.ThrowIfCancellationRequested();
+            if (!documents.TryGetValue(request.DocumentId, out document!))
+            {
+                if (documents.Count >= MaxDocuments)
+                    throw new RequestException("BUSY", "Too many SQL language documents are open. Close unused query tabs.");
+                document = new(request.DocumentId);
+                documents.Add(request.DocumentId, document);
+            }
             if (document.Closing) throw new RequestException("STALE", "The SQL language document has closed.");
             if (request.Version < document.AcceptedVersion
                 || request.Version == document.AcceptedVersion && document.AcceptedFingerprint is not null && fingerprint != document.AcceptedFingerprint)
@@ -142,7 +157,8 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
                 _ = await waitForLookup(connectionId, db, linked.Token);
                 if (prepareLookup is not null)
                 {
-                    var budget = kind == LanguagePrepassKind.Hover ? hoverWaitBudget() : completionWaitBudget();
+                    var rawBudget = kind == LanguagePrepassKind.Hover ? hoverWaitBudget() : completionWaitBudget();
+                    var budget = clampWaitBudget is not null ? clampWaitBudget(rawBudget, remainingDeadline) : rawBudget;
                     prepared = await prepareLookup(connectionId, touchedTiers, budget, linked.Token);
                 }
                 else if (reserveLookup is not null && touchedTiers.Count > 0)

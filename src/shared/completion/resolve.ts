@@ -9,6 +9,8 @@ export interface ScopeColumn { readonly path: string; readonly type?: string; re
 /** A source's columns as far as they are known; `truncated` when the index holds more than came back. */
 export interface SourceColumns {
   readonly columns: readonly ScopeColumn[]; readonly truncated: boolean; readonly object?: LanguageLookupObject; readonly path?: readonly string[]
+  /** Whether the lookup for this object source answered `loading` (cold tier loading from disk). */
+  readonly loading?: boolean
   /** Cut by the star budget: kept only for readers as deep or deeper, so a nearer reader of the same source or select list reads
    *  it again, with more of its columns. */
   readonly budget?: true
@@ -224,7 +226,13 @@ export class ScopeResolver {
 
   /** Whether the resolved lookup answer for `path` reported `state === 'loading'`. */
   isLoading(path: readonly string[]): boolean {
-    return this.answers.get(key(path))?.state === 'loading'
+    const exact = this.answers.get(key(path))
+    if (exact) return exact.state === 'loading'
+    const low = key(path).toLowerCase()
+    for (const [candidate, answer] of this.answers) {
+      if (candidate.toLowerCase() === low && answer.state === 'loading') return true
+    }
+    return false
   }
 
   cte(name: string): QueryShape | undefined { return this.ctes.get(name.toLowerCase()) }
@@ -282,8 +290,9 @@ export class ScopeResolver {
     let shared = this.objects.get(pathKey)
     if (!shared) {
       const answer = this.answers.get(pathKey)
+      const isLoading = answer?.state === 'loading'
       if (!answer?.object) {
-        shared = { columns: [], truncated: false, path }
+        shared = { columns: [], truncated: false, path, ...isLoading ? { loading: true } : {} }
       } else {
         const cols: ScopeColumn[] = answer.items.map(item => ({ path: item.name, type: item.type, nullable: item.nullable, description: item.description }))
         const extras = this.dialect.pseudoColumns?.(answer.object, source.parts) ?? []
@@ -295,7 +304,7 @@ export class ScopeResolver {
             cols.push({ path: extra.name, type: extra.type, description: extra.description, pseudo: extra.pseudo ?? true })
           }
         }
-        shared = { path: answer.path, object: answer.object, truncated: answer.truncated, columns: cols }
+        shared = { path: answer.path, object: answer.object, truncated: answer.truncated, columns: cols, ...isLoading ? { loading: true } : {} }
       }
       this.objects.set(pathKey, shared)
     }

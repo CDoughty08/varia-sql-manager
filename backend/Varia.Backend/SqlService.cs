@@ -312,7 +312,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             queueBackgroundLoad: search.QueueColdUnitsNonBlocking,
             attachSequence: id => IndexChanges.Sequence(id),
             hoverWaitBudget: () => search.HoverWaitBudget,
-            completionWaitBudget: () => search.CompletionWaitBudget)]);
+            completionWaitBudget: () => search.CompletionWaitBudget,
+            clampWaitBudget: search.ClampWaitBudget)]);
         Open = async (connection, token) =>
         {
             CommandTracker.ThrowIfRejected(connection);
@@ -633,7 +634,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "bigquery.indexEstimate" => await bigQuery.IndexEstimateAsync(Read<BigQueryIndexEstimateArgs>(parameters, json), Token(context)),
         "language.status" => GetLanguageStatus(parameters, json),
         "language.complete" => await language.CompleteAsync(Read<LanguageRequest>(parameters, json), Token(context)),
-        "language.hover" => (object?)await language.HoverAsync(Read<LanguageRequest>(parameters, json), Token(context)) ?? null!,
+        "language.hover" => (object?)await language.HoverAsync(Read<LanguageRequest>(parameters, json), Token(context), context?.Remaining) ?? null!,
         "language.diagnostics" => await language.DiagnosticsAsync(Read<LanguageDiagnosticsRequest>(parameters, json), Token(context)),
         "language.refresh" => await language.RefreshAsync(Read<LanguageRefreshRequest>(parameters, json), Token(context)),
         "language.close" => await language.CloseAsync(Read<LanguageCloseArgs>(parameters, json).DocumentId, Token(context)),

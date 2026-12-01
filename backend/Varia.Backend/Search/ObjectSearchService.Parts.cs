@@ -162,7 +162,7 @@ internal sealed partial class ObjectSearchService
     internal async Task<PartLoadOutcome> LoadPartAsync(string connectionId, string unitKey, IndexLedgerTier tiers,
         IndexDbPool readerPool = IndexDbPool.Interactive, IndexAdmissionPriority priority = IndexAdmissionPriority.Interactive,
         TimeSpan? reserveTimeout = null, CancellationToken token = default, IndexReservation? preReserved = null,
-        long? keepFreeOverride = null, Action<IndexAdmissionTicket>? onTicket = null)
+        long? keepFreeOverride = null, Action<IndexAdmissionTicket>? onTicket = null, Action? onDeferredFallback = null)
     {
         if (tiers == IndexLedgerTier.None || !states.TryGetValue(connectionId, out var state)) return PartLoadOutcome.NotFound;
 
@@ -203,7 +203,10 @@ internal sealed partial class ObjectSearchService
         // Listing is loaded directly when requested alone; Names/Children/Definitions go through the charged unit load path.
         var storeGivenUp = StoreGivenUpForChecks?.Invoke() ?? Store.Db.Terminal;
         if (diskCopy == IndexDiskCopy.Gone || storeGivenUp)
+        {
+            if (preReserved is not null) { onDeferredFallback?.Invoke(); return PartLoadOutcome.Partial; }
             return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, sink?.Scope, storeGivenUp, token).ConfigureAwait(false);
+        }
         // When saving is off/unavailable/paused (and the unit is not Gone and store is not terminal), answer Partial without marking DiskCopy=Gone.
         if (sink is null || !Store.Saves)
             return PartLoadOutcome.Partial;
@@ -237,6 +240,11 @@ internal sealed partial class ObjectSearchService
                 return PartLoadOutcome.Partial;
             // Row is gone or became a hint row (pushed out, expired, damaged): deleted-cold-part rule.
             unit.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+            if (preReserved is not null)
+            {
+                onDeferredFallback?.Invoke();
+                return PartLoadOutcome.Partial;
+            }
             return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
         }
 
@@ -315,6 +323,11 @@ internal sealed partial class ObjectSearchService
                 {
                     unit.MarkDiskGone(IndexLeftOutCause.Damage);
                     unit.Stub.Raise(IndexLeftOutCause.Damage);
+                    if (preReserved is not null)
+                    {
+                        onDeferredFallback?.Invoke();
+                        return PartLoadOutcome.Partial;
+                    }
                     return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
                 }
                 // Missing block / I/O: re-check if slot moved to a newer generation or was marked before treating as deleted cold part.
@@ -324,6 +337,12 @@ internal sealed partial class ObjectSearchService
                     return PartLoadOutcome.Marked;
                 }
                 if (Store.CurrentEpoch != epochBefore || !Store.Saves) return PartLoadOutcome.Partial;
+                if (preReserved is not null)
+                {
+                    // Defer AdoptNewerGenerationAsync / TryReadDeletedColdPartAsync until the caller disposes batchReservation (no hold-and-wait).
+                    onDeferredFallback?.Invoke();
+                    return PartLoadOutcome.Partial;
+                }
                 var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);
                 if (retry is not null && retry.Generation != saved.Generation)
                     return await AdoptNewerGenerationAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, retry, tiers, epochBefore, readerPool, priority, reserveTimeout, token).ConfigureAwait(false);

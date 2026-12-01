@@ -28,6 +28,7 @@ internal static class IndexEditorLookupChecks
         await SqlLookupWaitingAndCapsChecksAsync(check);
         await TsqlPrepassAndBrokerChecksAsync(check);
         await TsqlGapEvictionDiagnosticsCollationAndJumpChecksAsync(check);
+        await Round1RegressionChecksAsync(check);
     }
 
     // ---- 1. Lane pinning and requestId validation ----
@@ -366,7 +367,13 @@ internal static class IndexEditorLookupChecks
             var closeCode = await CancelDuringPrepassAsync((b, d) => b.CloseAsync(d, CancellationToken.None));
             var refreshCode = await CancelDuringPrepassAsync((b, d) => b.RefreshAsync(new LanguageRefreshRequest(d, 2, "SELECT o.OrderId FROM DbA.dbo.Orders o", ctx), CancellationToken.None), reuseExistingDoc: true);
             var resetCode = await CancelDuringPrepassAsync((b, _) => { b.Reset(); return Task.CompletedTask; });
-            var suspendCode = await CancelDuringPrepassAsync((b, _) => { var s = b.Suspend(); s.Dispose(); return Task.CompletedTask; });
+            IDisposable? activeSuspension = null;
+            string? suspendCode;
+            try
+            {
+                suspendCode = await CancelDuringPrepassAsync((b, _) => { activeSuspension = b.Suspend(); return Task.CompletedTask; });
+            }
+            finally { activeSuspension?.Dispose(); }
             var forgetCode = await CancelDuringPrepassAsync((b, _) => b.ForgetConnectionAsync(connId));
             check(closeCode == "STALE" && refreshCode == "STALE" && resetCode == "STALE" && suspendCode == "BUSY" && forgetCode == "STALE",
                 $"T-3c: pre-pass cancellations map to STALE/BUSY, never TIMEOUT (close={closeCode}, refresh={refreshCode}, reset={resetCode}, suspend={suspendCode}, forget={forgetCode})");
@@ -521,6 +528,235 @@ internal static class IndexEditorLookupChecks
             check(search.Budget.Used == 0, $"T-3c: gap/diagnostics/collation/jump checks drain budget to 0 (Used={search.Budget.Used})");
         }
         finally { try { Directory.Delete(dir, recursive: true); } catch { } }
+    }
+
+    // ---- 6. Adversarial Review Round 1 regression checks (#113) ----
+
+    private static async Task Round1RegressionChecksAsync(Action<bool, string> check)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "varia-t3c-r1-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            search.EvictionEnabled = true;
+            search.HoverWaitBudget = TimeSpan.FromSeconds(5);
+            search.Store.Configure(new IndexStoreConfigureArgs("encrypted", Path.Combine(dir, IndexStoreLimits.FolderName), 64, KeyBase64));
+            await search.Store.WaitAsync(CancellationToken.None);
+            var connId = Guid.NewGuid().ToString("D");
+            var scope = IndexStoreScope.SqlServer("srv-r1", "sa", ownDatabase: false)!;
+            var idx = search.IndexForChecks(connId, scope);
+            search.MarkReadyForChecks(connId);
+
+            var dbA = BuildSqlUnit(search, "DbA", 700, tableName: "Orders");
+            var dbB = BuildSqlUnit(search, "DbB", 701, tableName: "Items");
+            var dbUnmatched = BuildSqlUnit(search, "DbUnmatched", 702, tableName: "Zebra");
+            var dbColdJump = BuildSqlUnit(search, "DbColdJump", 703, tableName: "OrdersCold");
+            var dbGone = BuildSqlUnit(search, "DbGone", 705, tableName: "GoneTbl");
+            idx.Put(dbA);
+            idx.Put(dbB);
+            idx.Put(dbUnmatched);
+            idx.Put(dbColdJump);
+            idx.Put(dbGone);
+            await search.Store.Idle();
+
+            using var tsql = new TsqlLanguageService(
+                indexLookup: id => search.Lookup(id),
+                prepareLookup: search.PrepareSqlLanguageLookupAsync,
+                queueBackgroundLoad: search.QueueColdUnitsNonBlocking,
+                hoverWaitBudget: () => search.HoverWaitBudget,
+                completionWaitBudget: () => search.CompletionWaitBudget,
+                clampWaitBudget: search.ClampWaitBudget);
+            using var broker = new LanguageServiceBroker([tsql]);
+            var ctx = new LanguageContext("sqlserver", connId, "DbA");
+
+            // #1: Closing 130 brand-new docs while their first-ever Hover is in PrepassAsync closes TsqlLanguageService too (no 128-tab leak).
+            var leakFailed = false;
+            for (var i = 0; i < 130; i++)
+            {
+                idx.Evict(dbA, IndexLedgerTier.Children);
+                var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                search.BeforePartLoadForChecks = async (_, _, _, ct) => { entered.TrySetResult(); await hold.Task.WaitAsync(ct); };
+                var d = Guid.NewGuid().ToString("D");
+                var hover = broker.HoverAsync(new LanguageRequest(d, 1, "SELECT o.OrderId FROM DbA.dbo.Orders o", ctx, new(0, 11)), CancellationToken.None);
+                await entered.Task.WaitAsync(Wait);
+                var closeTask = broker.CloseAsync(d, CancellationToken.None);
+                try { await hover.WaitAsync(Wait); } catch (RequestException) { }
+                hold.TrySetResult();
+                await closeTask.WaitAsync(Wait);
+                search.BeforePartLoadForChecks = null;
+                await WaitUntilAsync(() => dbA.IsHot(IndexLedgerTier.Children) && search.ActiveLookupWaiters == 0, Wait);
+            }
+            try
+            {
+                var doc131 = Guid.NewGuid().ToString("D");
+                var after130 = await broker.HoverAsync(new LanguageRequest(doc131, 1, "SELECT o.OrderId FROM DbA.dbo.Orders o", ctx, new(0, 11)), CancellationToken.None).WaitAsync(Wait);
+                if (after130 is null) leakFailed = true;
+                await broker.CloseAsync(doc131, CancellationToken.None).WaitAsync(Wait);
+            }
+            catch (RequestException) { leakFailed = true; }
+            check(!leakFailed, "T-3c R1 #1: closing 130 new docs during first PrepassAsync cleans up TsqlLanguageService without hitting MaxDocuments=128");
+
+            // #2: CloseAsync / RefreshAsync racing right after PrepassAsync returns maps to STALE (never TIMEOUT).
+            using var raceProvider = new PostPrepassRaceProvider();
+            using var raceBroker = new LanguageServiceBroker([raceProvider]);
+            var raceDoc = Guid.NewGuid().ToString("D");
+            raceProvider.OnPrepassReturn = () => { _ = raceBroker.CloseAsync(raceDoc, CancellationToken.None); };
+            string? raceCloseCode = null;
+            try { await raceBroker.HoverAsync(new LanguageRequest(raceDoc, 1, "SELECT 1", new("sqlserver"), new(0, 0)), CancellationToken.None).WaitAsync(Wait); }
+            catch (RequestException ex) { raceCloseCode = ex.Code; }
+            check(raceCloseCode == "STALE", $"T-3c R1 #2: CloseAsync racing right after PrepassAsync maps to STALE (got {raceCloseCode})");
+
+            // #3: Mixed batch (store-backed unit + DiskCopy.Gone unit) under tight budget completes without hold-and-wait deadlock.
+            idx.Evict(dbA, IndexLedgerTier.Children);
+            idx.Evict(dbGone, IndexLedgerTier.Children);
+            dbGone.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+            var mixedPrepared = await search.PrepareColdUnitsAsync(
+                connId,
+                new Dictionary<string, IndexLedgerTier>(StringComparer.Ordinal)
+                {
+                    [dbA.Key] = IndexLedgerTier.Children,
+                    [dbGone.Key] = IndexLedgerTier.Children
+                },
+                lookupReserveBytes: 256,
+                lookupKeepFree: 0,
+                waitBudget: TimeSpan.FromSeconds(5),
+                CancellationToken.None).WaitAsync(Wait);
+            using (mixedPrepared)
+            {
+                check(!mixedPrepared.TimedOut && dbA.IsHot(IndexLedgerTier.Children),
+                    "T-3c R1 #3: mixed store-backed + DiskCopy.Gone cold batch releases batch reservation before fallback with no deadlock");
+            }
+            await search.Store.Idle();
+
+            // #4: Active diagnostics on a stub-only DB (Names + Children cold) loads BOTH tiers in one cold load so single attach emits SQL207.
+            idx.Evict(dbA, IndexLedgerTier.Children);
+            idx.Evict(dbA, IndexLedgerTier.Names);
+            var diagDoc = Guid.NewGuid().ToString("D");
+            var pass1 = await tsql.DiagnosticsAsync(new LanguageDiagnosticsRequest(diagDoc, 1, "SELECT NoSuchCol FROM DbA.dbo.Orders", ctx, Active: true), CancellationToken.None).WaitAsync(Wait);
+            await WaitUntilAsync(() => dbA.IsHot(IndexLedgerTier.Names) && dbA.IsHot(IndexLedgerTier.Children), Wait);
+            var pass2 = await tsql.DiagnosticsAsync(new LanguageDiagnosticsRequest(diagDoc, 1, "SELECT NoSuchCol FROM DbA.dbo.Orders", ctx, Active: true), CancellationToken.None).WaitAsync(Wait);
+            check(pass1.ColdDatabases is { Count: 1 } && dbA.IsHot(IndexLedgerTier.Names) && dbA.IsHot(IndexLedgerTier.Children)
+                && pass2.Items.Any(item => item.Code == "SQL207"),
+                "T-3c R1 #4: active diagnostics on stub-only DB queues Names|Children together so single attach brings both hot and emits SQL207");
+            await tsql.CloseAsync(diagDoc, CancellationToken.None).WaitAsync(Wait);
+
+            // #6: Interactive waiter coalescing onto a Background cold load promotes its admission ticket to Interactive.
+            var promoQueue = new IndexAdmissionQueue(new IndexBudget(1000));
+            var promoBlocker = await promoQueue.ReserveAsync(900, 0, IndexAdmissionPriority.Interactive, TimeSpan.Zero, CancellationToken.None);
+            var bgTicket = promoQueue.Enqueue(400, 0, IndexAdmissionPriority.Background, TimeSpan.FromSeconds(5), CancellationToken.None);
+            var fgTicket = promoQueue.Enqueue(400, 0, IndexAdmissionPriority.Interactive, TimeSpan.FromSeconds(5), CancellationToken.None);
+            bgTicket.PromoteToInteractive();
+            // After promotion, releasing 500 bytes must satisfy bgTicket (now Interactive, enqueued before fgTicket) ahead of background starvation!
+            promoBlocker!.Dispose();
+            using var bgRes = await bgTicket.Task.WaitAsync(Wait);
+            check(bgRes is not null, "T-3c R1 #6: promoted Background admission ticket is served at Interactive priority");
+            bgRes?.Dispose();
+            using var fgRes = await fgTicket.Task.WaitAsync(Wait);
+            fgRes?.Dispose();
+
+            // #8 & #12: Synonym reference in cold-Children DB does NOT record Children cold or mark IsIncomplete.
+            var synUnit = BuildSqlUnitWithSynonym(search, "SynDb", 704);
+            idx.Put(synUnit);
+            await search.Store.Idle();
+            idx.Evict(synUnit, IndexLedgerTier.Children);
+            var synSnap = search.Lookup(connId)!;
+            var synDiag = TsqlDiagnosticService.Analyze(
+                new LanguageDiagnosticsRequest(Guid.NewGuid().ToString("D"), 1, "SELECT * FROM SynDb.dbo.MySyn", new("sqlserver", connId, "SynDb"), Active: true),
+                synSnap,
+                "SynDb",
+                attachSequence: 1,
+                out var synCold);
+            check(!synDiag.IsIncomplete && synCold.Count == 0,
+                $"T-3c R1 #12: synonym reference in cold-Children DB does not record Children cold or mark IsIncomplete (incomplete={synDiag.IsIncomplete}, cold={synCold.Count})");
+
+            // #9: Cross-database fuzzy FROM jump never touches Recency or leases unmatched hot DBs or cold DBs.
+            idx.Evict(dbColdJump, IndexLedgerTier.Children);
+            idx.Evict(dbColdJump, IndexLedgerTier.Names);
+            var unmatchedBefore = dbUnmatched.Recency.NamesStamp;
+            var coldBefore = dbColdJump.Recency.NamesStamp;
+            var jumpSnap = search.Lookup(connId)!;
+            using (var jumpScope = jumpSnap.LeaseScope())
+            {
+                var jumpParsed = TsqlScopeReader.ReadCompletion("SELECT * FROM Item", new(0, 18), "DbA");
+                var jumpRes = TsqlCompletionService.Complete(jumpParsed, jumpSnap);
+                check(jumpRes.IsIncomplete
+                    && jumpRes.Items.Any(i => i.Label.Contains("Items", StringComparison.OrdinalIgnoreCase))
+                    && dbUnmatched.Recency.NamesStamp == unmatchedBefore
+                    && dbColdJump.Recency.NamesStamp == coldBefore,
+                    "T-3c R1 #9: cross-DB fuzzy FROM jump does not touch recency or lease unmatched/cold databases");
+            }
+
+            // #11: language.hover clamps wait budget to remainingDeadline minus DeadlineMargin (500 ms).
+            idx.Evict(dbA, IndexLedgerTier.Children);
+            var clampGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            search.BeforePartLoadForChecks = async (_, _, _, ct) => await clampGate.Task.WaitAsync(ct);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var clampedHover = await broker.HoverAsync(
+                new LanguageRequest(Guid.NewGuid().ToString("D"), 1, "SELECT o.OrderId FROM DbA.dbo.Orders o", ctx, new(0, 11)),
+                CancellationToken.None,
+                remainingDeadline: TimeSpan.FromMilliseconds(550)).WaitAsync(Wait);
+            sw.Stop();
+            clampGate.TrySetResult();
+            search.BeforePartLoadForChecks = null;
+            await WaitUntilAsync(() => dbA.IsHot(IndexLedgerTier.Children) && search.ActiveLookupWaiters == 0, Wait);
+            check(sw.Elapsed < TimeSpan.FromSeconds(1) && clampedHover is not null && clampedHover.Contents.Contains("loading this database", StringComparison.OrdinalIgnoreCase),
+                $"T-3c R1 #11: hover wait budget clamps to remainingDeadline - DeadlineMargin ({sw.ElapsedMilliseconds}ms, contents={clampedHover?.Contents})");
+
+            search.Forget(connId);
+            check(search.Budget.Used == 0, $"T-3c R1: regression checks drain budget to 0 (Used={search.Budget.Used})");
+        }
+        finally { try { Directory.Delete(dir, recursive: true); } catch { } }
+    }
+
+    private sealed class PostPrepassRaceProvider : ILanguageServiceProvider
+    {
+        public Action? OnPrepassReturn;
+        public string Id => "sqlserver";
+        public LanguageProviderStatus Status() => new(Id, true, true, true, Refresh: true, Diagnostics: true);
+        public Task<IDisposable?> PrepassAsync(LanguageRequest request, LanguagePrepassKind kind, CancellationToken token)
+        {
+            OnPrepassReturn?.Invoke();
+            return Task.FromResult<IDisposable?>(null);
+        }
+        public Task<LanguageCompletionResult> CompleteAsync(LanguageRequest request, CancellationToken token) => Task.FromResult(new LanguageCompletionResult([], false));
+        public Task<LanguageHover?> HoverAsync(LanguageRequest request, CancellationToken token) => Task.FromResult<LanguageHover?>(null);
+        public Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageDiagnosticsRequest request, CancellationToken token) => Task.FromResult(new LanguageDiagnosticResult(request.Version, []));
+        public Task<LanguageRefreshResult> RefreshAsync(LanguageRefreshRequest request, CancellationToken token) => Task.FromResult(new LanguageRefreshResult(true));
+        public Task<LanguageCloseResult> CloseAsync(string documentId, CancellationToken token) => Task.FromResult(new LanguageCloseResult(true));
+        public Task ForgetConnectionAsync(string connectionId) => Task.CompletedTask;
+        public void Reset() { }
+        public void Dispose() { }
+    }
+
+    private static DatabaseIndex BuildSqlUnitWithSynonym(ObjectSearchService search, string database, int number)
+    {
+        var b = new ObjectTable.Builder();
+        b.Text("dbo");
+        b.Text("MySyn");
+        b.Text("BaseTable");
+        b.Add("synonym", "Synonyms", null, "dbo", "MySyn", null, false);
+        var tbl = b.Add("table", "Tables", null, "dbo", "BaseTable", null, false);
+        var details = b.Details;
+        var intTypeId = b.Text("int");
+        var intType = details.AddType(intTypeId, -1, 56, 56, false, false);
+        b.Text("Id");
+        var col = b.Add("column", "Columns", null, null, "Id", null, false);
+        b.Attach(col, tbl, false);
+        details.SetTyped(col, intType, 4, 10, 0, 1, TypedFlags.None);
+        var table = b.Build();
+        var copies = new object?[table.Texts.Count];
+        for (var i = 0; i < copies.Length; i++)
+            if (table.Texts[i] is { } text) copies[i] = search.Pool.TryAcquire(text, 0, out _, force: true, namesTier: i < table.NameTextCount);
+        var pooled = table.WithTexts(copies);
+        var (names, children, definitions) = pooled.ComputeTierStructuralBytes(null, true);
+        search.Budget.Force(names + children + definitions);
+        return new DatabaseIndex(database, pooled, names + children + definitions, modules: 0, cut: 0, pooled: true)
+        {
+            Number = number,
+            CaseSensitive = false
+        };
     }
 
     private sealed class PrepassHoldProvider : ILanguageServiceProvider

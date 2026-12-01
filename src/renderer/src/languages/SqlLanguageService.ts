@@ -182,15 +182,20 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
         const releaseAtCancel = () => {
           if (released) return
           released = true
-          if (hoverRequestId) void this.api.languageCancel?.([hoverRequestId]).catch(() => {})
+          const activeId = hoverRequestId
+          hoverRequestId = undefined
+          if (activeId) void this.api.languageCancel?.([activeId]).catch(() => {})
           activity.dispose()
           pending.finish()
           foreground.dispose()
         }
         const cancelSub = token.onCancellationRequested(releaseAtCancel)
         const sendHover = () => {
-          hoverRequestId = crypto.randomUUID()
-          const call = this.track(capture.request.documentId, api.languageHover({ ...capture.request, requestId: hoverRequestId }))
+          const id = crypto.randomUUID()
+          hoverRequestId = id
+          const call = this.track(capture.request.documentId, api.languageHover({ ...capture.request, requestId: id }))
+          const clearId = () => { if (hoverRequestId === id) hoverRequestId = undefined }
+          void call.then(clearId, clearId)
           if (capture.peek) {
             this.peekHoversInFlight++
             const done = () => { this.peekHoversInFlight = Math.max(0, this.peekHoversInFlight - 1) }
@@ -917,35 +922,50 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     }
     const requestId = wait ? crypto.randomUUID() : undefined
     let cancelled = false
+    let slotReleased = false
     let cancelSub: { dispose(): void } | undefined
     if (wait) this.waitingLookupInFlight++
     else this.lookupInFlight++
+    const releaseSlot = () => {
+      if (slotReleased) return
+      slotReleased = true
+      if (wait) this.waitingLookupInFlight--
+      else this.lookupInFlight--
+    }
     try {
-      if (wait && requestId && options?.token) {
-        const sendCancel = () => {
-          if (cancelled) return
-          cancelled = true
-          void this.api.languageCancel?.([requestId]).catch(() => {})
-        }
-        cancelSub = options.token.onCancellationRequested(sendCancel)
-        if (options.token.isCancellationRequested) {
-          sendCancel()
-          return undefined
-        }
-      }
-      const result = await this.api.languageLookup({
+      const call = this.api.languageLookup({
         connectionId,
         requests,
         ...wait ? { wait: true, requestId } : {}
       })
-      if (this.disposed || cancelled || options?.token?.isCancellationRequested) return undefined
+      const result = wait && requestId && options?.token
+        ? await new Promise<Awaited<typeof call> | undefined>((resolve, reject) => {
+          const onCancel = () => {
+            if (cancelled) return
+            cancelled = true
+            releaseSlot()
+            void this.api.languageCancel?.([requestId]).catch(() => {})
+            resolve(undefined)
+          }
+          cancelSub = options.token!.onCancellationRequested(onCancel)
+          if (options.token!.isCancellationRequested) {
+            onCancel()
+            void call.catch(() => {})
+            return
+          }
+          void call.then(
+            value => { if (!cancelled) resolve(value) },
+            error => { if (!cancelled) reject(error) }
+          )
+        })
+        : await call
+      if (this.disposed || cancelled || options?.token?.isCancellationRequested || !result) return undefined
       return result.ok ? result.value : undefined
     } catch {
       return undefined
     } finally {
       cancelSub?.dispose()
-      if (wait) this.waitingLookupInFlight--
-      else this.lookupInFlight--
+      releaseSlot()
     }
   }
 }
