@@ -1985,6 +1985,8 @@ function agentJobsSample(live, probe) {
     const [agentXps, serviceState, startupType, clustered = 0] = explorerStatus()?.agent ?? [1, 4, 2]
     return { status: [{ id: 'agentXps', value: agentXps }, { id: 'serviceState', value: serviceState }, { id: 'startupType', value: startupType }, { id: 'clustered', value: clustered }] }
   }
+  // Agent's session runs Nightly whichever source reads it first (the Jobs folder's chips read it with Activity Monitor closed).
+  holdAgentSessionRun()
   agentAdvance(probe.probe)
   if (probe.probe === 'agent.jobs.watched') {
     const metrics = liveProbes['agent.jobs.watched'].series.map(() => null)

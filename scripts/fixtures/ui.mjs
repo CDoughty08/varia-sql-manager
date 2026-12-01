@@ -966,6 +966,10 @@ export const explorerFooter = page => page.locator(part.explorerFooter)
 export const explorerFreshness = page => explorerFooter(page).locator(part.explorerFreshness)
 export const explorerFreshnessScope = page => explorerFooter(page).locator(part.explorerFreshnessScope)
 export const explorerServerCount = page => explorerFooter(page).locator(part.explorerServers)
+/** The footer's word on Object Explorer's own live views ("Live status slowed to 6 s", "Live status waiting"); absent while they keep up. */
+export const explorerLiveStatus = page => explorerFooter(page).getByRole('status')
+/** A row's chips drawn faded because their view waits for a live slot (they show its last read). */
+export const waitingChips = row => row.locator(`${part.explorerChips}[data-waiting]`)
 export const staleBadge = scope => scope.locator(part.staleBadge)
 /** The inline Rename box (F2) in a row. */
 export const renameBox = page => explorerTree(page).getByRole('textbox', { name: /^Rename / })

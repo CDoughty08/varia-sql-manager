@@ -418,10 +418,15 @@ below; they never reload the tree. While chips show, a database row's state come
 permission, or an edition without the feature) or has no sample yet shows nothing, and the row shows its sublabel again;
 so does a database past the 1,000 the probe lists, by name. A running-tone chip turns its glyph only while a restore or
 recovery reports progress. Refresh (F5) samples the view at once and opens again one that ended (a sign-in that
-failed). A window runs at most 8 such views and gives their slots to views the user opens, when the window's 16 are
-taken or the backend refuses one at its 8 a server ([docs/ipc.md](ipc.md#live-subscriptions)), so a server can be
-without chips until a slot frees. The chips are the only part of a row's end that gives way: the environment tag, item
-count and connection dot keep their size, and the label gives up the row's empty space first.
+failed). A window runs at most 16 such views and gives their slots to views the user opens, when the window's 64 are
+taken or the backend refuses one at its 32 a server ([docs/ipc.md](ipc.md#live-subscriptions)); a hidden, paused view lends
+its slot first. A server's live views read in turn, 8 at once, so with many open they update less often than asked.
+Neither is silent: the pane's footer says **Live status slowed to 6 s** (Slowed to 6 s when the pane is narrow) while
+Object Explorer's views read slower than asked, and **Live status waiting** while one waits for a free slot, each with a
+tooltip saying why and what helps. While waiting, job chips stay as last read, faded, and their tooltips and the row's
+accessible name say as of when; they come back by themselves once a slot frees. The chips are the only part of a row's
+end that gives way: the environment tag, item count and connection dot keep their size, and the label gives up the
+row's empty space first.
 
 A connected BigQuery connection has its own background view, of the `bigquery.explorer` source, under the same rules: its
 node's chip counts the principal's own pending and running jobs in the billing project, from jobs.list (a free API call,

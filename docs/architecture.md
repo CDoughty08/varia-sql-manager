@@ -605,8 +605,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   or hidden, at most two vertices a pixel column, colours only from the theme (`charts.*` and `chartSurfaces` in
   `src/shared/theme/charts.ts`) or system colours under forced colours. Object Explorer status chips are `background`
   views (`ExplorerStatusService`, isolated by exact target, handle and generation, owned by the pane, sampling in
-  master): at most 8 a window, in slots no other view wants, given up to views the user opens when slots run out or the
-  backend refuses them `BUSY`; they never reload the tree.
+  master): at most 16 a window, in slots no other view wants (or lent by hidden, paused views), given up to views the user
+  opens when slots run out or the backend refuses them `BUSY`; they never reload the tree. A view that waits or reads
+  slower than asked says so (Object Explorer's footer, the live pill); none goes quiet without a word.
 
 ## SQL the backend runs
 

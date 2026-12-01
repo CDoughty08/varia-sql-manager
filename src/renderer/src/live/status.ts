@@ -42,7 +42,7 @@ export function liveIndicator(snapshot: LiveSnapshot, now: number, shown?: reado
   switch (snapshot.status) {
     case 'connecting': return { tone: 'connecting', label: 'Connecting', ...updated ? { detail: updated } : {} }
     case 'paused': return { tone: 'paused', label: snapshot.pausedBy === 'hidden' ? 'Paused while hidden' : 'Paused', ...noted(updated) }
-    case 'dormant': return { tone: 'paused', label: 'Paused while hidden', ...updated ? { detail: updated } : {} }
+    case 'dormant': return { tone: 'paused', label: snapshot.waiting ? 'Waiting for a live slot' : 'Paused while hidden', ...updated ? { detail: updated } : {} }
     case 'lost': return { tone: 'lost', label: 'Connection lost', detail: reason ?? updated ?? 'The SQL backend stopped.' }
     case 'ended': {
       const ended = snapshot.ended?.ended
@@ -80,7 +80,7 @@ export function pillStatus(snapshot: LiveSnapshot, shown?: readonly LiveProbeId[
   switch (snapshot.status) {
     case 'connecting': return { state: 'connecting', intervalMs }
     case 'paused': return { state: 'paused', intervalMs, ...snapshot.pausedBy ? { pausedBy: snapshot.pausedBy } : {} }
-    case 'dormant': return { state: 'dormant', intervalMs }
+    case 'dormant': return { state: 'dormant', intervalMs, ...snapshot.waiting ? { waiting: true as const } : {} }
     case 'lost': return { state: 'lost', intervalMs }
     case 'ended': return { state: 'ended', intervalMs, ...snapshot.ended ? { ended: snapshot.ended.ended } : {} }
     case 'live': break
@@ -88,7 +88,7 @@ export function pillStatus(snapshot: LiveSnapshot, shown?: readonly LiveProbeId[
   if (!running.length) return undefined
   if (slowed.length) {
     const worst = slowed.reduce((most, probe) => probe.effectiveIntervalMs / probe.intervalMs > most.effectiveIntervalMs / most.intervalMs ? probe : most)
-    return { state: 'slowed', intervalMs: worst.intervalMs, effectiveMs: worst.effectiveIntervalMs }
+    return { state: 'slowed', intervalMs: worst.intervalMs, effectiveMs: worst.effectiveIntervalMs, ...snapshot.shared ? { shared: snapshot.shared } : {} }
   }
   return { state: 'live', intervalMs }
 }
@@ -115,9 +115,9 @@ export function probePillStatus(snapshot: LiveSnapshot, probe: LiveProbeId, defa
   const intervalMs = entry?.intervalMs ?? defaultMs
   const ended = snapshot.ended?.ended
   switch (snapshot.status) {
-    case 'live': return entry && entry.effectiveIntervalMs > entry.intervalMs ? { state: 'slowed', intervalMs, effectiveMs: entry.effectiveIntervalMs } : { state: 'live', intervalMs }
+    case 'live': return entry && entry.effectiveIntervalMs > entry.intervalMs ? { state: 'slowed', intervalMs, effectiveMs: entry.effectiveIntervalMs, ...snapshot.shared ? { shared: snapshot.shared } : {} } : { state: 'live', intervalMs }
     case 'paused': return { state: 'paused', intervalMs, ...snapshot.pausedBy ? { pausedBy: snapshot.pausedBy } : {} }
     case 'ended': return { state: 'ended', intervalMs, ...ended ? { ended } : {} }
-    default: return { state: snapshot.status, intervalMs }
+    default: return { state: snapshot.status, intervalMs, ...snapshot.status === 'dormant' && snapshot.waiting ? { waiting: true as const } : {} }
   }
 }

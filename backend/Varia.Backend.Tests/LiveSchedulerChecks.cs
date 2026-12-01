@@ -24,6 +24,8 @@ internal static class LiveSchedulerChecks
         DeltaChecks(check);
         ScheduleChecks(check);
         await GateChecks(check);
+        await TurnChecks(check);
+        SharedChecks(check);
         ResumeChecks(check);
         ErrorChecks(check);
         await LoopChecks(check);
@@ -692,6 +694,67 @@ internal static class LiveSchedulerChecks
             check(kept && restarted && again.Errors[0].RetryInMs == 1000 && probe.Failures == 1,
                 "a refresh during back-off keeps the delay and the failure count; one after a terminal error restarts the probe, whose next failure retries at the interval");
         }
+    }
+
+    private static async Task TurnChecks(Action<bool, string> check)
+    {
+        // Two turns a server and one a connection here: the third sample on the server waits, and turns pass in arrival order.
+        var turns = new LiveTurns(2, 1);
+        var a = await turns.TakeAsync("S", "a", CancellationToken.None);
+        var b = await turns.TakeAsync("S", "b", CancellationToken.None);
+        var order = new List<string>();
+        var c = turns.TakeAsync("S", "c", CancellationToken.None).ContinueWith(task => { lock (order) order.Add("c"); return task.Result; }, TaskScheduler.Default);
+        await Task.Delay(20);
+        var d = turns.TakeAsync("S", "d", CancellationToken.None).ContinueWith(task => { lock (order) order.Add("d"); return task.Result; }, TaskScheduler.Default);
+        await Task.Delay(20);
+        var waiting = turns.Waiting("S") == 2 && turns.Holding("S") == 2 && !c.IsCompleted && !d.IsCompleted;
+        var other = await turns.TakeAsync("T", "t", CancellationToken.None);
+        a.Dispose();
+        var leaseC = await c;
+        var dStill = !d.IsCompleted;
+        b.Dispose();
+        b.Dispose();
+        var leaseD = await d;
+        check(waiting && dStill && order.SequenceEqual(["c", "d"]) && turns.Holding("S") == 2 && turns.Holding("T") == 1,
+            "live samples take turns on their server first come, first served: more views than turns wait in arrival order, another server is not held up, and a lease gives its turn back once");
+
+        // A connection's turns bound it within the server's: a second sample on connection a waits though the server has a turn.
+        leaseC.Dispose();
+        var a1 = await turns.TakeAsync("S", "a", CancellationToken.None);
+        var a2 = turns.TakeAsync("S", "a", CancellationToken.None);
+        await Task.Delay(20);
+        var connectionWaits = !a2.IsCompleted && turns.Holding("S") == 2;
+        a1.Dispose();
+        var leaseA2 = await a2;
+        check(connectionWaits, "a connection's turns match its statement gates, so its samples wait for a turn rather than a gate's BUSY");
+
+        // Cancelling a wait leaves the queue, holding nothing; once nothing holds or waits, no queue is left.
+        using (var stop = new CancellationTokenSource(30))
+        {
+            var cancelled = false;
+            try { (await turns.TakeAsync("S", "x", stop.Token)).Dispose(); }
+            catch (OperationCanceledException) { cancelled = true; }
+            check(cancelled && turns.Waiting("S") == 0 && turns.Holding("S") == 2, "a cancelled wait for a turn leaves the queue and holds nothing");
+        }
+        foreach (var lease in new[] { leaseD, leaseA2, other }) lease.Dispose();
+        check(turns.Queues == 0 && turns.Holding("S") == 0, "server and connection queues go once nothing holds or waits for a turn");
+    }
+
+    private static void SharedChecks(Action<bool, string> check)
+    {
+        // A probe asked every 2 s whose samples wait their turn reports the interval it keeps, to the second, once that is at least
+        // 1.5 times the one in force; closer, or no longer sharing, it reports the interval in force again.
+        var sql = new ScriptedSampler(periodMs: null);
+        using var subscription = Subscription(sql, () => 0, ("fx.b", 2000));
+        subscription.Opened([], 0);
+        var probe = subscription.Probes[0];
+        int Tick(long at, bool shared) => subscription.Complete(subscription.TakeDue(at), Sample("fx.b"), at, shared).Samples[0].EffectiveIntervalMs;
+        var first = Tick(probe.DueAt, true);
+        var near = Tick(2_400, true);
+        var slowed = new[] { Tick(8_400, true), Tick(14_400, true), Tick(20_400, true) };
+        var back = Tick(22_400, false);
+        check(first == 2000 && near == 2000 && slowed[^1] == 6000 && slowed.All(value => value > 2000) && back == 2000 && probe.SharedEwma is null,
+            $"a shared probe reports the interval it keeps once it is 1.5 times the one asked ({string.Join(", ", slowed)}), and the asked one when not shared ({first}, {near}, {back})");
     }
 
     private static async Task GateChecks(Action<bool, string> check)

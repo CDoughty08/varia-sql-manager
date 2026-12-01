@@ -76,8 +76,10 @@ export const limits = {
   jobs: { copyBytes: 64 * MiB, chunkBytes: MiB, copyCredit: 16 * MiB, copyDeadlineMs: 120_000, progressPerSecond: 4, suggestedName: 128, path: 32_767 },
   /** Live subscriptions (docs/ipc.md, Live subscriptions): each has at most one unacknowledged EVENT. Its initial credit
    *  is 64 KiB, and the backend sends an EVENT only while all of it is back. An EVENT is at most `eventBody`; the
-   *  catalogue's worst case stays within `frameBudget`. `perServer` counts subscriptions by the server a connection reaches,
-   *  whatever its login or database. They reach C# through the embedded Live/live-catalog.json (LiveCatalog.Limits).
+   *  catalogue's worst case stays within `frameBudget`. A server admits `perServerViews` subscriptions, counted by the server
+   *  a connection reaches whatever its login or database, and `perServer` of them sample at once: the rest wait their turn
+   *  first come, first served (Live/LiveTurns.cs), so a busy server slows its views down rather than refusing one, and a
+   *  view gives its session back after each turn while its server has more views than turns. They reach C# through the embedded Live/live-catalog.json (LiveCatalog.Limits).
    *  The scheduler's own: live statements run under gates (`statementsPerConnection` per connection id, `statements` in the
    *  backend, shared with unary methods on lane live); a statement's budget is 0.8 × its probe's interval within the
    *  probe's `budgetMs`, itself within `budgetMs` here; a failing or costly probe backs off up to `backoffMs` (or its asked
@@ -90,7 +92,7 @@ export const limits = {
    *  Facets: `facetColumns` columns of `facetValues` values of `facetCharacters` characters, at most `facetBytes` of
    *  UTF-8 text in one tick. A source whose `hidden` policy is statusOnly samples at most every `hiddenIntervalMs` while hidden. */
   live: {
-    portStreams: 16, backendSubscriptions: 32, perServer: 8, probes: 8, tablesPerProbe: 4, appendPerProbe: 4, tablesPerTick: 8,
+    portStreams: 64, backendSubscriptions: 128, perServer: 8, perServerViews: 32, probes: 8, tablesPerProbe: 4, appendPerProbe: 4, tablesPerTick: 8,
     series: 64, statuses: 16, statusCharacters: 128, errors: 8, messageCharacters: 2000, noteCharacters: 400, columns: 64,
     intervalMs: { min: 1000, max: 3_600_000 }, initialCredit: 64 * KiB, frameBudget: 192 * KiB,
     sortColumns: 4, filterCharacters: 400, filterColumns: 8, trackedKeys: 64, keyCharacters: 512, resumeCharacters: 256, kept: 64,

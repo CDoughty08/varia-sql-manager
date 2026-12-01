@@ -82,7 +82,7 @@ the owner's row actions: the grid never shows them, and Copy, Save and Find leav
 
 | Item | Value |
 | --- | --- |
-| Subscriptions | 16 per results port (main), 32 per backend, 8 per SQL Server (by the server a connection reaches) |
+| Subscriptions | 64 per results port (main), 128 per backend, 32 per SQL Server (by the server a connection reaches), 8 of them sampling at once while the rest wait their turn |
 | Probes | 8 per subscription; 4 snapshot and 4 append tables per probe, 8 tables per tick |
 | Interval | 1 s to 3,600 s requested, then clamped to the probe's own minimum and maximum |
 | Frames | one unacknowledged per subscription; initial credit 64 KiB; at most 256 KiB each, and the catalogue's worst case at most 192 KiB |
