@@ -67,9 +67,9 @@ internal static class SsisChecks
         var lists = SsisCatalog.Current.Views.ToDictionary(view => view, view => SsisSql.Statements(view, render).Count(statement => statement.List));
         var unmarked = SsisCatalog.Current.Views.SelectMany(view => SsisSql.Statements(view, render).Where(statement => !statement.List && statement.Text.Contains("ORDER BY", StringComparison.OrdinalIgnoreCase))
             .Select(statement => view + ": " + statement.Text)).ToList();
-        check(lists is { Count: 6 } && lists["catalog"] == 1 && lists["folder"] == 0 && lists["project"] == 3 && lists["package"] == 1 && lists["environment"] == 1 && lists["packages"] == 1 && unmarked.Count == 0
+        check(lists is { Count: 6 } && lists["catalog"] == 1 && lists["folder"] == 0 && lists["project"] == 6 && lists["package"] == 1 && lists["environment"] == 1 && lists["packages"] == 1 && unmarked.Count == 0
             && SsisSql.Describe("project", render) == string.Join("\n", SsisSql.Statements("project", render).Select(statement => statement.Text)),
-            "each describe view marks every statement that lists rows (the catalog's properties, a project's packages, parameters and references, a package's parameters, an environment's variables, the catalog's packages), so the lint bounds each one: "
+            "each describe view marks every statement that lists rows (the catalog's properties, a project's packages, parameters, references, environments, bindings and binding variables, a package's parameters, an environment's variables, the catalog's packages), so the lint bounds each one: "
             + string.Join("; ", unmarked));
         // The tree's SSIS listings follow the same rules, in every filter shape they take.
         var tree = new List<string>();
@@ -170,7 +170,7 @@ internal static class SsisChecks
             "a folder's revision is a SHA-256 of what a write would change: stable, the same when only its counts change, different when its name or description does");
         var parameter = new SsisParameterDto("Server", "String", true, false, "The server", "design", "live", "V", true, null);
         var project = new SsisProjectModel("project", 7, "Finance", "Loads", null, 1, "CONTOSO\\dba", "2026-10-21T14:05:00+00:00", "2026-10-01T09:00:00+00:00", 42, "N", null,
-            [new("Daily.dtsx", true, null, "1.0.1")], [parameter], [new(3, "R", null, "Env", "N")], false);
+            [new("Daily.dtsx", true, null, "1.0.1")], [parameter], [new(3, "R", null, "Env", "N")], [new("Finance", "Env", 2)], [], [], false);
         var projectRevision = SsisService.Revision(project);
         check(projectRevision is { Length: 64 } && projectRevision == SsisService.Revision(project with { ValidationStatus = "S", Validated = "2026-10-22T08:00:00+00:00", References = [new(3, "R", null, "Env", "V")] })
             && projectRevision != SsisService.Revision(project with { Parameters = [parameter with { Value = "other" }] }) && projectRevision != SsisService.Revision(project with { VersionLsn = 43 })

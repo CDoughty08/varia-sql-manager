@@ -1914,6 +1914,17 @@ function ssisSample(live, probe, n) {
 }
 /** ssis.execute's stopOperation against the fake catalog, as SsisActionService's preflight and the catalog answer. */
 function ssisExecute(params) {
+  const action = params.action
+  if (action.verb === 'addReference') {
+    ssisReferences.push({ id: Math.max(0, ...ssisReferences.map(item => item.id)) + 1, type: action.type, ...action.type === 'A' ? { folder: action.environmentFolder } : {}, environment: action.environment, validationStatus: 'N' })
+    return { steps: [{ status: 'done', title: 'Add the environment reference' }], elapsedMs: 1 }
+  }
+  if (action.verb === 'removeReference') {
+    const at = ssisReferences.findIndex(item => item.id === action.referenceId)
+    if (at < 0) return { steps: [], elapsedMs: 1, error: { code: 'NOT_FOUND', message: 'The reference no longer exists.', retryable: false } }
+    ssisReferences.splice(at, 1)
+    return { steps: [{ status: 'done', title: 'Remove the environment reference' }], elapsedMs: 1 }
+  }
   const operationId = params.action.operationId, subject = `Operation ${operationId}`
   const error = (code, message) => ({ steps: [], elapsedMs: 1, error: { code, message, retryable: false } })
   const catalog = ssisCatalogOf(params.connectionId)
@@ -2488,6 +2499,8 @@ function agentJobVerb(params) {
 // holds a read until the file goes or a CANCEL frame ends it (logged to cancels.jsonl).
 const ssisTime = '2026-10-21T14:05:06.1234567+02:00'
 const ssisParameter = (name, fields = {}) => ({ name, dataType: 'String', required: false, sensitive: false, valueType: 'V', valueSet: false, ...fields })
+/** The project's environment references, which Add Reference and Remove Reference (ssis.execute) change for the process's life. */
+const ssisReferences = [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }]
 const ssisModels = {
   folder: target => ({ view: 'folder', id: 1, name: target.name, description: 'Nightly finance loads', createdBy: 'CONTOSO\\etl', created: ssisTime, projects: 1, environments: 1 }),
   project: target => ({
@@ -2495,7 +2508,9 @@ const ssisModels = {
     versionLsn: 42, validationStatus: 'N', packages: [{ name: 'Daily.dtsx', entryPoint: true, version: '1.0.7' }, { name: 'Child.dtsx', entryPoint: false, version: '1.0.2', description: 'Called by Daily' }],
     parameters: [ssisParameter('Server', { required: true, designDefault: 'localhost', value: 'sql01', valueSet: true }), ssisParameter('Password', { sensitive: true, valueSet: true }),
       ssisParameter('Port', { dataType: 'Int32', valueType: 'R', valueSet: true, variable: 'Port' })],
-    references: [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }], truncated: false
+    references: ssisReferences.map(reference => ({ ...reference })),
+    environments: [{ folder: target.ssisFolder, name: 'Test', variables: 2 }, { folder: 'Shared', name: 'Prod', variables: 1 }],
+    bindings: [{ parameter: 'Port', variable: 'Port' }], bindingVariables: [{ folder: target.ssisFolder, environment: 'Test', variable: 'Port' }], truncated: false
   }),
   package: target => ({
     view: 'package', id: 11, folder: target.ssisFolder, project: target.ssisProject, name: target.name, formatVersion: 8, version: '1.0.7', versionComments: 'Adds the ledger step',

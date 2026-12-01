@@ -35,11 +35,25 @@ internal static partial class SsisSql
     public static readonly string OperationPreflight = "SET LOCK_TIMEOUT " + SsisCatalog.Current.Limit("preflightLockTimeoutMs") + ";\n"
         + "SELECT o.operation_type, o.status FROM [catalog].[operations] AS o WHERE o.operation_id = @operation_id;";
 
+    /// <summary>Add and Remove Reference's preflight: the project's id (absent when it does not exist or the login may not read it),
+    /// whether the environment exists in the folder the reference names, and whether the project holds the reference (by its id, or
+    /// one of the same type to the same environment).</summary>
+    public static readonly string ReferencePreflight = "SET LOCK_TIMEOUT " + SsisCatalog.Current.Limit("preflightLockTimeoutMs") + ";\n"
+        + "SELECT p.project_id, CONVERT(bit, CASE WHEN EXISTS (SELECT 1 FROM [catalog].[environments] AS e JOIN [catalog].[folders] AS ef ON ef.folder_id = e.folder_id "
+        + "WHERE ef.name = @environment_folder AND e.name = @environment_name) THEN 1 ELSE 0 END), "
+        + "CONVERT(bit, CASE WHEN EXISTS (SELECT 1 FROM [catalog].[environment_references] AS r WHERE r.project_id = p.project_id AND (r.reference_id = @reference_id "
+        + "OR (r.reference_type = @reference_type AND r.environment_name = @environment_name AND (@reference_type = 'R' OR r.environment_folder_name = @environment_folder)))) THEN 1 ELSE 0 END) "
+        + "FROM [catalog].[projects] AS p JOIN [catalog].[folders] AS f ON f.folder_id = p.folder_id WHERE f.name = @folder AND p.name = @project;";
+
     /// <summary>The write templates by verb, one statement per step: values are parameters, and each calls only its verb's
     /// catalog procedures (<see cref="LintWrite"/>).</summary>
     public static IReadOnlyList<string> WriteTemplates(string verb) => verb switch
     {
         "stopOperation" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[stop_operation] @operation_id = @operation_id;"],
+        // A relative reference passes no folder: the catalog finds the environment in the project's own folder.
+        "addReference" => ["SET LOCK_TIMEOUT -1;\nDECLARE @reference_id bigint;\nEXEC [catalog].[create_environment_reference] @folder_name = @folder_name, @project_name = @project_name, "
+            + "@environment_name = @environment_name, @reference_type = @reference_type, @environment_folder_name = @environment_folder_name, @reference_id = @reference_id OUTPUT;"],
+        "removeReference" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[delete_environment_reference] @reference_id = @reference_id;"],
         _ => throw new InvalidOperationException("Unknown SSIS verb " + verb + ".")
     };
 
@@ -86,7 +100,20 @@ internal static partial class SsisSql
                 + "WHERE pk.project_id = @project_id ORDER BY pk.name;", true),
             (Parameters("20", "@project"), true),
             ("SELECT TOP (@take) r.reference_id, r.reference_type, r.environment_folder_name, r.environment_name, r.validation_status FROM [catalog].[environment_references] AS r "
-                + "WHERE r.project_id = @project_id ORDER BY r.reference_id;", true)
+                + "WHERE r.project_id = @project_id ORDER BY r.reference_id;", true),
+            // What Add reference offers: every environment the login may read (the catalog's views filter by permission).
+            ("SELECT TOP (@take) f.name, e.name, (SELECT COUNT_BIG(*) FROM [catalog].[environment_variables] AS v WHERE v.environment_id = e.environment_id) "
+                + "FROM [catalog].[environments] AS e JOIN [catalog].[folders] AS f ON f.folder_id = e.folder_id ORDER BY f.name, e.name;", true),
+            // The project's and its packages' parameters bound to an environment variable, and which environments hold a variable of
+            // those names: what each reference supplies, and what removing one leaves unsupplied. The referenced environments come
+            // first, so a cut list (the project's answer is then truncated) still has what the summary and Remove need.
+            ("SELECT TOP (@take) op.object_type, op.object_name, op.parameter_name, op.referenced_variable_name FROM [catalog].[object_parameters] AS op "
+                + "WHERE op.project_id = @project_id AND op.value_type = 'R' AND op.referenced_variable_name IS NOT NULL ORDER BY op.object_type, op.object_name, op.parameter_name;", true),
+            ("SELECT TOP (@take) f.name, e.name, v.name FROM [catalog].[environment_variables] AS v JOIN [catalog].[environments] AS e ON e.environment_id = v.environment_id "
+                + "JOIN [catalog].[folders] AS f ON f.folder_id = e.folder_id WHERE v.name IN (SELECT op.referenced_variable_name FROM [catalog].[object_parameters] AS op "
+                + "WHERE op.project_id = @project_id AND op.value_type = 'R') ORDER BY CASE WHEN EXISTS (SELECT 1 FROM [catalog].[environment_references] AS r "
+                + "WHERE r.project_id = @project_id AND r.environment_name = e.name AND ((r.reference_type = 'R' AND f.folder_id = (SELECT p.folder_id FROM [catalog].[projects] AS p "
+                + "WHERE p.project_id = @project_id)) OR (r.reference_type = 'A' AND r.environment_folder_name = f.name))) THEN 0 ELSE 1 END, f.name, e.name, v.name;", true)
         ],
         "package" =>
         [
@@ -184,7 +211,7 @@ internal static partial class SsisSql
 
     /// <summary>The names the profile looks up, the roles it checks, a LIKE filter's wildcard and escape, and how a list
     /// parameter is read (an xml parameter's /i nodes as int or bigint, D-ssis 4.6): the only string literals SSIS statements may hold.</summary>
-    private static readonly HashSet<string> Literals = ["N'%'", "N'\\'","N'catalog'", "N'customized_logging_levels'", "N'worker_agents'", "N'event_messages'", "N'event_message_guid'", "N'executions'",
+    private static readonly HashSet<string> Literals = ["'R'", "'A'", "N'%'", "N'\\'","N'catalog'", "N'customized_logging_levels'", "N'worker_agents'", "N'event_messages'", "N'event_message_guid'", "N'executions'",
         "N'executed_count'", "N'get_operation_log_size'", "N'check_schema_version'", "N'sysadmin'", "N'ssis_admin'", "N'ssis_logreader'", "'.'", "'/i'", "'int'", "'bigint'"];
     /// <summary>Metadata functions ignore the isolation level, so behind uncommitted DDL they wait out LOCK_TIMEOUT and fail with
     /// 1222, and HAS_PERMS_BY_NAME answers 0 (D-ssis 1.6; <see cref="CatalogSql.Builtins"/>).</summary>
@@ -257,6 +284,7 @@ internal static partial class SsisSql
         yield return ("profile", ProfilePrologue + Profile, false);
         yield return ("catalogState", CatalogState, false);
         yield return ("operationPreflight", OperationPreflight, false);
+        yield return ("referencePreflight", ReferencePreflight, false);
         foreach (var prologue in new[] { ReadPrologue(false), ReadPrologue(true) }) yield return ("readPrologue", prologue, false);
         foreach (var view in views)
             for (var band = 13; band <= ExplorerCatalog.MaxBand; band++)

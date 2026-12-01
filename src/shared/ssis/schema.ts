@@ -22,12 +22,19 @@ export interface SsisStopOperation { readonly verb: 'stopOperation'; readonly op
  *  whether the user agreed to enable CLR integration (needed only when it is off), and whether `sp_ssis_startup` runs at
  *  SQL Server startup (SSMS's "Enable automatic execution of Integration Services stored procedure at SQL Server startup"). */
 export interface SsisCreateCatalog { readonly verb: 'createCatalog'; readonly password: string; readonly enableClr: boolean; readonly startupProcedure: boolean }
+/** Add Reference: the project (its folder and name) and the environment it references. `type` 'R' (relative) references the
+ *  environment of that name in the project's own folder, which `environmentFolder` must then be; 'A' (absolute) names the folder. */
+export interface SsisAddReference { readonly verb: 'addReference'; readonly folder: string; readonly project: string; readonly type: 'R' | 'A'; readonly environmentFolder: string; readonly environment: string }
+/** Remove Reference: the reference's id (`catalog.environment_references.reference_id`) and the project it must belong to. */
+export interface SsisRemoveReference { readonly verb: 'removeReference'; readonly folder: string; readonly project: string; readonly referenceId: number }
 /** What ssis.execute runs, by verb (src/shared/ssis/catalog.ts `ssisActions`); later verbs join the union. */
-export type SsisAction = SsisStopOperation | SsisCreateCatalog
+export type SsisAction = SsisStopOperation | SsisCreateCatalog | SsisAddReference | SsisRemoveReference
 /** `revision` is a describe's, for a verb that changes what a document showed (`ssisActions[verb].revision`); others refuse it. */
 export interface SsisExecuteRequest { readonly connectionId: string; readonly requestId: string; readonly action: SsisAction; readonly revision?: string }
 
 const operationId = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+/** A folder, project or environment name (sysname, UTF-16 code units as C# counts them); no NUL, which SQL Server would cut at. */
+const catalogName = z.string().min(1).refine(value => value.length <= ssisLimits.name, `At most ${ssisLimits.name} UTF-16 code units.`).refine(value => !value.includes('\0'), 'A name cannot contain a NUL character.')
 /** Whether text is well-formed UTF-16 (every surrogate in a pair). The wire encodes UTF-8, which turns a lone surrogate into
  *  U+FFFD, so a password holding one would create a master key whose password is not the one typed. */
 export const wellFormed = (value: string): boolean => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value)
@@ -37,7 +44,10 @@ const catalogPassword = z.string().min(1).refine(value => value.length <= ssisLi
   .refine(wellFormed, 'The password holds a broken character (half of a surrogate pair).')
 export const ssisActionSchema = z.discriminatedUnion('verb', [
   z.object({ verb: z.literal('stopOperation'), operationId }).strict(),
-  z.object({ verb: z.literal('createCatalog'), password: catalogPassword, enableClr: z.boolean(), startupProcedure: z.boolean() }).strict()
+  z.object({ verb: z.literal('createCatalog'), password: catalogPassword, enableClr: z.boolean(), startupProcedure: z.boolean() }).strict(),
+  z.object({ verb: z.literal('addReference'), folder: catalogName, project: catalogName, type: z.enum(['R', 'A']), environmentFolder: catalogName, environment: catalogName }).strict()
+    .refine(action => action.type === 'A' || action.environmentFolder === action.folder, { path: ['environmentFolder'], message: 'A relative reference is to an environment in the project\'s own folder.' }),
+  z.object({ verb: z.literal('removeReference'), folder: catalogName, project: catalogName, referenceId: operationId }).strict()
 ]) satisfies z.ZodType<SsisAction>
 export const ssisExecuteSchema = z.object({
   connectionId: z.uuid(), requestId: z.uuid(), action: ssisActionSchema, revision: z.string().length(ssisLimits.revision).regex(/^[0-9a-f]+$/).optional()
@@ -179,8 +189,17 @@ export interface SsisProjectModel {
   readonly packages: readonly { readonly name: string; readonly entryPoint: boolean; readonly description?: string; readonly version: string }[]
   readonly parameters: readonly SsisParameter[]
   readonly references: readonly { readonly id: number; readonly type: 'R' | 'A'; readonly folder?: string; readonly environment: string; readonly validationStatus: string }[]
+  /** Every environment this login may read, in any folder, with its variable count: what Add reference offers. */
+  readonly environments: readonly SsisEnvironmentChoice[]
+  /** The project's and its packages' parameters bound to an environment variable (value type 'R'): `object` is the package's name,
+   *  absent for a project parameter. */
+  readonly bindings: readonly SsisBinding[]
+  /** Which environments hold a variable named as one of `bindings`' variables: what a reference supplies. */
+  readonly bindingVariables: readonly { readonly folder: string; readonly environment: string; readonly variable: string }[]
   readonly truncated: boolean
 }
+export interface SsisEnvironmentChoice { readonly folder: string; readonly name: string; readonly variables: number }
+export interface SsisBinding { readonly object?: string; readonly parameter: string; readonly variable: string }
 export interface SsisPackageModel {
   readonly view: 'package'
   readonly id: number

@@ -2,7 +2,7 @@ import { isSsisDocumentKind, ssisVerbs, ssisVerbSpecs } from '../../../shared/ss
 import { operationsPresets, operationsPresetSpecs, type OperationsPreset } from '../../../shared/ssis/operations'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
-import { explorerNodeOf, type ExplorerMenuNode } from '../menus/targets'
+import { explorerNodeOf, outputOf, type ExplorerMenuNode, type LiveRowAction } from '../menus/targets'
 
 /**
  * The SSIS Catalog's verbs (src/shared/ssis/catalog.ts): Properties on a folder, project, package or environment opens
@@ -58,6 +58,27 @@ export function ssisContribution({ commands, explorer, ssisProperties, operation
     when: (args?: CommandArgs) => { const id = documentOf(args); return !!id && when(id) },
     run: async (args?: CommandArgs) => { const id = documentOf(args); if (id && when(id)) await action(id) }
   })
+  const referenceRows = (args?: CommandArgs) => {
+    const menu = outputOf(args)
+    return menu?.live?.rows?.kind === 'ssisReference' ? menu.live.rows : undefined
+  }
+  const projectDocument = (args?: CommandArgs): string | undefined => { const id = args?.tabId ?? documents.getSnapshot().activeId; return documents.get(id)?.kind === 'ssisProject' ? id : undefined }
+  const referenceAction = (action: Extract<LiveRowAction, 'addReference' | 'removeReference'>) => ({
+    when: (args?: CommandArgs) => {
+      const rows = referenceRows(args)
+      if (rows || args?.target) return !!rows?.can(action)
+      const id = projectDocument(args)
+      return !!id && (action === 'addReference' ? ssisProperties.canEditReferences(id) : ssisProperties.canRemoveReference(id))
+    },
+    run: (args?: CommandArgs) => {
+      const rows = referenceRows(args)
+      if (rows || args?.target) return rows?.run(action)
+      const id = projectDocument(args)
+      if (!id) return
+      if (action === 'addReference') ssisProperties.openAddReference(id)
+      else ssisProperties.askRemoveReference(id)
+    }
+  })
   const registrations = [
     ...ssisVerbs.map(verb => {
       const spec = ssisVerbSpecs[verb]
@@ -76,6 +97,9 @@ export function ssisContribution({ commands, explorer, ssisProperties, operation
         }
       })
     }),
+    // Add and Remove Reference: from the References list's menu, its rows' actions (the list knows its document); from the
+    // palette or a button, the document whose header runs them (`tabId`), else the active one.
+    ...(['addReference', 'removeReference'] as const).map(action => commands.register(action === 'addReference' ? 'ssis.addReference' : 'ssis.removeReference', referenceAction(action))),
     commands.register('ssis.refreshProperties', {
       when: args => { const id = args?.tabId ?? documents.getSnapshot().activeId; return isSsisDocumentKind(documents.get(id)?.kind) && ssisProperties.canRefresh(id) },
       run: args => ssisProperties.refresh(args?.tabId ?? documents.getSnapshot().activeId)
