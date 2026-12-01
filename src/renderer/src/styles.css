@@ -3216,6 +3216,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .properties-fields { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 /* Catalog Properties: the maintenance note, its icon at the first line. */
 .ssis-catalog-fields > .field-note { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
+.ssis-catalog-fields > .field-note > .codicon { display: inline-flex; flex: none; align-items: center; height: calc(var(--varia-size-xs) * 1.6); font-size: var(--varia-size-sm); }
 .property-field { display: grid; grid-template-columns: minmax(160px, 30%) minmax(0, 360px); align-items: center; column-gap: var(--varia-space-3); padding: var(--varia-space-0) 0; }
 .property-field-label { display: flex; align-items: baseline; gap: var(--varia-space-1); min-width: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; }
 .property-field[data-changed] .property-field-label { font-weight: 600; }
@@ -3243,7 +3244,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .property-field-note, .property-field-error { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
 .property-field-note { color: var(--varia-descriptionForeground); }
 .property-field-error { color: var(--varia-errorForeground); }
-.property-field-note > .codicon, .property-field-error > .codicon { font-size: var(--varia-size-sm); }
+/* The icon's box is one text line tall with its glyph centred, so it sits on the first line's middle, not its top. */
+.property-field-note > .codicon, .property-field-error > .codicon { display: inline-flex; flex: none; align-items: center; height: var(--varia-line-xs); font-size: var(--varia-size-sm); }
 .property-input { width: min(100%, 360px); min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .property-input[data-changed] { font-weight: 600; }
 /* An inset focus ring, as the inspector's and Agent's fields: drawn outside it would cover the error line beneath. */

@@ -12,7 +12,6 @@ import Skeleton from '../kit/Skeleton'
 import { noScriptNotice } from '../../../shared/actions/database.ts'
 import Segmented from '../kit/Segmented'
 import StatusPill from '../kit/StatusPill'
-import StepList from '../kit/StepList'
 import Switch from '../kit/Switch'
 import type { CatalogPropertiesService, CatalogPropertiesState } from './CatalogPropertiesService'
 
@@ -121,20 +120,14 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
   const reread = state.stale || state.phase === 'loadFailed' || state.error?.code === 'NOT_FOUND'
   const recovery = reread && service.canRefresh(state.id) ? [{ label: 'Refresh', run: () => service.refresh(state.id) }]
     : reread && service.canDiscard(state.id) ? [{ label: 'Discard Changes', run: () => service.discard(state.id) }] : []
-  const stepsId = `ssis-catalog-${state.id}-steps`
-  const steps = state.steps?.length ? <>
-    <span id={stepsId} className="visually-hidden">What Apply did</span>
-    <StepList labelledBy={stepsId} steps={state.steps.map(step => ({ state: step.status, text: step.title }))} />
-  </> : undefined
   const banner = <>
     {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
     {state.error && <InlineError message={state.error.message} code={state.error.code} details={state.error.details} role={state.error.code === 'CANCELLED' ? 'status' : 'alert'}
       context={`${catalogPropertiesTabName(displayText(model?.name ?? state.target.name ?? ''))} on ${state.serverLabel}`} actions={recovery} />}
     {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
-    {steps}
     {readOnly && <p className="document-status"><Icon name="lock" />{readOnly}</p>}
     {state.disconnected && <p className="document-status" role="status"><Icon name="lock" />{`${state.serverLabel} is not connected. Connect to it again to change these properties.`}</p>}
-    {state.stale && !state.disconnected && <p className="document-status"><Icon name="warning" />{catalogPropertiesText.stale}</p>}
+    {state.stale && !state.disconnected && state.error?.code !== 'CONFLICT' && <p className="document-status"><Icon name="warning" />{catalogPropertiesText.stale}</p>}
   </>
   const name = displayText(model?.name ?? state.target.name ?? '')
   // Only what is worth saying: the catalog is shown as it was last read, and nothing about it is "online" beyond that.

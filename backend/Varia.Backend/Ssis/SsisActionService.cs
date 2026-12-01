@@ -423,7 +423,7 @@ internal sealed class SsisActionService : IDisposable
     }
 
     /// <summary>The CONFLICT answer when the properties changed since the document read them.</summary>
-    internal const string CatalogConflict = "The catalog's properties changed since they were read (another session or SSMS changed them). Refresh, then make your changes again.";
+    internal const string CatalogConflict = "The catalog's properties changed since they were read (another session or SSMS changed them). Refresh to read them again; your changes are kept.";
 
     /// <summary>catalog.configure_catalog once per property, in the request's order: the preflight first compares the revision the
     /// document read with the properties now, so nothing another session changed is overwritten. Each call is its own Configure
