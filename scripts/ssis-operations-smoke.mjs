@@ -295,7 +295,7 @@ try {
   await runBars.nth(0).hover()
   await expect(runHistory.getByRole('tooltip')).toContainText('Execution 102')
   await expect(runHistory).toContainText('Failed after 00:00:06, +100% against the median 00:00:03')
-  // Each section folds to one line and stays folded for every run page (a setting); Stacked puts the tasks under the chart.
+  // The tasks sit under the chart, each the document's width; each section folds to one line and stays folded for every run page (a setting).
   const tasksRegion = execution.getByRole('region', { name: 'Tasks', exact: true })
   const tasksToggle = tasksRegion.getByRole('button', { name: 'Tasks', exact: true })
   await tasksToggle.click()
@@ -304,14 +304,9 @@ try {
   await expect(tasksRegion).toContainText('Failed at Load facts · 1 did not run · 3 tasks')
   await tasksToggle.click()
   await expect(tasksRegion.getByRole('table', { name: 'Tasks', exact: true })).toBeVisible()
-  const layout = execution.getByRole('radiogroup', { name: 'Layout', exact: true })
-  await layout.getByRole('radio', { name: 'Side by side', exact: true }).click()
-  const beside = async () => { const [chart, tasks] = await Promise.all([runHistory.boundingBox(), tasksRegion.boundingBox()]); return tasks.x >= chart.x + chart.width && Math.abs(tasks.y - chart.y) < 2 }
-  await expect.poll(beside).toBe(true)
-  await layout.getByRole('radio', { name: 'Stacked', exact: true }).click()
-  await expect.poll(async () => { const [chart, tasks] = await Promise.all([runHistory.boundingBox(), tasksRegion.boundingBox()]); return tasks.y >= chart.y + chart.height }).toBe(true)
-  await layout.getByRole('radio', { name: 'Auto', exact: true }).click()
-  await expect(layout.getByRole('radio', { name: 'Auto', exact: true })).toHaveAttribute('aria-checked', 'true')
+  const [chartBox, tasksBox] = await Promise.all([runHistory.boundingBox(), tasksRegion.boundingBox()])
+  expect(tasksBox.y).toBeGreaterThanOrEqual(chartBox.y + chartBox.height)
+  expect(Math.abs(tasksBox.width - chartBox.width)).toBeLessThan(2)
   await page.screenshot({ path: 'artifacts/ssis-execution-dark.png' })
   console.log('Run page passed: Open drills down to the run, the event chips and a task filter its messages, the selected message shows whole, Details swaps in place, and no grid scrolls inside a scroll.')
 

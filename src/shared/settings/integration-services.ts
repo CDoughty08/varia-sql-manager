@@ -54,12 +54,6 @@ export const integrationServicesSettings = [
     description: `How many of a package\'s newest runs its run history chart and tiles cover. All is every run the package page lists (at most ${ssisLimits.packageRuns.toLocaleString('en-US')}). The chart\'s Runs control changes it too. A run\'s page always compares the run with the package\'s ${ssisLimits.executionRuns - 1} runs before it.`
   },
   {
-    key: 'integrationServices.runPageLayout', page: 'integrationServices', group: 'Run history', label: 'Run page layout', type: 'enum', varia: true,
-    values: [{ value: 'auto', label: 'Auto' }, { value: 'side', label: 'Side by side' }, { value: 'stacked', label: 'Stacked' }], default: 'auto',
-    keywords: ['ssis', 'execution', 'run', 'tasks', 'timeline', 'waterfall', 'layout', 'stacked', 'side by side'],
-    description: 'Where a run\'s page puts the run history and the task timeline: side by side, or stacked so long task names get the whole width. Auto stacks them when the document is narrow. The Layout control on a run\'s page changes it too.'
-  },
-  {
     key: 'integrationServices.runHistoryExpanded', page: 'integrationServices', group: 'Run history', label: 'Expand the run history on a run\'s page', type: 'boolean', default: true, varia: true,
     keywords: ['ssis', 'execution', 'run', 'history', 'chart', 'collapse', 'expand', 'fold'],
     description: 'Whether a run\'s page shows the run history chart, or folds it to one line with the run\'s outcome against the median. Its chevron changes it for every run page.'

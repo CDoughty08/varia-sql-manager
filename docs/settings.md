@@ -371,7 +371,6 @@ Sections: **Object Explorer**, **Operations** (The Operations view of the SSIS C
 | Operations | `integrationServices.operationsLimit` | Show at most | Integer 100–10,000 operations | 1,000 operations |  | All | At once | The most operations an Operations document holds: the newest ones of its window that pass its filters, open ones first. Open documents read their window again with the new limit. The tiles count every operation the login may see, whatever this limit and the filters are. Not in SSMS. |
 | Operations | `integrationServices.confirmStop` | Ask before Stop Operation | Boolean | True |  | All | At once | Asks before Stop Operation ends a running package or validation. The package stops after its current work; the catalog then lists it as Stopping, and Canceled once it has ended. While it is False, Stop Operation stops at once. Not in SSMS. |
 | Run history | `integrationServices.runHistoryRuns` | Runs a package's run history shows | One of `20` (20), `50` (50), `100` (100), `all` (All) | 50 |  | All | At once | How many of a package's newest runs its run history chart and tiles cover. All is every run the package page lists (at most 1,000). The chart's Runs control changes it too. A run's page always compares the run with the package's 29 runs before it. Not in SSMS. |
-| Run history | `integrationServices.runPageLayout` | Run page layout | One of `auto` (Auto), `side` (Side by side), `stacked` (Stacked) | Auto |  | All | At once | Where a run's page puts the run history and the task timeline: side by side, or stacked so long task names get the whole width. Auto stacks them when the document is narrow. The Layout control on a run's page changes it too. Not in SSMS. |
 | Run history | `integrationServices.runHistoryExpanded` | Expand the run history on a run's page | Boolean | True |  | All | At once | Whether a run's page shows the run history chart, or folds it to one line with the run's outcome against the median. Its chevron changes it for every run page. Not in SSMS. |
 | Run history | `integrationServices.runTasksExpanded` | Expand the tasks on a run's page | Boolean | True |  | All | At once | Whether a run's page shows the task timeline, or folds it to one line with where the run failed. Its chevron changes it for every run page. Not in SSMS. |
 
@@ -408,4 +407,4 @@ Sections: **Object Explorer**, **Operations** (The Operations view of the SSIS C
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (146 today).
+A patch holds at most one entry per setting (145 today).

@@ -4378,11 +4378,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-page > * { flex: none; }
 .ssis-page > .ssis-fill-grid, .ssis-run-messages, .ssis-run-details { flex: 1 1 0; min-height: 160px; }
 .ssis-fill-grid { position: relative; display: flex; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); }
-/* The run's summary: the strip beside the tasks. A long task list (Show all) scrolls here, beside the grid, never around it. */
-.ssis-run-layout { display: flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-sm); }
-.ssis-run-summary { display: grid; grid-template-columns: minmax(340px, 40%) minmax(0, 1fr); align-items: start; gap: var(--varia-space-2); }
-.ssis-run-summary[data-layout="stacked"] { grid-template-columns: minmax(0, 1fr); }
-@container (max-width: 1100px) { .ssis-run-summary[data-layout="auto"] { grid-template-columns: minmax(0, 1fr); } }
+/* The run's summary: the run history over the tasks, each the document's whole width (a real package can run a hundred tasks
+   with long names). */
+.ssis-run-summary { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 /* A section folds to its head: the chevron and name, then one line saying what it holds. */
 .ssis-run-section { min-width: 0; padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); }
 .ssis-run-section-head { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 0; min-height: var(--varia-control); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
@@ -4392,9 +4390,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-run-section-folded { flex: 1; min-width: 0; overflow: hidden; color: var(--varia-descriptionForeground); text-overflow: ellipsis; white-space: nowrap; }
 .ssis-run-section-tool { margin-left: auto; }
 .ssis-run-section[data-expanded] > .ssis-run-section-head { margin-bottom: var(--varia-space-1); }
-/* Side by side, the Task column ends a long name in an ellipsis (its full path is the name's tooltip); stacked, it takes what it needs. */
-.ssis-run-summary:not([data-layout="stacked"]) .ssis-timeline { grid-template-columns: minmax(120px, 240px) minmax(140px, 1fr) max-content max-content; }
-@container (max-width: 1100px) { .ssis-run-summary[data-layout="auto"] .ssis-timeline { grid-template-columns: minmax(140px, max-content) minmax(160px, 1fr) max-content max-content; } }
+/* The Task column takes what its names need up to almost half the width; a longer name ends in an ellipsis. */
+.ssis-run-summary .ssis-timeline { grid-template-columns: fit-content(45%) minmax(200px, 1fr) max-content max-content; }
 .ssis-run-summary .ssis-task-cell { overflow: hidden; }
 .ssis-timeline-more { margin-top: var(--varia-space-1); padding: 0; border: 0; background: none; color: var(--varia-list-highlightForeground); font: inherit; font-size: var(--varia-size-sm); cursor: pointer; }
 .ssis-timeline-more:hover { text-decoration: underline; }
@@ -4409,7 +4406,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* The run page: the summary takes the height it needs, and the messages (or details) the rest. In a short document the
    page scrolls as one, with the messages kept tall enough to use, rather than the summary scrolling on its own. */
 .ssis-run { container-type: inline-size; overflow-y: auto; }
-.ssis-run > .ssis-run-messages, .ssis-run > .ssis-run-details { min-height: 360px; }
+.ssis-run > .ssis-run-messages, .ssis-run > .ssis-run-details { min-height: 320px; }
 .ssis-run-messages { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 34%); gap: var(--varia-space-2); min-width: 0; }
 @container (max-width: 900px) { .ssis-run-messages { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, 1fr) minmax(160px, 45%); } }
 .ssis-message-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }

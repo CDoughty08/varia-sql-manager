@@ -28,6 +28,14 @@ export function runsTable(runs: readonly SsisPackageRun[]): LocalTableData {
 
 /** Task rows the run page's timeline shows before Show all (failed tasks and the chosen one always show). */
 export const timelineRows = 8
+/** The most task names the run's callout lists before "and N more" (a looping package can skip a hundred). */
+export const calloutNames = 3
+
+/** Names for a sentence: the first `max`, then how many more. */
+export function nameList(names: readonly string[], max = calloutNames): string {
+  if (names.length <= max) return names.join(', ')
+  return `${names.slice(0, max).join(', ')} and ${(names.length - max).toLocaleString('en-US')} more`
+}
 
 /** Where a parameter's value came from, in SSMS's words. */
 export const parameterSource = (parameter: SsisExecutionParameter): string =>

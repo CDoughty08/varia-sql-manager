@@ -13,7 +13,7 @@ import { ssisExecutionSchema, ssisPackageRunsSchema, type SsisExecutionModel, ty
 import { cellPasses, keptRows, localFacet, withFilter } from '../src/renderer/src/grid/local-filter'
 import type { LiveGrid, LiveGridSnapshot } from '../src/renderer/src/live/LiveGrid'
 import { SnapshotStore } from '../src/renderer/src/core/store'
-import { deltaText, durationCeiling, messageCell, messagesTable, overviewRows, parametersTable, percentile, runAxisLabels, runHistory, runOutcome, runsTable, shareText, timeline } from '../src/renderer/src/ssis/run-page'
+import { deltaText, durationCeiling, messageCell, messagesTable, nameList, overviewRows, parametersTable, percentile, runAxisLabels, runHistory, runOutcome, runsTable, shareText, timeline } from '../src/renderer/src/ssis/run-page'
 import { runVerdict } from '../src/renderer/src/ssis/RunHistory'
 import { deferred } from './fixtures/documents'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -131,6 +131,12 @@ describe('SSIS run page helpers', () => {
     expect(runs.columns.map(column => column.name)).toEqual(['ID', 'Status', 'Started', 'Duration', 'Errors', 'Warnings', 'Caller'])
     expect(runs.rows).toEqual([['7', 'Succeeded', '2026-11-15 02:31:00 +01:00', '00:01:05', '0', '2', 'agent'], ['6', 'Created', '2026-11-15 01:00:00 +01:00', '', null, null, null]])
   })
+  it('lists at most three task names in the run\'s callout, then how many more', () => {
+    expect(nameList(['A'])).toBe('A')
+    expect(nameList(['A', 'B', 'C'])).toBe('A, B, C')
+    expect(nameList(Array.from({ length: 104 }, (_, index) => `T${index}`))).toBe('T0, T1, T2 and 101 more')
+  })
+
   it('draws the run history oldest first on a round scale, marking this run, the outcomes and the median of the others', () => {
     const history = runHistory(model().runs, 48213)
     expect(history.bars.map(bar => bar.id)).toEqual([48210, 48211, 48212, 48213])

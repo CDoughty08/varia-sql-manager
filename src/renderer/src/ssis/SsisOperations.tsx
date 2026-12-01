@@ -37,7 +37,7 @@ import {
 import type { SsisPackageState, SsisPlaceError, SsisRunState } from './SsisPlacesService'
 import { ssisTime } from './properties-view'
 import { PackageRunHistory, RunHistoryChart, runVerdict } from './RunHistory'
-import { messagesTable, overviewRows, parametersTable, runHistory, runsTable, timeline, timelineRows } from './run-page'
+import { messagesTable, nameList, overviewRows, parametersTable, runHistory, runsTable, timeline, timelineRows } from './run-page'
 
 const probeSpec = liveProbes[operationsProbe]
 const textFields: readonly { readonly field: TextFilter; readonly label: string }[] = [
@@ -364,8 +364,6 @@ function RunsShown({ id, value, all, onChange }: { readonly id: string; readonly
       onChange={next => onChange(next as SsisRunHistoryCount)} />
   </span>
 }
-/** The run page's Layout control (Settings › integrationServices.runPageLayout). */
-const layoutSegments = [{ value: 'auto', label: 'Auto' }, { value: 'side', label: 'Side by side' }, { value: 'stacked', label: 'Stacked' }] as const
 /** A run page section the user can fold to one line: its chevron and name, the line it folds to, and its tools. */
 function RunSection({ name, expanded, onToggle, folded, tools, className, children }: {
   readonly name: string; readonly expanded: boolean; readonly onToggle: () => void; readonly folded: ReactNode; readonly tools?: ReactNode; readonly className?: string; readonly children: ReactNode
@@ -450,18 +448,13 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     {failedRun && <div className="ssis-callout" role="note" data-tone="error">
       <Icon name="error" />
       <span className="ssis-callout-text">
-        <b>{failedAt.length ? `Failed at ${failedAt.join(', ')}` : statusLabel(overview.status)}</b>{duration && ` after ${duration}`} · {errors.toLocaleString('en-US')} {errors === 1 ? 'error' : 'errors'}{notRun.length > 0 && ` · ${notRun.join(', ')} did not run.`}
+        <b>{failedAt.length ? `Failed at ${nameList(failedAt)}` : statusLabel(overview.status)}</b>{duration && ` after ${duration}`} · {errors.toLocaleString('en-US')} {errors === 1 ? 'error' : 'errors'}{notRun.length > 0 && ` · ${nameList(notRun)} did not run.`}
         {pinned && <span className="ssis-callout-first" title={pinned.message}><span className="ssis-callout-where">First error · {ssisTime(pinned.time)} · {displayText(pinned.source ?? overview.package)}: </span>{displayText(pinned.message)}</span>}
       </span>
       {pinned && !errorsOnly && <button type="button" className="ssis-tool" disabled={!connected} onClick={() => set({ types: [120] })}>Show errors</button>}
     </div>}
     {executionRunning(overview.status) && <p className="ssis-properties-note" role="status">{executionText.running}</p>}
-    <div className="ssis-run-layout">
-      <span id={`ssis-run-layout-${documentId}-label`} className="ssis-history-control-label">Layout</span>
-      <Segmented id={`ssis-run-layout-${documentId}`} labelledBy={`ssis-run-layout-${documentId}-label`} segments={layoutSegments} value={values['integrationServices.runPageLayout']}
-        onChange={value => void settings.update({ 'integrationServices.runPageLayout': value as typeof layoutSegments[number]['value'] })} />
-    </div>
-    <div className="ssis-run-summary" data-layout={values['integrationServices.runPageLayout']}>
+    <div className="ssis-run-summary">
       <RunSection name={`This run against the last ${model.runs.length}`} className="ssis-run-history" expanded={values['integrationServices.runHistoryExpanded']}
         onToggle={() => void settings.toggle('integrationServices.runHistoryExpanded')} folded={verdict}
         tools={<button type="button" className="ssis-tool ssis-run-section-tool" title={`Every run of ${overview.package}`} onClick={() => operations.go(documentId, { kind: 'package', folder: overview.folder, project: overview.project, package: overview.package })}>All runs<Icon name="arrow-right" /></button>}>
@@ -469,7 +462,7 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
         <RunHistoryChart history={history} height={112} label={`This run against the last ${model.runs.length} runs of ${overview.package}`} onOpen={open} />
       </RunSection>
       <RunSection name="Tasks" className="ssis-run-tasks" expanded={values['integrationServices.runTasksExpanded']} onToggle={() => void settings.toggle('integrationServices.runTasksExpanded')}
-        folded={[failedAt.length ? `Failed at ${failedAt.join(', ')}` : '', notRun.length ? `${notRun.length} did not run` : '', `${rows.length.toLocaleString('en-US')} ${rows.length === 1 ? 'task' : 'tasks'}`].filter(Boolean).join(' · ')}>
+        folded={[failedAt.length ? `Failed at ${nameList(failedAt)}` : '', notRun.length ? `${notRun.length} did not run` : '', `${rows.length.toLocaleString('en-US')} ${rows.length === 1 ? 'task' : 'tasks'}`].filter(Boolean).join(' · ')}>
         <Timeline model={model} source={place.source} onTask={name => set({ source: place.source === name ? null : name })} />
         {model.tasksTruncated && <p className="ssis-properties-note">Showing the first {model.tasks.length.toLocaleString('en-US')} tasks.</p>}
       </RunSection>

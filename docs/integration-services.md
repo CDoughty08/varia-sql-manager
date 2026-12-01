@@ -23,15 +23,15 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
 - **A run** (Open on an operation, the package node's Last Execution, a SQL Server Agent job's SSIS execution link): one screen,
   SSMS's Overview, All Messages and Execution Performance reports in one place. The header shows the status, started, duration
   (with the package's usual time), error and warning counts, caller and environment, with Older run and Newer run. Below it: a
-  callout with where a failed run failed, which tasks never ran and its first error (Show errors keeps only the errors); this run
+  callout with where a failed run failed, which tasks never ran (the first three, then how many more) and its first error
+  (Show errors keeps only the errors); this run
   against the package's 29 runs before it (the run history, with a line saying how this run compares with the median, the success
   rate and the failures, and All runs to go to the package's runs) and the task timeline (each task's bar against the run, its
   usual end dashed, its time and how far it is from usual; a task in a loop says how many times it ran; the first 8 tasks, the
   failed ones and the chosen one show, and Show all lists the rest), where choosing a task shows only its messages. Each of the
-  two has a chevron that folds it to one line (the comparison, or where the run failed), remembered for every run page; Layout
-  puts them side by side, stacked (long task names get the whole width), or Auto, which stacks them when the document is
-  narrower than about 1,100 px. Side by side, a long task name ends in an ellipsis with its full path as its tooltip. Then
-  Messages or Details:
+  two takes the document's whole width, the run history over the tasks (a package can run a hundred tasks with long names; a
+  name longer than almost half the width ends in an ellipsis), and has a chevron that folds it to one line (the comparison, or
+  where the run failed), remembered for every run page. Then Messages or Details:
   - **Messages**: chips for the SSIS events the run logged, in the order a run logs them (All, Problems, then PreValidate,
     PostValidate, PreExecute, Information, Warning, Error, TaskFailed and the rest, each with its count), and the messages in a
     core grid filling the rest of the page, newest first, with the grid's column filters, sort, Copy and Save Results As.
@@ -42,7 +42,7 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
 
   The run history and the task timeline take the height they need and the messages (or details) fill the rest, so at a
   usual window size only the grid and the message scroll. In a short document the page scrolls as one, keeping the messages
-  at least 360 px tall, rather than the summary scrolling on its own. The package page never scrolls: its grid fills the rest.
+  at least 320 px tall, rather than the summary scrolling on its own. The package page never scrolls: its grid fills the rest.
 
 ### Run history
 
