@@ -154,7 +154,8 @@ internal sealed partial class ObjectSearchService : IDisposable
         budget = new IndexBudget(Limits.MemoryBytes);
         admission = new IndexAdmissionQueue(budget);
         pool = new StringPool(budget);
-        resources = new ResourceCatalog(pool, () => Limits.NamesReserveBytes, admission);
+        resources = new ResourceCatalog(pool, () => Limits.NamesReserveBytes, admission,
+            retainReleased: () => !Store.Saves, retainFor: ResourceCatalog.DefaultRetainAfterRelease, clock: () => UtcNow());
         ledger = new IndexLedger();
         namesCap = new IndexNamesCapTracker(pool, Limits, () => resources.ForcedBytes);
         total = new SemaphoreSlim(Limits.Total);
@@ -600,7 +601,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         }
         if (needed <= 0) return Task.FromResult<IndexReservation?>(null);
         var wait = timeout ?? LookupReserveTimeout ?? (admission.Evict is not null ? TimeSpan.FromMilliseconds(300) : TimeSpan.Zero);
-        return admission.ReserveAsync(needed, keepFree: Limits.BigQueryNamesFloorBytes, priority, wait, token);
+        return admission.ReserveAsync(needed, keepFree: BigQueryNamesFloor, priority, wait, token);
     }
 
     /// <summary>Returns an <see cref="IndexLookup"/> for <paramref name="connectionId"/>, waiting up to
@@ -731,6 +732,7 @@ internal sealed partial class ObjectSearchService : IDisposable
             state.Index.Dispose();
         }
         states.Clear();
+        resources.Dispose();
         Store.Dispose();
     }
 
@@ -1196,8 +1198,36 @@ internal sealed partial class ObjectSearchService : IDisposable
         }
     }
 
-    /// <summary>Takes this connection's share of the resource database's objects: the set another connection (or an earlier build)
-    /// holds for the same fingerprint, or a new read. The reason it could not, as a value; the set held before stays then.</summary>
+    private long resourceLoadedFromStore;
+    /// <summary>Shared resource sets loaded from <see cref="Store"/> instead of reading from the server (the checks read it).</summary>
+    internal long ResourceLoadedFromStore => Interlocked.Read(ref resourceLoadedFromStore);
+
+    /// <summary>Acquires the shared resource set for <paramref name="key"/>: reuses an active or retained set in memory, else
+    /// loads the saved copy from <see cref="Store"/> when the store saves (unless <paramref name="skipSaved"/> is set or the saved
+    /// copy left definitions out while there is now room for them), else invokes <paramref name="readFromServer"/> (K19).</summary>
+    internal Task<ResourceSet> AcquireResourceAsync(ResourceKey key, Func<CancellationToken, Task<ObjectTable>> readFromServer,
+        TimeSpan? limit = null, bool skipSaved = false, CancellationToken token = default) =>
+        resources.AcquireSavedAsync(key, async readToken =>
+        {
+            if (!skipSaved && Store.Saves)
+            {
+                var loaded = Store.LoadResource(key, IndexFileLimits.FileBytes, readToken);
+                if (loaded.Value is { } saved)
+                {
+                    var table = saved.Read.Table;
+                    var recordBytes = table.Count * IndexMemory.RecordBytes + (table.Details?.Bytes ?? 0);
+                    if (saved.Read.LeftOut == 0 || budget.Free < Limits.NamesReserveBytes + recordBytes)
+                    {
+                        Interlocked.Increment(ref resourceLoadedFromStore);
+                        return saved.Read;
+                    }
+                }
+            }
+            return new SavedResource(await readFromServer(readToken));
+        }, limit, token);
+
+    /// <summary>Takes this connection's share of the resource database's objects: the set another connection (or an earlier build,
+    /// or the saved store) holds for the same fingerprint, or a new read. The reason it could not, as a value; the set held before stays then.</summary>
     private async Task<ObjectIndexSkip?> ReadResourceAsync(string connectionId, ServerProfile profile, State state, bool definitions, CancellationToken token)
     {
         using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -1218,6 +1248,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                 key = new(profile.ProductVersion ?? profile.Major.ToString(CultureInfo.InvariantCulture), profile.EngineEdition, rows.GetInt64(0),
                     rows.IsDBNull(1) ? null : rows.GetDateTime(1), System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(folded), definitions);
             }
+            var retiredForRoom = false;
             if (state.Index.Resource is { } held && held.Key == key)
             {
                 // The set this connection holds is current. One whose definitions were left out for memory is read again once
@@ -1226,10 +1257,11 @@ internal sealed partial class ObjectSearchService : IDisposable
                 // connection has already retired is exchanged for the newer set whatever the room, since that costs nothing.
                 if (held.LeftOut == 0 || resources.Current(held) && budget.Free < Limits.NamesReserveBytes + held.Bytes) return null;
                 resources.Retire(held);
+                retiredForRoom = true;
             }
             // The shared read has its own connection and lifetime: other connections may wait for it, so stopping this build (or
             // disconnecting) stops only this wait, and the read ends only when every waiter has gone or its budget runs out.
-            var set = await resources.AcquireAsync(key, async readToken =>
+            async Task<ObjectTable> ReadFromServerAsync(CancellationToken readToken)
             {
                 await using var own = host.Connection(connectionId, null);
                 await host.OpenAsync(own, readToken);
@@ -1238,7 +1270,14 @@ internal sealed partial class ObjectSearchService : IDisposable
                 command.CommandText = ObjectSearchSql.Prologue + ObjectSearchSql.ResourceObjects(definitions);
                 await using var rows = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, readToken);
                 return await DatabaseReader.ReadResourceAsync(rows, definitions, Limits, readToken);
-            }, Limits.DatabaseBudget, token);
+            }
+            var set = await AcquireResourceAsync(key, ReadFromServerAsync, Limits.DatabaseBudget, skipSaved: retiredForRoom, token);
+            if (!retiredForRoom && set.LeftOut > 0 && resources.Current(set) && budget.Free >= Limits.NamesReserveBytes + set.Bytes)
+            {
+                resources.Retire(set);
+                resources.Release(set);
+                set = await AcquireResourceAsync(key, ReadFromServerAsync, Limits.DatabaseBudget, skipSaved: true, token);
+            }
             state.Index.PutResource(set);
             return null;
         }

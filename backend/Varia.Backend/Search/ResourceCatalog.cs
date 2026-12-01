@@ -29,18 +29,33 @@ internal readonly record struct SavedResource(ObjectTable Table, int LeftOut = 0
 
 /// <summary>
 /// The resource database's objects, shared by every connection whose server has the same key, reference counted and dropped
-/// when the last connection lets go. Its names and definitions come from the <see cref="StringPool"/>, so two builds whose
+/// when the last connection lets go — or, with saving off (<paramref name="retainReleased"/> true and <paramref name="retainFor"/>
+/// positive), kept charged in memory for <paramref name="retainFor"/> after its last release so a reconnect reuses it (K19).
+/// Its names and definitions come from the <see cref="StringPool"/>, so two builds whose
 /// system modules overlap (a cumulative update changes few of them), and the databases that hold the same text, share each
 /// identical text. A set's records and names are charged whatever the budget holds (every connection needs them, and they are a
 /// few MiB); a definition is left out when less than <paramref name="keepFree"/> (the names' reserve, read as each set is
 /// shared, since a build may change the limit) is free.
 /// </summary>
-internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = null, IndexAdmissionQueue? admission = null)
+internal sealed class ResourceCatalog(
+    StringPool pool,
+    Func<long>? keepFree = null,
+    IndexAdmissionQueue? admission = null,
+    Func<bool>? retainReleased = null,
+    TimeSpan? retainFor = null,
+    Func<DateTime>? clock = null) : IDisposable
 {
+    /// <summary>How long a released resource set stays charged in memory when saving is off (K19).</summary>
+    public static readonly TimeSpan DefaultRetainAfterRelease = TimeSpan.FromMinutes(10);
+
     private readonly object gate = new();
     private readonly Dictionary<ResourceKey, Entry> sets = [];
     /// <summary>Sets a newer read of the same key replaces (<see cref="Retire"/>), kept charged until their last holder lets go.</summary>
     private readonly Dictionary<ResourceSet, Entry> retired = new(ReferenceEqualityComparer.Instance);
+    private readonly TimeSpan retainWindow = retainFor is { } window && window > TimeSpan.Zero ? window : TimeSpan.Zero;
+    private readonly Func<DateTime> nowClock = clock ?? (() => DateTime.UtcNow);
+    private Timer? expiryTimer;
+    private bool disposed;
     private long forcedRecordBytes;
 
     /// <summary>Optional wait timeout when reserving resource-set definitions through <see cref="IndexAdmissionQueue"/> before
@@ -71,13 +86,48 @@ internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = nu
         public ResourceSet? Shared;
         /// <summary>Every waiter left before the read finished: its result is not kept.</summary>
         public bool Abandoned;
+        /// <summary>When a released set kept in memory (saving off) expires and is dropped (UTC), or null while held.</summary>
+        public DateTime? ExpiresAt;
     }
 
-    /// <summary>Sets held (the checks read it).</summary>
-    public int Sets { get { lock (gate) return sets.Count; } }
+    /// <summary>Sets held or retained (the checks read it).</summary>
+    public int Sets
+    {
+        get
+        {
+            lock (gate)
+            {
+                SweepExpiredLocked(nowClock());
+                return sets.Count;
+            }
+        }
+    }
+
+    /// <summary>Sets kept charged in memory after their last release while awaiting reconnect or expiry (the checks read it).</summary>
+    internal int Retained
+    {
+        get
+        {
+            lock (gate)
+            {
+                SweepExpiredLocked(nowClock());
+                return sets.Values.Count(entry => entry.Refs == 0 && entry.Shared is not null);
+            }
+        }
+    }
 
     /// <summary>The sets read and charged to the budget, each once however many connections hold it (the Memory panel's Nerd metrics).</summary>
-    public List<ResourceSet> Held { get { lock (gate) return [.. sets.Values.Select(entry => entry.Shared).OfType<ResourceSet>(), .. retired.Keys]; } }
+    public List<ResourceSet> Held
+    {
+        get
+        {
+            lock (gate)
+            {
+                SweepExpiredLocked(nowClock());
+                return [.. sets.Values.Select(entry => entry.Shared).OfType<ResourceSet>(), .. retired.Keys];
+            }
+        }
+    }
 
     /// <summary>Total forced bytes currently pinned by shared and retired resource sets: record/detail bytes plus exact
     /// distinct forced text bytes in <see cref="StringPool.ForcedTextBytes"/> (lock-free).</summary>
@@ -91,19 +141,28 @@ internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = nu
 
     /// <summary>Stops sharing <paramref name="set"/>, so the next <see cref="AcquireAsync"/> for its key reads the objects again: for
     /// a set whose definitions were left out for memory, once there is room. Connections that hold it keep it, charged, until
-    /// each lets go (its own next build takes the newer set).</summary>
+    /// each lets go (its own next build takes the newer set); a retained set with no holder is dropped at once.</summary>
     public void Retire(ResourceSet set)
     {
         lock (gate)
         {
             if (!sets.TryGetValue(set.Key, out var entry) || !ReferenceEquals(entry.Shared, set)) return;
             sets.Remove(set.Key);
-            retired[set] = entry;
+            entry.ExpiresAt = null;
+            if (entry.Refs == 0)
+            {
+                Drop(set);
+                ArmTimerLocked(nowClock());
+            }
+            else
+            {
+                retired[set] = entry;
+            }
         }
     }
 
     /// <summary>The set for <paramref name="key"/>, read by <paramref name="read"/> only when no connection holds it (or is reading
-    /// it); a caller that shares a read waits for it. The read runs under its own token, limited to <paramref name="limit"/> and
+    /// it, or retains it in memory); a caller that shares a read waits for it. The read runs under its own token, limited to <paramref name="limit"/> and
     /// cancelled only when every caller waiting for it has stopped (<paramref name="token"/>); a read past its limit throws
     /// <see cref="TimeoutException"/>. Each successful call takes a reference that <see cref="Release"/> gives back.</summary>
     public Task<ResourceSet> AcquireAsync(ResourceKey key, Func<CancellationToken, Task<ObjectTable>> read, TimeSpan? limit = null, CancellationToken token = default) =>
@@ -119,12 +178,20 @@ internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = nu
         var start = false;
         lock (gate)
         {
+            var now = nowClock();
+            SweepExpiredLocked(now);
             if (!sets.TryGetValue(key, out entry!))
             {
                 entry = new Entry(new CancellationTokenSource());
                 if (limit is { } bound) entry.Lifetime.CancelAfter(bound);
                 sets[key] = entry;
                 start = true;
+            }
+            else if (entry.ExpiresAt is not null)
+            {
+                // Reused from the post-release retention window: active again.
+                entry.ExpiresAt = null;
+                ArmTimerLocked(now);
             }
             entry.Refs++;
         }
@@ -206,16 +273,27 @@ internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = nu
         }
     }
 
-    /// <summary>Gives back one reference; the last one drops the set and its references to pooled texts.</summary>
+    /// <summary>Gives back one reference; the last one drops the set and its references to pooled texts, or keeps it charged
+    /// in memory for <see cref="DefaultRetainAfterRelease"/> when saving is off so a reconnect reuses it (K19).</summary>
     public void Release(ResourceSet set)
     {
+        var mayRetain = retainWindow > TimeSpan.Zero && (retainReleased is null || retainReleased());
         lock (gate)
         {
             if (sets.TryGetValue(set.Key, out var entry) && ReferenceEquals(entry.Shared, set))
             {
                 if (--entry.Refs > 0) return;
+                if (!disposed && mayRetain)
+                {
+                    var now = nowClock();
+                    entry.ExpiresAt = now + retainWindow;
+                    ArmTimerLocked(now);
+                    return;
+                }
                 sets.Remove(set.Key);
+                entry.ExpiresAt = null;
                 Drop(set);
+                ArmTimerLocked(nowClock());
             }
             else if (retired.TryGetValue(set, out var old) && --old.Refs <= 0)
             {
@@ -223,6 +301,86 @@ internal sealed class ResourceCatalog(StringPool pool, Func<long>? keepFree = nu
                 Drop(set);
             }
         }
+    }
+
+    /// <summary>Retires and drops any released sets whose retention window has elapsed (called on timer ticks, on reads, and by
+    /// offline checks with an injectable clock). Answers how many sets were retired.</summary>
+    public int SweepExpired()
+    {
+        lock (gate) return disposed ? 0 : SweepExpiredLocked(nowClock());
+    }
+
+    /// <summary>Drops all retained (unreferenced) sets and stops the expiry timer.</summary>
+    public void Dispose()
+    {
+        Timer? timer;
+        lock (gate)
+        {
+            if (disposed) return;
+            disposed = true;
+            timer = expiryTimer;
+            expiryTimer = null;
+            List<ResourceKey>? toDrop = null;
+            foreach (var (key, entry) in sets)
+            {
+                if (entry.Refs == 0 && entry.Shared is not null)
+                    (toDrop ??= []).Add(key);
+            }
+            if (toDrop is not null)
+            {
+                foreach (var key in toDrop)
+                {
+                    var entry = sets[key];
+                    sets.Remove(key);
+                    entry.ExpiresAt = null;
+                    Drop(entry.Shared!);
+                }
+            }
+        }
+        timer?.Dispose();
+    }
+
+    private int SweepExpiredLocked(DateTime now)
+    {
+        List<ResourceKey>? expired = null;
+        foreach (var (key, entry) in sets)
+        {
+            if (entry.Refs == 0 && entry.Shared is not null && entry.ExpiresAt is { } expires && now >= expires)
+                (expired ??= []).Add(key);
+        }
+        if (expired is null) return 0;
+        foreach (var key in expired)
+        {
+            var entry = sets[key];
+            sets.Remove(key);
+            entry.ExpiresAt = null;
+            Drop(entry.Shared!);
+        }
+        ArmTimerLocked(now);
+        return expired.Count;
+    }
+
+    private void ArmTimerLocked(DateTime now)
+    {
+        if (disposed) return;
+        DateTime? earliest = null;
+        foreach (var entry in sets.Values)
+        {
+            if (entry.Refs == 0 && entry.Shared is not null && entry.ExpiresAt is { } expires && (earliest is null || expires < earliest))
+                earliest = expires;
+        }
+        if (earliest is null)
+        {
+            try { expiryTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan); } catch (ObjectDisposedException) { }
+            return;
+        }
+        var delay = earliest.Value - now;
+        if (delay < TimeSpan.FromMilliseconds(1)) delay = TimeSpan.FromMilliseconds(1);
+        else if (delay > TimeSpan.FromDays(1)) delay = TimeSpan.FromDays(1);
+        if (expiryTimer is null)
+            expiryTimer = new Timer(_ => SweepExpired(), null, delay, Timeout.InfiniteTimeSpan);
+        else
+            try { expiryTimer.Change(delay, Timeout.InfiniteTimeSpan); } catch (ObjectDisposedException) { }
     }
 
     /// <summary>Told of each set the catalog drops (its last reference given back), under the catalog's lock: the store withdraws
