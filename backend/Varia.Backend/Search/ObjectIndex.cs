@@ -499,7 +499,7 @@ internal sealed class DatabaseIndex
         lock (gate) return HotLocked(tier);
     }
 
-    private bool HotLocked(IndexLedgerTier tier) => tier switch
+    private bool HotLocked(IndexLedgerTier tier) => !dropped && tier switch
     {
         IndexLedgerTier.Names => namesHold is not null,
         IndexLedgerTier.Children => childrenHold is not null && !table.ChildrenCold,
@@ -760,7 +760,6 @@ internal sealed class DatabaseIndex
         {
             foreach (var hold in (ReadOnlySpan<IndexTierHold?>)[namesHold, childrenHold, definitionsHold, listingHold])
                 if (hold is not null && hold.DetachLocked(0, pool, budget)) release.Add(hold);
-            namesHold = childrenHold = definitionsHold = listingHold = null;
         }
         foreach (var hold in release) hold.ReleaseNow();
     }
