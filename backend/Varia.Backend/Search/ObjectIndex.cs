@@ -708,10 +708,14 @@ internal sealed class DatabaseIndex
                 if (loaded.lookupBytes > 0) { release += loaded.lookupBytes; loaded.lookupBytes = loaded.namesLookupBytes = 0; }
                 Volatile.Write(ref loaded.lookup, null);
             }
-            // A stub keeps only its stub's charge: Names attaching again takes it over.
-            if (takeNames) Bytes = Math.Max(0, Bytes - IndexStub.Bytes);
+            // A stub keeps up to IndexStub.Bytes of charge: Names attaching again takes over that exact charge (zero drift even on tiny units).
+            if (takeNames)
+            {
+                var stubCharge = Math.Min(Bytes, IndexStub.Bytes);
+                Bytes -= stubCharge;
+                release += stubCharge;
+            }
             Bytes += taken;
-            if (takeNames) release += IndexStub.Bytes;
             Volatile.Write(ref table, next);
             Volatile.Write(ref facts, loaded.Facts?.ForTable(next, !next.ChildrenCold));
             if (lookup is { } held)
@@ -729,6 +733,22 @@ internal sealed class DatabaseIndex
             if (pool is not null && hold.Pooled.Length > 0) pool.Release(hold.Pooled.AsSpan(), hold.NamesSlots);
         if (release > 0) budget.Release(release);
         return true;
+    }
+
+    /// <summary>Attaches a loaded SQL Server catalog listing (<see cref="IndexLedgerTier.Listing"/>) in place under this read's gate;
+    /// the caller has already charged <paramref name="listing"/>'s bytes to the budget. Returns false when dropped or already hot.</summary>
+    internal bool AttachListing(byte[] listing)
+    {
+        if (listing.Length == 0) return false;
+        lock (gate)
+        {
+            if (dropped || !Extra.IsEmpty || ListingCharge > 0) return false;
+            Extra = listing;
+            ListingCharge = 0;
+            Bytes += listing.Length;
+            listingHold = new IndexTierHold(gate, IndexLedgerTier.Listing, [], 0);
+            return true;
+        }
     }
 
     /// <summary>Its index no longer holds it (replaced, dropped or disconnected): every hold still attached is detached, and its texts
@@ -1191,6 +1211,19 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
             if (!value.Attach(loaded, tiers, pool, budget, namesCap)) return false;
             ledger?.Touch(value, tiers);
             namesCap?.RecordPut();
+            return true;
+        }
+    }
+
+    /// <summary>Attaches a loaded listing (<see cref="IndexLedgerTier.Listing"/>) to <paramref name="value"/> when still held and its
+    /// read stamp is <paramref name="stamp"/>. Never a put, so nothing is saved.</summary>
+    internal bool AttachListing(DatabaseIndex value, long stamp, byte[] listing)
+    {
+        lock (gate)
+        {
+            if (!HoldsLocked(value) || value.Stamp != stamp) return false;
+            if (!value.AttachListing(listing)) return false;
+            ledger?.Touch(value, IndexLedgerTier.Listing);
             return true;
         }
     }

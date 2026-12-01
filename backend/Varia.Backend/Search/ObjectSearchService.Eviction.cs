@@ -149,7 +149,12 @@ internal sealed partial class ObjectSearchService
         var freed = Math.Max(0, used - budget.Used);
         Interlocked.Add(ref evictedFreed, freed);
         Changed();
-        if (targets.Count > 0 || truncated) HydratedEvicted?.Invoke(state.Connection ?? "", targets, truncated);
+        if (targets.Count > 0 || truncated)
+        {
+            HydratedEvicted?.Invoke(state.Connection ?? "", targets, truncated);
+            if (state.Connection is { Length: > 0 } connId)
+                IndexChanges?.Evicted(connId, targets, truncated);
+        }
         return (Math.Max(freed, 1), true);
     }
 
