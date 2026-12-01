@@ -1,17 +1,20 @@
 // Steps › Flow's run overlays (docs/sql-server-agent.md › Steps › Flow; mocks rx-flow-lastrun, rx-flow-running): what the graph draws for
 // a run and the side panel beside it. Both read the History section's own view (JobHistoryService), which runs while an overlay shows, and
 // the job header's live state; nothing here polls. Run's run box and History's list share one selected run.
-import { useEffect } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { currentStepSeconds, lastRunDrawing, liveRunDrawing, nextWords, runPasses, type FlowPass, type FlowRunDrawing } from '../../../shared/agent/flow-run.ts'
 import type { StepsFlow } from '../../../shared/agent/flow.ts'
 import { historyRunKeyText } from '../../../shared/agent/history.ts'
 import { durationText, elapsedSeconds, failedStep, invokedBy, runIsInProgress, runProgress, runSummary, sameRun, type JobHistoryRun, type JobHistoryStep } from '../../../shared/agent/job-history.ts'
 import type { AgentStepsDraft } from '../../../shared/agent/steps.ts'
 import type { AgentJobDocumentModel } from '../../../shared/actions/agent-job.ts'
+import type { LiveTone } from '../../../shared/live/catalog.ts'
+import type { LocalTableData } from '../../../shared/results/local-table.ts'
+import { LocalGrid } from '../grid/LocalGrid'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import InlineError from '../kit/InlineError'
-import { jobHistoryCopy } from './JobHistory'
+import { jobHistoryCopy, stepToneLabel } from './JobHistory'
 import { jobHistoryText } from './JobHistoryService'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 
@@ -59,7 +62,7 @@ export function useFlowRun(state: JobDocumentState, model: AgentJobDocumentModel
   return { overlay, ...run ? { run } : {}, rows, passes, drawing: liveRunDrawing(flow, passes, current, known), reading: !view.loaded, known, current }
 }
 
-const toneClass = { ok: 'agent-step-ok', bad: 'agent-step-bad', muted: 'field-note' } as const
+const passTone: Record<FlowPass['tone'], LiveTone | null> = { ok: null, bad: 'error', muted: 'muted' }
 const passWords = (pass: FlowPass) => `${pass.outcome}${pass.retries ? `, ${pass.retries} ${pass.retries === 1 ? 'retry' : 'retries'}` : ''}`
 /** A history row's step as the graph numbers it (its place in the draft), else the id History recorded. */
 const placed = (at: number, stepId: number) => at >= 0 ? at + 1 : stepId
@@ -67,6 +70,16 @@ const placed = (at: number, stepId: number) => at >= 0 ? at + 1 : stepId
 const unplacedWords = (count: number, truncated: boolean) => truncated
   ? `${count} ${count === 1 ? 'pass is' : 'passes are'} of a step past the ones Varia reads, so the graph cannot draw ${count === 1 ? 'it' : 'them'}.`
   : `${count} ${count === 1 ? 'pass is' : 'passes are'} of a step the job no longer has, so the graph cannot draw ${count === 1 ? 'it' : 'them'}.`
+
+/** A run's passes as the Run panel's grid shows them, each step numbered as the graph numbers it. The grid keeps the order they ran
+ *  in (unsortable, so its row numbers are that order) and caps Step and Outcome so Duration fits the narrow panel beside the graph. */
+export function passesTable(passes: readonly FlowPass[]): LocalTableData {
+  return {
+    columns: [{ name: 'Step', maxChars: 17 }, { name: 'Outcome', maxChars: 12 }, { name: 'Duration' }],
+    rows: passes.map(pass => [`${placed(pass.at, pass.stepId)} · ${pass.name}`, passWords(pass), pass.seconds !== undefined ? durationText(pass.seconds) : '']),
+    tones: passes.map(pass => passTone[pass.tone])
+  }
+}
 
 /** Run's panel: the run's summary, every pass in order, and the selected (at first the failed) step's whole message. */
 export function LastRunPanel({ state, model, run, service, select }: { readonly state: JobDocumentState; readonly model: AgentJobDocumentModel; readonly run: FlowRun; readonly service: JobDocumentService; readonly select: (at: number) => void }) {
@@ -99,18 +112,7 @@ export function LastRunPanel({ state, model, run, service, select }: { readonly 
       </dl>
     </section>
     {run.reading ? <p className="document-status" role="status"><Icon name="loading" spin />Reading the run's steps…</p>
-      : run.passes.length > 0 && <table className="agent-table agent-flow-passes" aria-label="Steps of the run, in the order they ran">
-        <thead><tr><th scope="col">#</th><th scope="col">Step</th><th scope="col">Outcome</th><th scope="col">Duration</th></tr></thead>
-        <tbody>{run.passes.map((pass, index) => {
-          const last = pass.rows[pass.rows.length - 1]!
-          return <tr key={last.instance} aria-selected={last.instance === view.step}>
-            <td>{index + 1}</td>
-            <td><button type="button" className="link-button" aria-pressed={last.instance === view.step} onClick={() => { history.selectStep(state.id, last.instance); if (pass.at >= 0) select(pass.at) }}>{`${placed(pass.at, pass.stepId)} · ${pass.name}`}</button></td>
-            <td className={toneClass[pass.tone]}>{passWords(pass)}</td>
-            <td className="mono">{pass.seconds !== undefined ? durationText(pass.seconds) : ''}</td>
-          </tr>
-        })}</tbody>
-      </table>}
+      : run.passes.length > 0 && <PassesGrid passes={run.passes} step={view.step} pick={pass => { history.selectStep(state.id, pass.rows[pass.rows.length - 1]!.instance); if (pass.at >= 0) select(pass.at) }} />}
     {view.stepsCut && <p className="field-note">{`The run has more rows than History reads; the first ${run.rows.length} are drawn, and the steps after them show —.`}</p>}
     {run.drawing.unplaced > 0 && <p className="field-note">{unplacedWords(run.drawing.unplaced, !!model.stepsTruncated)}</p>}
     {view.failedOnly && <p className="field-note">History lists failed runs only, so the run box does too.</p>}
@@ -124,6 +126,23 @@ export function LastRunPanel({ state, model, run, service, select }: { readonly 
     </section>}
     <p className="field-note">Numbers on the edges are the order the run took them; a step that ran more than once shows {'×'}N and its last passes, and the table lists every pass. The box above the graph and History's list share one selected run.</p>
   </>
+}
+
+/** The passes grid: picking a pass shows its step's message and selects the step in the graph. */
+function PassesGrid({ passes, step, pick }: { readonly passes: readonly FlowPass[]; readonly step: number | undefined; readonly pick: (pass: FlowPass) => void }) {
+  // The panel makes its passes again on each render: the same text keeps the same table, so the grid keeps its selection and scroll.
+  const fresh = passesTable(passes)
+  const key = JSON.stringify([fresh.rows, fresh.tones])
+  const table = useMemo(() => fresh, [key])
+  const opened = useRef(false)
+  return <LocalGrid table={table} label="Steps of the run, in the order they ran" preset="page" fit maxRows={12} sortable={false} suggestedName="Job run passes" toneLabel={stepToneLabel}
+    activeRow={passes.findIndex(pass => pass.rows[pass.rows.length - 1]!.instance === step)}
+    onActiveRow={row => {
+      // The grid reports the row it opens with; only a pick after that selects the step on the graph.
+      if (!opened.current) { opened.current = true; return }
+      const pass = row === undefined ? undefined : passes[row]
+      if (pass) pick(pass)
+    }} />
 }
 
 /** Live run's panel: this run against its usual time, the current step and where it can go next, and Stop. */

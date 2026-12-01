@@ -191,7 +191,7 @@ async function captureAp1(outDir, profile) {
 
     await jobFrame.getByRole('button', { name: 'History', exact: true }).click()
     const historyGroup = jobFrame.getByRole('group', { name: 'History', exact: true })
-    await expect(historyGroup.getByRole('table', { name: 'Steps of the selected run', exact: true })).toContainText('Truncate')
+    await expect(historyGroup.getByRole('grid', { name: /^Steps of the selected run/ })).toContainText('Truncate')
     await captureMatrix(app, page, outDir, '03-job-history-table')
 
     // 4. AgentJobStatus status bar item.

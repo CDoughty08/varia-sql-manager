@@ -13,7 +13,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
 import {
-  chooseJamMoreAction, closeDocumentButton, connectDialogWindow, documentFrame, documentState, documentTab, documentVerb, editorSurface, gridPart, inspectorPanel, inspectorTab, inspectorTabs,
+  chooseJamMoreAction, closeDocumentButton, connectDialogWindow, documentFrame, documentState, documentTab, documentVerb, editorSurface, gridCell, gridPart, inspectorPanel, inspectorTab, inspectorTabs,
   liveGrid, localGrid, part, quickInputRows, statusBar, stepCardFlowGeometry, submitConnect, toolbarButton, unsavedMark
 } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
@@ -88,7 +88,7 @@ try {
   await expect(history.getByRole('img', { name: /^Durations of the last 2 runs/ }).locator('canvas')).toHaveCount(1)
   expect((await calls('live.subscribe')).find(call => call.source === 'agent.history')).toMatchObject({ args: { jobs: ['a1b2c3d4-0000-4000-8000-000000000001'], usual: true } })
   await expect(history.getByRole('region', { name: 'Step 2 message', exact: true })).toContainText('Violation of PRIMARY KEY constraint.')
-  await expect(history.getByRole('table', { name: 'Steps of the selected run', exact: true })).toContainText('Truncate')
+  await expect(gridCell(localGrid(history, 'Steps of the selected run'), 0, 0)).toHaveText('1 · Truncate')
   await history.getByRole('button', { name: 'SSIS execution 48213', exact: true }).click()
   // The server's Integration Services document opens at that run's page.
   await expect(documentTab(page, 'Operations - server-a')).toHaveAttribute('aria-selected', 'true')
@@ -104,7 +104,7 @@ try {
   await history.getByRole('button', { name: /Succeeded/ }).click()
   await expect(history.getByRole('region', { name: 'Step 2 message', exact: true })).toHaveCount(0)
   const picked = history.getByRole('group', { name: 'Run of 2026-11-14 02:30:00', exact: true })
-  await expect(picked.getByRole('table', { name: 'Steps of the selected run', exact: true })).toBeVisible()
+  await expect(localGrid(picked, 'Steps of the selected run')).toBeVisible()
   await expect(picked).toContainText('The job succeeded.')
   await expect(picked).not.toContainText('The job failed.')
   await page.screenshot({ path: 'artifacts/agent-job-history-dark.png' })

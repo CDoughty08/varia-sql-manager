@@ -236,7 +236,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   show — rather than Not run. An edge the draft has changed since the run is left off rather than drawn wrong; a pass of a step the job
   no longer has (deleted, even when a later step took its id) or of a step past the ones Varia reads is counted in the panel. The panel
   numbers steps as the graph does and has the run (started, duration against the usual time, invoked by, the step that failed and
-  Agent's message), every pass in order (a pass selects its step on the graph) and the chosen pass's whole message with Copy; with
+  Agent's message), every pass in order in a results-style grid (a failed pass tinted; selecting a pass selects its step on the graph) and the chosen pass's whole message with Copy; with
   History's Failed on, the run box lists failed runs only and says so. **Live run** turns on by itself when the job starts and goes
   back to the overlay before it when the run ends (the keyboard focus, if the panel had it, goes to the Show switch, and the change is
   announced); it rings the current step (from the header's watched state; the ring pulses slowly unless motion is reduced) with how long it has run on the server's clock, its usual
@@ -331,13 +331,14 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   newest 14 finished runs with the job's **usual** time as a line ("usual 18 min": the median of its newest 10 succeeded runs, whatever
   the filter), the runs newest first with All and Failed, and beside them the selected run (the newest until another is picked): its
   start in server time, its duration against the usual one, who invoked it and its outcome (both from msdb's job outcome message),
-  and its steps with outcome, duration and retries. The run's last failed step opens with its whole message (agent.historyMessage
+  and its steps with outcome, duration and retries in a results-style grid (sort, resize, Copy, Save Results As; a failed step's row tinted
+  as an error, a retried one as a warning; selecting a row opens its message). The run's last failed step opens with its whole message (agent.historyMessage
   where the grid's copy was cut), with Copy, **Edit step** (the step of that name as the job is now) and **Start at step**. A step
-  whose message names an SSIS Catalog execution ("Execution ID: 48213", which a failed catalog step writes) has an **SSIS execution**
-  link that opens that run's page in the server's Integration Services document ([Integration Services](integration-services.md#the-integration-services-document)):
+  whose message names an SSIS Catalog execution ("Execution ID: 48213", which a failed catalog step writes) shows it in an SSIS execution
+  column; double-clicking that row, or the selected step's **SSIS execution** link beside Edit step, opens that run's page in the server's Integration Services document ([Integration Services](integration-services.md#the-integration-services-document)):
   where it failed, its task timeline and its catalog messages, where the real error usually is. While the job runs, the section starts with the run view: the elapsed time from the run's start and the server's clock
   (the header's `agent.jobs.watched` probe; no elapsed time where the start is unreadable, never a guess) against the usual time as a
-  bar, each step's state (finished steps as their rows say, the step Agent reports as current Executing or Between retries, the rest
+  bar, a grid of each step's state (the current step's row tinted as running, waiting steps muted; finished steps as their rows say, the step Agent reports as current Executing or Between retries, the rest
   Waiting; with this run not selected under All, or its rows not read yet, the others show — rather than a guess) with this run's and
   the usual time, and Stop. A step or the run ending reads History again at once while it shows. Saved edits apply from the next run, which the run view says. The section
   is one `agent.history` view (one checked job, `usual: true`, so the probe adds a fourth table of the usual durations for the job

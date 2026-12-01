@@ -16,7 +16,7 @@ import { keptRows, localFilterSource, noFilters, withFilter, type LocalFilters }
 import { localDescriptor, LocalSource, sortOrder, type LocalSortKey } from './local-source'
 import { beginCopy, latestCopy } from './copy-generation'
 import { scrollbarSize } from './scrollbar'
-import { copyPlan } from './selection'
+import { copyPlan, select } from './selection'
 import { remapSelection } from './swap'
 import { cycleSortKeys, sortKeysBy } from './sort-keys'
 
@@ -50,6 +50,9 @@ export interface LocalGridProps {
   /** Header funnels over the table's own values (a results grid's popover), filtering the rows in memory; Copy and Save
    *  write the rows the filters keep. Off by default: most local tables are a handful of rows. */
   readonly filterable?: boolean
+  /** The table row a new grid opens with selected (the step a document shows the message of), when no kept state has a
+   *  selection; read only when the grid mounts. */
+  readonly activeRow?: number
   /** Called when the grid's active row changes (mapped to the table's own row index, or undefined). */
   readonly onActiveRow?: (row: number | undefined) => void
   /** Called when the user activates a row (Enter or double-click on a cell); returns true if handled. */
@@ -98,7 +101,7 @@ const columnsOf = (table: LocalTableData) => table.columns.map(column => `${colu
  * work as in a results grid; Copy and Save write the same text through the TypeScript twin of ResultTextWriter (copy
  * here, a save in main). The menu reaches it as a grid with its own source (OutputTarget view `live`, LiveOutput).
  */
-function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, onActiveRow, onActivateRow, toneLabel }: LocalGridProps) {
+function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, activeRow, onActiveRow, onActivateRow, toneLabel }: LocalGridProps) {
   const { commands, platform } = useWorkbench()
   const bound = useMemo(() => boundTable(table), [table])
   const columnsKey = useMemo(() => columnsOf(bound), [bound])
@@ -130,8 +133,8 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
   const apiRef = useRef<GridShellApi | undefined>(undefined)
   const sourceRef = useRef<LocalSource | undefined>(undefined)
   const own = useMemo<GridViewState>(() => state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }, [state, bound])
-  const latest = useRef({ label, suggestedName, onActiveRow, onActivateRow, toneLabel })
-  latest.current = { label, suggestedName, onActiveRow, onActivateRow, toneLabel }
+  const latest = useRef({ label, suggestedName, activeRow, onActiveRow, onActivateRow, toneLabel })
+  latest.current = { label, suggestedName, activeRow, onActiveRow, onActivateRow, toneLabel }
   const rows = shown.rows.length, columns = shown.columns.length
   /** The keys the current source was sorted by. */
   const sourceKeys = useRef(keys)
@@ -149,6 +152,12 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     if (own.selection) own.selection = remapSelection(own.selection, row => row, rows, columns)
     const source = sourceRef.current = new LocalSource(shown, sortOrder(shown, keys), shown.cutCells, shown.cut)
     sourceKeys.current = keys
+    const opening = latest.current.activeRow
+    if (!own.selection && opening !== undefined) {
+      for (let row = 0; row < rows; row++) {
+        if (tableRow(source, row) === opening) { own.selection = select(undefined, { kind: 'row', row }, { entry: 'local', extend: false, add: false }); break }
+      }
+    }
     // The card keeps the last view's width until this one reports its own on its first frame (GridView always does), so a
     // wide card does not shrink and grow back on each new table.
     const view = create({

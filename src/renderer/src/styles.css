@@ -3122,8 +3122,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-flow-label { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 .agent-flow-show .segmented-option { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .agent-flow-run { width: auto; max-width: 260px; }
-.agent-flow-passes { width: 100%; font-size: var(--varia-size-sm); }
-.agent-flow-passes tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); }
 .agent-flow-agent-message { display: block; margin-top: var(--varia-space-1); font-size: var(--varia-size-xs); }
 .agent-flow-running { color: var(--varia-focusBorder); }
 @media (forced-colors: active) {
@@ -4060,7 +4058,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-job-history-run-tag, .agent-job-history .mono { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
 .agent-job-history-detail { display: flex; flex-direction: column; gap: var(--varia-space-2); min-width: 0; }
 .agent-job-history-detail dd[data-tone="error"] { color: var(--varia-errorForeground); }
-.agent-job-history-steps tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); }
 .agent-job-history .link-button { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 0; border: 0; background: none; color: var(--varia-list-highlightForeground); font: inherit; text-decoration: underline; cursor: pointer; }
 .agent-job-history-message-head { display: flex; align-items: center; gap: var(--varia-space-2); }
 .agent-job-history-message-head > button { margin-left: auto; }
@@ -5000,12 +4997,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-history-fill .agent-job-history-main { overflow: hidden; }
 .agent-job-history-fill .agent-job-history-detail { container-type: inline-size; container-name: job-history-detail; flex: 1; min-width: 0; min-height: 0; gap: 0; overflow: hidden; }
 .agent-job-history-fill .agent-job-history-detail-top { flex: 0 1 auto; max-height: 68%; overflow-y: auto; display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); }
-.agent-job-history-fill .agent-job-history-steps-wrap { flex: none; max-width: 100%; overflow-x: auto; }
-@container job-history-detail (max-width: 440px) {
-  .agent-job-history-fill .agent-job-history-steps { font-size: var(--varia-size-xs); }
-  .agent-job-history-fill .agent-job-history-steps th,
-  .agent-job-history-fill .agent-job-history-steps td { padding-inline: var(--varia-space-1); }
-}
 .agent-job-history-fill .agent-job-history-detail-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; }
 .agent-job-history-fill .agent-job-history-detail-meta { display: inline-flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; font-size: var(--varia-size-sm); }
 .agent-job-history-fill .agent-job-history-outcome { margin: 0; font-size: var(--varia-size-sm); color: var(--varia-foreground); }

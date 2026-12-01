@@ -3,13 +3,15 @@
 // its steps with an SSIS execution link, and the failed step's whole message with Copy, Edit step and Start at step. While the job runs,
 // the run view comes first: this run against the usual time and each step's state, with Stop. JobHistoryService and JobDocumentService
 // keep every state; this only draws it.
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type { AgentJobDocumentModel } from '../../../shared/actions/agent-job.ts'
 import { historyRunKeyText } from '../../../shared/agent/history.ts'
 import {
   durationText, durationWords, elapsedSeconds, invokedBy, jobHistoryLimits, lastStepOf, runIsInProgress, runningSteps, runProgress, runSummary, sameRun, sparkSamples, ssisExecutionId,
-  type JobHistoryRun, type JobHistoryStep, type JobUsual
+  type JobHistoryRun, type JobHistoryStep, type JobUsual, type RunningStep
 } from '../../../shared/agent/job-history.ts'
+import type { LiveTone } from '../../../shared/live/catalog.ts'
+import type { LocalTableData } from '../../../shared/results/local-table.ts'
 import { stampText } from '../../../shared/agent/jobs.ts'
 import type { StatusTone } from '../../../shared/theme/tones'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -22,10 +24,36 @@ import ResizableSplit from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
+import { LocalGrid } from '../grid/LocalGrid'
+import type { GridViewState } from '../results/ResultsService'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 import { jobHistoryText } from './JobHistoryService'
 
 const runTone = (tone: string): StatusTone => tone === 'error' ? 'critical' : tone === 'running' || tone === 'accent' ? 'running' : tone === 'warning' ? 'warning' : tone === 'success' ? 'success' : 'neutral'
+/** A history row's tone as a grid row's: a failure, a retry and a step under way stand out; a success needs no colour. */
+const rowTone = (tone: string): LiveTone | null => tone === 'error' ? 'error' : tone === 'warning' ? 'warning' : tone === 'running' || tone === 'accent' ? 'running' : null
+const runningTone: Record<RunningStep['state'], LiveTone | null> = { executing: 'running', retrying: 'running', failed: 'error', retry: 'warning', canceled: 'muted', waiting: 'muted', unknown: 'muted', succeeded: null }
+export const stepToneLabel = (tone: LiveTone): string | undefined => tone === 'error' ? 'failed' : tone === 'warning' ? 'retried' : tone === 'running' ? 'running' : undefined
+
+/** The running job's steps as the This run grid shows them: each step's state, its time so far and its usual time. */
+export function runningStepsTable(steps: readonly RunningStep[]): LocalTableData {
+  return {
+    columns: [{ name: 'Step', maxChars: 40 }, { name: 'State' }, { name: 'This run' }, { name: 'Usual' }],
+    rows: steps.map(step => [`${step.id} · ${step.name}`, step.label, step.seconds !== undefined ? durationText(step.seconds) : '', step.usual !== undefined ? durationText(step.usual) : '']),
+    tones: steps.map(step => runningTone[step.state])
+  }
+}
+/** A finished run's steps as its grid shows them, with the SSIS execution a step's message names when any step names one. */
+export function runStepsTable(steps: readonly JobHistoryStep[]): LocalTableData {
+  const executions = steps.map(step => ssisExecutionId(step.message))
+  const ssis = executions.some(id => id !== undefined)
+  return {
+    columns: [{ name: 'Step', maxChars: 40 }, { name: 'Outcome' }, { name: 'Duration' }, { name: 'Retries', kind: 'number' }, ...ssis ? [{ name: 'SSIS execution', kind: 'number' as const }] : []],
+    rows: steps.map((step, index) => [`${step.stepId} · ${step.name}`, step.outcome, step.duration, String(step.retries), ...ssis ? [executions[index] !== undefined ? String(executions[index]) : ''] : []]),
+    tones: steps.map(step => rowTone(step.tone))
+  }
+}
+
 const runGlyph = (run: JobHistoryRun) => runIsInProgress(run) ? 'play' : run.tone === 'error' ? 'error' : run.tone === 'success' ? 'pass' : run.tone === 'warning' ? 'warning' : 'circle-outline'
 
 export const jobHistoryCopy = {
@@ -93,6 +121,11 @@ function RunningView({ state, model, rows, known, usual, service }: {
   const elapsed = elapsedSeconds(live.started, live.now)
   const progress = runProgress(elapsed, usual?.job)
   const steps = runningSteps(model.steps.map(step => ({ id: step.id, name: step.name })), rows.filter(row => row.stepId > 0), live.step, !!live.retrying, usual, known)
+  // Each live sample makes the rows again: the same text keeps the same table, and the kept state swaps a changed one into the same grid.
+  const fresh = runningStepsTable(steps)
+  const key = JSON.stringify([fresh.rows, fresh.tones])
+  const table = useMemo(() => fresh, [key])
+  const kept = useMemo<GridViewState>(() => ({ topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }), [state.id])
   return <div className="agent-job-history-running" role="group" aria-label="This run">
     <p className="document-status" role="status"><Icon name="play" />{jobHistoryCopy.running(live.started ? stampText(live.started, live.now ? Math.trunc(live.now / 1_000_000) : undefined) : undefined)}</p>
     <div className="agent-job-history-progress-head"><strong>This run</strong><span>{progress.text}</span></div>
@@ -100,16 +133,7 @@ function RunningView({ state, model, rows, known, usual, service }: {
       <i style={{ width: `${Math.round(progress.share * 100)}%` }} />
     </div>}
     <p className="field-note">{jobHistoryCopy.intro}</p>
-    <table className="agent-table" aria-label="Steps of this run">
-      <thead><tr><th scope="col">Step</th><th scope="col">State</th><th scope="col">This run</th><th scope="col">Usual</th></tr></thead>
-      <tbody>{steps.map(step => <tr key={step.id} data-state={step.state} aria-current={step.state === 'executing' || step.state === 'retrying' ? 'step' : undefined}>
-        <td>{step.id} · {step.name}</td>
-        <td>{step.state === 'executing' || step.state === 'retrying' ? <StatusPill tone="running" label={step.label} size="small" /> : step.state === 'waiting' || step.state === 'unknown' ? <span className="field-note">{step.label}</span>
-          : <StatusPill tone={step.state === 'failed' ? 'critical' : step.state === 'succeeded' ? 'success' : step.state === 'retry' ? 'warning' : 'neutral'} label={step.label} size="small" />}</td>
-        <td className="mono">{step.seconds !== undefined ? durationText(step.seconds) : ''}</td>
-        <td className="mono field-note">{step.usual !== undefined ? durationText(step.usual) : ''}</td>
-      </tr>)}</tbody>
-    </table>
+    <LocalGrid table={table} label="Steps of this run" preset="card" maxRows={8} state={kept} toneLabel={stepToneLabel} />
     {!known && <p className="field-note">{jobHistoryCopy.runningUnknown}</p>}
     <p className="agent-job-history-actions">
       <button type="button" className="danger" disabled={!service.canStop(state.id)} onClick={() => void commands.execute('agentJob.stop', { tabId: state.id }, 'toolbar')}><Icon name="debug-stop" />Stop job</button>
@@ -132,6 +156,9 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
   const text = history.messageText(state.id)
   // Edit and Start at step act on the job as it is now: the step with the name history recorded, which a reorder may have moved.
   const current = chosen ? model.steps.find(step => step.name === chosen.name) : undefined
+  const read = view.stepsFor === historyRunKeyText(run.key)
+  const table = useMemo(() => runStepsTable(steps), [view.steps, read])
+  const execution = chosen ? ssisExecutionId(chosen.message) : undefined
   return <div className="agent-job-history-detail" role="group" aria-label={`Run of ${run.started}`}>
     <div className="agent-job-history-detail-top">
       <div className="agent-job-history-detail-head">
@@ -143,6 +170,8 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
         </div>
         <div className="agent-job-history-actions">
           <button type="button" className="link-button" onClick={() => service.showRunInFlow(state.id, run.key)}><Icon name="type-hierarchy" />Show in Flow</button>
+          {execution !== undefined && <button type="button" className="link-button" disabled={!history.canOpenSsisExecution(state.id)} title={jobHistoryCopy.ssisHint}
+            onClick={() => history.openSsisExecution(state.id, execution)}><Icon name="link" />SSIS execution {execution}</button>}
           {current && <>
             <button type="button" onClick={() => service.editStep(state.id, `s${current.id}`)}><Icon name="edit" />Edit step {current.id}</button>
             <button type="button" disabled={!service.canStart(state.id)} onClick={() => void service.start(state.id, current.name)}><Icon name="play" />Start at step {current.id}</button>
@@ -150,20 +179,15 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
         </div>
       </div>
       <p className="agent-job-history-outcome" data-tone={run.tone || undefined}>{outcomeRow?.message || run.message || run.outcome}</p>
-      {view.stepsFor === historyRunKeyText(run.key) ? steps.length > 0 && <div className="agent-job-history-steps-wrap"><table className="agent-table agent-job-history-steps" aria-label="Steps of the selected run">
-        <thead><tr><th scope="col">Step</th><th scope="col">Outcome</th><th scope="col" className="num">Duration</th><th scope="col" className="num">Retries</th><th scope="col">Details</th></tr></thead>
-        <tbody>{steps.map(step => {
-          const execution = ssisExecutionId(step.message)
-          return <tr key={step.instance} aria-selected={step.instance === view.step}>
-            <td><button type="button" className="link-button" aria-pressed={step.instance === view.step} onClick={() => history.selectStep(state.id, step.instance)}>{step.stepId} · {step.name}</button></td>
-            <td><StatusPill tone={runTone(step.tone)} label={step.outcome} size="small" /></td>
-            <td className="mono num">{step.duration}</td>
-            <td className="mono num">{step.retries}</td>
-            <td>{execution !== undefined && <button type="button" className="link-button" disabled={!history.canOpenSsisExecution(state.id)} title={jobHistoryCopy.ssisHint}
-              onClick={() => history.openSsisExecution(state.id, execution)}><Icon name="link" />SSIS execution {execution}</button>}</td>
-          </tr>
-        })}</tbody>
-      </table></div> : <Skeleton rows={2} label="Reading the run's steps" />}
+      {read ? steps.length > 0 && <LocalGrid table={table} label="Steps of the selected run" preset="page" fit maxRows={10} suggestedName="Job run steps" toneLabel={stepToneLabel}
+        activeRow={steps.findIndex(step => step.instance === view.step)}
+        onActiveRow={row => { const step = row === undefined ? undefined : steps[row]; if (step) history.selectStep(state.id, step.instance) }}
+        onActivateRow={row => {
+          const id = ssisExecutionId(steps[row]?.message)
+          if (id === undefined || !history.canOpenSsisExecution(state.id)) return false
+          history.openSsisExecution(state.id, id)
+          return true
+        }} /> : <Skeleton rows={2} label="Reading the run's steps" />}
       {rows.length > 0 && view.stepsCut && <p className="field-note">{jobHistoryCopy.stepsCut(rows.length)}</p>}
       {steps.some(step => ssisExecutionId(step.message) !== undefined) && <p className="field-note">{jobHistoryCopy.ssisHint}</p>}
     </div>
