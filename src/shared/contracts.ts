@@ -47,7 +47,7 @@ import type { ActivityDetailsRequest, ActivityDetailsResult, ActivityKillRequest
 import type { PlanDocument } from './plans'
 import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
-import type { LanguageRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
+import type { LanguageRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
 
 /** The longest text `writeClipboardText` takes (main checks it): 8 Mi characters. */
 export const maxClipboardText = 8_388_608
@@ -813,8 +813,8 @@ export interface IntegratedIdentity { principal?: string }
 export interface RpcMethods {
   'language.status': { params: Record<string, never>; result: LanguageStatus }
   'language.complete': { params: LanguageRequest; result: LanguageCompletions }
-  'language.hover': { params: LanguageRequest; result: LanguageHover }
-  'language.diagnostics': { params: LanguageRefreshRequest; result: LanguageDiagnosticResult }
+  'language.hover': { params: LanguageHoverRequest; result: LanguageHover }
+  'language.diagnostics': { params: LanguageDiagnosticsRequest; result: LanguageDiagnosticResult }
   'language.refresh': { params: LanguageRefreshRequest; result: LanguageRefreshResult }
   'language.close': { params: { documentId: string }; result: { closed: boolean } }
   'language.definition': { params: LanguageRequest; result: LanguageDefinition }
@@ -1077,10 +1077,11 @@ export interface ShortcutsApi {
 export interface VariaApi {
   languageStatus(): Promise<ApiResult<LanguageStatus>>
   languageComplete(request: LanguageRequest): Promise<ApiResult<LanguageCompletions>>
-  languageHover(request: LanguageRequest): Promise<ApiResult<LanguageHover>>
-  languageDiagnostics(request: LanguageRefreshRequest): Promise<ApiResult<LanguageDiagnosticResult>>
+  languageHover(request: LanguageHoverRequest): Promise<ApiResult<LanguageHover>>
+  languageDiagnostics(request: LanguageDiagnosticsRequest): Promise<ApiResult<LanguageDiagnosticResult>>
   languageRefresh(request: LanguageRefreshRequest): Promise<ApiResult<LanguageRefreshResult>>
   languageDefinition(request: LanguageRequest): Promise<ApiResult<LanguageDefinition>>
+  languageCancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   languageClose(documentId: string): Promise<ApiResult<{ closed: boolean }>>
   parsePlan(xml: string): Promise<ApiResult<PlanDocument>>
   /** Compile only, on a bounded isolated connection; cancel with cancel(requestId). */

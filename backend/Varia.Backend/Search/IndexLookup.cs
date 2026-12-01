@@ -38,6 +38,10 @@ internal sealed record LookupDatabase(string Database, LookupState State, Lookup
     internal DatabaseIndex? Held { get; init; }
     /// <summary>Whether the database's catalog collation pairs dotted and dotless I (Turkish/Azeri); read from the stub when Names are cold.</summary>
     internal bool DottedI { get; init; }
+    /// <summary>Whether the Names tier of this database is currently cold on disk (stub-only).</summary>
+    internal bool NamesCold { get; init; }
+    /// <summary>Whether the Children tier of this database is currently cold on disk (evicted, not permanently left out at build time).</summary>
+    internal bool ChildrenCold { get; init; }
 }
 
 /// <summary>One indexed object: the table that holds it, its entry, the database it shows in, and (for a database's own objects,
@@ -420,6 +424,55 @@ internal sealed class IndexLookup
     /// <summary>Holds leases on every unit read within this scope and disposes them when the scope ends.</summary>
     internal LookupLeaseTracker.Scope LeaseScope() => leases.Enter();
 
+    /// <summary>Leases <paramref name="tiers"/> of <paramref name="database"/> inside the active <see cref="LeaseScope"/>
+    /// (an in-memory step that never waits), touching recency for the tiers that are hot. Returns the lease, or null when the
+    /// database is not held.</summary>
+    internal IndexTierLease? LeaseDatabase(string database, IndexLedgerTier tiers)
+    {
+        if (!held.TryGetValue(Resolve(database), out var read)) return null;
+        var lease = leases.Active ? leases.LeaseScoped(read, tiers) : null;
+        if (lease is not null)
+        {
+            var hot = lease.Hot & tiers;
+            if (hot != IndexLedgerTier.None) Touch(read, hot);
+            MarkUsed(read);
+        }
+        return lease;
+    }
+
+    /// <summary>Returns the leased Names-tier <see cref="ObjectTable"/> of <paramref name="db"/> if Names is hot, or null when
+    /// not held or stub-only. Never touches <see cref="DatabaseIndex.Table"/> unleased.</summary>
+    internal ObjectTable? LeasedNamesTable(LookupDatabase db)
+    {
+        if (db.Held is not { } read) return null;
+        if (leases.Active)
+        {
+            var lease = leases.LeaseScoped(read, IndexLedgerTier.Names);
+            if ((lease.Hot & IndexLedgerTier.Names) == 0 || lease.Table.Count == 0) return null;
+            Touch(read, IndexLedgerTier.Names);
+            MarkUsed(read);
+            return lease.Table;
+        }
+        var (table, stubOnly) = read.SnapshotTable();
+        if (stubOnly || table.Count == 0) return null;
+        Touch(read, IndexLedgerTier.Names);
+        MarkUsed(read);
+        return table;
+    }
+
+    /// <summary>Takes a short-lived lease on <paramref name="read"/>'s Names tier for cross-database fuzzy jump (caller disposes
+    /// immediately so unmatched databases are never pinned for the whole completion). Returns null if Names is cold.</summary>
+    internal IndexTierLease? TryLeaseHotNames(DatabaseIndex read)
+    {
+        var lease = read.Lease(IndexLedgerTier.Names);
+        if ((lease.Hot & IndexLedgerTier.Names) == 0 || lease.Table.Count == 0)
+        {
+            lease.Dispose();
+            return null;
+        }
+        return lease;
+    }
+
     private void Touch(DatabaseIndex? read, IndexLedgerTier tiers)
     {
         if (read is not null && tiers != IndexLedgerTier.None) read.Recency.Touch(tiers, ledger?.NextTick() ?? IndexClock.Next());
@@ -569,7 +622,9 @@ internal sealed class IndexLookup
         if (read is not null) MarkUsed(read);
         var caseSensitive = read is null ? null : stubOnly ? read.Stub.CaseSensitive : read.CaseSensitive;
         var dottedI = read is not null && (stubOnly ? read.Stub.DottedI : read.DottedI);
-        return new(database, state, gaps, failed?.Skip, read?.ReadAt, caseSensitive) { Held = read, DottedI = dottedI };
+        var namesCold = read is not null && stubOnly;
+        var childrenCold = read is not null && !read.ChildrenLeftOut && (stubOnly || table!.ChildrenCold);
+        return new(database, state, gaps, failed?.Skip, read?.ReadAt, caseSensitive) { Held = read, DottedI = dottedI, NamesCold = namesCold, ChildrenCold = childrenCold };
     }
 
     /// <summary>The objects named <paramref name="name"/> in <paramref name="schema"/> (any schema when null) of a database, its own

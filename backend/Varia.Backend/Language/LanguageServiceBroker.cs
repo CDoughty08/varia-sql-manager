@@ -3,15 +3,21 @@ using System.Security.Cryptography;
 
 namespace Varia.Backend.Language;
 
+internal enum LanguagePrepassKind { Completion, Hover }
+
 /// <summary>An engine owns its grammar, metadata/auth adapter and server lifecycle. Implementations may use stdio LSP,
 /// an in-process library, or another transport without changing the renderer API.</summary>
 internal interface ILanguageServiceProvider : IDisposable
 {
     string Id { get; }
     LanguageProviderStatus Status();
+    /// <summary>Optional pre-pass run outside the broker's document gate and foreground count to warm cold index tiers.</summary>
+    Task<IDisposable?> PrepassAsync(LanguageRequest request, LanguagePrepassKind kind, CancellationToken token) => Task.FromResult<IDisposable?>(null);
     Task<LanguageCompletionResult> CompleteAsync(LanguageRequest request, CancellationToken token);
+    Task<LanguageCompletionResult> CompleteAsync(LanguageRequest request, CancellationToken token, IDisposable? prepass) => CompleteAsync(request, token);
     Task<LanguageHover?> HoverAsync(LanguageRequest request, CancellationToken token);
-    Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageRefreshRequest request, CancellationToken token);
+    Task<LanguageHover?> HoverAsync(LanguageRequest request, CancellationToken token, IDisposable? prepass) => HoverAsync(request, token);
+    Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageDiagnosticsRequest request, CancellationToken token);
     Task<LanguageRefreshResult> RefreshAsync(LanguageRefreshRequest request, CancellationToken token);
     Task<LanguageCloseResult> CloseAsync(string documentId, CancellationToken token);
     Task ForgetConnectionAsync(string connectionId);
@@ -28,11 +34,15 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
     private readonly Dictionary<string, Binding> documents = new(StringComparer.Ordinal);
     private bool disposed;
     private int suspensions;
+    private long resetCount;
     private long uses;
     private sealed class Binding
     {
         public readonly SemaphoreSlim Serial = new(1, 1);
         public readonly HashSet<BackgroundRequest> Background = [];
+        public readonly HashSet<CancellationTokenSource> PrepassTokens = [];
+        public readonly Dictionary<string, int> PrepassConnections = new(StringComparer.Ordinal);
+        public int Prepass;
         public int Foreground;
         public ILanguageServiceProvider? Provider;
         public CancellationTokenSource? Active;
@@ -54,12 +64,14 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
 
     internal LanguageStatus Status() => new([.. providers.Values.Select(provider => provider.Status())]);
     internal Task<LanguageCompletionResult> CompleteAsync(LanguageRequest request, CancellationToken token) =>
-        RequestAsync(request, token, (provider, requestToken) => provider.CompleteAsync(request, requestToken));
+        RequestAsync(request, token, (provider, prepass, requestToken) => provider.CompleteAsync(request, requestToken, prepass),
+            prepassKind: LanguagePrepassKind.Completion);
     internal Task<LanguageHover?> HoverAsync(LanguageRequest request, CancellationToken token) =>
-        RequestAsync(request, token, (provider, requestToken) => provider.HoverAsync(request, requestToken));
-    internal Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageRefreshRequest request, CancellationToken token) =>
+        RequestAsync(request, token, (provider, prepass, requestToken) => provider.HoverAsync(request, requestToken, prepass),
+            prepassKind: LanguagePrepassKind.Hover);
+    internal Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageDiagnosticsRequest request, CancellationToken token) =>
         RequestAsync(new(request.DocumentId, request.Version, request.Text, request.Context, new(0, 0)), token,
-            (provider, requestToken) => provider.DiagnosticsAsync(request, requestToken), background: true);
+            (provider, _, requestToken) => provider.DiagnosticsAsync(request, requestToken), background: true);
     internal Task<LanguageRefreshResult> RefreshAsync(LanguageRefreshRequest request, CancellationToken token)
     {
         ValidateId(request.DocumentId);
@@ -75,17 +87,17 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                 if (request.Version < binding.Version || request.Version == binding.Version && binding.TextFingerprint is not null && fingerprint != binding.TextFingerprint)
                     throw new RequestException("STALE", "The language refresh refers to an older document version.");
                 binding.Epoch++;
-                binding.Active?.Cancel();
+                CancelBindingLocked(binding);
             }
             // Queue under the gate: subsequent completion/hover requests cannot overtake the refresh. Requests
             // already queued before the epoch changed are discarded when they reach their document gate.
             var document = new LanguageRequest(request.DocumentId, request.Version, request.Text, request.Context, new(0, 0));
-            return RequestAsync(document, token, (provider, refreshToken) => provider.RefreshAsync(request, refreshToken));
+            return RequestAsync(document, token, (provider, _, refreshToken) => provider.RefreshAsync(request, refreshToken));
         }
     }
 
-    private async Task<T> RequestAsync<T>(LanguageRequest request, CancellationToken token, Func<ILanguageServiceProvider, CancellationToken, Task<T>> run,
-        bool background = false)
+    private async Task<T> RequestAsync<T>(LanguageRequest request, CancellationToken token, Func<ILanguageServiceProvider, IDisposable?, CancellationToken, Task<T>> run,
+        bool background = false, LanguagePrepassKind? prepassKind = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(25));
@@ -94,10 +106,14 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
             throw new RequestException("INVALID_PARAMS", "This database language provider is not installed.");
         var fingerprint = TextFingerprint(request.Text);
         Binding binding;
+        Binding? prepassRegistered = null;
+        string? prepassConnectionId = null;
+        IDisposable? prepassState = null;
         Binding? admitted = null;
         BackgroundRequest? analysis = null;
         var entered = false;
         long epoch = 0;
+        long resetBefore = 0;
         try
         {
             while (true)
@@ -121,7 +137,8 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                             foreach (var (id, candidate) in documents)
                             {
                                 if (candidate.Closing && candidate.CloseTask is { } freeing) { reclaimed = freeing; break; }
-                                if (!candidate.Closing && candidate.Foreground == 0 && candidate.Background.Count == 0 && (idle is null || candidate.LastUsed < idle.Value.Binding.LastUsed))
+                                if (!candidate.Closing && candidate.Foreground == 0 && candidate.Prepass == 0 && candidate.Background.Count == 0
+                                    && (idle is null || candidate.LastUsed < idle.Value.Binding.LastUsed))
                                     idle = (id, candidate);
                             }
                             if (reclaimed is null)
@@ -140,8 +157,23 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                     if (closing is null)
                     {
                         epoch = binding.Epoch;
+                        resetBefore = resetCount;
                         binding.LastUsed = ++uses;
-                        if (background)
+                        if (prepassKind is not null)
+                        {
+                            if (request.Version < binding.Version || request.Version == binding.Version && binding.TextFingerprint is not null && fingerprint != binding.TextFingerprint)
+                                throw new RequestException("STALE", "The SQL language request refers to an older document version.");
+                            binding.Prepass++;
+                            binding.PrepassTokens.Add(deadline);
+                            if (request.Context.ConnectionId is { } connId)
+                            {
+                                binding.ConnectionId ??= connId;
+                                binding.PrepassConnections[connId] = binding.PrepassConnections.TryGetValue(connId, out var count) ? count + 1 : 1;
+                                prepassConnectionId = connId;
+                            }
+                            prepassRegistered = binding;
+                        }
+                        else if (background)
                         {
                             if (binding.Foreground != 0) throw new RequestException("STALE", "SQL analysis is paused while an interactive language request finishes.");
                             analysis = new(deadline);
@@ -174,12 +206,39 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                 // to the next binding; requests registered before Closing retain the old binding and reject as stale.
                 await closing.WaitAsync(deadline.Token);
             }
+
+            if (prepassKind is not null)
+            {
+                // Run the provider's pre-pass outside gate, binding.Serial and binding.Foreground so cold-tier waits
+                // never block other requests on the document or preempt background analysis while waiting.
+                prepassState = await provider.PrepassAsync(request, prepassKind.Value, deadline.Token);
+                lock (gate)
+                {
+                    UnregisterPrepassLocked(ref prepassRegistered, ref prepassConnectionId, deadline);
+                    ObjectDisposedException.ThrowIf(disposed, this);
+                    deadline.Token.ThrowIfCancellationRequested();
+                    if (suspensions != 0) throw new RequestException("BUSY", "SQL language services are paused while a database management action finishes.");
+                    if (binding.Closing) throw new RequestException("STALE", "The SQL language document has closed.");
+                    if (binding.Epoch != epoch || resetCount != resetBefore) throw new RequestException("STALE", "A newer language refresh superseded this request.");
+                    if (request.Version < binding.Version || request.Version == binding.Version && binding.TextFingerprint is not null && fingerprint != binding.TextFingerprint)
+                        throw new RequestException("STALE", "The SQL language request refers to an older document version.");
+                    binding.LastUsed = ++uses;
+                    binding.Foreground++;
+                    admitted = binding;
+                    foreach (var pending in binding.Background.ToArray())
+                    {
+                        pending.Preempted = true;
+                        pending.Cancellation.Cancel();
+                    }
+                }
+            }
+
             await binding.Serial.WaitAsync(deadline.Token);
             entered = true;
             lock (gate)
             {
                 if (binding.Closing) throw new RequestException("STALE", "The SQL language document has closed.");
-                if (binding.Epoch != epoch) throw new RequestException("STALE", "A newer language refresh superseded this request.");
+                if (binding.Epoch != epoch || resetCount != resetBefore) throw new RequestException("STALE", "A newer language refresh superseded this request.");
                 if (suspensions != 0) throw new RequestException("BUSY", "SQL language services are paused while a database management action finishes.");
                 if (request.Version < binding.Version || request.Version == binding.Version && binding.TextFingerprint is not null && fingerprint != binding.TextFingerprint)
                     throw new RequestException("STALE", "The SQL language request refers to an older document version.");
@@ -188,9 +247,13 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
             }
             if (binding.Provider is { } previous && !ReferenceEquals(previous, provider)) await previous.CloseAsync(request.DocumentId, deadline.Token);
             binding.Provider = provider;
-            var result = await run(provider, deadline.Token);
+            var result = await run(provider, prepassState, deadline.Token);
             if (background) deadline.Token.ThrowIfCancellationRequested();
             return result;
+        }
+        catch (RequestException ex) when (ex.Code == "STALE" && IsSuspended())
+        {
+            throw new RequestException("BUSY", "SQL language services are paused while a database management action finishes.");
         }
         catch (Exception) when (Preempted())
         {
@@ -199,14 +262,26 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
+            bool busy;
             bool stale;
-            lock (gate) stale = analysis?.Preempted == true || admitted?.Closing == true || admitted is not null && admitted.Epoch != epoch;
+            lock (gate)
+            {
+                var target = admitted ?? prepassRegistered;
+                busy = suspensions != 0;
+                stale = !busy && (analysis?.Preempted == true
+                    || target?.Closing == true
+                    || target is not null && target.Epoch != epoch
+                    || resetCount != resetBefore);
+            }
+            if (busy) throw new RequestException("BUSY", "SQL language services are paused while a database management action finishes.");
             throw new RequestException(stale ? "STALE" : "TIMEOUT", stale ? "The SQL language request was superseded or its document closed." : "The SQL language request exceeded its time limit.");
         }
         finally
         {
+            prepassState?.Dispose();
             lock (gate)
             {
+                UnregisterPrepassLocked(ref prepassRegistered, ref prepassConnectionId, deadline);
                 if (admitted is not null)
                 {
                     if (analysis is not null) admitted.Background.Remove(analysis);
@@ -221,6 +296,31 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
         {
             lock (gate) return !token.IsCancellationRequested && analysis?.Preempted == true;
         }
+
+        bool IsSuspended()
+        {
+            lock (gate) return suspensions != 0;
+        }
+    }
+
+    private static void UnregisterPrepassLocked(ref Binding? registered, ref string? connectionId, CancellationTokenSource deadline)
+    {
+        if (registered is null) return;
+        registered.PrepassTokens.Remove(deadline);
+        if (registered.Prepass > 0) registered.Prepass--;
+        if (connectionId is not null && registered.PrepassConnections.TryGetValue(connectionId, out var count))
+        {
+            if (count <= 1) registered.PrepassConnections.Remove(connectionId);
+            else registered.PrepassConnections[connectionId] = count - 1;
+        }
+        registered = null;
+        connectionId = null;
+    }
+
+    private static void CancelBindingLocked(Binding binding)
+    {
+        binding.Active?.Cancel();
+        foreach (var prepass in binding.PrepassTokens.ToArray()) prepass.Cancel();
     }
 
     internal async Task<LanguageCloseResult> CloseAsync(string id, CancellationToken token)
@@ -241,7 +341,7 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
     private Task<LanguageCloseResult> BeginClose(string id, Binding binding)
     {
         binding.Closing = true;
-        binding.Active?.Cancel();
+        CancelBindingLocked(binding);
         if (binding.CloseTask is null)
         {
             binding.CloseTask = Task.Run(() => CloseCoreAsync(id, binding));
@@ -269,7 +369,7 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
     internal async Task ForgetConnectionAsync(string id)
     {
         string[] ids;
-        lock (gate) ids = [.. documents.Where(pair => pair.Value.ConnectionId == id).Select(pair => pair.Key)];
+        lock (gate) ids = [.. documents.Where(pair => pair.Value.ConnectionId == id || pair.Value.PrepassConnections.ContainsKey(id)).Select(pair => pair.Key)];
         await Task.WhenAll(ids.Select(document => CloseAsync(document, CancellationToken.None)));
         foreach (var provider in providers.Values) await provider.ForgetConnectionAsync(id);
     }
@@ -285,7 +385,11 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
 
     internal void Reset()
     {
-        lock (gate) foreach (var binding in documents.Values) binding.Active?.Cancel();
+        lock (gate)
+        {
+            resetCount++;
+            foreach (var binding in documents.Values) CancelBindingLocked(binding);
+        }
         foreach (var provider in providers.Values) provider.Reset();
     }
 
@@ -305,7 +409,7 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
 
     public void Dispose()
     {
-        lock (gate) { disposed = true; foreach (var binding in documents.Values) binding.Active?.Cancel(); documents.Clear(); }
+        lock (gate) { disposed = true; foreach (var binding in documents.Values) CancelBindingLocked(binding); documents.Clear(); }
         foreach (var provider in providers.Values) provider.Dispose();
     }
 }

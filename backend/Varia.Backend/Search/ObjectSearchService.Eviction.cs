@@ -51,6 +51,17 @@ internal sealed partial class ObjectSearchService
         return state.Index;
     }
 
+    /// <summary>The checks' way in: marks a test connection's index built (and BigQuery when requested) for lookup checks.</summary>
+    internal void MarkReadyForChecks(string connectionId, bool bigQuery = false)
+    {
+        var state = GetOrAddState(connectionId);
+        lock (state.Gate)
+        {
+            state.BigQuery = bigQuery;
+            state.Built = true;
+        }
+    }
+
     /// <summary>The checks' way in: records a dataset as hydrated-only for a connection.</summary>
     internal void HydratedOnlyForChecks(string connectionId, string project, string dataset)
     {

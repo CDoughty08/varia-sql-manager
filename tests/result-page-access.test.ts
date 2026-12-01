@@ -81,6 +81,7 @@ describe('result page access', () => {
       'Results/ResultJobs.cs: var set = store.Find(resultId);',
       // The saved search index's store (IndexStore.Find), which holds no result.
       'Search/ObjectSearchService.BigQueryReload.cs: unit ??= Store.Find(scope, IndexUnitKind.Dataset, project, dataset) is { } found && BigQuerySync.From(found.Sync) == sync ? found : null;',
+      'Search/ObjectSearchService.Lookups.cs: var saved = Store.Find(sink.Scope, kind, unit.Database, unit.Dataset, IndexDbPool.Interactive);',
       'Search/ObjectSearchService.Parts.cs: var saved = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);',
       'Search/ObjectSearchService.Parts.cs: var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);',
       'Search/ObjectSearchService.Parts.cs: var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);',

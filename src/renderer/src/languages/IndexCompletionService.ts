@@ -2,9 +2,9 @@ import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { VariaApi } from '../../../shared/contracts'
 import { bigQueryPath, isBigQueryName } from '../../../shared/bigquery/names'
 import { completeFromIndex } from '../../../shared/completion/complete'
-import { definitionFromIndex, IndexUnavailableError } from '../../../shared/completion/definition'
-import { datasetMarkdown, escapeMarkdown, hoverColumns, hoverFromIndex, objectMarkdown, projectMarkdown } from '../../../shared/completion/hover'
-import { LookupCache, lookupCacheLimits } from '../../../shared/completion/lookup-cache'
+import { definitionFromIndex, IndexLoadingError, IndexUnavailableError } from '../../../shared/completion/definition'
+import { datasetMarkdown, escapeMarkdown, hoverColumns, hoverFromIndex, loadingObjectMarkdown, objectMarkdown, projectMarkdown } from '../../../shared/completion/hover'
+import { LookupCache, lookupCacheLimits, type LookupAskOptions } from '../../../shared/completion/lookup-cache'
 import type { CompletionDialect, CompletionItem, CompletionKind, CompletionWord, IndexLookup, QueryScope } from '../../../shared/completion/model'
 import { boundedLookup, childrenOf, sameName, ScopeResolver } from '../../../shared/completion/resolve'
 import type { BigQueryIndexScope, ObjectIndexStatus } from '../../../shared/explorer/search'
@@ -23,7 +23,7 @@ import type { DocumentService } from '../services/documents'
 import { definitionErrors } from './definition'
 import { googleSqlLanguageId } from './googlesql'
 
-type LookupApi = Pick<VariaApi, 'languageLookup'> & Partial<Pick<VariaApi, 'languageHydrate'>>
+type LookupApi = Pick<VariaApi, 'languageLookup'> & Partial<Pick<VariaApi, 'languageHydrate' | 'languageCancel'>>
 /** Scoped Monaco command ids for one-click JIT hydration and starring on unstarred external BigQuery projects. */
 export const hydrateTableCommandId = 'varia.bigquery.hydrateTable'
 export const starProjectCommandId = 'varia.bigquery.starProject'
@@ -64,8 +64,9 @@ export interface IndexCompletionOptions {
   /** Reports a non-blocking error banner when an explicit one-click JIT hydration fails. */
   readonly reportError?: (message: string) => void
 }
-/** Lookups in flight at once across every editor: past it, completion answers keywords and functions only, marked incomplete. */
-export const indexCompletionLimits = { inFlight: 4, refreshStatements: 32, refreshScopes: 16, jumpCacheEntries: 64 } as const
+/** Lookups in flight at once across every editor: non-waiting completions cap at `inFlight` (4); waiting lookups
+ *  (hover, Go To Definition, preview drawers) use their own `waitingInFlight` cap (2) so they never starve typing. */
+export const indexCompletionLimits = { inFlight: 4, waitingInFlight: 2, refreshStatements: 32, refreshScopes: 16, jumpCacheEntries: 64 } as const
 
 const kinds: Readonly<Record<CompletionKind, keyof typeof Monaco.languages.CompletionItemKind>> = {
   keyword: 'Keyword', function: 'Function', container: 'Module', table: 'Class', view: 'Interface', routine: 'Method', model: 'Value',
@@ -145,6 +146,7 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
     waiters: number
   }>()
   private inFlight = 0
+  private waitingInFlight = 0
   private disposed = false
 
   constructor(private readonly monaco: typeof Monaco, private readonly api: LookupApi, private readonly documents: DocumentService, private readonly connections: ConnectionService,
@@ -162,12 +164,14 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
 
         const projectRanks = new Map<string, ProjectRankInfo>()
         const objectLookups = new Map<string, { readonly path: readonly string[]; readonly answer: LanguageLookupAnswer }>()
+        let anyLoading = false
         const dialect = wrapProjectTierDialect(target.dialect)
         const baseLookup = this.lookup(target)
         const trackedLookup: IndexLookup = async requests => {
           const answers = await baseLookup(requests)
           if (!answers) return answers
           answers.forEach((answer, idx) => {
+            if (answer.state === 'loading') anyLoading = true
             const req = requests[idx]
             if (!req) return
             if (req.path.length === 0 && req.mode !== 'jump') {
@@ -315,7 +319,7 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
         const asksIndex = read.site.kind === 'object' || read.site.kind === 'member' || read.site.kind === 'expression' || read.site.kind === 'joinCondition' || read.site.kind === 'unnestArg'
         const building = target.key && asksIndex ? this.caches.get(target.key)?.index !== 'ready' : false
         return {
-          incomplete: suggestions.length > 0 || list.incomplete || !!jumpAnswer?.truncated || building,
+          incomplete: suggestions.length > 0 || list.incomplete || anyLoading || !!jumpAnswer?.truncated || jumpAnswer?.state === 'loading' || building,
           suggestions
         }
       },
@@ -329,7 +333,7 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
         try { read = readGoogleSqlHover(model.getValue(), model.getOffsetAt(position)) } catch { return null }
         if (!read) return null
         const objectLookups = new Map<string, { readonly path: readonly string[]; readonly answer: LanguageLookupAnswer }>()
-        const baseLookup = this.lookup(target)
+        const baseLookup = this.lookup(target, false, { wait: true, token })
         const trackedLookup: IndexLookup = async requests => {
           const answers = await baseLookup(requests)
           if (!answers) return answers
@@ -464,8 +468,12 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
     try { read = readGoogleSqlHover(model.getValue(), model.getOffsetAt(position)) } catch { return null }
     if (!read) return null
     let found
-    try { found = await definitionFromIndex(read, target.dialect, this.lookup(target)) }
-    catch (error) { if (error instanceof IndexUnavailableError) throw new Error(definitionErrors.indexUnavailable); throw error }
+    try { found = await definitionFromIndex(read, target.dialect, this.lookup(target, false, { wait: true })) }
+    catch (error) {
+      if (error instanceof IndexLoadingError) throw new Error(definitionErrors.datasetLoading)
+      if (error instanceof IndexUnavailableError) throw new Error(definitionErrors.indexUnavailable)
+      throw error
+    }
     if (!wanted() || model.isDisposed() || model.getVersionId() !== version) return undefined
     if (!found || found.path.length !== 3) return null
     const [project, dataset, name] = found.path as [string, string, string]
@@ -620,7 +628,7 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
     const { target } = meta
     if (!target.connectionId || !target.key || !this.isCurrentTarget(target.documentId, target.key)) return item
     try {
-      const lookup = boundedLookup(this.lookup(target, true))
+      const lookup = boundedLookup(this.lookup(target, true, { wait: true, token }))
       let markdown: string | undefined
       if (meta.kind === 'object') {
         const [project, dataset, name] = meta.path
@@ -637,8 +645,10 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
             answer.object,
             answer.items.map(entry => ({ path: entry.name, type: entry.type, nullable: entry.nullable, description: entry.description })),
             answer.truncated,
-            { tier: proj?.tier, namesOnly: proj?.namesOnly === true || proj?.detail === 'names' }
+            { tier: proj?.tier, namesOnly: proj?.namesOnly === true || proj?.detail === 'names', loading: answer.state === 'loading' }
           )
+        } else if (answer?.state === 'loading') {
+          markdown = loadingObjectMarkdown(target.dialect, meta.path, proj?.tier)
         }
       } else if (meta.kind === 'dataset') {
         const answers = await lookup([
@@ -744,9 +754,23 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
         connectionId,
         targets: fresh.map(item => ({ project: item.project, dataset: item.dataset, name: item.name, allowExternal: false }))
       }).catch(() => undefined).then(result => {
-        if (this.disposed || !result?.ok) return undefined
+        if (this.disposed) return undefined
+        const currentAttempted = this.hydrateAttempted.get(key)
+        if (!result?.ok) {
+          // A whole-request failure (network/backend/busy) must not permanently suppress hydration for these targets.
+          if (currentAttempted) for (const item of fresh) currentAttempted.delete(hydrateKey(item))
+          return undefined
+        }
         let anyHydrated = false
-        for (const outcome of result.value.outcomes) {
+        const outcomes = result.value.outcomes
+        fresh.forEach((item, idx) => {
+          const outcome = outcomes[idx]
+          const freshKey = hydrateKey(item)
+          if (!outcome || outcome.status === 'error' || outcome.status === 'throttled') {
+            currentAttempted?.delete(freshKey)
+            if (outcome) currentAttempted?.delete(hydrateKey(outcome))
+            return
+          }
           const outcomeKey = hydrateKey(outcome)
           if (outcome.status === 'hydrated' || outcome.status === 'cached') {
             anyHydrated = true
@@ -754,9 +778,9 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
           } else if (outcome.status === 'external') {
             this.recordBounded(this.externalSet(key), outcomeKey)
           }
-        }
+        })
         if (anyHydrated) this.clearConnectionCaches(key, false)
-        return result.value.outcomes
+        return outcomes
       })
       fresh.forEach((item, idx) => {
         const k = hydrateKey(item)
@@ -810,6 +834,12 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
     if (!this.disposed && this.holds(key)) this.clearConnectionCaches(key, false)
   }
 
+  /** explorer.index.changed (`attached`): a cold tier attached on disk, so stale lookup/jump answers go (keeping hydrate records). */
+  indexAttached(connectionId: string, generation: number): void {
+    const key = cacheKey({ id: connectionId, generation })
+    if (!this.disposed && this.holds(key)) this.clearConnectionCaches(key, false)
+  }
+
   /** Whether a connection has anything cached here: an event for another one (SQL Server's, or one gone) leaves no entry behind. */
   private holds(key: string): boolean {
     return this.caches.has(key) || this.jumpCaches.has(key) || this.hydrateAttempted.has(key)
@@ -832,7 +862,9 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
     return undefined
   }
 
-  private keepJumpCache(key: string, request: LanguageLookupPath, answer: LanguageLookupAnswer): void {
+  private keepJumpCache(key: string, request: LanguageLookupPath, answer: LanguageLookupAnswer, expectedEpoch?: number): void {
+    if (answer.state === 'building' || answer.state === 'loading') return
+    if (expectedEpoch !== undefined && (this.cacheEpoch.get(key) ?? 0) !== expectedEpoch) return
     const prefix = request.prefix?.trim()
     if (!prefix) return
     const now = Date.now()
@@ -843,25 +875,26 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
   }
 
   private async fetchJumpAlone(connectionId: string, key: string, documentId: string | undefined, request: LanguageLookupPath): Promise<LanguageLookupAnswer | undefined> {
+    const epochBefore = this.cacheEpoch.get(key) ?? 0
     const result = await this.ask(connectionId, key, documentId, [request], true)
     const answer = result?.answers[0]
-    if (result?.index === 'ready' && answer && answer.state !== 'building') this.keepJumpCache(key, request, answer)
+    if (result?.index === 'ready' && answer && answer.state !== 'building' && answer.state !== 'loading') this.keepJumpCache(key, request, answer, epochBefore)
     return answer
   }
 
   /** language.lookup for a target, through its connection's cache; a tab without a live connection has no index to ask. */
-  private lookup(target: Target, passive = false): IndexLookup {
+  private lookup(target: Target, passive = false, options?: LookupAskOptions): IndexLookup {
     const { connectionId, key, documentId } = target
     if (!connectionId || !key) return async () => undefined
     let cache = this.caches.get(key)
     if (!cache) {
-      cache = new LookupCache(async (requests, caller) => this.ask(connectionId, key, caller, requests))
+      cache = new LookupCache(async (requests, caller, askOptions) => this.ask(connectionId, key, caller, requests, false, askOptions))
       this.caches.set(key, cache)
     }
     const kept = cache
     const caller = passive ? undefined : documentId
     return async requests => {
-      const answers = await kept.lookup(requests, caller)
+      const answers = await kept.lookup(requests, caller, options)
       // A connection reconcile() dropped while this lookup ran is not brought back.
       if (kept.index && this.caches.get(key) === kept && this.getSnapshot().indexes.get(key) !== kept.index) {
         const indexes = new Map(this.getSnapshot().indexes).set(key, kept.index)
@@ -872,34 +905,69 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
     }
   }
 
-  /** One language.lookup; its failure (or success) is shown on the tab that asked. Batches any pending cross-project jump into the same IPC call. */
-  private async ask(connectionId: string, key: string, documentId: string | undefined, requests: LanguageLookupPath[], isSoloJump = false) {
-    if (this.disposed || this.inFlight >= indexCompletionLimits.inFlight) return undefined
-    const pending = !isSoloJump && documentId !== undefined ? this.batchedJump.get(key) : undefined
+  /** One language.lookup; its failure (or success) is shown on the tab that asked. Batches any pending cross-project jump into
+   *  non-waiting completion IPC calls only. Waiting lookups use their own cap (`waitingInFlight`) and send a cancellable `requestId`. */
+  private async ask(connectionId: string, key: string, documentId: string | undefined, requests: LanguageLookupPath[], isSoloJump = false, options?: LookupAskOptions) {
+    const wait = options?.wait === true
+    if (this.disposed) return undefined
+    if (wait) {
+      if (options?.token?.isCancellationRequested || this.waitingInFlight >= indexCompletionLimits.waitingInFlight) return undefined
+    } else if (this.inFlight >= indexCompletionLimits.inFlight) {
+      return undefined
+    }
+    // A waiting lookup (hover, definition, preview drawer) never steals or attaches completion's batched jump slot.
+    const pending = !wait && !isSoloJump && documentId !== undefined ? this.batchedJump.get(key) : undefined
     const attachJump = !!pending && !pending.consumed && requests.length < languageLookupLimits.requests
     const sent = attachJump ? [...requests, pending.request] : requests
     if (attachJump && pending) {
       pending.consumed = true
       if (this.batchedJump.get(key) === pending) this.batchedJump.delete(key)
     }
-    this.inFlight++
+    const epochBefore = this.cacheEpoch.get(key) ?? 0
+    const requestId = wait ? crypto.randomUUID() : undefined
+    let cancelled = false
+    let cancelSub: { dispose(): void } | undefined
+    if (wait) this.waitingInFlight++
+    else this.inFlight++
     let jumpAnswer: LanguageLookupAnswer | undefined
     try {
-      const result = await this.api.languageLookup({ connectionId, requests: sent })
-      if (this.disposed) return undefined
+      if (wait && requestId && options?.token) {
+        const sendCancel = () => {
+          if (cancelled) return
+          cancelled = true
+          void this.api.languageCancel?.([requestId]).catch(() => {})
+        }
+        cancelSub = options.token.onCancellationRequested(sendCancel)
+        if (options.token.isCancellationRequested) {
+          sendCancel()
+          return undefined
+        }
+      }
+      const result = await this.api.languageLookup({
+        connectionId,
+        requests: sent,
+        ...wait ? { wait: true, requestId } : {}
+      })
+      if (this.disposed || cancelled || options?.token?.isCancellationRequested) return undefined
       this.failure(documentId, key, result.ok ? undefined : result.error, 'lookup')
       if (!result.ok) return undefined
       if (attachJump && pending && result.value.answers.length === sent.length) {
         jumpAnswer = result.value.answers[result.value.answers.length - 1]
-        if (result.value.index === 'ready' && jumpAnswer.state !== 'building') this.keepJumpCache(key, pending.request, jumpAnswer)
+        if (result.value.index === 'ready' && jumpAnswer.state !== 'building' && jumpAnswer.state !== 'loading') {
+          this.keepJumpCache(key, pending.request, jumpAnswer, epochBefore)
+        }
         return { index: result.value.index, answers: result.value.answers.slice(0, requests.length) }
       }
       return result.value
     } catch (error) {
-      this.failure(documentId, key, error instanceof Error ? error.message : 'The index could not answer.', 'lookup')
+      if (!cancelled && !options?.token?.isCancellationRequested) {
+        this.failure(documentId, key, error instanceof Error ? error.message : 'The index could not answer.', 'lookup')
+      }
       return undefined
     } finally {
-      this.inFlight--
+      cancelSub?.dispose()
+      if (wait) this.waitingInFlight--
+      else this.inFlight--
       if (attachJump && pending) pending.resolve(jumpAnswer)
     }
   }
@@ -1175,6 +1243,8 @@ function classifyLookupTargets(
   const seenExternal = new Set<string>()
   for (const { path, answer } of lookups.values()) {
     if (path.length !== 3) continue
+    // A dataset loading from disk is NOT unhydrated: check `loading` before `detailed === false` so zero tables.get fires while loading.
+    if (answer.state === 'loading') continue
     const [project, dataset, name] = path
     if (!isBigQueryName('project', project) || !isBigQueryName('dataset', dataset) || !(isBigQueryName('table', name) || isBigQueryName('routine', name))) continue
     const ref: HydrateTargetRef = { project, dataset, name }

@@ -57,6 +57,10 @@ internal sealed partial class ObjectSearchService
     /// <summary>Check hook: fired when a part load attaches or adopts tiers (before/beside <c>explorer.index.changed</c>).</summary>
     internal Action<string, DatabaseIndex, IndexLedgerTier>? PartAttached { get; set; }
 
+    /// <summary>Check hook: awaited inside <see cref="LoadPartAsync"/> before reading from disk, so offline tests can
+    /// deterministically pause an in-flight cold load to verify coalescing, caps, cancellation, and timeout-to-loading.</summary>
+    internal Func<string, string, IndexLedgerTier, CancellationToken, Task>? BeforePartLoadForChecks { get; set; }
+
     /// <summary>Captures a BigQuery connection's <see cref="IBigQueryIndexSource"/> for single-unit deleted-cold-part reads.</summary>
     internal void CaptureBigQuerySource(string connectionId, IBigQueryIndexSource source)
     {
@@ -72,6 +76,7 @@ internal sealed partial class ObjectSearchService
         state.BigQuerySource = null;
         state.DeletedColdReadAt.Clear();
         state.SingleUnitReadsInFlight.Clear();
+        state.ActiveColdLoad = null;
         var shutdown = state.SingleUnitShutdown;
         state.SingleUnitShutdown = null;
         return shutdown;
@@ -156,7 +161,8 @@ internal sealed partial class ObjectSearchService
     /// </summary>
     internal async Task<PartLoadOutcome> LoadPartAsync(string connectionId, string unitKey, IndexLedgerTier tiers,
         IndexDbPool readerPool = IndexDbPool.Interactive, IndexAdmissionPriority priority = IndexAdmissionPriority.Interactive,
-        TimeSpan? reserveTimeout = null, CancellationToken token = default)
+        TimeSpan? reserveTimeout = null, CancellationToken token = default, IndexReservation? preReserved = null,
+        long? keepFreeOverride = null, Action<IndexAdmissionTicket>? onTicket = null)
     {
         if (tiers == IndexLedgerTier.None || !states.TryGetValue(connectionId, out var state)) return PartLoadOutcome.NotFound;
 
@@ -190,6 +196,9 @@ internal sealed partial class ObjectSearchService
             ledger.Touch(unit, tiers);
             return PartLoadOutcome.Attached;
         }
+
+        if (BeforePartLoadForChecks is { } beforeLoad)
+            await beforeLoad(connectionId, unitKey, tiers, token).ConfigureAwait(false);
 
         // Listing is loaded directly when requested alone; Names/Children/Definitions go through the charged unit load path.
         var storeGivenUp = StoreGivenUpForChecks?.Invoke() ?? Store.Db.Terminal;
@@ -245,20 +254,35 @@ internal sealed partial class ObjectSearchService
             // ChildrenLeftOut/Detailed flags and IndexStub before CompleteAdoption evicts any unrequested lower tiers.
             var needChildren = adoptingNewer ? saved.Summary.Children : ((tiers | unit.HotTiers) & IndexLedgerTier.Children) != 0;
             var estimate = EstimateLoadBytes(saved, stub, tiers | (needChildren ? IndexLedgerTier.Children : IndexLedgerTier.None), adoptingNewer);
-            var keepFree = priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack;
+            var keepFree = keepFreeOverride ?? (priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack);
 
             // Reserve room through the single admission queue BEFORE acquiring any gate or loading blocks (no hold and wait).
-            IndexReservation? reservation = estimate > 0
-                ? await admission.ReserveAsync(estimate, keepFree, priority, reserveTimeout ?? TimeSpan.FromSeconds(5), token).ConfigureAwait(false)
-                : IndexReservation.Empty;
-            if (reservation is null)
+            // When a caller already reserved for a multi-unit batch, consume from preReserved directly without re-entering the queue.
+            IndexReservation? ownedReservation = null;
+            IndexReservation reservation;
+            if (preReserved is not null)
             {
-                if (adoptingNewer)
+                reservation = preReserved;
+            }
+            else if (estimate > 0)
+            {
+                var ticket = admission.Enqueue(estimate, keepFree, priority, reserveTimeout ?? PartLoadReserveTimeout, token);
+                onTicket?.Invoke(ticket);
+                ownedReservation = await ticket.Task.ConfigureAwait(false);
+                if (ownedReservation is null)
                 {
-                    // Plan: "If the swap does not fit, it drops to its stub and is adopted when room frees."
-                    state.Index.Evict(unit, IndexLedgerTier.Names);
+                    if (adoptingNewer)
+                    {
+                        // Plan: "If the swap does not fit, it drops to its stub and is adopted when room frees."
+                        state.Index.Evict(unit, IndexLedgerTier.Names);
+                    }
+                    return PartLoadOutcome.Partial;
                 }
-                return PartLoadOutcome.Partial;
+                reservation = ownedReservation;
+            }
+            else
+            {
+                reservation = IndexReservation.Empty;
             }
 
             IndexLoad<DatabaseIndex> loaded;
@@ -269,8 +293,8 @@ internal sealed partial class ObjectSearchService
             }
             finally
             {
-                // Release any unconsumed reservation bytes before returning, adopting a newer generation, or retrying from the server.
-                reservation.Dispose();
+                // Release any unconsumed reservation bytes we own before returning, adopting a newer generation, or retrying from the server.
+                ownedReservation?.Dispose();
             }
 
             // Epoch fenced during load: drop and answer partial without marking anything.

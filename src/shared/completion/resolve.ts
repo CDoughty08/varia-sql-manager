@@ -111,7 +111,8 @@ export function narrowing(paths: ReadonlySet<string>, prefixes: readonly NarrowP
 /** Two answers for one object (asked by different prefixes) as one. */
 function merged(had: LanguageLookupAnswer, more: LanguageLookupAnswer): LanguageLookupAnswer {
   const names = new Set(had.items.map(item => item.name))
-  return { ...had, object: had.object ?? more.object, path: had.object ? had.path : more.path, truncated: had.truncated || more.truncated,
+  const state = had.state === 'loading' || more.state === 'loading' ? 'loading' : had.state
+  return { ...had, state, object: had.object ?? more.object, path: had.object ? had.path : more.path, truncated: had.truncated || more.truncated,
     items: [...had.items, ...more.items.filter(item => !names.has(item.name))] }
 }
 
@@ -144,6 +145,8 @@ export class ScopeResolver {
   private readonly bareFields = new Map<string, { readonly found?: { source: ScopeSource; path: string[]; columns: SourceColumns }; readonly passed: boolean; readonly scanned: ReadonlySet<ScopeSource> }>()
   private readonly lookup: IndexLookup
   failed = false
+  /** At least one lookup answered `loading` (cold tier loading from disk): completion is incomplete and hover/definition show a loading note. */
+  loading = false
   /** Objects past the request cap went unasked, so the scope's columns are not all here. */
   cut = false
 
@@ -209,6 +212,7 @@ export class ScopeResolver {
     if (!requests.length) return []
     const answers = await this.lookup(requests)
     if (!answers) { this.failed = true; return [] }
+    for (const answer of answers) if (answer?.state === 'loading') this.loading = true
     wanted.forEach((request, index) => {
       const answer = answers[extra.length + index]
       if (!answer) return
@@ -216,6 +220,11 @@ export class ScopeResolver {
       this.answers.set(key(request.path), had ? merged(had, answer) : answer)
     })
     return answers.slice(0, extra.length)
+  }
+
+  /** Whether the resolved lookup answer for `path` reported `state === 'loading'`. */
+  isLoading(path: readonly string[]): boolean {
+    return this.answers.get(key(path))?.state === 'loading'
   }
 
   cte(name: string): QueryShape | undefined { return this.ctes.get(name.toLowerCase()) }

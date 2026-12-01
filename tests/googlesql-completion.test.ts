@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { completeFromIndex } from '../src/shared/completion/complete'
-import { definitionFromIndex, IndexUnavailableError } from '../src/shared/completion/definition'
-import { escapeMarkdown, hoverFromIndex, sqlObjectMarkdown } from '../src/shared/completion/hover'
+import { definitionFromIndex, IndexLoadingError, IndexUnavailableError } from '../src/shared/completion/definition'
+import { escapeMarkdown, hoverFromIndex, sqlLoadingMarkdown, sqlObjectMarkdown } from '../src/shared/completion/hover'
 import { LookupCache, lookupCacheLimits } from '../src/shared/completion/lookup-cache'
 import type { CompletionItem, CompletionSite, IndexLookup, ScopeSource } from '../src/shared/completion/model'
 import { googleSqlDialect, quoteGoogleSqlName } from '../src/shared/googlesql/dialect'
@@ -1595,5 +1595,56 @@ describe('language.lookup contract', () => {
     expect(limits).toEqual({ Requests: languageLookupLimits.requests, Segments: languageLookupLimits.segments, SegmentChars: languageLookupLimits.segmentChars,
       PrefixChars: languageLookupLimits.prefixChars, Items: languageLookupLimits.items, DefaultItems: languageLookupLimits.defaultItems, TotalItems: languageLookupLimits.totalItems,
       TotalBytes: languageLookupLimits.totalBytes })
+  })
+
+  it('T-3c: never caches loading in LookupCache, marks loading incomplete, shows loading hover/drawer text, and throws IndexLoadingError on definition', async () => {
+    let calls = 0
+    const cache = new LookupCache(async requests => {
+      calls++
+      return {
+        index: 'ready',
+        answers: requests.map(req => ({ state: 'loading', path: [...req.path], items: [], truncated: false }))
+      }
+    })
+    const req: LanguageLookupPath = { path: ['varia-alpha', 'sales', 'orders'], limit: 100 }
+    await cache.lookup([req])
+    await cache.lookup([req])
+    expect(calls).toBe(2)
+
+    const loadingLookup: IndexLookup = async requests => requests.map(r => ({
+      state: 'loading',
+      path: [...r.path],
+      items: [],
+      truncated: false,
+      ...(r.path.length === 3 ? { object: { name: r.path[2], kind: 'bqTable', detailed: false } } : {})
+    }))
+    const loadingStubOnly: IndexLookup = async requests => requests.map(r => ({
+      state: 'loading',
+      path: [...r.path],
+      items: [],
+      truncated: false
+    }))
+    expect((await complete('SELECT * FROM sales.|', loadingLookup)).incomplete).toBe(true)
+    expect((await complete('SELECT o.| FROM sales.orders o', loadingLookup)).incomplete).toBe(true)
+    expect((await complete('SELECT | FROM sales.orders o', loadingLookup)).incomplete).toBe(true)
+
+    const { text: objText, offset: objOff } = at('SELECT * FROM sales.ord|ers')
+    const objHoverWithStub = await hoverFromIndex(readGoogleSqlHover(objText, objOff)!, dialect, loadingLookup)
+    expect(objHoverWithStub?.markdown).toContain('still loading this dataset')
+    const objHoverWithoutStub = await hoverFromIndex(readGoogleSqlHover(objText, objOff)!, dialect, loadingStubOnly)
+    expect(objHoverWithoutStub?.markdown).toContain('still loading this dataset')
+
+    const { text: colText, offset: colOff } = at('SELECT o.i|d FROM sales.orders o')
+    const colHover = await hoverFromIndex(readGoogleSqlHover(colText, colOff)!, dialect, loadingLookup)
+    expect(colHover?.markdown).toContain('still loading this dataset')
+
+    await expect(definitionFromIndex(readGoogleSqlHover(objText, objOff)!, dialect, loadingStubOnly)).rejects.toBeInstanceOf(IndexLoadingError)
+    await expect(definitionFromIndex(readGoogleSqlHover(colText, colOff)!, dialect, loadingStubOnly)).rejects.toBeInstanceOf(IndexLoadingError)
+
+    const sqlObjLoading = sqlObjectMarkdown(['SalesDB', 'dbo', 'Orders'], { name: 'Orders', kind: 'table', detailed: false }, [], false, undefined, true)
+    expect(sqlObjLoading).toContain('still loading SalesDB')
+    const sqlBareLoading = sqlLoadingMarkdown(['SalesDB', 'dbo', 'Orders'], 'table')
+    expect(sqlBareLoading).toContain('**dbo\\.Orders** · Table')
+    expect(sqlBareLoading).toContain('still loading SalesDB')
   })
 })

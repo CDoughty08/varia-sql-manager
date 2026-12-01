@@ -448,4 +448,66 @@ describe('versioned SQL diagnostics markers', () => {
     expect(f.markers(tab.id)).toEqual([])
     expect(f.service.status(tab.id)?.label).toBe('SQL: no issues')
   })
+
+  it('T-3c: re-runs only tabs with matching cold DBs past attachSequence, caps per version/DB/activation and coldCount when truncated, preserves markers, and re-runs once on activation', async () => {
+    const f = fixture()
+    f.addConnection('conn-1')
+    const tabA = f.documents.create('coldA.sql', 'SELECT Missing FROM DbA.dbo.T', 'DbA', 'conn-1')
+    const tabB = f.documents.create('warmB.sql', 'SELECT 1', 'DbWarm', 'conn-1')
+    f.documents.activate(tabA.id)
+
+    f.language.diagnostics.mockImplementation(async model => {
+      if (model === f.model(tabA.id).asModel()) {
+        return { version: model.getVersionId(), items: [error], isIncomplete: true, coldDatabases: ['DbA', 'DbB'], coldTruncated: false, coldCount: 2, attachSequence: 5 }
+      }
+      return { version: model.getVersionId(), items: [], isIncomplete: false, attachSequence: 5 }
+    })
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(2)
+    expect(f.markers(tabA.id)).toHaveLength(1)
+
+    // Sequence <= attachSequence (5) or unrelated DB ('DbOther') -> 0 re-runs!
+    f.service.indexAttached('conn-1', 1, 5, ['DbA'], false)
+    f.service.indexAttached('conn-1', 1, 6, ['DbOther'], false)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(2)
+
+    // Matching DB ('DbA') at sequence 7 -> re-runs tabA ONLY (not tabB), preserving markers while checking!
+    f.service.indexAttached('conn-1', 1, 7, ['DbA'], false)
+    expect(f.markers(tabA.id)).toHaveLength(1)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(3)
+
+    // Same DB ('DbA') attached again on same version & activation (e.g. re-evicted) -> capped, 0 re-runs (no loop)!
+    f.service.indexAttached('conn-1', 1, 8, ['DbA'], false)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(3)
+
+    // Second cold DB ('DbB') attached at sequence 9 -> re-runs once!
+    f.service.indexAttached('conn-1', 1, 9, ['DbB'], false)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(4)
+
+    // Switching to tabB (no cold DBs) does NOT re-run tabB; switching BACK to tabA (had cold DBs) re-runs tabA once (preserving markers) and resets per-activation cap!
+    f.documents.activate(tabB.id)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(4)
+
+    f.documents.activate(tabA.id)
+    expect(f.markers(tabA.id)).toHaveLength(1)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(5)
+
+    // After activation reset, 'DbA' can trigger one re-run again, and a truncated event is capped by coldCount (2).
+    f.service.indexAttached('conn-1', 1, 10, ['DbA'], false)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(6)
+    f.service.indexAttached('conn-1', 1, 11, [], true)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(7)
+    // Past coldCount (2 total: 1 named + 1 truncated) -> capped!
+    f.service.indexAttached('conn-1', 1, 12, [], true)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(7)
+  })
 })
