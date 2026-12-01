@@ -1418,7 +1418,9 @@ internal sealed partial class IndexStore : IDisposable
     {
         if (disposed || open is null || open.Epoch != at.Epoch)
         {
-            if (work is SaveWork sFence) sFence.Outcome?.TrySetResult(lastEpochCause == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.FencedByClear);
+            if (work is SaveWork sFence)
+                sFence.Outcome?.TrySetResult(disposed ? ApplySaveOutcome.FencedByClear
+                    : (at.EndCause == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.FencedByClear));
             return work is SaveWork s0 ? s0.Tracker : null;
         }
         if (work is SaveWork { Read: { } read, Scope: { } scope } s1 && Stale(scope, read))

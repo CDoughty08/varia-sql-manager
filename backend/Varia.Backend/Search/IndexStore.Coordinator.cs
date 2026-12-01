@@ -475,7 +475,8 @@ internal sealed partial class IndexStore
         SaveTracker? replaced = null;
         lock (gate)
         {
-            if (disposed || open is not { Saves: true } at || epochDb is null)
+            if (disposed) return ApplySaveOutcome.FencedByClear;
+            if (open is not { Saves: true } at || epochDb is null)
                 return lastEpochCause == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.FencedByClear;
             if (Stale(scope, read)) return ApplySaveOutcome.Marked;
             var (scopeId, unitId) = Ids(at, scope, kind, read.Database, read.Dataset);
