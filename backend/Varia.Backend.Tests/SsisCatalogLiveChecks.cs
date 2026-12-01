@@ -197,6 +197,21 @@ internal static class SsisCatalogLiveChecks
                 && ordered.Parameters[2] is { DesignDefault: "2026-10-21T14:05:06.5+02:00", ValueType: "R", Variable: "Port" }
                 && ordered.References is [{ Type: "R", Folder: null, Environment: "Env]", ValidationStatus: "N" }],
             "the project view reads its packages, parameters (a sensitive one without values, a datetimeoffset with its offset) and references: " + Dump(project));
+        // What Add reference offers and what each reference supplies: an environment the project does not reference, named before the
+        // one it does and holding the bound variable too, lists after it, so a cut list keeps the referenced environments' rows.
+        await exec("INSERT [catalog].[environments] ([name], [folder_id], [description], [created_by_sid], [created_by_name], [created_time]) SELECT N'Aaa', f.[folder_id], NULL, "
+            + "SUSER_SID(), SUSER_SNAME(), SYSDATETIMEOFFSET() FROM [catalog].[folders] AS f WHERE f.[name] = " + Literal(Hostile) + ";\n"
+            + "INSERT [catalog].[environment_variables] ([environment_id], [name], [description], [type], [sensitive], [value]) SELECT e.[environment_id], N'Port', NULL, N'Int32', 0, 7 "
+            + "FROM [catalog].[environments] AS e WHERE e.[name] = N'Aaa';", null);
+        var withHolders = await Describe("project", projectRef);
+        await exec("DELETE v FROM [catalog].[environment_variables] AS v JOIN [catalog].[environments] AS e ON e.[environment_id] = v.[environment_id] WHERE e.[name] = N'Aaa';\n"
+            + "DELETE FROM [catalog].[environments] WHERE [name] = N'Aaa';", null);
+        check(withHolders.Model is SsisProjectModel { Truncated: false } holders
+                && holders.Environments.Select(item => item.Folder + "/" + item.Name + "/" + item.Variables).SequenceEqual([Hostile + "/Aaa/1", Hostile + "/Env]/2"])
+                && holders.Bindings is [{ Object: null, Parameter: "When", Variable: "Port" }]
+                && holders.BindingVariables.Select(item => item.Environment).SequenceEqual(["Env]", "Aaa"]),
+            "the project view lists the environments Add reference offers with their variable counts, the parameters bound to a variable, and the environments holding "
+            + "those variables, the referenced ones first: " + Dump(withHolders.Model ?? withHolders.Error));
         var package = await Describe("package", packageRef);
         check(package is { Error: null, Model: SsisPackageModel { Name: "Daily.dtsx", Folder: Hostile, Project: Project, EntryPoint: true, Version: "1.0.1", FormatVersion: 8, Parameters: [{ Name: "Rows", DesignDefault: "9000000000" }] } },
             "the package view reads the package and only its own parameters: " + Dump(package));

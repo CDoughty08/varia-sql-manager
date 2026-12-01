@@ -50,6 +50,7 @@ internal static class SsisActionLiveChecks
                 options.IgnoreSqlAuthentication = true;
             }
             await StopsAsync(check, service, info, db, Exec, sql, close);
+            await ReferencesAsync(check, service, info, Exec);
             await LockedAsync(check, service, info, db, Exec, sql, close);
             await LoginsAsync(check, service, live, json, scratch, db, sqlAuth, Exec);
             await MissingAsync(check, service, info, db);
@@ -70,6 +71,36 @@ internal static class SsisActionLiveChecks
 
     private static Task<SsisExecuteResult> StopAsync(SqlService service, string connectionId, long operationId, CancellationToken token = default, string? requestId = null) =>
         service.SsisActions.ExecuteAsync(new(connectionId, requestId ?? Guid.NewGuid().ToString(), new SsisActionDto("stopOperation", operationId)), token);
+
+    private static Task<SsisExecuteResult> ReferenceAsync(SqlService service, string connectionId, SsisActionDto action) =>
+        service.SsisActions.ExecuteAsync(new(connectionId, Guid.NewGuid().ToString(), action), CancellationToken.None);
+
+    /// <summary>Add Reference and Remove Reference against the fake's stubs, which mirror the real procedures' checks and errors.</summary>
+    private static async Task ReferencesAsync(Action<bool, string> check, SqlService service, ConnectionInfo info, Func<string, string?, Task<SqlRun>> exec)
+    {
+        const string environment = "Dev] '--";
+        await exec("INSERT [catalog].[environments] ([name], [folder_id], [description], [created_by_sid], [created_by_name], [created_time]) SELECT " + Literal(environment)
+            + ", f.[folder_id], NULL, SUSER_SID(), SUSER_SNAME(), SYSDATETIMEOFFSET() FROM [catalog].[folders] AS f WHERE f.[name] = " + Literal(Folder) + ";", null);
+        SsisActionDto Add(string type, string name = environment) => new("addReference", Folder: Folder, Project: "Project", Type: type, EnvironmentFolder: Folder, Environment: name);
+        var relative = await ReferenceAsync(service, info.Id, Add("R"));
+        var absolute = await ReferenceAsync(service, info.Id, Add("A"));
+        var rows = (await exec("SELECT STRING_AGG(CONCAT(r.[reference_type], ':', ISNULL(r.[environment_folder_name], N'(null)'), ':', r.[environment_name]), N'|') WITHIN GROUP (ORDER BY r.[reference_id])"
+            + " FROM [catalog].[environment_references] AS r WHERE r.[environment_name] = " + Literal(environment) + ";", null)).Scalar;
+        check(relative is { Error: null, Steps: [{ Status: "done", Title: "Add the environment reference" }] } && absolute is { Error: null } && rows == "R:(null):" + environment + "|A:" + Folder + ":" + environment,
+            "Add Reference adds a relative reference with no folder (the catalog looks in the project's own) and an absolute one naming it: " + Dump(relative) + Dump(absolute) + " " + rows);
+        var twice = await ReferenceAsync(service, info.Id, Add("R"));
+        var missing = await ReferenceAsync(service, info.Id, Add("A", "Missing"));
+        check(twice is { Steps: [], Error: { Code: "ALREADY_REFERENCED", Retryable: false } } && missing is { Steps: [], Error: { Code: "NOT_FOUND", Retryable: false } },
+            "Add Reference refuses a reference the project holds (ALREADY_REFERENCED) and an environment that does not exist (NOT_FOUND) from its preflight: " + Dump(twice) + Dump(missing));
+        var id = long.Parse((await exec("SELECT MIN([reference_id]) FROM [catalog].[environment_references] WHERE [environment_name] = " + Literal(environment) + ";", null)).Scalar!, CultureInfo.InvariantCulture);
+        SsisActionDto Remove(long referenceId) => new("removeReference", Folder: Folder, Project: "Project", ReferenceId: referenceId);
+        var removed = await ReferenceAsync(service, info.Id, Remove(id));
+        var gone = await ReferenceAsync(service, info.Id, Remove(id));
+        var left = (await exec("SELECT COUNT(*) FROM [catalog].[environment_references] WHERE [environment_name] = " + Literal(environment) + ";", null)).Scalar;
+        check(removed is { Error: null, Steps: [{ Status: "done", Title: "Remove the environment reference" }] } && gone is { Steps: [], Error: { Code: "NOT_FOUND" } } && left == "1",
+            "Remove Reference removes the reference, and a second Remove answers NOT_FOUND: " + Dump(removed) + Dump(gone) + " " + left);
+        await exec("DELETE FROM [catalog].[environment_references] WHERE [environment_name] = " + Literal(environment) + "; DELETE FROM [catalog].[environments] WHERE [name] = " + Literal(environment) + ";", null);
+    }
 
     private static async Task<long> ExecutionAsync(Func<string, string?, Task<SqlRun>> exec, bool start)
     {

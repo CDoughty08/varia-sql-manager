@@ -127,7 +127,7 @@ internal static partial class BigQueryErrors
     static RequestException? Perimeter(string google, string? raw) => IsPerimeter(google, raw, out var identifier) ? Perimeter(identifier) : null;
 
     /// <summary>The role that grants a permission Varia names, where one role is the usual answer.</summary>
-    static string RoleFor(string permission) => permission switch
+    internal static string RoleFor(string permission) => permission switch
     {
         "bigquery.jobs.create" => " (BigQuery Job User)",
         "bigquery.datasets.get" or "bigquery.tables.get" or "bigquery.tables.list" or "bigquery.routines.get" or "bigquery.routines.list" or "bigquery.models.list" => " (BigQuery Metadata Viewer or Data Viewer)",
