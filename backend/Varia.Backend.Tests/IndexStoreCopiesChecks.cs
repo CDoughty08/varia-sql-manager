@@ -69,7 +69,7 @@ internal static class IndexStoreCopiesChecks
         kept.Number = search.Store.ReadNumber();
         c1.Put(kept);
         await search.Store.Idle();
-        check(pushed1.DiskCopy == IndexDiskCopy.Stored && pushed2.DiskCopy == IndexDiskCopy.Stored && kept.DiskCopy == IndexDiskCopy.Stored,
+        check(pushed1.DiskCopy == IndexDiskCopy.Saved && pushed2.DiskCopy == IndexDiskCopy.Saved && kept.DiskCopy == IndexDiskCopy.Saved,
             "store-copies: saved and loaded copies start Stored");
 
         // Age PushedDb past the 10-minute HeldGrace while marking KeptDb used recently, then force a sweep push-out.
@@ -86,7 +86,7 @@ internal static class IndexStoreCopiesChecks
 
         check(pushed1.DiskCopy == IndexDiskCopy.Gone && pushed1.Generation == -1 && pushed1.GoneCause.HasFlag(IndexLeftOutCause.DiskSpace)
             && pushed2.DiskCopy == IndexDiskCopy.Gone && pushed2.Generation == -1 && pushed2.GoneCause.HasFlag(IndexLeftOutCause.DiskSpace)
-            && kept.DiskCopy == IndexDiskCopy.Stored && incoming.DiskCopy == IndexDiskCopy.Stored,
+            && kept.DiskCopy == IndexDiskCopy.Saved && incoming.DiskCopy == IndexDiskCopy.Saved,
             $"store-copies: sweep push-out marks every held copy of the pushed-out unit Gone(DiskSpace) (p1={pushed1.DiskCopy}/{pushed1.GoneCause}, p2={pushed2.DiskCopy}/{pushed2.GoneCause})");
         check(Volatile.Read(ref gateViolations) == 0, "store-copies: sweep push-out notice never runs under Store or State gate");
         // Evicting a tier of a pushed-out copy raises DiskSpace into its stub.
@@ -124,7 +124,7 @@ internal static class IndexStoreCopiesChecks
         await search.Store.Idle();
         var hotGenBefore = hotDb.Generation;
         c1.Evict(slimDb, IndexLedgerTier.Children);
-        check(hotDb.DiskCopy == IndexDiskCopy.Stored && slimDb.DiskCopy == IndexDiskCopy.Stored && !slimDb.FullyHot,
+        check(hotDb.DiskCopy == IndexDiskCopy.Saved && slimDb.DiskCopy == IndexDiskCopy.Saved && !slimDb.FullyHot,
             "store-copies: HotDb and SlimDb stored before first damaged file");
 
         await CorruptAsync(search.Store.Db.Db!);
@@ -132,7 +132,7 @@ internal static class IndexStoreCopiesChecks
         await search.Store.Idle();
         var hotFound = search.Store.Find(scope, IndexUnitKind.Database, "HotDb");
         var slimFound = search.Store.Find(scope, IndexUnitKind.Database, "SlimDb");
-        check(replaced1 && hotFound is not null && hotDb.DiskCopy == IndexDiskCopy.Stored && hotDb.Generation > hotGenBefore
+        check(replaced1 && hotFound is not null && hotDb.DiskCopy == IndexDiskCopy.Saved && hotDb.Generation > hotGenBefore
             && slimFound is null && slimDb.DiskCopy == IndexDiskCopy.Gone && slimDb.GoneCause.HasFlag(IndexLeftOutCause.Damage)
             && slimDb.Stub.LeftOutCause.HasFlag(IndexLeftOutCause.Damage),
             $"store-copies: first damaged-file replacement marks copies Gone(Damage), announces only fully hot copies once to index-1.db, and leaves slimmed copies Gone(Damage) (hot={hotDb.DiskCopy}/{hotDb.Generation}>{hotGenBefore}, slim={slimDb.DiskCopy}/{slimDb.GoneCause})");
@@ -202,7 +202,7 @@ internal static class IndexStoreCopiesChecks
             && snapshot.Any(e => e.Conn == "bq2" && e.Project == "proj-a" && e.Dataset == "sales" && e.Mark > 0)
             && !snapshot.Any(e => e.Conn == "bqOther"),
             $"store-copies: DDL mark notice fires for every connection holding a copy in the principal's scope only ({snapshot.Count} events)");
-        check(ds1.DiskCopy == IndexDiskCopy.Gone && ds2.DiskCopy == IndexDiskCopy.Gone && dsOther.DiskCopy == IndexDiskCopy.Stored
+        check(ds1.DiskCopy == IndexDiskCopy.Gone && ds2.DiskCopy == IndexDiskCopy.Gone && dsOther.DiskCopy == IndexDiskCopy.Saved
             && !ds1.SaveWhenHeld && !ds2.SaveWhenHeld && search.Store.IsCopyMarked(ds1) && search.Store.IsCopyMarked(ds2)
             && search.StaleMarkOf("bq2") is > 0,
             "store-copies: marked copies become Gone, marked for next whole read on peer connection, and never saved again");
@@ -221,7 +221,7 @@ internal static class IndexStoreCopiesChecks
         fresh.StaleSeen = search.Store.StaleSeq;
         bq1.Put(fresh);
         await search.Store.Idle();
-        check(fresh.DiskCopy == IndexDiskCopy.Stored && !search.Store.IsCopyMarked(fresh) && search.Store.Find(scopeA, IndexUnitKind.Dataset, "proj-a", "sales") is not null,
+        check(fresh.DiskCopy == IndexDiskCopy.Saved && !search.Store.IsCopyMarked(fresh) && search.Store.Find(scopeA, IndexUnitKind.Dataset, "proj-a", "sales") is not null,
             "store-copies: a new read begun after the mark saves cleanly");
 
         // Project-level mark notifies every held dataset of that project off-gate.
@@ -298,7 +298,7 @@ internal static class IndexStoreCopiesChecks
         check(search.Store.Find(scope, IndexUnitKind.Database, "HotDb") is not null
             && search.Store.Find(scope, IndexUnitKind.Database, "SlimDb") is null
             && search.Store.Find(scope, IndexUnitKind.Database, "StubDb") is null
-            && hot.DiskCopy == IndexDiskCopy.Stored
+            && hot.DiskCopy == IndexDiskCopy.Saved
             && search.Store.Counts.Saved == savedBeforeClear + 1,
             $"store-copies: Clear announces only fully hot units to index-1.db, once (saved delta={search.Store.Counts.Saved - savedBeforeClear}, skipped={search.Store.Counts.Skipped}, failed={search.Store.Counts.Failed}, saves={search.Store.Saves}, hotFind={search.Store.Find(scope, IndexUnitKind.Database, "HotDb") is not null}, hotDisk={hot.DiskCopy}, hotVer={hot.Version}, hotNum={hot.Number}, adopted={search.Store.Db.Counter.AdoptedAt})");
         check(Volatile.Read(ref gateViolations) == 0 && invalidated.Contains("conn") && invalidated.Contains("coldOnly") && !invalidated.Contains("empty"),
@@ -397,7 +397,7 @@ internal static class IndexStoreCopiesChecks
         // Even a direct re-offer save must never push out held AnchorDb!
         search.Store.Save(scope, IndexUnitKind.Database, refusedDb, reoffer: true);
         await search.Store.Idle();
-        check(anchor.DiskCopy == IndexDiskCopy.Stored && search.Store.Find(scope, IndexUnitKind.Database, "AnchorDb") is not null
+        check(anchor.DiskCopy == IndexDiskCopy.Saved && search.Store.Find(scope, IndexUnitKind.Database, "AnchorDb") is not null
             && search.Store.Find(scope, IndexUnitKind.Database, "RefusedDb") is null,
             "store-copies: re-offer save never pushes out another held unit (even past HeldGrace)");
 
@@ -413,7 +413,7 @@ internal static class IndexStoreCopiesChecks
         check(attached && refusedDb.FullyHot, "store-copies: attaching Children restores RefusedDb to fully hot");
         var offered = search.ReofferRefused();
         await search.Store.Idle();
-        check(offered == 1 && refusedDb.DiskCopy == IndexDiskCopy.Stored && search.Store.Find(scope, IndexUnitKind.Database, "RefusedDb") is not null,
+        check(offered == 1 && refusedDb.DiskCopy == IndexDiskCopy.Saved && search.Store.Find(scope, IndexUnitKind.Database, "RefusedDb") is not null,
             "store-copies: refused unit is re-offered and saved once fully hot again");
 
         // (b) Re-offer pushes out UNHELD units (never held), preserves used_at, suppresses after push-out until used, and enforces 10-min cadence.
@@ -464,7 +464,7 @@ internal static class IndexStoreCopiesChecks
         await search.Store.Idle();
         var savedCadence = search.Store.Find(scope, IndexUnitKind.Database, "CadenceDb");
         var usedAtAfterReoffer = savedCadence is not null ? ReadUsedAt(folder.Path, savedCadence.Identity) : -1L;
-        check(reofferByUnheld == 1 && savedCadence is not null && cadence.DiskCopy == IndexDiskCopy.Stored
+        check(reofferByUnheld == 1 && savedCadence is not null && cadence.DiskCopy == IndexDiskCopy.Saved
             && search.Store.Find(scope, IndexUnitKind.Database, "Unheld2Db") is null
             && search.Store.Find(scope, IndexUnitKind.Database, "AnchorDb") is not null
             && usedAtAfterReoffer == t1.Ticks,
@@ -492,7 +492,7 @@ internal static class IndexStoreCopiesChecks
         c1.Sink!.Used(cadence);
         var afterUse = search.ReofferRefused();
         await search.Store.Idle();
-        check(afterUse == 1 && cadence.DiskCopy == IndexDiskCopy.Stored, "store-copies: once used, unit pushed out after re-offer is re-offered again");
+        check(afterUse == 1 && cadence.DiskCopy == IndexDiskCopy.Saved, "store-copies: once used, unit pushed out after re-offer is re-offered again");
 
         // Verify 10-minute cadence: push CadenceDb out via block damage (doesn't trigger PushedOutAfterReoffer),
         // then check re-offer at +5 min (blocked) and +10 min (allowed)!
@@ -505,7 +505,7 @@ internal static class IndexStoreCopiesChecks
         now = now.AddMinutes(5);
         var afterCadence = search.ReofferRefused();
         await search.Store.Idle();
-        check(afterCadence == 1 && cadence.DiskCopy == IndexDiskCopy.Stored, "store-copies: re-offer allowed once 10 minutes elapse");
+        check(afterCadence == 1 && cadence.DiskCopy == IndexDiskCopy.Saved, "store-copies: re-offer allowed once 10 minutes elapse");
 
         // (c) Exclusions: number-0, pendingPass2, save-lost, behind-version.
         var numZero = IndexCacheCoreChecks.Unit(search.Budget, search.Pool, "NumZeroDb", 110);
@@ -569,7 +569,7 @@ internal static class IndexStoreCopiesChecks
         // Because pref2 (without droppedAt) was chosen, pref2 is now Stored while pref1 stayed Gone (its save was not picked),
         // and the saved row's dropped_at is 0 (not 42)!
         var rowDroppedAt = ReadDroppedAt(folder.Path, search.Store.Find(scope, IndexUnitKind.Database, "SharedPrefDb")!.Identity);
-        check(prefOffered == 1 && pref2.DiskCopy == IndexDiskCopy.Stored && pref1.DiskCopy == IndexDiskCopy.Gone && rowDroppedAt == 0,
+        check(prefOffered == 1 && pref2.DiskCopy == IndexDiskCopy.Saved && pref1.DiskCopy == IndexDiskCopy.Gone && rowDroppedAt == 0,
             $"store-copies: re-offer prefers the copy without its own droppedAt when several are at the version (pref2={pref2.DiskCopy}, pref1={pref1.DiskCopy}, droppedAt={rowDroppedAt})");
 
         // (e) Page-aware admission: grow the store past 16 * PageSize (where page enforcement turns on) with held units so
@@ -603,7 +603,7 @@ internal static class IndexStoreCopiesChecks
         search.Store.LimitForChecks = pagesNow + pageUnitBytes + pageSize * 8;
         var pageOffered = search.ReofferRefused();
         await search.Store.Idle();
-        check(pageOffered == 1 && pageUnit.DiskCopy == IndexDiskCopy.Stored,
+        check(pageOffered == 1 && pageUnit.DiskCopy == IndexDiskCopy.Saved,
             "store-copies: page-aware admission allows re-offer once pagesInUse+needed fits");
 
         c1.Dispose();

@@ -250,7 +250,11 @@ internal sealed partial class ObjectSearchService : IDisposable
         }
         if (droppedAny) Changed();
         if (Store.Saves) SaveHeld();
-        foreach (var connectionId in invalidated) IndexInvalidated?.Invoke(connectionId);
+        foreach (var connectionId in invalidated)
+        {
+            IndexChanges?.Invalidated(connectionId);
+            IndexInvalidated?.Invoke(connectionId);
+        }
     }
 
     /// <summary>Off-gate notice from <see cref="IndexStore"/>: every held copy matching <paramref name="notice"/>'s scope and unit
@@ -268,7 +272,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                 IndexUnitKind.Agent => state.Index.Agent,
                 _ => state.Index.Get(key)
             };
-            if (unit is null || unit.DiskCopy != IndexDiskCopy.Stored) continue;
+            if (unit is null || unit.DiskCopy != IndexDiskCopy.Saved) continue;
             if (notice.MaxGeneration >= 0 && unit.Generation > notice.MaxGeneration) continue;
             unit.MarkDiskGone(notice.Cause);
             if (!unit.FullyHot) unit.Stub.Raise(notice.Cause);
@@ -295,6 +299,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                 IEnumerable<DatabaseIndex> matches = key is not null
                     ? (state.Index.Get(key) is { } single ? [single] : [])
                     : state.Index.Databases.Where(r => r.Dataset is not null && r.Database == notice.Project);
+                var projectMarked = notice.Dataset is null && state.StaleProjects.ContainsKey(notice.Project);
                 foreach (var read in matches)
                 {
                     if (read.Dataset is not { } dataset) continue;
@@ -303,8 +308,18 @@ internal sealed partial class ObjectSearchService : IDisposable
                     Store.MarkCopyMarked(read);
                     read.SaveWhenHeld = false;
                     read.MarkDiskGone(IndexLeftOutCause.None);
-                    if (!state.Stale.ContainsKey((read.Database, dataset)))
+                    // Drop cold/lower parts of a marked copy (Copies follow marks).
+                    if (EvictionEnabled)
+                    {
+                        state.Index.Evict(read, IndexLedgerTier.Children);
+                        state.Index.Evict(read, IndexLedgerTier.Definitions);
+                        state.Index.Evict(read, IndexLedgerTier.Listing);
+                    }
+                    if (!projectMarked && !state.StaleProjects.ContainsKey(read.Database) && !state.Stale.ContainsKey((read.Database, dataset)))
+                    {
                         state.Stale[(read.Database, dataset)] = ++state.StaleMarks;
+                        state.Due.Remove(read.Key);
+                    }
                     (told ??= []).Add((connectionId, read.Database, dataset, notice.Mark));
                 }
             }
@@ -880,7 +895,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     {
         running.Forget(connectionId);
         if (!states.TryRemove(connectionId, out var state)) return;
-        lock (state.Gate) { state.Closed = true; state.Build = null; PulseLocked(state); }
+        lock (state.Gate) { state.Closed = true; state.Build = null; ClearPartReadStateLocked(state); PulseLocked(state); }
         FlushPendingPass2For(state, clearFlushed: true);
         StopSweep(state);
         state.Index.Dispose();

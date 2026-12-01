@@ -25,7 +25,7 @@ internal enum IndexDiskCopy : byte
     /// <summary>No saved copy: no store, saving off, a store held elsewhere or given up, or a write still queued. Never dropped.</summary>
     None = 0,
     /// <summary>The store holds this copy's generation: every part is evictable and loads back by generation.</summary>
-    Stored = 1,
+    Saved = 1,
     /// <summary>The disk copy is gone (refused for space, pushed out, a damaged block or file): what it holds stays hot but is all
     /// evictable, and an evicted part is marked left out with its cause.</summary>
     Gone = 2

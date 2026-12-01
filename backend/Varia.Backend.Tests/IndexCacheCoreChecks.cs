@@ -24,6 +24,8 @@ internal static class IndexCacheCoreChecks
         StubsAndKindMask(check);
         await EvictionNeverSavesAndAttachAsync(check);
         await ServiceEvictionAsync(check);
+        await PartLoadsAndAdoptionAsync(check);
+        await DeletedColdPartAndNotifierAsync(check);
         await LeaseReleaseStressAsync(check);
     }
 
@@ -172,7 +174,7 @@ internal static class IndexCacheCoreChecks
             db.Number = store.ReadNumber();
             conn.Put(db);
             await store.Idle();
-            check(db.DiskCopy == IndexDiskCopy.Stored && db.Generation > 0, $"T-3a-2: a committed save marks its copy stored at its generation ({db.Generation})");
+            check(db.DiskCopy == IndexDiskCopy.Saved && db.Generation > 0, $"T-3a-2: a committed save marks its copy stored at its generation ({db.Generation})");
             var saved = store.Counts.Saved;
             conn.Evict(db, IndexLedgerTier.Children);
             conn.Evict(db, IndexLedgerTier.Definitions);
@@ -297,7 +299,221 @@ internal static class IndexCacheCoreChecks
         check(small.Budget.Used == 0, "T-3a-2: names cap check drains to zero");
     }
 
-    // ---- 6. Leases released outside the store's gate, under stress, in both orders ----
+    // ---- 6. Part loads by generation, adopting newer generations, and epoch fencing ----
+
+    private static async Task PartLoadsAndAdoptionAsync(Action<bool, string> check)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "varia-t3a2-parts-" + Guid.NewGuid().ToString("N"));
+        var folder = Path.Combine(dir, IndexStoreLimits.FolderName);
+        Directory.CreateDirectory(folder);
+        try
+        {
+            using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            var published = new List<IndexChangedEvent>();
+            long clockMs = 1_000;
+            using var notifier = new IndexChangedNotifier(ev => { published.Add((IndexChangedEvent)ev); return true; }, () => clockMs);
+            search.IndexChanges = notifier;
+            search.EvictionEnabled = true;
+            search.Store.Configure(new IndexStoreConfigureArgs("encrypted", folder, 64, KeyBase64));
+            await search.Store.WaitAsync(CancellationToken.None);
+
+            var scope = IndexStoreScope.SqlServer("srv-parts", "sa", ownDatabase: false)!;
+            var c1 = search.IndexForChecks("conn-1", scope);
+            var c2 = search.IndexForChecks("conn-2", scope);
+
+            var db1 = Unit(search.Budget, search.Pool, "SalesDb", 201);
+            db1.Number = search.Store.ReadNumber();
+            var listingBytes = new byte[512];
+            for (var i = 0; i < listingBytes.Length; i++) listingBytes[i] = (byte)(i & 0xFF);
+            search.Budget.Force(listingBytes.Length);
+            db1.AttachListing(listingBytes);
+            c1.Put(db1);
+            await search.Store.Idle();
+            var gen1 = db1.Generation;
+            var savesAfterGen1 = search.Store.Counts.Saved;
+
+            // Evict Children, Definitions, and Listing; load Children back on Interactive pool and Listing on Background pool.
+            c1.Evict(db1, IndexLedgerTier.Children);
+            c1.Evict(db1, IndexLedgerTier.Definitions);
+            c1.Evict(db1, IndexLedgerTier.Listing);
+            check(!db1.IsHot(IndexLedgerTier.Children) && !db1.IsHot(IndexLedgerTier.Definitions) && !db1.IsHot(IndexLedgerTier.Listing),
+                "T-3a-2: evicted Children, Definitions, and Listing cleanly");
+
+            var childOutcome = await search.LoadPartAsync("conn-1", "SalesDb", IndexLedgerTier.Children, IndexDbPool.Interactive, IndexAdmissionPriority.Interactive);
+            check(childOutcome == PartLoadOutcome.Attached && db1.IsHot(IndexLedgerTier.Children) && !db1.IsHot(IndexLedgerTier.Definitions)
+                && search.Store.Counts.Saved == savesAfterGen1,
+                $"T-3a-2: LoadPartAsync attaches Children by generation without re-saving (outcome={childOutcome})");
+            clockMs += 600;
+            notifier.Tick();
+            check(published.Any(e => e.ConnectionId == "conn-1" && e.Reason == "attached" && e.Databases?.Contains("SalesDb") == true),
+                "T-3a-2: part attach emits explorer.index.changed (attached) through IndexChangedNotifier");
+
+            var listOutcome = await search.LoadPartAsync("conn-1", "SalesDb", IndexLedgerTier.Listing, IndexDbPool.Background, IndexAdmissionPriority.Background);
+            check(listOutcome == PartLoadOutcome.Attached && db1.IsHot(IndexLedgerTier.Listing) && db1.Extra.Length == listingBytes.Length,
+                $"T-3a-2: LoadPartAsync loads Listing blocks alone on Background pool (outcome={listOutcome}, len={db1.Extra.Length})");
+
+            // Another connection saves a newer generation -> loading Definitions on conn-1 adopts the newer generation whole!
+            var db2 = Unit(search.Budget, search.Pool, "SalesDb", 202);
+            db2.Number = search.Store.ReadNumber();
+            c2.Put(db2);
+            await search.Store.Idle();
+            var gen2 = db2.Generation;
+            check(gen2 > gen1, "T-3a-2: second connection saved a newer generation");
+            var savesAfterGen2 = search.Store.Counts.Saved;
+
+            var adoptOutcome = await search.LoadPartAsync("conn-1", "SalesDb", IndexLedgerTier.Definitions, IndexDbPool.Background, IndexAdmissionPriority.Background);
+            var adopted = c1.Get("SalesDb");
+            check(adoptOutcome == PartLoadOutcome.Adopted && adopted is not null && !ReferenceEquals(adopted, db1) && adopted.Generation == gen2
+                && adopted.Table.Rows().Any(r => r.Name == "Orders_202") && adopted.IsHot(IndexLedgerTier.Definitions) && search.Store.Counts.Saved == savesAfterGen2,
+                $"T-3a-2: loading a cold part against a newer slot generation adopts the newer generation whole (outcome={adoptOutcome}, gen={adopted?.Generation})");
+
+            // Epoch fencing: a Clear during/before load drops cold units and emits invalidated without marking.
+            c1.Evict(adopted!, IndexLedgerTier.Children);
+            published.Clear();
+            await search.Store.ClearAsync();
+            await search.Store.Idle();
+            check(c1.Get("SalesDb") is null && published.Any(e => e.ConnectionId == "conn-1" && e.Reason == "invalidated"),
+                "T-3a-2: Clear drops units with cold parts and emits explorer.index.changed (invalidated)");
+
+            // BigQuery DDL mark encountered during part load -> returns Marked, drops cold parts, marks dataset stale.
+            var bqScope = IndexStoreScope.BigQuery("bigquery:parts@example.com")!;
+            var bqConn = search.IndexForChecks("conn-bq", bqScope);
+            var bq = BigQueryUnit(search, "proj-parts", "ds_marked", 2);
+            bq.StaleSeen = search.Store.StaleSeq;
+            bq.Sync = new BigQuerySync(false, 0, 0, 0, "dig-1").ToBytes();
+            bqConn.Put(bq);
+            await search.Store.Idle();
+            bqConn.Evict(bq, IndexLedgerTier.Children);
+            search.Store.MarkStale(bqScope, "proj-parts", "ds_marked");
+            var markOutcome = await search.LoadPartAsync("conn-bq", bq.Key, IndexLedgerTier.Children);
+            check(markOutcome == PartLoadOutcome.Marked, $"T-3a-2: part load on a DDL-marked dataset returns Marked (got {markOutcome})");
+
+            search.Forget("conn-1");
+            search.Forget("conn-2");
+            search.Forget("conn-bq");
+            check(search.Budget.Used == 0 && search.Pool.Stats.Texts == 0,
+                $"T-3a-2: part loads and adoption drain to zero (Used={search.Budget.Used}, texts={search.Pool.Stats.Texts})");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    // ---- 7. Deleted-cold-part rule, 10-minute cooldown, memory-only reads, and BigQuery single-unit coordinator ----
+
+    private static async Task DeletedColdPartAndNotifierAsync(Action<bool, string> check)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "varia-t3a2-dcp-" + Guid.NewGuid().ToString("N"));
+        var folder = Path.Combine(dir, IndexStoreLimits.FolderName);
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var now = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+            using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost()) { UtcNow = () => now };
+            var published = new List<IndexChangedEvent>();
+            long clockMs = 1_000;
+            using var notifier = new IndexChangedNotifier(ev => { published.Add((IndexChangedEvent)ev); return true; }, () => clockMs);
+            search.IndexChanges = notifier;
+            search.EvictionEnabled = true;
+            search.Store.Configure(new IndexStoreConfigureArgs("encrypted", folder, 64, KeyBase64));
+            await search.Store.WaitAsync(CancellationToken.None);
+
+            var scope = IndexStoreScope.SqlServer("srv-dcp", "sa", ownDatabase: false)!;
+            var conn = search.IndexForChecks("conn-dcp", scope);
+            var db = Unit(search.Budget, search.Pool, "RefusedDb", 301);
+            db.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+            conn.Put(db);
+            conn.Evict(db, IndexLedgerTier.Children);
+            check(db.Stub.LeftOutCause.HasFlag(IndexLeftOutCause.DiskSpace), "T-3a-2: evicted refused unit records DiskSpace in stub");
+
+            var reads = 0;
+            var lastMemoryOnly = false;
+            var diskRoom = false;
+            search.PredictDiskRoomForChecks = (_, _, _, _, _) => diskRoom;
+            search.SingleUnitReaderForChecks = (_, _, _, memOnly, _) =>
+            {
+                reads++;
+                lastMemoryOnly = memOnly;
+                return Task.FromResult(true);
+            };
+
+            // 1. Disk full -> repeated uses answer Partial with 0 server reads.
+            var r1 = await search.LoadPartAsync("conn-dcp", "RefusedDb", IndexLedgerTier.Children);
+            var r2 = await search.LoadPartAsync("conn-dcp", "RefusedDb", IndexLedgerTier.Children);
+            check(r1 == PartLoadOutcome.Partial && r2 == PartLoadOutcome.Partial && reads == 0,
+                $"T-3a-2: repeated uses on a refused unit with disk full answer Partial without server reads (reads={reads})");
+
+            // 2. Recorded memory need gate: free room must exceed NeededBytes.
+            diskRoom = true;
+            db.NeededBytes = search.Limits.MemoryBytes; // > limit/2 -> blocked
+            var rNeed = await search.LoadPartAsync("conn-dcp", "RefusedDb", IndexLedgerTier.Children);
+            check(rNeed == PartLoadOutcome.Partial && reads == 0, "T-3a-2: deleted-cold-part read waits when NeededBytes > limit/2");
+            db.NeededBytes = 0;
+
+            // 3. Disk predicts room -> first use triggers one whole read, second use inside 10 min answers Partial, after 10 min allows retry.
+            var r3 = await search.LoadPartAsync("conn-dcp", "RefusedDb", IndexLedgerTier.Children);
+            var r4 = await search.LoadPartAsync("conn-dcp", "RefusedDb", IndexLedgerTier.Children);
+            check(r3 == PartLoadOutcome.Reloaded && r4 == PartLoadOutcome.Partial && reads == 1 && !lastMemoryOnly,
+                $"T-3a-2: deleted-cold-part rule runs at most once per 10 minutes per unit (r3={r3}, r4={r4}, reads={reads})");
+            now = now.AddMinutes(11);
+            var r5 = await search.LoadPartAsync("conn-dcp", "RefusedDb", IndexLedgerTier.Children);
+            check(r5 == PartLoadOutcome.Reloaded && reads == 2, $"T-3a-2: advancing past 10 minutes permits another whole read (reads={reads})");
+
+            // 4. names_too_large: admission predicts no room -> never re-read on use.
+            var hugeNames = Unit(search.Budget, search.Pool, "HugeNamesDb", 302);
+            hugeNames.MarkDiskGone(IndexLeftOutCause.NamesBound);
+            conn.Put(hugeNames);
+            conn.Evict(hugeNames, IndexLedgerTier.Children);
+            var rNamesBound = await search.LoadPartAsync("conn-dcp", "HugeNamesDb", IndexLedgerTier.Children);
+            check(rNamesBound == PartLoadOutcome.Partial && reads == 2, "T-3a-2: names_too_large unit never re-reads on use");
+
+            // 5. too_large (DiskLimit) & store-given-up: read whole for memory only (evictable, never saved) even when disk predicts no room.
+            diskRoom = false;
+            var hugeDisk = Unit(search.Budget, search.Pool, "HugeDiskDb", 303);
+            hugeDisk.MarkDiskGone(IndexLeftOutCause.DiskLimit);
+            conn.Put(hugeDisk);
+            conn.Evict(hugeDisk, IndexLedgerTier.Children);
+            var rDiskLimit = await search.LoadPartAsync("conn-dcp", "HugeDiskDb", IndexLedgerTier.Children);
+            check(rDiskLimit == PartLoadOutcome.Reloaded && reads == 3 && lastMemoryOnly && !hugeDisk.SaveWhenHeld && hugeDisk.DiskCopy == IndexDiskCopy.Gone,
+                $"T-3a-2: too_large unit reads whole for memory only (evictable, never saved) (r={rDiskLimit}, memOnly={lastMemoryOnly})");
+
+            // 6. BigQuery single-unit read coordinator before any build has captured IBigQueryIndexSource -> answers Partial cleanly.
+            search.SingleUnitReaderForChecks = null;
+            diskRoom = true;
+            var bqScope = IndexStoreScope.BigQuery("bigquery:dcp@example.com")!;
+            var bqConn = search.IndexForChecks("conn-bq-dcp", bqScope);
+            var bqDs = BigQueryUnit(search, "proj-dcp", "ds_no_src", 2);
+            bqDs.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+            bqConn.Put(bqDs);
+            bqConn.Evict(bqDs, IndexLedgerTier.Children);
+            var rNoSrc = await search.LoadPartAsync("conn-bq-dcp", bqDs.Key, IndexLedgerTier.Children);
+            check(rNoSrc == PartLoadOutcome.Partial, $"T-3a-2: BigQuery single-unit coordinator answers Partial before a build captures its source ({rNoSrc})");
+
+            // 7. Hydrated-only dataset eviction emits explorer.index.changed (evicted) through IndexChangedNotifier.
+            search.HydratedOnlyForChecks("conn-bq-dcp", "pub-p", "pub_d");
+            var hyd = BigQueryUnit(search, "pub-p", "pub_d", 2);
+            hyd.HydratedOnly = true;
+            bqConn.Put(hyd);
+            published.Clear();
+            search.EvictBytes(long.MaxValue / 4);
+            clockMs += 600;
+            notifier.Tick();
+            check(published.Any(e => e.ConnectionId == "conn-bq-dcp" && e.Reason == "evicted" && e.Targets?.Count == 2),
+                "T-3a-2: hydrated-only eviction emits explorer.index.changed (evicted) through IndexChangedNotifier");
+
+            search.Forget("conn-dcp");
+            search.Forget("conn-bq-dcp");
+            check(search.Budget.Used == 0 && search.Pool.Stats.Texts == 0,
+                $"T-3a-2: deleted-cold-part checks drain to zero (Used={search.Budget.Used})");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    // ---- 8. Leases released outside the store's gate, under stress, in both orders ----
 
     private static async Task LeaseReleaseStressAsync(Action<bool, string> check)
     {

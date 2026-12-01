@@ -374,6 +374,13 @@ internal static partial class IndexDbSql
     // ---- At open ----
     /// <summary>What current generations store, for admission (the disk limit counts it with writes in flight and pending deletes).</summary>
     public const string StoredBytes = "SELECT COALESCE(SUM(MAX(0, MIN(stored_bytes, @most))), 0) FROM units";
+    /// <summary>Stored bytes of live units unused since <c>@cutoff</c> (by the later of <c>used_at</c> and <c>saved_at</c>), for
+    /// page-aware deleted-cold-part disk-room prediction.</summary>
+    public const string ReclaimableBytesBefore = """
+        SELECT COALESCE(SUM(MAX(0, MIN(u.stored_bytes, @most))), 0)
+        FROM units AS u LEFT JOIN unit_use AS uu ON uu.unit = u.id
+        WHERE u.generation IS NOT NULL AND MAX(COALESCE(uu.used_at, 0), u.saved_at) <= @cutoff
+        """;
     /// <summary>The scope's rows by id (a lookup of one unit's row needs no scope).</summary>
     public const string UnitCount = "SELECT COUNT(*) FROM units WHERE generation IS NOT NULL";
     /// <summary>

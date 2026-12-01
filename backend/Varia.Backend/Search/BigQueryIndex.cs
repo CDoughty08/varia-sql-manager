@@ -552,31 +552,8 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
             Add("bqDataset", "", null, null, dataset, null);
             Charge(BigQueryFacts.SlotBytes);
             var detailed = false;
+            var splitFloors = newDetailsFloor > detailsFloor && heldDetailKeys is not null;
             var entryAt = new int[entries.Count];
-            for (var entryIndex = 0; entryIndex < entries.Count; entryIndex++)
-            {
-                reading = entryIndex;
-                var entry = entries[entryIndex];
-                var detail = entry.Detail;
-                detailed |= detail is not null;
-                Intern(entry.Name);
-                // Details carried from an earlier generation (a table created again) do not name this object: the listing's facts do.
-                var current = detail is { Stale: false } ? detail : null;
-                var at = entryAt[entryIndex] = Add(entry.Kind, entry.Folder, current?.Subtype ?? entry.Subtype, dataset, entry.Name, current?.Modified ?? entry.Modified ?? entry.Created);
-                Charge(BigQueryFacts.SlotBytes);
-                // A routine's signature and a table's layout are the names' facts: pooled and charged as names (values such as
-                // "DAY on _PARTITIONTIME" repeat across most tables), so the Names tier answers listings and freshness checks alone.
-                var signature = FactText(detail?.Signature);
-                var partitioning = FactText(detail?.Partitioning);
-                var clustering = FactText(detail?.Clustering);
-                factTexts[at] = (partitioning, clustering, signature);
-                facts[at] = new(entry.Created, detail is not null, detail?.Rows, detail?.Bytes, ColumnsCut: detail?.ColumnsCut == true, Listed: entry.Modified);
-                if (entry.Shards is { } group)
-                {
-                    Charge(BigQueryFacts.ShardBytes + Strings(group.Prefix, group.First, group.Last));
-                    shards[at] = group;
-                }
-            }
             void ReadEntryDetails(int entryIndex, long entryDetailsFloor, bool requireFloorOnCredit)
             {
                 reading = entryIndex;
@@ -632,13 +609,33 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
                     }
                 }
             }
-            var splitFloors = newDetailsFloor > detailsFloor && heldDetailKeys is not null;
-            if (!splitFloors)
+            for (var entryIndex = 0; entryIndex < entries.Count; entryIndex++)
             {
-                for (var entryIndex = 0; entryIndex < entries.Count; entryIndex++)
-                    if (entries[entryIndex].Detail is not null) ReadEntryDetails(entryIndex, detailsFloor, requireFloorOnCredit: false);
+                reading = entryIndex;
+                var entry = entries[entryIndex];
+                var detail = entry.Detail;
+                detailed |= detail is not null;
+                Intern(entry.Name);
+                // Details carried from an earlier generation (a table created again) do not name this object: the listing's facts do.
+                var current = detail is { Stale: false } ? detail : null;
+                var at = entryAt[entryIndex] = Add(entry.Kind, entry.Folder, current?.Subtype ?? entry.Subtype, dataset, entry.Name, current?.Modified ?? entry.Modified ?? entry.Created);
+                Charge(BigQueryFacts.SlotBytes);
+                // A routine's signature and a table's layout are the names' facts: pooled and charged as names (values such as
+                // "DAY on _PARTITIONTIME" repeat across most tables), so the Names tier answers listings and freshness checks alone.
+                var signature = FactText(detail?.Signature);
+                var partitioning = FactText(detail?.Partitioning);
+                var clustering = FactText(detail?.Clustering);
+                factTexts[at] = (partitioning, clustering, signature);
+                facts[at] = new(entry.Created, detail is not null, detail?.Rows, detail?.Bytes, ColumnsCut: detail?.ColumnsCut == true, Listed: entry.Modified);
+                if (entry.Shards is { } group)
+                {
+                    Charge(BigQueryFacts.ShardBytes + Strings(group.Prefix, group.First, group.Last));
+                    shards[at] = group;
+                }
+                if (!splitFloors && detail is not null)
+                    ReadEntryDetails(entryIndex, detailsFloor, requireFloorOnCredit: false);
             }
-            else
+            if (splitFloors)
             {
                 // Held objects spend the replaced read's detail credit first under the one-step-lower floor; new objects then pay
                 // against the project's floor so a new object can never consume a held object's credit or dip below the project floor (K19).

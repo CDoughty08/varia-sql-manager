@@ -3717,6 +3717,55 @@ internal sealed class IndexStore : IDisposable
         return Fits(limit, curBytes, curPending, curInFlight + extraInFlight, pagesNow, enforcePages, removed: unheldBytes, more: neededBytes);
     }
 
+    /// <summary>Current open store epoch (0 when closed/unconfigured): used by part loads to detect epoch fencing.</summary>
+    internal long CurrentEpoch { get { lock (gate) return open?.Epoch ?? 0; } }
+
+    /// <summary>Page-aware disk-room prediction for the deleted-cold-part rule (docs/index-tiering-plan.md, Use and the sweep):
+    /// true when <paramref name="fallbackBytes"/> (or the unit's recorded <c>last_bytes</c>) is predicted to fit in free room or by
+    /// pushing out unheld units and held units unused for at least 10 minutes; false when <c>names_too_large</c> or larger than the
+    /// disk limit or everything on disk was used within 10 minutes.</summary>
+    internal bool PredictsDiskRoom(IndexStoreScope scope, IndexUnitKind kind, string database, string? dataset, long fallbackBytes)
+    {
+        if (kind == IndexUnitKind.Resource || Current() is not var (at, db)) return false;
+        var (_, unitId) = Ids(at, scope, kind, database, dataset);
+        var name = NameOf(unitId);
+        long limit, curBytes, curPending, curInFlight, curPages, needed;
+        lock (gate)
+        {
+            if (disposed || open?.Epoch != at.Epoch || epochDb is null) return false;
+            limit = Math.Min(open.LimitBytes, LimitForChecks);
+            (curBytes, curPending, curInFlight, curPages) = (bytes, pendingBytes, inFlightBytes, pagesInUse);
+            needed = fallbackBytes;
+            if (slots.TryGetValue(name, out var slot))
+            {
+                if (slot.NamesTooLarge) return false;
+                if (slot.LastBytes > 0) needed = slot.LastBytes;
+            }
+        }
+        if (needed <= 0) needed = IndexStub.Bytes;
+        if (needed > limit) return false;
+        if (CanAdmitReoffer(at, db, needed, extraInFlight: 0)) return true;
+        // Also count held units unused for at least 10 minutes (sweep order: unheld, then held unused >= 10 min).
+        var cutoff = Clock().Ticks - HeldGrace.Ticks;
+        var enforcePages = EnforcesPages(limit, db);
+        try
+        {
+            var (pagesNow, reclaimable) = db.Read(IndexDbPool.Background, slice =>
+            {
+                var (pageCount, freelistCount) = slice.PageStats();
+                var p = Math.Max(0, pageCount - freelistCount) * db.PageSize;
+                long oldBytes = 0;
+                using var cmd = slice.Command(IndexDbSql.ReclaimableBytesBefore);
+                cmd.Parameters.AddWithValue("@most", MostStoredBytes);
+                cmd.Parameters.AddWithValue("@cutoff", cutoff);
+                if (cmd.ExecuteScalar() is long s && s > 0) oldBytes = s;
+                return (p, oldBytes);
+            });
+            return Fits(limit, curBytes, curPending, curInFlight, pagesNow, enforcePages, removed: reclaimable, more: needed);
+        }
+        catch (Exception error) when (Abandoned(error) || error is IndexDbException) { return false; }
+    }
+
     private void WriteUses(Open at, IndexDb db)
     {
         List<(byte[] UnitId, long Ticks)> batch;
@@ -4123,11 +4172,11 @@ internal sealed class IndexStore : IDisposable
     }
 
     /// <summary>The row's current generation: null for no row, a hint row, or a store that cannot answer.</summary>
-    private static long? CurrentGeneration(IndexDb db, byte[] unitId)
+    private static long? CurrentGeneration(IndexDb db, byte[] unitId, IndexDbPool pool = IndexDbPool.Interactive)
     {
         try
         {
-            return db.Read(IndexDbPool.Interactive, slice =>
+            return db.Read(pool, slice =>
             {
                 using var command = slice.Command(IndexDbSql.UnitGeneration);
                 command.Parameters.AddWithValue("@id", unitId);
@@ -4171,7 +4220,7 @@ internal sealed class IndexStore : IDisposable
 
     /// <summary>A generation's blocks as the codec asks for them, a few at a time through reader slices, each opened (its tag or
     /// hash checked) as it is handed over.</summary>
-    private sealed class BlockSource(IndexDb db, SavedUnit unit, IndexStoreKeys.Generation seal, CancellationToken token, byte[]? inline = null) : IIndexBlockSource
+    private sealed class BlockSource(IndexDb db, SavedUnit unit, IndexStoreKeys.Generation seal, CancellationToken token, byte[]? inline = null, IndexDbPool readerPool = IndexDbPool.Interactive) : IIndexBlockSource
     {
         private const int Run = 4;
         private readonly Dictionary<(IndexSection, int), byte[]> cache = [];
@@ -4212,7 +4261,7 @@ internal sealed class IndexStore : IDisposable
                     cache[(section, 0)] = held;
                     return;
                 }
-                var (block, tooLong) = db.Read(IndexDbPool.Interactive, slice =>
+                var (block, tooLong) = db.Read(readerPool, slice =>
                 {
                     using var command = slice.Command(IndexDbSql.SelectNamesBlock);
                     command.Parameters.AddWithValue("@unit", unit.Identity);
@@ -4229,7 +4278,7 @@ internal sealed class IndexStore : IDisposable
                 return;
             }
             var most = section == IndexSection.Names ? MostSealedNamesBlock : MostSealedBlock;
-            var rows = db.Read(IndexDbPool.Interactive, slice =>
+            var rows = db.Read(readerPool, slice =>
             {
                 using var command = slice.Command(section == IndexSection.ChildNames ? IndexDbSql.SelectChildNames : IndexDbSql.SelectParts);
                 command.Parameters.AddWithValue("@unit", unit.Identity);
@@ -4252,24 +4301,24 @@ internal sealed class IndexStore : IDisposable
 
     /// <summary>Loads a listed unit whole and marks it used. The loaded read is the caller's to hold in <paramref name="index"/>
     /// (Put, which does not save it again) or give back (Abandon). Its names reservation goes back as the load begins, and the
-    /// load charges the budget itself. With <paramref name="childrenFallback"/>, a unit that does not fit whole is loaded again
-    /// without its children (CHILDREN_LEFT_OUT). A block failing authentication answers Corrupt and turns the row into a hint
-    /// row; a block that is gone (the generation was replaced meanwhile) answers Io.</summary>
+    /// load charges the budget itself (consuming from <paramref name="reservation"/> when provided). With <paramref name="childrenFallback"/>,
+    /// a unit that does not fit whole is loaded again without its children (CHILDREN_LEFT_OUT). A block failing authentication answers
+    /// Corrupt and turns the row into a hint row; a block that is gone (the generation was replaced meanwhile) answers Io.</summary>
     public IndexLoad<DatabaseIndex> Load(SavedUnit unit, ConnectionIndex index, ObjectIndexLimits limits, StringPool pool, DatabaseIndex? credit = null, bool children = true,
-        bool discovered = true, bool childrenFallback = false, CancellationToken token = default)
+        bool discovered = true, bool childrenFallback = false, CancellationToken token = default, IndexDbPool readerPool = IndexDbPool.Interactive, IndexReservation? reservation = null)
     {
         unit.Hold?.Release();
         // The inline block is this load's alone, whatever comes of it: nothing keeps it once its charge is given back.
         var inline = unit.TakeNamesBlock();
         if (unit.Kind == IndexUnitKind.Resource || Current() is not var (at, db) || at.Epoch != unit.Epoch) return new(null, IndexFileProblem.Io);
         // A row deleted or saved again since it was listed is not the listed one: its blocks may already be gone.
-        if (CurrentGeneration(db, unit.Identity) != unit.Generation) return new(null, IndexFileProblem.Io);
-        var loaded = LoadOnce(at, db, unit, limits, pool, credit, children, discovered, token, inline);
+        if (CurrentGeneration(db, unit.Identity, readerPool) != unit.Generation) return new(null, IndexFileProblem.Io);
+        var loaded = LoadOnce(at, db, unit, limits, pool, credit, children, discovered, token, inline, readerPool, reservation);
         if (loaded.Problem == IndexFileProblem.Budget && childrenFallback && children)
-            loaded = LoadOnce(at, db, unit, limits, pool, credit, false, discovered, token);
+            loaded = LoadOnce(at, db, unit, limits, pool, credit, false, discovered, token, inline: null, readerPool: readerPool, reservation: reservation);
         if (loaded.Value is not { } read) return loaded;
         // Swapped while it loaded: what was read may mix nothing (blocks are per generation), but it is no longer the row's.
-        if (CurrentGeneration(db, unit.Identity) != unit.Generation)
+        if (CurrentGeneration(db, unit.Identity, readerPool) != unit.Generation)
         {
             index.Abandon(read);
             return new(null, IndexFileProblem.Io);
@@ -4293,17 +4342,17 @@ internal sealed class IndexStore : IDisposable
     }
 
     private IndexLoad<DatabaseIndex> LoadOnce(Open at, IndexDb db, SavedUnit unit, ObjectIndexLimits limits, StringPool pool, DatabaseIndex? credit, bool children, bool discovered,
-        CancellationToken token, byte[]? inline = null)
+        CancellationToken token, byte[]? inline = null, IndexDbPool readerPool = IndexDbPool.Interactive, IndexReservation? reservation = null)
     {
         var held = new IndexFileUnit.Segments<object?>();
         IndexFileUnit.PooledAccount? account = null;
-        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unit.Identity, unit.Generation, unit.Salt), token, inline);
+        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unit.Identity, unit.Generation, unit.Salt), token, inline, readerPool);
         try
         {
             token.ThrowIfCancellationRequested();
             var bigQuery = unit.Header.Provider == IndexProvider.BigQuery;
             account = new(limits, pool, credit, bigQuery, bigQuery ? limits.BigQueryNamesFloorBytes : 0,
-                bigQuery ? limits.BigQueryDetailsFloor(discovered, credit is { Detailed: true }) : 0);
+                bigQuery ? limits.BigQueryDetailsFloor(discovered, credit is { Detailed: true }) : 0, reservation);
             var loaded = IndexUnitCodec.Decode(unit.Summary, source, account, children, held, token);
             var read = new DatabaseIndex(loaded.Name, loaded.Table, account.Taken + account.Credited, loaded.Modules, loaded.Cut, account.Credited,
                 account.Credited > 0 ? account.Credit : null, pooled: true, readAt: unit.Header.ReadAt)

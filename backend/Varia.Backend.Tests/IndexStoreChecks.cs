@@ -395,6 +395,7 @@ internal static class IndexStoreChecks
         first.Dispose();
         // The same configuration again (a new disk limit alone) tries the lock at once, not at the next 30 s retry.
         second.Configure(Args(folder, limitMiB: IndexStoreLimits.DefaultDiskMiB + 1));
+        await second.WaitAsync(CancellationToken.None);
         await second.Idle();
         check(second.Saves && second.Status is { Mode: "encrypted" }, "a configure that changes only the limit tries the lock again, and opens the store another process let go of");
         second.Dispose();

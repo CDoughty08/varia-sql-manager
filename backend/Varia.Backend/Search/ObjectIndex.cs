@@ -474,7 +474,7 @@ internal sealed class DatabaseIndex
     internal void MarkStored(long saved)
     {
         Interlocked.Exchange(ref generation, saved);
-        Volatile.Write(ref diskCopy, (int)IndexDiskCopy.Stored);
+        Volatile.Write(ref diskCopy, (int)IndexDiskCopy.Saved);
     }
 
     /// <summary>The copy's disk copy is gone (refused for space, pushed out, a damaged block or file): what it holds stays hot, all

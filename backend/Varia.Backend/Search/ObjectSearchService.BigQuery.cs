@@ -418,6 +418,7 @@ internal sealed partial class ObjectSearchService
         var definitions = args.Definitions ?? true;
         SetMemoryLimit(args.MemoryLimitMiB);
         var state = GetOrAddState(args.ConnectionId);
+        CaptureBigQuerySource(args.ConnectionId, source);
         // A dataset's file is its verified principal's, whatever project the connection bills.
         state.Index.Sink ??= Store.Sink(IndexStoreScope.BigQuery(source.Principal(args.ConnectionId)));
         // Discovered projects' details keep the most free, so they give way before the billing and starred projects' do. A
