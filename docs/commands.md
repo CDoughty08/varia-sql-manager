@@ -873,7 +873,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `1_query` | **N**ew Cross-Engine SELECT… | `explorer.newCrossEngineQuery` | `explorerNode == 'server' && !explorerServerLost` |
 | `2_job` | S**t**art Job at Step… | `explorer.startJob` | `explorerActionStartJob != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_job` | Stop **J**ob | `explorer.stopJob` | `explorerActionStopJob != '' && explorerNode != 'background' && !explorerMultiSelected` |
-| `2_job` | Chan**g**e Category… | `explorer.changeJobCategory` | `(explorerNode == 'agentJob' \|\| (explorerNode == 'folder' && explorerFolder == 'agentJobs')) && !explorerServerLost && !explorerMultiSelected` |
+| `2_job` | Chan**g**e Category… | `explorer.changeJobCategory` | `explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_script` | View **D**ependencies | `explorer.viewDependencies` | `explorerNodeDependencies && !explorerServerLost` |
 | `2_service` | **S**tart | `explorer.startAgent` | `explorerActionStartAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |

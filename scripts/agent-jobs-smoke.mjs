@@ -279,7 +279,9 @@ try {
   await expect.poll(async () => (await calls('explorer.children')).some(call => call.filter?.category?.op === 'equals' && call.filter.category.value === 'ETL')).toBe(true)
   await expect(async () => { await expect(await revealExplorerRow(page, ...jobsPath, 'Nightly')).toBeVisible() }).toPass({ timeout: 15000 })
   await expect(explorerTree(page).getByRole('treeitem', { name: /^Purge(,|$)/ })).toHaveCount(0)
-  // Change Category… on a job in the tree opens the monitor's form for it.
+  // Change Category… is on a job's menu, not the folder's (several jobs change from the monitor), and opens the monitor's form for it.
+  expect((await explorerMenuItems(page, ...jobsPath)).names).not.toContain('Change Category…')
+  await page.keyboard.press('Escape')
   await chooseExplorerMenuItem(page, [...jobsPath, 'Backup'], 'Change Category…')
   const oneJob = frame().getByRole('region', { name: 'Change the category of 1 job', exact: true })
   await expect(oneJob.getByRole('table', { name: 'Jobs to change', exact: true })).toContainText('Backup')

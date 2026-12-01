@@ -5119,9 +5119,9 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-bulk-form .property-field { grid-template-columns: 160px minmax(0, 1fr); }
 .agent-bulk-owner-input { max-width: 360px; }
 .agent-bulk-category-select { max-width: 360px; }
-.agent-bulk-category-preview { border-collapse: collapse; max-width: 760px; font-size: var(--varia-size-sm); }
-.agent-bulk-category-preview th { text-align: left; font-weight: 600; padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); color: var(--varia-descriptionForeground); }
-.agent-bulk-category-preview td { padding: 2px var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); white-space: nowrap; }
+/* Change category may name every job the list holds: the preview scrolls under its sticky header. */
+.agent-bulk-category-scroll { max-width: 760px; max-height: min(40vh, 320px); overflow: auto; }
+.agent-bulk-category-preview td { white-space: nowrap; }
 .agent-bulk-category-preview tr[data-category-same] td { color: var(--varia-descriptionForeground); }
 .agent-bulk-schedules .agent-schedule-list { padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
 .agent-bulk-schedules .agent-schedule-preview { padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }

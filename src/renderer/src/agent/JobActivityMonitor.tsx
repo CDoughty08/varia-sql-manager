@@ -458,6 +458,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   const filtersOn = activeFilters(state)
   const selected = state.selected
   const bulkWhy = service.bulkUnavailable(documentId)
+  const categoryWhy = service.bulkUnavailable(documentId, 'changeCategory')
   const one = selected.length === 1 ? selected[0] : undefined
   const expandedHere = !!one && state.expanded?.id === one.id
   const filters: LiveFilters = {
@@ -494,7 +495,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
       onSelect: () => void workbench.commands.execute(agentBulkCommands.attachSchedule, { tabId: documentId }, 'toolbar')
     },
     {
-      id: 'changeCategory', label: agentBulkTitles.changeCategory.button, icon: 'tag', disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.changeCategory.dialog,
+      id: 'changeCategory', label: agentBulkTitles.changeCategory.button, icon: 'tag', disabled: !!categoryWhy, title: categoryWhy ?? agentBulkTitles.changeCategory.dialog,
       onSelect: () => void workbench.commands.execute(agentBulkCommands.changeCategory, { tabId: documentId }, 'toolbar')
     },
     {
@@ -539,13 +540,13 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
             aria-label="Clear filters" title="Clear filters: the view, the filter box and the column filters"><Icon name="clear-all" /></button>
           <CategoryButton filter={state.columnFilters.find(filter => filter.column === 'category')} disabled={!!unavailable || !funnelReady} onOpen={() => openFunnel.current?.('category')} />
           <span className="agent-jobs-toolbar-sep" aria-hidden="true" />
-          <span className="agent-bulk-count">{state.overCap ? `More than ${formatCount(selected.length)} jobs selected: select at most ${formatCount(selected.length)}` : selected.length ? `${formatCount(selected.length)} ${plural(selected.length, 'job')} selected` : 'Select a job'}</span>
+          <span className="agent-bulk-count">{state.overCap ? `${formatCount(selected.length)} jobs selected: only Change category takes more than ${formatCount(agentLimits.startJobs)}` : selected.length ? `${formatCount(selected.length)} ${plural(selected.length, 'job')} selected` : 'Select a job'}</span>
           <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? agentBulkTitles.startJob.dialog}
             onClick={() => void workbench.commands.execute(agentBulkCommands.startJob, { tabId: documentId }, 'toolbar')}><Icon name="play" />{agentBulkTitles.startJob.button}</button>
           <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? agentBulkTitles.stopJob.dialog}
             onClick={() => void workbench.commands.execute(agentBulkCommands.stopJob, { tabId: documentId }, 'toolbar')}><Icon name="debug-stop" />{agentBulkTitles.stopJob.button}</button>
           <JamToolbarMenu label="Enable / Disable" disabled={!!bulkWhy} title={bulkWhy ?? 'Enable or disable selected jobs'} items={enableMenuItems} />
-          <JamToolbarMenu label="More actions" disabled={!selected.length || state.overCap} title={selected.length ? 'More actions for the selected jobs' : 'Select one or more jobs'} items={moreMenuItems} />
+          <JamToolbarMenu label="More actions" disabled={!selected.length} title={selected.length ? 'More actions for the selected jobs' : 'Select one or more jobs'} items={moreMenuItems} />
           <button type="button" className="activity-tool agent-chevron" aria-expanded={expandedHere} disabled={!one} title={one ? 'Show the last run of the selected job below the list' : 'Select one job to see its last run'}
             onClick={() => service.toggleExpanded(documentId, one)}><Icon name={expandedHere ? 'chevron-down' : 'chevron-right'} />Last run</button>
         </div>

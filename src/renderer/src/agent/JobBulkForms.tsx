@@ -128,6 +128,7 @@ function CategoryFields({ id, service, form }: { readonly id: string; readonly s
         {categories.map(category => <option key={category.name} value={category.name}>{`${category.name} (${category.jobs} ${category.jobs === 1 ? 'job' : 'jobs'})`}</option>)}
       </select>
     </PropertyField>
+    <div className="agent-bulk-category-scroll">
     <table className="agent-table agent-bulk-category-preview" aria-label="Jobs to change">
       <thead><tr><th scope="col">Job</th><th scope="col">Current category</th><th scope="col"><span className="visually-hidden">Change</span></th><th scope="col">New category</th></tr></thead>
       <tbody>{form.jobs.map(job => {
@@ -140,6 +141,7 @@ function CategoryFields({ id, service, form }: { readonly id: string; readonly s
         </tr>
       })}</tbody>
     </table>
+    </div>
   </>
 }
 

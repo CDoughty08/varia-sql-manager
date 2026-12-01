@@ -6,7 +6,9 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { actionExecuteRequestSchema, actionDescribeSchema } from '../src/shared/actions/schema'
 import { categoryChanges, categoryPlan, categoryUnavailable, changeJobCategoryRequestSchema, filteredCategory, jobCategoryText, withCategory } from '../src/shared/agent/categories'
-import { explorerJobsFor, filterByCategoryItems, JobCategoriesService } from '../src/renderer/src/agent/job-categories'
+import { explorerJobFor, filterByCategoryItems, JobCategoriesService } from '../src/renderer/src/agent/job-categories'
+import { agentLimits } from '../src/shared/agent/catalog'
+import { bulkCap, bulkUnavailable } from '../src/shared/agent/jobs'
 import JobBulkForm from '../src/renderer/src/agent/JobBulkForms'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { LiveGrid, LiveGridSnapshot } from '../src/renderer/src/live/LiveGrid'
@@ -135,16 +137,38 @@ describe('JobCategoriesService', () => {
   })
 })
 
-describe('Object Explorer: Change Category… jobs', () => {
-  const node = { id: 'n1', connectionId: 'c1', kind: 'folder', folder: 'agentJobs', lost: false } as never
-  it("takes a job row or every job a fully listed Jobs folder shows, and says why otherwise", () => {
-    const jobs = [{ id: nightly, name: 'Nightly', category: 'ETL' }]
-    expect(explorerJobsFor({ listedJobs: () => jobs }, node)).toEqual({ jobs })
-    expect(explorerJobsFor({ listedJobs: () => undefined }, node)).toHaveProperty('why')
-    expect(explorerJobsFor({ listedJobs: () => [] }, node)).toHaveProperty('why')
-    expect(explorerJobsFor({ listedJobs: () => jobs }, undefined)).toHaveProperty('why')
-    const many = Array.from({ length: 101 }, (_, at) => ({ id: nightly, name: `Job ${at}` }))
-    expect((explorerJobsFor({ listedJobs: () => many }, node) as { why: string }).why).toContain('Filter the Jobs folder by category first.')
+describe('Object Explorer: Change Category…', () => {
+  const node = { id: 7, connectionId: 'c1', kind: 'agentJob', lost: false } as never
+  it('takes the one job a job row stands for, and sends several jobs to Job Activity Monitor', () => {
+    const job = { id: nightly, name: 'Nightly', category: 'ETL' }
+    expect(explorerJobFor({ listedJob: () => job }, node)).toEqual({ job })
+    expect(explorerJobFor({ listedJob: () => undefined }, node)).toEqual({ why: 'Select a job in Object Explorer, or select several in Job Activity Monitor.' })
+    expect(explorerJobFor({ listedJob: () => job }, { ...(node as object), lost: true } as never)).toHaveProperty('why')
+    expect(explorerJobFor({ listedJob: () => job }, undefined)).toHaveProperty('why')
+  })
+})
+
+describe('Change category: as many jobs as the list holds', () => {
+  it("takes every job the list can hold, while the other bulk verbs keep startJobs", () => {
+    expect(bulkCap('changeCategory')).toBe(agentLimits.listRows)
+    expect(bulkCap('changeOwner')).toBe(agentLimits.startJobs)
+    expect(bulkUnavailable(agentLimits.startJobs + 1, 'changeCategory')).toBeUndefined()
+    expect(bulkUnavailable(agentLimits.listRows, 'changeCategory')).toBeUndefined()
+    expect(bulkUnavailable(agentLimits.listRows + 1, 'changeCategory')).toBe('Select at most 5,000 jobs: each one is its own request.')
+    expect(bulkUnavailable(agentLimits.startJobs + 1)).toBe('Select at most 100 jobs: each one is its own request.')
+    expect(bulkUnavailable(agentLimits.startJobs + 1, 'changeOwner')).toBe('Select at most 100 jobs: each one is its own request.')
+  })
+  it('opens Change category for 150 selected jobs, where Change owner is refused', async () => {
+    const jobs = Array.from({ length: 150 }, (_, at) => row(`${String(at).padStart(8, '0')}-1111-1111-1111-111111111111`, `Job ${at}`))
+    const { jobActivity, api, id, commands } = await monitor(jobs)
+    expect(jobActivity.get(id)).toMatchObject({ overCap: true })
+    expect(jobActivity.get(id)?.selected).toHaveLength(150)
+    expect(jobActivity.bulkUnavailable(id, 'changeOwner')).toBe('Select at most 100 jobs: each one is its own request.')
+    expect(jobActivity.bulkUnavailable(id, 'changeCategory')).toBeUndefined()
+    api.describeObject.mockImplementation(async () => described as never)
+    await commands.execute('agent.changeJobCategory', { tabId: id }, 'api')
+    expect(jobActivity.get(id)?.form).toMatchObject({ verb: 'changeCategory', state: 'ready' })
+    expect(jobActivity.get(id)?.form?.jobs).toHaveLength(150)
   })
 })
 

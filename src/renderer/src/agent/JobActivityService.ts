@@ -12,7 +12,7 @@ import { agentBulkText, attachPlan, ownerPlan, ownerUnavailable, type BulkJobPla
 import { categoryPlan, categoryUnavailable, jobCategoriesDescribe, jobCategoryText, type AgentJobCategory } from '../../../shared/agent/categories'
 import { agentLimits } from '../../../shared/agent/catalog'
 import {
-  agentAvailability, agentBanner, agentBulkTitles, agentJobFilterLimits, agentJobTextColumns, agentJobsProbe, agentJobsSource, agentServiceProbe, bulkUnavailable, jobActivityTabName,
+  agentAvailability, agentBanner, agentBulkTitles, agentJobFilterLimits, agentJobTextColumns, agentJobsProbe, agentJobsSource, agentServiceProbe, bulkCap, bulkUnavailable, jobActivityTabName,
   type AgentAvailability, type AgentBulkFormVerb, type AgentBulkVerb, type AgentJobColumnFilter, type AgentJobsArgs, type AgentJobView, type AgentServiceSample
 } from '../../../shared/agent/jobs'
 import { liveProbes } from '../../../shared/live/catalog'
@@ -36,6 +36,8 @@ import type { PaneService } from '../services/panes'
 /** The list's stored columns the service reads back from a selected row (catalogue order, src/shared/live/catalog.ts). */
 const columnIndex = Object.fromEntries(liveProbes[agentJobsProbe].tables![0].columns.map((column, index) => [column.id, index])) as Record<string, number>
 const readColumns = columnIndex.jobId + 1
+/** The most selected jobs read: Change category's cap, the largest a bulk verb takes; the other verbs refuse past agentLimits.startJobs. */
+const readCap = bulkCap('changeCategory')
 
 /** A job selected in the grid, as its cells read: what a bulk verb sends (its name and the identity msdb listed) and shows. */
 export interface SelectedJob {
@@ -76,7 +78,7 @@ export interface JobActivityState {
   /** The expanded job changed and no list sample has come since: the last run table is still another job's (or none). */
   readonly lastRunPending?: boolean
   readonly selected: readonly SelectedJob[]
-  /** The selection holds more rows than a bulk verb may take (agentLimits.startJobs): only that many were read. */
+  /** The selection holds more jobs than most bulk verbs take (agentLimits.startJobs); only Change category (bulkCap) takes them all. */
   readonly overCap: boolean
   readonly bulk?: BulkRun
   readonly form?: BulkForm
@@ -410,7 +412,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     if (!entry) return this.get(id)?.selected.length ?? 0
     const { table, selection, activeKey } = entry.grid.getSnapshot()
     if (!table || !selection || activeKey === undefined) return 0
-    return selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, agentLimits.startJobs + 1).length
+    return selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, readCap + 1).length
   }
 
   private selectionChanged(id: string): void {
@@ -424,7 +426,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       if (this.get(id)?.selected.length) this.patch(id, { selected: [], overCap: false })
       return
     }
-    const rows = selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, agentLimits.startJobs + 1)
+    const rows = selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, readCap + 1)
     const read = ++entry.read
     entry.reading = (async () => {
       const selected: SelectedJob[] = []
@@ -441,7 +443,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       }
       if (this.grids.get(id) !== entry || entry.read !== read) return
       const overCap = selected.length > agentLimits.startJobs
-      const kept = selected.slice(0, agentLimits.startJobs)
+      const kept = selected.slice(0, readCap)
       const before = this.get(id)
       if (!before || (before.overCap === overCap && JSON.stringify(before.selected) === JSON.stringify(kept))) return
       this.patch(id, { selected: kept, overCap })
@@ -451,19 +453,19 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   // --- Bulk verbs ----------------------------------------------------------------------------------------------------------
 
   /** Why a bulk verb is not offered now, or undefined when it is. */
-  bulkUnavailable(id: string): string | undefined {
+  bulkUnavailable(id: string, verb?: BulkRunVerb): string | undefined {
     const state = this.get(id)
     if (!state || !this.live(id)) return 'Connect to the server first.'
     if (state.bulk?.running) return 'A bulk action is running in this monitor.'
-    return bulkUnavailable(this.selectedCount(id))
+    return bulkUnavailable(this.selectedCount(id), verb)
   }
-  canBulk(id: string): boolean { return this.bulkUnavailable(id) === undefined }
+  canBulk(id: string, verb?: BulkRunVerb): boolean { return this.bulkUnavailable(id, verb) === undefined }
 
   /** One AG-2 verb per selected job, one after another; each job's result is its own line. */
   async runBulk(id: string, verb: AgentBulkVerb): Promise<void> {
     await this.grids.get(id)?.reading
     const state = this.get(id)
-    if (!state?.connectionId || !this.canBulk(id)) return
+    if (!state?.connectionId || !this.canBulk(id, verb)) return
     const connectionId = state.connectionId
     await this.runLines(id, verb, connectionId, [...state.selected], async job => {
       const requestId = this.newId()
@@ -526,9 +528,9 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     if (!state?.connectionId) return agentBulkText.formUnavailable
     // With `given` the caller is another document, which shows why no form opened (the monitor's own bar greys its buttons instead).
     if (given) {
-      const refused = !this.live(id) ? agentBulkText.formUnavailable : state.bulk?.running ? agentBulkText.formBusy : bulkUnavailable(given.length)
+      const refused = !this.live(id) ? agentBulkText.formUnavailable : state.bulk?.running ? agentBulkText.formBusy : bulkUnavailable(given.length, verb)
       if (refused) return refused
-    } else if (!this.canBulk(id)) return undefined
+    } else if (!this.canBulk(id, verb)) return undefined
     const connectionId = state.connectionId
     const key = this.newId(), jobs = [...given ?? state.selected]
     this.patch(id, { form: verb === 'changeOwner' ? { verb, key, jobs, state: 'loading', owner: '' } : verb === 'changeCategory' ? { verb, key, jobs, state: 'loading', category: '' } : { verb, key, jobs, state: 'loading', search: '' } })

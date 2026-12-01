@@ -88,8 +88,8 @@ export interface JobCategoryCommandEntry {
 }
 const jobsFolder = "explorerNode == 'folder' && explorerFolder == 'agentJobs' && !explorerServerLost"
 /**
- * Change Category… on a job row and on the Jobs folder (every job it lists) in Object Explorer, which opens Job Activity Monitor's form for
- * those jobs, and on the monitor's selected jobs; Filter by category ›'s items (src/renderer/src/agent/job-categories.ts) and macOS's
+ * Change Category… on a job row in Object Explorer, which opens Job Activity Monitor's form for that job, and on the monitor's selected jobs
+ * (as many as its list holds); Filter by category ›'s items (src/renderer/src/agent/job-categories.ts) and macOS's
  * Filter by Category…, whose native menu cannot list the categories when it opens.
  */
 export function jobCategoryCommandEntries(): { readonly [K in JobCategoryCommandId]: JobCategoryCommandEntry } {
@@ -101,8 +101,8 @@ export function jobCategoryCommandEntries(): { readonly [K in JobCategoryCommand
     },
     'explorer.changeJobCategory': {
       title: 'Change Category…', category: 'SQL Server Agent', icon: 'tag', palette: false, keywords: ['agent', 'job', 'jobs', 'category', 'change', 'move'],
-      precondition: 'backendReady && hasConnection', unavailableHint: 'Select a job, or a Jobs folder that has listed its jobs, in Object Explorer.',
-      menus: [{ menu: 'explorer.context', group: '2_job', order: 9, mnemonic: 'g', when: "(explorerNode == 'agentJob' || (explorerNode == 'folder' && explorerFolder == 'agentJobs')) && !explorerServerLost && !explorerMultiSelected" }]
+      precondition: 'backendReady && hasConnection', unavailableHint: 'Select a job in Object Explorer, or select several in Job Activity Monitor.',
+      menus: [{ menu: 'explorer.context', group: '2_job', order: 9, mnemonic: 'g', when: "explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected" }]
     },
     'explorer.setJobCategoryFilter': {
       title: 'Filter Jobs by Category', category: 'Object Explorer', icon: 'filter', palette: false, keywords: ['agent', 'job', 'category', 'filter'],

@@ -146,10 +146,14 @@ export const agentBulkTitles: { readonly [V in AgentBulkVerb | AgentBulkFormVerb
   attachSchedule: { button: 'Attach schedule…', dialog: 'Attach Schedule', line: 'Attach schedule' },
   changeCategory: { button: 'Change category…', dialog: 'Change Job Category', line: 'Change category' }
 }
-/** Why a bulk verb is not offered for a selection, or undefined when it is. */
-export function bulkUnavailable(selected: number): string | undefined {
+/** The most jobs one bulk verb may name: Change category takes every job the list can hold (agentLimits.listRows); the others
+ *  agentLimits.startJobs, as they start, stop or rewrite jobs. */
+export const bulkCap = (verb?: AgentBulkVerb | AgentBulkFormVerb): number => verb === 'changeCategory' ? agentLimits.listRows : agentLimits.startJobs
+/** Why a bulk verb (Start's cap when none is named) is not offered for a selection, or undefined when it is. */
+export function bulkUnavailable(selected: number, verb?: AgentBulkVerb | AgentBulkFormVerb): string | undefined {
+  const cap = bulkCap(verb)
   if (selected === 0) return 'Select one or more jobs.'
-  if (selected > agentLimits.startJobs) return `Select at most ${agentLimits.startJobs} jobs: each one is its own request.`
+  if (selected > cap) return `Select at most ${cap.toLocaleString('en-US')} jobs: each one is its own request.`
   return undefined
 }
 

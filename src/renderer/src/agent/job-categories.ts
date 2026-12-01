@@ -1,11 +1,10 @@
 // SQL Server Agent job categories in the renderer (docs/sql-server-agent.md › Job categories): the categories each connection's last
 // `agentJobCategories` read found, Object Explorer's Filter by category › items (built when the menu opens, so the read runs as the Jobs
 // folder is selected and again on each open), macOS's Filter by Category… picker, and Change Category…, which opens Job Activity Monitor's
-// form for a job row or for every job a Jobs folder lists. Failures are values; nothing throws into the menus.
+// form for one job row (several jobs change from the monitor itself). Failures are values; nothing throws into the menus.
 import { filteredCategory, jobCategoriesDescribe, jobCategoryText, withCategory, type AgentJobCategory } from '../../../shared/agent/categories'
 import type { VariaApi } from '../../../shared/contracts'
 import type { DynamicSubmenu } from '../../../shared/commands/menus'
-import { bulkUnavailable } from '../../../shared/agent/jobs'
 import type { CommandService } from '../core/commands'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { ExplorerService } from '../explorer/ExplorerService'
@@ -116,19 +115,15 @@ export function jobCategoryMenuProviders(categories: JobCategoriesService, explo
   }
 }
 
-/** The jobs Change Category… acts on from Object Explorer, or why it cannot. */
-export function explorerJobsFor(explorer: Pick<ExplorerService, 'listedJobs'>, node: ExplorerMenuNode | undefined): { readonly jobs: readonly { readonly id: string; readonly name: string; readonly category?: string }[] } | { readonly why: string } {
-  if (!node || node.lost) return { why: 'Select a job, or a Jobs folder, in Object Explorer.' }
-  const jobs = explorer.listedJobs(node.id)
-  if (!jobs) return { why: 'Expand the Jobs folder until it has listed every job, then try again.' }
-  if (!jobs.length) return { why: 'This Jobs folder lists no jobs.' }
-  const capped = bulkUnavailable(jobs.length)
-  return capped ? { why: `${capped} Filter the Jobs folder by category first.` } : { jobs }
+/** The job Change Category… acts on from Object Explorer (one job row), or why it cannot: several jobs change from Job Activity Monitor. */
+export function explorerJobFor(explorer: Pick<ExplorerService, 'listedJob'>, node: ExplorerMenuNode | undefined): { readonly job: { readonly id: string; readonly name: string; readonly category?: string } } | { readonly why: string } {
+  const job = node && !node.lost ? explorer.listedJob(node.id) : undefined
+  return job ? { job } : { why: 'Select a job in Object Explorer, or select several in Job Activity Monitor.' }
 }
 
 export interface JobCategoryContributionDeps {
   readonly commands: CommandService
-  readonly explorer: Pick<ExplorerService, 'filter' | 'setFilter' | 'listedJobs'>
+  readonly explorer: Pick<ExplorerService, 'filter' | 'setFilter' | 'listedJob'>
   readonly jobActivity: Pick<JobActivityService, 'open' | 'openForm'>
   readonly quickInput: Pick<QuickInputService, 'show'>
   readonly categories: JobCategoriesService
@@ -169,13 +164,14 @@ export function jobCategoryContribution({ commands, explorer, jobActivity, quick
       }
     }),
     commands.register('explorer.changeJobCategory', {
-      when: args => { const node = explorerNodeOf(args); return !!node && !node.lost && (node.kind === 'agentJob' || !!jobsFolderOf(args)) },
-      unavailable: args => { const found = explorerJobsFor(explorer, explorerNodeOf(args)); return 'why' in found ? found.why : undefined },
+      when: args => { const node = explorerNodeOf(args); return !!node && !node.lost && node.kind === 'agentJob' },
+      unavailable: args => { const found = explorerJobFor(explorer, explorerNodeOf(args)); return 'why' in found ? found.why : undefined },
       run: async args => {
-        const node = explorerNodeOf(args), found = explorerJobsFor(explorer, node)
+        const node = explorerNodeOf(args), found = explorerJobFor(explorer, node)
         if (!node || 'why' in found) { commands.reportError('why' in found ? found.why : 'Select a job in Object Explorer.'); return }
+        const { job } = found
         const id = jobActivity.open(node.connectionId)
-        const refused = await jobActivity.openForm(id, 'changeCategory', found.jobs.map(job => ({ id: job.id, name: job.name, status: '', lastRun: '', ...job.category !== undefined ? { category: job.category } : {} })))
+        const refused = await jobActivity.openForm(id, 'changeCategory', [{ id: job.id, name: job.name, status: '', lastRun: '', ...job.category !== undefined ? { category: job.category } : {} }])
         if (refused) commands.reportError(refused)
       }
     })

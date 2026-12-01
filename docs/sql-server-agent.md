@@ -123,9 +123,10 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   preview that lists every job with its current category → the new one, so nothing is sent until Change N jobs is pressed. A
   job already in the chosen category shows "Already in this category: skipped" and gets no request; the others get one
   `changeJobCategory` each: AG-2's identity guard, then `sp_update_job @category_name` as a parameter (`AgentSql.ChangeCategory`,
-  under the write lint), with one result line per job as for Change owner. In Object Explorer, **Change Category…** on a job
-  row, or on the Jobs folder (every job it lists, once the listing is complete and within `startJobs`; filter by category
-  first for more), opens the same form in Job Activity Monitor. The Jobs folder's filter has a Category property (Equals,
+  under the write lint), with one result line per job as for Change owner. Unlike the other bulk verbs (`startJobs`), Change
+  category takes every job selected, up to the list's own cap (`listRows`); past `startJobs` the bar says only Change category
+  takes them, and the preview scrolls. In Object Explorer, **Change Category…** on a job row opens the same form in Job
+  Activity Monitor for that job; several jobs change from the monitor. The Jobs folder's filter has a Category property (Equals,
   Contains, Does not contain on `syscategories.name`), and its menu's **Filter by category ›** lists All categories and each
   category with its job count, the filtered one checked; choosing one sets the folder's Category filter (Equals) and keeps
   its other filter properties, and All categories removes it. The categories are read when the Jobs folder is selected and
@@ -1059,7 +1060,7 @@ msdb error numbers the actions map (AG-2 onward; reads map 15281 to `AGENT_DISAB
 | `ownerLogins` | 1,000 | Logins the job document's owner picker lists (sysadmin; the owner can still be typed) |
 | `scheduleJobChanges` | 64 | Jobs one schedule save may attach or detach |
 | `lastRunRows` | 202 | History rows Job Activity Monitor's last run reads, newest first, before it cancels the rest |
-| `startJobs` | 100 | Jobs one Start, Stop, Enable, Disable, Change owner, Change category or Attach schedule from Job Activity Monitor may name |
+| `startJobs` | 100 | Jobs one Start, Stop, Enable, Disable, Change owner or Attach schedule from Job Activity Monitor may name |
 | `watchedJobs` | 3 | Jobs the status bar follows with live progress |
 | `serviceStatementMs` | 30,000 | One service Start or Stop statement, in ms |
 | `serviceWaitMs` | 60,000 | How long a Start or Stop waits for the service's new state, in ms |
