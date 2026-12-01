@@ -166,12 +166,16 @@ export interface JobStepParse { readonly key: string; readonly running: boolean;
 export interface JobSsisPicker {
   /** Every package the login may read in SSISDB (the packages view), which the picker searches. */
   readonly index?: { readonly packages: readonly SsisPackageEntry[]; readonly truncated: boolean }
+  /** The packages read is under way, or why it failed: apart from the project and package reads' `loading` and `error`. */
+  readonly indexLoading?: true
+  readonly indexError?: string
   /** Project describes by `folder\project`, and package describes by `folder\project\package`: a late reply only fills its own entry. */
   readonly projectModels: Readonly<Record<string, SsisProjectModel>>
   readonly packageModels: Readonly<Record<string, SsisPackageModel>>
   readonly loading?: string
   readonly error?: string
 }
+const noRecentSsis: readonly SsisPackageEntry[] = Object.freeze([])
 /** The shared schedules a job's Schedules section offers to attach, as one `agentSchedules` describe read them. */
 export interface SharedSchedules { readonly state: 'loading' | 'ready' | 'failed'; readonly model?: AgentSchedulesModel; readonly error?: string }
 export interface ScheduleJobsRead { readonly state: 'loading' | 'ready' | 'failed'; readonly jobs?: readonly AgentScheduleJob[] }
@@ -244,6 +248,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   private readonly previews = new Map<string, string>()
   /** Packages picked per server (lowercased name) this app session, for the SSIS step picker's Recent. */
   private readonly recentSsis = new Map<string, readonly SsisPackageEntry[]>()
+  /** Each document's latest package pick, so a slower earlier read does not report over it. */
+  private readonly ssisTurns = new Map<string, number>()
   private readonly previewTimers = new Map<string, unknown>()
   private readonly saving = new Map<string, Promise<boolean>>()
   private readonly views = new Map<string, { readonly jobId: string; readonly stop: () => void; readonly handle: LiveHandle }>()
@@ -660,21 +666,22 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     for (const name of Object.keys(patch)) if (next[name] === undefined) delete next[name]
     this.patch(id, { ssis: next })
   }
-  /** Every package in SSISDB, in one bounded read (the packages view), for the picker's search. */
-  async loadSsisIndex(id: string): Promise<void> {
+  /** Every package in SSISDB, in one bounded read (the packages view), for the picker's search; `again` reads it afresh. */
+  async loadSsisIndex(id: string, again = false): Promise<void> {
     const connectionId = this.connectionOf(id), describe = this.options.api.describeSsis
-    if (!connectionId || !describe || this.get(id)?.ssis?.index || this.get(id)?.ssis?.loading === 'index') return
-    this.patchSsis(id, { loading: 'index', error: undefined })
+    const ssis = this.get(id)?.ssis
+    if (!connectionId || !describe || ssis?.indexLoading || (ssis?.index && !again)) return
+    this.patchSsis(id, { indexLoading: true, indexError: undefined })
     const result = await this.call(() => describe({ connectionId, requestId: this.newId(), view: 'packages', target: { kind: 'ssisCatalog', name: catalogDatabase } }))
     if (this.disposed || !this.get(id)) return
     const model = result.ok && result.value.model?.view === 'packages' ? result.value.model : undefined
-    this.patchSsis(id, model ? { loading: undefined, index: { packages: model.packages, truncated: model.truncated } }
-      : { loading: undefined, error: !result.ok ? result.error : result.value.error?.message ?? 'SSISDB could not be read.' })
+    this.patchSsis(id, model ? { indexLoading: undefined, index: { packages: model.packages, truncated: model.truncated } }
+      : { indexLoading: undefined, indexError: !result.ok ? result.error : result.value.error?.message ?? 'SSISDB could not be read.' })
   }
-  /** The packages picked on this job's server in this app session, newest first. */
+  /** The packages picked on this job's server in this app session, newest first (one empty list, so a memo over it holds). */
   ssisRecent(id: string): readonly SsisPackageEntry[] {
     const server = this.get(id)?.server
-    return server === undefined ? [] : this.recentSsis.get(server.toLowerCase()) ?? []
+    return (server === undefined ? undefined : this.recentSsis.get(server.toLowerCase())) ?? noRecentSsis
   }
   rememberSsisPackage(id: string, entry: SsisPackageEntry): void {
     const server = this.get(id)?.server
@@ -684,23 +691,29 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   async loadSsisPackage(id: string, folder: string, project: string, packageName?: string): Promise<void> {
     const connectionId = this.connectionOf(id), describe = this.options.api.describeSsis
     if (!connectionId || !describe) return
+    // Only the latest pick reports: an earlier package's late failure is not shown under the one picked since.
+    const turn = (this.ssisTurns.get(id) ?? 0) + 1
+    this.ssisTurns.set(id, turn)
+    const latest = () => !this.disposed && !!this.get(id) && this.ssisTurns.get(id) === turn
     const projectKey = `${folder}\\${project}`
     if (!this.get(id)?.ssis?.projectModels[projectKey]) {
       this.patchSsis(id, { loading: projectKey, error: undefined })
       const result = await this.call(() => describe({ connectionId, requestId: this.newId(), view: 'project', target: { kind: 'ssisProject', name: project, ssisFolder: folder } }))
-      if (this.disposed || !this.get(id)) return
       const model = result.ok && result.value.model?.view === 'project' ? result.value.model : undefined
-      if (!model) { this.patchSsis(id, { loading: undefined, error: !result.ok ? result.error : result.value.error?.message ?? 'The project could not be read.' }); return }
-      this.patchSsis(id, { loading: undefined, projectModels: { ...this.get(id)?.ssis?.projectModels, [projectKey]: model } })
+      if (this.disposed || !this.get(id)) return
+      if (model) this.patchSsis(id, { projectModels: { ...this.get(id)?.ssis?.projectModels, [projectKey]: model } })
+      // An earlier pick still reads its package (Copy changes and Create several load several at once); only its error is not shown.
+      if (!model) { if (latest()) this.patchSsis(id, { loading: undefined, error: !result.ok ? result.error : result.value.error?.message ?? 'The project could not be read.' }); return }
+      if (latest()) this.patchSsis(id, { loading: undefined })
     }
-    if (!packageName) return
-    const packageKey = `${projectKey}\\${packageName}`
-    if (this.get(id)?.ssis?.packageModels[packageKey]) return
+    const packageKey = packageName ? `${projectKey}\\${packageName}` : undefined
+    if (!packageKey || this.get(id)?.ssis?.packageModels[packageKey]) { if (latest()) this.patchSsis(id, { loading: undefined, error: undefined }); return }
     this.patchSsis(id, { loading: packageKey, error: undefined })
-    const result = await this.call(() => describe({ connectionId, requestId: this.newId(), view: 'package', target: { kind: 'ssisPackage', name: packageName, ssisFolder: folder, ssisProject: project } }))
+    const result = await this.call(() => describe({ connectionId, requestId: this.newId(), view: 'package', target: { kind: 'ssisPackage', name: packageName!, ssisFolder: folder, ssisProject: project } }))
     if (this.disposed || !this.get(id)) return
     const model = result.ok && result.value.model?.view === 'package' ? result.value.model : undefined
-    this.patchSsis(id, model ? { loading: undefined, packageModels: { ...this.get(id)?.ssis?.packageModels, [packageKey]: model } } : { loading: undefined, error: !result.ok ? result.error : result.value.error?.message ?? 'The package could not be read.' })
+    if (model) this.patchSsis(id, { packageModels: { ...this.get(id)?.ssis?.packageModels, [packageKey]: model } })
+    if (latest()) this.patchSsis(id, model ? { loading: undefined } : { loading: undefined, error: !result.ok ? result.error : result.value.error?.message ?? 'The package could not be read.' })
   }
 
   // --- Reading -------------------------------------------------------------------------------------------------------

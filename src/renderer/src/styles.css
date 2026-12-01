@@ -3040,9 +3040,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-step-grid { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-step-row { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: var(--varia-space-2); align-items: baseline; }
 .agent-step-row > div { min-width: 0; }
-/* Every value control in the step editor ends at the editor's right edge (the Package field's and the Parameters table's). */
-.agent-step-edit .agent-step-row .property-input:not(.agent-step-short) { width: 100%; max-width: none; }
-.agent-step-type-pick { display: flex; flex-wrap: nowrap; min-width: 0; }
+/* A row's own value control (not one inside an inline group such as Output file's) ends at the step editor's right edge, as the
+   Package field and the Parameters table do. */
+.agent-step-edit .agent-step-row > .property-input, .agent-step-edit .agent-step-row > div > .property-input { width: 100%; max-width: none; }
+.agent-step-edit .agent-step-row > .agent-step-type-pick { display: flex; flex-wrap: nowrap; min-width: 0; }
 .agent-step-type-pick > .segmented { flex: 1; min-width: 0; }
 .agent-step-type-pick > .segmented > .segmented-option { flex: 1 1 auto; }
 .agent-step-edit .agent-step-row .agent-step-type-pick > select.property-input { flex: none; width: auto; }
@@ -3073,20 +3074,24 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-ssis-status { display: inline-flex; align-items: center; gap: var(--varia-space-0); font-size: var(--varia-size-xs); white-space: nowrap; }
 .agent-ssis-status[data-tone="ok"] { color: var(--varia-testing-iconPassed, var(--varia-successForeground)); }
 .agent-ssis-status[data-tone="warning"] { color: var(--varia-warningForeground); }
+.agent-ssis-refresh { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 20px; padding: 0; background: transparent; border-color: transparent; }
 .agent-ssis-browse { height: 20px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); }
 .agent-ssis-pop { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 20; font: var(--varia-size-sm) var(--varia-font-ui); display: flex; flex-direction: column; max-height: 340px; background: var(--varia-editorWidget-background); border: 1px solid var(--varia-widget-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); }
-.agent-ssis-pophead { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-widget-border); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); min-height: 28px; }
-.agent-ssis-count { margin-right: auto; }
+.agent-ssis-pophead { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-widget-border); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); min-height: 28px; }
+.agent-ssis-count { margin-right: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-ssis-pophead > .segmented { flex: none; }
 .agent-ssis-note { display: flex; align-items: center; gap: var(--varia-space-1); margin: var(--varia-space-1) var(--varia-space-2); font-size: var(--varia-size-sm); }
 .agent-ssis-list { overflow: auto; padding: var(--varia-space-1) 0; }
 .agent-ssis-heading { padding: var(--varia-space-1) var(--varia-space-2) 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .agent-ssis-option { display: flex; align-items: center; gap: var(--varia-space-1); height: 24px; padding-right: var(--varia-space-2); white-space: nowrap; cursor: default; }
 .agent-ssis-option[data-active] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); box-shadow: inset 2px 0 0 var(--varia-focusBorder); }
-.agent-ssis-name { overflow: hidden; text-overflow: ellipsis; }
-.agent-ssis-where { margin-left: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); overflow: hidden; text-overflow: ellipsis; }
+.agent-ssis-name { flex: 0 1 auto; min-width: 6em; overflow: hidden; text-overflow: ellipsis; }
+.agent-ssis-where { flex: 0 100 auto; min-width: 0; margin-left: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); overflow: hidden; text-overflow: ellipsis; }
 .agent-ssis-option .agent-step-tag { margin-left: auto; }
 .agent-ssis-option mark { background: transparent; color: var(--varia-list-highlightForeground); font-weight: 600; }
-.agent-ssis-foot kbd { display: inline-flex; align-items: center; }
+.agent-ssis-option[data-active] mark { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.agent-ssis-foot > span { display: inline-flex; align-items: center; gap: var(--varia-space-0); }
+.agent-ssis-foot kbd { display: inline-flex; align-items: center; height: 16px; }
 .agent-ssis-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-3); padding: var(--varia-space-1) var(--varia-space-2); border-top: 1px solid var(--varia-widget-border); font-size: var(--varia-size-xs); }
 @media (forced-colors: active) {
   .agent-ssis-option[data-active] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
@@ -4970,9 +4975,17 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-steps-fill .varia-split-main .agent-step-foot-ok { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-testing-iconPassed, var(--varia-successForeground)); font-weight: 600; }
 .agent-job-steps-fill .varia-split-main .agent-step-foot-bad { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-errorForeground); font-weight: 600; }
 @container step-edit (max-width: 440px) {
+  .agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented > .segmented-option { flex-basis: calc(50% - 1px); }
+  .agent-job-steps-fill .varia-split-main .agent-ssis-foot { display: none; }
+  /* The path needs the room: the status keeps its icon (and its name for screen readers and on hover). */
+  .agent-job-steps-fill .varia-split-main .agent-ssis-status-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .agent-job-steps-fill .varia-split-main .agent-step-row { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-0); align-items: stretch; }
   .agent-job-steps-fill .varia-split-main .agent-step-foot-targets { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-2); }
   .agent-job-steps-fill .varia-split-main .agent-step-foot-targets .agent-step-row { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-0); }
+}
+/* Too narrow for two type labels side by side: one per line rather than truncated. */
+@container step-edit (max-width: 260px) {
+  .agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented > .segmented-option { flex-basis: 100%; }
 }
 
 /* Flow view scoped inside fill tab without disturbing styles.css:2966-2992 tests. */

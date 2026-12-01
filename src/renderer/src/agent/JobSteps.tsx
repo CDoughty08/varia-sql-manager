@@ -281,9 +281,10 @@ function SsisSection({ state, step, editable, update, service, id }: { readonly 
   return <div className="agent-step-ssis">
     <section className="agent-step-sec" aria-labelledby={`${id}-package-h`}>
       <h4 id={`${id}-package-h`}><label htmlFor={`${id}-package`}>Package</label> <span className="field-note">SSIS Catalog</span></h4>
-      <SsisPackagePicker id={id} index={picker?.index} loading={picker?.loading === 'index'} error={picker?.index ? undefined : picker?.error} editable={editable}
-        current={parsed ? { folder: parsed.folder, project: parsed.project, name: parsed.package } : undefined} recent={service.ssisRecent(state.id)} onPick={choose} />
-      {picker?.index && picker.error && <p className="property-field-error" role="alert"><Icon name="error" />{picker.error}</p>}
+      <SsisPackagePicker id={id} index={picker?.index} loading={!!picker?.indexLoading} error={picker?.indexError} editable={editable}
+        current={parsed ? { folder: parsed.folder, project: parsed.project, name: parsed.package } : undefined} recent={service.ssisRecent(state.id)} onPick={choose}
+        onRefresh={() => void service.loadSsisIndex(state.id, true)} />
+      {picker?.error && <p className="property-field-error" role="alert"><Icon name="error" />{picker.error}</p>}
       {!parsed && <p className="field-note">Pick a package to see its server, environment and parameters.</p>}
       {parsed && <div className="agent-step-grid">
         <div className="agent-step-row"><label htmlFor={`${id}-server`}>Server</label>
@@ -301,7 +302,7 @@ function SsisSection({ state, step, editable, update, service, id }: { readonly 
     </section>
     {parsed && <section className="agent-step-sec" aria-labelledby={`${id}-params-h`}>
       <h4 id={`${id}-params-h`}>Parameters</h4>
-      {!rows ? <p className="field-note"><Icon name="loading" spin />Reading the package's parameters…</p>
+      {!rows ? picker?.error && !picker.loading ? <p className="field-note">The parameters could not be read.</p> : <p className="field-note"><Icon name="loading" spin />Reading the package's parameters…</p>
         : rows.length === 0 ? <p className="field-note">The package and its project have no parameters.</p>
           : <table className="agent-table" aria-label="Parameters">
             <thead><tr><th scope="col">Parameter</th><th scope="col">Value</th><th scope="col">Comes from</th></tr></thead>
