@@ -1693,5 +1693,42 @@ describe('language.lookup contract', () => {
     expect((await hoverFromIndex(readGoogleSqlHover(coldCol.text, coldCol.offset)!, dialect, mixedHotAndCold))?.markdown).toContain('still loading this dataset')
     const bareUnknown = at('SELECT unk|nown_col FROM hot_ds.orders h JOIN cold_ds.items c ON h.id = c.order_id')
     expect((await hoverFromIndex(readGoogleSqlHover(bareUnknown.text, bareUnknown.offset)!, dialect, mixedHotAndCold))?.markdown).toContain('still loading this dataset')
+
+    // R2 #1: definitionFromIndex scopes loading error to field.columns.loading for object sources (absent table joined with loading table returns undefined, not IndexLoadingError).
+    const absentAndLoading: IndexLookup = async requests => requests.map(r => {
+      const k = r.path.join('.').toLowerCase()
+      if (k === 'varia-alpha.cold_ds.items') {
+        return { state: 'loading', path: ['varia-alpha', 'cold_ds', 'items'], items: [], truncated: false }
+      }
+      return { state: 'absent', path: [...r.path], items: [], truncated: false }
+    })
+    const f12Absent = at('SELECT |h.id, c.sku FROM missing_ds.missing_tbl h JOIN cold_ds.items c ON h.id = c.order_id')
+    expect(await definitionFromIndex(readGoogleSqlHover(f12Absent.text, f12Absent.offset)!, dialect, absentAndLoading)).toBeUndefined()
+    const f12Cold = at('SELECT h.id, |c.sku FROM missing_ds.missing_tbl h JOIN cold_ds.items c ON h.id = c.order_id')
+    await expect(definitionFromIndex(readGoogleSqlHover(f12Cold.text, f12Cold.offset)!, dialect, absentAndLoading)).rejects.toBeInstanceOf(IndexLoadingError)
+
+    // R2 #2: sqlLoadingMarkdown treats '*' wildcard schema as omitted (no leaked `*` in drawer).
+    const sqlWildcardLoading = sqlLoadingMarkdown(['SalesDB', '*', 'Orders'], 'table')
+    expect(sqlWildcardLoading).toContain('**Orders** · Table')
+    expect(sqlWildcardLoading).not.toContain('*\\.')
+    expect(sqlWildcardLoading).not.toContain('[*]')
+
+    // R2 #3: BigQuery partitioned table with only synthetic pseudo-columns still appends loading note when Children is loading.
+    const partitionedLoading: IndexLookup = async requests => requests.map(r => {
+      if (r.path.length === 3 && r.path[2] === 'ingest_logs') {
+        return {
+          state: 'loading',
+          path: ['varia-alpha', 'analytics', 'ingest_logs'],
+          object: { name: 'ingest_logs', kind: 'bqTable', detailed: false, partitioning: 'DAY on _PARTITIONTIME' },
+          items: [],
+          truncated: false
+        }
+      }
+      return { state: 'ready', path: [...r.path], items: [], truncated: false }
+    })
+    const partAlias = at('SELECT |l._PARTITIONTIME FROM analytics.ingest_logs l')
+    const partHover = await hoverFromIndex(readGoogleSqlHover(partAlias.text, partAlias.offset)!, dialect, partitionedLoading)
+    expect(partHover?.markdown).toContain('_PARTITIONTIME')
+    expect(partHover?.markdown).toContain('still loading this dataset')
   })
 })

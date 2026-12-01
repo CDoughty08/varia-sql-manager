@@ -59,6 +59,8 @@ internal sealed partial class ObjectSearchService
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Waiters;
         private IndexAdmissionTicket? ticket;
+        private IndexAdmissionPriority? appliedPriority;
+        private bool syncingPriority;
         private IndexReservation? pendingLookupReservation;
         private bool lookupClaimed;
         private bool initiatorGone;
@@ -77,31 +79,22 @@ internal sealed partial class ObjectSearchService
 
         public void AttachTicket(IndexAdmissionTicket newTicket)
         {
-            bool demote;
-            bool promote;
             lock (Gate)
             {
                 ticket = newTicket;
-                demote = Waiters == 0;
-                promote = Waiters > 0;
+                appliedPriority = null;
             }
-            if (demote) newTicket.DemoteToBackground();
-            else if (promote) newTicket.PromoteToInteractive();
+            SyncTicketPriority();
         }
 
         public void AddWaiter()
         {
-            IndexAdmissionTicket? toPromote = null;
-            lock (Gate)
-            {
-                if (++Waiters == 1) toPromote = ticket;
-            }
-            toPromote?.PromoteToInteractive();
+            lock (Gate) Waiters++;
+            SyncTicketPriority();
         }
 
         public void RemoveWaiter(bool isInitiator)
         {
-            IndexAdmissionTicket? toDemote = null;
             IndexReservation? toDispose = null;
             lock (Gate)
             {
@@ -115,11 +108,41 @@ internal sealed partial class ObjectSearchService
                         lookupClaimed = true;
                     }
                 }
-                if (Waiters > 0 && --Waiters == 0)
-                    toDemote = ticket;
+                if (Waiters > 0) Waiters--;
             }
-            toDemote?.DemoteToBackground();
+            SyncTicketPriority();
             toDispose?.Dispose();
+        }
+
+        private void SyncTicketPriority()
+        {
+            while (true)
+            {
+                IndexAdmissionTicket? target;
+                IndexAdmissionPriority desired;
+                lock (Gate)
+                {
+                    if (syncingPriority) return;
+                    target = ticket;
+                    if (target is null) return;
+                    desired = Waiters > 0 ? IndexAdmissionPriority.Interactive : IndexAdmissionPriority.Background;
+                    if (appliedPriority == desired) return;
+                    syncingPriority = true;
+                }
+                try
+                {
+                    if (desired == IndexAdmissionPriority.Interactive) target.PromoteToInteractive();
+                    else target.DemoteToBackground();
+                }
+                finally
+                {
+                    lock (Gate)
+                    {
+                        if (ReferenceEquals(ticket, target)) appliedPriority = desired;
+                        syncingPriority = false;
+                    }
+                }
+            }
         }
 
         public void SetLookupReservation(IndexReservation? reservation)
@@ -195,15 +218,21 @@ internal sealed partial class ObjectSearchService
 
     /// <summary>Queues a non-blocking single-flight cold load for <paramref name="coldUnits"/> under the per-connection cap
     /// (dropped if another distinct cold load is already in flight on the connection). Never waits and never takes a waiter slot.</summary>
-    internal void QueueColdUnitsNonBlocking(string connectionId, IReadOnlyDictionary<string, IndexLedgerTier> coldUnits)
+    internal void QueueColdUnitsNonBlocking(string connectionId, IReadOnlyDictionary<string, IndexLedgerTier> coldUnits) =>
+        _ = QueueColdUnitsCore(connectionId, coldUnits);
+
+    private HashSet<string> QueueColdUnitsCore(string connectionId, IReadOnlyDictionary<string, IndexLedgerTier> coldUnits)
     {
-        if (coldUnits.Count == 0 || !states.TryGetValue(connectionId, out var state)) return;
+        var loadableKeys = new HashSet<string>(StringComparer.Ordinal);
+        if (coldUnits.Count == 0 || !states.TryGetValue(connectionId, out var state)) return loadableKeys;
         Dictionary<string, IndexLedgerTier> loadable = [];
         CancellationToken loadToken = default;
         InFlightColdLoad? started = null;
+        long keepFree = 0;
         lock (state.Gate)
         {
-            if (state.Closed) return;
+            if (state.Closed) return loadableKeys;
+            keepFree = state.BigQuery ? BigQueryNamesFloor : 0;
             foreach (var (unitKey, tiers) in coldUnits)
             {
                 if (state.Index.Get(unitKey) is not { } unit) continue;
@@ -211,15 +240,17 @@ internal sealed partial class ObjectSearchService
                 if (cold == IndexLedgerTier.None || !CanAttemptColdLoad(state, unit)) continue;
                 ledger.Touch(unit, tiers);
                 loadable[unit.Key] = loadable.TryGetValue(unit.Key, out var existing) ? existing | cold : cold;
+                loadableKeys.Add(unit.Key);
             }
-            if (loadable.Count == 0) return;
-            if (state.ActiveColdLoad is not null) return;
+            if (loadable.Count == 0) return loadableKeys;
+            if (state.ActiveColdLoad is not null) return loadableKeys;
             state.SingleUnitShutdown ??= new CancellationTokenSource();
             loadToken = state.SingleUnitShutdown.Token;
             started = new InFlightColdLoad(loadable, initialWaiters: 0);
             state.ActiveColdLoad = started;
         }
-        _ = RunColdLoadBatchAsync(connectionId, state, started, lookupReserveBytes: 0, keepFree: 0, loadToken);
+        _ = RunColdLoadBatchAsync(connectionId, state, started, lookupReserveBytes: 0, keepFree, loadToken);
+        return loadableKeys;
     }
 
     /// <summary>
@@ -299,7 +330,7 @@ internal sealed partial class ObjectSearchService
                 }
             }
             if (started is not null)
-                _ = RunColdLoadBatchAsync(connectionId, state, started, lookupReserveBytes: 0, keepFree: 0, loadToken);
+                _ = RunColdLoadBatchAsync(connectionId, state, started, lookupReserveBytes: 0, lookupKeepFree, loadToken);
             foreach (var unitKey in loadable.Keys) loadingUnits.Add(unitKey);
             return new(null, loadingUnits, outcomes, TimedOut: false, Capped: capped);
         }
@@ -529,9 +560,11 @@ internal sealed partial class ObjectSearchService
             }
 
             // 6. If lookupReserveBytes wasn't transferred in step 4 (e.g. fallback path ran), reserve it now outside any load.
-            if (!lookupReservedTransferred && lookupReserveBytes > 0 && load.HasWaiters)
+            //    Skip when step 2 admission already failed (partial), and bound the lookup-array wait to LookupReserveTimeout.
+            if (!admissionFailed && !lookupReservedTransferred && lookupReserveBytes > 0 && load.HasWaiters)
             {
-                var ticket = admission.Enqueue(lookupReserveBytes, keepFree, load.CurrentPriority, PartLoadReserveTimeout, loadToken);
+                var lookupTimeout = LookupReserveTimeout ?? (admission.Evict is not null ? TimeSpan.FromMilliseconds(300) : TimeSpan.Zero);
+                var ticket = admission.Enqueue(lookupReserveBytes, keepFree, load.CurrentPriority, lookupTimeout, loadToken);
                 load.AttachTicket(ticket);
                 var lookupRes = await ticket.Task.ConfigureAwait(false);
                 load.SetLookupReservation(lookupRes);
@@ -618,6 +651,53 @@ internal sealed partial class ObjectSearchService
         return needed;
     }
 
+    private void TouchBigQueryHotTiers(string connectionId, IEnumerable<(string Project, string Dataset)> datasets)
+    {
+        if (!states.TryGetValue(connectionId, out var state)) return;
+        lock (state.Gate)
+        {
+            if (!state.BigQuery || state.Closed) return;
+            foreach (var (project, dataset) in datasets)
+            {
+                foreach (var unit in state.Index.Databases)
+                {
+                    if (string.Equals(unit.Database, project, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(unit.Dataset, dataset, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var hot = unit.HotTiers & (IndexLedgerTier.Names | IndexLedgerTier.Children);
+                        if (hot != IndexLedgerTier.None) ledger.Touch(unit, hot);
+                    }
+                }
+            }
+        }
+    }
+
+    private void TouchSqlHotTiers(string connectionId, IEnumerable<string> databases)
+    {
+        if (!states.TryGetValue(connectionId, out var state)) return;
+        lock (state.Gate)
+        {
+            if (state.BigQuery || state.Closed) return;
+            foreach (var dbName in databases)
+            {
+                if (state.Index.Get(dbName) is { } exact)
+                {
+                    var hot = exact.HotTiers & (IndexLedgerTier.Names | IndexLedgerTier.Children);
+                    if (hot != IndexLedgerTier.None) ledger.Touch(exact, hot);
+                    continue;
+                }
+                foreach (var unit in state.Index.Databases)
+                {
+                    if (string.Equals(unit.Database, dbName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var hot = unit.HotTiers & (IndexLedgerTier.Names | IndexLedgerTier.Children);
+                        if (hot != IndexLedgerTier.None) ledger.Touch(unit, hot);
+                    }
+                }
+            }
+        }
+    }
+
     /// <summary>Async <c>language.lookup</c> path for BigQuery: loads cold parts (waiting up to <paramref name="maxWait"/> when
     /// <see cref="LanguageLookupArgs.Wait"/> is true, or answering <c>loading</c> immediately while starting the load in the background)
     /// and takes a fresh snapshot once any waited parts attach.</summary>
@@ -629,8 +709,16 @@ internal sealed partial class ObjectSearchService
         var touched = EditorLookup.TouchedBigQueryDatasets(args);
         if (cold.Count == 0)
         {
+            TouchBigQueryHotTiers(args.ConnectionId, touched);
             using var hotRes = await ReserveBigQueryLookupAsync(args.ConnectionId, touched, token: token).ConfigureAwait(false);
-            return EditorLookup.Answer(LookupBigQuery(args.ConnectionId, billing, hotRes), args);
+            var hotFresh = LookupBigQuery(args.ConnectionId, billing, hotRes);
+            var evictedDuringReserve = EditorLookup.RequiredBigQueryColdTiers(hotFresh, args);
+            if (evictedDuringReserve.Count > 0)
+            {
+                var loadingHot = QueueColdUnitsCore(args.ConnectionId, evictedDuringReserve);
+                return EditorLookup.Answer(hotFresh, args, loadingHot);
+            }
+            return EditorLookup.Answer(hotFresh, args);
         }
 
         var lookupBytes = BigQueryLookupBytesNeeded(args.ConnectionId, touched);
@@ -669,8 +757,16 @@ internal sealed partial class ObjectSearchService
         var touched = EditorLookup.TouchedSqlDatabases(args);
         if (cold.Count == 0)
         {
+            TouchSqlHotTiers(args.ConnectionId, touched);
             using var hotRes = await ReserveSqlLookupAsync(args.ConnectionId, touched, token: token).ConfigureAwait(false);
-            return EditorLookup.Answer(Lookup(args.ConnectionId, hotRes), args);
+            var hotFresh = Lookup(args.ConnectionId, hotRes);
+            var evictedDuringReserve = EditorLookup.RequiredSqlColdTiers(hotFresh, args);
+            if (evictedDuringReserve.Count > 0)
+            {
+                var loadingHot = QueueColdUnitsCore(args.ConnectionId, evictedDuringReserve);
+                return EditorLookup.Answer(hotFresh, args, loadingHot);
+            }
+            return EditorLookup.Answer(hotFresh, args);
         }
 
         var lookupBytes = SqlLookupBytesNeeded(args.ConnectionId, touched);

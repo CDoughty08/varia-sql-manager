@@ -552,5 +552,32 @@ describe('versioned SQL diagnostics markers', () => {
     // Both tabA (replayed attach event) and tabB (activated mid-pass) automatically re-ran!
     expect(aCalls).toBe(2)
     expect(bCalls).toBe(2)
+
+    // R2 #5(a): Multiple truncated attach events arriving during one in-flight pass charge attachRerunTruncatedCount at most once.
+    const tabC = f.documents.create('trunc-replay.sql', 'SELECT Missing FROM DbC.dbo.T', 'DbC', 'conn-1')
+    f.documents.activate(tabC.id)
+    const diagC = deferred<{ version: number; items: (typeof error)[]; isIncomplete: boolean; coldDatabases?: string[]; coldTruncated?: boolean; coldCount?: number; attachSequence?: number }>()
+    let cCalls = 0
+    f.language.diagnostics.mockImplementation(async model => {
+      if (model === f.model(tabC.id).asModel()) {
+        cCalls++
+        if (cCalls === 1) return diagC.promise
+        return { version: model.getVersionId(), items: [], isIncomplete: true, coldDatabases: ['DbC'], coldTruncated: true, coldCount: 2, attachSequence: 20 }
+      }
+      return { version: model.getVersionId(), items: [], isIncomplete: false, attachSequence: 20 }
+    })
+    await vi.advanceTimersByTimeAsync(sqlDiagnosticDebounceMs + 10)
+    expect(cCalls).toBe(1)
+    // Three truncated attaches arrive while pass 1 is in flight -> should charge only 1 of coldCount=2!
+    f.service.indexAttached('conn-1', 1, 21, [], true)
+    f.service.indexAttached('conn-1', 1, 22, [], true)
+    f.service.indexAttached('conn-1', 1, 23, [], true)
+    diagC.resolve({ version: f.model(tabC.id).getVersionId(), items: [], isIncomplete: true, coldDatabases: ['DbC'], coldTruncated: true, coldCount: 2, attachSequence: 20 })
+    await f.tick()
+    expect(cCalls).toBe(2)
+    // One more truncated attach at seq 24 still fits in coldCount=2 (wasn't prematurely exhausted by the 3 buffered events)!
+    f.service.indexAttached('conn-1', 1, 24, [], true)
+    await f.tick()
+    expect(cCalls).toBe(3)
   })
 })

@@ -80,6 +80,7 @@ export function objectMarkdown(
   if (facts.length) lines.push('', facts.join(' · '))
   if (object.description) lines.push('', escapeMarkdown(object.description))
   const top = childrenOf(columns, [])
+  const hasRealColumns = top.some(column => !column.pseudo)
   const maxCols = options.maxColumns ?? hoverColumns
   if (top.length) {
     lines.push('', '| Column | Type |', '| --- | --- |')
@@ -90,6 +91,9 @@ export function objectMarkdown(
     }
     const more = top.length - Math.min(top.length, maxCols)
     if (more || truncated || object.columnsCut) lines.push('', more ? `and ${more.toLocaleString('en-US')} more columns` : 'and more columns')
+    if (options.loading && !hasRealColumns) {
+      lines.push('', 'The Search Objects index is still loading this dataset. Try again in a moment.')
+    }
   } else if (options.loading) {
     lines.push('', 'The Search Objects index is still loading this dataset. Try again in a moment.')
   } else if (!object.detailed) {
@@ -285,15 +289,19 @@ export function sqlObjectMarkdown(
 /** Loading summary for a SQL Server object preview drawer when its database's Names or Children tier is still loading. */
 export function sqlLoadingMarkdown(path: readonly string[], kind?: string): string {
   const name = path[path.length - 1] ?? ''
-  const schema = path.length >= 2 ? path[path.length - 2] : undefined
+  const rawSchema = path.length >= 2 ? path[path.length - 2] : undefined
+  const schema = rawSchema && rawSchema !== '*' ? rawSchema : undefined
   const titleName = schema ? `${schema}.${name}` : name
   const kindLabel = kind ? sqlKindLabels[kind] ?? kind : undefined
   const heading = kindLabel ? `**${escapeMarkdown(titleName)}** · ${escapeMarkdown(kindLabel)}` : `**${escapeMarkdown(titleName)}**`
   const dbName = path[0]
+  const displayPath = rawSchema === '*' && dbName
+    ? `[${dbName.replace(/\]/g, ']]')}]..[${name.replace(/\]/g, ']]')}]`
+    : sqlBracketPath(path)
   const note = dbName
     ? `The Search Objects index is still loading ${escapeMarkdown(dbName)}. Try again in a moment.`
     : 'The Search Objects index is still loading this database. Try again in a moment.'
-  return [heading, '', escapeMarkdown(sqlBracketPath(path)), '', note].join('\n')
+  return [heading, '', escapeMarkdown(displayPath), '', note].join('\n')
 }
 
 function columnMarkdown(column: ScopeColumn, owner?: string): string {

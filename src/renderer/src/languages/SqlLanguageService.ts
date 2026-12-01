@@ -940,9 +940,12 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
       })
       const result = wait && requestId && options?.token
         ? await new Promise<Awaited<typeof call> | undefined>((resolve, reject) => {
+          let settled = false
           const onCancel = () => {
-            if (cancelled) return
+            if (cancelled || settled) return
             cancelled = true
+            settled = true
+            cancelSub?.dispose()
             releaseSlot()
             void this.api.languageCancel?.([requestId]).catch(() => {})
             resolve(undefined)
@@ -954,8 +957,18 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
             return
           }
           void call.then(
-            value => { if (!cancelled) resolve(value) },
-            error => { if (!cancelled) reject(error) }
+            value => {
+              if (settled) return
+              settled = true
+              cancelSub?.dispose()
+              resolve(value)
+            },
+            error => {
+              if (settled) return
+              settled = true
+              cancelSub?.dispose()
+              reject(error)
+            }
           )
         })
         : await call

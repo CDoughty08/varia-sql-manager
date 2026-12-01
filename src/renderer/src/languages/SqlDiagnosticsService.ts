@@ -136,7 +136,7 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
     if (list.length > maxRecentAttachEvents) list.splice(0, list.length - maxRecentAttachEvents)
     this.recentAttaches.set(key, list)
   }
-  private applyAttach(entry: Entry, connectionId: string, generation: number, sequence: number, attachedLower: readonly string[], truncated: boolean): boolean {
+  private applyAttach(entry: Entry, connectionId: string, generation: number, sequence: number, attachedLower: readonly string[], truncated: boolean, allowTruncatedCharge = true): boolean {
     const cold = entry.cold
     if (!cold || cold.connectionId !== connectionId || cold.generation !== generation) return false
     if (cold.version !== entry.model.getVersionId()) return false
@@ -150,6 +150,7 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
     const rerunDbs = entry.attachRerunDatabases!
     let shouldRerun = false
     if (cold.truncated || truncated) {
+      if (!allowTruncatedCharge) return false
       const cap = Math.max(1, cold.count)
       if (rerunDbs.size + entry.attachRerunTruncatedCount < cap) {
         entry.attachRerunTruncatedCount++
@@ -215,7 +216,11 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
     }
     for (const entry of this.entries.values()) if (!open.has(entry.id)) this.remove(entry)
     if (this.recentAttaches.size > 0) {
-      const liveConnections = new Set(this.connections.getSnapshot().map(connection => `${connection.id}:${connection.generation}`))
+      const liveConnections = new Set(
+        this.connections.getSnapshot()
+          .filter(connection => this.connections.isLive(connection.id))
+          .map(connection => `${connection.id}:${connection.generation}`)
+      )
       for (const key of [...this.recentAttaches.keys()]) {
         if (!liveConnections.has(key)) this.recentAttaches.delete(key)
       }
@@ -324,10 +329,13 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
             const recent = this.recentAttaches.get(`${entry.cold.connectionId}:${entry.cold.generation}`)
             let attachMatched = false
             if (recent?.length) {
+              let truncatedCharged = false
               for (const ev of recent) {
                 if (ev.arrival <= attachMarkAtStart) continue
-                if (this.applyAttach(entry, entry.cold.connectionId, entry.cold.generation, ev.sequence, ev.databases, ev.truncated)) {
+                const isTruncated = entry.cold.truncated || ev.truncated
+                if (this.applyAttach(entry, entry.cold.connectionId, entry.cold.generation, ev.sequence, ev.databases, ev.truncated, !truncatedCharged)) {
                   attachMatched = true
+                  if (isTruncated) truncatedCharged = true
                 }
               }
             }

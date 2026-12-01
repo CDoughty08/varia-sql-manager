@@ -271,7 +271,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
                     {
                         var db = lookup.Database(dbName);
                         if (db.Held is not { } read) continue;
-                        var effectiveNeeded = read.ChildrenLeftOut ? (needed & ~IndexLedgerTier.Children) : needed;
+                        var effectiveNeeded = !read.Tiered || read.ChildrenLeftOut ? (needed & ~IndexLedgerTier.Children) : needed;
                         if (effectiveNeeded == IndexLedgerTier.None) continue;
                         var leased = lookup.LeaseDatabase(dbName, effectiveNeeded);
                         var missing = effectiveNeeded & ~(leased?.Hot ?? IndexLedgerTier.None);
@@ -348,7 +348,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
                     {
                         var db = lookup.Database(dbName);
                         if (db.Held is not { } read) continue;
-                        var effectiveNeeded = read.ChildrenLeftOut ? (needed & ~IndexLedgerTier.Children) : needed;
+                        var effectiveNeeded = !read.Tiered || read.ChildrenLeftOut ? (needed & ~IndexLedgerTier.Children) : needed;
                         if (effectiveNeeded == IndexLedgerTier.None) continue;
                         var leased = lookup.LeaseDatabase(dbName, effectiveNeeded);
                         var missing = effectiveNeeded & ~(leased?.Hot ?? IndexLedgerTier.None);

@@ -642,19 +642,36 @@ internal static class IndexEditorLookupChecks
                 "T-3c R1 #4: active diagnostics on stub-only DB queues Names|Children together so single attach brings both hot and emits SQL207");
             await tsql.CloseAsync(diagDoc, CancellationToken.None).WaitAsync(Wait);
 
-            // #6: Interactive waiter coalescing onto a Background cold load promotes its admission ticket to Interactive.
+            // #6 (tightened per R2 #8): PromoteToInteractive behind a busy Background head preempts the head and wins on partial release!
             var promoQueue = new IndexAdmissionQueue(new IndexBudget(1000));
-            var promoBlocker = await promoQueue.ReserveAsync(900, 0, IndexAdmissionPriority.Interactive, TimeSpan.Zero, CancellationToken.None);
-            var bgTicket = promoQueue.Enqueue(400, 0, IndexAdmissionPriority.Background, TimeSpan.FromSeconds(5), CancellationToken.None);
-            var fgTicket = promoQueue.Enqueue(400, 0, IndexAdmissionPriority.Interactive, TimeSpan.FromSeconds(5), CancellationToken.None);
-            bgTicket.PromoteToInteractive();
-            // After promotion, releasing 500 bytes must satisfy bgTicket (now Interactive, enqueued before fgTicket) ahead of background starvation!
-            promoBlocker!.Dispose();
-            using var bgRes = await bgTicket.Task.WaitAsync(Wait);
-            check(bgRes is not null, "T-3c R1 #6: promoted Background admission ticket is served at Interactive priority");
-            bgRes?.Dispose();
-            using var fgRes = await fgTicket.Task.WaitAsync(Wait);
-            fgRes?.Dispose();
+            var promoBlocker1 = await promoQueue.ReserveAsync(400, 0, IndexAdmissionPriority.Interactive, TimeSpan.Zero, CancellationToken.None);
+            var promoBlocker2 = await promoQueue.ReserveAsync(200, 0, IndexAdmissionPriority.Interactive, TimeSpan.Zero, CancellationToken.None);
+            // 400 free: bgHead (needs 600) becomes head holding 400 partial bytes; bgPromoted (needs 500) queues behind it.
+            var bgHead = promoQueue.Enqueue(600, 0, IndexAdmissionPriority.Background, TimeSpan.FromSeconds(5), CancellationToken.None);
+            var bgPromoted = promoQueue.Enqueue(500, 0, IndexAdmissionPriority.Background, TimeSpan.FromSeconds(5), CancellationToken.None);
+            bgPromoted.PromoteToInteractive();
+            // Releasing only 200 bytes (600 total free) satisfies bgPromoted (Interactive, 500 bytes) ahead of bgHead (Background, 600 bytes)!
+            promoBlocker2!.Dispose();
+            using var promotedRes = await bgPromoted.Task.WaitAsync(Wait);
+            check(promotedRes is not null && !bgHead.Task.IsCompleted,
+                "T-3c R2 #8: promoted Background ticket preempts non-starved Background head and wins admission first");
+            promotedRes?.Dispose();
+            promoBlocker1!.Dispose();
+            using var headRes = await bgHead.Task.WaitAsync(Wait);
+            headRes?.Dispose();
+
+            // R2 #6: TsqlHoverService qualified-column loading fallback is scoped to the matched source's DB (not global loadingDatabases).
+            var scopedSnap = search.Lookup(connId)!;
+            var hotMissingColCtx = TsqlScopeReader.ReadHover("SELECT h.NoSuchCol, c.NoSuchCol FROM DbA.dbo.Orders h JOIN DbB.dbo.Items c ON h.OrderId = c.OrderId", new(0, 12), "DbA");
+            var coldMissingColCtx = TsqlScopeReader.ReadHover("SELECT h.NoSuchCol, c.NoSuchCol FROM DbA.dbo.Orders h JOIN DbB.dbo.Items c ON h.OrderId = c.OrderId", new(0, 25), "DbA");
+            var loadingSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "DbB" };
+            using (var scopedLease = scopedSnap.LeaseScope())
+            {
+                var hotHover = TsqlHoverService.Hover(hotMissingColCtx, scopedSnap, loadingSet);
+                var coldHover = TsqlHoverService.Hover(coldMissingColCtx, scopedSnap, loadingSet);
+                check(hotHover is null && coldHover is not null && coldHover.Contents.Contains("DbB", StringComparison.OrdinalIgnoreCase),
+                    "T-3c R2 #6: TsqlHoverService returns null for missing column on hot DB even when another joined DB is loading");
+            }
 
             // #8 & #12: Synonym reference in cold-Children DB does NOT record Children cold or mark IsIncomplete.
             var synUnit = BuildSqlUnitWithSynonym(search, "SynDb", 704);

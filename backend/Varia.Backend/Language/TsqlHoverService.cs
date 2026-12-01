@@ -138,8 +138,8 @@ internal static class TsqlHoverService
     {
         if (ctx is null || ctx.Parts.Count == 0) return null;
 
-        var markdown = BuildMarkdown(ctx, lookup, loadingDatabases);
-        if (string.IsNullOrWhiteSpace(markdown) && loadingDatabases is { Count: > 0 })
+        var markdown = BuildMarkdown(ctx, lookup, loadingDatabases, out var suppressGlobalLoading);
+        if (string.IsNullOrWhiteSpace(markdown) && !suppressGlobalLoading && loadingDatabases is { Count: > 0 })
         {
             var loadingDb = loadingDatabases.First();
             markdown = FormatLoadingHover(loadingDb);
@@ -155,8 +155,9 @@ internal static class TsqlHoverService
     private static bool IsLoadingDatabase(string database, IReadOnlySet<string>? loadingDatabases) =>
         loadingDatabases is not null && loadingDatabases.Contains(database);
 
-    private static string? BuildMarkdown(TsqlHoverContext ctx, IndexLookup? lookup, IReadOnlySet<string>? loadingDatabases)
+    private static string? BuildMarkdown(TsqlHoverContext ctx, IndexLookup? lookup, IReadOnlySet<string>? loadingDatabases, out bool suppressGlobalLoading)
     {
+        suppressGlobalLoading = false;
         var parts = ctx.Parts;
         var at = ctx.HoveredSegmentIndex;
         var hovered = parts[at];
@@ -268,6 +269,18 @@ internal static class TsqlHoverService
             {
                 if (FormatColumnHover(matchedSrc, parts[^1], lookup, ctx.ActiveDatabase, Same) is { } colMd)
                     return colMd;
+                if (matchedSrc.ObjectRef is { } objRef)
+                {
+                    var dbName = objRef.Database ?? ctx.ActiveDatabase;
+                    if (!string.IsNullOrEmpty(dbName))
+                    {
+                        var resolvedDb = lookup?.Database(dbName).Database ?? dbName;
+                        if (IsLoadingDatabase(resolvedDb, loadingDatabases))
+                            return FormatLoadingHover(resolvedDb);
+                    }
+                    suppressGlobalLoading = true;
+                    return null;
+                }
             }
             if (lookup is not null && parts.Count <= 3)
             {

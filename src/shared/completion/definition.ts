@@ -55,7 +55,7 @@ export async function definitionFromIndex(read: HoverRead, dialect: CompletionDi
   }
   if (field.source.kind !== 'object') return
   if (!field.columns.object || !field.columns.path) {
-    if (resolver.loading) throw new IndexLoadingError()
+    if (field.columns.loading) throw new IndexLoadingError()
     return
   }
   const owner = field.columns.object
