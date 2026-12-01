@@ -262,7 +262,9 @@ try {
   const pane = execution.getByRole('region', { name: 'Message', exact: true })
   await expect(pane.getByLabel('Message text', { exact: true })).toHaveText("Violation of PRIMARY KEY constraint 'PK_Fact'. Cannot insert duplicate key.")
   await expect(pane).toContainText('Error')
-  // No grid scrolls inside another vertical scroll: nothing between the grid and the document region scrolls.
+  // At this size the run page fits: nothing between the grid and the document region scrolls, and the summary (the run
+  // history beside the tasks) takes the height it needs instead of scrolling on its own.
+  expect(await execution.getByRole('region', { name: 'Tasks', exact: true }).evaluate(region => { const parent = region.parentElement; return getComputedStyle(parent).overflowY !== 'auto' && parent.scrollHeight <= parent.clientHeight })).toBe(true)
   expect(await messages.evaluate(grid => {
     const scrolling = []
     for (let element = grid.parentElement; element && element.getAttribute('role') !== 'region'; element = element.parentElement) {

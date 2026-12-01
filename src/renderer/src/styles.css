@@ -4380,7 +4380,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-fill-grid { position: relative; display: flex; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); }
 /* The run's summary: the strip beside the tasks. A long task list (Show all) scrolls here, beside the grid, never around it. */
 .ssis-run-layout { display: flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-sm); }
-.ssis-run-summary { display: grid; grid-template-columns: minmax(340px, 40%) minmax(0, 1fr); align-items: start; gap: var(--varia-space-2); max-height: 38%; overflow-y: auto; }
+.ssis-run-summary { display: grid; grid-template-columns: minmax(340px, 40%) minmax(0, 1fr); align-items: start; gap: var(--varia-space-2); }
 .ssis-run-summary[data-layout="stacked"] { grid-template-columns: minmax(0, 1fr); }
 @container (max-width: 1100px) { .ssis-run-summary[data-layout="auto"] { grid-template-columns: minmax(0, 1fr); } }
 /* A section folds to its head: the chevron and name, then one line saying what it holds. */
@@ -4406,7 +4406,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-view-switch > button[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; transition: none; }
 .ssis-view-switch > button:hover:not([aria-selected="true"]) { background: var(--varia-toolbar-hoverBackground); }
 /* Messages: the grid and, beside it, the selected message whole (below it in a narrow document). */
-.ssis-run { container-type: inline-size; }
+/* The run page: the summary takes the height it needs, and the messages (or details) the rest. In a short document the
+   page scrolls as one, with the messages kept tall enough to use, rather than the summary scrolling on its own. */
+.ssis-run { container-type: inline-size; overflow-y: auto; }
+.ssis-run > .ssis-run-messages, .ssis-run > .ssis-run-details { min-height: 360px; }
 .ssis-run-messages { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 34%); gap: var(--varia-space-2); min-width: 0; }
 @container (max-width: 900px) { .ssis-run-messages { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, 1fr) minmax(160px, 45%); } }
 .ssis-message-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }

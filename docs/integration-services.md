@@ -40,8 +40,9 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   - **Details**: folder, project, package, times, who ran it and where, beside the parameters the run used in their own grid (a
     sensitive one's value is never read). Switching reads nothing again; each step keeps its view, chips and task for Back.
 
-  No grid scrolls inside another scroll: the page itself never scrolls, and each grid (and the message, and a long task list)
-  scrolls on its own.
+  The run history and the task timeline take the height they need and the messages (or details) fill the rest, so at a
+  usual window size only the grid and the message scroll. In a short document the page scrolls as one, keeping the messages
+  at least 360 px tall, rather than the summary scrolling on its own. The package page never scrolls: its grid fills the rest.
 
 ### Run history
 
