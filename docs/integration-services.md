@@ -53,8 +53,10 @@ under it). Succeeded runs are in the accent colour, failed and unexpectedly ende
 never-started runs grey, and a running run hatched to the server's clock; a run of a few seconds still shows as a short bar.
 A dashed line is the median of the succeeded (and completed) runs (between two middle runs, their mean; on a run page the
 header's usual duration), and a shaded band their middle half (25th to 75th percentile), so a slow run stands out without reading
-numbers; a dot above a bar marks a run with warnings (past 120 runs, where bars lose their gaps, the dots are left out). The legend names each colour and mark. On a run page this run is
-outlined and measured against the others (it is left out of the median).
+numbers; a dot above a bar marks a run with warnings (past 120 runs, where bars lose their gaps, the dots are left out).
+The legend names each colour and mark. On a run page this run is outlined and labelled This run, so even a run of seconds
+against a median of minutes is easy to find (when the bars reach the right end, the median's label moves to the left, clear of it), and measured against the
+others (it is left out of the median).
 
 Hovering or focusing a bar shows its card: ID, status, start, duration against the median, errors, warnings (every operation
 message, as the package's runs count them, so a run that failed before its package logged can show an error the run's own

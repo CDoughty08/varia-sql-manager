@@ -16,6 +16,8 @@ const trendWarning = 0.1
 const outcomeWords = { succeeded: 'Succeeded', failed: 'Failed', canceled: 'Canceled or not started', running: 'Running' } as const
 /** A value axis label; the middle of a 15 s scale keeps its half ("7.5 s"), which the short format would round. */
 const axisDuration = (seconds: number) => seconds === 0 ? '0' : seconds < 60 && !Number.isInteger(seconds) ? `${seconds.toFixed(1)} s` : formatSpanShort(seconds * 1000)
+/** How near the plot's right end (px) the bars must reach before this run's label would meet the median's. */
+const crowdedEnd = 140
 /** Past this many bars they lose their gaps, rounded tops and warning dots, which would no longer fit. */
 const denseBars = 120
 const day = (iso?: string) => iso ? ssisTime(iso).slice(0, 10) : ''
@@ -81,7 +83,11 @@ const Bar = memo(function Bar({ bar, stop, selected, describedBy, onOpen, onShow
   return <button type="button" className="ssis-history-bar" data-outcome={bar.outcome} data-run={bar.id} tabIndex={stop ? 0 : -1}
     aria-label={bar.label} aria-current={bar.current ? 'true' : undefined} aria-disabled={bar.current ? 'true' : undefined} aria-describedby={describedBy} data-selected={selected ? '' : undefined}
     data-warnings={bar.warnings ? '' : undefined} style={{ height: `max(3px, ${(bar.height * 100).toFixed(2)}%)` }}
-    onMouseEnter={event => onShow(bar.id, event.currentTarget)} onFocus={event => { onShow(bar.id, event.currentTarget); onFocusRun(bar.id) }} onClick={() => { if (!bar.current) onOpen(bar.id) }} />
+    onMouseEnter={event => onShow(bar.id, event.currentTarget)} onFocus={event => { onShow(bar.id, event.currentTarget); onFocusRun(bar.id) }} onClick={() => { if (!bar.current) onOpen(bar.id) }}>
+    {/* Named in words as well as outlined: a fast failure against a median of minutes is a sliver. Over the bar, or beside its
+        top when it reaches the top of the plot. */}
+    {bar.current && <span className="ssis-history-this" data-beside={bar.height > 0.8 ? '' : undefined} aria-hidden="true">This run</span>}
+  </button>
 })
 
 /** The chart: the value axis, the bars over the band and the median, and the start days under them. */
@@ -112,11 +118,19 @@ export function RunHistoryChart({ history, height, label, selected, onOpen }: {
     page.addEventListener('scroll', close, { passive: true })
     return () => page.removeEventListener('scroll', close)
   }, [carded])
+  // Whether the bars reach the plot's right end, under the median's label: then, with this run (the newest, at the right)
+  // labelled, the median's label moves to the left. A few runs leave the right end empty, so it stays there.
+  const [crowded, setCrowded] = useState(false)
+  const measure = useCallback(() => {
+    const element = plot.current, last = element?.querySelector<HTMLElement>('.ssis-history-bar:last-of-type')
+    setCrowded(!!element && !!last && last.offsetLeft + last.offsetWidth > element.clientWidth - crowdedEnd)
+  }, [])
+  useLayoutEffect(measure, [bars, measure])
   useEffect(() => {
     const element = plot.current
     if (!element) return
     let width = element.clientWidth
-    const observer = new ResizeObserver(() => { if (element.clientWidth !== width) { width = element.clientWidth; setShown(undefined) } })
+    const observer = new ResizeObserver(() => { if (element.clientWidth !== width) { width = element.clientWidth; setShown(undefined); measure() } })
     observer.observe(element)
     return () => observer.disconnect()
   }, [drawn])
@@ -145,7 +159,7 @@ export function RunHistoryChart({ history, height, label, selected, onOpen }: {
       <b className="ssis-history-grid" aria-hidden="true" style={{ bottom: '50%' }} />
       <b className="ssis-history-grid" aria-hidden="true" style={{ bottom: '100%' }} />
       {band && <b className="ssis-history-band" aria-hidden="true" style={{ bottom: at(band[0]), height: at(band[1] - band[0]) }} />}
-      {median !== undefined && <b className="ssis-history-median" aria-hidden="true" style={{ bottom: at(median) }}><span>median {durationText(median)}</span></b>}
+      {median !== undefined && <b className="ssis-history-median" aria-hidden="true" data-start={current >= 0 && crowded ? '' : undefined} style={{ bottom: at(median) }}><span>median {durationText(median)}</span></b>}
       {bars.map((bar, index) => <Bar key={bar.id} bar={bar} stop={index === stop} selected={bar.id === selected} describedBy={card?.id === bar.id ? cardId : undefined} onOpen={open} onShow={show} onFocusRun={setFocus} />)}
       {card && <RunCard key={card.id} bar={card} at={shown!} id={cardId} />}
     </div>

@@ -300,6 +300,16 @@ try {
   const runBars = runHistory.getByRole('group', { name: 'This run against the last 2 runs of Daily.dtsx', exact: true }).getByRole('button')
   await expect(runBars).toHaveCount(2)
   await expect(runBars.nth(1)).toHaveAttribute('aria-current', 'true')
+  // This run is named in words over its bar, inside the plot, and the bar's accessible name stays its run's description.
+  const thisRun = runBars.nth(1).getByText('This run', { exact: true })
+  await expect(thisRun).toBeVisible()
+  await expect(runBars.nth(1)).toHaveAccessibleName(/^Execution 103 \(this run\): Failed/)
+  const [labelBox, barBox, plotBox] = await Promise.all([thisRun.boundingBox(), runBars.nth(1).boundingBox(), runHistory.getByRole('group', { name: /runs of Daily\.dtsx$/ }).boundingBox()])
+  expect(labelBox.y + labelBox.height).toBeLessThanOrEqual(barBox.y + 1)
+  expect(labelBox.x + labelBox.width).toBeLessThanOrEqual(plotBox.x + plotBox.width + 1)
+  // Two runs leave the plot's right end empty: the median's label stays there, clear of the bars.
+  const medianLabel = runHistory.getByText(/^median /)
+  expect((await medianLabel.boundingBox()).x).toBeGreaterThan(barBox.x + barBox.width)
   await runBars.nth(0).hover()
   await expect(runHistory.getByRole('tooltip')).toContainText('Execution 102')
   await expect(runHistory).toContainText('Failed after 00:00:06, +100% against the median 00:00:03')

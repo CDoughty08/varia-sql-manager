@@ -4505,6 +4505,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-history-bar[aria-current="true"] { opacity: 1; outline: 1px solid var(--varia-foreground); outline-offset: 1px; cursor: default; }
 /* Focus wins over the outlines that mark this run and the grid's run, which would otherwise hide where the keyboard is. */
 .ssis-history-bar:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
+/* This run's label, over its bar (clear of the warning dot), ending at the bar's right edge so the newest bar keeps it inside
+   the plot; beside the bar's top when the bar is nearly full height. With this run at the right, the median's label moves
+   to the left so the two never meet. */
+.ssis-history-this { position: absolute; right: 0; bottom: calc(100% + 8px); padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; white-space: nowrap; pointer-events: none; }
+.ssis-history-this[data-beside] { top: 0; right: calc(100% + 4px); bottom: auto; }
+.ssis-history-median[data-start] > span { right: auto; left: 0; }
 .ssis-timeline { display: grid; grid-template-columns: minmax(140px, max-content) minmax(160px, 1fr) max-content max-content; column-gap: var(--varia-space-3); row-gap: 1px; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-timeline-head, .ssis-timeline-row { display: contents; }
 .ssis-timeline-head > span { color: var(--varia-descriptionForeground); padding-bottom: var(--varia-space-1); }
@@ -4530,6 +4536,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .ssis-history-bar[aria-current="true"] { outline-color: CanvasText; }
   .ssis-history-bar[data-selected] { outline: 1px dashed CanvasText; }
   .ssis-history-bar:focus-visible { outline: 2px solid Highlight; }
+  .ssis-history-this { forced-color-adjust: none; background: Canvas; color: CanvasText; }
   .ssis-history-band { background: none; opacity: 1; border-top: 1px dotted CanvasText; border-bottom: 1px dotted CanvasText; }
   .ssis-history-legend { forced-color-adjust: none; color: CanvasText; }
   .ssis-history-legend i, .ssis-history-legend .ssis-history-key-warnings { background: Highlight; opacity: 1; }
