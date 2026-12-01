@@ -163,10 +163,18 @@ internal sealed partial class ObjectSearchService : IDisposable
         coordinator = new IndexBuildCoordinator(budget, Limits, () => Store.QueuedWriteBytes, () => resources.ForcedBytes, admission: admission);
         coordinator.FlushPendingPass2 = FlushPendingPass2Async;
         Store.Opened = SaveHeld;
+        Store.Cleared = OnStoreCleared;
+        Store.DiskCopyGone = OnDiskCopyGone;
+        Store.UnitMarked = OnUnitMarked;
+        Store.RefusedOrPushed = EnsureReofferTimer;
         Store.Budget = budget;
         Store.WriteQueueChanged = coordinator.NotifyWriteQueueChanged;
         resources.Dropped = Store.ReleasedResource;
     }
+
+    private readonly object reofferTimerGate = new();
+    private Timer? reofferTimer;
+    private int disposedService;
 
     private State GetOrAddState(string connectionId) =>
         states.GetOrAdd(connectionId, id => new State(id, pool, resources, ledger, namesCap) { Connection = id });
@@ -182,15 +190,174 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// <summary>Wait timeout for up-front lookup-array reservations before falling back to non-blocking TryTake / scan.
     /// Defaults to immediate (0) while no tier evictor is active in T-3a-1, or 300 ms once eviction is wired.</summary>
     internal TimeSpan? LookupReserveTimeout { get; set; }
+    /// <summary>Raised (outside every gate) for every connection with an index after a Clear, key reset, mode change, or turning
+    /// saving off finishes (D6): wired to <c>explorer.index.changed</c> (<c>invalidated</c>).</summary>
+    internal Action<string>? IndexInvalidated { get; set; }
+    /// <summary>Raised (outside every gate) when a BigQuery DDL mark notice lands on a dataset held by a connection:
+    /// <c>(connectionId, project, dataset, mark)</c>. T-3b wires this to drop pending details fetched at or below <c>mark</c>.</summary>
+    internal Action<string, string, string, long>? CopyMarked { get; set; }
+    /// <summary>Raised (outside every gate) when a held copy's disk copy becomes gone (pushed out by the sweep, damaged block or
+    /// damaged file): <c>(connectionId, unit, cause)</c>.</summary>
+    internal Action<string, DatabaseIndex, IndexLeftOutCause>? CopyDiskGone { get; set; }
 
-    /// <summary>Queues a save of what every connection's index holds: the store has just started saving (main configures it a
-    /// moment after a backend starts, and a connection restored at startup may have built by then), or saves under another
-    /// key. A BigQuery dataset DDL has marked stale since its read is left for the build that reads it again.</summary>
+    /// <summary>Whether the current thread holds <paramref name="connectionId"/>'s <c>State.Gate</c> (checks assert notices never run under a gate).</summary>
+    internal bool HoldsStateGate(string connectionId) =>
+        states.TryGetValue(connectionId, out var state) && Monitor.IsEntered(state.Gate);
+
+    /// <summary>Queues a save of every fully hot unit held by each connection's index (Listing outside "fully hot"; slimmed/stub
+    /// copies and marked/stale datasets are skipped): called when the store starts saving or replaces a damaged file, and after
+    /// Clear/key reset/mode change when saving is on. With saving off nothing is announced.</summary>
     private void SaveHeld()
     {
+        if (!Store.Saves) return;
         foreach (var state in states.Values)
             lock (state.Gate)
-                state.Index.Announce(read => read.Dataset is not { } dataset || !state.Stale.ContainsKey((read.Database, dataset)) && !state.StaleProjects.ContainsKey(read.Database));
+                state.Index.Announce(read => read.FullyHot && !Store.IsCopyMarked(read)
+                    && (read.Dataset is not { } dataset || !state.Stale.ContainsKey((read.Database, dataset)) && !state.StaleProjects.ContainsKey(read.Database)));
+    }
+
+    /// <summary>Clear, key reset, mode change, or saving turned off (D6): after the store has ended its epoch and replaced (or
+    /// deleted) its file, drops from memory every unit that had a cold part or was past the names cap, announces remaining fully
+    /// hot units once when saving is on, and raises <see cref="IndexInvalidated"/> for every connection that had an index.</summary>
+    private void OnStoreCleared()
+    {
+        var invalidated = new List<string>();
+        var droppedAny = false;
+        foreach (var (connectionId, state) in states)
+        {
+            var hadIndex = false;
+            lock (state.Gate)
+            {
+                if (!state.Index.Disposed)
+                {
+                    hadIndex = state.Built || state.Building || state.Index.Held.Count > 0 || state.Index.Resource is not null;
+                    var dropped = state.Index.DropCold();
+                    if (dropped.Count > 0)
+                    {
+                        droppedAny = true;
+                        var touchedSaved = false;
+                        foreach (var key in dropped)
+                            if (state.Saved.Remove(key, out var entry))
+                            {
+                                state.SavedOrder.Remove((entry.Ticks, key));
+                                touchedSaved = true;
+                            }
+                        if (touchedSaved) SavedAtLocked(state);
+                    }
+                }
+            }
+            if (hadIndex) invalidated.Add(connectionId);
+        }
+        if (droppedAny) Changed();
+        if (Store.Saves) SaveHeld();
+        foreach (var connectionId in invalidated) IndexInvalidated?.Invoke(connectionId);
+    }
+
+    /// <summary>Off-gate notice from <see cref="IndexStore"/>: every held copy matching <paramref name="notice"/>'s scope and unit
+    /// (at or below <see cref="IndexDiskGoneNotice.MaxGeneration"/>) is marked <see cref="IndexDiskCopy.Gone"/> with its cause.</summary>
+    private void OnDiskCopyGone(IndexDiskGoneNotice notice)
+    {
+        List<(string ConnectionId, DatabaseIndex Unit)>? told = null;
+        var key = notice.Kind == IndexUnitKind.Dataset && notice.Dataset is not null ? notice.Database + "\u0001" + notice.Dataset : notice.Database;
+        foreach (var (connectionId, state) in states)
+        {
+            if (state.Index.Sink?.Scope is not { } scope || scope.SeedHex != notice.Scope.SeedHex) continue;
+            var unit = notice.Kind switch
+            {
+                IndexUnitKind.Server => state.Index.Server,
+                IndexUnitKind.Agent => state.Index.Agent,
+                _ => state.Index.Get(key)
+            };
+            if (unit is null || unit.DiskCopy != IndexDiskCopy.Stored) continue;
+            if (notice.MaxGeneration >= 0 && unit.Generation > notice.MaxGeneration) continue;
+            unit.MarkDiskGone(notice.Cause);
+            if (!unit.FullyHot) unit.Stub.Raise(notice.Cause);
+            (told ??= []).Add((connectionId, unit));
+        }
+        if (told is null || CopyDiskGone is not { } hook) return;
+        foreach (var (connectionId, unit) in told) hook(connectionId, unit, notice.Cause);
+    }
+
+    /// <summary>Off-gate notice from <see cref="IndexStore"/>: delivered after both the caller's <c>State.Gate</c> and the store's
+    /// gate are released when a BigQuery DDL mark lands. Marks every held copy of the dataset (or project) on every connection of
+    /// the scope so it is never re-offered or saved again without a new read, marks its disk copy gone (its row is now a hint row),
+    /// records it stale for the connection's next check, and invokes <see cref="CopyMarked"/> outside every gate.</summary>
+    private void OnUnitMarked(IndexMarkNotice notice)
+    {
+        List<(string ConnectionId, string Project, string Dataset, long Mark)>? told = null;
+        var key = notice.Dataset is not null ? notice.Project + "\u0001" + notice.Dataset : null;
+        foreach (var (connectionId, state) in states)
+        {
+            if (state.Index.Sink?.Scope is not { } scope || scope.SeedHex != notice.Scope.SeedHex) continue;
+            lock (state.Gate)
+            {
+                if (state.Index.Disposed) continue;
+                IEnumerable<DatabaseIndex> matches = key is not null
+                    ? (state.Index.Get(key) is { } single ? [single] : [])
+                    : state.Index.Databases.Where(r => r.Dataset is not null && r.Database == notice.Project);
+                foreach (var read in matches)
+                {
+                    if (read.Dataset is not { } dataset) continue;
+                    // A read begun strictly after the mark is already newer than the DDL.
+                    if (read.StaleSeen != long.MaxValue && read.StaleSeen > notice.Mark) continue;
+                    Store.MarkCopyMarked(read);
+                    read.SaveWhenHeld = false;
+                    read.MarkDiskGone(IndexLeftOutCause.None);
+                    if (!state.Stale.ContainsKey((read.Database, dataset)))
+                        state.Stale[(read.Database, dataset)] = ++state.StaleMarks;
+                    (told ??= []).Add((connectionId, read.Database, dataset, notice.Mark));
+                }
+            }
+        }
+        if (told is null || CopyMarked is not { } hook) return;
+        foreach (var (connectionId, project, dataset, mark) in told) hook(connectionId, project, dataset, mark);
+    }
+
+    private void EnsureReofferTimer()
+    {
+        if (Volatile.Read(ref disposedService) != 0) return;
+        lock (reofferTimerGate)
+        {
+            if (reofferTimer is not null || Volatile.Read(ref disposedService) != 0) return;
+            var every = Store.ReofferEvery;
+            if (every <= TimeSpan.Zero) every = TimeSpan.FromMinutes(10);
+            reofferTimer = new Timer(_ => _ = Task.Run(() => ReofferRefused()), null, every, every);
+        }
+    }
+
+    /// <summary>Scans held fully hot copies whose disk copy is gone and offers eligible units back to the store via
+    /// <see cref="IndexStore.TryReoffer"/> (at most once every 10 minutes per unit, once page-aware admission predicts room
+    /// without pushing out any held unit). Runs outside every gate; returns how many units were re-offered.</summary>
+    internal int ReofferRefused()
+    {
+        if (Volatile.Read(ref disposedService) != 0 || !Store.Saves) return 0;
+        var groups = new Dictionary<(string ScopeHex, IndexUnitKind Kind, string Database, string? Dataset), (IndexStoreScope Scope, List<DatabaseIndex> Copies)>();
+        void Collect(IndexStoreScope scope, IndexUnitKind kind, DatabaseIndex? read)
+        {
+            if (read is null || read.DiskCopy != IndexDiskCopy.Gone || !read.FullyHot || read.PendingPass2 || read.HydratedOnly || read.FailedPart) return;
+            var groupKey = (scope.SeedHex, kind, read.Database, read.Dataset);
+            if (!groups.TryGetValue(groupKey, out var entry)) groups[groupKey] = entry = (scope, new List<DatabaseIndex>(1));
+            entry.Copies.Add(read);
+        }
+        foreach (var state in states.Values)
+        {
+            if (state.Index.Disposed || state.Index.Sink?.Scope is not { } scope) continue;
+            foreach (var read in state.Index.Databases)
+                Collect(scope, read.Dataset is not null ? IndexUnitKind.Dataset : IndexUnitKind.Database, read);
+            Collect(scope, IndexUnitKind.Server, state.Index.Server);
+            Collect(scope, IndexUnitKind.Agent, state.Index.Agent);
+        }
+        var offered = 0;
+        var extraInFlight = 0L;
+        foreach (var ((_, kind, database, dataset), (scope, copies)) in groups)
+        {
+            if (Store.TryReoffer(scope, kind, database, dataset, copies, extraInFlight, out var reserved))
+            {
+                offered++;
+                extraInFlight += reserved;
+            }
+        }
+        return offered;
     }
 
     /// <summary>The saved index: every connection's reads are queued here as they are held (<see cref="ConnectionIndex.Sink"/>).</summary>
@@ -724,6 +891,10 @@ internal sealed partial class ObjectSearchService : IDisposable
 
     public void Dispose()
     {
+        Volatile.Write(ref disposedService, 1);
+        Timer? timer;
+        lock (reofferTimerGate) { timer = reofferTimer; reofferTimer = null; }
+        timer?.Dispose();
         running.ForgetAll();
         foreach (var state in states.Values)
         {

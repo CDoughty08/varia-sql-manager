@@ -2584,8 +2584,8 @@ internal static class IndexStoreChecks
                 "a database dropped as gone while its save is queued or being written leaves no unit");
             world.Connection.Dispose();
         }
-        // A disconnect during a save gives the memory back at once: the read being written is written whole (it loads back), and
-        // the one queued is withdrawn.
+        // A disconnect during a save withdraws the queued save and gives its memory back at once; the read being written keeps
+        // its leased texts until its write finishes whole (it loads back), then drains to zero.
         {
             using var folder = new Folder();
             using var store = await Open(folder);
@@ -2597,14 +2597,16 @@ internal static class IndexStoreChecks
             held.WaitEntered();
             var queued = Numbered(store, await IndexFileChecks.Database(world, name: "Queued", extraTables: 1));
             world.Connection.Put(queued);
+            var beforeDispose = world.Budget.Used;
             world.Connection.Dispose();
-            var freed = world.Budget.Used;
+            var whileWriting = world.Budget.Used;
             held.Release();
             await store.Idle();
+            var afterWrite = world.Budget.Used;
             var again = new World();
             var loaded = store.List(Scope()).ToDictionary(unit => unit.Database, unit => store.Load(unit, again.Connection, again.Limits, again.Pool));
-            check(freed == 0 && store.Counts is { Saved: 1, Failed: 0 } && loaded.Count == 1 && loaded["Writing"].Value is { } one && IndexFileChecks.Dump(one) == writingDump && !loaded.ContainsKey("Queued"),
-                "a disconnect during a save gives the index's memory back at once, finishes the write in progress whole, and withdraws the save still queued");
+            check(whileWriting < beforeDispose && afterWrite == 0 && store.Counts is { Saved: 1, Failed: 0 } && loaded.Count == 1 && loaded["Writing"].Value is { } one && IndexFileChecks.Dump(one) == writingDump && !loaded.ContainsKey("Queued"),
+                "a disconnect during a save withdraws the queued save, finishes the leased write in progress whole, and drains to zero once the write ends");
             foreach (var load in loaded.Values) if (load.Value is { } value) again.Connection.Abandon(value);
         }
         // K5: the shared set's save, queued when its last connection releases it, is withdrawn.
@@ -2617,11 +2619,13 @@ internal static class IndexStoreChecks
             world.Connection.Put(Numbered(store, await IndexFileChecks.Database(world, name: "Writing")));
             held.WaitEntered();
             world.Connection.PutResource(await world.Catalog.AcquireAsync(IndexFileChecks.ResourceKey, _ => IndexFileChecks.ResourceObjects(world)));
+            var beforeDispose = world.Budget.Used;
             world.Connection.Dispose();
-            var freed = world.Budget.Used;
+            var whileWriting = world.Budget.Used;
             held.Release();
             await store.Idle();
-            check(freed == 0 && store.Counts is { Saved: 1, Failed: 0 } && folder.Units == 1 && store.LoadResource(IndexFileChecks.ResourceKey, long.MaxValue).Value is null,
+            var afterWrite = world.Budget.Used;
+            check(whileWriting < beforeDispose && afterWrite == 0 && store.Counts is { Saved: 1, Failed: 0 } && folder.Units == 1 && store.LoadResource(IndexFileChecks.ResourceKey, long.MaxValue).Value is null,
                 "a shared set released by its last connection while its save is queued has that save withdrawn: nothing of it is written");
             using var search = new ObjectSearchService(new BigQueryIndexChecks.UnusedHost());
             check(search.Resources.Dropped == (Action<ResourceSet>)search.Store.ReleasedResource, "the service's catalog tells its store of each set it drops");

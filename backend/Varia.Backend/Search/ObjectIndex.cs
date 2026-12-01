@@ -1309,20 +1309,55 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         if (drop is not null) resources?.Release(drop);
     }
 
-    /// <summary>Tells the sink again of everything held (the store has just started saving: <see cref="IndexStore.Opened"/>),
-    /// but for the reads <paramref name="current"/> refuses (a BigQuery dataset DDL has marked stale since it was read).</summary>
+    /// <summary>Tells the sink again of every fully hot unit held (the store has just started saving: <see cref="IndexStore.Opened"/>,
+    /// or after a Clear/key reset/mode change), skipping slimmed/stub copies and reads <paramref name="current"/> refuses
+    /// (a BigQuery dataset DDL has marked stale since it was read). Listing is outside "fully hot".</summary>
     public void Announce(Func<DatabaseIndex, bool> current)
     {
         lock (gate)
         {
             if (Disposed || sink is not { } active) return;
-            // Announced, not held: a read the store loaded is saved too, since its file may be the one just replaced.
+            // Announced, not held: a fully hot read the store loaded is saved too, since its file may be the one just replaced.
             foreach (var value in databases.Values)
-                if (current(value)) active.Announced(value);
-            if (server is not null) active.Announced(IndexUnitKind.Server, server);
-            if (agent is not null) active.Announced(IndexUnitKind.Agent, agent);
+                if (value.FullyHot && current(value)) active.Announced(value);
+            if (server is not null && server.FullyHot && current(server)) active.Announced(IndexUnitKind.Server, server);
+            if (agent is not null && agent.FullyHot && current(agent)) active.Announced(IndexUnitKind.Agent, agent);
             if (resource is not null) active.HeldResource(resource);
         }
+    }
+
+    /// <summary>Drops from memory every held unit that has a cold part or was evicted past the names cap (not <see cref="DatabaseIndex.FullyHot"/>):
+    /// called on Clear, key reset, mode change and saving off (D6). Fully hot units stay. Does not delete anything from the store.</summary>
+    internal List<string> DropCold()
+    {
+        var dropped = new List<string>();
+        lock (gate)
+        {
+            if (Disposed) return dropped;
+            foreach (var (key, value) in databases.Where(pair => !pair.Value.FullyHot).ToList())
+                if (databases.Remove(key, out var old))
+                {
+                    sink?.Unhold(old);
+                    Drop(old, old.Bytes, wasHeld: true);
+                    dropped.Add(key);
+                }
+            if (server is not null && !server.FullyHot)
+            {
+                sink?.Unhold(IndexUnitKind.Server, server);
+                Drop(server, server.Bytes, wasHeld: true);
+                dropped.Add(server.Key);
+                server = null;
+            }
+            if (agent is not null && !agent.FullyHot)
+            {
+                sink?.Unhold(IndexUnitKind.Agent, agent);
+                Drop(agent, agent.Bytes, wasHeld: true);
+                dropped.Add(agent.Key);
+                agent = null;
+            }
+            if (dropped.Count > 0) namesCap?.Recalculate();
+        }
+        return dropped;
     }
 
     /// <summary>Releases a freshly built read that was never placed in the index (e.g. superseded build), returning only the net bytes it took.</summary>

@@ -226,6 +226,12 @@ if (args is [IndexK19Checks.Argument])
     Console.WriteLine("Passed " + passed + " index K19 checks.");
     return;
 }
+if (args is [IndexStoreCopiesChecks.Argument])
+{
+    await IndexStoreCopiesChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index store copies checks.");
+    return;
+}
 if (args is [IndexAccountingAdmissionChecks.Argument])
 {
     await IndexAccountingAdmissionChecks.RunAsync(Check);
@@ -700,6 +706,7 @@ if (liveGroup is null)
         ("IndexChanged", () => IndexChangedChecks.RunAsync(Check)),
         ("IndexStubLookup", () => IndexStubLookupChecks.RunAsync(Check)),
         ("IndexK19", () => IndexK19Checks.RunAsync(Check)),
+        ("IndexStoreCopies", () => IndexStoreCopiesChecks.RunAsync(Check)),
         ("IndexDb", () => IndexDbChecks.RunAsync(Check)),
         ("BigQueryReload", () => BigQueryReloadChecks.RunAsync(Check)),
         ("Freshness", () => FreshnessChecks.RunAsync(Check)),
