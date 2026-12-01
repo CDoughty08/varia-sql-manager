@@ -144,6 +144,7 @@ internal static class SearchReloadLiveChecks
             await Session();
 
             // Saved with its definitions left out for memory: an unchanged fingerprint does not keep it so once there is room.
+            service.Search.Forget(connectionId);
             await service.Search.Store.ClearAsync();
             await service.Search.Store.Idle();
             var reserve = service.Search.Limits.NamesReserveBytes;

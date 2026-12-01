@@ -3668,6 +3668,11 @@ internal static class IndexStoreFolder
         .Select(name => (Name: name, Number: int.TryParse(name[6..^3], System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : -1))
         .Where(file => file.Number >= 0).OrderBy(file => file.Number).Select(file => file.Name).LastOrDefault();
 
+    /// <summary>Sorted <c>index-&lt;n&gt;.db</c> file numbers currently present in <paramref name="folder"/>.</summary>
+    public static int[] DatabaseNumbers(string folder) => !Directory.Exists(folder) ? [] : [.. Directory.GetFiles(folder, "index-*.db").Select(Path.GetFileName).OfType<string>()
+        .Select(name => int.TryParse(name[6..^3], System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : -1)
+        .Where(number => number >= 0).Order()];
+
     private static T? Query<T>(string folder, Func<SqliteConnection, T> read)
     {
         if (Highest(folder) is not { } name) return default;

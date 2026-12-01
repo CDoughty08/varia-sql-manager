@@ -710,17 +710,34 @@ internal static class IndexCacheCoreChecks
             var capWithOne = search.NamesCap.CurrentCap;
             check(capEmpty - capWithOne == IndexStub.Bytes || capEmpty == limits.MemoryBytes / 2,
                 $"T-3a-2 R1 #67.9: NamesCap tracker subtracts ledger stub bytes (empty={capEmpty}, one={capWithOne})");
-            // While leased, EvictBytes skips the hydrated-only dataset.
+            // While leased, EvictBytes skips the hydrated-only dataset; keep the lease held while parking the waiting
+            // admission head so its own initial eviction pass skips hyd and parks before we call EvictBytes(64).
+            var fill = search.Budget.Free - 64;
+            Task<IndexReservation?> waiterTask;
+            var prevEvict = search.AdmissionQueue.Evict;
+            var headParked = new ManualResetEventSlim(false);
             using (var hydLease = hyd.Lease())
             {
                 var freedWhileLeased = search.EvictBytes(1024 * 1024);
                 check(freedWhileLeased == 0 && ReferenceEquals(bqConn.Get(hyd.Key), hyd),
                     "T-3a-2 R1 #67.2: EvictHydrated skips leased hydrated-only dataset");
+                search.Budget.Force(fill);
+                search.AdmissionQueue.Evict = (need, keepFree, prio, tok) =>
+                {
+                    var freed = prevEvict!(need, keepFree, prio, tok);
+                    headParked.Set();
+                    return freed;
+                };
+                try
+                {
+                    waiterTask = search.AdmissionQueue.ReserveAsync(1024 * 1024, 0, IndexAdmissionPriority.Interactive, TimeSpan.FromSeconds(5), CancellationToken.None);
+                    check(headParked.Wait(TimeSpan.FromSeconds(5)), "T-3a-2 R1 #67.7: admission head ran its initial eviction pass while hyd was leased");
+                }
+                finally
+                {
+                    search.AdmissionQueue.Evict = prevEvict;
+                }
             }
-            // Park a waiting admission head so budget.Used does NOT decrement when hyd is dropped.
-            var fill = search.Budget.Free - 64;
-            search.Budget.Force(fill);
-            var waiterTask = search.AdmissionQueue.ReserveAsync(1024 * 1024, 0, IndexAdmissionPriority.Interactive, TimeSpan.FromSeconds(5), CancellationToken.None);
             var freedExact = search.EvictBytes(64);
             check(freedExact > 100 && bqConn.Get(hyd.Key) is null,
                 $"T-3a-2 R1 #67.7: EvictHydrated returns exact freed bytes even while admission head absorbs release (freed={freedExact})");
