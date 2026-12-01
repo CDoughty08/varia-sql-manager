@@ -129,16 +129,18 @@ internal sealed partial class ObjectSearchService
                     if (appliedPriority == desired) return;
                     syncingPriority = true;
                 }
+                var applied = false;
                 try
                 {
                     if (desired == IndexAdmissionPriority.Interactive) target.PromoteToInteractive();
                     else target.DemoteToBackground();
+                    applied = true;
                 }
                 finally
                 {
                     lock (Gate)
                     {
-                        if (ReferenceEquals(ticket, target)) appliedPriority = desired;
+                        if (applied && ReferenceEquals(ticket, target)) appliedPriority = desired;
                         syncingPriority = false;
                     }
                 }

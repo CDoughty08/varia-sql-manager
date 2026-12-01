@@ -42,7 +42,7 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
     {
         public readonly SemaphoreSlim Serial = new(1, 1);
         public readonly HashSet<BackgroundRequest> Background = [];
-        public readonly Dictionary<CancellationTokenSource, ILanguageServiceProvider> PrepassTokens = [];
+        public readonly Dictionary<CancellationTokenSource, PrepassEntry> PrepassTokens = [];
         public readonly Dictionary<string, int> PrepassConnections = new(StringComparer.Ordinal);
         public readonly HashSet<ILanguageServiceProvider> TouchedProviders = [];
         public int Prepass;
@@ -63,6 +63,11 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
     {
         public readonly CancellationTokenSource Cancellation = cancellation;
         public bool Preempted;
+    }
+    private sealed class PrepassEntry(ILanguageServiceProvider provider)
+    {
+        public readonly ILanguageServiceProvider Provider = provider;
+        public bool Superseded;
     }
 
     internal LanguageStatus Status() => new([.. providers.Values.Select(provider => provider.Status())]);
@@ -111,6 +116,7 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
         Binding binding;
         Binding? bound = null;
         Binding? prepassRegistered = null;
+        PrepassEntry? prepassEntry = null;
         string? prepassConnectionId = null;
         IDisposable? prepassState = null;
         Binding? admitted = null;
@@ -169,7 +175,8 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                             if (request.Version < binding.Version || request.Version == binding.Version && binding.TextFingerprint is not null && fingerprint != binding.TextFingerprint)
                                 throw new RequestException("STALE", "The SQL language request refers to an older document version.");
                             binding.Prepass++;
-                            binding.PrepassTokens[deadline] = provider;
+                            prepassEntry = new(provider);
+                            binding.PrepassTokens[deadline] = prepassEntry;
                             binding.TouchedProviders.Add(provider);
                             if (request.Context.ConnectionId is { } connId)
                             {
@@ -261,8 +268,8 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                         (toClose ??= []).Add(touched);
                 if (toClose is not null)
                 {
-                    foreach (var (prepassToken, prepassProvider) in binding.PrepassTokens.ToArray())
-                        if (toClose.Contains(prepassProvider)) prepassToken.Cancel();
+                    foreach (var (prepassToken, entry) in binding.PrepassTokens.ToArray())
+                        if (toClose.Contains(entry.Provider)) { entry.Superseded = true; prepassToken.Cancel(); }
                 }
             }
             if (toClose is not null)
@@ -300,6 +307,7 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                 var target = admitted ?? prepassRegistered ?? bound;
                 busy = suspensions != 0;
                 stale = !busy && (analysis?.Preempted == true
+                    || prepassEntry?.Superseded == true
                     || target?.Closing == true
                     || target is not null && target.Epoch != epoch
                     || target is not null && resetCount != resetBefore);
