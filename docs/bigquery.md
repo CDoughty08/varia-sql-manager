@@ -777,7 +777,8 @@ Sections appear in canonical order, omitting tabs that do not apply to the objec
   queries. A read that keeps no rows (a refused `bigquery.tables.getData`, row access policies, a timeout) shows its error
   with Retry instead of an empty grid, and, since `tables.get` needs only `bigquery.tables.get`, **Show Columns** opens the
   full schema on the Columns tab; a read that stopped after keeping rows shows them under a notice saying why it stopped.
-  When the object's metadata cannot be read at all, every tab, Definition included, shows that refusal at once.
+  When the object's metadata cannot be read at all, the inspector's banner shows that refusal at once with Retry, and
+  Definition says only that the definition cannot be shown (its source chip reads **Metadata unavailable**).
 
 Alongside the formatted `groups` and Search Objects' flattened `columns` (`columnsCut`, up to 1,000 path rows),
 `bigquery.properties` returns bounded structured fields from the single free metadata call (`src/shared/bigquery/objects.ts`,

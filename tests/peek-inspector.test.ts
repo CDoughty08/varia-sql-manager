@@ -831,8 +831,13 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       for (const kind of ['bqView', 'bqTable'] as const) {
         await act(async () => { peek.peek(tableNode('secret', kind), 'keyboard'); peek.selectTab('definition'); await Promise.resolve(); await Promise.resolve() })
         expect(peek.getSnapshot().open).toMatchObject({ tab: 'definition', bigQuery: { loading: false, error: refused } })
-        expect(card().textContent).toContain(refused)
         expect(card().textContent).not.toContain('Loading object metadata')
+        // Said once, in the banner with Retry; the pane says what it means for the definition, and its chip names no billed query.
+        expect(card().textContent!.split(refused)).toHaveLength(2)
+        expect(card().querySelector('[data-bq-definition-unavailable]')?.textContent).toBe("The object's definition cannot be shown because its metadata could not be read.")
+        expect(card().textContent).toContain('Metadata unavailable')
+        expect(card().textContent).not.toContain('INFORMATION_SCHEMA')
+        expect(card().textContent).toContain(kind === 'bqView' ? 'GoogleSQL Definition' : 'GoogleSQL DDL')
       }
     } finally {
       peekTabs.dispose()

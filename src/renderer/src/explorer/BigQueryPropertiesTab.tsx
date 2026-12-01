@@ -242,12 +242,16 @@ function DefinitionPane({ controller, connection, live, inEditorPane, beforeOpen
   const metadataPending = !view.value && view.loading
   const metadataFailed = !view.value && !!view.error
   const isRoutine = view.kind === 'bqRoutine'
+  // Until the metadata says otherwise, a view's, materialized view's or routine's definition is expected free from it.
+  const freeKind = isRoutine || view.kind === 'bqView' || view.kind === 'bqMaterializedView'
   const sourceLabel = freeSql !== undefined
     ? (isRoutine ? 'Free · routines.get' : 'Free · tables.get')
     : metadataPending
       ? 'Loading metadata…'
-      : (isRoutine ? 'On-demand · INFORMATION_SCHEMA.ROUTINES' : 'On-demand · INFORMATION_SCHEMA.TABLES')
-  const titleLabel = freeSql !== undefined ? 'GoogleSQL Definition' : 'GoogleSQL DDL'
+      : metadataFailed
+        ? 'Metadata unavailable'
+        : (isRoutine ? 'On-demand · INFORMATION_SCHEMA.ROUTINES' : 'On-demand · INFORMATION_SCHEMA.TABLES')
+  const titleLabel = freeSql !== undefined || (!view.value && freeKind) ? 'GoogleSQL Definition' : 'GoogleSQL DDL'
   const emptyDetail = isRoutine
     ? "This routine has no stored body in routines.get. BigQuery bills INFORMATION_SCHEMA.ROUTINES to read a routine's CREATE statement (typically at the 10 MiB minimum). Varia runs a free dry-run estimate first and applies your cost prompts before running."
     : "BigQuery bills INFORMATION_SCHEMA.TABLES to read a table's CREATE statement (typically at the 10 MiB minimum). Varia runs a free dry-run estimate first and applies your cost prompts before running."
@@ -289,9 +293,9 @@ function DefinitionPane({ controller, connection, live, inEditorPane, beforeOpen
           <p className="bq-props-loading-row"><Icon name="loading" spin /><span>Loading object metadata…</span></p>
         </div>
         : metadataFailed
+          // The inspector's banner already shows the error with Retry: the pane says only what it means here.
           ? <div className="bq-props-center">
-            <InlineError message={view.error!} context={`Properties - ${view.project}.${view.dataset}.${view.name}`}
-              actions={live ? [{ label: 'Retry', run: () => controller.refresh() }] : []} />
+            <p className="bq-props-muted" data-bq-definition-unavailable="">{`The ${isRoutine ? 'routine' : 'object'}'s definition cannot be shown because its metadata could not be read.`}</p>
           </div>
           : ddl?.status === 'loading'
             ? <div className="bq-props-center" role="status">
