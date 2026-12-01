@@ -1107,6 +1107,30 @@ internal static class IndexStoreCopiesChecks
                 check(Until(() => fallAnn.DiskCopy == IndexDiskCopy.Saved, 5_000)
                     && fallAnn.Generation == 0 && search6.Store.IsSaveLost(fallOld),
                     $"store-copies R5 #90.1b: NotifySaved live save losing Accept emits Generation=0 notice for coalesced secondary copy (ann={fallAnn.DiskCopy}/g{fallAnn.Generation}, lost={search6.Store.IsSaveLost(fallOld)})");
+
+                // Round 6 (#94 #1): In-flight Announced save paused inside Saving (currentName == name, already dequeued from pending),
+                // then cancelled by a live Put on cTwo -> propagates NotifySaved = true via currentNotifySaved so BOTH end Saved!
+                gateBlock.Reset();
+                gateEntered.Reset();
+                blockerSaved = false;
+                var inFlightAnn = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "InFlightCancelAnnDb", 851);
+                inFlightAnn.Number = search6.Store.ReadNumber();
+                inFlightAnn.Sync = syncA;
+                inFlightAnn.SaveWhenHeld = false;
+                cOne.Put(inFlightAnn);
+                inFlightAnn.SaveWhenHeld = true;
+                cOne.Sink!.Announced(IndexUnitKind.Database, inFlightAnn); // enters Saving and pauses in-flight!
+                check(gateEntered.Wait(TimeSpan.FromSeconds(5)), "store-copies R6 #94.1: in-flight Announced save paused in Saving");
+                var inFlightLive = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "InFlightCancelAnnDb", 851);
+                inFlightLive.Number = search6.Store.ReadNumber();
+                inFlightLive.Sync = syncA;
+                cTwo.Put(inFlightLive); // cancels in-flight Announced and must carry NotifySaved = true!
+                gateBlock.Set();
+                await search6.Store.Idle();
+                check(Until(() => inFlightLive.DiskCopy == IndexDiskCopy.Saved && inFlightAnn.DiskCopy == IndexDiskCopy.Saved, 5_000)
+                    && inFlightAnn.Generation == inFlightLive.Generation,
+                    $"store-copies R6 #94.1: live Put cancelling in-flight Announced propagates NotifySaved (live={inFlightLive.DiskCopy}/g{inFlightLive.Generation}, ann={inFlightAnn.DiskCopy}/g{inFlightAnn.Generation})");
+
                 search6.Forget("r3-c3");
             }
             finally

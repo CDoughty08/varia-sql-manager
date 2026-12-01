@@ -302,6 +302,7 @@ internal sealed class IndexStore : IDisposable
     private bool swapping;
     private string? currentName;
     private DatabaseIndex? currentRead;
+    private bool currentNotifySaved;
     private string? dropping;
     private DropProjectWork? runningDrop;
     private Work? runningUrgent;
@@ -717,6 +718,7 @@ internal sealed class IndexStore : IDisposable
         order.Clear();
         deletions.Clear();
         queuedSaves.Clear();
+        currentNotifySaved = false;
         controls.Clear();
         savedSets.Clear();
         foreach (var slot in slots.Values)
@@ -1406,9 +1408,11 @@ internal sealed class IndexStore : IDisposable
             Interlocked.Increment(ref skipped);
             return ann.Tracker;
         }
-        // When replacing a queued save that carried Announced, Reoffer, or NotifySaved, preserve NotifySaved on the replacement
-        // so secondary copies whose announce/re-offer was displaced still receive IndexUnitSavedNotice.
-        if (earlier is SaveWork earlierSave && (earlierSave.Announced || earlierSave.Reoffer || earlierSave.NotifySaved)
+        // When replacing a queued save or cancelling an in-flight save that carried Announced, Reoffer, or NotifySaved,
+        // preserve NotifySaved on the replacement so secondary copies whose announce/re-offer was displaced or cancelled
+        // still receive IndexUnitSavedNotice.
+        if (((earlier is SaveWork earlierSave && (earlierSave.Announced || earlierSave.Reoffer || earlierSave.NotifySaved))
+                || (currentName == name && currentNotifySaved))
             && work is SaveWork replacingSave && !replacingSave.Announced && !replacingSave.NotifySaved)
             work = replacingSave with { NotifySaved = true };
         SaveTracker? replaced = null;
@@ -1542,6 +1546,7 @@ internal sealed class IndexStore : IDisposable
                     currentStop = stop;
                     currentName = work switch { SaveWork s => s.Name, DeleteWork d => d.Name, MarkWork m => m.Name, DamageWork h => h.Name, _ => null };
                     currentRead = work is SaveWork sr ? sr.Read : null;
+                    currentNotifySaved = work is SaveWork sn && (sn.Announced || sn.Reoffer || sn.NotifySaved);
                     if (work is DeleteWork or MarkWork or DamageWork) runningUrgent = work;
                     if (work is DropProjectWork drop) (dropping, runningDrop) = (StaleKey(drop.Scope, drop.Project, null), drop);
                 }
@@ -1580,7 +1585,7 @@ internal sealed class IndexStore : IDisposable
             catch (Exception) { Interlocked.Increment(ref failed); }
             finally
             {
-                lock (gate) (currentName, currentRead, currentBatchNames, currentBatchReads, currentStop, dropping, runningDrop, runningUrgent) = (null, null, null, null, null, null, null, null);
+                lock (gate) (currentName, currentRead, currentNotifySaved, currentBatchNames, currentBatchReads, currentStop, dropping, runningDrop, runningUrgent) = (null, null, false, null, null, null, null, null, null);
                 stop.Dispose();
                 if (work is SaveWork { Tracker: { } saveTracker }) saveTracker.Complete();
                 else if (work is BatchSaveWork { Tracker: { } batchTracker }) batchTracker.Complete();
@@ -2491,6 +2496,7 @@ internal sealed class IndexStore : IDisposable
             if (hasLiveGen)
             {
                 if (existingNotice is { } en) EnqueueNotice(en);
+                else NotifyExistingGeneration(at, work, slot);
                 Interlocked.Increment(ref skipped);
                 return;
             }
@@ -2563,6 +2569,7 @@ internal sealed class IndexStore : IDisposable
                 || (lease.Hot & IndexLedgerTier.Names) == 0
                 || leased.Tiered && (lease.Hot & (IndexLedgerTier.Children | IndexLedgerTier.Definitions)) != (IndexLedgerTier.Children | IndexLedgerTier.Definitions)))
             {
+                if (work.NotifySaved) NotifyExistingGeneration(at, work, slot);
                 Interlocked.Increment(ref skipped);
                 return;
             }
