@@ -292,7 +292,9 @@ internal static class IndexK19Checks
             var sourceOn = new BigQueryIndexChecks.FakeBudgetSource(
                 discoveredProjects: ["disc-01", "disc-02", "disc-03", "disc-04"],
                 tablesPerDiscovered: 1, columnsPerTable: 80);
+            var bqScope = IndexStoreScope.BigQuery("k19-bq@example.com")!;
             var idOn = Guid.NewGuid().ToString();
+            search.IndexForChecks(idOn, bqScope);
             var builtNoFloors = await search.IndexBigQueryAsync(
                 new ObjectIndexArgs(idOn, Guid.NewGuid().ToString(), StarredProjects: ["star-01"]),
                 sourceOn, CancellationToken.None);
@@ -306,6 +308,30 @@ internal static class IndexK19Checks
             check(found is not null && discUnit.LookupBuilds == 1 && search.Budget.Free < limits.BigQueryNamesFloorBytes,
                 $"K19: with saving and eviction enabled, BigQuery lookup arrays build below BigQueryNamesFloorBytes (builds={discUnit.LookupBuilds}, free={search.Budget.Free})");
 
+            // Also verify K19 floor folding on BigQuery part loads (LoadPartAsync) and second-connection reload (BigQueryReload)
+            // when budget.Free is strictly below BigQueryNamesFloorBytes!
+            await search.Store.Idle();
+            var connOn = search.IndexOf(idOn)!;
+            var (_, evictedChild) = connOn.Evict(discUnit, IndexLedgerTier.Children);
+            check(evictedChild && discUnit.Table.ChildrenCold && search.Budget.Free < limits.BigQueryNamesFloorBytes,
+                $"K19: evicted BigQuery Children below BigQueryNamesFloorBytes (free={search.Budget.Free}, namesFloor={limits.BigQueryNamesFloorBytes})");
+            var partLoaded = await search.LoadPartAsync(idOn, discUnit.Key, IndexLedgerTier.Children);
+            check(partLoaded == PartLoadOutcome.Attached && !discUnit.Table.ChildrenCold && search.Budget.Free < limits.BigQueryNamesFloorBytes,
+                $"K19: BigQuery LoadPartAsync succeeds below BigQueryNamesFloorBytes when floors folded (outcome={partLoaded}, free={search.Budget.Free})");
+
+            // Second connection reloads the saved BigQuery datasets from Store below BigQueryNamesFloorBytes.
+            var idReload = Guid.NewGuid().ToString();
+            search.IndexForChecks(idReload, bqScope);
+            var reloadSource = new BigQueryIndexChecks.FakeBudgetSource(
+                discoveredProjects: ["disc-01"], tablesPerDiscovered: 1, columnsPerTable: 80);
+            var reloaded = await search.IndexBigQueryAsync(
+                new ObjectIndexArgs(idReload, Guid.NewGuid().ToString(), StarredProjects: ["star-01"]),
+                reloadSource, CancellationToken.None);
+            var reloadedDisc = search.HeldOf(idReload).FirstOrDefault(r => r.Database == "disc-01");
+            check(reloadedDisc is { Detailed: true, ChildrenLeftOut: false } && search.Budget.Free < limits.BigQueryNamesFloorBytes,
+                $"K19: BigQueryReload loads saved dataset below BigQueryNamesFloorBytes when floors folded (held={reloadedDisc is not null}, detailed={reloadedDisc?.Detailed}, free={search.Budget.Free})");
+
+            search.Forget(idReload);
             search.Forget(idOn);
             search.Budget.Release(hold);
             await search.Store.Idle();

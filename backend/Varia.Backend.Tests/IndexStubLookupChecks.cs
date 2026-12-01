@@ -149,7 +149,7 @@ internal static class IndexStubLookupChecks
         {
             cancelled = true;
         }
-        check(cancelled || !db2.Leased(IndexLedgerTier.Names), "T-3a-2 search lease: cancelled search still disposes its leases");
+        check(cancelled, "T-3a-2 search lease: cancelled search actually cancelled mid-search");
         check(!db2.Leased(IndexLedgerTier.Names) && !db2.Leased(IndexLedgerTier.Children) && pool.RefCounts("CHILD_ONLY_COLUMN").Refs == 0,
             "T-3a-2 search lease: no leases or evicted texts linger after a cancelled search");
 

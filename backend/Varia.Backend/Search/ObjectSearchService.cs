@@ -157,7 +157,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         resources = new ResourceCatalog(pool, () => Limits.NamesReserveBytes, admission,
             retainReleased: () => !Store.Saves, retainFor: ResourceCatalog.DefaultRetainAfterRelease, clock: () => UtcNow());
         ledger = new IndexLedger();
-        namesCap = new IndexNamesCapTracker(pool, Limits, () => resources.ForcedBytes);
+        namesCap = new IndexNamesCapTracker(pool, Limits, () => resources.ForcedBytes, getStubsBytes: () => ledger.Count * IndexStub.Bytes);
         total = new SemaphoreSlim(Limits.Total);
         running = new RequestRegistry(64, "object index");
         coordinator = new IndexBuildCoordinator(budget, Limits, () => Store.QueuedWriteBytes, () => resources.ForcedBytes, admission: admission);
@@ -232,6 +232,9 @@ internal sealed partial class ObjectSearchService : IDisposable
                 {
                     hadIndex = state.Built || state.Building || state.Index.Held.Count > 0 || state.Index.Resource is not null;
                     var dropped = state.Index.DropCold();
+                    // Every remaining hot unit has no copy in the new/deleted file yet: reset DiskCopy before SaveHeld
+                    // so concurrent eviction cannot slim a unit before its re-announce commits, or evict it when saving is off.
+                    foreach (var remaining in state.Index.Held) remaining.ResetDiskCopy();
                     if (dropped.Count > 0)
                     {
                         droppedAny = true;
@@ -307,13 +310,17 @@ internal sealed partial class ObjectSearchService : IDisposable
                     if (read.StaleSeen != long.MaxValue && read.StaleSeen > notice.Mark) continue;
                     Store.MarkCopyMarked(read);
                     read.SaveWhenHeld = false;
-                    read.MarkDiskGone(IndexLeftOutCause.None);
-                    // Drop cold/lower parts of a marked copy (Copies follow marks).
-                    if (EvictionEnabled)
+                    // With saving off and no saved copy, a part is never dropped (Tiers, No key store, or saving off).
+                    if (Store.Saves || read.DiskCopy != IndexDiskCopy.None)
                     {
-                        state.Index.Evict(read, IndexLedgerTier.Children);
-                        state.Index.Evict(read, IndexLedgerTier.Definitions);
-                        state.Index.Evict(read, IndexLedgerTier.Listing);
+                        read.MarkDiskGone(IndexLeftOutCause.None);
+                        // Drop cold/lower parts of a marked copy (Copies follow marks).
+                        if (EvictionEnabled)
+                        {
+                            state.Index.Evict(read, IndexLedgerTier.Children);
+                            state.Index.Evict(read, IndexLedgerTier.Definitions);
+                            state.Index.Evict(read, IndexLedgerTier.Listing);
+                        }
                     }
                     if (!projectMarked && !state.StaleProjects.ContainsKey(read.Database) && !state.Stale.ContainsKey((read.Database, dataset)))
                     {
@@ -895,7 +902,9 @@ internal sealed partial class ObjectSearchService : IDisposable
     {
         running.Forget(connectionId);
         if (!states.TryRemove(connectionId, out var state)) return;
-        lock (state.Gate) { state.Closed = true; state.Build = null; ClearPartReadStateLocked(state); PulseLocked(state); }
+        CancellationTokenSource? singleUnitShutdown;
+        lock (state.Gate) { state.Closed = true; state.Build = null; singleUnitShutdown = ClearPartReadStateLocked(state); PulseLocked(state); }
+        CancelAndDispose(singleUnitShutdown);
         FlushPendingPass2For(state, clearFlushed: true);
         StopSweep(state);
         state.Index.Dispose();
@@ -913,13 +922,22 @@ internal sealed partial class ObjectSearchService : IDisposable
         running.ForgetAll();
         foreach (var state in states.Values)
         {
-            lock (state.Gate) { state.Closed = true; PulseLocked(state); }
+            CancellationTokenSource? singleUnitShutdown;
+            lock (state.Gate) { state.Closed = true; singleUnitShutdown = ClearPartReadStateLocked(state); PulseLocked(state); }
+            CancelAndDispose(singleUnitShutdown);
             StopSweep(state);
             state.Index.Dispose();
         }
         states.Clear();
         resources.Dispose();
         Store.Dispose();
+    }
+
+    private static void CancelAndDispose(CancellationTokenSource? cts)
+    {
+        if (cts is null) return;
+        try { cts.Cancel(); } catch (ObjectDisposedException) { }
+        try { cts.Dispose(); } catch (ObjectDisposedException) { }
     }
 
     internal static SearchQuery Validate(ObjectSearchArgs args)
@@ -1085,14 +1103,20 @@ internal sealed partial class ObjectSearchService : IDisposable
         return names;
     }
 
+    /// <summary>Optional offline test seam inside <see cref="ReadOnceAsync"/> (replaces the SQL Server connection/batch read
+    /// while exercising the full <c>ReadSingleSqlUnitAsync</c> -&gt; <c>ReadAsync</c> -&gt; <c>ReadOnceAsync</c> -&gt; <c>Put</c> path).</summary>
+    internal Func<string, string, bool, bool, DatabaseReader, CancellationToken, Task<DatabaseIndex?>>? SqlDatabaseReaderForChecks { get; set; }
+
     /// <summary>Reads one database and swaps it into the index; the reason it could not, as a value. A database too large to keep
     /// with its children is read again without them (<see cref="WithFallbackAsync"/>).</summary>
-    private Task<ObjectIndexSkip?> ReadAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, CancellationToken token, bool readAlone = false, bool forceSave = false)
+    private Task<ObjectIndexSkip?> ReadAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, CancellationToken token,
+        bool readAlone = false, bool forceSave = false, bool saveWhenHeld = true, IndexLeftOutCause memoryOnlyCause = IndexLeftOutCause.None, bool skipReload = false)
     {
         long failedNeed = 0;
         return WithFallbackAsync(database, async children =>
         {
-            var (skip, need) = await ReadOnceAsync(connectionId, state, database, render, definitions, perDatabase, children, token, readAlone, carryNeed: children ? 0 : failedNeed, forceSave: forceSave);
+            var (skip, need) = await ReadOnceAsync(connectionId, state, database, render, definitions, perDatabase, children, token, readAlone, carryNeed: children ? 0 : failedNeed,
+                forceSave: forceSave, saveWhenHeld: saveWhenHeld, memoryOnlyCause: memoryOnlyCause, skipReload: skipReload);
             if (children && skip is { Code: "TOO_LARGE" }) failedNeed = need;
             return skip;
         });
@@ -1118,7 +1142,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     }
 
     private async Task<(ObjectIndexSkip? Skip, long Need)> ReadOnceAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, bool children,
-        CancellationToken token, bool readAlone = false, long carryNeed = 0, bool forceSave = false)
+        CancellationToken token, bool readAlone = false, long carryNeed = 0, bool forceSave = false, bool saveWhenHeld = true, IndexLeftOutCause memoryOnlyCause = IndexLeftOutCause.None, bool skipReload = false)
     {
         using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
         // Pinned with the lookup: a listing that drops it meanwhile leaves its share as this read's credit until the read ends.
@@ -1144,17 +1168,36 @@ internal sealed partial class ObjectSearchService : IDisposable
             void PutWithLease(DatabaseIndex value)
             {
                 if (!children && carryNeed > 0) value.NeededBytes = Math.Max(value.NeededBytes, carryNeed);
+                if (!saveWhenHeld)
+                {
+                    value.SaveWhenHeld = false;
+                    value.ForceSave = false;
+                    if (memoryOnlyCause != IndexLeftOutCause.None) value.MarkDiskGone(memoryOnlyCause);
+                }
+                else if (forceSave) value.ForceSave = true;
                 if (lease.ReadAlone) value.ReadAloneRelease = lease.HandOffReadAlone();
                 value.QueueBytes = Math.Max(value.Bytes, lease.ChargedBytes + value.Credited);
                 Put(value);
                 RecordNeed(state, database, value.NeededBytes);
+            }
+            if (SqlDatabaseReaderForChecks is { } fakeSql)
+            {
+                var fakeIndex = await fakeSql(connectionId, database, definitions, children, reader, readToken);
+                if (fakeIndex is null)
+                {
+                    var need = reader.NeededBytes;
+                    if (!children && need > 0) RecordNeed(state, database, need);
+                    return (new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."), need);
+                }
+                PutWithLease(fakeIndex);
+                return (null, fakeIndex.NeededBytes);
             }
             connection = host.Connection(connectionId, perDatabase ? database : null);
             await host.OpenAsync(connection, readToken);
             // Nothing held yet (the connection's first build, or a database it could not read before): what was saved of it stands
             // in only once its fingerprint says it still may, or once what changed has been read again.
             // A read again without children (WithFallbackAsync) follows a reload that already answered for the database.
-            if (held is null && children && await ReloadAsync(connection, state, database, render, definitions, perDatabase, children, readToken, token, lease) is { } reloaded)
+            if (!skipReload && held is null && children && await ReloadAsync(connection, state, database, render, definitions, perDatabase, children, readToken, token, lease) is { } reloaded)
             {
                 if (!reloaded.Reopen) return (reloaded.Skip, reloaded.NeededBytes);
                 // The login's permissions changed and its pools were cleared (by this build or check, or now): the whole read signs
@@ -1210,7 +1253,6 @@ internal sealed partial class ObjectSearchService : IDisposable
                 if (!children && need > 0) RecordNeed(state, database, need);
                 return (new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."), need);
             }
-            if (forceSave) index.ForceSave = true;
             await HoldVerifiedAsync(connection, state, database, render, perDatabase, fingerprint, index, reader, definitions, children, null, PutWithLease, token);
             return (null, index.NeededBytes);
         }
@@ -1395,17 +1437,21 @@ internal sealed partial class ObjectSearchService : IDisposable
         TimeSpan? limit = null, bool skipSaved = false, CancellationToken token = default) =>
         resources.AcquireSavedAsync(key, async readToken =>
         {
-            if (!skipSaved && Store.Saves)
+            if (!skipSaved)
             {
-                var loaded = Store.LoadResource(key, IndexFileLimits.FileBytes, readToken);
-                if (loaded.Value is { } saved)
+                await Store.WaitAsync(readToken).ConfigureAwait(false);
+                if (Store.Saves)
                 {
-                    var table = saved.Read.Table;
-                    var recordBytes = table.Count * IndexMemory.RecordBytes + (table.Details?.Bytes ?? 0);
-                    if (saved.Read.LeftOut == 0 || budget.Free < Limits.NamesReserveBytes + recordBytes)
+                    var loaded = Store.LoadResource(key, IndexFileLimits.FileBytes, readToken);
+                    if (loaded.Value is { } saved)
                     {
-                        Interlocked.Increment(ref resourceLoadedFromStore);
-                        return saved.Read;
+                        var table = saved.Read.Table;
+                        var recordBytes = table.Count * IndexMemory.RecordBytes + (table.Details?.Bytes ?? 0);
+                        if (saved.Read.LeftOut == 0 || budget.Free < Limits.NamesReserveBytes + recordBytes)
+                        {
+                            Interlocked.Increment(ref resourceLoadedFromStore);
+                            return saved.Read;
+                        }
                     }
                 }
             }

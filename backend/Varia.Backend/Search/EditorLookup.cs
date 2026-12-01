@@ -514,5 +514,5 @@ internal static class EditorLookup
     // Columns left out (or evicted) take a table's detail; a routine's signature and a model's facts have no children and stay.
     private static bool IsDetailed(BigQueryLookup lookup, BigQueryLookupDataset dataset, LookupObject entry, BigQueryObjectFacts? facts) =>
         (facts?.Detailed == true || entry.Kind == "bqModel" && !lookup.NamesOnly(dataset.Project))
-            && (entry.Kind is "bqRoutine" or "bqModel" || dataset.Held?.ChildrenLeftOut != true && !entry.Table.ChildrenCold && dataset.Held?.StubOnly != true);
+            && (entry.Kind is "bqRoutine" or "bqModel" || dataset.Held?.ChildrenLeftOut != true && !entry.Table.ChildrenCold && entry.Table.Count > 0);
 }

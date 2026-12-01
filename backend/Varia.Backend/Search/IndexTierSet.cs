@@ -67,6 +67,7 @@ internal sealed class IndexStub
         DefinitionsLeftOut = unit.DefinitionsLeftOut;
         ChildrenLeftOut = unit.ChildrenLeftOut;
         NeededBytes = unit.NeededBytes;
+        lastBytes = unit.LastBytes;
         if (Provider == IndexProvider.BigQuery)
         {
             ListingDigest = BigQuerySync.From(unit.Sync.Span)?.Listing;
@@ -108,8 +109,13 @@ internal sealed class IndexStub
     public bool RoomGatedWhole { get; }
     /// <summary>The room a cut read needed (also in its sealed header).</summary>
     public long NeededBytes { get; }
+    private long lastBytes;
     /// <summary>The bytes its unit last stored or attempted, so admission can predict a whole read's disk room; 0 when unknown.</summary>
-    public long LastBytes { get; set; }
+    public long LastBytes
+    {
+        get => Interlocked.Read(ref lastBytes);
+        set => Interlocked.Exchange(ref lastBytes, Math.Max(0, value));
+    }
 
     /// <summary>Why a part is left out: each cause a bit, raised by an eviction and never lowered by another cause.</summary>
     public IndexLeftOutCause LeftOutCause => (IndexLeftOutCause)Volatile.Read(ref leftOutCause);

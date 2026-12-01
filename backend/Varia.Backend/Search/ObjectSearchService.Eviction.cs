@@ -12,6 +12,7 @@ internal sealed partial class ObjectSearchService
     private int evictionEnabled;
     private long evictions, evictedFreed, wholeEvictions;
     private int namesCapRunning;
+    private int namesCapDirty;
 
     /// <summary>The internal eviction flag: off by default. On, the admission queue's head evicts, the names cap is enforced in the
     /// background, and lowering the limit evicts down to it.</summary>
@@ -95,14 +96,14 @@ internal sealed partial class ObjectSearchService
     }
 
     /// <summary>Whether a ledger candidate may be evicted now: hot, not leased, not a rebuild's pinned predecessor, not a pass-1 dataset
-    /// whose pass 2 saves it; and either with a saved copy (or one whose disk copy is gone, all evictable), or a hydrated-only dataset
-    /// (evicted whole). A part with no saved copy is never dropped (Tiers, No key store, or saving off).</summary>
-    private static bool CanEvict(IndexLedgerEntry entry, IndexLedgerTier tier)
+    /// whose pass 2 saves it; and either with a saved copy (while the store is saving) or one whose disk copy is gone (all evictable),
+    /// or a hydrated-only dataset (evicted whole). A part with no saved copy is never dropped (Tiers, No key store, or saving off).</summary>
+    private bool CanEvict(IndexLedgerEntry entry, IndexLedgerTier tier)
     {
         var unit = entry.Unit;
         if (unit.PendingPass2 || unit.Pins > 0 || !unit.IsHot(tier) || unit.Leased(tier)) return false;
         if (unit.HydratedOnly) return tier == IndexLedgerTier.Names;
-        return unit.DiskCopy != IndexDiskCopy.None;
+        return unit.DiskCopy == IndexDiskCopy.Gone || (unit.DiskCopy == IndexDiskCopy.Saved && (Store.Saves || !Store.Configured));
     }
 
     private (long Freed, bool Evicted) EvictOne(IndexLedgerEntry entry, IndexLedgerTier tier)
@@ -110,8 +111,9 @@ internal sealed partial class ObjectSearchService
         if (!states.TryGetValue(entry.ConnectionId, out var state)) return (0, false);
         var unit = entry.Unit;
         if (unit.HydratedOnly) return EvictHydrated(state, unit);
+        if (unit.DiskCopy == IndexDiskCopy.Saved && Store.Configured && !Store.Saves) return (0, false);
         Evicting?.Invoke(unit, tier);
-        var (freed, evicted) = state.Index.Evict(unit, tier);
+        var (freed, evicted) = state.Index.Evict(unit, tier, skipLeased: true, requireEvictable: true);
         if (evicted)
         {
             Interlocked.Increment(ref evictions);
@@ -128,9 +130,9 @@ internal sealed partial class ObjectSearchService
     {
         if (unit.Dataset is not { } dataset) return (0, false);
         Evicting?.Invoke(unit, IndexLedgerTier.Names);
-        var used = budget.Used;
         List<(string Project, string Dataset, string Name)> targets = [];
         var truncated = false;
+        long freed;
         lock (state.Gate)
         {
             if (!ReferenceEquals(state.Index.Get(unit.Key), unit) || !state.HydratedOnlyDatasets.Contains((unit.Database, dataset))) return (0, false);
@@ -141,12 +143,13 @@ internal sealed partial class ObjectSearchService
                 if (targets.Count == IndexChangedLimits.Items) { truncated = true; break; }
                 targets.Add((unit.Database, dataset, table.Name(at)));
             }
+            bool removed;
+            (removed, freed) = state.Index.RemoveForEviction(unit, skipLeased: true, skipPinned: true);
+            if (!removed) return (0, false);
             state.HydratedOnlyDatasets.Remove((unit.Database, dataset));
-            state.Index.Remove(unit);
         }
         Interlocked.Increment(ref evictions);
         Interlocked.Increment(ref wholeEvictions);
-        var freed = Math.Max(0, used - budget.Used);
         Interlocked.Add(ref evictedFreed, freed);
         Changed();
         if (targets.Count > 0 || truncated)
@@ -155,7 +158,7 @@ internal sealed partial class ObjectSearchService
             if (state.Connection is { Length: > 0 } connId)
                 IndexChanges?.Evicted(connId, targets, truncated);
         }
-        return (Math.Max(freed, 1), true);
+        return (freed, true);
     }
 
     /// <summary>The names cap is never enforced inside a put: an overage recorded there wakes this, which runs once every gate is
@@ -163,12 +166,26 @@ internal sealed partial class ObjectSearchService
     private void ScheduleNamesCap()
     {
         if (!EvictionEnabled || namesCap.RecordedOverageBytes <= 0) return;
-        if (Interlocked.Exchange(ref namesCapRunning, 1) == 1) return;
+        Volatile.Write(ref namesCapDirty, 1);
+        if (Interlocked.CompareExchange(ref namesCapRunning, 1, 0) != 0) return;
         _ = Task.Run(() =>
         {
-            try { EnforceNamesCap(); }
-            catch (Exception) { /* a failed pass leaves the overage recorded; the next put tries again */ }
-            finally { Volatile.Write(ref namesCapRunning, 0); }
+            try
+            {
+                while (true)
+                {
+                    Interlocked.Exchange(ref namesCapDirty, 0);
+                    EnforceNamesCap();
+                    if (Volatile.Read(ref namesCapDirty) != 0) continue;
+                    Volatile.Write(ref namesCapRunning, 0);
+                    if (Volatile.Read(ref namesCapDirty) == 0) return;
+                    if (Interlocked.CompareExchange(ref namesCapRunning, 1, 0) != 0) return;
+                }
+            }
+            catch (Exception)
+            {
+                Volatile.Write(ref namesCapRunning, 0);
+            }
         });
     }
 
@@ -178,7 +195,7 @@ internal sealed partial class ObjectSearchService
     {
         if (!EvictionEnabled) return 0;
         long freed = 0;
-        for (var pass = 0; pass < 64; pass++)
+        while (true)
         {
             var over = namesCap.Recalculate();
             if (over <= 0) break;

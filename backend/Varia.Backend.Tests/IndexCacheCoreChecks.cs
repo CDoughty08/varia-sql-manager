@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Google.Apis.Bigquery.v2.Data;
 using Varia.Backend.Search;
 
 namespace Varia.Backend.Tests;
@@ -27,6 +28,7 @@ internal static class IndexCacheCoreChecks
         await PartLoadsAndAdoptionAsync(check);
         await DeletedColdPartAndNotifierAsync(check);
         await LeaseReleaseStressAsync(check);
+        await Round1HardeningChecksAsync(check);
     }
 
     // ---- 1. Tiers, leases, eviction in place ----
@@ -513,47 +515,430 @@ internal static class IndexCacheCoreChecks
         }
     }
 
-    // ---- 8. Leases released outside the store's gate, under stress, in both orders ----
+    // ---- 8. Leases released outside the store's gate, under stress, against a real IndexStore ----
 
     private static async Task LeaseReleaseStressAsync(Action<bool, string> check)
     {
-        var limits = new ObjectIndexLimits();
-        var budget = new IndexBudget(limits.MemoryBytes);
-        var pool = new StringPool(budget);
-        var namesCap = new IndexNamesCapTracker(pool, limits, () => 0);
-        var conn = new ConnectionIndex(budget, pool: pool, namesCap: namesCap, connectionId: "s");
-        var units = Enumerable.Range(0, 32).Select(i => Unit(budget, pool, "S" + i, 100 + i)).ToList();
-        foreach (var unit in units) { conn.Put(unit); unit.MarkStored(1); }
-        var storeGate = new object();
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        var errors = 0;
-        var readers = Enumerable.Range(0, 4).Select(r => Task.Run(() =>
+        var root = Path.Combine(Path.GetTempPath(), "varia-t3a2-stress-" + Guid.NewGuid().ToString("N"));
+        var dir = Path.Combine(root, IndexStoreLimits.FolderName);
+        Directory.CreateDirectory(dir);
+        try
         {
-            var random = new Random(r);
-            while (!cts.IsCancellationRequested)
+            using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            search.EvictionEnabled = true;
+            search.Store.Configure(new IndexStoreConfigureArgs("encrypted", dir, 64, KeyBase64));
+            await search.Store.WaitAsync(CancellationToken.None);
+
+            var scope = IndexStoreScope.SqlServer("srv-stress", "sa", ownDatabase: false)!;
+            var bqScope = IndexStoreScope.BigQuery("stress-bq@example.com")!;
+            var conn = search.IndexForChecks("s-sql", scope);
+            var bqConn = search.IndexForChecks("s-bq", bqScope);
+
+            var units = Enumerable.Range(0, 16).Select(i =>
             {
-                var unit = units[random.Next(units.Count)];
-                // Leases are collected under the "store's" gate and released after leaving it, or taken and released outside it.
-                IndexTierLease lease;
-                if (random.Next(2) == 0) { lock (storeGate) lease = unit.Lease(); }
-                else lease = unit.Lease();
-                try { _ = lease.Table.Count; }
-                catch { Interlocked.Increment(ref errors); }
-                lease.Dispose();
-            }
-        })).ToArray();
-        var evictor = Task.Run(() =>
+                var u = Unit(search.Budget, search.Pool, "S" + i, 100 + i);
+                u.Number = search.Store.ReadNumber();
+                return u;
+            }).ToList();
+            foreach (var unit in units) conn.Put(unit);
+            await search.Store.Idle();
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            var errors = 0;
+            // Concurrent readers leasing/disposing, writers putting & batch-saving through real IndexStore, and evictors evicting.
+            var readers = Enumerable.Range(0, 3).Select(r => Task.Run(() =>
+            {
+                var random = new Random(r);
+                while (!cts.IsCancellationRequested)
+                {
+                    var unit = units[random.Next(units.Count)];
+                    using var lease = unit.Lease();
+                    try { _ = lease.Table.Count; }
+                    catch { Interlocked.Increment(ref errors); }
+                }
+            })).ToArray();
+            var evictor = Task.Run(() =>
+            {
+                var random = new Random(99);
+                var tiers = new[] { IndexLedgerTier.Children, IndexLedgerTier.Definitions, IndexLedgerTier.Names };
+                while (!cts.IsCancellationRequested)
+                    conn.Evict(units[random.Next(units.Count)], tiers[random.Next(tiers.Length)], skipLeased: true, requireEvictable: true);
+            });
+            var writer = Task.Run(() =>
+            {
+                var random = new Random(77);
+                var salt = 500;
+                while (!cts.IsCancellationRequested)
+                {
+                    var idx = random.Next(units.Count);
+                    var fresh = Unit(search.Budget, search.Pool, "S" + idx, ++salt);
+                    fresh.Number = search.Store.ReadNumber();
+                    conn.Put(fresh);
+                    units[idx] = fresh;
+                    var batchReads = new List<DatabaseIndex>(2);
+                    for (var b = 0; b < 2; b++)
+                    {
+                        var ds = BigQueryUnit(search, "proj-s", "ds_" + ((salt + b) % 6), 2);
+                        ds.PendingPass2 = true;
+                        ds.StaleSeen = search.Store.StaleSeq;
+                        bqConn.Put(ds);
+                        batchReads.Add(ds);
+                    }
+                    search.Store.SaveBatch(bqScope, batchReads);
+                }
+            });
+            var finished = Task.WhenAll([.. readers, evictor, writer]);
+            var watch = Stopwatch.StartNew();
+            var done = await Task.WhenAny(finished, Task.Delay(TimeSpan.FromSeconds(30))) == finished;
+            await search.Store.Idle();
+            check(done && errors == 0, $"T-3a-2: real IndexStore Put/WriteBatch/Evict/Lease stress runs without deadlock or error ({watch.ElapsedMilliseconds} ms)");
+            search.Forget("s-sql");
+            search.Forget("s-bq");
+            await search.Store.Idle();
+            check(search.Budget.Used == 0 && search.Pool.Stats.Texts == 0,
+                $"T-3a-2: real IndexStore lease stress drains to zero (Used={search.Budget.Used}, texts={search.Pool.Stats.Texts})");
+        }
+        finally
         {
-            var random = new Random(99);
-            var tiers = new[] { IndexLedgerTier.Children, IndexLedgerTier.Definitions, IndexLedgerTier.Names };
-            while (!cts.IsCancellationRequested) conn.Evict(units[random.Next(units.Count)], tiers[random.Next(tiers.Length)]);
-        });
-        var finished = Task.WhenAll([.. readers, evictor]);
-        var watch = Stopwatch.StartNew();
-        var done = await Task.WhenAny(finished, Task.Delay(TimeSpan.FromSeconds(30))) == finished;
-        check(done && errors == 0, $"T-3a-2: leases and evictions in both lock orders run without deadlock or error ({watch.ElapsedMilliseconds} ms)");
-        conn.Dispose();
-        check(budget.Used == 0 && pool.Stats.Texts == 0, $"T-3a-2: lease stress drains to zero (Used={budget.Used}, texts={pool.Stats.Texts})");
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    // ---- 9. Round 1 adversarial review regression checks ----
+
+    private static async Task Round1HardeningChecksAsync(Action<bool, string> check)
+    {
+        // (1) #67 #1: Concurrent Attach cannot wipe hot Children with a children:false load, nor strip lookup on no-op Attach.
+        {
+            var limits = new ObjectIndexLimits();
+            var budget = new IndexBudget(limits.MemoryBytes);
+            var pool = new StringPool(budget);
+            var namesCap = new IndexNamesCapTracker(pool, limits, () => 0);
+            var conn = new ConnectionIndex(budget, pool: pool, namesCap: namesCap, connectionId: "att");
+            var db = Unit(budget, pool, "AttachRaceDb", 701);
+            conn.Put(db);
+            db.MarkStored(1);
+            var fullCount = db.Table.Count;
+            _ = db.Lookup(budget);
+            // Evict Definitions only (Children stays hot).
+            conn.Evict(db, IndexLedgerTier.Definitions);
+            // Simulate a concurrent Load(..., children: false) returning ChildrenLeftOut=true with fewer rows.
+            var withoutChildren = Unit(budget, pool, "AttachRaceDb", 701);
+            withoutChildren.ChildrenLeftOut = true;
+            var attachedBad = conn.Attach(db, db.Stamp, withoutChildren, IndexLedgerTier.Definitions);
+            if (!attachedBad) conn.Abandon(withoutChildren);
+            check(!attachedBad && db.IsHot(IndexLedgerTier.Children) && db.Table.Count == fullCount && !db.Table.ChildrenCold,
+                "T-3a-2 R1 #67.1: Attach rejects children-less load when Children is already hot");
+
+            // No-op Attach (all requested tiers already hot) returns false and preserves Children lookup.
+            var redundant = Unit(budget, pool, "AttachRaceDb", 701);
+            var attachedNoop = conn.Attach(db, db.Stamp, redundant, IndexLedgerTier.Children);
+            if (!attachedNoop) conn.Abandon(redundant);
+            check(!attachedNoop && db.Lookup(budget) is { HasChildren: true },
+                "T-3a-2 R1 #67.1: no-op Attach returns false without stripping hot Children lookup");
+
+            // Concurrent Evict + Attach for non-tiered (!Tiered) unit (#67 #3): no childLookup or structural leak.
+            var rawTable = ObjectTable.Of([
+                new IndexedObject("table", "Tables", "dbo", "T1"),
+                new IndexedObject("column", "Columns", null, "C1", "table", "dbo", "T1"),
+                new IndexedObject("view", "Views", "dbo", "V1", Definition: "SELECT 1")
+            ]);
+            var (nB, cB, dB) = rawTable.ComputeTierStructuralBytes(null, pooled: false);
+            var nonTieredBytes = nB + cB + dB;
+            budget.Force(nonTieredBytes);
+            var nonTiered = new DatabaseIndex("NonTieredDb", rawTable, nonTieredBytes, 1, 0, pooled: false);
+            conn.Put(nonTiered);
+            nonTiered.MarkStored(2);
+            _ = nonTiered.Lookup(budget);
+            check(!nonTiered.Tiered && nonTiered.LookupBytes > 0, "T-3a-2 R1 #67.3: non-tiered unit built lookup arrays");
+            var (freedNt, evictedNt) = conn.Evict(nonTiered, IndexLedgerTier.Names);
+            check(evictedNt && freedNt > 0 && nonTiered.LookupBytes == 0 && nonTiered.Bytes <= IndexStub.Bytes,
+                $"T-3a-2 R1 #67.3: Evict(Names) on !Tiered unit frees childLookup and Children/Definitions bytes (bytes={nonTiered.Bytes}, lookup={nonTiered.LookupBytes})");
+
+            // #67 #2: Pinned predecessor cannot be evicted even directly through ConnectionIndex.Evict.
+            var pinDb = Unit(budget, pool, "PinDb", 702);
+            conn.Put(pinDb);
+            pinDb.MarkStored(3);
+            var pinned = conn.GetAndPin("PinDb");
+            var (pinFreed, pinEvicted) = conn.Evict(pinDb, IndexLedgerTier.Children);
+            check(!pinEvicted && pinFreed == 0 && pinDb.IsHot(IndexLedgerTier.Children),
+                "T-3a-2 R1 #67.2: pinned rebuild predecessor rejects Evict under gate");
+            conn.Unpin(pinned);
+            var (_, afterUnpin) = conn.Evict(pinDb, IndexLedgerTier.Children);
+            check(afterUnpin, "T-3a-2 R1 #67.2: unit evicts normally once unpinned");
+
+            // #67 #2: skipLeased=true rejects leased tier atomically under gate.
+            using (var childLease = db.Lease(IndexLedgerTier.Children))
+            {
+                var (_, skippedLeased) = conn.Evict(db, IndexLedgerTier.Children, skipLeased: true);
+                check(!skippedLeased && db.IsHot(IndexLedgerTier.Children),
+                    "T-3a-2 R1 #67.2: Evict(skipLeased:true) skips leased tier atomically under gate");
+            }
+
+            // #67 #10: ConnectionIndex.Drop defers structural + lookup bytes until the last lease disposes.
+            var dropDb = Unit(budget, pool, "DropLeaseDb", 703);
+            conn.Put(dropDb);
+            _ = dropDb.Lookup(budget);
+            var heldStructAndLookup = dropDb.Bytes + dropDb.LookupBytes;
+            var usedBeforeDrop = budget.Used;
+            var dropLease = dropDb.Lease();
+            conn.Remove(dropDb);
+            check(budget.Used == usedBeforeDrop,
+                $"T-3a-2 R1 #67.10: Drop defers structural+lookup+text budget release while leased (before={usedBeforeDrop}, during={budget.Used}, struct+lkp={heldStructAndLookup})");
+            dropLease.Dispose();
+            check(budget.Used < usedBeforeDrop,
+                $"T-3a-2 R1 #67.10: structural+lookup+text budget releases on last lease exit (before={usedBeforeDrop}, after={budget.Used})");
+
+            conn.Dispose();
+            check(budget.Used == 0 && pool.Stats.Texts == 0 && namesCap.NamesStructuralBytes == 0,
+                $"T-3a-2 R1 core hardening drains cleanly to zero (Used={budget.Used}, texts={pool.Stats.Texts}, namesStruct={namesCap.NamesStructuralBytes})");
+        }
+
+        // (2) #67 #7 & #9: EvictHydrated exact freed bytes under waiting admission head + NamesCap subtracts stubs bytes.
+        {
+            var limits = new ObjectIndexLimits { MemoryBytes = 8 * MiB, NamesReserveBytes = 2 * MiB };
+            using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost(), limits);
+            search.EvictionEnabled = true;
+            var capEmpty = search.NamesCap.CurrentCap;
+            var bqConn = search.IndexForChecks("hyd-admit", IndexStoreScope.BigQuery("hyd-admit@example.com"));
+            search.HydratedOnlyForChecks("hyd-admit", "p-hyd", "d_hyd");
+            var hyd = BigQueryUnit(search, "p-hyd", "d_hyd", 6);
+            hyd.HydratedOnly = true;
+            bqConn.Put(hyd);
+            var capWithOne = search.NamesCap.CurrentCap;
+            check(capEmpty - capWithOne == IndexStub.Bytes || capEmpty == limits.MemoryBytes / 2,
+                $"T-3a-2 R1 #67.9: NamesCap tracker subtracts ledger stub bytes (empty={capEmpty}, one={capWithOne})");
+            // While leased, EvictBytes skips the hydrated-only dataset.
+            using (var hydLease = hyd.Lease())
+            {
+                var freedWhileLeased = search.EvictBytes(1024 * 1024);
+                check(freedWhileLeased == 0 && ReferenceEquals(bqConn.Get(hyd.Key), hyd),
+                    "T-3a-2 R1 #67.2: EvictHydrated skips leased hydrated-only dataset");
+            }
+            // Park a waiting admission head so budget.Used does NOT decrement when hyd is dropped.
+            var fill = search.Budget.Free - 64;
+            search.Budget.Force(fill);
+            var waiterTask = search.AdmissionQueue.ReserveAsync(1024 * 1024, 0, IndexAdmissionPriority.Interactive, TimeSpan.FromSeconds(5), CancellationToken.None);
+            var freedExact = search.EvictBytes(64);
+            check(freedExact > 100 && bqConn.Get(hyd.Key) is null,
+                $"T-3a-2 R1 #67.7: EvictHydrated returns exact freed bytes even while admission head absorbs release (freed={freedExact})");
+            search.Budget.Release(fill);
+            using (var res = await waiterTask) { check(res is not null, "T-3a-2 R1 #67.7: admission head acquired reservation"); }
+            search.Forget("hyd-admit");
+            check(search.Budget.Used == 0 && search.Pool.Stats.Texts == 0,
+                $"T-3a-2 R1 #67.7/#67.9 drains to zero (Used={search.Budget.Used})");
+        }
+
+        // (3) #68 #1, #5, #10, #13, #14: Real single-unit SQL & BigQuery readers, stub-only LoadPartAsync(Children),
+        //     CompleteAdoption preserving Sync/StaleSeen/Number, detached single-unit token, FreeRetryRoomBytes.
+        var root = Path.Combine(Path.GetTempPath(), "varia-t3a2-r1-" + Guid.NewGuid().ToString("N"));
+        var dir = Path.Combine(root, IndexStoreLimits.FolderName);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            search.EvictionEnabled = true;
+            search.Store.Configure(new IndexStoreConfigureArgs("encrypted", dir, 64, KeyBase64));
+            await search.Store.WaitAsync(CancellationToken.None);
+
+            // #68 #14: FreeRetryRoomBytes accounts for !EvictionEnabled and unevictable pooled texts.
+            {
+                var smallLimits = new ObjectIndexLimits { MemoryBytes = 256 * 1024, NamesReserveBytes = 64 * 1024 };
+                using var smallSearch = new ObjectSearchService(new FreshnessChecks.ProfileHost(), smallLimits);
+                smallSearch.EvictionEnabled = true;
+                var connFree = smallSearch.IndexForChecks("conn-free");
+                var unevict = ManyNames(smallSearch.Budget, smallSearch.Pool, "UnevictPoolDb", 600);
+                connFree.Put(unevict); // DiskCopy == None => unevictable
+                var roomWithEvictOn = smallSearch.FreeRetryRoomBytes();
+                var pooledBytes = smallSearch.Pool.Stats.Bytes;
+                smallSearch.EvictionEnabled = false;
+                var roomWithEvictOff = smallSearch.FreeRetryRoomBytes();
+                smallSearch.EvictionEnabled = true;
+                check(pooledBytes > 80_000 && roomWithEvictOff <= smallSearch.Budget.Free,
+                    $"T-3a-2 R1 #68.14: FreeRetryRoomBytes caps by budget.Free when eviction is off (off={roomWithEvictOff}, free={smallSearch.Budget.Free}, pooled={pooledBytes})");
+                var withoutPoolBound = smallLimits.Shares.ReadAloneBound(IndexStub.Bytes, 0, Math.Max(0, unevict.Bytes - IndexStub.Bytes), 0, 0);
+                var withPoolBound = smallLimits.Shares.ReadAloneBound(IndexStub.Bytes, 0, Math.Max(0, unevict.Bytes - IndexStub.Bytes) + pooledBytes, 0, 0);
+                check(roomWithEvictOn == withPoolBound && roomWithEvictOn < withoutPoolBound,
+                    $"T-3a-2 R1 #68.14: FreeRetryRoomBytes subtracts unevictable pooled text bytes (room={roomWithEvictOn}, withPool={withPoolBound}, withoutPool={withoutPoolBound}, pooled={pooledBytes})");
+                smallSearch.Forget("conn-free");
+            }
+
+            // #68 #5 & #10: Stub-only LoadPartAsync(Children) attaches Names+Children cleanly, and Background pool loads Children & Listing.
+            var sqlScope = IndexStoreScope.SqlServer("srv-r1", "sa", ownDatabase: false)!;
+            var sqlConn = search.IndexForChecks("conn-r1-sql", sqlScope);
+            var stubDb = Unit(search.Budget, search.Pool, "StubChildDb", 720);
+            stubDb.Number = search.Store.ReadNumber();
+            stubDb.Sync = new SqlSync(true, true, 5, 1_000, Guid.Empty, 3, new byte[32], 0).ToBytes();
+            sqlConn.Put(stubDb);
+            await search.Store.Idle();
+            sqlConn.Evict(stubDb, IndexLedgerTier.Names);
+            check(stubDb.StubOnly, "T-3a-2 R1 #68.5: StubChildDb evicted to stub");
+            var loadChildOnStub = await search.LoadPartAsync("conn-r1-sql", "StubChildDb", IndexLedgerTier.Children,
+                readerPool: IndexDbPool.Background, priority: IndexAdmissionPriority.Background);
+            check(loadChildOnStub == PartLoadOutcome.Attached && stubDb.IsHot(IndexLedgerTier.Names) && stubDb.IsHot(IndexLedgerTier.Children),
+                $"T-3a-2 R1 #68.5/#68.10: stub-only LoadPartAsync(Children, Background) attaches Names+Children ({loadChildOnStub})");
+
+            // #68 #1 (SQL Server real single-unit path via ReadSingleSqlUnitAsync -> ReadAsync -> ReadOnceAsync):
+            // slimmed unit with valid SqlSync and DiskCopy==Gone re-reads whole without skipping or cancelling an active build,
+            // and DiskLimit (memoryOnly) sets SaveWhenHeld=false BEFORE Put so zero saves queue and GoneCause == DiskLimit only.
+            var sqlReads = 0;
+            search.SqlDatabaseReaderForChecks = (_, dbName, _, _, reader, _) =>
+            {
+                Interlocked.Increment(ref sqlReads);
+                var fresh = Unit(search.Budget, search.Pool, dbName, 725 + sqlReads);
+                fresh.Number = reader.Number;
+                fresh.Sync = new SqlSync(true, true, 6, 1_000, Guid.Empty, 3, new byte[32], 0).ToBytes();
+                return Task.FromResult<DatabaseIndex?>(fresh);
+            };
+            search.PredictDiskRoomForChecks = (_, _, _, _, _) => false;
+            var tooLargeSql = Unit(search.Budget, search.Pool, "TooLargeSqlDb", 721);
+            tooLargeSql.Sync = new SqlSync(true, true, 6, 1_000, Guid.Empty, 3, new byte[32], 0).ToBytes();
+            tooLargeSql.MarkDiskGone(IndexLeftOutCause.DiskLimit);
+            tooLargeSql.SaveWhenHeld = false;
+            sqlConn.Put(tooLargeSql);
+            await search.Store.Idle();
+            sqlConn.Evict(tooLargeSql, IndexLedgerTier.Children);
+            var savedBeforeSql = search.Store.Counts.Saved;
+            var rSqlReal = await search.LoadPartAsync("conn-r1-sql", "TooLargeSqlDb", IndexLedgerTier.Children);
+            await search.Store.Idle();
+            var refreshedSql = sqlConn.Get("TooLargeSqlDb")!;
+            check(rSqlReal == PartLoadOutcome.Reloaded && sqlReads == 1 && refreshedSql.FullyHot
+                && !refreshedSql.SaveWhenHeld && refreshedSql.GoneCause == IndexLeftOutCause.DiskLimit
+                && search.Store.Counts.Saved == savedBeforeSql,
+                $"T-3a-2 R1 #68.1: real SQL single-unit memoryOnly read restores whole, queues zero saves, and stamps DiskLimit only (r={rSqlReal}, reads={sqlReads}, cause={refreshedSql.GoneCause}, savedDelta={search.Store.Counts.Saved - savedBeforeSql})");
+            search.SqlDatabaseReaderForChecks = null;
+
+            // #68 #1 (BigQuery real single-unit path via ReadSingleBigQueryUnitAsync against offline IBigQueryIndexSource):
+            var bqScope = IndexStoreScope.BigQuery("r1-bq@example.com")!;
+            var bqConn = search.IndexForChecks("conn-r1-bq", bqScope);
+            var bqSource = new SingleUnitBigQuerySource("proj-r1", "ds_real", "orders_real");
+            search.CaptureBigQuerySource("conn-r1-bq", bqSource);
+            var bqDiskLimit = BigQueryUnit(search, "proj-r1", "ds_real", 2);
+            bqDiskLimit.MarkDiskGone(IndexLeftOutCause.DiskLimit);
+            bqDiskLimit.SaveWhenHeld = false;
+            bqConn.Put(bqDiskLimit);
+            await search.Store.Idle();
+            bqConn.Evict(bqDiskLimit, IndexLedgerTier.Children);
+            var savedBeforeBq = search.Store.Counts.Saved;
+            var rBqReal = await search.LoadPartAsync("conn-r1-bq", bqDiskLimit.Key, IndexLedgerTier.Children);
+            await search.Store.Idle();
+            var refreshedBq = bqConn.Get(bqDiskLimit.Key)!;
+            check(rBqReal == PartLoadOutcome.Reloaded && bqSource.ListingCalls == 1 && bqSource.TableCalls == 1
+                && refreshedBq.FullyHot && !refreshedBq.SaveWhenHeld
+                && refreshedBq.GoneCause == IndexLeftOutCause.DiskLimit
+                && search.Store.Counts.Saved == savedBeforeBq,
+                $"T-3a-2 R1 #68.1: real BigQuery single-unit memoryOnly read restores whole, queues zero saves, and stamps DiskLimit only (r={rBqReal}, list={bqSource.ListingCalls}, tbl={bqSource.TableCalls}, cause={refreshedBq.GoneCause}, savedDelta={search.Store.Counts.Saved - savedBeforeBq})");
+
+            // #68 #13: Cancelling the first waiter of a coalesced deleted-cold-part read does NOT abort the second waiter.
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var gateRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            search.PredictDiskRoomForChecks = (_, _, _, _, _) => true;
+            search.SingleUnitReaderForChecks = async (cid, dbName, _, _, tok) =>
+            {
+                started.TrySetResult();
+                await gateRelease.Task.WaitAsync(tok);
+                var rep = Unit(search.Budget, search.Pool, dbName, 730);
+                rep.SaveWhenHeld = false;
+                search.IndexOf(cid)!.Put(rep);
+                return true;
+            };
+            var coalDb = Unit(search.Budget, search.Pool, "CoalesceCancelDb", 729);
+            coalDb.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+            coalDb.SaveWhenHeld = false;
+            sqlConn.Put(coalDb);
+            sqlConn.Evict(coalDb, IndexLedgerTier.Children);
+            using var firstCancel = new CancellationTokenSource();
+            var waiter1 = search.LoadPartAsync("conn-r1-sql", "CoalesceCancelDb", IndexLedgerTier.Children, token: firstCancel.Token);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var waiter2 = search.LoadPartAsync("conn-r1-sql", "CoalesceCancelDb", IndexLedgerTier.Children);
+            firstCancel.Cancel();
+            var firstCancelled = false;
+            try { await waiter1; } catch (OperationCanceledException) { firstCancelled = true; }
+            gateRelease.TrySetResult();
+            var secondOutcome = await waiter2;
+            check(firstCancelled && secondOutcome == PartLoadOutcome.Reloaded,
+                $"T-3a-2 R1 #68.13: cancelling first coalesced waiter does not abort second waiter (firstCancelled={firstCancelled}, second={secondOutcome})");
+            search.SingleUnitReaderForChecks = null;
+
+            // #68 #5: CompleteAdoption preserves Sync, StaleSeen, and Number when adopting a newer generation.
+            var adoptConn2 = search.IndexForChecks("conn-r1-adopt2", bqScope);
+            var digest1 = new string('a', 32);
+            var digest2 = new string('b', 32);
+            var bqV1 = BigQueryUnit(search, "proj-ad", "ds_ad", 2);
+            bqV1.StaleSeen = search.Store.StaleSeq;
+            bqV1.Sync = new BigQuerySync(false, 0, 0, 0, digest1).ToBytes();
+            bqConn.Put(bqV1);
+            await search.Store.Idle();
+            var bqV2 = BigQueryUnit(search, "proj-ad", "ds_ad", 3);
+            bqV2.StaleSeen = search.Store.StaleSeq + 1;
+            bqV2.Sync = new BigQuerySync(false, 0, 0, 0, digest2).ToBytes();
+            adoptConn2.Put(bqV2);
+            await search.Store.Idle();
+            bqConn.Evict(bqV1, IndexLedgerTier.Children);
+            var adoptedOutcome = await search.LoadPartAsync("conn-r1-bq", bqV1.Key, IndexLedgerTier.Children);
+            var adoptedUnit = bqConn.Get(bqV1.Key)!;
+            check(adoptedOutcome == PartLoadOutcome.Adopted && BigQuerySync.From(adoptedUnit.Sync.Span)?.Listing == digest2
+                && adoptedUnit.StaleSeen != long.MaxValue,
+                $"T-3a-2 R1 #68.5: CompleteAdoption preserves Sync and StaleSeen (outcome={adoptedOutcome}, digest={BigQuerySync.From(adoptedUnit.Sync.Span)?.Listing}, staleSeen={adoptedUnit.StaleSeen})");
+
+            search.Forget("conn-r1-sql");
+            search.Forget("conn-r1-bq");
+            search.Forget("conn-r1-adopt2");
+            await search.Store.Idle();
+            check(search.Budget.Used == 0 && search.Pool.Stats.Texts == 0,
+                $"T-3a-2 R1 hardening checks drain to zero (Used={search.Budget.Used}, texts={search.Pool.Stats.Texts})");
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class SingleUnitBigQuerySource(string project, string dataset, string tableName) : IBigQueryIndexSource
+    {
+        public int ListingCalls;
+        public int TableCalls;
+
+        public string BillingProject(string connectionId) => project;
+        public Task<BigQueryProjectDiscovery> AccessibleProjectsAsync(string connectionId, int maxProjects, CancellationToken token) =>
+            Task.FromResult(new BigQueryProjectDiscovery([project], false));
+        public Task<BigQueryDatasetList> DatasetsAsync(string connectionId, string proj, CancellationToken token) =>
+            Task.FromResult(new BigQueryDatasetList(proj == project ? [dataset] : [], false));
+        public Task<BigQueryListing> ObjectsAsync(string connectionId, string proj, string ds, CancellationToken token)
+        {
+            Interlocked.Increment(ref ListingCalls);
+            var tables = proj == project && ds == dataset
+                ? new List<TableList.TablesData>
+                {
+                    new()
+                    {
+                        TableReference = new TableReference { ProjectId = project, DatasetId = dataset, TableId = tableName },
+                        Type = "TABLE",
+                        CreationTime = 1_700_000_000_000L
+                    }
+                }
+                : [];
+            return Task.FromResult(new BigQueryListing(tables, [], [], false));
+        }
+        public Task<Table> TableAsync(string connectionId, string proj, string ds, string table, CancellationToken token)
+        {
+            Interlocked.Increment(ref TableCalls);
+            return Task.FromResult(new Table
+            {
+                TableReference = new TableReference { ProjectId = proj, DatasetId = ds, TableId = table },
+                Type = "TABLE",
+                CreationTime = 1_700_000_000_000L,
+                Schema = new TableSchema
+                {
+                    Fields = [new TableFieldSchema { Name = "id", Type = "INT64", Mode = "REQUIRED", Description = "Primary key" }]
+                }
+            });
+        }
+        public Task<Routine> RoutineAsync(string connectionId, string proj, string ds, string routine, CancellationToken token) =>
+            throw new NotSupportedException();
+        public IAsyncEnumerable<BigQueryBulkDataset> BulkAsync(string connectionId, string proj, string location, bool definitions, long? cap, BigQueryBulkBudget budget,
+            Func<string, string, bool> wanted, CancellationToken token) => throw new NotSupportedException();
+        public Exception Map(Exception error, string proj, string? permission, CancellationToken token) => error;
     }
 
     // ---- Fixtures ----

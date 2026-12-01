@@ -531,7 +531,7 @@ internal sealed class IndexLookup
             {
                 var lease = leases.LeaseScoped(read, IndexLedgerTier.Names);
                 table = lease.Table;
-                stubOnly = (lease.Hot & IndexLedgerTier.Names) == 0 || read.StubOnly;
+                stubOnly = (lease.Hot & IndexLedgerTier.Names) == 0;
             }
             else
             {
@@ -595,23 +595,31 @@ internal sealed class IndexLookup
         if (owner.Source is { } source)
         {
             var lease = leases.Lease(source, IndexLedgerTier.Names | IndexLedgerTier.Children, out var owned);
-            var table = lease.Table;
-            if ((lease.Hot & IndexLedgerTier.Names) == 0 || (uint)owner.At >= (uint)table.Count)
+            try
+            {
+                var table = lease.Table;
+                if ((lease.Hot & IndexLedgerTier.Names) == 0 || (uint)owner.At >= (uint)table.Count)
+                {
+                    owned?.Dispose();
+                    valid = false;
+                    return (table, null, null);
+                }
+                Touch(source, IndexLedgerTier.Names | (!table.ChildrenCold ? IndexLedgerTier.Children : IndexLedgerTier.None));
+                if (skipWhenChildrenCold && table.ChildrenCold)
+                {
+                    owned?.Dispose();
+                    valid = false;
+                    return (table, null, null);
+                }
+                var lookup = source.Lookup(budget, arraysBuilt, reservation: reservation, over: table);
+                valid = true;
+                return (table, lookup, owned);
+            }
+            catch
             {
                 owned?.Dispose();
-                valid = false;
-                return (table, null, null);
+                throw;
             }
-            Touch(source, IndexLedgerTier.Names | (!table.ChildrenCold ? IndexLedgerTier.Children : IndexLedgerTier.None));
-            if (skipWhenChildrenCold && table.ChildrenCold)
-            {
-                owned?.Dispose();
-                valid = false;
-                return (table, null, null);
-            }
-            var lookup = source.Lookup(budget, arraysBuilt, reservation: reservation, over: table);
-            valid = true;
-            return (table, lookup, owned);
         }
         valid = (uint)owner.At < (uint)owner.Table.Count && !(skipWhenChildrenCold && owner.Table.ChildrenCold);
         return (owner.Table, null, null);

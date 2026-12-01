@@ -163,7 +163,7 @@ internal sealed class BigQueryLookup
     {
         if (dataset.Held is not { } read || !leases.Active) return dataset;
         var lease = leases.LeaseScoped(read, tiers);
-        if (dataset.State == LookupState.Ready && ((lease.Hot & IndexLedgerTier.Names) == 0 || read.StubOnly || lease.Table.ChildrenCold))
+        if (dataset.State == LookupState.Ready && ((lease.Hot & IndexLedgerTier.Names) == 0 || lease.Table.ChildrenCold))
             return dataset with { State = LookupState.Partial };
         return dataset;
     }
@@ -250,7 +250,7 @@ internal sealed class BigQueryLookup
         if (read is not null)
         {
             var table = leases.TryGetScoped(read, out var leased) ? leased.Table : read.Table;
-            var cold = read.StubOnly || (leased is not null && (leased.Hot & IndexLedgerTier.Names) == 0) || table.ChildrenCold;
+            var cold = leased is not null ? (leased.Hot & IndexLedgerTier.Names) == 0 || table.ChildrenCold : read.StubOnly || table.ChildrenCold;
             MarkUsed(read);
             return new(known, name, cold || read.ChildrenLeftOut || namesOnly.Contains(known) || hydratedOnlyDatasets.Contains((known, name)) || own is not null ? LookupState.Partial : LookupState.Ready, read, own);
         }

@@ -2685,17 +2685,21 @@ try {
       await expect(toasts(page).filter({ hasText: /Saved search indexes cleared: [\d,]+ units?, / })).toBeVisible(wait)
       expect(await application.evaluate(() => globalThis.clearPrompts)).toEqual(['Saved indexes are deleted. Indexes in memory are rebuilt from the server, as on a first connect; a large BigQuery project makes many calls.'])
       await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
-      // The cleared database and its sidecars are gone, and the next number holds the store, with no unit; the lock stays.
+      // The cleared database and its sidecars are gone, and the next number holds the store; the lock stays.
+      // Per D6, Clear re-announces fully hot units and triggers invalidated rebuilds for connected indexed sources, so
+      // the live server's index repopulates the new encrypted store file rather than staying at 0 units.
+      let nextNumber = 0
       await expect.poll(async () => {
         const files = await storeFiles(storeFolder)
-        return databaseFamily(files, number).length === 0 && databaseNumber(files) > number && files.includes('store.lock') && files.every(file => storeFile.test(file)) || files.join(' ')
+        nextNumber = databaseNumber(files)
+        return databaseFamily(files, number).length === 0 && nextNumber > number && files.includes('store.lock') && files.every(file => storeFile.test(file)) || files.join(' ')
       }, wait).toBe(true)
       await memoryIndicator(page).click()
-      await expect(memorySaved(page)).toHaveText(/^Saved on disk0 units · 0 MB \/ [\d,]+ MBEncryptedStored 0 MB · Pages in use .+ · File .+$/, wait)
+      await expect(memorySaved(page)).toHaveText(/^Saved on disk[1-9][\d,]* units? · .+ \/ [\d,]+ MBEncryptedStored .+ · Pages in use .+ · File .+$/, wait)
       await page.keyboard.press('Escape')
       // Back to the query, which the cleanup below runs in.
       await documentTabs(page).getByRole('tab', { name: queryTab }).click()
-      console.log(`Object Explorer checks: a real index build saved ${units} encrypted units (${savedBytes} bytes in index-${number}.db) with no object name in the store's file names or bytes, and Clear Saved Search Indexes deleted it for an empty index-${number + 1}.db or later.`)
+      console.log(`Object Explorer checks: a real index build saved ${units} encrypted units (${savedBytes} bytes in index-${number}.db) with no object name in the store's file names or bytes, and Clear Saved Search Indexes deleted it for index-${nextNumber}.db (repopulated by the connected server).`)
     } catch (error) {
       // The cleanup below needs the query's editor, which a failed step may have left behind another tab: say why first.
       console.log('The live slice failed: ' + (error instanceof Error ? error.message : String(error)))

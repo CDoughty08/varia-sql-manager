@@ -1001,8 +1001,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         return new IndexMemoryLimitResult(search.Budget.Limit);
     }
 
-    /// <summary>explorer.indexStore.clear (Clear Saved Search Indexes): every file of the saved index is deleted; the indexes
-    /// held in memory stay, and their next builds save again.</summary>
+    /// <summary>explorer.indexStore.clear (Clear Saved Search Indexes): deletes the saved index files, drops cold/over-cap
+    /// units, re-announces fully hot units to the new file when saving is on, and emits <c>invalidated</c> so connected indexed
+    /// sources clear lookup caches and rebuild.</summary>
     private async Task<object> ClearIndexStoreAsync(IndexStoreClearArgs _)
     {
         // Not configured yet (main waits for its settings, or for a key store that has not answered): the backend does not know

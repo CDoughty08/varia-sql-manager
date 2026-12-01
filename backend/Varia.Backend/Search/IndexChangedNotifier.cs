@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace Varia.Backend.Search;
 
 /// <summary>
@@ -21,6 +23,9 @@ internal sealed class IndexChangedNotifier : IDisposable
 {
     /// <summary>The most databases, datasets or targets one event names; past it the event is marked truncated.</summary>
     public const int MaxItems = 64;
+    /// <summary>UTF-8 byte budget for the names in one event (well below <c>ProtocolLimits.EventBody</c>, 256 KiB, so even
+    /// 64 max-length multi-byte Unicode names can never produce an oversized frame that permanently fails Publish).</summary>
+    public const int MaxNamesUtf8Bytes = 128 * 1024;
     /// <summary>The least time between two attached (or two evicted) events of one connection.</summary>
     public const long CoalesceMs = 500;
     /// <summary>The names' bounds, as main's zod schema has them: a name past them is not sent, and marks the event truncated.</summary>
@@ -31,18 +36,21 @@ internal sealed class IndexChangedNotifier : IDisposable
     private sealed class State
     {
         public long Sequence;
+        public long InvalidationGen;
         public bool Invalidated;
         public bool AttachedPending, AttachedTruncated;
+        public int AttachedBytes;
         public List<string> Databases = [];
         public List<(string Project, string Dataset)> Datasets = [];
         public bool EvictedPending, EvictedTruncated;
+        public int EvictedBytes;
         public List<(string Project, string Dataset, string Name)> Targets = [];
         public long? AttachedSentAt, EvictedSentAt;
     }
 
     /// <summary>One edge taken out of a connection's state to be sent; put back when publish refuses it.</summary>
-    private sealed record Taken(string ConnectionId, State State, Reason Reason, IndexChangedEvent Event, bool Truncated,
-        List<string>? Databases = null, List<(string Project, string Dataset)>? Datasets = null, List<(string Project, string Dataset, string Name)>? Targets = null);
+    private sealed record Taken(string ConnectionId, State State, Reason Reason, IndexChangedEvent Event, bool Truncated, long InvalidationGen,
+        int NameBytes = 0, List<string>? Databases = null, List<(string Project, string Dataset)>? Datasets = null, List<(string Project, string Dataset, string Name)>? Targets = null);
 
     private readonly Func<object, bool> publish;
     private readonly Func<long> clock;
@@ -79,12 +87,12 @@ internal sealed class IndexChangedNotifier : IDisposable
             foreach (var database in databases ?? [])
             {
                 if (database.Length is 0 or > MaxDatabaseChars) state.AttachedTruncated = true;
-                else Add(state.Databases, database, ref state.AttachedTruncated);
+                else Add(state.Databases, database, DatabaseCost(database), ref state.AttachedBytes, ref state.AttachedTruncated);
             }
             foreach (var dataset in datasets ?? [])
             {
                 if (dataset.Project.Length is 0 or > MaxProjectChars || dataset.Dataset.Length is 0 or > MaxDatasetChars) state.AttachedTruncated = true;
-                else Add(state.Datasets, dataset, ref state.AttachedTruncated);
+                else Add(state.Datasets, dataset, DatasetCost(dataset), ref state.AttachedBytes, ref state.AttachedTruncated);
             }
         }
         Flush();
@@ -102,7 +110,7 @@ internal sealed class IndexChangedNotifier : IDisposable
                 state ??= For(connectionId);
                 state.EvictedPending = true;
                 if (target.Project.Length is 0 or > MaxProjectChars || target.Dataset.Length is 0 or > MaxDatasetChars || target.Name.Length is 0 or > MaxNameChars) state.EvictedTruncated = true;
-                else Add(state.Targets, target, ref state.EvictedTruncated);
+                else Add(state.Targets, target, TargetCost(target), ref state.EvictedBytes, ref state.EvictedTruncated);
             }
             if (truncated)
             {
@@ -114,10 +122,21 @@ internal sealed class IndexChangedNotifier : IDisposable
         Flush();
     }
 
-    /// <summary>The connection's index starts over (Clear, a new key, a mode change): sent at once, never coalesced.</summary>
+    /// <summary>The connection's index starts over (Clear, a new key, a mode change): sent at once, never coalesced.
+    /// Any prior coalesced <c>attached</c> edge is superseded and discarded so pre-invalidation attaches are never delivered after <c>invalidated</c>.</summary>
     public void Invalidated(string connectionId)
     {
-        lock (gate) For(connectionId).Invalidated = true;
+        lock (gate)
+        {
+            var state = For(connectionId);
+            state.InvalidationGen++;
+            state.Invalidated = true;
+            state.AttachedPending = false;
+            state.AttachedTruncated = false;
+            state.AttachedBytes = 0;
+            state.Databases.Clear();
+            state.Datasets.Clear();
+        }
         Flush();
     }
 
@@ -144,11 +163,21 @@ internal sealed class IndexChangedNotifier : IDisposable
         return state;
     }
 
-    private static void Add<T>(List<T> list, T item, ref bool truncated)
+    private static int DatabaseCost(string database) => Encoding.UTF8.GetByteCount(database) + 32;
+    private static int DatasetCost((string Project, string Dataset) dataset) =>
+        Encoding.UTF8.GetByteCount(dataset.Project) + Encoding.UTF8.GetByteCount(dataset.Dataset) + 48;
+    private static int TargetCost((string Project, string Dataset, string Name) target) =>
+        Encoding.UTF8.GetByteCount(target.Project) + Encoding.UTF8.GetByteCount(target.Dataset) + Encoding.UTF8.GetByteCount(target.Name) + 64;
+
+    private static void Add<T>(List<T> list, T item, int cost, ref int bytes, ref bool truncated)
     {
         if (list.Contains(item)) return;
-        if (list.Count >= MaxItems) truncated = true;
-        else list.Add(item);
+        if (list.Count >= MaxItems || bytes + cost > MaxNamesUtf8Bytes) truncated = true;
+        else
+        {
+            list.Add(item);
+            bytes += cost;
+        }
     }
 
     private static bool Due(long? sentAt, long now) => sentAt is not { } at || now - at >= CoalesceMs;
@@ -160,15 +189,16 @@ internal sealed class IndexChangedNotifier : IDisposable
         {
             Volatile.Write(ref again, 1);
             if (Interlocked.CompareExchange(ref sending, 1, 0) != 0) return;
-            long? next = null;
             try
             {
+                long? next = null;
                 while (Interlocked.Exchange(ref again, 0) == 1) next = SendDue();
+                // Outside the gate (Change takes the timer queue's lock), inside the sending guard so two flushes cannot
+                // reorder a shorter delay behind a longer one; a disposed timer means the service is going.
+                if (next is { } delay && timer is not null)
+                    try { timer.Change(Math.Max(1, delay), Timeout.Infinite); } catch (ObjectDisposedException) { }
             }
             finally { Volatile.Write(ref sending, 0); }
-            // Outside the gate (Change takes the timer queue's lock); a disposed timer means the service is going.
-            if (next is { } delay && timer is not null)
-                try { timer.Change(Math.Max(1, delay), Timeout.Infinite); } catch (ObjectDisposedException) { }
             if (Volatile.Read(ref again) == 0) return;
         }
     }
@@ -187,18 +217,18 @@ internal sealed class IndexChangedNotifier : IDisposable
                 if (state.Invalidated)
                 {
                     state.Invalidated = false;
-                    taken.Add(new Taken(id, state, Reason.Invalidated, new IndexChangedEvent(id, "invalidated", state.Sequence), false));
+                    taken.Add(new Taken(id, state, Reason.Invalidated, new IndexChangedEvent(id, "invalidated", state.Sequence), false, state.InvalidationGen));
                 }
                 if (state.AttachedPending)
                 {
                     if (Due(state.AttachedSentAt, now))
                     {
-                        var (databases, datasets, truncated) = (state.Databases, state.Datasets, state.AttachedTruncated);
-                        (state.Databases, state.Datasets, state.AttachedTruncated, state.AttachedPending) = ([], [], false, false);
+                        var (databases, datasets, truncated, attachedBytes) = (state.Databases, state.Datasets, state.AttachedTruncated, state.AttachedBytes);
+                        (state.Databases, state.Datasets, state.AttachedTruncated, state.AttachedPending, state.AttachedBytes) = ([], [], false, false, 0);
                         taken.Add(new Taken(id, state, Reason.Attached, new IndexChangedEvent(id, "attached", state.Sequence,
                             Databases: databases.Count > 0 ? [.. databases] : null,
                             Datasets: datasets.Count > 0 ? [.. datasets.Select(item => new IndexChangedDataset(item.Project, item.Dataset))] : null,
-                            Truncated: truncated ? true : null), truncated, Databases: databases, Datasets: datasets));
+                            Truncated: truncated ? true : null), truncated, state.InvalidationGen, NameBytes: attachedBytes, Databases: databases, Datasets: datasets));
                     }
                     else next = Math.Min(next ?? long.MaxValue, state.AttachedSentAt!.Value + CoalesceMs - now);
                 }
@@ -206,11 +236,11 @@ internal sealed class IndexChangedNotifier : IDisposable
                 {
                     if (Due(state.EvictedSentAt, now))
                     {
-                        var (targets, truncated) = (state.Targets, state.EvictedTruncated);
-                        (state.Targets, state.EvictedTruncated, state.EvictedPending) = ([], false, false);
+                        var (targets, truncated, evictedBytes) = (state.Targets, state.EvictedTruncated, state.EvictedBytes);
+                        (state.Targets, state.EvictedTruncated, state.EvictedPending, state.EvictedBytes) = ([], false, false, 0);
                         taken.Add(new Taken(id, state, Reason.Evicted, new IndexChangedEvent(id, "evicted", state.Sequence,
                             Targets: [.. targets.Select(item => new IndexChangedTarget(item.Project, item.Dataset, item.Name))],
-                            Truncated: truncated ? true : null), truncated, Targets: targets));
+                            Truncated: truncated ? true : null), truncated, state.InvalidationGen, NameBytes: evictedBytes, Targets: targets));
                     }
                     else next = Math.Min(next ?? long.MaxValue, state.EvictedSentAt!.Value + CoalesceMs - now);
                 }
@@ -257,20 +287,24 @@ internal sealed class IndexChangedNotifier : IDisposable
                         state.Invalidated = true;
                         break;
                     case Reason.Attached:
+                        // Discard pre-invalidation attached edges that were refused while an invalidation arrived.
+                        if (edge.InvalidationGen != state.InvalidationGen) break;
                         state.AttachedPending = true;
                         state.AttachedTruncated |= edge.Truncated;
                         var databases = edge.Databases!;
-                        foreach (var database in state.Databases) Add(databases, database, ref state.AttachedTruncated);
                         var datasets = edge.Datasets!;
-                        foreach (var dataset in state.Datasets) Add(datasets, dataset, ref state.AttachedTruncated);
-                        (state.Databases, state.Datasets) = (databases, datasets);
+                        var attachedBytes = edge.NameBytes;
+                        foreach (var database in state.Databases) Add(databases, database, DatabaseCost(database), ref attachedBytes, ref state.AttachedTruncated);
+                        foreach (var dataset in state.Datasets) Add(datasets, dataset, DatasetCost(dataset), ref attachedBytes, ref state.AttachedTruncated);
+                        (state.Databases, state.Datasets, state.AttachedBytes) = (databases, datasets, attachedBytes);
                         break;
                     case Reason.Evicted:
                         state.EvictedPending = true;
                         state.EvictedTruncated |= edge.Truncated;
                         var targets = edge.Targets!;
-                        foreach (var target in state.Targets) Add(targets, target, ref state.EvictedTruncated);
-                        state.Targets = targets;
+                        var evictedBytes = edge.NameBytes;
+                        foreach (var target in state.Targets) Add(targets, target, TargetCost(target), ref evictedBytes, ref state.EvictedTruncated);
+                        (state.Targets, state.EvictedBytes) = (targets, evictedBytes);
                         break;
                 }
             }

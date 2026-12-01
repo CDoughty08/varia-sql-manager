@@ -794,7 +794,12 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
     if (targets === 'all') this.hydrateAttempted.delete(key)
     else {
       const attempted = this.hydrateAttempted.get(key)
-      for (const target of targets) attempted?.delete(hydrateKey(target))
+      if (attempted) {
+        const wanted = new Set(targets.map(target => hydrateKey(target).toLowerCase()))
+        for (const existing of [...attempted]) {
+          if (wanted.has(existing.toLowerCase())) attempted.delete(existing)
+        }
+      }
     }
     this.clearConnectionCaches(key, false)
   }

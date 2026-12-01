@@ -505,8 +505,10 @@ index](#reloading-a-sql-server-index)).
 - **Clear Saved Search Indexes** (the command palette) first asks: "Saved indexes are deleted. Indexes in memory are
   rebuilt from the server, as on a first connect; a large BigQuery project makes many calls." (Cancel is the default.) It
   then deletes the store file (rather than its rows, so freed pages keep
-  nothing) and starts an empty one under the next number, reporting how many units it held. The indexes in memory stay,
-  and their next builds save again. A file another program holds open (a scanner, a backup tool) is deleted once it is let go
+  nothing) and starts an empty one under the next number, reporting how many units it held. Units with cold parts or
+  past the names cap are dropped from memory; fully hot units stay and are announced to the new file, and connected
+  indexed sources clear their lookup/jump caches and rebuild from the server (`explorer.index.changed` `invalidated`).
+  A file another program holds open (a scanner, a backup tool) is deleted once it is let go
   (tried again about once a minute) or at the next open; the new store is made anyway. Before the backend has been told where the saved index lives (Varia is
   waiting for its settings or for the key store), or while another Varia holds the store, it says so and deletes nothing.
   A key reset and a change between encrypted and unencrypted start the store over the same way.

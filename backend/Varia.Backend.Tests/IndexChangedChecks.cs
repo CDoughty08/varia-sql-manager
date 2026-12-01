@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Varia.Backend.Protocol;
 using Varia.Backend.Search;
 
 namespace Varia.Backend.Tests;
@@ -37,6 +38,7 @@ internal static class IndexChangedChecks
         InvalidatedGoesAtOnce(check);
         AttachedAndEvictedCoalesce(check);
         ListsAreCappedAndTruncated(check);
+        Utf8BudgetBoundsEventsAndInvalidatedDropsPendingAttached(check);
         RefusedEdgesWaitForTheTick(check);
         ForgetDropsTheConnection(check);
         PublishRunsOutsideTheLock(check);
@@ -275,5 +277,58 @@ internal static class IndexChangedChecks
         check(ReferenceEquals(service.Search.IndexChanges, service.IndexChanges), "SqlService hands the index its explorer.index.changed sender");
         service.IndexChanges.Invalidated("11111111-1111-4111-8111-111111111111");
         lock (events) check(events.OfType<IndexChangedEvent>().Any(item => item.Reason == "invalidated"), "the service's sender publishes through the backend's global event path");
+    }
+
+    private static void Utf8BudgetBoundsEventsAndInvalidatedDropsPendingAttached(Action<bool, string> check)
+    {
+        // 1. 64 max-length 3-byte Unicode targets (~400 KiB raw) are capped by the UTF-8 byte budget so the MessagePack body
+        //    never exceeds ProtocolLimits.EventBody (256 KiB) and never head-of-line blocks Publish.
+        long now = 0;
+        var publisher = new Publisher();
+        using var notifier = new IndexChangedNotifier(publisher.Publish, () => now);
+        var unicodeProject = new string('あ', 100);
+        var unicodeDataset = new string('い', 1000);
+        var targets = Enumerable.Range(0, 64).Select(i => (unicodeProject, unicodeDataset, new string('う', 990) + i.ToString("D4"))).ToList();
+        notifier.Evicted("c-uni", targets);
+        var sent = publisher.Sent.Single();
+        var encoded = JsonBridge.Encode(sent, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        check(sent.Truncated == true && sent.Targets is { Count: > 0 and < 64 } && encoded.Length <= ProtocolLimits.EventBody,
+            $"Unicode 64-item eviction is truncated within UTF-8 budget so encoded body ({encoded.Length} B) fits EventBody ({ProtocolLimits.EventBody} B)");
+
+        // Refusal + restore merges more Unicode targets without exceeding the byte budget either.
+        now = 1_000;
+        publisher.Accept = false;
+        notifier.Evicted("c-uni", targets.Take(20));
+        notifier.Evicted("c-uni", targets.Skip(20));
+        publisher.Accept = true;
+        notifier.Tick();
+        var restored = publisher.Sent[^1];
+        var restoredBody = JsonBridge.Encode(restored, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        check(restored.Truncated == true && restoredBody.Length <= ProtocolLimits.EventBody,
+            $"restored Unicode eviction stays truncated within EventBody ({restoredBody.Length} B)");
+
+        // 2. Invalidated discards any prior coalesced attached edge so stale pre-Clear attaches never arrive after invalidated.
+        now = 2_000;
+        publisher.Sent.Clear();
+        notifier.Attached("c-inv", ["dbA"], null);
+        now = 2_100;
+        notifier.Attached("c-inv", ["dbB"], null); // coalesced (due at 2500)
+        now = 2_200;
+        notifier.Invalidated("c-inv");
+        now = 3_000;
+        notifier.Tick();
+        check(publisher.Sent is [{ Reason: "attached", Databases: ["dbA"] }, { Reason: "invalidated" }],
+            $"pre-invalidation coalesced attached edge is discarded by Invalidated (sent={string.Join(",", publisher.Sent.Select(e => e.Reason))})");
+
+        // Post-invalidation Attached queued while Invalidated awaits retry still sends after Invalidated.
+        now = 4_000;
+        publisher.Sent.Clear();
+        publisher.Accept = false;
+        notifier.Invalidated("c-inv");
+        notifier.Attached("c-inv", ["dbAfter"], null);
+        publisher.Accept = true;
+        notifier.Tick();
+        check(publisher.Sent is [{ Reason: "invalidated" }, { Reason: "attached", Databases: ["dbAfter"] }],
+            "post-invalidation attached edge sends after invalidated once Publish accepts again");
     }
 }

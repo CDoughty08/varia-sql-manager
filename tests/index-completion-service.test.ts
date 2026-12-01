@@ -1253,8 +1253,8 @@ describe('IndexCompletionService', () => {
     await ask('tbl_1')
     await ask('tbl_0')
     expect(f.languageHydrate).toHaveBeenCalledTimes(2)
-    // An eviction names tbl_0: only it hydrates again.
-    f.service.forgetHydrated(bqConnId, 1, [{ project: 'discovered-proj', dataset: 'ds', name: 'tbl_0' }])
+    // An eviction names tbl_0 (even in canonical/different casing): only it hydrates again.
+    f.service.forgetHydrated(bqConnId, 1, [{ project: 'DISCOVERED-PROJ', dataset: 'DS', name: 'TBL_0' }])
     await ask('tbl_0')
     await ask('tbl_1')
     expect(f.languageHydrate).toHaveBeenCalledTimes(3)

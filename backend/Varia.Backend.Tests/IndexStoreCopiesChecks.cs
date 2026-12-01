@@ -27,6 +27,7 @@ internal static class IndexStoreCopiesChecks
         await BigQueryMarkNoticesAsync(check);
         await AnnounceOnceAndClearAsync(check);
         await ReofferRulesAndCadenceAsync(check);
+        await Round1StoreCopiesHardeningAsync(check);
     }
 
     // ---- 1. Disk copy gone for held copies (sweep push-out, damaged block, damaged file) ----
@@ -555,7 +556,6 @@ internal static class IndexStoreCopiesChecks
         await search.Store.Idle();
         var savedPref = search.Store.Find(scope, IndexUnitKind.Database, "SharedPrefDb")!;
         var pref2 = search.Store.Load(savedPref, c2, search.Limits, search.Pool, token: CancellationToken.None).Value!;
-        pref2.Number = pref1.Number;
         c2.Put(pref2);
         // Damage on disk -> both pref1 and pref2 become Gone at the same slot.Version.
         search.Store.QueueDamageForTests(savedPref);
@@ -611,6 +611,182 @@ internal static class IndexStoreCopiesChecks
         bqConn.Dispose();
         check(search.Budget.Used == 0 && search.Pool.Stats.Texts == 0,
             $"store-copies: re-offer check drains memory to zero (Used={search.Budget.Used}, texts={search.Pool.Stats.Texts})");
+    }
+
+    // ---- 5. Round 1 store-copies regression checks (#67 #6, #68 #3, #4, #6, #7, #8, #12) ----
+
+    private static async Task Round1StoreCopiesHardeningAsync(Action<bool, string> check)
+    {
+        using var folder = new TempFolder();
+        var now = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+        var scope = IndexStoreScope.SqlServer("srv-r1-sc", "sa", ownDatabase: false)!;
+        var bqScope = IndexStoreScope.BigQuery("r1-sc-bq@example.com")!;
+
+        // (a) #67 #6 (Store.Load sets Sync without premature Stub) + #68 #6 (MarkStored clears goneCause) +
+        //     #68 #12 (Damage invokes RefusedOrPushed) + #68 #4 (re-offer works after Clear & across reopen without manual Number).
+        {
+            using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            search.EvictionEnabled = true;
+            search.Store.Clock = () => now;
+            var refusedOrPushedCalls = 0;
+            search.Store.RefusedOrPushed = () => Interlocked.Increment(ref refusedOrPushedCalls);
+            search.Store.Configure(new IndexStoreConfigureArgs("encrypted", folder.Path, 64, KeyA));
+            await search.Store.WaitAsync(CancellationToken.None);
+
+            var c1 = search.IndexForChecks("r1-c1", scope);
+            var earlierDrop = search.Store.ReadNumber();
+            var db = IndexCacheCoreChecks.Unit(search.Budget, search.Pool, "ReloadReofferDb", 801);
+            db.Number = search.Store.ReadNumber();
+            var syncBytes = new SqlSync(true, true, 7, 1_000, Guid.Empty, 3, Enumerable.Repeat((byte)0x5A, 32).ToArray(), 0).ToBytes();
+            db.Sync = syncBytes;
+            c1.Put(db);
+            await search.Store.Idle();
+
+            // #68 #6: MarkDiskGone(DiskLimit) then MarkStored clears goneCause.
+            db.MarkDiskGone(IndexLeftOutCause.DiskLimit);
+            check(db.GoneCause == IndexLeftOutCause.DiskLimit, "store-copies R1 #68.6: GoneCause records DiskLimit");
+            db.MarkStored(db.Generation > 0 ? db.Generation : 1);
+            check(db.GoneCause == IndexLeftOutCause.None, "store-copies R1 #68.6: MarkStored clears stale goneCause");
+
+            // #68 #12: Damage invokes RefusedOrPushed.
+            var callsBefore = Volatile.Read(ref refusedOrPushedCalls);
+            search.Store.QueueDamageForTests(search.Store.Find(scope, IndexUnitKind.Database, "ReloadReofferDb")!);
+            await search.Store.Idle();
+            check(Volatile.Read(ref refusedOrPushedCalls) > callsBefore,
+                "store-copies R1 #68.12: IndexStore.Damage invokes RefusedOrPushed");
+
+            // Re-save, then Clear (announced into new file -> AdoptedAt rose past db.Number), then damage -> re-offer STILL succeeds (#68 #4)!
+            var reOffered1 = search.ReofferRefused();
+            await search.Store.Idle();
+            check(reOffered1 == 1 && db.DiskCopy == IndexDiskCopy.Saved, "store-copies R1: re-offer restored after damage");
+            await search.Store.ClearAsync();
+            await search.Store.Idle();
+            check(db.DiskCopy == IndexDiskCopy.Saved, "store-copies R1: Clear re-announced fully hot db into new file");
+            search.Store.QueueDamageForTests(search.Store.Find(scope, IndexUnitKind.Database, "ReloadReofferDb")!);
+            await search.Store.Idle();
+            now = now.AddMinutes(11);
+            var afterClearReoffer = search.ReofferRefused();
+            await search.Store.Idle();
+            check(afterClearReoffer == 1 && db.DiskCopy == IndexDiskCopy.Saved,
+                $"store-copies R1 #68.4: re-offer succeeds on Clear-announced copy (offered={afterClearReoffer}, state={db.DiskCopy})");
+
+            // #68 #7: Swapping preserves slot.DroppedAt on re-offer even when chosen copy has CopyDroppedAt == 0.
+            // Use earlierDrop (< db.Number) so db remains eligible for the second re-offer.
+            search.Store.QueueDamageForTests(search.Store.Find(scope, IndexUnitKind.Database, "ReloadReofferDb")!);
+            await search.Store.Idle();
+            search.Store.SetCopyDroppedAt(db, earlierDrop);
+            now = now.AddMinutes(11);
+            check(search.ReofferRefused() == 1, $"store-copies R1 #68.7: first re-offer writes dropped_at={earlierDrop}");
+            await search.Store.Idle();
+            var dropped1 = ReadDroppedAt(folder.Path, search.Store.Find(scope, IndexUnitKind.Database, "ReloadReofferDb")!.Identity);
+            // Damage again, clear copy's own DroppedAt to 0, re-offer again: slot.DroppedAt (earlierDrop) MUST be preserved!
+            search.Store.QueueDamageForTests(search.Store.Find(scope, IndexUnitKind.Database, "ReloadReofferDb")!);
+            await search.Store.Idle();
+            search.Store.SetCopyDroppedAt(db, 0);
+            now = now.AddMinutes(11);
+            check(search.ReofferRefused() == 1, "store-copies R1 #68.7: second re-offer runs with copyDropped=0");
+            await search.Store.Idle();
+            var dropped2 = ReadDroppedAt(folder.Path, search.Store.Find(scope, IndexUnitKind.Database, "ReloadReofferDb")!.Identity);
+            check(dropped1 == earlierDrop && dropped2 == earlierDrop,
+                $"store-copies R1 #68.7: re-offer preserves slot.DroppedAt when copyDropped==0 (expected={earlierDrop}, first={dropped1}, second={dropped2})");
+
+            c1.Dispose();
+        }
+
+        // (b) Reopen store in fresh service: #67 #6 (Loaded unit's Stub preserves Sync & StaleSeen) + #68 #4 (prior-session loaded unit re-offers).
+        {
+            using var search2 = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            search2.EvictionEnabled = true;
+            search2.Store.Clock = () => now;
+            search2.Store.Configure(new IndexStoreConfigureArgs("encrypted", folder.Path, 64, KeyA));
+            await search2.Store.WaitAsync(CancellationToken.None);
+
+            var c2 = search2.IndexForChecks("r1-c2", scope);
+            var saved = search2.Store.Find(scope, IndexUnitKind.Database, "ReloadReofferDb")!;
+            var loaded = search2.Store.Load(saved, c2, search2.Limits, search2.Pool, token: CancellationToken.None).Value!;
+            loaded.StaleSeen = 12345;
+            check(!loaded.Stub.Sync.IsEmpty && loaded.Stub.StaleSeen == 12345 && loaded.Stub.LastBytes == saved.FileBytes,
+                $"store-copies R1 #67.6: Store.Load preserves Sync & lets caller set StaleSeen before Stub materializes (syncLen={loaded.Stub.Sync.Length}, staleSeen={loaded.Stub.StaleSeen}, lastBytes={loaded.Stub.LastBytes})");
+            c2.Put(loaded);
+            search2.Store.QueueDamageForTests(saved);
+            await search2.Store.Idle();
+            now = now.AddMinutes(11);
+            var reopenedReoffer = search2.ReofferRefused();
+            await search2.Store.Idle();
+            check(reopenedReoffer == 1 && loaded.DiskCopy == IndexDiskCopy.Saved,
+                $"store-copies R1 #68.4: prior-session loaded unit re-offers after damage without manual Number (offered={reopenedReoffer}, state={loaded.DiskCopy})");
+
+            // (c) #68 #3: Turning saving OFF resets hot units' DiskCopy to None (never evictable), and BigQuery MarkStale
+            //     with saving OFF does NOT flip DiskCopy to Gone or evict lower tiers!
+            var bqConn = search2.IndexForChecks("r1-bq-off", bqScope);
+            var bqDs = BigQueryUnit(search2, "proj-off", "ds_off", 2);
+            bqDs.StaleSeen = search2.Store.StaleSeq;
+            bqConn.Put(bqDs);
+            await search2.Store.Idle();
+            check(loaded.DiskCopy == IndexDiskCopy.Saved && bqDs.DiskCopy == IndexDiskCopy.Saved,
+                "store-copies R1 #68.3: units start Saved before turning saving off");
+            search2.Store.Configure(new IndexStoreConfigureArgs("disabled", folder.Path, 64, null));
+            await search2.Store.Idle();
+            check(loaded.DiskCopy == IndexDiskCopy.None && bqDs.DiskCopy == IndexDiskCopy.None,
+                $"store-copies R1 #68.3: turning saving off resets hot units to DiskCopy.None (sql={loaded.DiskCopy}, bq={bqDs.DiskCopy})");
+            var freedWhenOff = search2.EvictBytes(long.MaxValue / 4);
+            check(freedWhenOff == 0 && loaded.FullyHot && bqDs.FullyHot,
+                $"store-copies R1 #68.3: saving-off hot units are never evicted (freed={freedWhenOff})");
+            search2.Store.MarkStale(bqScope, "proj-off", "ds_off");
+            await Task.Delay(50);
+            check(bqDs.DiskCopy == IndexDiskCopy.None && bqDs.FullyHot,
+                $"store-copies R1 #68.3: BigQuery MarkStale with saving OFF does not flip DiskCopy to Gone or evict tiers (copy={bqDs.DiskCopy}, hot={bqDs.FullyHot})");
+
+            c2.Dispose();
+            bqConn.Dispose();
+            check(search2.Budget.Used == 0 && search2.Pool.Stats.Texts == 0,
+                $"store-copies R1 checks drain to zero (Used={search2.Budget.Used})");
+        }
+
+        // (d) #68 #8: PredictsDiskRoom sums recently-saved unheld + aged held (>=10 min), and respects unflushed in-memory uses.
+        using var folderPredict = new TempFolder();
+        {
+            var t = new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc);
+            using var search3 = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            search3.Store.Clock = () => t;
+            search3.Store.Configure(new IndexStoreConfigureArgs("encrypted", folderPredict.Path, 64, KeyA));
+            await search3.Store.WaitAsync(CancellationToken.None);
+
+            var c3 = search3.IndexForChecks("r1-c3", scope);
+            var heldUnit = LargeUnit(search3.Budget, search3.Pool, "PredictHeld", 810, payloadChars: 24_000);
+            heldUnit.Number = search3.Store.ReadNumber();
+            c3.Put(heldUnit);
+            await search3.Store.Idle();
+            var heldSize = search3.Store.Find(scope, IndexUnitKind.Database, "PredictHeld")!.FileBytes;
+
+            // Advance 11 minutes so heldUnit is aged >= 10 min, then save an unheld unit RECENTLY.
+            t = t.AddMinutes(11);
+            var cTemp = search3.IndexForChecks("r1-temp", scope);
+            var unheldUnit = LargeUnit(search3.Budget, search3.Pool, "PredictUnheld", 811, payloadChars: 24_000);
+            unheldUnit.Number = search3.Store.ReadNumber();
+            cTemp.Put(unheldUnit);
+            await search3.Store.Idle();
+            var unheldSize = search3.Store.Find(scope, IndexUnitKind.Database, "PredictUnheld")!.FileBytes;
+            cTemp.Dispose(); // now unheldUnit is unheld (recently saved!) while heldUnit is held and unused > 10 min.
+
+            // Need more than unheld alone + free room, but less than unheld + aged held!
+            var limit = heldSize + unheldSize + 1024;
+            var want = unheldSize + 2048;
+            search3.Store.LimitForChecks = limit;
+            var canFitSum = search3.Store.PredictsDiskRoom(scope, IndexUnitKind.Database, "PredictTarget", null, want);
+            check(canFitSum,
+                $"store-copies R1 #68.8: PredictsDiskRoom sums recent unheld ({unheldSize}) + aged held ({heldSize}) to admit {want} under {limit}");
+
+            // Record an unflushed in-memory use on heldUnit (2 s ago): heldUnit is no longer reclaimable, so prediction becomes false!
+            c3.Sink!.Used(heldUnit);
+            var blockedByMemUse = !search3.Store.PredictsDiskRoom(scope, IndexUnitKind.Database, "PredictTarget", null, want);
+            check(blockedByMemUse,
+                "store-copies R1 #68.8: PredictsDiskRoom respects unflushed in-memory IndexStore.uses on held units");
+
+            c3.Dispose();
+            check(search3.Budget.Used == 0 && search3.Pool.Stats.Texts == 0,
+                $"store-copies R1 #68.8 drains to zero (Used={search3.Budget.Used})");
+        }
     }
 
     // ---- Helpers ----

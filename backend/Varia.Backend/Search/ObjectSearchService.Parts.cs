@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Varia.Backend.Explorer;
 
 namespace Varia.Backend.Search;
 
@@ -35,6 +36,9 @@ internal sealed partial class ObjectSearchService
         public readonly Dictionary<string, long> DeletedColdReadAt = new(StringComparer.Ordinal);
         /// <summary>In-flight single-unit whole reads per unit key so concurrent uses coalesce (under Gate).</summary>
         public readonly Dictionary<string, Task<PartLoadOutcome>> SingleUnitReadsInFlight = new(StringComparer.Ordinal);
+        /// <summary>Connection-lifetime cancellation token for shared single-unit reads (detached from individual callers so one
+        /// cancelled hover never aborts coalesced waiters; cancelled on Forget/Dispose).</summary>
+        public CancellationTokenSource? SingleUnitShutdown;
     }
 
     /// <summary>Minimum interval between whole-read attempts per unit under the deleted-cold-part rule (10 minutes).</summary>
@@ -61,43 +65,80 @@ internal sealed partial class ObjectSearchService
             if (!state.Closed) state.BigQuerySource = source;
     }
 
-    /// <summary>Clears a connection's captured BigQuery source and single-unit tracking (on disconnect).</summary>
-    private static void ClearPartReadStateLocked(State state)
+    /// <summary>Clears a connection's captured BigQuery source and single-unit tracking (on disconnect), returning the shutdown CTS
+    /// to cancel and dispose strictly outside <c>State.Gate</c>.</summary>
+    private static CancellationTokenSource? ClearPartReadStateLocked(State state)
     {
         state.BigQuerySource = null;
         state.DeletedColdReadAt.Clear();
         state.SingleUnitReadsInFlight.Clear();
+        var shutdown = state.SingleUnitShutdown;
+        state.SingleUnitShutdown = null;
+        return shutdown;
     }
 
     /// <summary>
     /// Computes the free room admission can make by evicting, for memory-retry gates (docs/index-tiering-plan.md, Work that needs
     /// a cold part): <c>min(limit / 2, limit - reserve - scratch - pendingDetailsHoldBack - stubs - forced - unevictable -
     /// buildsInFlight - queuedWrites)</c>. A recorded need above <c>limit / 2</c> waits for the limit to rise.
+    /// When eviction is disabled, caps by currently free budget above held-back reserves (nothing can be evicted).
     /// </summary>
     internal long FreeRetryRoomBytes()
     {
         var shares = Limits.Shares;
         var forced = resources.ForcedBytes;
+        if (!EvictionEnabled)
+        {
+            var freeAvailable = Math.Max(0, budget.Free - shares.InteractiveReserve - shares.ColdScanScratch
+                - shares.PendingDetailsHoldBack - coordinator.ActiveBuildBytes - Store.QueuedWriteBytes);
+            return Math.Min(shares.Limit / 2, freeAvailable);
+        }
         long stubs = 0, unevictable = 0;
-        var evictOn = EvictionEnabled;
+        HashSet<object>? unevictableTexts = null;
         foreach (var entry in ledger.Snapshot())
         {
             var unit = entry.Unit;
             stubs += IndexStub.Bytes;
-            if (!evictOn || unit.PendingPass2 || unit.Pins > 0 || (unit.DiskCopy == IndexDiskCopy.None && !unit.HydratedOnly))
+            var unitUnevictable = unit.PendingPass2 || unit.Pins > 0
+                || (unit.DiskCopy == IndexDiskCopy.None && !unit.HydratedOnly)
+                || (unit.DiskCopy == IndexDiskCopy.Saved && Store.Configured && !Store.Saves);
+            if (unitUnevictable)
             {
                 unevictable += Math.Max(0, unit.Bytes + unit.LookupBytes - IndexStub.Bytes);
+                unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
+                    unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
                 continue;
             }
             var charges = unit.TierCharges;
+            var leasedTiers = IndexLedgerTier.None;
             if (unit.IsHot(IndexLedgerTier.Names) && unit.Leased(IndexLedgerTier.Names))
+            {
                 unevictable += Math.Max(0, charges.Names - IndexStub.Bytes);
+                leasedTiers |= IndexLedgerTier.Names;
+            }
             if (unit.IsHot(IndexLedgerTier.Children) && unit.Leased(IndexLedgerTier.Children))
+            {
                 unevictable += Math.Max(0, charges.Children);
+                leasedTiers |= IndexLedgerTier.Children;
+            }
             if (unit.IsHot(IndexLedgerTier.Definitions) && unit.Leased(IndexLedgerTier.Definitions))
+            {
                 unevictable += Math.Max(0, charges.Definitions);
+                leasedTiers |= IndexLedgerTier.Definitions;
+            }
             if (unit.IsHot(IndexLedgerTier.Listing) && unit.Leased(IndexLedgerTier.Listing))
                 unevictable += Math.Max(0, charges.Listing);
+            if (leasedTiers != IndexLedgerTier.None)
+                unit.AddPooledTexts(leasedTiers, unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
+        }
+        if (unevictableTexts is { Count: > 0 })
+        {
+            // Exclude texts already pinned by forced resource sets (counted in `forced`) so shared strings are never double-counted.
+            foreach (var text in unevictableTexts)
+            {
+                var (_, _, forcedRefs) = pool.AllRefCounts(text);
+                if (forcedRefs == 0) unevictable += StringPool.Cost(text);
+            }
         }
         return shares.ReadAloneBound(stubs, forced, unevictable, coordinator.ActiveBuildBytes, Store.QueuedWriteBytes);
     }
@@ -139,6 +180,10 @@ internal sealed partial class ObjectSearchService
             stub = unit.Stub;
         }
 
+        // A stub-only unit cannot attach Children/Definitions without attaching Names too.
+        if (tiers != IndexLedgerTier.Listing && !unit.IsHot(IndexLedgerTier.Names))
+            tiers |= IndexLedgerTier.Names;
+
         // Fast path: all requested tiers are already hot.
         if ((unit.HotTiers & tiers) == tiers)
         {
@@ -147,7 +192,7 @@ internal sealed partial class ObjectSearchService
         }
 
         // Listing is loaded directly when requested alone; Names/Children/Definitions go through the charged unit load path.
-        var storeGivenUp = StoreGivenUpForChecks?.Invoke() ?? Store.Db.State == IndexDbHostState.Damaged;
+        var storeGivenUp = StoreGivenUpForChecks?.Invoke() ?? Store.Db.Terminal;
         if (diskCopy == IndexDiskCopy.Gone || storeGivenUp || sink is null || !Store.Configured)
             return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, sink?.Scope, storeGivenUp, token).ConfigureAwait(false);
 
@@ -163,7 +208,7 @@ internal sealed partial class ObjectSearchService
         if (epochBefore <= 0)
             return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
 
-        var saved = Store.Find(scope, kind, unit.Database, unit.Dataset);
+        var saved = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);
         // Check if epoch moved while probing (Clear, key reset, mode change, damaged-file replacement).
         if (Store.CurrentEpoch != epochBefore)
             return PartLoadOutcome.Partial;
@@ -185,83 +230,130 @@ internal sealed partial class ObjectSearchService
 
         // Listing-only load: decode listing blocks alone and attach under stamp check.
         if (tiers == IndexLedgerTier.Listing)
-            return await LoadListingPartAsync(state, unit, stamp, saved, epochBefore, priority, reserveTimeout, token).ConfigureAwait(false);
+            return await LoadListingPartAsync(state, unit, stamp, saved, epochBefore, readerPool, priority, reserveTimeout, token).ConfigureAwait(false);
 
         var adoptingNewer = expectedGen >= 0 && saved.Generation != expectedGen;
-        var needChildren = ((tiers | unit.HotTiers) & IndexLedgerTier.Children) != 0 || adoptingNewer && (tiers & IndexLedgerTier.Children) != 0;
-        var estimate = EstimateLoadBytes(saved, stub, tiers, adoptingNewer);
-        var keepFree = priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack;
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            if (tiers != IndexLedgerTier.Listing && !unit.IsHot(IndexLedgerTier.Names))
+                tiers |= IndexLedgerTier.Names;
+            var needChildren = ((tiers | unit.HotTiers) & IndexLedgerTier.Children) != 0;
+            var estimate = EstimateLoadBytes(saved, stub, tiers | (needChildren ? IndexLedgerTier.Children : IndexLedgerTier.None), adoptingNewer);
+            var keepFree = priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack;
 
-        // Reserve room through the single admission queue BEFORE acquiring any gate or loading blocks (no hold and wait).
-        using var reservation = estimate > 0
+            // Reserve room through the single admission queue BEFORE acquiring any gate or loading blocks (no hold and wait).
+            IndexReservation? reservation = estimate > 0
+                ? await admission.ReserveAsync(estimate, keepFree, priority, reserveTimeout ?? TimeSpan.FromSeconds(5), token).ConfigureAwait(false)
+                : IndexReservation.Empty;
+            if (reservation is null)
+            {
+                if (adoptingNewer)
+                {
+                    // Plan: "If the swap does not fit, it drops to its stub and is adopted when room frees."
+                    state.Index.Evict(unit, IndexLedgerTier.Names);
+                }
+                return PartLoadOutcome.Partial;
+            }
+
+            IndexLoad<DatabaseIndex> loaded;
+            try
+            {
+                loaded = Store.Load(saved, state.Index, Limits, pool, credit: null, children: needChildren, discovered: false, childrenFallback: false,
+                    token: token, readerPool: readerPool, reservation: reservation, applyBigQueryFloors: BigQueryFloorsActive);
+            }
+            finally
+            {
+                // Release any unconsumed reservation bytes before returning, adopting a newer generation, or retrying from the server.
+                reservation.Dispose();
+            }
+
+            // Epoch fenced during load: drop and answer partial without marking anything.
+            if (Store.CurrentEpoch != epochBefore)
+            {
+                if (loaded.Value is { } fenced) state.Index.Abandon(fenced);
+                return PartLoadOutcome.Partial;
+            }
+
+            if (loaded.Value is not { } read)
+            {
+                if (loaded.Problem == IndexFileProblem.Budget)
+                {
+                    if (adoptingNewer) state.Index.Evict(unit, IndexLedgerTier.Names);
+                    return PartLoadOutcome.Partial;
+                }
+                if (loaded.Problem == IndexFileProblem.Corrupt)
+                {
+                    unit.MarkDiskGone(IndexLeftOutCause.Damage);
+                    unit.Stub.Raise(IndexLeftOutCause.Damage);
+                    return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
+                }
+                // Missing block / I/O: re-check if slot moved to a newer generation or was marked before treating as deleted cold part.
+                if (kind == IndexUnitKind.Dataset && Store.MarkedSince(scope, unit))
+                {
+                    HandleMarkedUnit(state, unit);
+                    return PartLoadOutcome.Marked;
+                }
+                if (Store.CurrentEpoch != epochBefore) return PartLoadOutcome.Partial;
+                var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);
+                if (retry is not null && retry.Generation != saved.Generation)
+                    return await AdoptNewerGenerationAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, retry, tiers, epochBefore, readerPool, priority, reserveTimeout, token).ConfigureAwait(false);
+                unit.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+                return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
+            }
+
+            // Load succeeded (SaveWhenHeld is already false from Store.Load).
+            read.SaveWhenHeld = false;
+            if (adoptingNewer)
+                return CompleteAdoption(connectionId, state, unit, stamp, saved, read, tiers);
+
+            if (state.Index.Attach(unit, stamp, read, tiers))
+            {
+                PartAttached?.Invoke(connectionId, unit, tiers);
+                NotifyAttached(connectionId, unit);
+                return PartLoadOutcome.Attached;
+            }
+            state.Index.Abandon(read);
+            // If another thread concurrently attached the tiers we wanted, treat as attached.
+            if (ReferenceEquals(state.Index.Get(unitKey), unit) && unit.Stamp == stamp && (unit.HotTiers & tiers) == tiers)
+            {
+                ledger.Touch(unit, tiers);
+                return PartLoadOutcome.Attached;
+            }
+            // If Attach refused because Children attached concurrently while we loaded with children: false, retry once with Children included.
+            if (attempt == 0 && !needChildren && ReferenceEquals(state.Index.Get(unitKey), unit) && unit.Stamp == stamp && unit.IsHot(IndexLedgerTier.Children))
+                continue;
+            return PartLoadOutcome.Partial;
+        }
+        return PartLoadOutcome.Partial;
+    }
+
+    private async Task<PartLoadOutcome> AdoptNewerGenerationAsync(string connectionId, State state, DatabaseIndex unit, IndexUnitKind kind,
+        IndexStoreScope scope, bool storeGivenUp, long stamp, SavedUnit newer, IndexLedgerTier tiers, long epochBefore,
+        IndexDbPool readerPool, IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token)
+    {
+        var needChildren = (tiers & IndexLedgerTier.Children) != 0;
+        var estimate = EstimateLoadBytes(newer, unit.Stub, tiers | IndexLedgerTier.Names, adoptingNewer: true);
+        var keepFree = priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack;
+        IndexReservation? reservation = estimate > 0
             ? await admission.ReserveAsync(estimate, keepFree, priority, reserveTimeout ?? TimeSpan.FromSeconds(5), token).ConfigureAwait(false)
             : IndexReservation.Empty;
         if (reservation is null)
         {
-            if (adoptingNewer)
-            {
-                // Plan: "If the swap does not fit, it drops to its stub and is adopted when room frees."
-                state.Index.Evict(unit, IndexLedgerTier.Names);
-            }
+            state.Index.Evict(unit, IndexLedgerTier.Names);
             return PartLoadOutcome.Partial;
         }
 
-        var loaded = Store.Load(saved, state.Index, Limits, pool, credit: null, children: needChildren, discovered: false, childrenFallback: false, token: token, readerPool: readerPool, reservation: reservation);
-
-        // Epoch fenced during load: drop and answer partial without marking anything.
-        if (Store.CurrentEpoch != epochBefore)
+        IndexLoad<DatabaseIndex> loaded;
+        try
         {
-            if (loaded.Value is { } fenced) state.Index.Abandon(fenced);
-            return PartLoadOutcome.Partial;
+            loaded = Store.Load(newer, state.Index, Limits, pool, credit: null, children: needChildren, discovered: false, childrenFallback: false,
+                token: token, readerPool: readerPool, reservation: reservation, applyBigQueryFloors: BigQueryFloorsActive);
+        }
+        finally
+        {
+            reservation.Dispose();
         }
 
-        if (loaded.Value is not { } read)
-        {
-            if (loaded.Problem == IndexFileProblem.Budget)
-            {
-                if (adoptingNewer) state.Index.Evict(unit, IndexLedgerTier.Names);
-                return PartLoadOutcome.Partial;
-            }
-            if (loaded.Problem == IndexFileProblem.Corrupt)
-            {
-                unit.MarkDiskGone(IndexLeftOutCause.Damage);
-                unit.Stub.Raise(IndexLeftOutCause.Damage);
-                return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
-            }
-            // Missing block / I/O: re-check if slot moved to a newer generation or was marked before treating as deleted cold part.
-            if (kind == IndexUnitKind.Dataset && Store.MarkedSince(scope, unit))
-            {
-                HandleMarkedUnit(state, unit);
-                return PartLoadOutcome.Marked;
-            }
-            if (Store.CurrentEpoch != epochBefore) return PartLoadOutcome.Partial;
-            var retry = Store.Find(scope, kind, unit.Database, unit.Dataset);
-            if (retry is not null && retry.Generation != saved.Generation)
-                return await AdoptNewerGenerationAsync(connectionId, state, unit, stamp, retry, tiers, epochBefore, readerPool, token).ConfigureAwait(false);
-            unit.MarkDiskGone(IndexLeftOutCause.DiskSpace);
-            return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
-        }
-
-        // Load succeeded (SaveWhenHeld is already false from Store.Load).
-        read.SaveWhenHeld = false;
-        if (adoptingNewer)
-            return CompleteAdoption(connectionId, state, unit, stamp, read, tiers);
-
-        if (!state.Index.Attach(unit, stamp, read, tiers))
-        {
-            state.Index.Abandon(read);
-            return PartLoadOutcome.Partial;
-        }
-        PartAttached?.Invoke(connectionId, unit, tiers);
-        NotifyAttached(connectionId, unit);
-        return PartLoadOutcome.Attached;
-    }
-
-    private async Task<PartLoadOutcome> AdoptNewerGenerationAsync(string connectionId, State state, DatabaseIndex unit, long stamp,
-        SavedUnit newer, IndexLedgerTier tiers, long epochBefore, IndexDbPool readerPool, CancellationToken token)
-    {
-        var needChildren = (tiers & IndexLedgerTier.Children) != 0;
-        var loaded = Store.Load(newer, state.Index, Limits, pool, credit: null, children: needChildren, discovered: false, childrenFallback: false, token: token, readerPool: readerPool);
         if (Store.CurrentEpoch != epochBefore)
         {
             if (loaded.Value is { } fenced) state.Index.Abandon(fenced);
@@ -270,14 +362,31 @@ internal sealed partial class ObjectSearchService
         if (loaded.Value is not { } read)
         {
             if (loaded.Problem == IndexFileProblem.Budget) state.Index.Evict(unit, IndexLedgerTier.Names);
+            else if (loaded.Problem == IndexFileProblem.Corrupt)
+            {
+                unit.MarkDiskGone(IndexLeftOutCause.Damage);
+                unit.Stub.Raise(IndexLeftOutCause.Damage);
+                return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
+            }
             return PartLoadOutcome.Partial;
         }
         read.SaveWhenHeld = false;
-        return CompleteAdoption(connectionId, state, unit, stamp, read, tiers);
+        return CompleteAdoption(connectionId, state, unit, stamp, newer, read, tiers);
     }
 
-    private PartLoadOutcome CompleteAdoption(string connectionId, State state, DatabaseIndex oldUnit, long expectedStamp, DatabaseIndex adopted, IndexLedgerTier requestedTiers)
+    private PartLoadOutcome CompleteAdoption(string connectionId, State state, DatabaseIndex oldUnit, long expectedStamp, SavedUnit saved, DatabaseIndex adopted, IndexLedgerTier requestedTiers)
     {
+        // Preserve Sync, StaleSeen, and Number from the adopted generation so freshness checks and BigQuery DDL marks stay valid.
+        if (adopted.Sync.IsEmpty && saved.Sync.Length > 0) adopted.Sync = saved.Sync;
+        if (adopted.Dataset is not null)
+        {
+            if (adopted.StaleSeen == long.MaxValue)
+                adopted.StaleSeen = saved.Listing > 0 ? saved.Listing : Store.StaleSeq;
+        }
+        else if (adopted.Number == 0 && saved.Listing > 0)
+        {
+            adopted.Number = saved.Listing;
+        }
         // Trim any lower tiers not requested so adopting a newer generation only keeps hot what was asked (plus Names).
         var keepChildren = (requestedTiers & IndexLedgerTier.Children) != 0;
         var keepDefs = (requestedTiers & IndexLedgerTier.Definitions) != 0;
@@ -309,7 +418,7 @@ internal sealed partial class ObjectSearchService
     }
 
     private async Task<PartLoadOutcome> LoadListingPartAsync(State state, DatabaseIndex unit, long stamp, SavedUnit saved, long epochBefore,
-        IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token)
+        IndexDbPool readerPool, IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token)
     {
         var estimate = Math.Max(0, saved.Summary.RawBytes[(int)IndexSection.Listing]);
         var keepFree = priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack;
@@ -318,7 +427,7 @@ internal sealed partial class ObjectSearchService
             : IndexReservation.Empty;
         if (reservation is null) return PartLoadOutcome.Partial;
 
-        var loaded = Store.LoadListing(saved, token);
+        var loaded = Store.LoadListing(saved, token, readerPool);
         if (Store.CurrentEpoch != epochBefore) return PartLoadOutcome.Partial;
         if (loaded.Problem == IndexFileProblem.Corrupt)
         {
@@ -327,7 +436,13 @@ internal sealed partial class ObjectSearchService
             return PartLoadOutcome.Partial;
         }
         if (loaded.Value is not { Length: > 0 } bytes) return PartLoadOutcome.Partial;
-        if (!reservation.TryConsume(bytes.Length) && !budget.TryTake(bytes.Length, keepFree)) return PartLoadOutcome.Partial;
+        var fromRes = reservation.TryConsumeUpTo(bytes.Length);
+        var delta = bytes.Length - fromRes;
+        if (delta > 0 && !budget.TryTake(delta, keepFree))
+        {
+            if (fromRes > 0) reservation.Return(fromRes);
+            return PartLoadOutcome.Partial;
+        }
 
         if (!state.Index.AttachListing(unit, stamp, bytes))
         {
@@ -340,11 +455,16 @@ internal sealed partial class ObjectSearchService
 
     private void HandleMarkedUnit(State state, DatabaseIndex unit)
     {
-        // Drop cold/lower parts and mark the unit for a whole read at the next check.
-        state.Index.Evict(unit, IndexLedgerTier.Children);
-        state.Index.Evict(unit, IndexLedgerTier.Definitions);
-        state.Index.Evict(unit, IndexLedgerTier.Listing);
-        unit.MarkDiskGone(IndexLeftOutCause.None);
+        // Mark copy immediately so it is never saved/re-offered before OnUnitMarked runs, drop lower tiers, and mark stale.
+        Store.MarkCopyMarked(unit);
+        unit.SaveWhenHeld = false;
+        if (Store.Saves || unit.DiskCopy != IndexDiskCopy.None)
+        {
+            state.Index.Evict(unit, IndexLedgerTier.Children);
+            state.Index.Evict(unit, IndexLedgerTier.Definitions);
+            state.Index.Evict(unit, IndexLedgerTier.Listing);
+            unit.MarkDiskGone(IndexLeftOutCause.None);
+        }
         if (unit.Dataset is { } dataset)
             lock (state.Gate)
             {
@@ -387,11 +507,12 @@ internal sealed partial class ObjectSearchService
 
         var flaggedDiskLimit = stub.LeftOutCause.HasFlag(IndexLeftOutCause.DiskLimit) || unit.GoneCause.HasFlag(IndexLeftOutCause.DiskLimit);
         var memoryOnly = storeGivenUp || flaggedDiskLimit;
+        var memoryOnlyCause = flaggedDiskLimit ? IndexLeftOutCause.DiskLimit : IndexLeftOutCause.Damage;
 
         if (!memoryOnly)
         {
             if (scope is null || !Store.Configured) return PartLoadOutcome.Partial;
-            var predictedBytes = stub.LastBytes > 0 ? stub.LastBytes : Math.Max(unit.Bytes, IndexStub.Bytes);
+            var predictedBytes = unit.LastBytes > 0 ? unit.LastBytes : stub.LastBytes > 0 ? stub.LastBytes : Math.Max(unit.Bytes, IndexStub.Bytes);
             var hasDiskRoom = PredictDiskRoomForChecks is not null
                 ? PredictDiskRoomForChecks(scope, kind, unit.Database, unit.Dataset, predictedBytes)
                 : Store.PredictsDiskRoom(scope, kind, unit.Database, unit.Dataset, predictedBytes);
@@ -407,14 +528,17 @@ internal sealed partial class ObjectSearchService
         }
 
         // Check BigQuery source availability and 10-minute per-unit cooldown, coalescing concurrent uses of the same unit.
+        // The shared read runs under the connection's shutdown token (detached from the first caller's token) so cancelling
+        // one hover never aborts coalesced waiters or burns the 10-minute cooldown.
         IBigQueryIndexSource? bqSource = null;
-        Task<PartLoadOutcome>? existing = null;
+        Task<PartLoadOutcome>? sharedTask = null;
         TaskCompletionSource<PartLoadOutcome>? tcs = null;
+        CancellationToken readToken = default;
         var nowTicks = UtcNow().Ticks;
         lock (state.Gate)
         {
             if (state.Closed) return PartLoadOutcome.NotFound;
-            if (state.SingleUnitReadsInFlight.TryGetValue(unit.Key, out existing))
+            if (state.SingleUnitReadsInFlight.TryGetValue(unit.Key, out sharedTask))
             {
                 // Coalesce onto the active single-unit read.
             }
@@ -428,47 +552,51 @@ internal sealed partial class ObjectSearchService
                 if (state.DeletedColdReadAt.TryGetValue(unit.Key, out var lastTicks) && nowTicks - lastTicks < DeletedColdReadCooldown.Ticks)
                     return PartLoadOutcome.Partial;
                 state.DeletedColdReadAt[unit.Key] = nowTicks;
+                state.SingleUnitShutdown ??= new CancellationTokenSource();
+                readToken = state.SingleUnitShutdown.Token;
                 tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                state.SingleUnitReadsInFlight[unit.Key] = tcs.Task;
+                sharedTask = tcs.Task;
+                state.SingleUnitReadsInFlight[unit.Key] = sharedTask;
             }
         }
 
-        if (existing is not null)
-            return await existing.WaitAsync(token).ConfigureAwait(false);
+        if (tcs is not null)
+        {
+            _ = RunSingleUnitReadAsync(connectionId, state, unit, kind, bqSource, memoryOnly, memoryOnlyCause, tcs, readToken);
+        }
+        return await sharedTask!.WaitAsync(token).ConfigureAwait(false);
+    }
 
+    private async Task RunSingleUnitReadAsync(string connectionId, State state, DatabaseIndex unit, IndexUnitKind kind,
+        IBigQueryIndexSource? bqSource, bool memoryOnly, IndexLeftOutCause memoryOnlyCause,
+        TaskCompletionSource<PartLoadOutcome> tcs, CancellationToken readToken)
+    {
         var outcome = PartLoadOutcome.Partial;
         try
         {
             bool ok;
             if (SingleUnitReaderForChecks is not null)
             {
-                ok = await SingleUnitReaderForChecks(connectionId, unit.Database, unit.Dataset, memoryOnly, token).ConfigureAwait(false);
+                ok = await SingleUnitReaderForChecks(connectionId, unit.Database, unit.Dataset, memoryOnly, readToken).ConfigureAwait(false);
+                if (ok && memoryOnly)
+                {
+                    var refreshed = state.Index.Get(unit.Key);
+                    if (refreshed is not null)
+                    {
+                        refreshed.SaveWhenHeld = false;
+                        refreshed.MarkDiskGone(memoryOnlyCause);
+                    }
+                }
             }
             else if (kind == IndexUnitKind.Dataset)
             {
-                ok = await ReadSingleBigQueryUnitAsync(connectionId, state, bqSource!, unit.Database, unit.Dataset!, memoryOnly, token).ConfigureAwait(false);
+                ok = await ReadSingleBigQueryUnitAsync(connectionId, state, bqSource!, unit.Database, unit.Dataset!, memoryOnly, memoryOnlyCause, readToken).ConfigureAwait(false);
             }
             else
             {
-                ok = await ReadSingleSqlUnitAsync(connectionId, state, unit.Database, memoryOnly, token).ConfigureAwait(false);
-            }
-
-            if (ok && memoryOnly)
-            {
-                // Memory-only reads (flagged too_large or store given up) stay evictable and are never saved.
-                var refreshed = state.Index.Get(unit.Key);
-                if (refreshed is not null)
-                {
-                    refreshed.SaveWhenHeld = false;
-                    refreshed.MarkDiskGone(flaggedDiskLimit ? IndexLeftOutCause.DiskLimit : IndexLeftOutCause.Damage);
-                }
+                ok = await ReadSingleSqlUnitAsync(connectionId, state, unit.Database, memoryOnly, memoryOnlyCause, readToken).ConfigureAwait(false);
             }
             outcome = ok ? PartLoadOutcome.Reloaded : PartLoadOutcome.Partial;
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-            outcome = PartLoadOutcome.Partial;
-            throw;
         }
         catch
         {
@@ -477,40 +605,192 @@ internal sealed partial class ObjectSearchService
         finally
         {
             lock (state.Gate) state.SingleUnitReadsInFlight.Remove(unit.Key);
-            tcs!.TrySetResult(outcome);
+            tcs.TrySetResult(outcome);
         }
-        return outcome;
     }
 
+    /// <summary>Dedicated single-unit whole reader for BigQuery deleted-cold-part recovery: never cancels an active full build,
+    /// never short-circuits on an unchanged listing digest, sets <c>SaveWhenHeld</c>/<c>ForceSave</c>/cause before <c>Put</c>,
+    /// and respects K19 floor folding.</summary>
     private async Task<bool> ReadSingleBigQueryUnitAsync(string connectionId, State state, IBigQueryIndexSource source,
-        string project, string dataset, bool memoryOnly, CancellationToken token)
+        string project, string dataset, bool memoryOnly, IndexLeftOutCause memoryOnlyCause, CancellationToken token)
     {
-        bool defs;
-        lock (state.Gate) defs = state.Definitions;
-        var args = new ObjectIndexArgs(connectionId, Guid.NewGuid().ToString("D"), Definitions: defs,
-            Scope: new BigQueryIndexScope(project, dataset));
-        await IndexBigQueryAsync(args, source, token).ConfigureAwait(false);
-        var held = state.Index.Get(project + "\u0001" + dataset);
-        if (held is not null && memoryOnly)
+        bool defs, discovered;
+        long seenMark;
+        lock (state.Gate)
         {
-            held.SaveWhenHeld = false;
-            held.MarkDiskGone(IndexLeftOutCause.Damage);
+            if (state.Closed) return false;
+            defs = state.Definitions;
+            discovered = state.DiscoveredProjects.Contains(project, StringComparer.Ordinal);
+            seenMark = state.Stale.GetValueOrDefault((project, dataset));
         }
-        return held is not null && held.FullyHot;
+        var key = project + "\u0001" + dataset;
+        var storeSeen = Store.StaleSeq;
+        var old = state.Index.GetAndPin(key);
+        try
+        {
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                var readAlone = attempt > 0;
+                using var lease = readAlone
+                    ? await coordinator.EnterReadAloneAsync(old?.Bytes ?? 0, token).ConfigureAwait(false)
+                    : await coordinator.EnterNormalAsync(old?.Bytes ?? 0, token).ConfigureAwait(false);
+                using var readStop = CancellationTokenSource.CreateLinkedTokenSource(token, lease.OutgrownToken);
+                var readToken = readStop.Token;
+                try
+                {
+                    var listing = await source.ObjectsAsync(connectionId, project, dataset, readToken).ConfigureAwait(false);
+                    var entries = BigQueryEntries.FromListing(listing);
+                    var detailIndexes = new List<int>();
+                    for (var i = 0; i < entries.Count; i++)
+                        if (BigQueryEntries.HasDetails(entries[i])) detailIndexes.Add(i);
+
+                    var failures = 0;
+                    if (detailIndexes.Count > 0)
+                    {
+                        using var slots = new SemaphoreSlim(BigQueryIndexLimits.Details);
+                        var taken = -1;
+                        var workers = Enumerable.Range(0, Math.Min(BigQueryIndexLimits.Details, detailIndexes.Count)).Select(_ => Task.Run(async () =>
+                        {
+                            for (var next = Interlocked.Increment(ref taken); next < detailIndexes.Count; next = Interlocked.Increment(ref taken))
+                            {
+                                var at = detailIndexes[next];
+                                var item = entries[at];
+                                await slots.WaitAsync(readToken).ConfigureAwait(false);
+                                try
+                                {
+                                    var detail = item.Kind == "bqRoutine"
+                                        ? BigQueryEntries.FromRoutine(await source.RoutineAsync(connectionId, project, dataset, item.Name, readToken).ConfigureAwait(false))
+                                        : BigQueryEntries.FromTable(await source.TableAsync(connectionId, project, dataset, item.Name, readToken).ConfigureAwait(false));
+                                    entries[at] = item with { Detail = detail };
+                                }
+                                catch (Exception error) when (!readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
+                                {
+                                    var mapped = source.Map(error, project, item.Kind == "bqRoutine" ? "bigquery.routines.get" : "bigquery.tables.get", readToken);
+                                    if (mapped is RequestException { Code: "NOT_FOUND" }) entries[at] = item with { Detail = null };
+                                    else Interlocked.Increment(ref failures);
+                                }
+                                finally { slots.Release(); }
+                            }
+                        }, readToken)).ToArray();
+                        await Task.WhenAll(workers).ConfigureAwait(false);
+                    }
+
+                    token.ThrowIfCancellationRequested();
+                    var holdsDetails = old is { Detailed: true };
+                    var namesFloor = BigQueryNamesFloor;
+                    var detailsFloor = BigQueryDetailsFloor(discovered, holdsDetails);
+                    var newDetailsFloor = BigQueryDetailsFloor(discovered, holds: false);
+                    var heldDetailKeys = holdsDetails && newDetailsFloor > detailsFloor ? BigQueryEntries.HeldDetailKeys(old) : null;
+                    var reader = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor, lease, newDetailsFloor, heldDetailKeys);
+                    var built = reader.Read(project, dataset, entries, children: true, definitions: defs);
+                    var failedNeed = reader.NeededBytes;
+                    var childrenLeftOut = false;
+                    if (built is null)
+                    {
+                        reader = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor, lease, newDetailsFloor, heldDetailKeys);
+                        built = reader.Read(project, dataset, entries, children: false, definitions: defs);
+                        childrenLeftOut = built is not null;
+                        if (built is null) failedNeed = reader.NeededBytes;
+                    }
+                    if (built is null)
+                    {
+                        if (failedNeed > 0) RecordNeed(state, key, failedNeed);
+                        return false;
+                    }
+                    if (childrenLeftOut && failedNeed > 0)
+                        built.NeededBytes = Math.Max(built.NeededBytes, failedNeed);
+                    built.QueueBytes = Math.Max(built.Bytes, lease.ChargedBytes + built.Credited);
+                    built.Sync = new BigQuerySync(listing.Cut, 0, Volatile.Read(ref failures), 0, BigQueryEntries.ListingDigest(entries, listing.Cut)).ToBytes();
+                    built.StaleSeen = storeSeen;
+                    built.ForceSave = false;
+                    if (old is not null) built.BuiltOn = old.VersionCell;
+
+                    bool placed;
+                    lock (state.Gate)
+                    {
+                        if (state.Closed) placed = false;
+                        else
+                        {
+                            if (memoryOnly)
+                            {
+                                built.SaveWhenHeld = false;
+                                built.MarkDiskGone(memoryOnlyCause);
+                            }
+                            else
+                            {
+                                built.SaveWhenHeld = !(state.Stale.TryGetValue((project, dataset), out var mark) && mark != seenMark)
+                                    && !state.StaleProjects.ContainsKey(project);
+                            }
+                            if (lease.ReadAlone) built.ReadAloneRelease = lease.HandOffReadAlone();
+                            state.Index.Put(built);
+                            state.HydratedOnlyDatasets.Remove((project, dataset));
+                            state.ExternalHydratedProjects.Remove(project);
+                            CheckedLocked(state, built.Key);
+                            if (built.NeededBytes > 0) state.RecordedNeed[built.Key] = built.NeededBytes;
+                            else state.RecordedNeed.Remove(built.Key);
+                            if (state.Saved.Remove(key, out var replaced))
+                            {
+                                state.SavedOrder.Remove((replaced.Ticks, key));
+                                SavedAtLocked(state);
+                            }
+                            placed = true;
+                        }
+                    }
+                    if (!placed)
+                    {
+                        state.Index.Abandon(built);
+                        return false;
+                    }
+                    Changed();
+                    return built.FullyHot;
+                }
+                catch (OperationCanceledException) when (lease.Outgrown && !token.IsCancellationRequested && attempt == 0)
+                {
+                    continue;
+                }
+                catch (BuildOutgrownException) when (attempt == 0)
+                {
+                    continue;
+                }
+            }
+            return false;
+        }
+        finally
+        {
+            state.Index.Unpin(old);
+        }
     }
 
-    private async Task<bool> ReadSingleSqlUnitAsync(string connectionId, State state, string database, bool memoryOnly, CancellationToken token)
+    /// <summary>Dedicated single-unit whole reader for SQL Server deleted-cold-part recovery: reads the database whole through
+    /// <see cref="ReadAsync"/> without cancelling <c>state.Build</c> or short-circuiting on an unchanged <c>SqlSync</c>, setting
+    /// <c>SaveWhenHeld</c>/<c>ForceSave</c>/cause before <c>Put</c>.</summary>
+    private async Task<bool> ReadSingleSqlUnitAsync(string connectionId, State state, string database, bool memoryOnly,
+        IndexLeftOutCause memoryOnlyCause, CancellationToken token)
     {
         bool defs;
-        lock (state.Gate) defs = state.Definitions;
-        var args = new ObjectIndexArgs(connectionId, Guid.NewGuid().ToString("D"), Definitions: defs, Stale: true, Database: database);
-        await IndexAsync(args, token).ConfigureAwait(false);
-        var held = state.Index.Get(database);
-        if (held is not null && memoryOnly)
+        lock (state.Gate)
         {
-            held.SaveWhenHeld = false;
-            held.MarkDiskGone(IndexLeftOutCause.Damage);
+            if (state.Closed) return false;
+            defs = state.Definitions;
         }
+        var profile = host.Profile(connectionId);
+        var perDatabase = profile.Explorer(ExplorerCatalog.Current).Cloud;
+        var render = IndexRender(profile);
+        var cause = memoryOnly ? memoryOnlyCause : IndexLeftOutCause.None;
+        ObjectIndexSkip? skip;
+        try
+        {
+            skip = await ReadAsync(connectionId, state, database, render, defs, perDatabase, token,
+                readAlone: false, forceSave: false, saveWhenHeld: !memoryOnly, memoryOnlyCause: cause, skipReload: true).ConfigureAwait(false);
+        }
+        catch (BuildOutgrownException)
+        {
+            skip = await ReadAsync(connectionId, state, database, render, defs, perDatabase, token,
+                readAlone: true, forceSave: false, saveWhenHeld: !memoryOnly, memoryOnlyCause: cause, skipReload: true).ConfigureAwait(false);
+        }
+        if (skip is not null && skip.Code != ChildrenLeftOut) return false;
+        var held = state.Index.Get(database);
         return held is not null && held.FullyHot;
     }
 
@@ -528,6 +808,6 @@ internal sealed partial class ObjectSearchService
         }
     }
 
-    /// <summary>Wired to <c>IndexChangedNotifier.Attached</c> once the notifier merges.</summary>
+    /// <summary>Optional test hook called alongside <c>IndexChanges?.Attached</c> when a tier attaches.</summary>
     internal Action<string, IEnumerable<string>?, IEnumerable<(string Project, string Dataset)>?>? AttachedEventForNotifier { get; set; }
 }
