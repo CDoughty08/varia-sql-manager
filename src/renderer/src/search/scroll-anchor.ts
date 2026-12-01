@@ -11,8 +11,11 @@ export interface ScrollAnchor {
 export function captureScrollAnchor(container: HTMLElement | null): ScrollAnchor | null {
   if (!container || container.scrollTop <= 0) return null
   const top = container.getBoundingClientRect().top + container.clientTop
+  const view = container.ownerDocument?.defaultView
   const elements = container.querySelectorAll<HTMLElement>('[data-anchor-key]')
   for (const element of elements) {
+    // Sticky headers stay pinned at container top regardless of scroll position; never anchor to them.
+    if (element.style.position === 'sticky' || (view && view.getComputedStyle(element).position === 'sticky')) continue
     const rect = element.getBoundingClientRect()
     if (rect.bottom > top + 0.5 && element.dataset.anchorKey) {
       return { key: element.dataset.anchorKey, offset: rect.top - top }

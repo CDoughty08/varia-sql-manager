@@ -407,7 +407,7 @@ function GroupHead({ group, color, environment, note, expanded, controls, tabbab
 }) {
   const accent = useConnectionAccent(color)
   // The list's one tab stop roves to a header while it has focus (listTabStop), so Tab from a header leaves the list.
-  return <h3 className="object-search-group-head" data-anchor-key={`group:${group.connectionId}`}>
+  return <h3 className="object-search-group-head">
     <button type="button" data-group-head={group.connectionId} tabIndex={tabbable ? 0 : -1} aria-expanded={expanded} aria-controls={expanded ? controls : undefined} onClick={onToggle}
       title={expanded ? 'Collapse (Left Arrow)' : 'Expand (Right Arrow)'}>
       <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
@@ -478,6 +478,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const scrollAnchor = useRef<ScrollAnchor | null>(null)
   const askedKey = state?.asked ? JSON.stringify(state.asked) : undefined
   const askedKeyRef = useRef<string | undefined>(undefined)
+  const shownJumpSeq = useRef<number | undefined>(undefined)
   useLayoutEffect(() => {
     const hits = list.current, rows = [...hits?.querySelectorAll<HTMLElement>('[data-hit]') ?? []]
     // Rows are found by their hit's index: a collapsed group (All servers) leaves its hits out of the list.
@@ -486,16 +487,17 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     const queryChanged = askedKey !== askedKeyRef.current
     askedKeyRef.current = askedKey
     if (queryChanged) scrollAnchor.current = null
-    const selectionChanged = current !== undefined && selectedKey !== shownKey.current
+    const selectionChanged = current !== undefined && (selectedKey !== shownKey.current || state?.jumpSeq !== shownJumpSeq.current)
     if (selectionChanged) rowOf(current)?.scrollIntoView({ block: 'nearest' })
     else if (!queryChanged) applyScrollAnchor(hits, scrollAnchor.current)
     scrollAnchor.current = captureScrollAnchor(hits)
     shownKey.current = selectedKey
+    shownJumpSeq.current = state?.jumpSeq
     if (!focusInList.current || focused) return
     const row = rowOf(current) ?? rows[0]
     if (row) row.focus()
     else { focusInList.current = false; focusInput() }
-  }, [current, selectedKey, askedKey, state?.result, state?.collapsed, state?.coldScanning, state?.servers])
+  }, [current, selectedKey, askedKey, state?.jumpSeq, state?.result, state?.collapsed, state?.coldScanning, state?.servers])
   // The tab's details pane follows the selection (and reads it once the selection settles), on the hit's own server; Object
   // Explorer's band has none.
   useEffect(() => {
@@ -774,7 +776,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
           const gHot = group.hits.slice(0, gColdStart)
           const gCold = group.hits.slice(gColdStart)
           const gShowCold = gCold.length > 0 || !!group.coldScanning
-          return <section key={group.connectionId} className="object-search-group">
+          return <section key={group.connectionId} data-anchor-key={!expanded ? `group:${group.connectionId}` : undefined} className="object-search-group">
             <GroupHead group={group} color={connection?.color} environment={connection?.options.environment} note={groupNote(group, snapshot.indexes[group.connectionId])}
               expanded={expanded} controls={controls} tabbable={stop.head === group.connectionId} onToggle={() => objectSearch.toggleGroup(searchId, group.connectionId)} />
             {expanded && (gHot.length > 0 || gShowCold) && <ul id={controls} role="listbox" className="object-search-group-hits" aria-label={`Results on ${group.label}`}>

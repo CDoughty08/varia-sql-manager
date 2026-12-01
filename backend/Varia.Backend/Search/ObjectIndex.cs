@@ -2054,11 +2054,17 @@ internal static class IndexSearch
             {
                 var pinnedGen = unit.Generation;
                 var lease = unit.Lease(wanted);
-                if (lease.Hot == IndexLedgerTier.None || lease.Table.Count == 0)
+                if (lease.Hot == IndexLedgerTier.None)
                 {
                     try { onLease?.Invoke(unit, lease); }
                     finally { lease.Dispose(); }
                     stubOnlyUnits.Add((kind, unit, pinnedGen));
+                    return;
+                }
+                if (lease.Table.Count == 0)
+                {
+                    try { onLease?.Invoke(unit, lease); }
+                    finally { lease.Dispose(); }
                     return;
                 }
                 leases.Add(lease);
@@ -2140,7 +2146,7 @@ internal static class IndexSearch
                 {
                     if (unit.DiskCopy != IndexDiskCopy.Saved || unit.Generation <= 0) return;
                     var stub = unit.Stub;
-                    if (!stub.Holds(query.Kinds)) return;
+                    if (stub.Objects == 0 || !stub.Holds(query.Kinds)) return;
                     if (query.Names && (hotSearched & IndexLedgerTier.Names) == 0) hasColdObjects = true;
                     if (query.Names && allowsDetailChildren && stub.HasDetailChildren && !stub.ChildrenLeftOut && (hotSearched & IndexLedgerTier.Children) == 0)
                     {

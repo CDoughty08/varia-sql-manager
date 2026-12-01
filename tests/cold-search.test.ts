@@ -6,7 +6,7 @@ import { cancellableRequests } from '../src/main/backend/renderer-requests'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { ObjectSearchService, applyColdBatch, mergeOnDiskKind, quickSearchId, explorerSearchId, searchSurfaceOf, serverGroups, serverHitKey } from '../src/renderer/src/search/ObjectSearchService'
 import { onDiskNote } from '../src/renderer/src/search/SearchPanel'
-import { computeScrollAnchorDelta } from '../src/renderer/src/search/scroll-anchor'
+import { applyScrollAnchor, captureScrollAnchor, computeScrollAnchorDelta } from '../src/renderer/src/search/scroll-anchor'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import type { SettingKey, SettingValue } from '../src/shared/settings/catalog'
 
@@ -219,10 +219,36 @@ describe('Lane T-5 cold batch application, patches, exact matches, and scroll an
     expect(after.exactOnDisk).toEqual({ connectionId: connA, key: serverHitKey(connA, makeHit('Invoice')), label: 'dbo.Invoice' })
   })
 
-  it('computes scroll anchor delta accurately when subgroups above grow', () => {
+  it('computes scroll anchor delta accurately and skips sticky group headers when anchoring', () => {
     expect(computeScrollAnchorDelta(120, 192)).toBe(72)
     expect(computeScrollAnchorDelta(120, 120.2)).toBe(0)
     expect(computeScrollAnchorDelta(120, 96)).toBe(-24)
+
+    // Mock DOM with a sticky group header pinned at container top (0..24) and a leaf row below it (24..48).
+    let rowTop = 24
+    const makeEl = (key: string, sticky: boolean, getTop: () => number, height = 24) => ({
+      dataset: { anchorKey: key },
+      style: { position: sticky ? 'sticky' : '' },
+      getBoundingClientRect: () => ({ top: getTop(), bottom: getTop() + height })
+    })
+    const stickyHead = makeEl('group:srvB', true, () => 0)
+    const leafRow = makeEl('row:srvB:hit1', false, () => rowTop)
+    const container = {
+      scrollTop: 400,
+      clientTop: 0,
+      ownerDocument: { defaultView: { getComputedStyle: (el: { style: { position: string } }) => ({ position: el.style.position }) } },
+      getBoundingClientRect: () => ({ top: 0 }),
+      querySelectorAll: () => [stickyHead, leafRow]
+    } as unknown as HTMLElement
+
+    const anchor = captureScrollAnchor(container)
+    expect(anchor).toEqual({ key: 'row:srvB:hit1', offset: 24 })
+
+    // Simulate Server A's On disk subgroup growing by +240 px above the viewport (shifting leafRow from 24 to 264 while stickyHead stays at 0).
+    rowTop = 264
+    const delta = applyScrollAnchor(container, anchor)
+    expect(delta).toBe(240)
+    expect(container.scrollTop).toBe(640)
   })
 
   it('formats D15 on-disk notes and merges onDisk kinds by priority', () => {
@@ -302,9 +328,13 @@ describe('Lane T-5 ObjectSearchService cold streaming & lifecycle', () => {
     expect(doc.current).toBe(2) // followed ColdBody by serverHitKey!
     expect(doc.exactOnDisk?.label).toBe('dbo.Invoice')
 
-    // Clicking the Exact match on disk status link selects index 1.
+    // Clicking the Exact match on disk status link selects index 1 and bumps jumpSeq even on re-click.
     h.service.jumpToHitKey(tabId, doc.exactOnDisk!.key)
-    expect(h.service.getSnapshot().documents[tabId]?.current).toBe(1)
+    const afterJump1 = h.service.getSnapshot().documents[tabId]!
+    expect(afterJump1.current).toBe(1)
+    expect(afterJump1.jumpSeq).toBe(1)
+    h.service.jumpToHitKey(tabId, doc.exactOnDisk!.key)
+    expect(h.service.getSnapshot().documents[tabId]?.jumpSeq).toBe(2)
     h.service.dispose()
   })
 
@@ -462,6 +492,58 @@ describe('Lane T-5 ObjectSearchService cold streaming & lifecycle', () => {
       value: { hits: [], total: 0, partial: false, elapsedMs: 2, index: readyIndex, cold: { searchId: searchId1, unitsDone: 0, unitsTotal: 2, done: false } }
     })
     await vi.waitFor(() => expect(h.closeCalls).toEqual([{ connectionId: connA, searchId: searchId1 }]))
+    h.service.dispose()
+  })
+
+  it('clears stale per-server coldScanning on full All servers re-search and disconnect, and preserves untouched exactOnDisk on partial refresh', async () => {
+    const h = createHarness([makeConnection(connA, 'SQL-A')])
+    let releaseColdA!: () => void
+    const coldAReady = new Promise<void>(resolve => { releaseColdA = resolve })
+    let callsA = 0
+    h.searchHandlers.set(connA, () => {
+      callsA++
+      if (callsA === 1) {
+        return Promise.resolve({
+          ok: true as const,
+          value: { hits: [makeHit('HotA')], total: 1, partial: false, elapsedMs: 1, index: readyIndex, cold: { searchId: searchId1, unitsDone: 0, unitsTotal: 2, done: false } }
+        })
+      }
+      // Second full search stays in flight.
+      return new Promise(() => {})
+    })
+    h.moreQueues.set(searchId1, [async () => {
+      await coldAReady
+      return { ok: true, value: { hits: [makeHit('Needle', { exact: true })], patches: [], totalAdded: 1, done: false, partial: false, unitsDone: 1, unitsTotal: 2, elapsedMs: 5 } }
+    }, () => new Promise(() => {})])
+
+    const tabId = h.service.open(undefined, 'Needle', true)!
+    await vi.waitFor(() => expect(h.moreCalls.length).toBe(1))
+    h.service.pick(tabId, 0)
+    releaseColdA()
+    await vi.waitFor(() => expect(h.service.getSnapshot().documents[tabId]?.exactOnDisk?.connectionId).toBe(connA))
+
+    // Partial refresh when Server B connects must preserve Server A's exactOnDisk link.
+    h.searchHandlers.set(connB, async () => ({
+      ok: true,
+      value: { hits: [makeHit('HotB')], total: 1, partial: false, elapsedMs: 1, index: readyIndex }
+    }))
+    h.connections.set([makeConnection(connA, 'SQL-A'), makeConnection(connB, 'SQL-B')])
+    await vi.waitFor(() => expect(h.service.getSnapshot().documents[tabId]?.servers?.length).toBe(2))
+    expect(h.service.getSnapshot().documents[tabId]?.exactOnDisk?.connectionId).toBe(connA)
+    expect(h.service.getSnapshot().documents[tabId]?.servers?.[0]?.coldScanning).toBe(true)
+
+    // Starting a new full All servers search must immediately clear coldScanning on every server while in flight.
+    h.service.setQuery(tabId, { text: 'OtherQuery' })
+    void h.service.search(tabId)
+    const inFlight = h.service.getSnapshot().documents[tabId]!
+    expect(inFlight.coldScanning).toBe(false)
+    expect(inFlight.servers?.some(s => s.coldScanning)).toBe(false)
+
+    // Disconnecting all servers while that search is in flight must never leave coldScanning stuck true.
+    h.connections.set([])
+    const disconnected = h.service.getSnapshot().documents[tabId]!
+    expect(disconnected.coldScanning).toBe(false)
+    expect(disconnected.servers?.some(s => s.coldScanning)).toBe(false)
     h.service.dispose()
   })
 })

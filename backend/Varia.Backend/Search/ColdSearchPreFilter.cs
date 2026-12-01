@@ -622,9 +622,21 @@ internal sealed class ColdSearchPreFilter
         while (pos < pattern.Length && depth > 0)
         {
             var c = pattern[pos];
-            if (c == '\\') { pos += 2; continue; }
+            if (c == '\\')
+            {
+                if (pos + 1 >= pattern.Length) return false;
+                // \cX consumes a third character (e.g. \c\ or \c)); bypass conservatively.
+                if (pattern[pos + 1] == 'c') return false;
+                pos += 2;
+                continue;
+            }
             if (c == '[') { if (!SkipCharClass(pattern, ref pos)) return false; continue; }
-            if (c == '(') depth++;
+            if (c == '(')
+            {
+                // Inline comments (?#...) can contain unescaped parens/brackets; bypass conservatively.
+                if (pos + 2 < pattern.Length && pattern[pos + 1] == '?' && pattern[pos + 2] == '#') return false;
+                depth++;
+            }
             else if (c == ')') depth--;
             pos++;
         }
@@ -640,7 +652,14 @@ internal sealed class ColdSearchPreFilter
         while (pos < pattern.Length)
         {
             var c = pattern[pos++];
-            if (c == '\\' && pos < pattern.Length) { pos++; continue; }
+            if (c == '\\')
+            {
+                if (pos >= pattern.Length) return false;
+                // \cX control-char escape consumes two chars after backslash (e.g. [\c]] is U+001D followed by closing ']'); bypass conservatively.
+                if (pattern[pos] == 'c') return false;
+                pos++;
+                continue;
+            }
             // .NET character class subtraction (e.g. [a-z-[b]]): bypass conservatively rather than misparsing the outer ']'.
             if (c == '-' && pos < pattern.Length && pattern[pos] == '[') return false;
             if (c == ']') return true;

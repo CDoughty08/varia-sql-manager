@@ -118,17 +118,22 @@ internal static class ColdSearchChecks
             && (!dotNetRxKelvin || (wildKelvin.MayMatchUtf8(kelvinUtf8) && wildKelvin.MatchesString("chec\u212A_item"))),
             "T-5: plain wildcard pre-filter uses regex case-partner table for UTF-8 and MatchesString (s/ſ, k/K)");
 
-        // Regex pre-filter edge cases: char-class subtraction, octal/backref escapes, inline comments before quantifiers, unclosed groups.
+        // Regex pre-filter edge cases: char-class subtraction, octal/backref escapes, inline comments before quantifiers, unclosed groups, \c] control escapes.
         check(!DefsFilter("[a-z-[b]]foo", rx: true).Active
             && !DefsFilter(@"\061foo", rx: true).Active
             && !DefsFilter("(foo)(?#c)?", rx: true).Active
-            && !DefsFilter("(foo", rx: true).Active,
-            "T-5: regex pre-filter safely bypasses char-class subtraction, octal escapes, (?#...) comments, and unclosed groups");
+            && !DefsFilter("(foo", rx: true).Active
+            && !DefsFilter(@"[\c]]foo", rx: true).Active
+            && !DefsFilter(@"((?'a'[\c])])foo)?", rx: true).Active,
+            "T-5: regex pre-filter safely bypasses char-class subtraction, octal escapes, (?#...) comments, unclosed groups, and \\c] control escapes");
 
-        // ColdSearchPool BufferA fits IndexStore.MostSealedBlock while total scratch stays 8 MiB.
+        // ColdSearchPool Scratch fits IndexStore.MostSealedBlock in BufferA and exact IndexUnitCodec.MaxBlockBytes (4 MiB) for codec==1 unframing within 8 MiB total.
+        var slotPool = new ColdSearchPool();
+        using var checkSlot = slotPool.AcquireAsync(TimeSpan.FromSeconds(5), CancellationToken.None).GetAwaiter().GetResult()!;
         check(ColdSearchPool.BufferABytes >= IndexStore.MostSealedBlock
-            && ColdSearchPool.BufferABytes + ColdSearchPool.BufferBBytes == ColdSearchPool.SlotScratchBytes,
-            $"T-5: ColdSearchPool.BufferA ({ColdSearchPool.BufferABytes} B) >= MostSealedBlock ({IndexStore.MostSealedBlock} B) within 8 MiB total");
+            && checkSlot.Scratch.Length == ColdSearchPool.SlotScratchBytes
+            && checkSlot.UnframeDestFor(ColdSearchPool.HalfScratchBytes).Length == IndexUnitCodec.MaxBlockBytes,
+            $"T-5: ColdSearchSlot unified 8 MiB scratch fits MostSealedBlock ({IndexStore.MostSealedBlock} B) and exact MaxBlockBytes ({IndexUnitCodec.MaxBlockBytes} B)");
 
         // SearchMatcher.Prepare uses caller-supplied scratch for WholeWord regex without growing matcher's own field.
         var (matcher, problem) = SearchMatcher.Create("Total", caseSensitive: false, wholeWord: true, regex: true, timeout: TimeSpan.FromSeconds(1));
@@ -417,6 +422,8 @@ internal static class ColdSearchChecks
                 AddObj(b, "table", "tables", "dbo", name);
             }
             AddObj(b, "procedure", "storedProcedures", "dbo", "LastMultiBlockProc", "CREATE PROC dbo.LastMultiBlockProc AS SELECT 'MultiBlockDefNeedle';");
+            var mt = AddObj(b, "table", "tables", "dbo", "MultiParentTbl");
+            AddChild(b, mt, "column", "columns", "MultiChildCol");
         }, modules: 1);
         bigUnit.Number = service.Store.ReadNumber();
         conn.Put(bigUnit);
@@ -426,11 +433,27 @@ internal static class ColdSearchChecks
         conn.Evict(bigUnit, IndexLedgerTier.Names);
         check(bigUnit.StubOnly, "T-5: BigNamesDb evicted to stub-only");
 
-        // Definitions-only search on BigNamesDb: yields across slices while reading >8 Names blocks, never pools!
+        // Definitions-only search on BigNamesDb: streams needed entries across slices via StubNamesStreamer without pooling or holding raw Names!
         var multiDefHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "MultiBlockDefNeedle", In: "definitions", Database: "BigNamesDb", Surface: "tab:multi"), CancellationToken.None);
         var (multiDefCold, _, _, multiPartial) = await DrainColdAsync(service, connId, multiDefHot.Cold!.SearchId);
         check(!multiPartial && multiDefCold.Any(h => h.Object.Name == "LastMultiBlockProc") && bigUnit.StubOnly,
-            $"T-5: stub-only unit with multi-block Names finishes across slices without pooling (hits={multiDefCold.Count})");
+            $"T-5: stub-only unit with multi-block Names finishes Definitions across slices via streaming resolver without pooling (hits={multiDefCold.Count})");
+
+        // Dotted ChildNames search on stub-only BigNamesDb: streams needed parent entries across slices without holding RawCopy!
+        var multiChildHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "MultiParentTbl.MultiChildCol", In: "names", Kinds: ["column"], Database: "BigNamesDb", Surface: "tab:multi-child"), CancellationToken.None);
+        var (multiChildCold, _, _, multiChildPartial) = await DrainColdAsync(service, connId, multiChildHot.Cold!.SearchId);
+        check(!multiChildPartial && multiChildCold.Any(h => h.Object.Name == "MultiChildCol" && h.Object.Parent?.Name == "MultiParentTbl") && bigUnit.StubOnly,
+            $"T-5: stub-only unit with multi-block Names finishes dotted ChildNames across slices via streaming resolver (hits={multiChildCold.Count})");
+
+        // Empty hot saved unit (0 objects) MUST NOT trigger bogus D15 onDisk notes or pointless cold scans!
+        var emptyUnit = BuildSqlUnit(service.Budget, service.Pool, "EmptyHotDb", _ => { }, modules: 0);
+        emptyUnit.Number = service.Store.ReadNumber();
+        conn.Put(emptyUnit);
+        await service.Store.Idle();
+        var emptyQuick = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "Nothing", Database: "EmptyHotDb", Surface: "quick"), CancellationToken.None);
+        var emptyTab = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "Nothing", Database: "EmptyHotDb", Surface: "tab:empty"), CancellationToken.None);
+        check(emptyQuick.OnDisk is null && emptyTab.Cold is null,
+            $"T-5: empty hot saved unit produces no bogus D15 onDisk note ({emptyQuick.OnDisk ?? "null"}) and no cold scan ({emptyTab.Cold is not null})");
 
         // Scope-wide ChildNames sequential scan (> 32 units without chip).
         for (var u = 0; u < 36; u++)

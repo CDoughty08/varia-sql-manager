@@ -118,6 +118,8 @@ export interface SearchDocumentState extends SearchQueryState {
   readonly interacted?: boolean
   /** Exact name match discovered on disk after interaction: shown as a status link to jump to it. */
   readonly exactOnDisk?: ExactOnDiskLink
+  /** Incremented whenever the user clicks a jump link so scrolling back works even when `current` did not change. */
+  readonly jumpSeq?: number
 }
 export interface ObjectSearchSnapshot {
   readonly indexes: Readonly<Record<string, IndexEntry>>
@@ -1013,7 +1015,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     const collapsed = document.allServers && server && document.collapsed?.includes(server)
       ? document.collapsed.filter(other => other !== server)
       : document.collapsed
-    this.putDocument({ ...document, interacted: true, current: at, ...collapsed !== undefined ? { collapsed } : {} })
+    this.putDocument({ ...document, interacted: true, current: at, jumpSeq: (document.jumpSeq ?? 0) + 1, ...collapsed !== undefined ? { collapsed } : {} })
   }
 
   /** Stops any active cold scan on `id`, closing its backend session(s) and keeping the hits found so far. */
@@ -1253,11 +1255,11 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   private searchAll(document: SearchDocumentState, asked: SearchQueryState, only?: readonly string[]): Promise<void> {
     const id = document.id, servers = this.o.connections.getSnapshot().filter(live)
     if (!servers.length) {
-      // No server is left to answer: a cancelled search's pending marks go (keeping any answer they showed), so no group or
-      // picker entry still says it is searching.
-      const settled = document.servers?.flatMap(({ pending: _pending, ...answer }): ServerAnswer[] => answer.result || answer.error ? [answer] : [])
+      // No server is left to answer: a cancelled search's pending and coldScanning marks go (keeping any answer they showed), so no group or
+      // picker entry still says it is searching or scanning disk.
+      const settled = document.servers?.flatMap(({ pending: _pending, coldScanning: _cold, ...answer }): ServerAnswer[] => answer.result || answer.error ? [answer] : [])
       const { servers: _servers, landed: _landed, ...rest } = document
-      this.putDocument({ ...rest, ...settled?.length ? { servers: settled } : {}, requestId: undefined, error: 'No server is connected.' })
+      this.putDocument({ ...rest, ...settled?.length ? { servers: settled } : {}, requestId: undefined, coldScanning: false, error: 'No server is connected.' })
       return Promise.resolve()
     }
     const requestId = this.newId()
@@ -1271,8 +1273,11 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     // Asking some servers again: every other server's answer to this query stands as it is.
     if (only) for (const answer of document.servers ?? []) if (!only.includes(answer.connectionId) && !answer.pending && servers.some(connection => connection.id === answer.connectionId)) fanout.answers.set(answer.connectionId, answer)
     this.fanouts.set(id, fanout)
-    const { exactOnDisk: _eod, ...cleanDoc } = document
-    this.putDocument({ ...cleanDoc, requestId, ...only ? {} : { interacted: false, coldScanning: false }, error: undefined })
+    const stripExact = !only || (document.exactOnDisk !== undefined && only.includes(document.exactOnDisk.connectionId))
+    const { exactOnDisk: _eod, ...withoutExact } = document
+    const baseDoc = stripExact ? withoutExact : document
+    const cleanedServers = !only && baseDoc.servers ? baseDoc.servers.map(({ coldScanning: _cold, ...answer }) => answer) : baseDoc.servers
+    this.putDocument({ ...baseDoc, ...cleanedServers ? { servers: cleanedServers } : {}, requestId, ...only ? {} : { interacted: false, coldScanning: false }, error: undefined })
     for (const { connectionId } of fanout.order) if (!fanout.answers.has(connectionId)) this.askServer(id, fanout, connectionId)
     // A whole search keeps the last answers in view until a server answers; asking some again marks just those pending now.
     if (only || !fanout.requests.size) this.land(id, fanout)
