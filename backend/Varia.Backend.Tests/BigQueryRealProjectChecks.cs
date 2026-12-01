@@ -6,13 +6,15 @@ using System.Text.RegularExpressions;
 using Google;
 using Google.Apis.Bigquery.v2.Data;
 using Varia.Backend.BigQuery;
+using Varia.Backend.Live;
+using Varia.Backend.Results;
 
 namespace Varia.Backend.Tests;
 
 /// <summary>
 /// The guarded checks only a real BigQuery project can answer (docs/testing.md, Real BigQuery project): opt-in, run by hand
 /// with <c>-- --bigquery-real-project</c>, never in CI and never by <c>npm run check</c>. They follow the open real-project
-/// checklist (R1 to R21) in three tiers that <c>VARIA_TEST_BIGQUERY_TIER</c> picks, each including the ones before it:
+/// checklist (R1 to R22) in three tiers that <c>VARIA_TEST_BIGQUERY_TIER</c> picks, each including the ones before it:
 /// <c>free</c> (the default: metadata and dry runs, no job), <c>zero</c> (jobs that read no table and bill nothing) and
 /// <c>billed</c> (jobs that scan a small public table, 10 MiB minimum each). Every job passes <see cref="Budget"/>: a dry run
 /// first, refused over 100 MiB, the run stopped before 1 GiB in total (past it by at most one job's cap), only the small public tables in
@@ -208,6 +210,85 @@ internal static partial class BigQueryRealProjectChecks
         check(Record(nearly, JobCapBytes, 2) is StopException, "real project: billing past 1 GiB stops the run");
     }
 
+    /// <summary>R22. Job History against BigQuery, free (jobs.list and jobs.get only): the partial-response masks it sends are
+    /// accepted and answer what it reads (the query text only in the full ones), and its sampler loads the last 14 days whole,
+    /// every top-level job a direct listing of the same window finds, and then refreshes without error.</summary>
+    static async Task JobHistoryAsync(Action<bool, string> check, Action<string> note, Google.Apis.Bigquery.v2.BigqueryService api, SqlService service, ResultStore store, string connectionId, string project)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        async Task<List<JobList.JobsData>?> List(string name, string mask, long min, int pages = 1)
+        {
+            var jobs = new List<JobList.JobsData>();
+            string? token = null;
+            try
+            {
+                for (var page = 0; page < pages; page++)
+                {
+                    var request = api.Jobs.List(project);
+                    request.Projection = Google.Apis.Bigquery.v2.JobsResource.ListRequest.ProjectionEnum.Full;
+                    request.Fields = mask;
+                    request.MaxResults = 1000;
+                    request.MinCreationTime = (ulong)min;
+                    request.PageToken = token;
+                    var answer = await request.ExecuteAsync();
+                    jobs.AddRange(answer.Jobs ?? []);
+                    if ((token = answer.NextPageToken) is null) break;
+                }
+                return jobs;
+            }
+            catch (GoogleApiException error)
+            {
+                check(false, $"real project: R22 jobs.list refuses Job History's {name} mask ({(int)error.HttpStatusCode}): {error.Error?.Message}");
+                return null;
+            }
+        }
+        var since = now - BigQueryJobHistory.RetentionMs + 60_000;
+        var listedFull = await List("ListFull", BigQueryJobHistory.ListFull, since);
+        var listedLight = await List("ListLight", BigQueryJobHistory.ListLight, since);
+        if (listedFull is null || listedLight is null) return;
+        static bool Query(JobList.JobsData job) => job.Configuration?.JobType == "QUERY";
+        check(listedFull.All(job => job.JobReference?.JobId is not null && job.Statistics?.CreationTime is not null && (job.State ?? job.Status?.State) is not null)
+            && listedFull.Where(Query).All(job => job.Configuration?.Query?.Query is not null),
+            $"real project: R22 jobs.list with Job History's full mask answers ids, creation times, states and query text ({listedFull.Count} jobs, {listedFull.Count(Query)} queries)");
+        check(listedLight.All(job => job.JobReference?.JobId is not null && job.Statistics?.CreationTime is not null && job.Configuration?.Query?.Query is null),
+            $"real project: R22 jobs.list with Job History's light mask answers the jobs without query text ({listedLight.Count} jobs, {listedFull.Count} with the full mask)");
+        if (listedFull.FirstOrDefault(job => Query(job) && job.Statistics?.ParentJobId is null) is { JobReference: { } reference })
+        {
+            foreach (var (name, mask, text) in new[] { ("GetFull", BigQueryJobHistory.GetFull, true), ("GetLight", BigQueryJobHistory.GetLight, false) })
+            {
+                var get = api.Jobs.Get(project, reference.JobId);
+                get.Location = reference.Location;
+                get.Fields = mask;
+                try
+                {
+                    var job = await get.ExecuteAsync();
+                    check(job.Status?.State is not null && job.Statistics?.CreationTime is not null && job.Configuration?.Query is not null && (job.Configuration.Query.Query is not null) == text,
+                        $"real project: R22 jobs.get with Job History's {name} mask answers the state, statistics and {(text ? "the" : "no")} query text");
+                }
+                catch (GoogleApiException error) { check(false, $"real project: R22 jobs.get refuses Job History's {name} mask ({(int)error.HttpStatusCode}): {error.Error?.Message}"); }
+            }
+        }
+        else note("R22 the project kept no top-level query job in 180 days: jobs.get's masks are not tried (run again after the zero tier).");
+
+        // The sampler over Last 14 days, sampled until it is whole, against a direct listing of the same window.
+        using var sampler = new BigQueryJobsSampler(service.BigQuery, store, Guid.NewGuid().ToString(), connectionId, new BigQueryJobHistoryArgs("mine", Hours: 336), LiveCatalog.Current.Limits);
+        var due = new LiveDue(new LiveProbeState(LiveCatalog.Current.Probes[BigQueryJobsSampler.Probe], 5000), null, null, null, null, new Dictionary<int, LiveTrackArgs>(), BudgetMs: 10_000);
+        object? Status(LiveSampleBatch batch, string id) => batch.Samples.Single().Status!.Single(status => status.Id == id).Value;
+        LiveSampleBatch batch;
+        var samples = 0;
+        do batch = await sampler.SampleAsync([due], CancellationToken.None);
+        while (batch.Errors.Count == 0 && Status(batch, "loading") is 1 && ++samples < 120);
+        var window = await List("ListLight", BigQueryJobHistory.ListLight, now - BigQueryJobHistory.RangeMs, pages: 40);
+        var top = window?.Where(job => job.Statistics?.ParentJobId is null).Select(job => job.JobReference!.JobId).ToList() ?? [];
+        var held = batch.Errors.Count == 0 ? Convert.ToInt32(Status(batch, "held"), System.Globalization.CultureInfo.InvariantCulture) : -1;
+        var missing = top.Count(id => sampler.HeldJob(id) is null);
+        check(batch.Errors.Count == 0 && Status(batch, "loading") is 0 && Status(batch, "progress") is 100 && missing == 0 && Math.Abs(held - top.Count) <= 2,
+            $"real project: R22 Job History's sampler loads Last 14 days whole in {samples + 1} samples: {held} jobs held, {top.Count} listed directly, {missing} missing, errors: {string.Join(", ", batch.Errors.Select(error => error.Code + " " + error.Message))}");
+        var again = await sampler.SampleAsync([due], CancellationToken.None);
+        check(again.Errors.Count == 0, $"real project: R22 a refresh after the range is whole reads new and open jobs without error: {string.Join(", ", again.Errors.Select(error => error.Code + " " + error.Message))}");
+        note($"R22 Job History: {listedFull.Count} jobs in 180 days, {held} top-level in the last 14.");
+    }
+
     public static async Task RunAsync(Action<bool, string> check)
     {
         if (Refusal(Environment.GetEnvironmentVariable) is { } refusal) throw new InvalidOperationException(refusal);
@@ -236,7 +317,8 @@ internal static partial class BigQueryRealProjectChecks
             skipped.Add(text);
             Note("skipped " + text);
         }
-        using var service = new SqlService(CheckStores.Unprobed(), bigQuery: BigQueryEnvironment.FromEnvironment());
+        var store = CheckStores.Unprobed();
+        using var service = new SqlService(store, bigQuery: BigQueryEnvironment.FromEnvironment());
         async Task<(string Code, object? Result, string Message)> Call(string method, JsonNode parameters)
         {
             using var document = JsonDocument.Parse(parameters.ToJsonString());
@@ -467,6 +549,8 @@ internal static partial class BigQueryRealProjectChecks
                 catch (GoogleApiException error) { Note($"R1 a page token from a 10-job page with maxResults 3 is refused ({(int)error.HttpStatusCode}): {error.Error?.Message}"); }
             }
             else Note("R1 the project lists fewer than 11 jobs: no page token to try with a smaller maxResults (run again after the zero tier).");
+
+            await JobHistoryAsync(check, Note, api, service, store, connection.Id, project);
 
             // R5. tables.get with `fields` (what Explorer and the index ask for) and with selectedFields (which drops columns).
             var get = api.Tables.Get("bigquery-public-data", "samples", "shakespeare");
