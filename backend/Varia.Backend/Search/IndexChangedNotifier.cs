@@ -122,7 +122,7 @@ internal sealed class IndexChangedNotifier : IDisposable
         Flush();
     }
 
-    /// <summary>The connection's index starts over (Clear, a new key, a mode change): sent at once, never coalesced.
+    /// <summary>The connection's index starts over (Clear, a new key, a mode change, or turning saving off): sent at once, never coalesced.
     /// Any prior coalesced <c>attached</c> edge is superseded and discarded so pre-invalidation attaches are never delivered after <c>invalidated</c>.</summary>
     public void Invalidated(string connectionId)
     {
@@ -198,7 +198,7 @@ internal sealed class IndexChangedNotifier : IDisposable
                 if (next is { } delay && timer is not null)
                     try { timer.Change(Math.Max(1, delay), Timeout.Infinite); } catch (ObjectDisposedException) { }
             }
-            finally { Volatile.Write(ref sending, 0); }
+            finally { Interlocked.Exchange(ref sending, 0); }
             if (Volatile.Read(ref again) == 0) return;
         }
     }

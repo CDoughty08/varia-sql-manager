@@ -58,11 +58,12 @@ internal readonly record struct IndexDiskGoneNotice(IndexStoreScope Scope, Index
 /// null): delivered after both the caller's <c>State.Gate</c> and the store's gate are released.</summary>
 internal readonly record struct IndexMarkNotice(IndexStoreScope Scope, string Project, string? Dataset, long Mark);
 
-/// <summary>Off-gate notice that an announced or re-offered save committed for a unit: delivered after the store's gate is
-/// released so secondary connections holding hot copies of the same unit update their <see cref="IndexDiskCopy"/> and do not
-/// remain permanently pinned at <see cref="IndexDiskCopy.None"/> or <see cref="IndexDiskCopy.Gone"/>.</summary>
-internal readonly record struct IndexUnitSavedNotice(IndexStoreScope Scope, IndexUnitKind Kind, string Database, string? Dataset,
-    DatabaseIndex Source, long Generation, int Version, int KeyGen, long StoredBytes);
+/// <summary>Off-gate notice that an announced or re-offered save committed for a unit (or an announce found a live generation
+/// already on disk): delivered after the store's gate is released with commit-time metadata so secondary connections holding
+/// hot copies of the same unit update their <see cref="IndexDiskCopy"/> without reading <see cref="Source"/> off-gate.</summary>
+internal readonly record struct IndexUnitSavedNotice(long Epoch, IndexStoreScope Scope, IndexUnitKind Kind, string Database, string? Dataset,
+    DatabaseIndex Source, long Generation, int Version, int KeyGen, long StoredBytes, long SourceNumber,
+    int NamesCount, int Count, int Modules, int Cut, bool Detailed, bool ChildrenLeftOut, bool DefinitionsLeftOut, byte[] Sync);
 
 /// <summary>
 /// The Search Objects index on disk (docs/object-search.md, Saved index): one SQLite database (<see cref="IndexDb"/>) in the folder
@@ -296,6 +297,7 @@ internal sealed class IndexStore : IDisposable
     /// <summary>A swap's transaction may have committed and not yet been counted in <see cref="swaps"/> (a listing then reads again).</summary>
     private bool swapping;
     private string? currentName;
+    private DatabaseIndex? currentRead;
     private string? dropping;
     private DropProjectWork? runningDrop;
     private Work? runningUrgent;
@@ -652,9 +654,9 @@ internal sealed class IndexStore : IDisposable
                 (files, bytes) = (0, 0);
                 mine = ++configs;
                 // Any transition away from a saving mode/key (key reset, mode change, or turning saving off via Disabled,
-                // NoKeyStore, or Unavailable) starts over as Clear does (D6): drop cold/past-cap units, reset remaining hot
-                // copies' DiskCopy, announce once when saving is on, then raise invalidated.
-                isReset = before is { Saves: true };
+                // NoKeyStore, or Unavailable) starts over as Clear does (D6). Carry forward resetOpen >= 0 so back-to-back
+                // superseding Saves -> !Saves calls (e.g. Encrypted -> NoKeyStore -> Disabled) never drop Cleared.
+                isReset = before is { Saves: true } || resetOpen >= 0;
                 if (isReset) resetOpen = mine;
                 Interlocked.Increment(ref changes);
             }
@@ -1062,14 +1064,14 @@ internal sealed class IndexStore : IDisposable
         }
     }
 
-    private (List<byte[]> Ids, HashSet<string> Names, Dictionary<string, List<(IndexStoreScope Scope, HeldKey Key)>> ByName) HeldUnitIds(Open at)
+    private (List<(byte[] Id, string Name)> Entries, HashSet<string> Names, Dictionary<string, List<(IndexStoreScope Scope, HeldKey Key)>> ByName) HeldUnitIds(Open at)
     {
         List<(HeldKey Key, IndexStoreScope Scope)> snapshot;
         lock (gate) snapshot = [.. heldUnits.Select(pair => (pair.Key, pair.Value.Scope))];
-        var ids = new List<byte[]>(snapshot.Count);
+        var entries = new List<(byte[] Id, string Name)>(snapshot.Count);
         var names = new HashSet<string>(snapshot.Count, StringComparer.Ordinal);
         var byName = new Dictionary<string, List<(IndexStoreScope Scope, HeldKey Key)>>(snapshot.Count, StringComparer.Ordinal);
-        if (snapshot.Count == 0 || at.Keys is not { } keys) return (ids, names, byName);
+        if (snapshot.Count == 0 || at.Keys is not { } keys) return (entries, names, byName);
         var scopeIds = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         byte[]? resourceScopeId = null;
         foreach (var (key, scope) in snapshot)
@@ -1087,14 +1089,14 @@ internal sealed class IndexStore : IDisposable
                 unitId = IndexStoreNames.UnitId(keys.Names, scopeId, key.Kind, key.Database, key.Dataset);
             }
             var name = NameOf(unitId);
-            if (names.Add(name)) ids.Add(unitId);
+            if (names.Add(name)) entries.Add((unitId, name));
             if (key.Kind != IndexUnitKind.Resource)
             {
                 if (!byName.TryGetValue(name, out var list)) byName[name] = list = new List<(IndexStoreScope, HeldKey)>(1);
                 list.Add((scope, key));
             }
         }
-        return (ids, names, byName);
+        return (entries, names, byName);
     }
 
     private void NotifyDiskCopyGone(Open at, string name, long maxGeneration, IndexLeftOutCause cause)
@@ -1385,6 +1387,13 @@ internal sealed class IndexStore : IDisposable
             Interlocked.Increment(ref skipped);
             return older.Tracker;
         }
+        // An announced save never displaces a live save (or an announced save with a newer number) already queued for the unit.
+        if (work is SaveWork { Announced: true } ann && earlier is SaveWork existing
+            && (!existing.Announced || Begun(existing.Number, 0) > Begun(ann.Number, 0)))
+        {
+            Interlocked.Increment(ref skipped);
+            return ann.Tracker;
+        }
         SaveTracker? replaced = null;
         if (queued) replaced = Unqueue(name, earlier!);
         else order.Enqueue(name);
@@ -1392,8 +1401,10 @@ internal sealed class IndexStore : IDisposable
         if (work is DeleteWork) uses.Remove(name);
         pending[name] = work;
         if (work is SaveWork save && (save.Read ?? (object?)save.Set) is { } holder) queuedSaves[holder] = name;
-        // The unit being written is no longer the one to keep: stop it, and this entry takes its place.
-        if (currentName == name && work is not DamageWork) try { currentStop?.Cancel(); } catch (ObjectDisposedException) { }
+        // The unit being written is no longer the one to keep: stop it, and this entry takes its place
+        // (except DamageWork and Announced, which let an in-flight write finish cleanly).
+        if (currentName == name && work is not DamageWork && work is not SaveWork { Announced: true })
+            try { currentStop?.Cancel(); } catch (ObjectDisposedException) { }
         Wake();
         return replaced;
     }
@@ -1502,6 +1513,7 @@ internal sealed class IndexStore : IDisposable
                     stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                     currentStop = stop;
                     currentName = work switch { SaveWork s => s.Name, DeleteWork d => d.Name, MarkWork m => m.Name, DamageWork h => h.Name, _ => null };
+                    currentRead = work is SaveWork sr ? sr.Read : null;
                     if (work is DeleteWork or MarkWork or DamageWork) runningUrgent = work;
                     if (work is DropProjectWork drop) (dropping, runningDrop) = (StaleKey(drop.Scope, drop.Project, null), drop);
                 }
@@ -1540,7 +1552,7 @@ internal sealed class IndexStore : IDisposable
             catch (Exception) { Interlocked.Increment(ref failed); }
             finally
             {
-                lock (gate) (currentName, currentBatchNames, currentStop, dropping, runningDrop, runningUrgent) = (null, null, null, null, null, null);
+                lock (gate) (currentName, currentRead, currentBatchNames, currentStop, dropping, runningDrop, runningUrgent) = (null, null, null, null, null, null, null);
                 stop.Dispose();
                 if (work is SaveWork { Tracker: { } saveTracker }) saveTracker.Complete();
                 else if (work is BatchSaveWork { Tracker: { } batchTracker }) batchTracker.Complete();
@@ -1564,6 +1576,12 @@ internal sealed class IndexStore : IDisposable
 
     /// <summary>Reads the store holds for queued saves (for the checks).</summary>
     internal int QueuedReads { get { lock (gate) return queuedSaves.Count; } }
+
+    /// <summary>True when <paramref name="read"/> currently has a queued or in-flight save in this store.</summary>
+    internal bool IsSaveQueued(DatabaseIndex read)
+    {
+        lock (gate) return queuedSaves.ContainsKey(read) || ReferenceEquals(currentRead, read);
+    }
 
     /// <summary>Throws when the epoch <paramref name="at"/> belongs to has ended (inside every writer item, before it writes). An
     /// epoch writes only to its own database (<see cref="epochDb"/>, cleared as it ends), so passing the fence also says the
@@ -1895,7 +1913,7 @@ internal sealed class IndexStore : IDisposable
     {
         token.ThrowIfCancellationRequested();
         if (spacePass) WriteUses(at, db);
-        var (heldIds, heldNames, heldByName) = HeldUnitIds(at);
+        var (heldEntries, heldNames, heldByName) = HeldUnitIds(at);
         var now = Clock().Ticks;
         var expiredCutoff = now - UnusedAfter.Ticks;
         var heldCutoff = now - HeldGrace.Ticks;
@@ -1942,11 +1960,11 @@ internal sealed class IndexStore : IDisposable
                 {
                     using (var create = writer.Command(IndexDbSql.CreateHeldTemp)) create.ExecuteNonQuery();
                     using (var clear = writer.Command(IndexDbSql.ClearHeldTemp)) clear.ExecuteNonQuery();
-                    if (heldIds.Count > 0)
+                    if (heldEntries.Count > 0)
                     {
                         using var insert = writer.Command(IndexDbSql.InsertHeldTemp);
                         var pUnit = insert.Parameters.Add("@unit", SqliteType.Blob);
-                        foreach (var id in heldIds)
+                        foreach (var (id, _) in heldEntries)
                         {
                             pUnit.Value = id;
                             insert.ExecuteNonQuery();
@@ -2409,6 +2427,24 @@ internal sealed class IndexStore : IDisposable
         {
             if (slot.Generation is not null)
             {
+                // An announce finding a live generation already on disk (e.g. Encrypted -> NoKeyStore/Unavailable -> Encrypted
+                // reopening the kept file, or another connection's Put committing first) marks the hot copy Saved(0) and notifies
+                // secondary copies so no hot copy stays permanently pinned at DiskCopy.None.
+                if (work.Read is { } annRead && annRead.FullyHot && !annRead.HydratedOnly && !annRead.PendingPass2
+                    && !IsSaveLost(annRead) && !IsCopyMarked(annRead))
+                {
+                    if (annRead.DiskCopy != IndexDiskCopy.Saved)
+                    {
+                        annRead.MarkStored(0);
+                        if (slot.StoredBytes > 0) annRead.LastBytes = slot.StoredBytes;
+                    }
+                    if (work.Scope is { } annScope && UnitSaved is not null)
+                        EnqueueNotice(new IndexUnitSavedNotice(at.Epoch, annScope, work.Kind, annRead.Database, annRead.Dataset,
+                            annRead, Generation: 0, Version: -1, KeyGen: 0, slot.StoredBytes,
+                            work.Kind == IndexUnitKind.Dataset ? annRead.StaleSeen : annRead.Number,
+                            NamesCount: 0, Count: 0, Modules: 0, Cut: 0, Detailed: false, ChildrenLeftOut: false, DefinitionsLeftOut: false,
+                            Sync: []));
+                }
                 Interlocked.Increment(ref skipped);
                 return;
             }
@@ -2665,8 +2701,12 @@ internal sealed class IndexStore : IDisposable
                 read.LastBytes = stored;
                 if (read.IsPass1) read.VersionCell.Pass1Saved = true;
                 else if (work.Kind == IndexUnitKind.Dataset && read.BuiltOn is { Pass1Saved: true }) Interlocked.Increment(ref datasetsWrittenTwice);
-                if (work.Announced && work.Scope is { } sc && UnitSaved is not null)
-                    savedNotice = new IndexUnitSavedNotice(sc, work.Kind, read.Database, read.Dataset, read, generation, slot.Version, keyGen, stored);
+                if ((work.Announced || work.Reoffer) && work.Scope is { } sc && UnitSaved is not null)
+                    savedNotice = new IndexUnitSavedNotice(at.Epoch, sc, work.Kind, read.Database, read.Dataset, read,
+                        generation, slot.Version, keyGen, stored,
+                        work.Kind == IndexUnitKind.Dataset ? read.StaleSeen : read.Number,
+                        unit.Table.NamesCount, unit.Table.Count, read.Modules, read.Cut, read.Detailed,
+                        read.ChildrenLeftOut, read.DefinitionsLeftOut, read.Sync.ToArray());
             }
             if (work.Set is { } savedSet) savedSets.AddOrUpdate(savedSet, savedSet);
             if (!work.Reoffer) uses.Remove(work.Name);
@@ -3725,7 +3765,7 @@ internal sealed class IndexStore : IDisposable
     /// by pushing out only live units no connected source holds (never another held unit).</summary>
     private bool CanAdmitReoffer(Open at, IndexDb db, long neededBytes, long extraInFlight)
     {
-        var (heldIds, heldNames, _) = HeldUnitIds(at);
+        var (heldEntries, _, _) = HeldUnitIds(at);
         long limit, curBytes, curPending, curInFlight, curPages;
         var heldStoredBytes = 0L;
         List<byte[]>? unseededHeld = null;
@@ -3734,10 +3774,9 @@ internal sealed class IndexStore : IDisposable
             if (disposed || open?.Epoch != at.Epoch || epochDb is null) return false;
             limit = Math.Min(open.LimitBytes, LimitForChecks);
             (curBytes, curPending, curInFlight, curPages) = (bytes, pendingBytes, inFlightBytes, pagesInUse);
-            for (var i = 0; i < heldIds.Count; i++)
+            for (var i = 0; i < heldEntries.Count; i++)
             {
-                var unitId = heldIds[i];
-                var unitName = NameOf(unitId);
+                var (unitId, unitName) = heldEntries[i];
                 if (slots.TryGetValue(unitName, out var s) && s.Seeded)
                 {
                     if (s.Generation is not null) heldStoredBytes += s.StoredBytes;
@@ -3758,15 +3797,14 @@ internal sealed class IndexStore : IDisposable
                     var extra = 0L;
                     if (unseededHeld is not null)
                     {
-                        using var cmd = slice.Command(IndexDbSql.SelectUnit);
-                        BindBounds(cmd);
+                        using var cmd = slice.Command(IndexDbSql.SelectUnitUse);
                         var pId = cmd.Parameters.Add("@id", SqliteType.Blob);
                         foreach (var id in unseededHeld)
                         {
                             pId.Value = id;
                             using var reader = cmd.ExecuteReader();
-                            if (reader.Read() && !reader.IsDBNull(0))
-                                extra += Math.Clamp(reader.GetInt64(3), 0, MostStoredBytes);
+                            if (reader.Read() && !reader.IsDBNull(0) && reader.GetFieldType(0) == typeof(long))
+                                extra += reader.IsDBNull(1) || reader.GetFieldType(1) != typeof(long) ? 0L : Math.Clamp(reader.GetInt64(1), 0, MostStoredBytes);
                         }
                     }
                     return (p, extra);
@@ -3792,7 +3830,7 @@ internal sealed class IndexStore : IDisposable
         if (kind == IndexUnitKind.Resource || Current() is not var (at, db)) return false;
         var (_, unitId) = Ids(at, scope, kind, database, dataset);
         var name = NameOf(unitId);
-        var (heldIds, heldNames, _) = HeldUnitIds(at);
+        var (heldEntries, _, _) = HeldUnitIds(at);
         long limit, curBytes, curPending, curInFlight, needed;
         Dictionary<string, long>? memUses = null;
         lock (gate)
@@ -3815,22 +3853,13 @@ internal sealed class IndexStore : IDisposable
         }
         if (needed <= 0) needed = IndexStub.Bytes;
         if (needed > limit) return false;
-        // Pre-bind any unflushed in-memory use timestamps to held unit IDs outside the DB read slice (only computing hex when uses is non-empty).
+        // Pre-bind any unflushed in-memory use timestamps to held unit IDs outside the DB read slice using explicit (Id, Name) pairs.
         List<(byte[] Id, long MemUsed)>? heldProbe = null;
-        if (heldIds.Count > 0)
+        if (heldEntries.Count > 0)
         {
-            heldProbe = new List<(byte[], long)>(heldIds.Count);
-            if (memUses is null)
-            {
-                foreach (var id in heldIds) heldProbe.Add((id, 0L));
-            }
-            else
-            {
-                // heldNames was populated in the exact same unique-id order as heldIds; enumerate both together without recomputing hex.
-                using var nameEnum = heldNames.GetEnumerator();
-                for (var i = 0; i < heldIds.Count && nameEnum.MoveNext(); i++)
-                    heldProbe.Add((heldIds[i], memUses.GetValueOrDefault(nameEnum.Current)));
-            }
+            heldProbe = new List<(byte[], long)>(heldEntries.Count);
+            foreach (var (id, heldName) in heldEntries)
+                heldProbe.Add((id, memUses is not null ? memUses.GetValueOrDefault(heldName) : 0L));
         }
         // Reclaimable disk bytes match the sweep's passes: all unheld live units + held live units unused for >= 10 minutes
         // (by the later of SQLite's unit_use.used_at and any unflushed in-memory use timestamp, never saved_at).

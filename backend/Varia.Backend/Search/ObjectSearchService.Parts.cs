@@ -101,7 +101,7 @@ internal sealed partial class ObjectSearchService
             stubs += IndexStub.Bytes;
             var unitUnevictable = unit.PendingPass2 || unit.Pins > 0
                 || (unit.DiskCopy == IndexDiskCopy.None && !unit.HydratedOnly)
-                || (unit.DiskCopy == IndexDiskCopy.Saved && Store.Configured && !Store.Saves);
+                || (!unit.HydratedOnly && Store.Configured && !Store.Saves && !Store.Db.Terminal);
             if (unitUnevictable)
             {
                 unevictable += Math.Max(0, unit.Bytes + unit.LookupBytes - IndexStub.Bytes);
@@ -231,11 +231,12 @@ internal sealed partial class ObjectSearchService
             return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
         }
 
-        // Listing-only load: decode listing blocks alone and attach under stamp check.
-        if (tiers == IndexLedgerTier.Listing)
-            return await LoadListingPartAsync(state, unit, stamp, saved, epochBefore, readerPool, priority, reserveTimeout, token).ConfigureAwait(false);
-
+        // Compute adoptingNewer BEFORE the Listing fast path so a Listing request never attaches a newer generation's
+        // SqlListing (entry indices for the newer ObjectTable) onto an older generation's DatabaseIndex.
         var adoptingNewer = expectedGen >= 0 && saved.Generation != expectedGen;
+        if (tiers == IndexLedgerTier.Listing && !adoptingNewer)
+            return await LoadListingPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, saved, epochBefore, readerPool, priority, reserveTimeout, token).ConfigureAwait(false);
+
         for (var attempt = 0; attempt < 2; attempt++)
         {
             if (tiers != IndexLedgerTier.Listing && !unit.IsHot(IndexLedgerTier.Names))
@@ -309,7 +310,16 @@ internal sealed partial class ObjectSearchService
             // Load succeeded (SaveWhenHeld is already false from Store.Load).
             read.SaveWhenHeld = false;
             if (adoptingNewer)
-                return CompleteAdoption(connectionId, state, unit, stamp, saved, read, tiers);
+            {
+                // Never commit a definition-stripped adoption when the saved generation itself had no definitions left out.
+                if ((saved.Summary.Flags & IndexUnitSummary.Flag.LeftOut) == 0 && read.LeftOut > 0)
+                {
+                    state.Index.Abandon(read);
+                    state.Index.Evict(unit, IndexLedgerTier.Names);
+                    return PartLoadOutcome.Partial;
+                }
+                return CompleteAdoption(connectionId, state, unit, stamp, saved, read, loaded.Extra, tiers);
+            }
 
             if (state.Index.Attach(unit, stamp, read, tiers))
             {
@@ -379,10 +389,17 @@ internal sealed partial class ObjectSearchService
             return PartLoadOutcome.Partial;
         }
         read.SaveWhenHeld = false;
-        return CompleteAdoption(connectionId, state, unit, stamp, newer, read, tiers);
+        if ((newer.Summary.Flags & IndexUnitSummary.Flag.LeftOut) == 0 && read.LeftOut > 0)
+        {
+            state.Index.Abandon(read);
+            state.Index.Evict(unit, IndexLedgerTier.Names);
+            return PartLoadOutcome.Partial;
+        }
+        return CompleteAdoption(connectionId, state, unit, stamp, newer, read, loaded.Extra, tiers);
     }
 
-    private PartLoadOutcome CompleteAdoption(string connectionId, State state, DatabaseIndex oldUnit, long expectedStamp, SavedUnit saved, DatabaseIndex adopted, IndexLedgerTier requestedTiers)
+    private PartLoadOutcome CompleteAdoption(string connectionId, State state, DatabaseIndex oldUnit, long expectedStamp, SavedUnit saved,
+        DatabaseIndex adopted, byte[]? extra, IndexLedgerTier requestedTiers)
     {
         // Preserve Sync, StaleSeen, and Number from the adopted generation so freshness checks and BigQuery DDL marks stay valid.
         if (adopted.Sync.IsEmpty && saved.Sync.Length > 0) adopted.Sync = saved.Sync;
@@ -395,6 +412,10 @@ internal sealed partial class ObjectSearchService
         {
             adopted.Number = saved.Listing;
         }
+        // Attach the new generation's Extra listing before Put when Listing was requested (Store.Load already charged ListingCharge);
+        // otherwise leave Extra empty so ConnectionIndex.Unlisted returns ListingCharge.
+        if ((requestedTiers & IndexLedgerTier.Listing) != 0 && extra is { Length: > 0 })
+            adopted.Extra = extra;
         // Trim any lower tiers not requested so adopting a newer generation only keeps hot what was asked (plus Names).
         var keepChildren = (requestedTiers & IndexLedgerTier.Children) != 0;
         var keepDefs = (requestedTiers & IndexLedgerTier.Definitions) != 0;
@@ -425,7 +446,8 @@ internal sealed partial class ObjectSearchService
         return PartLoadOutcome.Adopted;
     }
 
-    private async Task<PartLoadOutcome> LoadListingPartAsync(State state, DatabaseIndex unit, long stamp, SavedUnit saved, long epochBefore,
+    private async Task<PartLoadOutcome> LoadListingPartAsync(string connectionId, State state, DatabaseIndex unit, IndexUnitKind kind,
+        IndexStoreScope scope, bool storeGivenUp, long stamp, SavedUnit saved, long epochBefore,
         IndexDbPool readerPool, IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token)
     {
         var estimate = Math.Max(0, saved.Summary.RawBytes[(int)IndexSection.Listing]);
@@ -441,6 +463,15 @@ internal sealed partial class ObjectSearchService
         {
             unit.MarkDiskGone(IndexLeftOutCause.Damage);
             unit.Stub.Raise(IndexLeftOutCause.Damage);
+            return PartLoadOutcome.Partial;
+        }
+        if (loaded.Problem == IndexFileProblem.Io)
+        {
+            if (!Store.Saves || Store.CurrentEpoch != epochBefore) return PartLoadOutcome.Partial;
+            var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);
+            if (retry is not null && retry.Generation != saved.Generation)
+                return await AdoptNewerGenerationAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, retry, IndexLedgerTier.Listing,
+                    epochBefore, readerPool, priority, reserveTimeout, token).ConfigureAwait(false);
             return PartLoadOutcome.Partial;
         }
         if (loaded.Value is not { Length: > 0 } bytes) return PartLoadOutcome.Partial;
@@ -484,8 +515,17 @@ internal sealed partial class ObjectSearchService
 
     private static long EstimateLoadBytes(SavedUnit saved, IndexStub stub, IndexLedgerTier tiers, bool adoptingNewer)
     {
+        if (adoptingNewer)
+        {
+            // Adoption runs Store.Load(..., children: saved.Summary.Children), decoding Names, Children, Definitions, and Listing
+            // of the new generation together; size from the new generation's summary rather than the old stub.
+            var baseBytes = Math.Max(saved.Summary.MemoryBytes, saved.Summary.NamesBytes);
+            var defsBytes = saved.Summary.Definitions ? Math.Max(saved.FileBytes / 2, 4096) : 0;
+            var listingBytes = Math.Max(0, saved.Summary.RawBytes[(int)IndexSection.Listing]);
+            return Math.Max(baseBytes + defsBytes + listingBytes, 4096);
+        }
         long bytes = 0;
-        if (adoptingNewer || (tiers & IndexLedgerTier.Names) != 0)
+        if ((tiers & IndexLedgerTier.Names) != 0)
             bytes += Math.Max(saved.Summary.NamesBytes, IndexStub.Bytes);
         if ((tiers & IndexLedgerTier.Children) != 0)
             bytes += Math.Max(stub.ChildEntries * IndexMemory.RecordBytes, 4096);

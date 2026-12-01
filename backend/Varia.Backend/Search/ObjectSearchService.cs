@@ -286,16 +286,19 @@ internal sealed partial class ObjectSearchService : IDisposable
         foreach (var (connectionId, unit) in told) hook(connectionId, unit, notice.Cause);
     }
 
-    /// <summary>Off-gate notice from <see cref="IndexStore"/>: when an announced or re-offered save commits, updates any other
-    /// connection's hot copy of the same unit so secondary copies across connections do not stay permanently pinned at
-    /// <see cref="IndexDiskCopy.None"/> (after Clear/reset) or stuck at <see cref="IndexDiskCopy.Gone"/> (after damaged-file
-    /// replacement). Matching copies take the exact committed generation/version; copies with different content mark
-    /// <see cref="IndexDiskCopy.Saved"/> with generation 0 so any later part load cleanly adopts the new generation whole.</summary>
+    /// <summary>Off-gate notice from <see cref="IndexStore"/>: when an announced or re-offered save commits (or an announce finds
+    /// a live generation already on disk), updates any other connection's hot copy of the same unit so secondary copies across
+    /// connections do not stay permanently pinned at <see cref="IndexDiskCopy.None"/> (after Clear/reset/reopen) or stuck at
+    /// <see cref="IndexDiskCopy.Gone"/> (after re-offer). Copies with identical non-empty Sync and commit-time counts/flags take
+    /// the committed generation/version; otherwise they mark <see cref="IndexDiskCopy.Saved"/> with generation 0 so any later
+    /// part load cleanly adopts the committed generation whole.</summary>
     private void OnUnitSaved(IndexUnitSavedNotice notice)
     {
+        if (!Store.Saves || Store.CurrentEpoch != notice.Epoch) return;
         var key = notice.Kind == IndexUnitKind.Dataset && notice.Dataset is not null ? notice.Database + "\u0001" + notice.Dataset : notice.Database;
-        var srcTable = notice.Source.Table;
-        var srcSync = notice.Source.Sync.Span;
+        var hasSourceNumber = notice.Kind == IndexUnitKind.Dataset
+            ? notice.SourceNumber > 0 && notice.SourceNumber != long.MaxValue
+            : notice.SourceNumber > 0;
         foreach (var state in states.Values)
         {
             if (state.Index.Sink?.Scope is not { } scope || scope.SeedHex != notice.Scope.SeedHex) continue;
@@ -306,13 +309,24 @@ internal sealed partial class ObjectSearchService : IDisposable
                 _ => state.Index.Get(key)
             };
             if (unit is null || ReferenceEquals(unit, notice.Source) || unit.DiskCopy == IndexDiskCopy.Saved || !unit.FullyHot) continue;
-            if (Store.IsSaveLost(unit) || Store.IsCopyMarked(unit)) continue;
+            if (unit.HydratedOnly || unit.PendingPass2 || Store.IsSaveLost(unit) || Store.IsCopyMarked(unit) || Store.IsSaveQueued(unit)) continue;
             if (unit.DiskCopy == IndexDiskCopy.Gone && unit.GoneCause != IndexLeftOutCause.Damage && unit.GoneCause != IndexLeftOutCause.DiskSpace) continue;
-            var unitTable = unit.Table;
-            var sameContent = unitTable.NamesCount == srcTable.NamesCount && unitTable.Count == srcTable.Count
-                && unit.Sync.Span.SequenceEqual(srcSync);
+            // Never mark a newer unsaved rebuild Saved(0) from an older announce/re-offer notice.
+            var unitNumber = notice.Kind == IndexUnitKind.Dataset ? unit.StaleSeen : unit.Number;
+            var hasUnitNumber = notice.Kind == IndexUnitKind.Dataset
+                ? unitNumber > 0 && unitNumber != long.MaxValue
+                : unitNumber > 0;
+            if (hasSourceNumber && hasUnitNumber && unitNumber > notice.SourceNumber) continue;
+            var (unitTable, stubOnly) = unit.SnapshotTable();
+            if (stubOnly) continue;
+            var sameContent = notice.Generation > 0 && notice.Sync.Length > 0
+                && unitTable.NamesCount == notice.NamesCount && unitTable.Count == notice.Count
+                && unit.Modules == notice.Modules && unit.Cut == notice.Cut
+                && unit.Detailed == notice.Detailed && unit.ChildrenLeftOut == notice.ChildrenLeftOut
+                && unit.DefinitionsLeftOut == notice.DefinitionsLeftOut
+                && unit.Sync.Span.SequenceEqual(notice.Sync);
             unit.MarkStored(sameContent ? notice.Generation : 0);
-            unit.LastBytes = notice.StoredBytes;
+            if (notice.StoredBytes > 0) unit.LastBytes = notice.StoredBytes;
             if (sameContent)
             {
                 unit.Version = notice.Version;

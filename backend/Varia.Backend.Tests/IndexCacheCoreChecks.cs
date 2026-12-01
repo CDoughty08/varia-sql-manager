@@ -1060,6 +1060,95 @@ internal static class IndexCacheCoreChecks
             search.SqlDatabaseReaderForChecks = null;
             search.PredictDiskRoomForChecks = null;
 
+            // (e) #82 #3: LoadPartAsync(..., Listing) checks adoptingNewer BEFORE LoadListingPartAsync, adopting gen 2 whole
+            //     with gen 2's Extra listing attached and Children/Definitions trimmed.
+            var listG1 = Unit(search.Budget, search.Pool, "AdoptListingOnlyDb", 921, listingBytes: 2048);
+            listG1.Number = search.Store.ReadNumber();
+            c1.Put(listG1);
+            await search.Store.Idle();
+            var listG2 = Unit(search.Budget, search.Pool, "AdoptListingOnlyDb", 922, listingBytes: 4096);
+            var g2Extra = new byte[4096];
+            g2Extra[0] = 0x5A;
+            g2Extra[^1] = 0xA5;
+            listG2.Extra = g2Extra;
+            listG2.Number = search.Store.ReadNumber();
+            c2.Put(listG2);
+            await search.Store.Idle();
+            c1.Evict(listG1, IndexLedgerTier.Listing);
+            var rAdoptList = await search.LoadPartAsync("conn-r2-1", "AdoptListingOnlyDb", IndexLedgerTier.Listing);
+            var adoptedList = c1.Get("AdoptListingOnlyDb")!;
+            check(rAdoptList == PartLoadOutcome.Adopted
+                && adoptedList.Generation == listG2.Generation
+                && adoptedList.IsHot(IndexLedgerTier.Listing)
+                && adoptedList.Extra.Length == 4096 && adoptedList.Extra.Span[0] == 0x5A && adoptedList.Extra.Span[^1] == 0xA5
+                && adoptedList.TierCharges.Listing == 4096 && adoptedList.TierCharges.Residual == 0
+                && !adoptedList.IsHot(IndexLedgerTier.Children) && !adoptedList.IsHot(IndexLedgerTier.Definitions),
+                $"T-3a-2 R3 #82.3: Listing load across generations adopts gen 2 whole with Extra attached and trims Children/Defs (outcome={rAdoptList}, gen={adoptedList.Generation}/{listG2.Generation}, extraLen={adoptedList.Extra.Length}, listingCharge={adoptedList.TierCharges.Listing}, residual={adoptedList.TierCharges.Residual})");
+
+            // (f) #82 #7: FreeRetryRoomBytes treats a DiskCopy.Gone non-hydrated unit as unevictable when saving is off (!Terminal).
+            {
+                var offLimits = new ObjectIndexLimits { MemoryBytes = 256 * 1024, NamesReserveBytes = 64 * 1024 };
+                using var offSearch = new ObjectSearchService(new FreshnessChecks.ProfileHost(), offLimits);
+                offSearch.EvictionEnabled = true;
+                offSearch.Store.Configure(new IndexStoreConfigureArgs("disabled", dir, 64, null));
+                await offSearch.Store.Idle();
+                var offConn = offSearch.IndexForChecks("conn-r3-off");
+                var goneOff = ManyNames(offSearch.Budget, offSearch.Pool, "GoneSavingOffDb", 400);
+                goneOff.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+                offConn.Put(goneOff);
+                var roomOff = offSearch.FreeRetryRoomBytes();
+                var freedOff = offSearch.EvictBytes(1024 * 1024);
+                var expectedBound = offLimits.Shares.ReadAloneBound(IndexStub.Bytes, 0, Math.Max(0, goneOff.Bytes - IndexStub.Bytes) + offSearch.Pool.Stats.Bytes, 0, 0);
+                check(freedOff == 0 && roomOff == expectedBound,
+                    $"T-3a-2 R3 #82.7: FreeRetryRoomBytes agrees with CanEvict for DiskCopy.Gone when saving is off (room={roomOff}, expected={expectedBound}, freed={freedOff})");
+                offSearch.Forget("conn-r3-off");
+            }
+
+            // (g) #82 #4: Tight budget adoption with an evictable sibling uses new generation's summary to evict and adopt without stripping definitions.
+            {
+                var tightLimits = new ObjectIndexLimits { MemoryBytes = 512 * 1024, NamesReserveBytes = 128 * 1024 };
+                using var tightSearch = new ObjectSearchService(new FreshnessChecks.ProfileHost(), tightLimits);
+                tightSearch.EvictionEnabled = true;
+                var tightRoot = Path.Combine(Path.GetTempPath(), "varia-t3a2-r3-tight-" + Guid.NewGuid().ToString("N"));
+                var tightDir = Path.Combine(tightRoot, IndexStoreLimits.FolderName);
+                Directory.CreateDirectory(tightDir);
+                try
+                {
+                    tightSearch.Store.Configure(new IndexStoreConfigureArgs("encrypted", tightDir, 64, KeyBase64));
+                    await tightSearch.Store.WaitAsync(CancellationToken.None);
+                    var tc1 = tightSearch.IndexForChecks("tight-1", sqlScope);
+                    var tc2 = tightSearch.IndexForChecks("tight-2", sqlScope);
+                    var g1 = Unit(tightSearch.Budget, tightSearch.Pool, "TightAdoptDb", 930);
+                    g1.Number = tightSearch.Store.ReadNumber();
+                    tc1.Put(g1);
+                    await tightSearch.Store.Idle();
+                    // Save a richer gen 2 with children & definitions on tc2, then drop tc2 so only tc1 holds g1.
+                    var g2 = Unit(tightSearch.Budget, tightSearch.Pool, "TightAdoptDb", 931);
+                    g2.Number = tightSearch.Store.ReadNumber();
+                    tc2.Put(g2);
+                    await tightSearch.Store.Idle();
+                    tightSearch.Forget("tight-2");
+                    // Fill most of the tight budget with an evictable saved sibling.
+                    var filler = ManyNames(tightSearch.Budget, tightSearch.Pool, "TightFillerDb", 900);
+                    filler.Number = tightSearch.Store.ReadNumber();
+                    tc1.Put(filler);
+                    await tightSearch.Store.Idle();
+                    tc1.Evict(g1, IndexLedgerTier.Names);
+                    var rTight = await tightSearch.LoadPartAsync("tight-1", "TightAdoptDb", IndexLedgerTier.Names);
+                    var adoptedTight = tc1.Get("TightAdoptDb")!;
+                    check(rTight == PartLoadOutcome.Adopted && adoptedTight.Generation == g2.Generation && adoptedTight.LeftOut == 0,
+                        $"T-3a-2 R3 #82.4: tight-budget adoption evicts sibling and adopts gen 2 without stripping definitions (outcome={rTight}, gen={adoptedTight.Generation}/{g2.Generation}, leftOut={adoptedTight.LeftOut})");
+                    tightSearch.Forget("tight-1");
+                    await tightSearch.Store.Idle();
+                    check(tightSearch.Budget.Used == 0 && tightSearch.Pool.Stats.Texts == 0,
+                        $"T-3a-2 R3 #82.4 drains cleanly to zero (Used={tightSearch.Budget.Used})");
+                }
+                finally
+                {
+                    try { Directory.Delete(tightRoot, recursive: true); } catch { }
+                }
+            }
+
             search.Forget("conn-r2-1");
             search.Forget("conn-r2-2");
             await search.Store.Idle();

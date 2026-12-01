@@ -2704,6 +2704,9 @@ try {
         afterClearSeen = now
         return settled
       }, { timeout: 120000, intervals: [1000] }).toBe(true)
+      // Also wait for D6's invalidated rebuild (explorer.index) to finish querying [${name}] on SearchPool before DROP DATABASE.
+      const indexStatus = page.getByRole('status').filter({ has: page.getByRole('button', { name: 'Stop', exact: true }) })
+      await expect(indexStatus).toHaveCount(0, { timeout: 120000 })
       await memoryIndicator(page).click()
       await expect(memorySaved(page)).toHaveText(/^Saved on disk[1-9][\d,]* units? · .+ \/ [\d,]+ MBEncryptedStored .+ · Pages in use .+ · File .+$/, wait)
       await page.keyboard.press('Escape')
@@ -2716,6 +2719,8 @@ try {
       await documentTabs(page).getByRole('tab').first().click().catch(() => {})
       throw error
     } finally {
+      // Wait for any in-flight SearchPool index build (e.g. D6 invalidated rebuild after Clear) to finish before DROP DATABASE.
+      if (created) await expect(page.getByRole('status').filter({ has: page.getByRole('button', { name: 'Stop', exact: true }) })).toHaveCount(0, { timeout: 120000 }).catch(() => {})
       // Object Explorer's pool holds no database open, so nothing it did blocks the drop.
       if (created) await run(`USE master;\nIF DB_ID(N'${name}') IS NOT NULL\nBEGIN\n  ALTER DATABASE [${name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;\n  DROP DATABASE [${name}];\nEND`, 'dropped')
     }

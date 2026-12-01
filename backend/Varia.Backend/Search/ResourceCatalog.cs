@@ -348,7 +348,11 @@ internal sealed class ResourceCatalog(
             if (entry.Refs == 0 && entry.Shared is not null && entry.ExpiresAt is { } expires && now >= expires)
                 (expired ??= []).Add(key);
         }
-        if (expired is null) return 0;
+        if (expired is null)
+        {
+            ArmTimerLocked(now);
+            return 0;
+        }
         foreach (var key in expired)
         {
             var entry = sets[key];

@@ -83,6 +83,7 @@ describe('result page access', () => {
       'Search/ObjectSearchService.BigQueryReload.cs: unit ??= Store.Find(scope, IndexUnitKind.Dataset, project, dataset) is { } found && BigQuerySync.From(found.Sync) == sync ? found : null;',
       'Search/ObjectSearchService.Parts.cs: var saved = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);',
       'Search/ObjectSearchService.Parts.cs: var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);',
+      'Search/ObjectSearchService.Parts.cs: var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);',
       // Load into memory, a sort, filter or value list in BigQuery and their estimates want the windowed result itself.
       'SqlService.BigQueryResidence.cs: var set = store.Find(args.ResultId) ?? throw Unavailable(args.ResultId);',
       'SqlService.BigQueryViews.cs: var set = store.Find(resultId) ?? throw Unavailable(resultId);',

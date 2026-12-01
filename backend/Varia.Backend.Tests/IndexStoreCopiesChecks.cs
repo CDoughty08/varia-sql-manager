@@ -566,11 +566,12 @@ internal static class IndexStoreCopiesChecks
             "store-copies: both copies are Gone at the same version before re-offer");
         var prefOffered = search.ReofferRefused();
         await search.Store.Idle();
-        // Because pref2 (without droppedAt) was chosen, pref2 is now Stored while pref1 stayed Gone (its save was not picked),
-        // and the saved row's dropped_at is 0 (not 42)!
+        // Because pref2 (without droppedAt) was chosen, pref2 gets the committed generation (> 0) and the saved row's
+        // dropped_at is 0 (not 42); pref1 is updated via off-gate UnitSaved to Saved(0) so it does not stay stuck Gone (#82 #1c).
         var rowDroppedAt = ReadDroppedAt(folder.Path, search.Store.Find(scope, IndexUnitKind.Database, "SharedPrefDb")!.Identity);
-        check(prefOffered == 1 && pref2.DiskCopy == IndexDiskCopy.Saved && pref1.DiskCopy == IndexDiskCopy.Gone && rowDroppedAt == 0,
-            $"store-copies: re-offer prefers the copy without its own droppedAt when several are at the version (pref2={pref2.DiskCopy}, pref1={pref1.DiskCopy}, droppedAt={rowDroppedAt})");
+        check(prefOffered == 1 && pref2.DiskCopy == IndexDiskCopy.Saved && pref2.Generation > 0
+            && pref1.DiskCopy == IndexDiskCopy.Saved && pref1.Generation == 0 && rowDroppedAt == 0,
+            $"store-copies: re-offer prefers the copy without its own droppedAt and updates sibling via UnitSaved (pref2={pref2.DiskCopy}/g{pref2.Generation}, pref1={pref1.DiskCopy}/g{pref1.Generation}, droppedAt={rowDroppedAt})");
 
         // (e) Page-aware admission: grow the store past 16 * PageSize (where page enforcement turns on) with held units so
         // pagesInUse > storedNow; verify re-offer predicts no room when stored+needed fits the limit but pagesInUse+needed does not,
@@ -886,6 +887,109 @@ internal static class IndexStoreCopiesChecks
             search5.Forget("r2-bq-hint");
             check(search5.Budget.Used == 0 && search5.Pool.Stats.Texts == 0,
                 $"store-copies R2 #75.3 drains to zero (Used={search5.Budget.Used})");
+        }
+
+        // (g) Round 3 (#82 #1, #2, #6): Encrypted -> NoKeyStore -> Encrypted keeps hot copies evictable (Saved(0) -> Adopted on cold load),
+        //     OnUnitSaved guards newer unsaved copy & empty Sync / mismatched Modules, and back-to-back Saves -> !Saves fires Cleared.
+        using var folderR3 = new TempFolder();
+        {
+            using var search6 = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            search6.EvictionEnabled = true;
+            search6.Store.Configure(new IndexStoreConfigureArgs("encrypted", folderR3.Path, 64, KeyA));
+            await search6.Store.WaitAsync(CancellationToken.None);
+
+            var cOne = search6.IndexForChecks("r3-c1", scope);
+            var cTwo = search6.IndexForChecks("r3-c2", scope);
+            var syncA = new SqlSync(true, true, 11, 2_000, Guid.Empty, 3, Enumerable.Repeat((byte)0x44, 32).ToArray(), 0).ToBytes();
+            var dbOne = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "KeepReopenDb", 830);
+            dbOne.Number = search6.Store.ReadNumber();
+            dbOne.Sync = syncA;
+            var dbTwo = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "KeepReopenDb", 830);
+            dbTwo.Number = search6.Store.ReadNumber();
+            dbTwo.Sync = syncA;
+            cOne.Put(dbOne);
+            await search6.Store.Idle();
+            cTwo.Put(dbTwo);
+            await search6.Store.Idle();
+            check(dbOne.DiskCopy == IndexDiskCopy.Saved && dbTwo.DiskCopy == IndexDiskCopy.Saved,
+                "store-copies R3 #82.2: both copies start Saved in index-1.db");
+
+            // Encrypted -> NoKeyStore (keeps index-1.db) resets both hot copies to DiskCopy.None.
+            search6.Store.Configure(new IndexStoreConfigureArgs("noKeyStore", folderR3.Path, 64, null));
+            await search6.Store.Idle();
+            check(dbOne.DiskCopy == IndexDiskCopy.None && dbTwo.DiskCopy == IndexDiskCopy.None,
+                "store-copies R3 #82.2: NoKeyStore resets hot copies to None while keeping index-1.db");
+
+            // NoKeyStore -> Encrypted reopens the kept index-1.db: announce sees live slot.Generation != null and marks BOTH Saved(0)!
+            search6.Store.Configure(new IndexStoreConfigureArgs("encrypted", folderR3.Path, 64, KeyA));
+            await search6.Store.WaitAsync(CancellationToken.None);
+            await search6.Store.Idle();
+            check(Until(() => dbOne.DiskCopy == IndexDiskCopy.Saved && dbTwo.DiskCopy == IndexDiskCopy.Saved, 5_000)
+                && dbOne.Generation == 0 && dbTwo.Generation == 0 && dbOne.LastBytes > 0,
+                $"store-copies R3 #82.2: reopening kept file marks hot copies Saved(0) so they remain evictable (c1={dbOne.DiskCopy}/g{dbOne.Generation}/b{dbOne.LastBytes}, c2={dbTwo.DiskCopy}/g{dbTwo.Generation})");
+            var evReopen = cOne.Evict(dbOne, IndexLedgerTier.Children, requireEvictable: true);
+            check(evReopen.Evicted, "store-copies R3 #82.2: reopened Saved(0) copy is evictable");
+            var adoptReopen = await search6.LoadPartAsync("r3-c1", "KeepReopenDb", IndexLedgerTier.Children);
+            var adoptedReopen = cOne.Get("KeepReopenDb")!;
+            check(adoptReopen == PartLoadOutcome.Adopted && adoptedReopen.Generation > 0 && adoptedReopen.IsHot(IndexLedgerTier.Children),
+                $"store-copies R3 #82.2: cold part load on Saved(0) adopts kept generation cleanly (outcome={adoptReopen}, gen={adoptedReopen.Generation})");
+
+            // #82 #1: BigQuery copies with same Sync but different DefinitionsLeftOut/Modules (one with defs, one without):
+            // Clear re-announces -> secondary copy gets Generation == 0 (NOT source's generation) so definitions aren't silently lost.
+            var bqC1 = search6.IndexForChecks("r3-bq1", bqScope);
+            var bqC2 = search6.IndexForChecks("r3-bq2", bqScope);
+            var bqSync = new BigQuerySync(false, 0, 0, 0, new string('c', 32)).ToBytes();
+            var bqEntries = new List<BigQueryEntry>
+            {
+                new("bqView", "bqViews", null, "v_r3", 1_700_000_000_000L, 1_700_000_000_100L,
+                    Detail: new BigQueryDetail(null, 1_700_000_000_100L, "SELECT 1", [new("c", false, "INT64", true, null)]))
+            };
+            var bqWithDefs = new BigQueryReader(search6.Limits, search6.Pool, null).Read("proj-r3", "ds_defs", bqEntries, children: true, definitions: true)!;
+            var bqNoDefs = new BigQueryReader(search6.Limits, search6.Pool, null).Read("proj-r3", "ds_defs", bqEntries, children: true, definitions: false)!;
+            bqWithDefs.Sync = bqSync;
+            bqNoDefs.Sync = bqSync;
+            bqWithDefs.StaleSeen = search6.Store.StaleSeq;
+            bqNoDefs.StaleSeen = bqWithDefs.StaleSeen;
+            bqNoDefs.SaveWhenHeld = false; // keep bqNoDefs unsaved (not save-lost) while bqWithDefs saves first
+            bqC1.Put(bqWithDefs);
+            await search6.Store.Idle();
+            bqC2.Put(bqNoDefs);
+            await search6.Store.Idle();
+            await search6.Store.ClearAsync();
+            await search6.Store.Idle();
+            check(Until(() => bqWithDefs.DiskCopy == IndexDiskCopy.Saved && bqNoDefs.DiskCopy == IndexDiskCopy.Saved, 5_000)
+                && bqWithDefs.Generation > 0 && bqNoDefs.Generation == 0,
+                $"store-copies R3 #82.1: OnUnitSaved gives Generation=0 when Modules/DefinitionsLeftOut differ (withDefs=g{bqWithDefs.Generation}, noDefs=g{bqNoDefs.Generation})");
+
+            // #82 #1(b): A copy with a newer Number than the announced copy is NOT marked Saved(0) by the older copy's notice.
+            var olderUnit = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "NewerGuardDb", 831);
+            olderUnit.Number = search6.Store.ReadNumber();
+            olderUnit.Sync = syncA;
+            var newerUnit = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "NewerGuardDb", 832);
+            newerUnit.Number = search6.Store.ReadNumber();
+            newerUnit.Sync = syncA;
+            newerUnit.SaveWhenHeld = false; // stays DiskCopy.None without queueing its own save
+            cOne.Put(olderUnit);
+            cTwo.Put(newerUnit);
+            await search6.Store.Idle();
+            await search6.Store.ClearAsync();
+            await search6.Store.Idle();
+            check(olderUnit.DiskCopy == IndexDiskCopy.Saved && newerUnit.DiskCopy == IndexDiskCopy.None,
+                $"store-copies R3 #82.1b: OnUnitSaved skips copy newer than announced source (older={olderUnit.DiskCopy}, newer={newerUnit.DiskCopy})");
+
+            // #82 #6: Back-to-back Encrypted -> NoKeyStore -> Disabled still clears hot copies to DiskCopy.None.
+            search6.Store.Configure(new IndexStoreConfigureArgs("noKeyStore", folderR3.Path, 64, null));
+            search6.Store.Configure(new IndexStoreConfigureArgs("disabled", folderR3.Path, 64, null));
+            await search6.Store.Idle();
+            check(olderUnit.DiskCopy == IndexDiskCopy.None && search6.Store.CurrentEpoch == 0,
+                $"store-copies R3 #82.6: back-to-back Saves->!Saves still fires Cleared (copy={olderUnit.DiskCopy}, epoch={search6.Store.CurrentEpoch})");
+
+            search6.Forget("r3-c1");
+            search6.Forget("r3-c2");
+            search6.Forget("r3-bq1");
+            search6.Forget("r3-bq2");
+            check(search6.Budget.Used == 0 && search6.Pool.Stats.Texts == 0,
+                $"store-copies R3 checks drain to zero (Used={search6.Budget.Used})");
         }
     }
 
