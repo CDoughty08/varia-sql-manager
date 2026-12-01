@@ -11,7 +11,7 @@ import { liveProbes } from '../src/shared/live/catalog'
 import { liveArgsSchemas } from '../src/shared/live/schema'
 import { requestSchemas } from '../src/main/validation'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
-import { deleteOutcome, logViewerText, retentionNote } from '../src/renderer/src/agent/LogViewerService'
+import { deleteOutcome, logViewerText, removedRunDetails, removedRunsText } from '../src/renderer/src/agent/LogViewerService'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 
@@ -23,8 +23,7 @@ const nightly = '11111111-1111-1111-1111-111111111111'
 const backup = '22222222-2222-2222-2222-222222222222'
 const uuid = '33333333-3333-4333-8333-333333333333'
 
-/** The source's jobs table (jobId, jobName, jobOwner, jobRunning, jobEnabled, jobLastRun, jobLastOutcome, jobRunRemoved; cells left out are
- *  empty) as a LiveTable stand-in. */
+/** The source's jobs table (jobId, jobName, jobOwner, jobRunning, jobEnabled; cells left out are empty) as a LiveTable stand-in. */
 function jobsTable(given: string[][]): LiveTable {
   const columns = liveProbes['agent.history.list'].tables![2].columns.length
   const rows = given.map(row => Array.from({ length: columns }, (_, at) => row[at] ?? ''))
@@ -143,21 +142,35 @@ describe('the Log File Viewer', () => {
     expect(logViewer.get(id)).not.toHaveProperty('pendingJob')
     expect(handle().args.at(-1)).toEqual({ jobs: [nightly], days: 7 })
   })
-  it("says when SQL Server Agent's retention has deleted a checked job's last run", async () => {
-    const { logViewer, handle, tick } = viewer()
+  it('counts the removed last runs the runs grid lists, says what deletes history, and opens Agent Properties on History', async () => {
+    const { logViewer, tick, logViewerAgentProperties } = viewer()
     const id = logViewer.open('c1', { jobs: [backup] })
-    handle().tables.set('agent.history.list:2', jobsTable([
-      [backup, 'Backup', 'sa', 'No', 'Yes', '2026-11-30 06:00:00', 'Succeeded', 'Yes'], [nightly, 'Nightly', 'sa', 'No', 'Yes', '2026-11-30 02:00:00', 'Failed', 'Yes']
-    ]))
-    tick(1, [{ id: 'historyMaxRows', value: 1000 }, { id: 'historyMaxRowsPerJob', value: 100 }])
+    tick(1, [{ id: 'historyMaxRows', value: 1000 }, { id: 'historyMaxRowsPerJob', value: 100 }, { id: 'historyRemovedRuns', value: 2 }])
     await settled()
     const state = logViewer.get(id)!
-    expect(state.jobs[0]).toMatchObject({ id: backup, removed: true, lastRun: '2026-11-30 06:00:00', lastOutcome: 'Succeeded' })
-    // Only the checked job counts: Nightly is not checked.
-    expect(retentionNote(logViewer.checkedJobs(id), state.caps)).toBe("SQL Server Agent's history retention has deleted the last run of Backup (started 2026-11-30 06:00:00, Succeeded), so it does not show here; Job Activity Monitor still shows the last run. It keeps at most 1,000 history rows, 100 per job. To keep more, raise the limits in SQL Server Agent Properties › History.")
-    const many = ['A', 'B', 'C', 'D', 'E'].map(name => ({ id: name, name, owner: 'sa', running: false, removed: true }))
-    expect(retentionNote(many)).toBe("SQL Server Agent's history retention has deleted the last runs of 5 checked jobs (A, B, C and 2 more), so they do not show here; Job Activity Monitor still shows the last run. To keep more, raise the limits in SQL Server Agent Properties › History.")
-    expect(retentionNote([{ id: backup, name: 'Backup', owner: 'sa', running: false }])).toBeUndefined()
+    expect(state.removed).toBe(2)
+    expect(removedRunsText(2, state.caps)).toEqual({
+      text: "2 runs have no history left in msdb: SQL Server Agent's history limits, Delete History or a purge deleted their history, so only their start and outcome are known.",
+      title: 'SQL Server Agent keeps at most 1,000 history rows, 100 per job, deleting the oldest as jobs run; Delete History and history purges delete rows too. Raise the limits in SQL Server Agent Properties › History to keep more.'
+    })
+    // Limits that are off (-1) cannot be what deleted them; unread limits are only pointed at.
+    expect(removedRunsText(1, { maxRows: -1 })).toEqual({
+      text: "1 run has no history left in msdb: SQL Server Agent's history limits, Delete History or a purge deleted it, so only its start and outcome are known.",
+      title: "SQL Server Agent's history limits are off, so Delete History or a history purge deleted this history."
+    })
+    expect(removedRunsText(1).title).toBe("SQL Server Agent's history limits, Delete History or a history purge deleted this history. SQL Server Agent Properties › History shows the limits.")
+    expect(removedRunDetails(state.caps)).toBe("Only this run's start and outcome are left, stored as the job's last run. Its steps, duration and messages are no longer in msdb's job history.\n\n"
+      + 'SQL Server Agent keeps at most 1,000 history rows, 100 per job, deleting the oldest as jobs run; Delete History and history purges delete rows too. Raise the limits in SQL Server Agent Properties › History to keep more.')
+    expect(logViewer.canOpenAgentProperties(id)).toBe(true)
+    logViewer.openAgentProperties(id)
+    expect(logViewerAgentProperties).toHaveBeenCalledWith('c1')
+    logViewerAgentProperties.mockImplementationOnce(() => { throw new Error('Object Explorer does not list SQL Server Agent for this server.') })
+    logViewer.openAgentProperties(id)
+    expect(logViewer.get(id)?.propertiesError).toBe('Object Explorer does not list SQL Server Agent for this server.')
+    // A sample without the status clears the count.
+    tick(2, [{ id: 'historyMaxRows', value: 1000 }])
+    await settled()
+    expect(logViewer.get(id)?.removed).toBeUndefined()
   })
   it('keeps how many checked jobs the history cap left unread, until a sample says none', async () => {
     const { logViewer, tick } = viewer()

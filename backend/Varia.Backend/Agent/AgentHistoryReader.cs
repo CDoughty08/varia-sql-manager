@@ -7,7 +7,7 @@ using Varia.Backend.Live;
 namespace Varia.Backend.Agent;
 
 /// <summary>agent.history's args (src/shared/agent/history.ts agentHistoryArgsSchema): the checked jobs (null: every job; empty: none), the date
-/// window in days, a run outcome, a message text, a step id, the selected run and, for the job document's History (AG-6d), whether to add the one checked job's usual durations.</summary>
+/// window in days, a run outcome, a text (job, step or message), a step id, the selected run and, for the job document's History (AG-6d), whether to add the one checked job's usual durations.</summary>
 internal sealed record AgentHistoryLiveArgs(string[]? Jobs = null, int? Days = null, string? Outcome = null, string? Text = null, int? Step = null, AgentHistoryRunDto? Run = null, bool? Usual = null);
 internal sealed record AgentHistoryRunDto(string? Job, int Instance);
 
@@ -26,7 +26,7 @@ internal static class AgentHistoryArgs
             throw Invalid("Jobs names up to " + catalog.Limit("historyJobs") + " jobs once each.");
         if (args.Days is { } days && (days < 1 || days > MaxDays)) throw Invalid("The window is 1 to " + MaxDays + " days.");
         if (args.Outcome is { } outcome && !Outcomes.Contains(outcome)) throw Invalid("The outcome is not one the viewer filters by.");
-        if (args.Text is { } text && (text.Length == 0 || text.Length > catalog.Limit("searchChars"))) throw Invalid("The message text is 1 to " + catalog.Limit("searchChars") + " characters.");
+        if (args.Text is { } text && (text.Length == 0 || text.Length > catalog.Limit("searchChars"))) throw Invalid("The text is 1 to " + catalog.Limit("searchChars") + " characters.");
         if (args.Step is { } step && (step < 0 || step > MaxStep)) throw Invalid("The step is 0 to " + MaxStep + ".");
         if (args.Run is { } run && (!IsUuid(run.Job) || run.Instance < 1)) throw Invalid("The run names a job id and an instance.");
         if (args.Usual is { } usual && (!usual || args.Jobs is not { Length: 1 })) throw Invalid("Usual durations are read for one checked job.");
@@ -93,8 +93,8 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
     /// <summary>Reads Agent XPs and the service state in place of the server (offline checks only).</summary>
     internal Func<(int? Xps, int? State)>? TestService { get; init; }
 
-    /// <summary>One read of the server: the jobs, their states, the history rows, whether the read was cut, and when.</summary>
-    /// <summary>Floors: the jobs whose history the read holds, each with the oldest start it holds whole from (null: all of it), for <see cref="Removed"/>.</summary>
+    /// <summary>One read of the server: the jobs, their states, the history rows, whether the read was cut, and when. Floors: the jobs whose
+    /// history the read holds, each with the oldest start it holds whole from (null: all of it), for <see cref="Removed"/>.</summary>
     private sealed record Read(string Key, List<Job> Jobs, Dictionary<Guid, AgentHistoryJobState> States, List<AgentHistoryRow>? Rows, bool Truncated, AgentReadError? HistoryError,
         DateTime? ServerNow, AgentOrphanLabel Label, List<LiveProbeError> Errors, int Skipped = 0, Dictionary<Guid, DateTime?>? Floors = null);
 
@@ -205,9 +205,9 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
             {
                 rows = [.. Rows(result)];
                 truncated = result.Truncated;
-                // Newest first across every job: a cut read holds every job's history whole from its oldest row on.
-                var floor = truncated ? rows.Select(row => row.Started).Where(time => time is not null).Min() : null;
-                if (!truncated || floor is not null) foreach (var job in jobs) floors[job.Id] = floor;
+                // A cut read ends at an instance_id (when a row was written), and an outcome row carries its run's start, so the read's
+                // oldest start is no bound on another job's runs: only a whole read says a job's last run is gone.
+                if (!truncated) foreach (var job in jobs) floors[job.Id] = null;
             }
             else historyError = refused[0];
         }
@@ -287,11 +287,8 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
         var errors = new List<LiveProbeError>(read.Errors);
         var names = read.Jobs.ToDictionary(job => job.Id, job => job.Name ?? job.Id.ToString("D"));
         var since = now.Days is { } days && read.ServerNow is { } clock ? clock.AddDays(-days) : (DateTime?)null;
-        var removed = Removed(read, now.Days is not null, since);
         var jobsTable = new LiveReaderTable(2, [.. read.Jobs.OrderBy(job => job.Name, StringComparer.CurrentCultureIgnoreCase).Select(job => new LiveRow([
-            LiveCell.Of(job.Id), LiveCell.Of(job.Name), LiveCell.Of(job.Owner), LiveCell.Of(job.IsRunning ? "Yes" : "No"), LiveCell.Of(job.Enabled ? "Yes" : "No"),
-            Time(job.LastRun), job.LastRun is null || job.LastOutcome is not { } code ? LiveCell.Null : LiveCell.Of(Label(catalog.RunStatuses, code) ?? "Unknown"),
-            LiveCell.Of(removed.Contains(job.Id) ? "Yes" : "No")
+            LiveCell.Of(job.Id), LiveCell.Of(job.Name), LiveCell.Of(job.Owner), LiveCell.Of(job.IsRunning ? "Yes" : "No"), LiveCell.Of(job.Enabled ? "Yes" : "No")
         ]))]);
         if (read.Rows is not { } rows)
         {
@@ -299,35 +296,64 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
             return new(null, [new(0, []), new(1, []), jobsTable, new(3, [])], errors, Status: Status(read));
         }
         var runs = Group(rows, read.States, read.Label, windowed: now.Days is not null);
-        var kept = runs.Where(run => Passes(run, now, since, names.GetValueOrDefault(run.Job))).OrderByDescending(run => run.Started ?? DateTime.MinValue).ThenByDescending(run => run.Key).ToList();
         var maxChars = (int)catalog.Limit("gridMessageChars");
+        // The runs and (not for the job document's History) the removed last runs that pass the filters, newest first.
+        var removed = now.Usual == true ? [] : Removed(read, now.Days is not null, since).Where(job => PassesRemoved(job, now)).ToList();
+        var kept = runs.Where(run => Passes(run, now, since, names.GetValueOrDefault(run.Job))).Select(run => (Started: run.Started, Key: (long)run.Key, Row: (Func<LiveRow>)(() => RunRow(run, names, maxChars))))
+            .Concat(removed.Select(job => (Started: job.LastRun, Key: 0L, Row: (Func<LiveRow>)(() => RemovedRow(job, names)))))
+            .OrderByDescending(run => run.Started ?? DateTime.MinValue).ThenByDescending(run => run.Key).ToList();
         // Checked jobs read one by one may hold more runs than the table keeps: the newest stay and the table says it was cut.
         var cap = (int)catalog.Limit("historyRows");
-        var runRows = kept.Take(cap).Select(run => RunRow(run, names, maxChars)).ToList();
+        var shown = kept.Take(cap).ToList();
+        var runRows = shown.Select(run => run.Row()).ToList();
+        // Only removed last runs have key 0 (a history row's instance_id is at least 1): the status counts those the cap kept.
+        var removedShown = shown.Count(run => run.Key == 0);
         var steps = new List<LiveRow>();
         if (now.Run is { } selected && Guid.TryParse(selected.Job, out var job) && runs.FirstOrDefault(run => run.Job == job && run.Key == selected.Instance) is { } chosen)
             steps = [.. chosen.Rows.Select(row => StepRow(row, maxChars))];
         var usual = now.Usual == true ? UsualRows(runs) : [];
-        return new(null, [new(0, runRows, read.Truncated || kept.Count > cap ? 1 : 0), new(1, steps), jobsTable, new(3, usual)], errors, Status: Status(read));
+        return new(null, [new(0, runRows, read.Truncated || kept.Count > cap ? 1 : 0), new(1, steps), jobsTable, new(3, usual)], errors, Status: Status(read, removedShown));
     }
 
+    /// <summary>A removed last run's message (the runs table's Message): what is known of it and why its history is gone.</summary>
+    public const string RemovedMessage = "History deleted: SQL Server Agent's history limits or a history purge removed this run from msdb. Its start and outcome are what Agent keeps as the job's last run.";
+    /// <summary>What a removed last run's Outcome adds to its outcome's label.</summary>
+    public const string RemovedOutcomeSuffix = " · history deleted";
+
+    /// <summary>A removed last run as a row of the runs table: its start, job and outcome tagged history deleted, blank duration and steps (not
+    /// known, rather than NULL), the removed message, the key job:0 (no history row has instance 0, so it is never a run whose rows are read)
+    /// and no tone, so no colour or spoken word reads it as another outcome.</summary>
+    private LiveRow RemovedRow(Job job, Dictionary<Guid, string> names) => new([
+        Time(job.LastRun), LiveCell.Of(names.TryGetValue(job.Id, out var name) ? name : job.Id.ToString("D")), LiveCell.Of(RemovedOutcomeLabel(job) + RemovedOutcomeSuffix), Blank, Blank,
+        LiveCell.Of(RemovedMessage), LiveCell.Of(job.Id.ToString("D") + ":0"), LiveCell.Of(job.Id), LiveCell.Null
+    ]);
+
+    /// <summary>A cell that shows nothing: no value to sort by, and empty text rather than NULL.</summary>
+    private static readonly LiveCell Blank = new(null, "");
+
+    private string RemovedOutcomeLabel(Job job) => job.LastOutcome is { } code ? Label(catalog.RunStatuses, code) ?? "Unknown" : "Unknown";
+
+    /// <summary>The filters for a removed last run: its outcome (sysjobservers' last_run_outcome, 5 unknown), the text in its job's name or its
+    /// outcome's "history deleted" tag (never the removed message, whose app words would match every one), and no step filter (its steps are not
+    /// known). The window is <see cref="Removed"/>'s.</summary>
+    private static bool PassesRemoved(Job job, AgentHistoryLiveArgs args) =>
+        (args.Outcome is null || OutcomeOf(job.LastOutcome ?? 5) == args.Outcome)
+        && (args.Text is not { } text || Contains(job.Name, text) || Contains(RemovedOutcomeSuffix.TrimStart(' ', '·'), text))
+        && args.Step is null;
+
     /// <summary>
-    /// The jobs whose last run (sysjobservers, as sp_help_job reports it) the history no longer holds: SQL Server Agent's retention
-    /// (sp_jobhistory_row_limiter deletes the oldest rows past Maximum job history log size or rows per job whenever any job writes history)
-    /// removed it, so the viewer shows no run although Job Activity Monitor names the job's last run. Only a local job (a multi-server job's
-    /// history lives on its targets) whose history the read holds whole back to that run, with the run in the window (a window whose clock was
-    /// not read flags nothing), and with no job outcome row of that start.
+    /// The jobs whose last run (sysjobservers, as sp_help_job reports it) the history no longer holds. SQL Server Agent deletes the oldest history
+    /// rows past Maximum job history log size or rows per job whenever any job writes history (sp_jobhistory_row_limiter), and a history purge
+    /// (sp_purge_jobhistory) deletes rows too; neither touches sysjobservers, so Job Activity Monitor still names a run the history lost. Only a
+    /// local job (a multi-server job's history lives on its targets) whose history the read holds whole back to that run (a cut every-job read
+    /// holds no job's whole), with the run in the window (a window whose clock was not read flags nothing), and no job outcome row of that start.
     /// </summary>
-    private static HashSet<Guid> Removed(Read read, bool windowed, DateTime? since)
+    private static List<Job> Removed(Read read, bool windowed, DateTime? since)
     {
-        var removed = new HashSet<Guid>();
-        if (read.Rows is not { } rows || read.Floors is not { } floors || windowed && since is null) return removed;
+        if (read.Rows is not { } rows || read.Floors is not { } floors || windowed && since is null) return [];
         var outcomes = rows.Where(row => row.Step == 0 && row.Started is not null).Select(row => (row.Job, row.Started!.Value)).ToHashSet();
-        foreach (var job in read.Jobs)
-            if (job.LastRun is { } last && job.Local && floors.TryGetValue(job.Id, out var floor) && (floor is null || last >= floor) && (since is null || last >= since)
-                && !outcomes.Contains((job.Id, last)))
-                removed.Add(job.Id);
-        return removed;
+        return [.. read.Jobs.Where(job => job.LastRun is { } last && job.Local && floors.TryGetValue(job.Id, out var floor) && (floor is null || last >= floor)
+            && (since is null || last >= since) && !outcomes.Contains((job.Id, last)))];
     }
 
     /// <summary>How many of the newest succeeded runs the usual durations come from (docs/agent-ui-rethink.md, "usual 18 min").</summary>
@@ -368,10 +394,11 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
         return sorted.Count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle] + 1) / 2;
     }
 
-    private List<LiveStatus> Status(Read read)
+    private List<LiveStatus> Status(Read read, int removed = 0)
     {
         var status = new List<LiveStatus>();
         if (read.Skipped > 0) status.Add(new("historySkippedJobs", (long)read.Skipped));
+        if (removed > 0) status.Add(new("historyRemovedRuns", (long)removed));
         if (caps is { } known)
         {
             if (known.Rows is { } rows) status.Add(new("historyMaxRows", rows));

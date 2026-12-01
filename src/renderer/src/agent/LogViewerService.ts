@@ -31,17 +31,13 @@ import type { PaneService } from '../services/panes'
 const historySpec = liveProbes[agentHistoryProbe]
 const columnsOf = (table: number) => Object.fromEntries(historySpec.tables![table].columns.map((column, index) => [column.id, index])) as Record<string, number>
 const jobColumns = columnsOf(2)
+const runColumns = columnsOf(0)
 const stepColumns = columnsOf(1)
 const errorLogSpec = liveProbes[agentErrorLogProbe]
 const entryColumns = Object.fromEntries(errorLogSpec.tables![0].columns.map((column, index) => [column.id, index])) as Record<string, number>
 
 /** A job the login may see, from the source's third table: the viewer's sources. */
-/** A job Select logs lists. `removed`: SQL Server Agent's history retention has removed its last run (started `lastRun`, ended `lastOutcome`),
- *  which Job Activity Monitor still names, so the runs grid cannot show it. */
-export interface HistoryJob {
-  readonly id: string; readonly name: string; readonly owner: string; readonly running: boolean
-  readonly lastRun?: string; readonly lastOutcome?: string; readonly removed?: boolean
-}
+export interface HistoryJob { readonly id: string; readonly name: string; readonly owner: string; readonly running: boolean }
 /** The selected step row as its cells read, for the details pane's heading. */
 export interface HistoryStep { readonly instance: number; readonly stepId: string; readonly name: string; readonly outcome: string; readonly started: string; readonly duration: string; readonly messageId: string; readonly severity: string }
 /** The details pane's whole message: the row it is for (`job:instance`), and the message, its read in flight, or why it failed. */
@@ -73,6 +69,12 @@ export interface LogViewerState extends HistoryFilters {
   readonly caps?: { readonly maxRows?: number; readonly perJob?: number }
   /** Checked jobs the history cap left unread in the last sample (the probe's historySkippedJobs). */
   readonly skipped?: number
+  /** Removed last runs the runs grid lists in the last sample (the probe's historyRemovedRuns). */
+  readonly removed?: number
+  /** Why Agent Properties could not open from the removed runs' bar. */
+  readonly propertiesError?: string
+  /** The selected runs row when it is a removed last run (no run's rows to read): Message details explains it. */
+  readonly removedRun?: RemovedRun
   /** The selected run's first row (its job outcome row, or its first step of a run with none): the details pane's heading with no step selected. */
   readonly headStep?: HistoryStep
   readonly confirm?: DeleteConfirm
@@ -106,21 +108,32 @@ export interface LogViewerServiceOptions extends CustomDocumentTargetOptions {
   readonly newId?: () => string
   /** After a Recycle: Object Explorer reloads the server's Error Logs folder, whose labels changed. */
   readonly recycled?: (connectionId: string) => void
+  /** Opens SQL Server Agent Properties on History for a connection (the removed runs' bar); throws when it cannot. */
+  readonly agentProperties?: (connectionId: string) => void
 }
 
-/** Why a checked job shows no last run: Agent's retention deleted it (the probe's jobRunRemoved), with Agent's caps where read. Undefined when no checked job is affected. */
-export function retentionNote(jobs: readonly HistoryJob[], caps?: { readonly maxRows?: number; readonly perJob?: number }): string | undefined {
-  const removed = jobs.filter(job => job.removed)
-  if (!removed.length) return undefined
-  const count = (value: number) => value.toLocaleString('en-US')
-  const one = removed.length === 1 ? removed[0] : undefined
-  const which = one
-    ? `the last run of ${one.name}${one.lastRun ? ` (started ${one.lastRun}${one.lastOutcome ? `, ${one.lastOutcome}` : ''})` : ''}`
-    : `the last runs of ${count(removed.length)} checked jobs (${removed.slice(0, 3).map(job => job.name).join(', ')}${removed.length > 3 ? ` and ${count(removed.length - 3)} more` : ''})`
-  const kept = caps?.maxRows !== undefined && caps.maxRows >= 0
-    ? ` It keeps at most ${count(caps.maxRows)} history ${caps.maxRows === 1 ? 'row' : 'rows'}${caps.perJob !== undefined ? `, ${count(caps.perJob)} per job` : ''}.` : ''
-  return `SQL Server Agent's history retention has deleted ${which}, so ${one ? 'it does' : 'they do'} not show here; Job Activity Monitor still shows the last run.${kept} To keep more, raise the limits in SQL Server Agent Properties › History.`
+/** The bar over the runs grid while it lists removed last runs (the probe's historyRemovedRuns): how many, and the tooltip with what deletes
+ *  history: Agent's limits where read (not when they are off, -1), this viewer's Delete History and other purges, which all leave the last run. */
+export function removedRunsText(count: number, caps?: { readonly maxRows?: number; readonly perJob?: number }): { readonly text: string; readonly title: string } {
+  const number = count.toLocaleString('en-US')
+  const text = count === 1
+    ? "1 run has no history left in msdb: SQL Server Agent's history limits, Delete History or a purge deleted it, so only its start and outcome are known."
+    : `${number} runs have no history left in msdb: SQL Server Agent's history limits, Delete History or a purge deleted their history, so only their start and outcome are known.`
+  const title = caps?.maxRows === undefined
+    ? "SQL Server Agent's history limits, Delete History or a history purge deleted this history. SQL Server Agent Properties › History shows the limits."
+    : caps.maxRows < 0
+      ? "SQL Server Agent's history limits are off, so Delete History or a history purge deleted this history."
+      : `SQL Server Agent keeps at most ${caps.maxRows.toLocaleString('en-US')} history ${caps.maxRows === 1 ? 'row' : 'rows'}${caps.perJob !== undefined ? `, ${caps.perJob.toLocaleString('en-US')} per job` : ''}, deleting the oldest as jobs run; Delete History and history purges delete rows too. Raise the limits in SQL Server Agent Properties › History to keep more.`
+  return { text, title }
 }
+
+/** A selected removed last run (a runs row keyed job:0): its row's cells, for Message details. */
+export interface RemovedRun { readonly key: string; readonly job: string; readonly started: string; readonly outcome: string }
+/** Message details for a selected removed last run: what is known of it, and why the rest is gone. */
+export function removedRunDetails(caps?: { readonly maxRows?: number; readonly perJob?: number }): string {
+  return `Only this run's start and outcome are left, stored as the job's last run. Its steps, duration and messages are no longer in msdb's job history.\n\n${removedRunsText(1, caps).title}`
+}
+const removedRunKey = /^[0-9a-fA-F-]{36}:0$/
 
 export const logViewerText = {
   denied: "This login cannot read SQL Server Agent's job history: msdb grants it to sysadmin and to members of SQLAgentUserRole, SQLAgentReaderRole and SQLAgentOperatorRole.",
@@ -165,6 +178,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
   private readonly stepGrids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number }>()
   private readonly watches = new Map<string, () => void>()
   private readonly reads = new Map<string, number>()
+  private readonly removedReads = new Map<string, number>()
   private readonly errorHandles = new Map<string, { readonly handle: LiveHandle; args: string }>()
   private readonly entryGrids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number }>()
   private readonly logReads = new Map<string, number>()
@@ -253,8 +267,9 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       }
       // Sent only while the cap left checked jobs unread; a sample without it clears it.
       if (sample.tables?.length || sample.status?.length) {
-        const skipped = value('historySkippedJobs')
+        const skipped = value('historySkippedJobs'), removed = value('historyRemovedRuns')
         if (this.get(state.id)?.skipped !== skipped) this.patch(state.id, { skipped })
+        if (this.get(state.id)?.removed !== removed) this.patch(state.id, { removed, ...removed === undefined ? { propertiesError: undefined } : {} })
       }
       void this.readJobs(state.id)
     })
@@ -310,12 +325,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     const jobs: HistoryJob[] = []
     for (let row = 0; row < window.count; row++) {
       const cell = (column: string) => window.text[row * columns + jobColumns[column]] ?? ''
-      if (!cell('jobId')) continue
-      const removed = cell('jobRunRemoved') === 'Yes'
-      jobs.push({
-        id: cell('jobId').toLowerCase(), name: cell('jobName'), owner: cell('jobOwner'), running: cell('jobRunning') === 'Yes',
-        ...removed ? { removed, lastRun: cell('jobLastRun'), lastOutcome: cell('jobLastOutcome') } : {}
-      })
+      if (cell('jobId')) jobs.push({ id: cell('jobId').toLowerCase(), name: cell('jobName'), owner: cell('jobOwner'), running: cell('jobRunning') === 'Yes' })
     }
     const state = this.get(id)
     if (!state) return
@@ -341,7 +351,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       const recycle = state.recycle?.running ? state.recycle : undefined
       this.patch(state.id, {
         connectionId, confirm, recycle, selectedStep: undefined, message: undefined, profile: { status: 'unknown' },
-        ...moved ? { jobs: [], caps: undefined, note: undefined, pendingJob: undefined, logs: [], errorLogs: undefined, entry: undefined } : {}
+        ...moved ? { jobs: [], caps: undefined, note: undefined, pendingJob: undefined, logs: [], errorLogs: undefined, entry: undefined, removed: undefined, removedRun: undefined, propertiesError: undefined, deleted: undefined } : {}
       })
       if (moved) this.setFilters(state.id, { checked: undefined, run: undefined })
       if (connectionId) void this.readProfile(state.id)
@@ -402,7 +412,9 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     if (!before) return
     const runChanged = 'run' in patch && (patch.run?.job !== before.run?.job || patch.run?.instance !== before.run?.instance)
     const next = { ...before, ...patch, ...extra }
-    this.patch(id, { ...patch, ...extra, ...runChanged ? { selectedStep: undefined, headStep: undefined, message: undefined } : {} })
+    // New sources (or another connection) list other runs: a selected removed last run goes with the old ones.
+    const sources = 'checked' in patch ? { removedRun: undefined } : {}
+    this.patch(id, { ...patch, ...extra, ...sources, ...runChanged ? { selectedStep: undefined, headStep: undefined, message: undefined } : {} })
     this.syncErrorLog(id)
     if (runChanged) void this.readMessage(id)
     if (JSON.stringify(historyArgs(next)) === JSON.stringify(historyArgs(before))) return
@@ -418,16 +430,43 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
   attachRuns(id: string, grid: LiveGrid | undefined): void {
     this.grids.get(id)?.stop()
     this.grids.delete(id)
-    if (!grid) return
+    // No runs grid (no job checked, a failed read): no selected removed last run either.
+    if (!grid) { if (this.get(id)?.removedRun) this.patch(id, { removedRun: undefined }); return }
     const follow = () => {
       const key = grid.getSnapshot().activeKey
-      const run = key === undefined ? undefined : parseHistoryRunKey(key)
       const state = this.get(id)
-      if (!state || (run?.job === state.run?.job && run?.instance === state.run?.instance)) return
+      if (!state) return
+      // A removed last run has no rows to read: no run, and Message details explains it from the row's own cells.
+      if (key !== undefined && removedRunKey.test(key)) {
+        if (state.run) this.setFilters(id, { run: undefined })
+        // Read on every grid change: the key stays job:0 while the row's start or outcome may change.
+        this.readRemovedRun(id, grid, key).catch(onUnexpectedError)
+        return
+      }
+      if (state.removedRun) this.patch(id, { removedRun: undefined })
+      const run = key === undefined ? undefined : parseHistoryRunKey(key)
+      if (run?.job === state.run?.job && run?.instance === state.run?.instance) return
       this.setFilters(id, { run })
     }
     this.grids.set(id, { grid, stop: grid.subscribe(follow) })
     follow()
+  }
+
+  /** The selected removed last run's cells (date, job, outcome), read from the runs grid's active row. */
+  private async readRemovedRun(id: string, grid: LiveGrid, key: string): Promise<void> {
+    // Only the newest read lands: an older one resolving later would put back stale cells.
+    const read = (this.removedReads.get(id) ?? 0) + 1
+    this.removedReads.set(id, read)
+    const snapshot = grid.getSnapshot(), table = snapshot.table, row = snapshot.selection?.active.row
+    if (!table || row === undefined || row < 0 || row >= table.descriptor.rowsAvailable) return
+    const columns = historySpec.tables![0].columns.length
+    const window = await table.handle.getWindow(row, 1, { colStart: 0, colEnd: columns, display: false })
+    if (this.removedReads.get(id) !== read || !window.count || grid.getSnapshot().activeKey !== key || !this.get(id)) return
+    const cell = (column: string) => window.text[runColumns[column]] ?? ''
+    // The active row no longer holds that key (the table moved under it): show nothing rather than another row's cells.
+    if (cell('runKey').toLowerCase() !== key.toLowerCase()) { if (this.get(id)?.removedRun) this.patch(id, { removedRun: undefined }); return }
+    const removedRun = { key, job: cell('runJob'), started: cell('runDate'), outcome: cell('runOutcome') }
+    if (JSON.stringify(this.get(id)?.removedRun) !== JSON.stringify(removedRun)) this.patch(id, { removedRun })
   }
 
   attachSteps(id: string, grid: LiveGrid | undefined): void {
@@ -557,6 +596,17 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     void this.readMessage(id)
     this.options.focus?.(id)
     this.refresh(id)
+  }
+  /** Whether the removed runs' bar can open SQL Server Agent Properties (the document has a connection and the workbench wired it). */
+  canOpenAgentProperties(id: string): boolean { return !!this.options.agentProperties && !!this.options.documents.get(id)?.connectionId }
+  /** The removed runs' bar: SQL Server Agent Properties on History, for its limits; a refusal (no Agent node listed) shows beside it. */
+  openAgentProperties(id: string): void {
+    const connectionId = this.options.documents.get(id)?.connectionId
+    if (!connectionId || !this.options.agentProperties) return
+    try {
+      this.options.agentProperties(connectionId)
+      if (this.get(id)?.propertiesError) this.patch(id, { propertiesError: undefined })
+    } catch (failure) { this.patch(id, { propertiesError: failure instanceof Error ? failure.message : String(failure) }) }
   }
   closeDeleted(id: string): void { if (this.get(id)?.deleted) this.patch(id, { deleted: undefined }) }
 

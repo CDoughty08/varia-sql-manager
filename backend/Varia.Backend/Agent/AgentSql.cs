@@ -76,10 +76,11 @@ internal static partial class AgentSql
     /// <summary>A job's steps, for Start Job at Step (AG-2; every Agent role may read them).</summary>
     public static readonly AgentStatement JobSteps = new("jobSteps", "EXEC msdb.dbo.sp_help_jobstep @job_id = @job_id;", ["step_id", "step_name"], [new("@job_id", SqlDbType.UniqueIdentifier)], "stepsPerJob");
 
-    private static readonly string[] ActivityColumns = [.. JobColumns, "has_step", "has_schedule", "current_retry_attempt", "type"];
+    private static readonly string[] ActivityColumns = [.. JobColumns, "has_step", "has_schedule", "current_retry_attempt"];
 
-    /// <summary>Job Activity Monitor's list (AG-3): every job the login may see with the columns its grid and tiles need.</summary>
-    public static readonly AgentStatement JobActivity = new("jobActivity", "EXEC msdb.dbo.sp_help_job;", ActivityColumns, [], "listRows");
+    /// <summary>Job Activity Monitor's list (AG-3): every job the login may see with the columns its grid and tiles need, and its type (1 local,
+    /// 2 multi-server), which the Log File Viewer's removed last runs need.</summary>
+    public static readonly AgentStatement JobActivity = new("jobActivity", "EXEC msdb.dbo.sp_help_job;", [.. ActivityColumns, "type"], [], "listRows");
 
     /// <summary>One watched job's row for the status bar (AG-3), with its step count.</summary>
     public static readonly AgentStatement WatchedJob = new("watchedJob", "EXEC msdb.dbo.sp_help_job @job_id = @job_id, @job_aspect = N'JOB';", ActivityColumns,

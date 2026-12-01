@@ -460,11 +460,16 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   about a day) has its outcome row outside it, so its later steps read Unknown too, with a message that says so and that a wider
   window reads it; steps of a run that spans a daylight-saving fall-back
   can read as an Unknown run, as msdb stores local times. SQL Server Agent deletes the oldest history rows past Maximum job history log
-  size or Maximum rows per job whenever any job writes history, so on a server with many jobs a run from today can be gone from msdb while
-  Job Activity Monitor still names it as the job's last run (which Agent keeps apart from the history). When a checked local job's last run
-  (`sp_help_job`) falls in the window and the read holds that job's history back to it, but no job outcome row with that start, a note under
-  the grid says retention deleted it, with the run's start and outcome and Agent's limits. A read cut at `historyRows`, a window whose server
-  clock was not read, and multi-server jobs (whose history lives on their targets) flag nothing. A single-row filter bar (`Window` segmented control, `Outcome` select, `Job, step or message` text, `Step #`, `Clear`) regroups the last read in backend memory, without SQL; the text keeps runs whose job name, a step name or any row's message contains it (case-insensitive), so typing a job's name finds its runs; only the
+  size or Maximum rows per job whenever any job writes history, and history purges delete rows too, but neither touches the job's last run
+  (`sysjobservers`, which Job Activity Monitor shows). So on a server with many jobs a run from today can be gone from msdb. The runs grid
+  lists such a **removed last run** as a row whose outcome is tagged `· history deleted`, with the start and outcome `sp_help_job` reports,
+  blank duration and steps, and a message that says its history is gone: for a checked local job whose last run falls in the window, whose
+  history the read holds back to it, and with no job outcome row of that start. It passes the outcome filter by that outcome and the text by
+  the job's name or "history deleted", never a step filter; selecting it shows Message details explaining it instead of steps. A warning line
+  under the filters counts the ones the grid shows, with **Agent Properties…** (the limits in its tooltip), which opens SQL Server Agent
+  Properties on History. Delete History leaves each job's last run too, so a job whose history it deleted shows its last run this way. A cut every-job read, a checked job's last run older than its oldest row of a cut read, a
+  window whose server clock was not read, and multi-server jobs (whose history lives on their targets) list none, and the job document's
+  History lists none. A single-row filter bar (`Window` segmented control, `Outcome` select, `Job, step or message` text, `Step #`, `Clear`) regroups the last read in backend memory, without SQL; the text keeps runs whose job name, a step name or any row's message contains it (case-insensitive), so typing a job's name finds its runs; only the
   sources and the window read msdb again. Selecting a run shows its steps in a persisted resizable split beside the selected row's message in
   **Message details** with monospace timestamps and `Copy`; the grids cut messages at `gridMessageChars`, so the details pane reads the whole message
   with `agent.historyMessage` (`sysjobhistory` by instance in msdb, or, when msdb refuses that table, the job's

@@ -22,7 +22,7 @@ import { LiveGridPane } from '../live/LiveGridPane'
 import type { LiveSnapshot } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
-import { retentionNote, type HistoryStep, type LogViewerState } from './LogViewerService'
+import { removedRunDetails, removedRunsText, type HistoryStep, type LogViewerState } from './LogViewerService'
 
 const historySpec = liveProbes[agentHistoryProbe]
 const noSubscribe = () => () => {}
@@ -311,7 +311,9 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const stale = !end && (probe?.state === 'stale' || (probe?.state === 'failing' && !probe.error?.tables)) ? { since: probe?.lastSampleAt ?? Date.now() } : undefined
   const filtersOn = service.activeFilters(documentId)
   const none = state.checked?.length === 0
-  const retention = retentionNote(service.checkedJobs(documentId), state.caps)
+  const removed = !none && state.removed ? removedRunsText(state.removed, state.caps) : undefined
+  // The runs grid shows (not no job, an unavailable source or a failed read): only then can a removed last run be selected.
+  const runsShown = !none && !unavailable && !historyError
   const message = state.message
   const logs = state.logs.length > 0
   const detailStep = state.selectedStep ?? state.headStep
@@ -392,6 +394,13 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
         <button type="button" className="activity-tool icon-only" disabled={filtersOn === 0} onClick={() => service.clearFilters(documentId)}
           aria-label="Clear filters" title="Clear filters: the window, the outcome, the text and the step"><Icon name="clear-all" /></button>
       </div>
+      {removed && runsShown && <div className="lfv-removed" role="note" aria-label="Runs with deleted history">
+        <Icon name="warning" />
+        <span className="lfv-removed-text">{removed.text}</span>
+        {service.canOpenAgentProperties(documentId) && <button type="button" className="lfv-removed-action" title={removed.title}
+          onClick={() => service.openAgentProperties(documentId)}>Agent Properties…</button>}
+        {state.propertiesError && <span className="lfv-removed-error" role="alert">{state.propertiesError}</span>}
+      </div>}
       {!(none && logs) && <div className="lfv-grid">
         {unavailable ? <EmptyState icon="history" title="The Log File Viewer is not available" detail={unavailable} />
           : none ? <EmptyState icon="history" title="No job checked" detail="Check one or more jobs in Select logs to see their history." />
@@ -408,7 +417,15 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
       {!none && runs?.descriptor.truncated && <p className="lfv-note" role="note">{state.skipped
         ? `The checked jobs read first filled the ${formatCount(agentLimits.historyRows)}-row limit, so ${formatCount(state.skipped)} checked ${state.skipped === 1 ? 'job was' : 'jobs were'} not read: check fewer jobs or narrow the window.`
         : `Only the newest ${formatCount(agentLimits.historyRows)} history rows were read: narrow the window or check fewer jobs to see older runs.`}</p>}
-      {!none && retention && <p className="lfv-note" role="note">{retention}</p>}
+      {runsShown && !state.run && state.removedRun && <section className="lfv-run lfv-run-removed" aria-label="Selected run">
+        <div className="lfv-details-inner">
+          <div className="lfv-details-head">
+            <strong>{`Last run of ${state.removedRun.job}`}</strong>
+            <span className="lfv-details-meta">{state.removedRun.outcome}<span className="agent-mono">{` · ${state.removedRun.started}`}</span></span>
+          </div>
+          <p className="lfv-message lfv-removed-details">{removedRunDetails(state.caps)}</p>
+        </div>
+      </section>}
       {state.run && <section className="lfv-run" aria-label="Selected run">
         <ResizableSplit side="right" storageKey="agent.lfv.message" defaultWidth={430} minWidth={260} maxWidth={720} minOtherWidth={300}
           label="Resize Message details" railLabel="Message details" railClassName="lfv-details" mainClassName="lfv-run-steps"
