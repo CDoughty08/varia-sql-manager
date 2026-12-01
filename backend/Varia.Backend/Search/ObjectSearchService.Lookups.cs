@@ -45,6 +45,13 @@ internal sealed partial class ObjectSearchService
     /// <summary>Current number of active cold-part waiters across the backend (capped at <see cref="MaxBackendWaiters"/>).</summary>
     internal int ActiveLookupWaiters => Volatile.Read(ref activeLookupWaiters);
 
+    /// <summary>Whether <paramref name="connectionId"/> currently has an active cold-load batch in flight (for checks).</summary>
+    internal bool HasActiveColdLoadForChecks(string connectionId)
+    {
+        if (!states.TryGetValue(connectionId, out var state)) return false;
+        lock (state.Gate) return state.ActiveColdLoad is not null;
+    }
+
     private sealed partial class State
     {
         /// <summary>The single distinct cold-part load batch currently in flight on this connection (under Gate).</summary>
@@ -87,11 +94,12 @@ internal sealed partial class ObjectSearchService
             SyncTicketPriority();
         }
 
-        public void AddWaiter()
+        public void AddWaiterLocked()
         {
             lock (Gate) Waiters++;
-            SyncTicketPriority();
         }
+
+        public void SyncPriority() => SyncTicketPriority();
 
         public void RemoveWaiter(bool isInitiator)
         {
@@ -368,7 +376,7 @@ internal sealed partial class ObjectSearchService
                     }
                     if (anyCovered)
                     {
-                        active.AddWaiter();
+                        active.AddWaiterLocked();
                         loadToWait = active;
                     }
                     if (uncovered.Count > 0) connectionCapped = true;
@@ -382,6 +390,9 @@ internal sealed partial class ObjectSearchService
                     isInitiator = true;
                 }
             }
+
+            if (loadToWait is not null && !isInitiator)
+                loadToWait.SyncPriority();
 
             if (isInitiator && loadToWait is not null)
             {

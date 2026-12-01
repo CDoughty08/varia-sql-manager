@@ -151,7 +151,7 @@ internal static class IndexEditorLookupChecks
             check(timedOut.Answers[0].State == "loading" && timedOut.Answers[0].Object is { Detailed: false },
                 $"T-3c: timed-out waiting lookup answers loading (never partial) while carrying names-only object (state={timedOut.Answers[0].State})");
             slowGate.TrySetResult();
-            await WaitUntilAsync(() => dsStub.IsHot(IndexLedgerTier.Children), Wait);
+            await WaitUntilAsync(() => dsStub.IsHot(IndexLedgerTier.Children) && !search.HasActiveColdLoadForChecks(connId), Wait);
             check(dsStub.IsHot(IndexLedgerTier.Children), "T-3c: demoted load finishes in background after waiter times out");
 
             // Unadmittable / disk-gone unit without room answers partial (not loading).
@@ -168,6 +168,7 @@ internal static class IndexEditorLookupChecks
                 $"T-3c: unadmittable cold dataset answers partial, not loading (state={partialAns.Answers[0].State})");
 
             search.Forget(connId);
+            await WaitUntilAsync(() => search.ActiveLookupWaiters == 0 && search.Budget.Used == 0, Wait);
             check(search.Budget.Used == 0, $"T-3c: BigQuery lookup checks drain budget to 0 (Used={search.Budget.Used})");
         }
         finally { try { Directory.Delete(dir, recursive: true); } catch { } }
@@ -237,7 +238,7 @@ internal static class IndexEditorLookupChecks
             check(loadsA == 1 && w2Result.Answers[0].State is "ready" or "partial" && w2Result.Answers[0].Object?.Detailed == true
                 && w2Result.Answers[0].Items.Any(i => i.Kind == "column" && i.Name == "OrderId"),
                 $"T-3c: coalesced SQL 3-part details lookup returns columns/keys from a single load (loads={loadsA}, state={w2Result.Answers[0].State})");
-            await WaitUntilAsync(() => search.ActiveLookupWaiters == 0, Wait);
+            await WaitUntilAsync(() => search.ActiveLookupWaiters == 0 && !search.HasActiveColdLoadForChecks(connA), Wait);
 
             // Global 8-waiter cap across 9 distinct connections.
             var connIds = Enumerable.Range(0, 9).Select(_ => Guid.NewGuid().ToString("D")).ToArray();
@@ -268,10 +269,11 @@ internal static class IndexEditorLookupChecks
             var eightResults = await Task.WhenAll(eightWaiters).WaitAsync(Wait);
             check(eightResults.All(r => r.Answers[0].State is "ready" or "partial" && r.Answers[0].Object?.Detailed == true),
                 "T-3c: all 8 admitted global waiters complete with detailed columns");
-            await WaitUntilAsync(() => search.ActiveLookupWaiters == 0, Wait);
+            await WaitUntilAsync(() => search.ActiveLookupWaiters == 0 && connIds.All(c => !search.HasActiveColdLoadForChecks(c)), Wait);
 
             search.Forget(connA);
             foreach (var c in connIds) search.Forget(c);
+            await WaitUntilAsync(() => search.ActiveLookupWaiters == 0 && search.Budget.Used == 0, Wait);
             check(search.Budget.Used == 0, $"T-3c: SQL lookup & cap checks drain budget to 0 (Used={search.Budget.Used})");
         }
         finally { try { Directory.Delete(dir, recursive: true); } catch { } }
@@ -360,7 +362,7 @@ internal static class IndexEditorLookupChecks
                 catch (RequestException ex) { code = ex.Code; }
                 gate.TrySetResult();
                 await actionTask.WaitAsync(Wait);
-                await WaitUntilAsync(() => dbA.IsHot(IndexLedgerTier.Children) && search.ActiveLookupWaiters == 0, Wait);
+                await WaitUntilAsync(() => dbA.IsHot(IndexLedgerTier.Children) && search.ActiveLookupWaiters == 0 && !search.HasActiveColdLoadForChecks(connId), Wait);
                 return code;
             }
 
@@ -401,10 +403,11 @@ internal static class IndexEditorLookupChecks
             var timedOutComp = await broker.CompleteAsync(new LanguageRequest(compDoc, 1, "SELECT o. FROM DbA.dbo.Orders o", ctx, new(0, 9)), CancellationToken.None).WaitAsync(Wait);
             check(timedOutComp.IsIncomplete, "T-3c: completion past wait budget answers from hot with IsIncomplete = true");
             compGate.TrySetResult();
-            await WaitUntilAsync(() => dbA.IsHot(IndexLedgerTier.Children), Wait);
+            await WaitUntilAsync(() => dbA.IsHot(IndexLedgerTier.Children) && !search.HasActiveColdLoadForChecks(connId), Wait);
             check(dbA.IsHot(IndexLedgerTier.Children), "T-3c: demoted completion cold load finishes in background");
 
             search.Forget(connId);
+            await WaitUntilAsync(() => search.ActiveLookupWaiters == 0 && search.Budget.Used == 0, Wait);
             check(search.Budget.Used == 0, $"T-3c: pre-pass & broker checks drain budget to 0 (Used={search.Budget.Used})");
         }
         finally { try { Directory.Delete(dir, recursive: true); } catch { } }
@@ -525,6 +528,7 @@ internal static class IndexEditorLookupChecks
 
             notifier.Dispose();
             search.Forget(connId);
+            await WaitUntilAsync(() => search.ActiveLookupWaiters == 0 && search.Budget.Used == 0, Wait);
             check(search.Budget.Used == 0, $"T-3c: gap/diagnostics/collation/jump checks drain budget to 0 (Used={search.Budget.Used})");
         }
         finally { try { Directory.Delete(dir, recursive: true); } catch { } }
@@ -572,28 +576,37 @@ internal static class IndexEditorLookupChecks
 
             // #1: Closing 130 brand-new docs while their first-ever Hover is in PrepassAsync closes TsqlLanguageService too (no 128-tab leak).
             var leakFailed = false;
+            TaskCompletionSource? leakHold = null;
+            TaskCompletionSource? leakEntered = null;
+            using var leakTsql = new TsqlLanguageService(
+                indexLookup: id => search.Lookup(id),
+                prepareLookup: async (_, _, _, ct) =>
+                {
+                    leakEntered?.TrySetResult();
+                    if (leakHold is { } gate) await gate.Task.WaitAsync(ct);
+                    return new PreparedColdLookup(null, new HashSet<string>(StringComparer.Ordinal), new Dictionary<string, PartLoadOutcome>(StringComparer.Ordinal), false, false);
+                });
+            using var leakBroker = new LanguageServiceBroker([leakTsql]);
             for (var i = 0; i < 130; i++)
             {
-                idx.Evict(dbA, IndexLedgerTier.Children);
-                var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                search.BeforePartLoadForChecks = async (_, _, _, ct) => { entered.TrySetResult(); await hold.Task.WaitAsync(ct); };
+                leakHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                leakEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var d = Guid.NewGuid().ToString("D");
-                var hover = broker.HoverAsync(new LanguageRequest(d, 1, "SELECT o.OrderId FROM DbA.dbo.Orders o", ctx, new(0, 11)), CancellationToken.None);
-                await entered.Task.WaitAsync(Wait);
-                var closeTask = broker.CloseAsync(d, CancellationToken.None);
+                var hover = leakBroker.HoverAsync(new LanguageRequest(d, 1, "SELECT o.OrderId FROM DbA.dbo.Orders o", ctx, new(0, 11)), CancellationToken.None);
+                await leakEntered.Task.WaitAsync(Wait);
+                var closeTask = leakBroker.CloseAsync(d, CancellationToken.None);
                 try { await hover.WaitAsync(Wait); } catch (RequestException) { }
-                hold.TrySetResult();
+                leakHold.TrySetResult();
                 await closeTask.WaitAsync(Wait);
-                search.BeforePartLoadForChecks = null;
-                await WaitUntilAsync(() => dbA.IsHot(IndexLedgerTier.Children) && search.ActiveLookupWaiters == 0, Wait);
             }
+            leakHold = null;
+            leakEntered = null;
             try
             {
                 var doc131 = Guid.NewGuid().ToString("D");
-                var after130 = await broker.HoverAsync(new LanguageRequest(doc131, 1, "SELECT o.OrderId FROM DbA.dbo.Orders o", ctx, new(0, 11)), CancellationToken.None).WaitAsync(Wait);
+                var after130 = await leakBroker.HoverAsync(new LanguageRequest(doc131, 1, "SELECT o.OrderId FROM DbA.dbo.Orders o", ctx, new(0, 11)), CancellationToken.None).WaitAsync(Wait);
                 if (after130 is null) leakFailed = true;
-                await broker.CloseAsync(doc131, CancellationToken.None).WaitAsync(Wait);
+                await leakBroker.CloseAsync(doc131, CancellationToken.None).WaitAsync(Wait);
             }
             catch (RequestException) { leakFailed = true; }
             check(!leakFailed, "T-3c R1 #1: closing 130 new docs during first PrepassAsync cleans up TsqlLanguageService without hitting MaxDocuments=128");
@@ -717,11 +730,12 @@ internal static class IndexEditorLookupChecks
             sw.Stop();
             clampGate.TrySetResult();
             search.BeforePartLoadForChecks = null;
-            await WaitUntilAsync(() => dbA.IsHot(IndexLedgerTier.Children) && search.ActiveLookupWaiters == 0, Wait);
+            await WaitUntilAsync(() => dbA.IsHot(IndexLedgerTier.Children) && search.ActiveLookupWaiters == 0 && !search.HasActiveColdLoadForChecks(connId), Wait);
             check(sw.Elapsed < TimeSpan.FromSeconds(1) && clampedHover is not null && clampedHover.Contents.Contains("loading this database", StringComparison.OrdinalIgnoreCase),
                 $"T-3c R1 #11: hover wait budget clamps to remainingDeadline - DeadlineMargin ({sw.ElapsedMilliseconds}ms, contents={clampedHover?.Contents})");
 
             search.Forget(connId);
+            await WaitUntilAsync(() => search.ActiveLookupWaiters == 0 && search.Budget.Used == 0, Wait);
             check(search.Budget.Used == 0, $"T-3c R1: regression checks drain budget to 0 (Used={search.Budget.Used})");
         }
         finally { try { Directory.Delete(dir, recursive: true); } catch { } }
