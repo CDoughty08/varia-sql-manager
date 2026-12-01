@@ -620,7 +620,21 @@ internal sealed class SsisService : IDisposable
                 var references = new List<SsisReferenceDto>();
                 while (await reader.ReadAsync(token) && budget.Take(references.Count, rows, Length(reader, 2) + reader.GetString(3).Length))
                     references.Add(new(reader.GetInt64(0), Code(reader, 1), Text(reader, 2), reader.GetString(3), Code(reader, 4)));
-                model = new SsisProjectModel("project", id, folder, name, description, format, deployedBy, deployed, created, lsn, status, validated, packages, parameters, references, budget.Truncated);
+                await reader.NextResultAsync(token);
+                var environments = new List<SsisEnvironmentChoiceDto>();
+                while (await reader.ReadAsync(token) && budget.Take(environments.Count, rows, reader.GetString(0).Length + reader.GetString(1).Length))
+                    environments.Add(new(reader.GetString(0), reader.GetString(1), reader.GetInt64(2)));
+                await reader.NextResultAsync(token);
+                var bindings = new List<SsisBindingDto>();
+                // A project parameter's object is the project itself (object type 20): only a package's is named.
+                while (await reader.ReadAsync(token) && budget.Take(bindings.Count, rows, reader.GetString(1).Length + reader.GetString(2).Length + reader.GetString(3).Length))
+                    bindings.Add(new(Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture) == 20 ? null : reader.GetString(1), reader.GetString(2), reader.GetString(3)));
+                await reader.NextResultAsync(token);
+                var holders = new List<SsisBindingVariableDto>();
+                while (await reader.ReadAsync(token) && budget.Take(holders.Count, rows, reader.GetString(0).Length + reader.GetString(1).Length + reader.GetString(2).Length))
+                    holders.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+                model = new SsisProjectModel("project", id, folder, name, description, format, deployedBy, deployed, created, lsn, status, validated, packages, parameters, references,
+                    environments, bindings, holders, budget.Truncated);
                 break;
             }
             case "package":
