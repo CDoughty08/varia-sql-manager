@@ -1281,9 +1281,24 @@ internal sealed class IndexStore : IDisposable
     public void Released(DatabaseIndex read)
     {
         SaveTracker? dropped = null;
+        IndexUnitSavedNotice? notice = null;
         lock (gate)
-            if (queuedSaves.TryGetValue(read, out var name) && pending.TryGetValue(name, out var work)) dropped = Unqueue(name, work);
+            if (queuedSaves.TryGetValue(read, out var name) && pending.TryGetValue(name, out var work))
+            {
+                dropped = Unqueue(name, work);
+                if (work is SaveWork sw && (sw.Announced || sw.Reoffer || sw.NotifySaved)
+                    && sw.Scope is { } scope && UnitSaved is not null
+                    && !disposed && open is { Saves: true } at && at.Epoch == sw.Epoch && epochDb is not null
+                    && slots.TryGetValue(name, out var slot) && slot.Generation is not null)
+                {
+                    notice = new IndexUnitSavedNotice(at.Epoch, scope, sw.Kind, read.Database, read.Dataset,
+                        Source: null, Generation: 0, Version: -1, KeyGen: 0, slot.StoredBytes, slot.Listing,
+                        NamesCount: 0, Count: 0, Modules: 0, Cut: 0, Detailed: false, ChildrenLeftOut: false, DefinitionsLeftOut: false,
+                        Sync: []);
+                }
+            }
         dropped?.Complete();
+        if (notice is { } n) EnqueueNotice(n);
     }
 
     public void ReleasedResource(ResourceSet set)
