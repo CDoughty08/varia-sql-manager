@@ -15,7 +15,7 @@
 
 #### Google BigQuery
 
-- **Peek's Preview Rows says why it cannot read a table:** Without `bigquery.tables.getData`, Peek and BigQuery Properties now show the refusal (the table and the missing permission) with Retry and **Show Columns**, which opens the table's full column list from its metadata, instead of an empty, partly drawn grid behind "The result is incomplete…". A table whose metadata cannot be read names `bigquery.tables.get`, shown once at the top with Retry, and its Definition tab no longer repeats it or suggests a billed INFORMATION_SCHEMA query ([BigQuery](docs/bigquery.md#preview-rows)).
+- **Peek's Preview Rows says why it cannot read a table:** Without `bigquery.tables.getData`, Peek and BigQuery Properties now show the refusal (the table and the missing permission) with Retry and **Show Columns**, which opens the table's columns from its metadata, instead of an empty, partly drawn grid behind "This result is incomplete…"; a read refused after some rows shows them under one notice saying why it stopped. An object whose metadata cannot be read names `bigquery.tables.get` (`bigquery.routines.get` for a routine), shown once at the top with Retry, and its Definition tab no longer repeats it or suggests a billed INFORMATION_SCHEMA query ([BigQuery](docs/bigquery.md#preview-rows)).
 
 ## [0.10.0] - 2026-11-29
 

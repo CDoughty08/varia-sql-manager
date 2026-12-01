@@ -922,9 +922,28 @@ internal static class BigQueryExplorerChecks
         harness.Fake.On("GET", Sales + "/tables/locked/data", new BigQueryFake.Reply(403, Denied("bigquery.tables.getData", "locked")));
         var locked = (await harness.Call("query.execute", Query("locked"))).Result as QueryResult;
         check(locked is { Status: "failed", Error: { Code: "PERMISSION_DENIED" } lockedError, ResultSets: [{ RowsStored: 0, Incomplete: true } lockedSet] }
-            && lockedSet.Columns.Count == 60 && lockedError.Message.StartsWith("Preview Rows cannot read varia-alpha.sales.locked.", StringComparison.Ordinal)
-            && lockedError.Message.Contains("bigquery.tables.getData permission", StringComparison.Ordinal),
-            $"a preview refused bigquery.tables.getData says so for the table, its set keeping all 60 columns: {locked?.Status} {locked?.Error?.Message} {locked?.ResultSets.FirstOrDefault()?.Columns.Count}");
+            && lockedSet.Columns.Count == 60
+            && lockedError.Message == "Preview Rows cannot read varia-alpha.sales.locked: the account lacks the bigquery.tables.getData permission on it. Ask for a role that grants it (BigQuery Data Viewer).",
+            $"a preview refused bigquery.tables.getData says so once for the table (Google's text, which says the same, left out), its set keeping all 60 columns: {locked?.Status} {locked?.Error?.Message} {locked?.ResultSets.FirstOrDefault()?.Columns.Count}");
+        // A refusal Google words otherwise keeps Google's text; a VPC Service Controls refusal keeps its own opening, which no role fixes.
+        harness.Fake.On("GET", Sales + "/tables/locked/data", BigQueryFake.Fixture("error-access-denied", 403));
+        var worded = (await harness.Call("query.execute", Query("locked"))).Result as QueryResult;
+        harness.Fake.On("GET", Sales + "/tables/locked/data", BigQueryFake.Fixture("error-vpc-service-controls", 403));
+        var fenced = (await harness.Call("query.execute", Query("locked"))).Result as QueryResult;
+        check(worded?.Error is { Code: "PERMISSION_DENIED" } wordedError && wordedError.Message.Contains(" Google says: Access Denied: Project varia-alpha", StringComparison.Ordinal)
+            && fenced?.Error is { Code: "PERMISSION_DENIED" } fencedError && fencedError.Message.StartsWith(BigQueryErrors.PerimeterOpening, StringComparison.Ordinal),
+            $"a preview refusal keeps Google's other wording, and a perimeter refusal its opening: {worded?.Error?.Message} | {fenced?.Error?.Message}");
+        var longName = "varia-alpha.sales." + new string('t', 3000);
+        var bounded = SqlService.PreviewFailure(new Google.GoogleApiException("bigquery", "denied") { HttpStatusCode = System.Net.HttpStatusCode.Forbidden }, "varia-alpha", "bigquery.tables.getData", longName);
+        check(bounded.Message.Length <= SqlService.PreviewMessageChars && bounded.Message.EndsWith('…'), $"a preview refusal of a long name is bounded: {bounded.Message.Length}");
+        // A refusal after the first page keeps the rows read, fails, and names tabledata.list's permission (the renderer's notice).
+        harness.Fake.On("GET", Sales + "/tables/locked/data", request => request.Uri.Query.Contains("pageToken=", StringComparison.Ordinal)
+            ? new BigQueryFake.Reply(403, Denied("bigquery.tables.getData", "locked"))
+            : new BigQueryFake.Reply(200, "{\"totalRows\":\"500\",\"rows\":[" + string.Join(",", Enumerable.Range(0, 25).Select(i => "{\"f\":[" + string.Join(",", Enumerable.Range(0, 60).Select(c => "{\"v\":\"" + i + "\"}")) + "]}")) + "],\"pageToken\":\"page-2\"}"));
+        var partial = (await harness.Call("query.execute", Query("locked"))).Result as QueryResult;
+        check(partial is { Status: "failed", Error: { Code: "PERMISSION_DENIED" } partialError, ResultSets: [{ RowsStored: 25, Incomplete: true } partialSet] }
+            && partialSet.Columns.Count == 60 && partialError.Message.Contains("bigquery.tables.getData permission", StringComparison.Ordinal),
+            $"a preview refused after its first page keeps that page's rows and names getData: {partial?.Status} {partial?.Error?.Message} {partial?.ResultSets.FirstOrDefault()?.RowsStored}");
         // A table the account cannot read at all: tables.get's own permission is named, not tabledata.list's, and no set opens.
         harness.Fake.On("GET", Sales + "/tables/hidden", new BigQueryFake.Reply(403, Denied("bigquery.tables.get", "hidden")));
         harness.Fake.On("GET", Sales + "/tables/missing", BigQueryFake.Fixture("error-not-found", 404));
@@ -932,7 +951,7 @@ internal static class BigQueryExplorerChecks
         var missing = (await harness.Call("query.execute", Query("missing"))).Result as QueryResult;
         check(hidden is { Status: "failed", Error: { Code: "PERMISSION_DENIED" } hiddenError, ResultSets: [] } && hiddenError.Message.Contains("bigquery.tables.get permission", StringComparison.Ordinal)
             && hiddenError.Message.Contains("varia-alpha.sales.hidden", StringComparison.Ordinal)
-            && missing is { Status: "failed", Error: { Code: "NOT_FOUND" } missingError, ResultSets: [] } && missingError.Message.StartsWith("Preview Rows cannot read varia-alpha.sales.missing.", StringComparison.Ordinal),
+            && missing is { Status: "failed", Error: { Code: "NOT_FOUND" } missingError, ResultSets: [] } && missingError.Message == "Preview Rows cannot read varia-alpha.sales.missing: Not found: Dataset varia-alpha:sales. Check that it exists and that the account can see its dataset.",
             $"a preview of a table tables.get refuses or cannot find names the table and tables.get's permission: {hidden?.Error?.Message} | {missing?.Error?.Message}");
         // A tabledata.list that never answers ends at the preview's budget as a timeout, never a hang.
         var budgetBefore = harness.Service.BigQueryPreviewLimit;

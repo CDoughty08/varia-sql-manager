@@ -16,10 +16,11 @@ import {
   formatBigQueryType, hasStorageOrLayout, partitionColumnName, schemaRowsToLocalTable, shortPartitionLabel,
   storageRatioSegments
 } from '../src/renderer/src/explorer/bigquery-properties-format'
-import { BigQueryPropertiesService, bigQueryPreviewOutcome } from '../src/renderer/src/explorer/BigQueryPropertiesService'
+import { BigQueryPropertiesService, bigQueryPreviewOutcome, bigQueryPreviewReadFailure } from '../src/renderer/src/explorer/BigQueryPropertiesService'
 import BigQueryPropertiesTab from '../src/renderer/src/explorer/BigQueryPropertiesTab'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import { deferred } from './fixtures/documents'
+import { descriptor } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -253,7 +254,7 @@ const previewAnswer = (status: QueryResult['status'], rows: number | undefined, 
   budget: { usedBytes: 0, globalBytes: 1024 * 1024, queryBytes: 1024 * 1024, generation: 1, seq: 1 },
   completedAt: '2026-04-01T00:00:00.0000000'
 }) as QueryResult
-const deniedPreview = { code: 'PERMISSION_DENIED', message: 'Preview Rows cannot read varia-alpha.sales.orders. The account lacks the bigquery.tables.getData permission in project varia-alpha.' }
+const deniedPreview = { code: 'PERMISSION_DENIED', message: 'Preview Rows cannot read varia-alpha.sales.orders: the account lacks the bigquery.tables.getData permission on it. Ask for a role that grants it (BigQuery Data Viewer).' }
 
 describe('BigQuery Preview Rows outcome', () => {
   it('shows a refused or timed-out read with no rows as its own error, never an empty incomplete grid', () => {
@@ -270,9 +271,25 @@ describe('BigQuery Preview Rows outcome', () => {
 
   it('keeps rows a failed read already stored, saying why it stopped, and keeps a completed read as it is', () => {
     expect(bigQueryPreviewOutcome({ ok: true, value: previewAnswer('failed', 40, deniedPreview) }, 'k', 'unavailable'))
-      .toEqual({ state: { status: 'ready', key: 'k', rowsRead: 40, failure: deniedPreview.message }, keep: true })
+      .toEqual({ state: { status: 'ready', key: 'k', rowsRead: 40, failure: `Stopped after 40 rows. ${deniedPreview.message}` }, keep: true })
     expect(bigQueryPreviewOutcome({ ok: true, value: previewAnswer('completed', 0) }, 'k', 'unavailable'))
       .toEqual({ state: { status: 'ready', key: 'k', rowsRead: 0 }, keep: true })
+  })
+
+  it('says why a completed read kept no rows when result memory stopped it, rather than showing an empty grid', () => {
+    const note = 'Preview Rows stopped early because the result memory budget is full; close other query results to free memory.'
+    const answer = previewAnswer('completed', 0)
+    const stopped = { ...answer, resultSets: [{ ...answer.resultSets[0]!, rowsRead: 500, truncated: 'queryBudget' as const }], messages: [{ kind: 'info' as const, text: note }] } as QueryResult
+    expect(bigQueryPreviewOutcome({ ok: true, value: stopped }, 'k', 'unavailable')).toEqual({ state: { status: 'error', message: note, code: 'RESULT_MEMORY' }, keep: false })
+  })
+
+  it('points at the Columns tab only for a failed read, not a cancel, a lost connection or an unavailable object', () => {
+    expect(bigQueryPreviewReadFailure({ status: 'error', message: deniedPreview.message, code: 'PERMISSION_DENIED' })).toBe(true)
+    expect(bigQueryPreviewReadFailure({ status: 'error', message: 'Timed out.', code: 'TIMEOUT' })).toBe(true)
+    expect(bigQueryPreviewReadFailure({ status: 'error', message: 'Preview cancelled.' })).toBe(false)
+    expect(bigQueryPreviewReadFailure({ status: 'error', message: 'Cancelled.', code: 'CANCELLED' })).toBe(false)
+    expect(bigQueryPreviewReadFailure({ status: 'error', message: 'The connection is no longer open.', code: 'NOT_CONNECTED' })).toBe(false)
+    expect(bigQueryPreviewReadFailure({ status: 'loading' })).toBe(false)
   })
 })
 
@@ -498,7 +515,7 @@ describe('BigQueryPropertiesService', () => {
 })
 
 describe('BigQueryPropertiesTab UI', () => {
-  function setupUi(kind: BigQueryPropertyKind, props: BigQueryProperties, execute: () => Promise<ApiResult<QueryResult>> = async () => ({ ok: false as const, error: 'not called' })) {
+  function setupUi(kind: BigQueryPropertyKind, props: BigQueryProperties, execute: (request: { readonly queryId: string }, fixture: ReturnType<typeof workbenchFixture>) => Promise<ApiResult<QueryResult>> = async () => ({ ok: false as const, error: 'not called' })) {
     const fixture = workbenchFixture({ platform: 'win32', activeElement: () => document.activeElement })
     const writeClipboardText = vi.fn(async () => ({ ok: true as const, value: undefined }))
     ;(window as unknown as { varia?: unknown }).varia = { writeClipboardText }
@@ -508,7 +525,7 @@ describe('BigQueryPropertiesTab UI', () => {
         bigQueryProperties: vi.fn(async () => ({ ok: true as const, value: props })),
         scriptObjects: vi.fn(async () => ({ ok: true as const, value: { database: 'commerce', commands: 1, elapsedMs: 5, warnings: [], text: 'CREATE TABLE `analytics_prod.commerce.orders` (order_id INT64);' } })),
         cancelScripting: vi.fn(async () => ({ ok: true as const, value: { cancelled: 0 } })),
-        execute: vi.fn(execute),
+        execute: vi.fn((request: { readonly queryId: string }) => execute(request, fixture)),
         cancel: vi.fn(async () => ({ ok: true as const, value: { cancelled: true } }))
       },
       documents: fixture.documents,
@@ -643,6 +660,57 @@ describe('BigQueryPropertiesTab UI', () => {
       act(() => { showColumns.click() })
       expect(bigQueryProperties.view(docId)?.activeTab).toBe('columns')
       expect(el.textContent).toContain('6 columns')
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('notes why Preview Rows stopped above the rows it read, and the grid does not say it again', async () => {
+    const { wb, bigQueryProperties, docId, cleanup } = setupUi('bqTable', richTableProps, async (request, fixture) => {
+      fixture.resultClient.emit(request.queryId, { type: 'resultSet.opened', descriptor: descriptor(1, { index: 0, rowsRead: 25, rowsStored: 25, rowsAvailable: 25, state: 'complete', incomplete: true }) })
+      return { ok: true, value: previewAnswer('failed', 25, deniedPreview) }
+    })
+    try {
+      await new Promise(resolve => setImmediate(resolve))
+      const el = mount(createElement(WorkbenchProvider, { workbench: wb, children: createElement(BigQueryPropertiesTab, { documentId: docId }) }))
+      await act(async () => { bigQueryProperties.selectTab(docId, 'preview'); await new Promise(resolve => setImmediate(resolve)) })
+      const rows = el.querySelector('[data-bq-preview-rows]')!
+      expect(rows).not.toBeNull()
+      const notice = rows.querySelector('[role="status"]')!
+      expect(notice.textContent).toBe(`Stopped after 25 rows. ${deniedPreview.message}`)
+      // The notice leads the pane, with the results stack under it.
+      expect(rows.firstElementChild).toBe(notice)
+      expect(notice.nextElementSibling).not.toBeNull()
+      expect(el.textContent).not.toContain('This result is incomplete')
+      expect([...el.querySelectorAll('button')].some(btn => btn.textContent === 'Show Columns')).toBe(false)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('does not count a truncated schema\'s columns when pointing at the Columns tab', async () => {
+    const { wb, bigQueryProperties, docId, cleanup } = setupUi('bqTable', { ...richTableProps, schemaTruncated: true }, async () => ({ ok: true, value: previewAnswer('failed', 0, deniedPreview) }))
+    try {
+      await new Promise(resolve => setImmediate(resolve))
+      const el = mount(createElement(WorkbenchProvider, { workbench: wb, children: createElement(BigQueryPropertiesTab, { documentId: docId }) }))
+      await act(async () => { bigQueryProperties.selectTab(docId, 'preview'); await new Promise(resolve => setImmediate(resolve)) })
+      expect(el.textContent).toContain("The table's columns are listed on the Columns tab, from its metadata.")
+      expect([...el.querySelectorAll('button')].some(btn => btn.textContent === 'Show Columns')).toBe(true)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('does not point a cancelled Preview Rows read at the Columns tab', async () => {
+    const { wb, bigQueryProperties, docId, cleanup } = setupUi('bqTable', richTableProps, () => new Promise<ApiResult<QueryResult>>(() => {}))
+    try {
+      await new Promise(resolve => setImmediate(resolve))
+      const el = mount(createElement(WorkbenchProvider, { workbench: wb, children: createElement(BigQueryPropertiesTab, { documentId: docId }) }))
+      await act(async () => { bigQueryProperties.selectTab(docId, 'preview'); await Promise.resolve() })
+      act(() => { bigQueryProperties.cancelPreview(docId) })
+      expect(el.textContent).toContain('Preview cancelled.')
+      expect([...el.querySelectorAll('button')].some(btn => btn.textContent === 'Show Columns')).toBe(false)
+      expect(el.textContent).not.toContain('listed on the Columns tab')
     } finally {
       cleanup()
     }

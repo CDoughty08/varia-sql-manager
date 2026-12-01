@@ -215,18 +215,40 @@ internal sealed partial class SqlService
             : null;
     }
 
+    /// <summary>The longest Preview Rows failure message, as BigQueryErrors bounds Google's text.</summary>
+    internal const int PreviewMessageChars = 2000;
+
     /// <summary>A preview's failure: ROW_ACCESS when row access policies refused tabledata.list, else the usual mapping for the
-    /// call that failed (<paramref name="permission"/>: tables.get's or tabledata.list's), a refusal or a missing table naming
-    /// <paramref name="name"/>, so the pane says what happened rather than that the result is incomplete.</summary>
+    /// call that failed (<paramref name="permission"/>: tables.get's or tabledata.list's). A refusal or a missing table is said
+    /// for <paramref name="name"/> in one sentence, naming the permission once (access may be granted on the table or dataset,
+    /// so no project advice), with Google's text only when it says something else; a VPC Service Controls refusal keeps its
+    /// own opening (BigQueryErrors.PerimeterOpening), which no role fixes.</summary>
     internal static RequestException PreviewFailure(Exception error, string project, string permission, string name)
     {
         if (error is RequestException own) return own;
+        var google = "";
         for (var current = error; current is not null; current = current.InnerException)
-            if (current is Google.GoogleApiException api && (api.Error?.Message ?? api.Message).Contains("row access polic", StringComparison.OrdinalIgnoreCase))
-                return new RequestException("ROW_ACCESS", "This table has row access policies, which Preview Rows cannot apply. Use Script As › SELECT to query it (billed).");
+            if (current is Google.GoogleApiException api)
+            {
+                var text = api.Error?.Message ?? api.Message;
+                if (text.Contains("row access polic", StringComparison.OrdinalIgnoreCase))
+                    return new RequestException("ROW_ACCESS", "This table has row access policies, which Preview Rows cannot apply. Use Script As › SELECT to query it (billed).");
+                google = BigQueryErrors.Sanitize(text).Trim();
+                break;
+            }
         var mapped = BigQueryErrors.Map(error, project, permission) as RequestException ?? new RequestException("BACKEND_ERROR", "Preview Rows failed.");
-        return mapped.Code is "PERMISSION_DENIED" or "NOT_FOUND"
-            ? new RequestException(mapped.Code, "Preview Rows cannot read " + name + ". " + mapped.Message)
-            : mapped;
+        if (BigQueryErrors.IsPerimeter(mapped)) return mapped;
+        var lead = "Preview Rows cannot read " + name + ": ";
+        return mapped.Code switch
+        {
+            "PERMISSION_DENIED" => new(mapped.Code, Bound(lead + "the account lacks the " + permission + " permission on it. Ask for a role that grants it"
+                + BigQueryErrors.RoleFor(permission) + "." + (google.Length > 0 && !google.Contains(permission, StringComparison.Ordinal) ? " Google says: " + google : ""))),
+            "NOT_FOUND" => new(mapped.Code, Bound(lead + (google.Length > 0 ? Sentence(google) : "BigQuery did not find it.") + " Check that it exists and that the account can see its dataset.")),
+            _ => mapped
+        };
+
+        static string Sentence(string text) => text[^1] is '.' or '!' or '?' ? text : text + ".";
+        static string Bound(string text) => text.Length <= PreviewMessageChars ? text
+            : text[..(char.IsHighSurrogate(text[PreviewMessageChars - 2]) ? PreviewMessageChars - 2 : PreviewMessageChars - 1)] + "…";
     }
 }

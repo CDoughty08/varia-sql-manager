@@ -775,7 +775,7 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
 
   it('says why BigQuery Peek cannot read a table: a refused Preview Rows read, and a Definition whose metadata is refused, fail at once with the access error', async () => {
     const fixture = workbenchFixture({ platform: 'win32', activeElement: () => document.activeElement })
-    const denied = 'Preview Rows cannot read varia-alpha.sales.orders. The account lacks the bigquery.tables.getData permission in project varia-alpha.'
+    const denied = 'Preview Rows cannot read varia-alpha.sales.orders: the account lacks the bigquery.tables.getData permission on it. Ask for a role that grants it (BigQuery Data Viewer).'
     const refused = 'The account lacks the bigquery.tables.get permission in project varia-alpha. Google says: Access Denied: Table varia-alpha:sales.secret.'
     const tableProps: BigQueryProperties = {
       name: 'orders', type: 'table', elapsedMs: 8, fullName: 'varia-alpha.sales.orders', location: 'US',

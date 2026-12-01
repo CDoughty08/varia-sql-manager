@@ -38,7 +38,7 @@ import {
   routineArgumentsToLocalTable, schemaRowsToLocalTable, storageRatioSegments, supportsPreviewTab,
   type BigQueryPropertiesTabId
 } from './bigquery-properties-format'
-import type { BigQueryPropertiesView } from './BigQueryPropertiesService'
+import { bigQueryPreviewReadFailure, type BigQueryPropertiesView } from './BigQueryPropertiesService'
 import { selectionContextOf } from './ExplorerService'
 import { editorIdAttribute, peekEditorAttribute, peekEditorContextKey } from './peek-editor'
 
@@ -491,7 +491,11 @@ function PreviewPane({ controller, live }: { readonly controller: BigQueryInspec
   const key = preview?.status === 'ready' ? preview.key : undefined
   const tab = useServiceSelector(results, all => key === undefined ? undefined : all[key])
   // The full schema comes from tables.get, which needs only bigquery.tables.get: offered when reading rows failed.
-  const columns = view.value && hasColumnsTab(view.value) ? (view.value.schema?.length || view.value.columns?.length) : undefined
+  const showColumns = !!view.value && hasColumnsTab(view.value) && bigQueryPreviewReadFailure(preview)
+  // Counted only from a whole schema: the flattened column list includes nested paths and stops at 1,000.
+  const counted = showColumns && view.value?.schema?.length && !view.value.schemaTruncated ? view.value.schema.length : undefined
+  const columnsNote = !showColumns ? undefined : counted === undefined ? "The table's columns are listed on the Columns tab, from its metadata."
+    : `The table's ${formatCount(counted)} ${plural(counted, 'column')} are listed on the Columns tab, from its metadata.`
 
   return <>
     <div className="bq-props-fill-toolbar">
@@ -512,21 +516,20 @@ function PreviewPane({ controller, live }: { readonly controller: BigQueryInspec
       </div>
       : preview.status === 'error'
         ? <div className="bq-props-center">
-          <InlineError message={preview.message} context={`Preview Rows - ${view.project}.${view.dataset}.${view.name}`}
+          <InlineError message={preview.message} context={`Preview Rows - ${view.project}.${view.dataset}.${view.name}`} {...columnsNote ? { note: columnsNote } : {}}
             actions={[
               ...live ? [{ label: 'Retry', run: () => controller.reloadPreview() }] : [],
-              ...columns !== undefined ? [{ label: 'Show Columns', run: () => controller.selectTab('columns') }] : []
+              ...showColumns ? [{ label: 'Show Columns', run: () => controller.selectTab('columns') }] : []
             ]} />
-          {columns !== undefined && <p className="bq-props-muted">{`The table's ${formatCount(columns)} ${plural(columns, 'column')} are listed on the Columns tab, from its metadata.`}</p>}
         </div>
         : !tab?.sets.length
           ? <div className="bq-props-center"><p className="bq-props-muted">Preview rows are no longer available.</p></div>
           : <div className="peek-rows" data-bq-preview-rows="">
             {preview.failure !== undefined && <div className="bq-props-notice" role="status">
               <Icon name="warning" />
-              <span>{`Preview Rows stopped early: ${preview.failure}`}</span>
+              <span>{preview.failure}</span>
             </div>}
-            <ResultsStack tabId={preview.key} tab={tab} />
+            <ResultsStack tabId={preview.key} tab={tab} incompleteNoted={preview.failure !== undefined} />
             {preview.rowsRead === 0 && <p className="bq-props-empty-note">This table has no rows.</p>}
           </div>}
   </>
