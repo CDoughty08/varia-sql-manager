@@ -57,6 +57,96 @@ internal sealed partial class ObjectSearchService
     /// <summary>Check hook: fired when a part load attaches or adopts tiers (before/beside <c>explorer.index.changed</c>).</summary>
     internal Action<string, DatabaseIndex, IndexLedgerTier>? PartAttached { get; set; }
 
+    private long rebuildWholeFallbacks;
+
+    /// <summary>Count of rebuilds (merges, Apply, 4 h re-reads) that fell back to a whole read because cold parts could not all be loaded for room.</summary>
+    internal long RebuildWholeFallbacks => Interlocked.Read(ref rebuildWholeFallbacks);
+
+    /// <summary>Check hook: fired when a rebuild falls back to a whole read (<c>(unitKey, reason)</c>).</summary>
+    internal Action<string, string>? RebuildFallbackForChecks { get; set; }
+
+    /// <summary>Invariant guard: no rebuild (SQL selective re-read, BigQuery merge, Apply, 4 h re-read) may ever run against a
+    /// partial unit (one with cold Names, Children, or Definitions). Throws <see cref="InvalidOperationException"/> if violated.</summary>
+    internal static void EnsureNotPartialForRebuild(DatabaseIndex? unit, string caller)
+    {
+        if (unit is null) return;
+        if (!unit.FullyHot || unit.StubOnly)
+            throw new InvalidOperationException($"No rebuild from a partial unit ({caller}): unit {unit.Key} has HotTiers={unit.HotTiers}, StubOnly={unit.StubOnly}.");
+    }
+
+    /// <summary>Returns the maximum per-object <c>DetailFetch</c> across <paramref name="facts"/>, or 0 if none.</summary>
+    internal static long MaxDetailFetch(BigQueryFacts? facts)
+    {
+        if (facts is null) return 0;
+        long max = 0;
+        var slots = facts.Slots;
+        for (var i = 0; i < slots.Length; i++)
+            if (slots[i].DetailFetch > max) max = slots[i].DetailFetch;
+        return max;
+    }
+
+    /// <summary>Result of loading all cold parts of a unit prior to a rebuild.</summary>
+    internal readonly record struct RebuildHotResult(bool Ready, DatabaseIndex? Unit, bool ForRoom, long NeededBytes);
+
+    /// <summary>
+    /// Ensures every cold part of <paramref name="unitKey"/> (Names, Children, Definitions, and optionally SQL Server Listing)
+    /// is hot before a rebuild begins (docs/index-tiering-plan.md, Work that needs a cold part). Never runs the deleted-cold-part
+    /// single-unit reader (the caller falls back to a whole read instead). Returns <c>Ready = true</c> only when the returned copy
+    /// is <see cref="DatabaseIndex.FullyHot"/> (and has <c>Extra</c> when <paramref name="needListing"/> is true).
+    /// </summary>
+    private async Task<RebuildHotResult> EnsureAllPartsHotForRebuildAsync(string connectionId, State state, string unitKey,
+        bool needListing, CancellationToken token)
+    {
+        DatabaseIndex? current;
+        IndexStoreSink? sink;
+        lock (state.Gate)
+        {
+            if (state.Closed) return new(false, null, false, 0);
+            current = state.Index.Get(unitKey);
+            sink = state.Index.Sink;
+        }
+        if (current is null) return new(false, null, false, 0);
+        if (current.FullyHot && (!needListing || !current.Extra.IsEmpty))
+            return new(true, current, false, 0);
+        if (current.DiskCopy == IndexDiskCopy.Gone || !Store.Saves || sink is null)
+        {
+            RebuildFallbackForChecks?.Invoke(unitKey, "disk-gone");
+            return new(false, current, false, 0);
+        }
+
+        var want = IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions
+            | (needListing ? IndexLedgerTier.Listing : IndexLedgerTier.None);
+        var kind = current.Dataset is not null ? IndexUnitKind.Dataset : IndexUnitKind.Database;
+        var saved = Store.Find(sink.Scope, kind, current.Database, current.Dataset, IndexDbPool.Background);
+        var estimate = saved is not null
+            ? EstimateLoadBytes(saved, current.Stub, want, adoptingNewer: current.Generation >= 0 && saved.Generation != current.Generation)
+            : Math.Max(current.Stub.LastBytes, current.NeededBytes);
+
+        var outcome = await LoadPartAsync(connectionId, unitKey, want,
+            IndexDbPool.Background, IndexAdmissionPriority.Background,
+            reserveTimeout: TimeSpan.FromSeconds(5), token: token, allowDeletedReload: false).ConfigureAwait(false);
+
+        current = state.Index.Get(unitKey);
+        if (outcome is PartLoadOutcome.Attached or PartLoadOutcome.Adopted
+            && current is not null && current.FullyHot && (!needListing || !current.Extra.IsEmpty))
+        {
+            return new(true, current, false, 0);
+        }
+
+        var forRoom = outcome == PartLoadOutcome.Partial && current is not null && current.DiskCopy != IndexDiskCopy.Gone && Store.Saves;
+        if (forRoom)
+        {
+            Interlocked.Increment(ref rebuildWholeFallbacks);
+            if (estimate > 0) RecordNeed(state, unitKey, estimate);
+            RebuildFallbackForChecks?.Invoke(unitKey, "room");
+        }
+        else
+        {
+            RebuildFallbackForChecks?.Invoke(unitKey, outcome.ToString());
+        }
+        return new(false, current, forRoom, forRoom ? estimate : 0);
+    }
+
     /// <summary>Captures a BigQuery connection's <see cref="IBigQueryIndexSource"/> for single-unit deleted-cold-part reads.</summary>
     internal void CaptureBigQuerySource(string connectionId, IBigQueryIndexSource source)
     {
@@ -156,7 +246,7 @@ internal sealed partial class ObjectSearchService
     /// </summary>
     internal async Task<PartLoadOutcome> LoadPartAsync(string connectionId, string unitKey, IndexLedgerTier tiers,
         IndexDbPool readerPool = IndexDbPool.Interactive, IndexAdmissionPriority priority = IndexAdmissionPriority.Interactive,
-        TimeSpan? reserveTimeout = null, CancellationToken token = default)
+        TimeSpan? reserveTimeout = null, CancellationToken token = default, bool allowDeletedReload = true)
     {
         if (tiers == IndexLedgerTier.None || !states.TryGetValue(connectionId, out var state)) return PartLoadOutcome.NotFound;
 
@@ -194,7 +284,9 @@ internal sealed partial class ObjectSearchService
         // Listing is loaded directly when requested alone; Names/Children/Definitions go through the charged unit load path.
         var storeGivenUp = StoreGivenUpForChecks?.Invoke() ?? Store.Db.Terminal;
         if (diskCopy == IndexDiskCopy.Gone || storeGivenUp)
-            return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, sink?.Scope, storeGivenUp, token).ConfigureAwait(false);
+            return allowDeletedReload
+                ? await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, sink?.Scope, storeGivenUp, token).ConfigureAwait(false)
+                : PartLoadOutcome.Partial;
         // When saving is off/unavailable/paused (and the unit is not Gone and store is not terminal), answer Partial without marking DiskCopy=Gone.
         if (sink is null || !Store.Saves)
             return PartLoadOutcome.Partial;
@@ -228,7 +320,9 @@ internal sealed partial class ObjectSearchService
                 return PartLoadOutcome.Partial;
             // Row is gone or became a hint row (pushed out, expired, damaged): deleted-cold-part rule.
             unit.MarkDiskGone(IndexLeftOutCause.DiskSpace);
-            return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
+            return allowDeletedReload
+                ? await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false)
+                : PartLoadOutcome.Partial;
         }
 
         // Compute adoptingNewer BEFORE the Listing fast path so a Listing request never attaches a newer generation's
@@ -291,7 +385,9 @@ internal sealed partial class ObjectSearchService
                 {
                     unit.MarkDiskGone(IndexLeftOutCause.Damage);
                     unit.Stub.Raise(IndexLeftOutCause.Damage);
-                    return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
+                    return allowDeletedReload
+                        ? await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false)
+                        : PartLoadOutcome.Partial;
                 }
                 // Missing block / I/O: re-check if slot moved to a newer generation or was marked before treating as deleted cold part.
                 if (kind == IndexUnitKind.Dataset && Store.MarkedSince(scope, unit))
@@ -302,9 +398,11 @@ internal sealed partial class ObjectSearchService
                 if (Store.CurrentEpoch != epochBefore || !Store.Saves) return PartLoadOutcome.Partial;
                 var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);
                 if (retry is not null && retry.Generation != saved.Generation)
-                    return await AdoptNewerGenerationAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, retry, tiers, epochBefore, readerPool, priority, reserveTimeout, token).ConfigureAwait(false);
+                    return await AdoptNewerGenerationAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, retry, tiers, epochBefore, readerPool, priority, reserveTimeout, token, allowDeletedReload).ConfigureAwait(false);
                 unit.MarkDiskGone(IndexLeftOutCause.DiskSpace);
-                return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
+                return allowDeletedReload
+                    ? await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false)
+                    : PartLoadOutcome.Partial;
             }
 
             // Load succeeded (SaveWhenHeld is already false from Store.Load).
@@ -325,6 +423,8 @@ internal sealed partial class ObjectSearchService
             {
                 PartAttached?.Invoke(connectionId, unit, tiers);
                 NotifyAttached(connectionId, unit);
+                if (unit.Dataset is { } attachedDs && unit.FullyHot)
+                    TriggerDeferredHydrateApply(ScopeHexOf(state), unit.Database, attachedDs);
                 return PartLoadOutcome.Attached;
             }
             state.Index.Abandon(read);
@@ -347,7 +447,7 @@ internal sealed partial class ObjectSearchService
 
     private async Task<PartLoadOutcome> AdoptNewerGenerationAsync(string connectionId, State state, DatabaseIndex unit, IndexUnitKind kind,
         IndexStoreScope scope, bool storeGivenUp, long stamp, SavedUnit newer, IndexLedgerTier tiers, long epochBefore,
-        IndexDbPool readerPool, IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token)
+        IndexDbPool readerPool, IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token, bool allowDeletedReload = true)
     {
         var needChildren = newer.Summary.Children;
         var estimate = EstimateLoadBytes(newer, unit.Stub, tiers | IndexLedgerTier.Names | (needChildren ? IndexLedgerTier.Children : IndexLedgerTier.None), adoptingNewer: true);
@@ -384,7 +484,9 @@ internal sealed partial class ObjectSearchService
             {
                 unit.MarkDiskGone(IndexLeftOutCause.Damage);
                 unit.Stub.Raise(IndexLeftOutCause.Damage);
-                return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
+                return allowDeletedReload
+                    ? await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false)
+                    : PartLoadOutcome.Partial;
             }
             return PartLoadOutcome.Partial;
         }
@@ -401,8 +503,13 @@ internal sealed partial class ObjectSearchService
     private PartLoadOutcome CompleteAdoption(string connectionId, State state, DatabaseIndex oldUnit, long expectedStamp, SavedUnit saved,
         DatabaseIndex adopted, byte[]? extra, IndexLedgerTier requestedTiers)
     {
-        // Preserve Sync, StaleSeen, and Number from the adopted generation so freshness checks and BigQuery DDL marks stay valid.
+        // Preserve Sync, StaleSeen, Number, BuiltByNumber and AppliedNumber from the adopted generation.
         if (adopted.Sync.IsEmpty && saved.Sync.Length > 0) adopted.Sync = saved.Sync;
+        if (adopted.BuiltByNumber == 0) adopted.BuiltByNumber = saved.Listing > 0 ? saved.Listing : oldUnit.BuiltByNumber;
+        adopted.AppliedNumber = Math.Max(saved.Applied, MaxDetailFetch(adopted.Facts));
+        Store.SetCopyBuiltBy(adopted, adopted.BuiltByNumber);
+        Store.RaiseCopyApplied(adopted, adopted.AppliedNumber);
+        adopted.RefreshStub();
         if (adopted.Dataset is not null)
         {
             if (adopted.StaleSeen == long.MaxValue)
@@ -443,6 +550,8 @@ internal sealed partial class ObjectSearchService
         ledger.Touch(adopted, IndexLedgerTier.Names | requestedTiers);
         PartAttached?.Invoke(connectionId, adopted, IndexLedgerTier.Names | requestedTiers);
         NotifyAttached(connectionId, adopted);
+        if (adopted.Dataset is { } adoptedDs && adopted.FullyHot)
+            TriggerDeferredHydrateApply(ScopeHexOf(state), adopted.Database, adoptedDs);
         return PartLoadOutcome.Adopted;
     }
 
@@ -706,38 +815,54 @@ internal sealed partial class ObjectSearchService
                         if (BigQueryEntries.HasDetails(entries[i])) detailIndexes.Add(i);
 
                     var failures = 0;
+                    long firstBatchFetch = 0;
                     if (detailIndexes.Count > 0)
                     {
+                        const int FetchBatchSize = 64;
                         using var slots = new SemaphoreSlim(BigQueryIndexLimits.Details);
-                        var taken = -1;
-                        var workers = Enumerable.Range(0, Math.Min(BigQueryIndexLimits.Details, detailIndexes.Count)).Select(_ => Task.Run(async () =>
+                        for (var batchStart = 0; batchStart < detailIndexes.Count; batchStart += FetchBatchSize)
                         {
-                            for (var next = Interlocked.Increment(ref taken); next < detailIndexes.Count; next = Interlocked.Increment(ref taken))
+                            var batchEnd = Math.Min(batchStart + FetchBatchSize, detailIndexes.Count);
+                            var batchFetch = Store.NextFetchNumber();
+                            if (firstBatchFetch == 0) firstBatchFetch = batchFetch;
+                            var taken = batchStart - 1;
+                            var workers = Enumerable.Range(0, Math.Min(BigQueryIndexLimits.Details, batchEnd - batchStart)).Select(_ => Task.Run(async () =>
                             {
-                                var at = detailIndexes[next];
-                                var item = entries[at];
-                                await slots.WaitAsync(readToken).ConfigureAwait(false);
-                                try
+                                for (var next = Interlocked.Increment(ref taken); next < batchEnd; next = Interlocked.Increment(ref taken))
                                 {
-                                    var detail = item.Kind == "bqRoutine"
-                                        ? BigQueryEntries.FromRoutine(await source.RoutineAsync(connectionId, project, dataset, item.Name, readToken).ConfigureAwait(false))
-                                        : BigQueryEntries.FromTable(await source.TableAsync(connectionId, project, dataset, item.Name, readToken).ConfigureAwait(false));
-                                    entries[at] = item with { Detail = detail };
+                                    var at = detailIndexes[next];
+                                    var item = entries[at];
+                                    await slots.WaitAsync(readToken).ConfigureAwait(false);
+                                    try
+                                    {
+                                        var detail = item.Kind == "bqRoutine"
+                                            ? BigQueryEntries.FromRoutine(await source.RoutineAsync(connectionId, project, dataset, item.Name, readToken).ConfigureAwait(false))
+                                            : BigQueryEntries.FromTable(await source.TableAsync(connectionId, project, dataset, item.Name, readToken).ConfigureAwait(false));
+                                        entries[at] = item with { Detail = detail with { DetailFetch = batchFetch, Unconfirmed = false, PutBack = false }, Unconfirmed = false, PutBack = false };
+                                    }
+                                    catch (Exception error) when (!readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
+                                    {
+                                        var mapped = source.Map(error, project, item.Kind == "bqRoutine" ? "bigquery.routines.get" : "bigquery.tables.get", readToken);
+                                        if (mapped is RequestException { Code: "NOT_FOUND" }) entries[at] = item with { Detail = null };
+                                        else
+                                        {
+                                            entries[at] = item with { Detail = null, Unconfirmed = true };
+                                            Interlocked.Increment(ref failures);
+                                        }
+                                    }
+                                    catch (Exception error) when (readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
+                                    {
+                                        throw new OperationCanceledException(readToken);
+                                    }
+                                    finally { slots.Release(); }
                                 }
-                                catch (Exception error) when (!readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
-                                {
-                                    var mapped = source.Map(error, project, item.Kind == "bqRoutine" ? "bigquery.routines.get" : "bigquery.tables.get", readToken);
-                                    if (mapped is RequestException { Code: "NOT_FOUND" }) entries[at] = item with { Detail = null };
-                                    else Interlocked.Increment(ref failures);
-                                }
-                                catch (Exception error) when (readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
-                                {
-                                    throw new OperationCanceledException(readToken);
-                                }
-                                finally { slots.Release(); }
-                            }
-                        }, readToken)).ToArray();
-                        await Task.WhenAll(workers).ConfigureAwait(false);
+                            }, readToken)).ToArray();
+                            await Task.WhenAll(workers).ConfigureAwait(false);
+                        }
+                    }
+                    else
+                    {
+                        firstBatchFetch = Store.NextFetchNumber();
                     }
 
                     token.ThrowIfCancellationRequested();
@@ -768,6 +893,13 @@ internal sealed partial class ObjectSearchService
                     built.Sync = new BigQuerySync(listing.Cut, 0, Volatile.Read(ref failures), 0, BigQueryEntries.ListingDigest(entries, listing.Cut)).ToBytes();
                     built.StaleSeen = storeSeen;
                     built.ForceSave = false;
+                    built.BuiltByNumber = firstBatchFetch;
+                    built.AppliedNumber = MaxDetailFetch(built.Facts);
+                    built.ClearsDroppedAt = !listing.Cut;
+                    built.FreshWholeRead = !childrenLeftOut && Volatile.Read(ref failures) == 0 && !listing.Cut && built.LeftOut == 0;
+                    Store.SetCopyBuiltBy(built, built.BuiltByNumber);
+                    Store.RaiseCopyApplied(built, built.AppliedNumber);
+                    built.RefreshStub();
                     if (old is not null) built.BuiltOn = old.VersionCell;
 
                     bool placed;
@@ -879,4 +1011,92 @@ internal sealed partial class ObjectSearchService
 
     /// <summary>Optional test hook called alongside <c>IndexChanges?.Attached</c> when a tier attaches.</summary>
     internal Action<string, IEnumerable<string>?, IEnumerable<(string Project, string Dataset)>?>? AttachedEventForNotifier { get; set; }
+
+    /// <summary>
+    /// Loads cold Names/Children tiers needed by a <c>language.lookup</c> request before <see cref="EditorLookup.Answer"/> runs
+    /// (docs/index-tiering-plan.md, Work that needs a cold part -> Requests with details): BigQuery 2-part requests with
+    /// <c>details: true</c>, BigQuery 3-part requests, BigQuery jump with <c>details: true</c> and a default dataset, and SQL
+    /// Server 3-part requests load Children (plus Names if stub-only); 2-part BigQuery / 1-2-part SQL Server load cold Names.
+    /// Zero overhead when target units are already hot.
+    /// </summary>
+    internal async Task LoadColdPartsForLookupAsync(string connectionId, LanguageLookupArgs args, bool isBigQuery, string? billing, CancellationToken token)
+    {
+        if (!states.TryGetValue(connectionId, out var state)) return;
+        IReadOnlyCollection<DatabaseIndex> held;
+        lock (state.Gate)
+        {
+            if (state.Closed || state.BigQuery != isBigQuery) return;
+            held = state.Index.Databases;
+        }
+        if (held.Count == 0) return;
+
+        Dictionary<string, IndexLedgerTier>? needed = null;
+        void Want(string unitKey, IndexLedgerTier tiers)
+        {
+            needed ??= new(StringComparer.Ordinal);
+            needed[unitKey] = needed.TryGetValue(unitKey, out var cur) ? cur | tiers : tiers;
+        }
+
+        if (isBigQuery)
+        {
+            foreach (var req in args.Requests)
+            {
+                if (req.Mode == "jump")
+                {
+                    if (req.Details == true && !string.IsNullOrEmpty(billing) && !string.IsNullOrEmpty(req.Dataset))
+                        ResolveBigQueryTarget(held, billing, req.Dataset, IndexLedgerTier.Names | IndexLedgerTier.Children, Want);
+                    continue;
+                }
+                if (req.Path.Count >= 3)
+                    ResolveBigQueryTarget(held, req.Path[0], req.Path[1], IndexLedgerTier.Names | IndexLedgerTier.Children, Want);
+                else if (req.Path.Count == 2)
+                    ResolveBigQueryTarget(held, req.Path[0], req.Path[1], req.Details == true ? IndexLedgerTier.Names | IndexLedgerTier.Children : IndexLedgerTier.Names, Want);
+            }
+        }
+        else
+        {
+            foreach (var req in args.Requests)
+            {
+                if (req.Path.Count == 0) continue;
+                var want = req.Path.Count >= 3 ? IndexLedgerTier.Names | IndexLedgerTier.Children : IndexLedgerTier.Names;
+                DatabaseIndex? match = null;
+                var ci = 0;
+                foreach (var u in held)
+                {
+                    if (string.Equals(u.Database, req.Path[0], StringComparison.Ordinal)) { match = u; ci = 1; break; }
+                    if (string.Equals(u.Database, req.Path[0], StringComparison.OrdinalIgnoreCase)) { match = u; ci++; }
+                }
+                if (ci == 1 && match is not null && (match.HotTiers & want) != want)
+                    Want(match.Key, want);
+            }
+        }
+
+        if (needed is null) return;
+        foreach (var (unitKey, tiers) in needed)
+            await LoadPartAsync(connectionId, unitKey, tiers, IndexDbPool.Interactive, IndexAdmissionPriority.Interactive, token: token).ConfigureAwait(false);
+    }
+
+    private static void ResolveBigQueryTarget(IReadOnlyCollection<DatabaseIndex> held, string project, string dataset,
+        IndexLedgerTier want, Action<string, IndexLedgerTier> add)
+    {
+        DatabaseIndex? match = null;
+        var ci = 0;
+        foreach (var u in held)
+        {
+            if (u.Dataset is null) continue;
+            if (string.Equals(u.Database, project, StringComparison.Ordinal) && string.Equals(u.Dataset, dataset, StringComparison.Ordinal))
+            {
+                match = u;
+                ci = 1;
+                break;
+            }
+            if (string.Equals(u.Database, project, StringComparison.OrdinalIgnoreCase) && string.Equals(u.Dataset, dataset, StringComparison.OrdinalIgnoreCase))
+            {
+                match = u;
+                ci++;
+            }
+        }
+        if (ci == 1 && match is not null && !match.ChildrenLeftOut && (match.HotTiers & want) != want)
+            add(match.Key, want);
+    }
 }

@@ -80,8 +80,14 @@ describe('result page access', () => {
       // table (pinned below).
       'Results/ResultJobs.cs: var set = store.Find(resultId);',
       // The saved search index's store (IndexStore.Find), which holds no result.
+      'Search/ObjectSearchService.BigQuery.cs: || (probe is null && tracked && Store.Saves && scopeProbe is not null && Store.Find(scopeProbe, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background) is not null);',
+      'Search/ObjectSearchService.BigQueryApply.cs: ? Store.Find(scope, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background)',
+      'Search/ObjectSearchService.BigQueryApply.cs: var nextSaved = Store.Find(scope, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background);',
+      'Search/ObjectSearchService.BigQueryApply.cs: var refreshed = Store.Find(scope, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background);',
+      'Search/ObjectSearchService.BigQueryRefresh.cs: ? Store.Find(scope, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background)',
       'Search/ObjectSearchService.BigQueryReload.cs: unit ??= Store.Find(scope, IndexUnitKind.Dataset, project, dataset) is { } found && BigQuerySync.From(found.Sync) == sync ? found : null;',
       'Search/ObjectSearchService.Parts.cs: var saved = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);',
+      'Search/ObjectSearchService.Parts.cs: var saved = Store.Find(sink.Scope, kind, current.Database, current.Dataset, IndexDbPool.Background);',
       'Search/ObjectSearchService.Parts.cs: var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);',
       'Search/ObjectSearchService.Parts.cs: var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);',
       // Load into memory, a sort, filter or value list in BigQuery and their estimates want the windowed result itself.

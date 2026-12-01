@@ -86,7 +86,7 @@ internal readonly record struct IndexUnitSavedNotice(long Epoch, IndexStoreScope
 /// generation's blocks through reader slices and decodes the unit as the read that made it.</para>
 /// Nothing here logs: no name, path, key or content leaves through anything but the database itself.
 /// </summary>
-internal sealed class IndexStore : IDisposable
+internal sealed partial class IndexStore : IDisposable
 {
     private sealed record Open(string Folder, IndexStoreMode Mode, IndexStoreKeys? Keys, byte[] Key, long LimitBytes, long Epoch)
     {
@@ -117,12 +117,12 @@ internal sealed class IndexStore : IDisposable
     /// <paramref name="Reoffer"/>: a re-offer (T-3a-2), which preserves recorded <c>used_at</c> and never pushes out held units.
     /// <paramref name="Announced"/>: a fully hot unit announced to a new file (Clear, key reset, mode change, first damaged-file replacement).</summary>
     private sealed record SaveWork(long Epoch, string Name, IndexUnitKind Kind, DatabaseIndex? Read, ResourceSet? Set, byte[] UnitId, byte[] ScopeId, byte[] Sync, ReadOnlyMemory<byte> Extra,
-        IndexStoreScope? Scope, long Number, int BuiltOn, bool TouchFirst = false, SaveTracker? Tracker = null, bool ForceSave = false, bool Reoffer = false, bool Announced = false, bool NotifySaved = false) : Work(Epoch);
+        IndexStoreScope? Scope, long Number, int BuiltOn, bool TouchFirst = false, SaveTracker? Tracker = null, bool ForceSave = false, bool Reoffer = false, bool Announced = false, bool NotifySaved = false,
+        UnitWriteTurn? ExternalTurn = null, TaskCompletionSource<ApplySaveOutcome>? Outcome = null) : Work(Epoch);
     /// <summary>A batch of BigQuery pass-1 datasets flushed together with shared block and swap transactions (D14).</summary>
     private sealed record BatchSaveWork(long Epoch, IReadOnlyList<SaveWork> Items, SaveTracker? Tracker = null) : Work(Epoch);
-    /// <summary>A whole project's DDL mark (each of its datasets' rows in the scope), or with <paramref name="Whole"/> every row of
-    /// the store. <paramref name="Attempt"/> counts the times its read failed (<see cref="MarkAttempts"/>).</summary>
-    private sealed record DropProjectWork(long Epoch, IndexStoreScope Scope, string Project, long Mark, bool Whole = false, int Attempt = 0) : Work(Epoch);
+    /// <summary>A whole-store mark after <c>laterOverflow</c> (more marks/drops arrived while store-less than remembered).</summary>
+    private sealed record MarkStoreWork(long Epoch, long Mark, int Attempt = 0) : Work(Epoch);
     /// <summary>A unit gone from its source (or a listed unit that no longer matches it): its row and use go.</summary>
     private sealed record DeleteWork(long Epoch, string Name, byte[] UnitId, long Number) : Work(Epoch);
     /// <summary>A DDL mark: the unit's row becomes a hint row carrying the mark's number. <paramref name="Attempt"/> counts the
@@ -176,6 +176,8 @@ internal sealed class IndexStore : IDisposable
     private sealed class CopyMeta
     {
         public long DroppedAt;
+        public long BuiltBy;
+        public long Applied;
         public int SaveLost;
         public int Marked;
         public int KeyGen;
@@ -303,8 +305,7 @@ internal sealed class IndexStore : IDisposable
     private string? currentName;
     private DatabaseIndex? currentRead;
     private bool currentNotifySaved;
-    private string? dropping;
-    private DropProjectWork? runningDrop;
+    private MarkStoreWork? runningStoreMark;
     private Work? runningUrgent;
     private CancellationTokenSource? currentStop;
     private Thread? worker;
@@ -449,6 +450,7 @@ internal sealed class IndexStore : IDisposable
                 if (next is IndexDiskGoneNotice gone) DiskCopyGone?.Invoke(gone);
                 else if (next is IndexMarkNotice marked) UnitMarked?.Invoke(marked);
                 else if (next is IndexUnitSavedNotice savedUnit) UnitSaved?.Invoke(savedUnit);
+                else if (next is IndexCommitNotice committed) UnitCommitted?.Invoke(committed);
             }
             catch (Exception) { /* a notice handler failure must not stall subsequent notices or Idle */ }
         }
@@ -646,7 +648,7 @@ internal sealed class IndexStore : IDisposable
             }
             else
             {
-                ended = EndEpochLocked();
+                ended = EndEpochLocked(IndexEpochCause.Configure);
                 // Slots are keyed by unit ids made under the names key: under another key they name no unit, so they go.
                 if (saves && mode != IndexStoreMode.Unavailable && !CryptographicOperations.FixedTimeEquals(slotsKey, key))
                 {
@@ -699,21 +701,35 @@ internal sealed class IndexStore : IDisposable
     /// go. The slots stay, at no generation and no blocks, keeping their numbers and versions (Slots across a new file). Project
     /// marks queued are remembered for the next saving epoch; a unit's queued deletion or mark makes that epoch's open mark every
     /// row (its name stands only under the key it was made under).</summary>
-    private List<SaveTracker> EndEpochLocked()
+    private List<SaveTracker> EndEpochLocked(IndexEpochCause cause = IndexEpochCause.Configure)
     {
+        lastEpochCause = cause;
+        var fenceOutcome = cause == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.FencedByClear;
         var complete = new List<SaveTracker>();
         foreach (var work in pending.Values)
         {
             if (work is DeleteWork or MarkWork) laterOverflow = true;
-            else if (work is SaveWork { Tracker: { } tracker }) complete.Add(tracker);
+            else if (work is SaveWork sw)
+            {
+                sw.Outcome?.TrySetResult(fenceOutcome);
+                if (sw.Tracker is { } tracker) complete.Add(tracker);
+            }
         }
+        foreach (var deferredSaves in deferredTurnSaves.Values)
+        {
+            foreach (var sw in deferredSaves)
+            {
+                sw.Outcome?.TrySetResult(fenceOutcome);
+                if (sw.Tracker is { } tracker) complete.Add(tracker);
+            }
+        }
+        deferredTurnSaves.Clear();
         while (batchQueue.TryDequeue(out var batch))
             if (batch.Tracker is { } tracker) complete.Add(tracker);
         queuedBatchNames.Clear();
         queuedBatchReads.Clear();
         foreach (var work in controls)
-            if (work is DropProjectWork { Whole: false } drop) Remember(new(drop.Scope, IndexUnitKind.Dataset, drop.Project, null, Project: true, drop.Mark));
-            else if (work is DropProjectWork { Whole: true } or MarkWork) laterOverflow = true;
+            if (work is MarkStoreWork or MarkWork) laterOverflow = true;
         pending.Clear();
         order.Clear();
         deletions.Clear();
@@ -811,11 +827,12 @@ internal sealed class IndexStore : IDisposable
             // it ends, and the slots are seeded again from this one.
             if (epochDb is not null && !ReferenceEquals(epochDb, db))
             {
-                ended = EndEpochLocked();
+                ended = EndEpochLocked(IndexEpochCause.Configure);
                 open = at = at with { Epoch = epochs };
                 (files, bytes) = (0, 0);
             }
             epochDb = db;
+            NormalizeStorelessCoordsLocked();
             epochOpened.TrySetResult();
             db.Damaged = () => _ = Task.Run(() => DamagedFile(db));
             db.Truncated = () => RefreshFileSize(at, db);
@@ -855,7 +872,7 @@ internal sealed class IndexStore : IDisposable
                         if (key.Kind != IndexUnitKind.Resource)
                             goneNotices.Add(new IndexDiskGoneNotice(value.Scope, key.Kind, key.Database, key.Dataset, maxGen, IndexLeftOutCause.Damage));
                 }
-                ended = EndEpochLocked();
+                ended = EndEpochLocked(IndexEpochCause.Damage);
                 open = at = current with { Epoch = epochs };
                 (files, bytes) = (0, 0);
                 Interlocked.Increment(ref damaged);
@@ -1218,12 +1235,12 @@ internal sealed class IndexStore : IDisposable
 
     private static string StaleKey(IndexStoreScope scope, string project, string? dataset) => Convert.ToHexString(scope.Seed) + "\n" + project + "\n" + dataset;
 
-    /// <summary>DDL changed a BigQuery dataset (or, with no dataset, any dataset of a project): its queued save goes, its row
-    /// becomes a hint row carrying the mark's number (each of the project's, for a whole project), and no read of it begun
-    /// before now is saved by any connection of the principal.</summary>
+    /// <summary>DDL changed a BigQuery dataset: its queued save goes, its row becomes a hint row carrying the mark's number, and
+    /// no read of it begun before now is saved by any connection of the principal. Whole-project marks (D13, <paramref name="dataset"/>
+    /// null) keep stored rows and cold parts and refuse nothing.</summary>
     public void MarkStale(IndexStoreScope scope, string project, string? dataset)
     {
-        if (scope.Provider != IndexProvider.BigQuery) return;
+        if (scope.Provider != IndexProvider.BigQuery || dataset is null) return;
         var mark = Db.Counter.Next();
         List<SaveTracker>? dropped = null;
         IndexMarkNotice? notice = null;
@@ -1243,22 +1260,18 @@ internal sealed class IndexStore : IDisposable
             // Store-less, or between an epoch's end and its new file's open: remembered, and written as that file opens.
             if (CurrentLocked()?.At is not { } at)
             {
-                Remember(new(scope, IndexUnitKind.Dataset, project, dataset, Project: dataset is null, mark));
+                Remember(new(scope, IndexUnitKind.Dataset, project, dataset, Project: false, mark));
                 goto Done;
             }
-            if (dataset is null) Control(new DropProjectWork(at.Epoch, scope, project, mark));
-            else
-            {
-                var (scopeId, unitId) = Ids(at, scope, IndexUnitKind.Dataset, project, dataset);
-                var name = NameOf(unitId);
-                // The mark's number goes into the slot at once (a placeholder until a writer item seeds it), so a new file made
-                // before its hint row is written still gets it.
-                var slot = SlotLocked(name);
-                slot.LastMark = Math.Max(slot.LastMark, mark);
-                slot.ScopeId ??= scopeId;
-                if (QueueLocked(at, name, new MarkWork(at.Epoch, name, unitId, scopeId, mark)) is { } replaced) (dropped ??= []).Add(replaced);
-                TrimSlotsLocked();
-            }
+            var (scopeId, unitId) = Ids(at, scope, IndexUnitKind.Dataset, project, dataset);
+            var unitName = NameOf(unitId);
+            // The mark's number goes into the slot at once (a placeholder until a writer item seeds it), so a new file made
+            // before its hint row is written still gets it.
+            var slot = SlotLocked(unitName);
+            slot.LastMark = Math.Max(slot.LastMark, mark);
+            slot.ScopeId ??= scopeId;
+            if (QueueLocked(at, unitName, new MarkWork(at.Epoch, unitName, unitId, scopeId, mark)) is { } replaced) (dropped ??= []).Add(replaced);
+            TrimSlotsLocked();
         }
         Done:
         CompleteTrackers(dropped);
@@ -1274,8 +1287,7 @@ internal sealed class IndexStore : IDisposable
     {
         if (scope.Provider != IndexProvider.BigQuery || read.Dataset is not { } dataset || read.StaleSeen == long.MaxValue) return false;
         if (read.StaleSeen < staleFloor) return true;
-        return staleMarks.TryGetValue(StaleKey(scope, read.Database, dataset), out var mark) && mark > read.StaleSeen
-            || staleMarks.TryGetValue(StaleKey(scope, read.Database, null), out var whole) && whole > read.StaleSeen;
+        return staleMarks.TryGetValue(StaleKey(scope, read.Database, dataset), out var mark) && mark > read.StaleSeen;
     }
 
     public void Released(DatabaseIndex read)
@@ -1375,19 +1387,17 @@ internal sealed class IndexStore : IDisposable
                 QueueLocked(at, name, new MarkWork(at.Epoch, name, Convert.FromHexString(name), scopeId, slot.LastMark, Carried: true));
         if (laterOverflow)
         {
-            Control(new DropProjectWork(at.Epoch, IndexStoreScope.Resource, "", Db.Counter.Next(), Whole: true));
+            Control(new MarkStoreWork(at.Epoch, Db.Counter.Next()));
             laterOverflow = false;
             later.Clear();
             return;
         }
         foreach (var drop in later)
-            if (drop.Project) Control(new DropProjectWork(at.Epoch, drop.Scope, drop.Database, drop.Mark == 0 ? Db.Counter.Next() : drop.Mark));
-            else
-            {
-                var (scopeId, unitId) = Ids(at, drop.Scope, drop.Kind, drop.Database, drop.Dataset);
-                var name = NameOf(unitId);
-                QueueLocked(at, name, drop.Mark > 0 ? new MarkWork(at.Epoch, name, unitId, scopeId, drop.Mark) : new DeleteWork(at.Epoch, name, unitId, Db.Counter.Next()));
-            }
+        {
+            var (scopeId, unitId) = Ids(at, drop.Scope, drop.Kind, drop.Database, drop.Dataset);
+            var name = NameOf(unitId);
+            QueueLocked(at, name, drop.Mark > 0 ? new MarkWork(at.Epoch, name, unitId, scopeId, drop.Mark) : new DeleteWork(at.Epoch, name, unitId, Db.Counter.Next()));
+        }
         later.Clear();
     }
 
@@ -1400,8 +1410,16 @@ internal sealed class IndexStore : IDisposable
 
     private SaveTracker? QueueLocked(Open at, string name, Work work)
     {
-        if (disposed || open is null || open.Epoch != at.Epoch) return work is SaveWork s0 ? s0.Tracker : null;
-        if (work is SaveWork { Read: { } read, Scope: { } scope } s1 && Stale(scope, read)) return s1.Tracker;
+        if (disposed || open is null || open.Epoch != at.Epoch)
+        {
+            if (work is SaveWork sFence) sFence.Outcome?.TrySetResult(lastEpochCause == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.FencedByClear);
+            return work is SaveWork s0 ? s0.Tracker : null;
+        }
+        if (work is SaveWork { Read: { } read, Scope: { } scope } s1 && Stale(scope, read))
+        {
+            s1.Outcome?.TrySetResult(ApplySaveOutcome.Marked);
+            return s1.Tracker;
+        }
         var queued = pending.TryGetValue(name, out var earlier);
         if (work is SaveWork { TouchFirst: true } s2 && (queued || currentName == name)) return s2.Tracker;
         // Damage found by a read never displaces what is queued for the unit: a save or deletion of it supersedes the damage.
@@ -1563,7 +1581,7 @@ internal sealed class IndexStore : IDisposable
                     currentRead = work is SaveWork sr ? sr.Read : null;
                     currentNotifySaved = work is SaveWork sn && (sn.Announced || sn.Reoffer || sn.NotifySaved);
                     if (work is DeleteWork or MarkWork or DamageWork) runningUrgent = work;
-                    if (work is DropProjectWork drop) (dropping, runningDrop) = (StaleKey(drop.Scope, drop.Project, null), drop);
+                    if (work is MarkStoreWork storeMark) runningStoreMark = storeMark;
                 }
             }
             CompleteTrackers(droppedOnTake);
@@ -1572,6 +1590,7 @@ internal sealed class IndexStore : IDisposable
                 doneIdle?.TrySetResult();
                 return;
             }
+            var deferredSave = false;
             try
             {
                 if (db is not null && at is not null && at.Saves)
@@ -1585,24 +1604,37 @@ internal sealed class IndexStore : IDisposable
                             case ClearTooLargeWork: ClearTooLarge(at, db); break;
                             case SweepWork: SweepPass(at, db, spacePass: false, more: 0, incoming: null, token: stop.Token); break;
                             case UseWork: WriteUses(at, db); break;
-                            case SaveWork save: Write(at, db, save, stop.Token); break;
+                            case SaveWork save: deferredSave = Write(at, db, save, stop.Token); break;
                             case BatchSaveWork batch: WriteBatch(at, db, batch, stop.Token); break;
                             case DeleteWork delete: Remove(at, db, delete); break;
                             case MarkWork mark: MarkUnit(at, db, mark.Name, mark.UnitId, mark.ScopeId, mark.Mark, mark.Attempt, mark.Carried); break;
                             case DamageWork hurt: Damage(at, db, hurt); break;
-                            case DropProjectWork drop: DropProject(at, db, drop, stop.Token); break;
+                            case MarkStoreWork storeMark: MarkStore(at, db, storeMark, stop.Token); break;
+                            case DroppedAtWork dropAt: WriteDroppedAt(at, db, dropAt); break;
                         }
                 }
             }
             // A closed or replaced store, an abandoned epoch, a stop: not failures.
-            catch (OperationCanceledException) { }
-            catch (IndexDbException error) when (error.Failure is IndexDbFailure.Closed or IndexDbFailure.Interrupted) { }
-            catch (Exception) { Interlocked.Increment(ref failed); }
+            catch (OperationCanceledException)
+            {
+                if (work is SaveWork sw)
+                    sw.Outcome?.TrySetResult(LastEpochCause == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.FencedByClear);
+            }
+            catch (IndexDbException error) when (error.Failure is IndexDbFailure.Closed or IndexDbFailure.Interrupted)
+            {
+                if (work is SaveWork sw)
+                    sw.Outcome?.TrySetResult(LastEpochCause == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.FencedByClear);
+            }
+            catch (Exception)
+            {
+                if (work is SaveWork sw) sw.Outcome?.TrySetResult(ApplySaveOutcome.Skipped);
+                Interlocked.Increment(ref failed);
+            }
             finally
             {
-                lock (gate) (currentName, currentRead, currentNotifySaved, currentBatchNames, currentBatchReads, currentStop, dropping, runningDrop, runningUrgent) = (null, null, false, null, null, null, null, null, null);
+                lock (gate) (currentName, currentRead, currentNotifySaved, currentBatchNames, currentBatchReads, currentStop, runningStoreMark, runningUrgent) = (null, null, false, null, null, null, null, null);
                 stop.Dispose();
-                if (work is SaveWork { Tracker: { } saveTracker }) saveTracker.Complete();
+                if (!deferredSave && work is SaveWork { Tracker: { } saveTracker }) saveTracker.Complete();
                 else if (work is BatchSaveWork { Tracker: { } batchTracker }) batchTracker.Complete();
             }
         }
@@ -1616,6 +1648,7 @@ internal sealed class IndexStore : IDisposable
         if ((save.Read ?? (object?)save.Set) is { } holder) queuedSaves.Remove(holder);
         if (save is { Read: { } read, Scope: { } scope } && Stale(scope, read))
         {
+            save.Outcome?.TrySetResult(ApplySaveOutcome.Marked);
             if (save.Tracker is { } tracker) (dropped ??= []).Add(tracker);
             return null;
         }
@@ -1758,7 +1791,8 @@ internal sealed class IndexStore : IDisposable
     {
         var floor = Interlocked.Read(ref droppedFloor);
         var begun = Begun(raw, number);
-        var dropped = slot.Row || floor == 0 || begun > floor ? slot.DroppedAt : Math.Max(slot.DroppedAt, floor);
+        // When slot.Row is true, slot.DroppedAt holds BigQuery dropped-details metadata (never a source deletion fence).
+        var dropped = slot.Row ? 0 : (floor == 0 || begun > floor ? slot.DroppedAt : Math.Max(slot.DroppedAt, floor));
         return Accept(slot.Row, slot.Listing, slot.Applied, slot.LastMark, dropped, slot.Version, number, builtOn, bigQuery, slot.Version - slot.VersionAt, begun);
     }
 
@@ -2453,169 +2487,266 @@ internal sealed class IndexStore : IDisposable
         return IndexUnitSummary.From(payload.AsSpan(3, length)) is { } summary ? (summary, payload[(3 + length)..]) : null;
     }
 
-    private void Write(Open at, IndexDb db, SaveWork work, CancellationToken token)
+    private bool Write(Open at, IndexDb db, SaveWork work, CancellationToken token)
     {
+        var coord = work.Scope is { } ws && work.Read is { } wr
+            ? GetOrAddCoord(CoordKeyOf(ws, work.Kind, wr.Database, wr.Dataset))
+            : null;
+        if (coord is not null && work.ExternalTurn is null)
+        {
+            lock (gate)
+            {
+                if (coord.ExternalTurnHeld)
+                {
+                    if (!deferredTurnSaves.TryGetValue(coord.Key, out var list))
+                        deferredTurnSaves[coord.Key] = list = [];
+                    list.Add(work);
+                    return true;
+                }
+            }
+        }
         var slot = SlotFor(at, db, work.Name, work.UnitId);
+        if (coord is not null)
+        {
+            lock (coord.Lock)
+            {
+                if (coord.DroppedAt > slot.DroppedAt) slot.DroppedAt = coord.DroppedAt;
+                else if (slot.Row && slot.DroppedAt > coord.DroppedAt) coord.DroppedAt = slot.DroppedAt;
+                if (coord.Applied > slot.Applied) slot.Applied = coord.Applied;
+                else if (slot.Applied > coord.Applied) coord.Applied = slot.Applied;
+                if (slot.Listing > coord.Listing) coord.Listing = slot.Listing;
+                if (slot.Version > coord.Version) coord.Version = slot.Version;
+            }
+        }
         if (work.TouchFirst && slot.Generation is not null)
         {
             Used(at, work.Name, work.UnitId);
-            return;
+            work.Outcome?.TrySetResult(ApplySaveOutcome.Committed);
+            return false;
         }
         if (work.Read is { } marked && IsCopyMarked(marked))
         {
             Interlocked.Increment(ref skipped);
-            return;
+            work.Outcome?.TrySetResult(ApplySaveOutcome.Marked);
+            return false;
         }
         // A flagged unit (too_large or names_too_large) is not written again except by Ctrl+Shift+R or a DDL mark's one read.
         if ((slot.TooLarge || slot.NamesTooLarge) && !work.ForceSave)
         {
             Interlocked.Increment(ref skipped);
-            return;
+            work.Outcome?.TrySetResult(ApplySaveOutcome.Skipped);
+            return false;
         }
-        var number = Counted(work.Number);
-        if (work.Announced)
+        // Slower BigQuery read below slot.Applied: merge newer details from the current version before saving.
+        DatabaseIndex? mergedToAbandon = null;
+        if (work.Kind == IndexUnitKind.Dataset && work.Read is { } bqRead && work.Scope is { } bqScope
+            && work.ExternalTurn is null && !work.Reoffer && !work.Announced && !bqRead.FreshWholeRead
+            && slot.Applied > Math.Max(CopyApplied(bqRead), bqRead.BuiltOnApplied)
+            && MergeBelowApplied is { } merger)
         {
-            IndexUnitSavedNotice? existingNotice = null;
-            var hasLiveGen = false;
-            lock (gate)
+            var currentSaved = Find(bqScope, work.Kind, bqRead.Database, bqRead.Dataset, IndexDbPool.Background);
+            if (merger(bqScope, bqRead, currentSaved, slot.Applied, token) is { } merged)
             {
-                if (disposed || open?.Epoch != at.Epoch || epochDb is null) return;
-                if (slot.Generation is not null)
+                mergedToAbandon = merged;
+                work = work with { Read = merged, Sync = IndexStoreNames.Sync(merged.Database, merged.Dataset, merged.Sync.Span), BuiltOn = slot.Version };
+            }
+        }
+        try
+        {
+            var number = Counted(work.Number);
+            if (work.Announced)
+            {
+                IndexUnitSavedNotice? existingNotice = null;
+                var hasLiveGen = false;
+                lock (gate)
                 {
-                    hasLiveGen = true;
-                    // An announce finding a live generation already on disk (e.g. Encrypted -> NoKeyStore/Unavailable -> Encrypted
-                    // reopening the kept file, or another connection's Put committing first) marks the hot copy Saved(0) under gate
-                    // (epoch-fenced against Clear/Configure(!Saves)) and notifies secondary copies off-gate.
-                    if (work.Read is { } annRead && annRead.FullyHot && !annRead.HydratedOnly && !annRead.PendingPass2
-                        && !IsSaveLost(annRead) && !IsCopyMarked(annRead))
+                    if (disposed || open?.Epoch != at.Epoch || epochDb is null) return false;
+                    if (slot.Generation is not null)
                     {
-                        if (annRead.DiskCopy != IndexDiskCopy.Saved)
+                        hasLiveGen = true;
+                        // An announce finding a live generation already on disk (e.g. Encrypted -> NoKeyStore/Unavailable -> Encrypted
+                        // reopening the kept file, or another connection's Put committing first) marks the hot copy Saved(0) under gate
+                        // (epoch-fenced against Clear/Configure(!Saves)) and notifies secondary copies off-gate.
+                        if (work.Read is { } annRead && annRead.FullyHot && !annRead.HydratedOnly && !annRead.PendingPass2
+                            && !IsSaveLost(annRead) && !IsCopyMarked(annRead))
                         {
-                            annRead.MarkStored(0);
-                            if (slot.StoredBytes > 0) annRead.LastBytes = slot.StoredBytes;
-                        }
-                        if (work.Scope is { } annScope && UnitSaved is not null)
-                        {
-                            var rawNum = work.Kind == IndexUnitKind.Dataset
-                                ? (annRead.StaleSeen == long.MaxValue ? 0 : annRead.StaleSeen)
-                                : annRead.Number;
-                            existingNotice = new IndexUnitSavedNotice(at.Epoch, annScope, work.Kind, annRead.Database, annRead.Dataset,
-                                annRead, Generation: 0, Version: -1, KeyGen: 0, slot.StoredBytes,
-                                Math.Max(slot.Listing, rawNum),
-                                NamesCount: 0, Count: 0, Modules: 0, Cut: 0, Detailed: false, ChildrenLeftOut: false, DefinitionsLeftOut: false,
-                                Sync: []);
+                            if (annRead.DiskCopy != IndexDiskCopy.Saved)
+                            {
+                                annRead.MarkStored(0);
+                                if (slot.StoredBytes > 0) annRead.LastBytes = slot.StoredBytes;
+                            }
+                            if (work.Scope is { } annScope && UnitSaved is not null)
+                            {
+                                var rawNum = work.Kind == IndexUnitKind.Dataset
+                                    ? (annRead.StaleSeen == long.MaxValue ? 0 : annRead.StaleSeen)
+                                    : annRead.Number;
+                                existingNotice = new IndexUnitSavedNotice(at.Epoch, annScope, work.Kind, annRead.Database, annRead.Dataset,
+                                    annRead, Generation: 0, Version: -1, KeyGen: 0, slot.StoredBytes,
+                                    Math.Max(slot.Listing, rawNum),
+                                    NamesCount: 0, Count: 0, Modules: 0, Cut: 0, Detailed: false, ChildrenLeftOut: false, DefinitionsLeftOut: false,
+                                    Sync: []);
+                            }
                         }
                     }
                 }
+                if (hasLiveGen)
+                {
+                    if (existingNotice is { } en) EnqueueNotice(en);
+                    else NotifyExistingGeneration(at, work, slot);
+                    Interlocked.Increment(ref skipped);
+                    work.Outcome?.TrySetResult(ApplySaveOutcome.Skipped);
+                    return false;
+                }
+                if (work.Read is { } ann && (IsSaveLost(ann) || ann.Version >= 0 && CopyKeyGen(ann) == CurrentKeyGen() && ann.Version != slot.Version))
+                {
+                    Interlocked.Increment(ref skipped);
+                    work.Outcome?.TrySetResult(ApplySaveOutcome.VersionMoved);
+                    return false;
+                }
             }
-            if (hasLiveGen)
+            bool accept, insertOnly;
+            if (work.Reoffer)
             {
-                if (existingNotice is { } en) EnqueueNotice(en);
-                else NotifyExistingGeneration(at, work, slot);
-                Interlocked.Increment(ref skipped);
-                return;
+                if (slot.Generation is not null || slot.PushedOutAfterReoffer
+                    || work.Read is not { } reofferRead || reofferRead.PendingPass2 || !reofferRead.FullyHot
+                    || IsPreConfigureNumberZero(reofferRead, work.Kind)
+                    || IsSaveLost(reofferRead) || reofferRead.Version < 0
+                    || CopyKeyGen(reofferRead) != CurrentKeyGen() || reofferRead.Version != slot.Version)
+                {
+                    if (work.NotifySaved) NotifyExistingGeneration(at, work, slot);
+                    Interlocked.Increment(ref skipped);
+                    work.Outcome?.TrySetResult(ApplySaveOutcome.Skipped);
+                    return false;
+                }
+                var floor = Interlocked.Read(ref droppedFloor);
+                var begun = Begun(work.Number, number);
+                var effectiveNumber = Math.Max(number, slot.Listing);
+                // On a hint row (slot.Row == true) at copy.Version == slot.Version, slot.DroppedAt carries BigQuery dropped-detail
+                // metadata rather than a source deletion (which deletes the row and bumps slot.Version). Reject on droppedAt only
+                // when !slot.Row; otherwise allow the re-offer and carry Math.Max(slot.DroppedAt, copyDropped) into Swapping.
+                var deletedDropped = !slot.Row ? Math.Max(slot.DroppedAt, floor > 0 && begun <= floor ? floor : 0) : 0;
+                if (slot.LastMark > 0 && begun <= slot.LastMark || deletedDropped > 0 && begun <= deletedDropped || slot.Applied > effectiveNumber)
+                {
+                    Interlocked.Increment(ref skipped);
+                    work.Outcome?.TrySetResult(ApplySaveOutcome.Skipped);
+                    return false;
+                }
+                number = effectiveNumber;
+                (accept, insertOnly) = (true, !slot.Row);
             }
-            if (work.Read is { } ann && (IsSaveLost(ann) || ann.Version >= 0 && CopyKeyGen(ann) == CurrentKeyGen() && ann.Version != slot.Version))
+            else if (work.ExternalTurn is not null && work.Read is { } applyRead)
             {
-                Interlocked.Increment(ref skipped);
-                return;
+                // Apply / 4 h job under unit write turn: replaces a current generation at BuiltOnVersion.
+                var begun = Begun(work.Number, number);
+                var builtOn = applyRead.BuiltOn is { Value: >= 0 and var based } ? based : work.BuiltOn;
+                if (slot.LastMark > 0 && begun <= slot.LastMark)
+                {
+                    Interlocked.Increment(ref skipped);
+                    work.Outcome?.TrySetResult(ApplySaveOutcome.Marked);
+                    return false;
+                }
+                if (builtOn >= 0 && builtOn != slot.Version)
+                {
+                    Interlocked.Increment(ref skipped);
+                    work.Outcome?.TrySetResult(ApplySaveOutcome.VersionMoved);
+                    return false;
+                }
+                if (!slot.Row || slot.Generation is null)
+                {
+                    // Apply and hydrate only replace a generation, never bringing back a unit whose row is gone.
+                    Interlocked.Increment(ref skipped);
+                    work.Outcome?.TrySetResult(ApplySaveOutcome.Skipped);
+                    return false;
+                }
+                number = Math.Max(number, slot.Listing);
+                (accept, insertOnly) = (true, false);
             }
-        }
-        bool accept, insertOnly;
-        if (work.Reoffer)
-        {
-            if (slot.Generation is not null || slot.PushedOutAfterReoffer
-                || work.Read is not { } reofferRead || reofferRead.PendingPass2 || !reofferRead.FullyHot
-                || IsPreConfigureNumberZero(reofferRead, work.Kind)
-                || IsSaveLost(reofferRead) || reofferRead.Version < 0
-                || CopyKeyGen(reofferRead) != CurrentKeyGen() || reofferRead.Version != slot.Version)
+            else if (mergedToAbandon is not null)
             {
+                var begun = Begun(work.Number, number);
+                var markedSince = slot.LastMark > 0 && begun <= slot.LastMark;
+                var ok = !markedSince && slot.Row && work.BuiltOn == slot.Version;
+                if (ok) number = Math.Max(number, slot.Listing);
+                (accept, insertOnly) = (ok, false);
+            }
+            else
+            {
+                // Read now, on the writer, after any save of the base read before it: the base's version is set by then.
+                var builtOn = work.Read?.BuiltOn is { Value: >= 0 and var based } ? based : work.BuiltOn;
+                (accept, insertOnly) = Accept(slot, number, work.Number, builtOn, work.Kind == IndexUnitKind.Dataset);
+            }
+            if (!accept)
+            {
+                if (!work.Announced && !work.Reoffer && work.Read is { } lost) MarkSaveLost(lost);
                 if (work.NotifySaved) NotifyExistingGeneration(at, work, slot);
                 Interlocked.Increment(ref skipped);
-                return;
+                work.Outcome?.TrySetResult(ApplySaveOutcome.VersionMoved);
+                return false;
             }
-            var floor = Interlocked.Read(ref droppedFloor);
-            var begun = Begun(work.Number, number);
-            var effectiveNumber = Math.Max(number, slot.Listing);
-            // On a hint row (slot.Row == true) at copy.Version == slot.Version, slot.DroppedAt carries BigQuery dropped-detail
-            // metadata rather than a source deletion (which deletes the row and bumps slot.Version). Reject on droppedAt only
-            // when !slot.Row; otherwise allow the re-offer and carry Math.Max(slot.DroppedAt, copyDropped) into Swapping.
-            var deletedDropped = !slot.Row ? Math.Max(slot.DroppedAt, floor > 0 && begun <= floor ? floor : 0) : 0;
-            if (slot.LastMark > 0 && begun <= slot.LastMark || deletedDropped > 0 && begun <= deletedDropped || slot.Applied > effectiveNumber)
+            lock (gate)
             {
-                Interlocked.Increment(ref skipped);
-                return;
+                Fence(at);
+                if (slot.TurnHeld)
+                {
+                    Interlocked.Increment(ref skipped);
+                    work.Outcome?.TrySetResult(ApplySaveOutcome.Skipped);
+                    return false;
+                }
+                slot.TurnHeld = true;
+                slot.PinCount++;
             }
-            number = effectiveNumber;
-            (accept, insertOnly) = (true, !slot.Row);
-        }
-        else
-        {
-            // Read now, on the writer, after any save of the base read before it: the base's version is set by then.
-            var builtOn = work.Read?.BuiltOn is { Value: >= 0 and var based } ? based : work.BuiltOn;
-            (accept, insertOnly) = Accept(slot, number, work.Number, builtOn, work.Kind == IndexUnitKind.Dataset);
-        }
-        if (!accept)
-        {
-            if (!work.Announced && !work.Reoffer && work.Read is { } lost) MarkSaveLost(lost);
-            if (work.NotifySaved) NotifyExistingGeneration(at, work, slot);
-            Interlocked.Increment(ref skipped);
-            return;
-        }
-        lock (gate)
-        {
-            Fence(at);
-            if (slot.TurnHeld)
-            {
-                Interlocked.Increment(ref skipped);
-                return;
-            }
-            slot.TurnHeld = true;
-            slot.PinCount++;
-        }
-        // The write leases what it encodes (Tiers are immutable and leased), released when the write ends, outside the store's gate.
-        using var lease = work.Read?.Lease();
-        try
-        {
-            // A slimmed copy (a tier evicted before the lease was taken) is never saved: it would save the unit without that part
-            // (In place, never through Put). Checking the lease rather than the unit after Saving lets an in-progress write finish
-            // cleanly if the connection disconnects while it writes.
-            if (work.Read is { } leased && (lease is null || lease.Table.ChildrenCold || lease.Table.DefinitionsCold
-                || (lease.Hot & IndexLedgerTier.Names) == 0
-                || leased.Tiered && (lease.Hot & (IndexLedgerTier.Children | IndexLedgerTier.Definitions)) != (IndexLedgerTier.Children | IndexLedgerTier.Definitions)))
-            {
-                if (work.NotifySaved) NotifyExistingGeneration(at, work, slot);
-                Interlocked.Increment(ref skipped);
-                return;
-            }
-            Saving?.Invoke(work.Name);
-            var unit = work.Set is { } set ? IndexUnit.Of(set, set.ReadAt) : IndexUnit.Of(work.Read!, work.Kind, lease!.Table, lease.Facts);
-            var plan = IndexUnitCodec.Prepare(unit, work.Extra.Length);
-            var expected = slot.Generation;
-            // Past startup's bound: refused with a flag of its own, so startup never meets a figure above it.
-            if (plan.Summary.NamesBytes > NamesBound)
-            {
-                Refuse(at, db, work, slot, number, insertOnly, tooLarge: false, namesTooLarge: true, lastBytes: 0);
-                return;
-            }
-            // From here until the swap, startup knows a row may yet move to a generation this high (a listing reads such rows again).
-            lock (gate) writingFrom = Db.Counter.Value + 1;
+            // The write leases what it encodes (Tiers are immutable and leased), released when the write ends, outside the store's gate.
+            using var lease = work.Read?.Lease();
             try
             {
-                Swapping(at, db, work, slot, unit, plan, number, insertOnly, expected, token);
+                // A slimmed copy (a tier evicted before the lease was taken) is never saved: it would save the unit without that part
+                // (In place, never through Put). Checking the lease rather than the unit after Saving lets an in-progress write finish
+                // cleanly if the connection disconnects while it writes.
+                if (work.Read is { } leased && (lease is null || lease.Table.ChildrenCold || lease.Table.DefinitionsCold
+                    || (lease.Hot & IndexLedgerTier.Names) == 0
+                    || leased.Tiered && (lease.Hot & (IndexLedgerTier.Children | IndexLedgerTier.Definitions)) != (IndexLedgerTier.Children | IndexLedgerTier.Definitions)))
+                {
+                    if (work.NotifySaved) NotifyExistingGeneration(at, work, slot);
+                    Interlocked.Increment(ref skipped);
+                    work.Outcome?.TrySetResult(ApplySaveOutcome.Skipped);
+                    return false;
+                }
+                Saving?.Invoke(work.Name);
+                var factsForSave = work.Read is not null ? SanitizeFactsForSave(lease!.Facts, lease.Table) : null;
+                var unit = work.Set is { } set ? IndexUnit.Of(set, set.ReadAt) : IndexUnit.Of(work.Read!, work.Kind, lease!.Table, factsForSave);
+                var plan = IndexUnitCodec.Prepare(unit, work.Extra.Length);
+                var expected = slot.Generation;
+                // Past startup's bound: refused with a flag of its own, so startup never meets a figure above it.
+                if (plan.Summary.NamesBytes > NamesBound)
+                {
+                    Refuse(at, db, work, slot, number, insertOnly, tooLarge: false, namesTooLarge: true, lastBytes: 0);
+                    return false;
+                }
+                // From here until the swap, startup knows a row may yet move to a generation this high (a listing reads such rows again).
+                lock (gate) writingFrom = Db.Counter.Value + 1;
+                try
+                {
+                    Swapping(at, db, work, slot, unit, plan, number, insertOnly, expected, token);
+                }
+                finally
+                {
+                    lock (gate) (writingFrom, swapping) = (null, false);
+                }
             }
             finally
             {
-                lock (gate) (writingFrom, swapping) = (null, false);
+                lock (gate)
+                {
+                    slot.TurnHeld = false;
+                    slot.PinCount = Math.Max(0, slot.PinCount - 1);
+                }
             }
+            return false;
         }
         finally
         {
-            lock (gate)
-            {
-                slot.TurnHeld = false;
-                slot.PinCount = Math.Max(0, slot.PinCount - 1);
-            }
+            if (mergedToAbandon is not null && Budget is { } b)
+                mergedToAbandon.Dropped(b);
         }
     }
 
@@ -2681,6 +2812,12 @@ internal sealed class IndexStore : IDisposable
         }
         Committing?.Invoke(work.Name);
         var now = Clock().Ticks;
+        var saveApplied = Math.Max(slot.Applied, Math.Max(number, work.Read is { } ar ? CopyApplied(ar) : 0L));
+        var writeDroppedAt = work.Kind == IndexUnitKind.Dataset && work.Read is { } dropRead
+            ? (dropRead.ClearsDroppedAt && Math.Max(dropRead.BuiltByNumber, CopyBuiltBy(dropRead)) > slot.DroppedAt
+                ? (CopyDroppedAt(dropRead) >= Math.Max(dropRead.BuiltByNumber, CopyBuiltBy(dropRead)) ? CopyDroppedAt(dropRead) : 0L)
+                : Math.Max(slot.DroppedAt, CopyDroppedAt(dropRead)))
+            : (work.Reoffer && work.Read is { } rr0 ? Math.Max(slot.DroppedAt, CopyDroppedAt(rr0)) : 0L);
         long changed, pageCount, freelistCount;
         // From here until it is counted, the row may have moved already: a listing that ends meanwhile reads again.
         lock (gate) swapping = true;
@@ -2713,10 +2850,8 @@ internal sealed class IndexStore : IDisposable
                     p.AddWithValue("@namesBytes", Math.Max(0, Math.Min(summary.NamesBytes, NamesBound)));
                     p.AddWithValue("@now", now);
                     p.AddWithValue("@listing", Math.Max(slot.Listing, number));
-                    p.AddWithValue("@applied", Math.Max(slot.Applied, number));
+                    p.AddWithValue("@applied", saveApplied);
                     p.AddWithValue("@mark", mark);
-                    var copyDropped = work.Reoffer && work.Read is { } dropRead ? CopyDroppedAt(dropRead) : 0L;
-                    var writeDroppedAt = work.Reoffer ? Math.Max(slot.DroppedAt, copyDropped) : 0L;
                     p.AddWithValue("@droppedAt", writeDroppedAt);
                     if (!insertOnly) p.AddWithValue("@expected", expected is { } e ? e : DBNull.Value);
                     var rows = command.ExecuteNonQuery();
@@ -2743,6 +2878,7 @@ internal sealed class IndexStore : IDisposable
             // Marked since the encode: the new blocks go, and the slot stays as it was (its mark's own item writes the hint row).
             Settle(at, stored, new Pending(work.UnitId, generation, sink.Bytes));
             Interlocked.Increment(ref skipped);
+            work.Outcome?.TrySetResult(ApplySaveOutcome.Marked);
             return;
         }
         if (changed != 1)
@@ -2753,10 +2889,14 @@ internal sealed class IndexStore : IDisposable
             if (!work.Announced && !work.Reoffer && work.Read is { } lost) MarkSaveLost(lost);
             lock (gate) slot.Seeded = false;
             Interlocked.Increment(ref skipped);
+            work.Outcome?.TrySetResult(ApplySaveOutcome.VersionMoved);
             return;
         }
         Swapped?.Invoke(work.Name);
+        if (work.Kind == IndexUnitKind.Dataset && work.Read is { } committedRead)
+            writeDroppedAt = ClearDroppedAtOnPass(work.Scope, work.Kind, committedRead.Database, committedRead.Dataset, committedRead);
         IndexUnitSavedNotice? savedNotice = null;
+        IndexCommitNotice? commitNotice = null;
         lock (gate)
         {
             inFlightBytes = Math.Max(0, inFlightBytes - stored);
@@ -2775,10 +2915,9 @@ internal sealed class IndexStore : IDisposable
             slot.NamesTooLarge = false;
             flagged.Remove(work.Name);
             slot.Listing = Math.Max(slot.Listing, number);
-            slot.Applied = Math.Max(slot.Applied, number);
+            slot.Applied = Math.Max(slot.Applied, saveApplied);
             slot.Version++;
-            var reofferDropped = work.Reoffer && work.Read is { } rr ? CopyDroppedAt(rr) : 0L;
-            slot.DroppedAt = work.Reoffer ? Math.Max(slot.DroppedAt, reofferDropped) : 0;
+            slot.DroppedAt = writeDroppedAt;
             slot.SavedByReoffer = work.Reoffer;
             slot.PushedOutAfterReoffer = false;
             if (work.Read is { } read)
@@ -2787,8 +2926,20 @@ internal sealed class IndexStore : IDisposable
                 SetCopyKeyGen(read, keyGen);
                 read.MarkStored(generation);
                 read.LastBytes = stored;
+                if (work.Scope is { } coordScope && unitCoords.TryGetValue(CoordKeyOf(coordScope, work.Kind, read.Database, read.Dataset), out var coord))
+                {
+                    lock (coord.Lock)
+                    {
+                        coord.Version = slot.Version;
+                        coord.Listing = Math.Max(coord.Listing, slot.Listing);
+                        coord.Applied = Math.Max(coord.Applied, slot.Applied);
+                        coord.DroppedAt = slot.DroppedAt;
+                    }
+                }
                 if (read.IsPass1) read.VersionCell.Pass1Saved = true;
                 else if (work.Kind == IndexUnitKind.Dataset && read.BuiltOn is { Pass1Saved: true }) Interlocked.Increment(ref datasetsWrittenTwice);
+                if (work.Scope is { } commitScope && UnitCommitted is not null)
+                    commitNotice = new IndexCommitNotice(commitScope, work.Kind, read.Database, read.Dataset, generation, slot.Version, slot.Listing, slot.Applied, Refused: false, read);
                 if ((work.Announced || work.Reoffer || work.NotifySaved) && work.Scope is { } sc && UnitSaved is not null)
                 {
                     var rawNum = work.Kind == IndexUnitKind.Dataset
@@ -2805,6 +2956,8 @@ internal sealed class IndexStore : IDisposable
             if (!work.Reoffer) uses.Remove(work.Name);
         }
         if (savedNotice is { } sn) EnqueueNotice(sn);
+        if (commitNotice is { } cn) EnqueueNotice(cn);
+        work.Outcome?.TrySetResult(ApplySaveOutcome.Committed);
         UpdateSpace(at, db, pageCount, freelistCount, measureFile: true);
         Interlocked.Increment(ref saved);
         Interlocked.Increment(ref changes);
@@ -2950,6 +3103,14 @@ internal sealed class IndexStore : IDisposable
                 if (!seenNames.Add(item.Name)) { alone.Add(item); continue; }
                 var slot = SlotFor(at, db, item.Name, item.UnitId);
                 if ((slot.TooLarge || slot.NamesTooLarge) && !item.ForceSave) { Interlocked.Increment(ref skipped); continue; }
+                bool deferAlone;
+                lock (gate)
+                {
+                    deferAlone = (item.Read is { } rCheck && (
+                        (unitCoords.TryGetValue(CoordKeyOf(item.Scope, item.Kind, rCheck.Database, rCheck.Dataset), out var coord) && coord.ExternalTurnHeld)
+                        || slot.Applied > CopyApplied(rCheck)));
+                }
+                if (deferAlone) { alone.Add(item); continue; }
                 var number = Counted(item.Number);
                 var builtOn = item.Read?.BuiltOn is { Value: >= 0 and var based } ? based : item.BuiltOn;
                 var (accept, insertOnly) = Accept(slot, number, item.Number, builtOn, bigQuery: true);
@@ -2969,7 +3130,8 @@ internal sealed class IndexStore : IDisposable
                     Interlocked.Increment(ref skipped);
                     continue;
                 }
-                var unit = IndexUnit.Of(item.Read!, item.Kind, lease!.Table, lease.Facts);
+                var sanitizedFacts = SanitizeFactsForSave(lease!.Facts, lease.Table);
+                var unit = IndexUnit.Of(item.Read!, item.Kind, lease.Table, sanitizedFacts);
                 var plan = IndexUnitCodec.Prepare(unit, item.Extra.Length);
                 if (plan.Summary.NamesBytes > NamesBound) { alone.Add(item); continue; }
                 bool tookTurn;
@@ -3101,6 +3263,8 @@ internal sealed class IndexStore : IDisposable
                                         mark = entry.Slot.LastMark;
                                     }
                                     var stored = entry.FlushedBytes + entry.Header!.Length;
+                                    var entryApplied = Math.Max(entry.Slot.Applied, Math.Max(entry.Number, entry.Work.Read is { } rr ? CopyApplied(rr) : 0L));
+                                    var entryDroppedAt = entry.Slot.Row ? entry.Slot.DroppedAt : 0L;
                                     using var command = writer.Command(entry.InsertOnly ? IndexDbSql.InsertFirst : IndexDbSql.Swap);
                                     var p = command.Parameters;
                                     p.AddWithValue("@id", entry.Work.UnitId);
@@ -3112,9 +3276,9 @@ internal sealed class IndexStore : IDisposable
                                     p.AddWithValue("@namesBytes", Math.Max(0, Math.Min(entry.Summary!.NamesBytes, NamesBound)));
                                     p.AddWithValue("@now", now);
                                     p.AddWithValue("@listing", Math.Max(entry.Slot.Listing, entry.Number));
-                                    p.AddWithValue("@applied", Math.Max(entry.Slot.Applied, entry.Number));
+                                    p.AddWithValue("@applied", entryApplied);
                                     p.AddWithValue("@mark", mark);
-                                    p.AddWithValue("@droppedAt", 0L);
+                                    p.AddWithValue("@droppedAt", entryDroppedAt);
                                     if (!entry.InsertOnly) p.AddWithValue("@expected", entry.Expected is { } e ? e : DBNull.Value);
                                     var rows = command.ExecuteNonQuery();
                                     if (rows == 1)
@@ -3140,6 +3304,7 @@ internal sealed class IndexStore : IDisposable
                     }
 
                     var committed = 0;
+                    List<IndexCommitNotice>? batchCommits = null;
                     lock (gate)
                     {
                         swapping = false;
@@ -3152,6 +3317,7 @@ internal sealed class IndexStore : IDisposable
                             {
                                 swaps++;
                                 if (open?.Epoch != at.Epoch) continue;
+                                var hadRow = entry.Slot.Row;
                                 if (entry.Slot.HasBlocks && entry.Expected is { } old) { Defer(new Pending(entry.Work.UnitId, old, entry.Slot.StoredBytes)); needDrainOrphans = true; }
                                 if (entry.Slot.Generation is null) files++;
                                 bytes += stored - (entry.Slot.Generation is null ? 0 : entry.Slot.StoredBytes);
@@ -3164,18 +3330,38 @@ internal sealed class IndexStore : IDisposable
                                 entry.Slot.NamesTooLarge = false;
                                 flagged.Remove(entry.Work.Name);
                                 entry.Slot.Listing = Math.Max(entry.Slot.Listing, entry.Number);
-                                entry.Slot.Applied = Math.Max(entry.Slot.Applied, entry.Number);
+                                entry.Slot.Applied = Math.Max(entry.Slot.Applied, Math.Max(entry.Number, entry.Work.Read is { } rr ? CopyApplied(rr) : 0L));
                                 entry.Slot.Version++;
-                                entry.Slot.DroppedAt = 0;
+                                if (!hadRow) entry.Slot.DroppedAt = 0;
                                 entry.Slot.SavedByReoffer = false;
                                 entry.Slot.PushedOutAfterReoffer = false;
                                 if (entry.Work.Read is { } read)
                                 {
+                                    var coordKey = CoordKeyOf(entry.Work.Scope, entry.Work.Kind, read.Database, read.Dataset);
+                                    if (!unitCoords.TryGetValue(coordKey, out var coord))
+                                        unitCoords[coordKey] = coord = new UnitCoord(coordKey);
+                                    lock (coord.Lock)
+                                    {
+                                        coord.Version = entry.Slot.Version;
+                                        coord.Listing = entry.Slot.Listing;
+                                        coord.Applied = entry.Slot.Applied;
+                                        coord.DroppedAt = entry.Slot.DroppedAt;
+                                        coord.LastMark = entry.Slot.LastMark;
+                                        coord.HasDiskCopy = true;
+                                    }
                                     read.Version = entry.Slot.Version;
                                     SetCopyKeyGen(read, keyGen);
                                     read.MarkStored(entry.Generation);
                                     read.LastBytes = stored;
                                     if (read.IsPass1) read.VersionCell.Pass1Saved = true;
+                                    if (entry.Work.Scope is { } bScope)
+                                    {
+                                        var commit = new IndexCommitNotice(
+                                            bScope, entry.Work.Kind, read.Database, read.Dataset,
+                                            entry.Generation, entry.Slot.Version, entry.Slot.Listing, entry.Slot.Applied,
+                                            Refused: false, read);
+                                        (batchCommits ??= []).Add(commit);
+                                    }
                                 }
                                 uses.Remove(entry.Work.Name);
                                 committed++;
@@ -3192,6 +3378,8 @@ internal sealed class IndexStore : IDisposable
                             }
                         }
                     }
+                    if (batchCommits is not null)
+                        foreach (var c in batchCommits) UnitCommitted?.Invoke(c);
                     if (committed > 0)
                     {
                         UpdateSpace(at, db, pageCount, freelistCount, measureFile: true);
@@ -3259,16 +3447,21 @@ internal sealed class IndexStore : IDisposable
     {
         var oldGen = slot.Generation;
         var listing = Math.Max(slot.Listing, number);
-        var applied = Math.Max(slot.Applied, number);
+        var applied = Math.Max(slot.Applied, Math.Max(number, work.Read is { } rr ? CopyApplied(rr) : 0L));
         var (wrote, effectiveTooLarge) = HintRow(at, db, work.Name, work.UnitId, work.ScopeId, slot, lastBytes, tooLarge, namesTooLarge, listing, applied, slot.LastMark, insertOnly, work, number);
         var cause = namesTooLarge ? IndexLeftOutCause.NamesBound : effectiveTooLarge ? IndexLeftOutCause.DiskLimit : IndexLeftOutCause.DiskSpace;
         if (wrote)
         {
+            var writeDropped = work.Kind == IndexUnitKind.Dataset && work.Read is { } dr
+                ? ClearDroppedAtOnPass(work.Scope, work.Kind, dr.Database, dr.Dataset, dr, persistIfOpen: true)
+                : slot.DroppedAt;
+            IndexCommitNotice? commitNotice = null;
             lock (gate)
                 if (open?.Epoch == at.Epoch)
                 {
                     slot.Listing = listing;
                     slot.Applied = applied;
+                    slot.DroppedAt = writeDropped;
                     slot.LastBytes = lastBytes;
                     if (effectiveTooLarge) slot.TooLarge = true;
                     if (namesTooLarge) slot.NamesTooLarge = true;
@@ -3280,17 +3473,32 @@ internal sealed class IndexStore : IDisposable
                         read.Version = slot.Version;
                         SetCopyKeyGen(read, keyGen);
                         if (lastBytes > 0) read.LastBytes = lastBytes;
+                        if (work.Scope is { } coordScope && unitCoords.TryGetValue(CoordKeyOf(coordScope, work.Kind, read.Database, read.Dataset), out var coord))
+                        {
+                            lock (coord.Lock)
+                            {
+                                coord.Version = slot.Version;
+                                coord.Listing = Math.Max(coord.Listing, slot.Listing);
+                                coord.Applied = Math.Max(coord.Applied, slot.Applied);
+                                coord.DroppedAt = slot.DroppedAt;
+                            }
+                        }
+                        if (work.Scope is { } commitScope && UnitCommitted is not null)
+                            commitNotice = new IndexCommitNotice(commitScope, work.Kind, read.Database, read.Dataset, -1, slot.Version, slot.Listing, slot.Applied, Refused: true, read);
                     }
                 }
             // Its disk copy is gone: what it holds stays hot, all evictable, and an evicted part says why (Tiers, Refused for disk space).
             work.Read?.MarkDiskGone(cause);
             if (oldGen is { } og && work.Scope is { } sc && work.Read is { } r)
                 EnqueueNotice(new IndexDiskGoneNotice(sc, work.Kind, r.Database, r.Dataset, og, cause));
+            if (commitNotice is { } cn) EnqueueNotice(cn);
             RefusedOrPushed?.Invoke();
+            work.Outcome?.TrySetResult(ApplySaveOutcome.RefusedDisk);
         }
-        else if (!work.Announced && !work.Reoffer && work.Read is { } lost)
+        else
         {
-            MarkSaveLost(lost);
+            if (!work.Announced && !work.Reoffer && work.Read is { } lost) MarkSaveLost(lost);
+            work.Outcome?.TrySetResult(ApplySaveOutcome.VersionMoved);
         }
         Interlocked.Increment(ref refused);
     }
@@ -3517,13 +3725,11 @@ internal sealed class IndexStore : IDisposable
         Interlocked.Increment(ref changes);
     }
 
-    /// <summary>Marks every dataset of a project in a scope (each row's header says which project it is), or, for the whole-store
-    /// mark, every row of the store.</summary>
-    private void DropProject(Open at, IndexDb db, DropProjectWork work, CancellationToken token)
+    /// <summary>Marks every row of the store (whole-store mark after <c>laterOverflow</c>).</summary>
+    private void MarkStore(Open at, IndexDb db, MarkStoreWork work, CancellationToken token)
     {
-        var scopeId = work.Whole ? null : IndexStoreNames.ScopeId(at.Keys!.Names, work.Scope);
         List<SavedUnit> units;
-        try { units = Rows(at, db, scopeId, token); }
+        try { units = Rows(at, db, null, token); }
         catch (Exception error) when (!Abandoned(error))
         {
             Interlocked.Increment(ref failed);
@@ -3533,7 +3739,7 @@ internal sealed class IndexStore : IDisposable
         foreach (var unit in units)
         {
             token.ThrowIfCancellationRequested();
-            if (work.Whole || unit.Kind == IndexUnitKind.Dataset && unit.Database == work.Project) MarkUnit(at, db, unit.Name, unit.Identity, unit.ScopeId, work.Mark);
+            MarkUnit(at, db, unit.Name, unit.Identity, unit.ScopeId, work.Mark);
         }
     }
 
@@ -4040,7 +4246,7 @@ internal sealed class IndexStore : IDisposable
             if (Db.State is IndexDbHostState.Waiting or IndexDbHostState.HeldElsewhere)
                 throw new RequestException("NOT_READY", HeldElsewhereMessage);
             (count, total) = (files, bytes);
-            ended = EndEpochLocked();
+            ended = EndEpochLocked(IndexEpochCause.Clear);
             later.Clear();
             laterOverflow = false;
             open = at = open with { Epoch = epochs };
@@ -4678,10 +4884,8 @@ internal sealed class IndexStore : IDisposable
             if (pending.ContainsKey(unit.Name) || currentName == unit.Name || queuedBatchNames.ContainsKey(unit.Name)
                 || (currentBatchNames is not null && currentBatchNames.Contains(unit.Name)) || since < staleFloor) return false;
             if (controls.Any(work => work is MarkWork mark && mark.Name == unit.Name)) return false;
-            var project = StaleKey(scope, unit.Database, null);
-            if (dropping == project || controls.Any(work => work is DropProjectWork drop && (drop.Whole || StaleKey(drop.Scope, drop.Project, null) == project))) return false;
-            return !(staleMarks.TryGetValue(StaleKey(scope, unit.Database, dataset), out var mark) && mark > since
-                || staleMarks.TryGetValue(project, out var whole) && whole > since);
+            if (runningStoreMark is not null || controls.Any(work => work is MarkStoreWork)) return false;
+            return !(staleMarks.TryGetValue(StaleKey(scope, unit.Database, dataset), out var mark) && mark > since);
         }
     }
 
@@ -4721,7 +4925,7 @@ internal sealed class IndexStore : IDisposable
     private void HandOver()
     {
         List<Work> urgent;
-        List<DropProjectWork> drops;
+        List<MarkStoreWork> storeMarks;
         List<(byte[] UnitId, long Ticks)> pendingUses;
         Open? at;
         var db = Db.Db;
@@ -4733,11 +4937,11 @@ internal sealed class IndexStore : IDisposable
             // A mark queued again after a failed write goes too, as does an urgent delete/mark/damage already dequeued by the writer.
             urgent.AddRange(controls.OfType<MarkWork>());
             if (runningUrgent is { } inFlightUrgent) urgent.Add(inFlightUrgent);
-            drops = [.. controls.OfType<DropProjectWork>()];
-            if (runningDrop is { } running) drops.Add(running);
-            if (drops.Count > 0 || controls.Any(work => work is MarkWork))
+            storeMarks = [.. controls.OfType<MarkStoreWork>()];
+            if (runningStoreMark is { } running) storeMarks.Add(running);
+            if (storeMarks.Count > 0 || controls.Any(work => work is MarkWork))
             {
-                var rest = controls.Where(work => work is not (DropProjectWork or MarkWork)).ToList();
+                var rest = controls.Where(work => work is not (MarkStoreWork or MarkWork)).ToList();
                 controls.Clear();
                 foreach (var work in rest) controls.Enqueue(work);
             }
@@ -4746,18 +4950,16 @@ internal sealed class IndexStore : IDisposable
             uses.Clear();
             useQueued = false;
         }
-        if (db is not null && at is { Saves: true } && drops.Count > 0)
+        if (db is not null && at is { Saves: true } && storeMarks.Count > 0)
         {
-            // Reads still run until the store's closing flag is set below: each dataset of the project gets its own mark item.
+            // Reads still run until the store's closing flag is set below: each unit in the store gets its own mark item.
             using var limit = new CancellationTokenSource(ShutdownMarksLimit);
             try
             {
-                foreach (var drop in drops.Where(drop => drop.Epoch == at.Epoch))
+                foreach (var drop in storeMarks.Where(drop => drop.Epoch == at.Epoch))
                 {
-                    var scopeId = drop.Whole ? null : IndexStoreNames.ScopeId(at.Keys!.Names, drop.Scope);
-                    foreach (var unit in Rows(at, db, scopeId, limit.Token))
-                        if (drop.Whole || unit.Kind == IndexUnitKind.Dataset && unit.Database == drop.Project)
-                            urgent.Add(new MarkWork(at.Epoch, unit.Name, unit.Identity, unit.ScopeId, drop.Mark));
+                    foreach (var unit in Rows(at, db, null, limit.Token))
+                        urgent.Add(new MarkWork(at.Epoch, unit.Name, unit.Identity, unit.ScopeId, drop.Mark));
                 }
             }
             // Whatever stops the reading (the limit, a closing store, a damaged file), the marks found so far are handed over.
@@ -4937,6 +5139,14 @@ internal sealed class IndexStoreSink(IndexStore store, IndexStoreScope scope)
     public void Hold(DatabaseIndex read)
     {
         if (KindOf(read) is { } kind) store.Hold(scope, kind, read.Database, read.Dataset);
+    }
+
+    public void RegisterCopy(DatabaseIndex read)
+    {
+        if (KindOf(read) is not { } kind) return;
+        store.RegisterCopy(scope, kind, read);
+        if (!store.Saves && read.ClearsDroppedAt && read.BuiltByNumber > 0)
+            store.ClearDroppedAtOnPass(scope, kind, read.Database, read.Dataset, read);
     }
 
     public void Hold(IndexUnitKind kind, DatabaseIndex read)

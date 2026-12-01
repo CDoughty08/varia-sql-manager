@@ -238,6 +238,7 @@ internal sealed partial class ObjectSearchService
         {
             if (!state.BigQuery) return;
             state.Stale[(project, dataset)] = ++state.StaleMarks;
+            state.Relist.Remove((project, dataset));
             MarkedNowLocked(state, project, dataset);
             ClearHydrateNegativeCacheLocked(state, project, dataset);
             // What was saved of the dataset is stale from here: its file goes until a build has read it again.
@@ -245,17 +246,18 @@ internal sealed partial class ObjectSearchService
         }
     }
 
-    /// <summary>Records DDL on a dataset (or, with none, on any dataset of a project) against what is saved for the principal
-    /// that ran it: the file goes, and no connection of the principal saves a read of it begun before now, whether or not the
-    /// connection that ran the DDL indexes the project (its marks, above, cover only what it indexes).</summary>
+    /// <summary>Records DDL on a dataset against what is saved for the principal that ran it: its row becomes a hint row, and no
+    /// connection of the principal saves a read of it begun before now. Whole-project marks (D13, <paramref name="dataset"/> null)
+    /// keep stored rows and cold parts and refuse nothing.</summary>
     public void MarkSavedStale(string? principal, string project, string? dataset)
     {
-        if (!BqNames.IsProject(project) || dataset is not null && !BqNames.IsDataset(dataset) || IndexStoreScope.BigQuery(principal) is not { } scope) return;
+        if (!BqNames.IsProject(project) || dataset is null || !BqNames.IsDataset(dataset) || IndexStoreScope.BigQuery(principal) is not { } scope) return;
         Store.MarkStale(scope, project, dataset);
     }
 
     /// <summary>Records that DDL may have changed any dataset of a project, which ones unknown (a script whose statements could not
-    /// all be read): the next stale-only build lists the project again and reads each of its datasets whole.</summary>
+    /// all be read): under D13, keeps stored rows and cold parts, refuses nothing, and marks the project so the next stale-only
+    /// build lists its datasets again and gives each a re-list mark (<see cref="State.Relist"/>).</summary>
     public void MarkProjectStale(string connectionId, string project)
     {
         if (!BqNames.IsProject(project) || !states.TryGetValue(connectionId, out var state)) return;
@@ -265,9 +267,21 @@ internal sealed partial class ObjectSearchService
             state.StaleProjects[project] = ++state.StaleMarks;
             MarkedNowLocked(state, project, null);
             ClearHydrateNegativeCacheLocked(state, project);
-            if (state.Index.Sink is { } sink)
-                foreach (var read in state.Index.Databases)
-                    if (read.Database == project && read.Dataset is { } dataset) sink.Stale(project, dataset);
+        }
+    }
+
+    /// <summary>Marks a dataset for re-listing (D13's set): used by Spread, hydrated re-created tables, and 3-try fallbacks.</summary>
+    private void MarkRelist(State state, string project, string dataset)
+    {
+        if (!BqNames.IsProject(project) || !BqNames.IsDataset(dataset)) return;
+        lock (state.Gate)
+        {
+            if (!state.BigQuery || state.Closed) return;
+            if (!state.Stale.ContainsKey((project, dataset)))
+            {
+                state.Relist[(project, dataset)] = ++state.StaleMarks;
+                MarkedNowLocked(state, project, dataset);
+            }
         }
     }
 
@@ -300,6 +314,7 @@ internal sealed partial class ObjectSearchService
                 || state.Index.Databases.Any(read => read.Dataset is not null && read.Database == project))
             {
                 state.Stale[(project, dataset)] = ++state.StaleMarks;
+                state.Relist.Remove((project, dataset));
                 MarkedNowLocked(state, project, dataset);
                 state.Index.Sink?.Stale(project, dataset);
             }
@@ -333,6 +348,7 @@ internal sealed partial class ObjectSearchService
     internal BigQueryLookup LookupBigQuery(string connectionId, string billing, IndexReservation? reservation = null)
     {
         if (!states.TryGetValue(connectionId, out var state)) return new(billing, [], [], null, [], false, false, budget, Changed, ledger: ledger, reservation: reservation);
+        var overlay = SnapshotPendingOverlay(state);
         lock (state.Gate)
         {
             if (!state.BigQuery) return new(billing, [], [], null, [], false, false, budget, Changed, ledger: ledger, reservation: reservation);
@@ -353,7 +369,7 @@ internal sealed partial class ObjectSearchService
                 new Dictionary<(string Project, string Dataset), ObjectIndexSkip>(state.DatasetSkips), BigQueryNamesFloor,
                 starredProjects: [.. state.StarredProjects], recentProjects: recent, phase: state.FullBuild ? state.Phase : null,
                 externalHydratedProjects: [.. externalOnly], hydratedOnlyDatasets: [.. state.HydratedOnlyDatasets],
-                ledger: ledger, reservation: reservation, onUsed: state.Index.Sink is { } sink ? sink.Used : null);
+                ledger: ledger, reservation: reservation, onUsed: state.Index.Sink is { } sink ? sink.Used : null, pendingOverlay: overlay);
         }
     }
 
@@ -376,6 +392,13 @@ internal sealed partial class ObjectSearchService
     {
         if (!states.TryGetValue(connectionId, out var state)) return [];
         lock (state.Gate) return [.. state.StaleProjects.Keys];
+    }
+
+    /// <summary>The datasets marked for re-listing (D13) on a connection (the checks read it).</summary>
+    internal IReadOnlyCollection<(string Project, string Dataset)> RelistOf(string connectionId)
+    {
+        if (!states.TryGetValue(connectionId, out var state)) return [];
+        lock (state.Gate) return [.. state.Relist.Keys];
     }
 
     /// <summary>Whether a BigQuery index request is a refresh the user asked for (Ctrl+Shift+R's scoped read, Object Explorer's
@@ -438,6 +461,7 @@ internal sealed partial class ObjectSearchService
         var stop = source2.Token;
         var finishedBuild = false;
         HashSet<(string Project, string Dataset)> stale;
+        HashSet<(string Project, string Dataset)> relist;
         // A stale-only build's due datasets (a search found them older than BigQueryCheckAfter): listed again, reusing what is unchanged.
         List<string> due;
         Dictionary<string, long> wholeProjects;
@@ -446,9 +470,10 @@ internal sealed partial class ObjectSearchService
         List<string> priorPartialProjects;
         // A stale-only build's skips are its targets' (an earlier skip of a dataset or whole project it reads again goes); a scoped one's are the scope's.
         bool InScope(ObjectIndexSkip skip) => scope is not null ? skip.Project == scope.Project && (scope.Dataset is null || skip.Database == scope.Dataset || skip.Database == "")
-            : !staleOnly || skip.Project is { } skipProject && (stale.Contains((skipProject, skip.Database)) || wholeProjects.ContainsKey(skipProject));
+            : !staleOnly || skip.Project is { } skipProject && (stale.Contains((skipProject, skip.Database)) || relist.Contains((skipProject, skip.Database)) || wholeProjects.ContainsKey(skipProject));
         // The mark each dataset had when this build began reading it: only that mark is cleared, so DDL that lands mid-read stays marked.
         var seen = new ConcurrentDictionary<(string, string), long>();
+        var seenRelist = new ConcurrentDictionary<(string, string), long>();
         // The store's stale count as each dataset's read began: DDL from another connection of the principal counts too.
         var storeSeen = new ConcurrentDictionary<(string, string), long>();
         bool Current() => ReferenceEquals(state.Build, source2);
@@ -457,6 +482,7 @@ internal sealed partial class ObjectSearchService
         lock (state.Gate)
         {
             stale = [.. state.Stale.Keys];
+            relist = [.. state.Relist.Keys];
             due = staleOnly ? [.. state.Due.Keys] : [];
             wholeProjects = new Dictionary<string, long>(state.StaleProjects, StringComparer.Ordinal);
             priorNamesOnly = state.NamesOnly is { Count: > 0 } prior ? [.. prior] : [];
@@ -521,6 +547,7 @@ internal sealed partial class ObjectSearchService
                 storeSeen[target] = state.Index.Sink?.StaleSeq ?? long.MaxValue;
                 // Tried now: a marked read that fails is asked again once the threshold has passed since (DueOnUseLocked).
                 state.Tried[target.Item1 + "\u0001" + target.Item2] = UtcNow().Ticks;
+                seenRelist[target] = state.Relist.GetValueOrDefault(target);
                 return (seen[target] = state.Stale.GetValueOrDefault(target)) != 0;
             }
         }
@@ -529,16 +556,26 @@ internal sealed partial class ObjectSearchService
             lock (state.Gate)
                 if (state.Stale.TryGetValue(target, out var mark) && mark == seen.GetValueOrDefault(target)) state.Stale.Remove(target);
         }
+        void ClearRelist((string, string) target)
+        {
+            lock (state.Gate)
+                if (state.Relist.TryGetValue(target, out var mark) && mark <= seenRelist.GetValueOrDefault(target)) state.Relist.Remove(target);
+        }
         void PruneProjectStale(string project, HashSet<string> keptDatasets, long beforeListing)
         {
             lock (state.Gate)
             {
                 if (!Current()) return;
-                // Only prune stale marks that existed before the dataset listing began; DDL arriving mid-build stays marked.
+                // Only prune stale/relist marks that existed before the dataset listing began; DDL arriving mid-build stays marked.
                 foreach (var gone in state.Stale.Where(pair => pair.Key.Project == project && !keptDatasets.Contains(pair.Key.Dataset) && pair.Value <= beforeListing).Select(pair => pair.Key).ToList())
                 {
                     state.Stale.Remove(gone);
                     stale.Remove(gone);
+                }
+                foreach (var gone in state.Relist.Where(pair => pair.Key.Project == project && !keptDatasets.Contains(pair.Key.Dataset) && pair.Value <= beforeListing).Select(pair => pair.Key).ToList())
+                {
+                    state.Relist.Remove(gone);
+                    relist.Remove(gone);
                 }
             }
         }
@@ -553,6 +590,11 @@ internal sealed partial class ObjectSearchService
                 {
                     state.Stale.Remove(gone);
                     stale.Remove(gone);
+                }
+                foreach (var gone in state.Relist.Keys.Where(key => !allowed.Contains(key.Project)).ToList())
+                {
+                    state.Relist.Remove(gone);
+                    relist.Remove(gone);
                 }
                 foreach (var gone in state.StaleProjects.Keys.Where(project => !allowed.Contains(project)).ToList())
                     state.StaleProjects.Remove(gone);
@@ -646,8 +688,8 @@ internal sealed partial class ObjectSearchService
         Dictionary<string, List<SavedUnit>>? savedUnits = null;
         try
         {
-            // A project marked whole: each dataset its listing names takes the project's mark (so a failed read keeps it marked and
-            // a full build reads it whole too), and the project's own mark is spent once a listing is read.
+            // D13: a project marked whole gives each dataset its listing names a re-list mark in Relist (not Stale, which forces a
+            // whole read, and not Due), cleared once that dataset's own listing has finished; the project's own mark is spent now.
             void Spread(string project, BigQueryDatasetList list)
             {
                 if (!wholeProjects.TryGetValue(project, out var mark)) return;
@@ -656,13 +698,14 @@ internal sealed partial class ObjectSearchService
                     if (!Current()) return;
                     foreach (var name in list.Datasets)
                     {
-                        if (!state.Stale.TryGetValue((project, name), out var had) || had < mark) state.Stale[(project, name)] = mark;
+                        if (!state.Stale.ContainsKey((project, name)) && (!state.Relist.TryGetValue((project, name), out var had) || had < mark))
+                            state.Relist[(project, name)] = mark;
                         // Marked now, so no longer only due by age: one dataset is counted once.
                         MarkedNowLocked(state, project, name);
                     }
                     if (state.StaleProjects.TryGetValue(project, out var current) && current == mark) state.StaleProjects.Remove(project);
                 }
-                foreach (var name in list.Datasets) stale.Add((project, name));
+                foreach (var name in list.Datasets) relist.Add((project, name));
             }
             using var slots = new SemaphoreSlim(BigQueryIndexLimits.Details);
             var admission = new BigQueryDetailAdmission(DetailAdmissionPermits);
@@ -678,77 +721,107 @@ internal sealed partial class ObjectSearchService
                     : await coordinator.EnterNormalAsync(existingForCredit?.Bytes ?? 0, loop);
                 using var readStop = CancellationTokenSource.CreateLinkedTokenSource(loop, lease.OutgrownToken);
                 var readToken = readStop.Token;
+                var key = project + "\u0001" + dataset;
+                var currentHeld = state.Index.Get(key);
+                var wholeFallback = false;
+                if (currentHeld is not null && !currentHeld.FullyHot)
+                {
+                    var hot = await EnsureAllPartsHotForRebuildAsync(args.ConnectionId, state, key, needListing: false, readToken);
+                    if (hot.Ready && hot.Unit is not null) currentHeld = hot.Unit;
+                    else
+                    {
+                        currentHeld = null;
+                        wholeFallback = true;
+                    }
+                }
+                if (currentHeld is not null) EnsureNotPartialForRebuild(currentHeld, "DetailAsync");
                 // The read pass 1 held is of this same listing: each object keeps what that read holds of it, whole or carried,
-                // until its own read below replaces it. One whose read fails so keeps the columns it had (still marked carried,
-                // so the next build reads it again) instead of giving them back and needing room above the floor to return.
-                var reused = BigQueryEntries.Known(state.Index.Get(project + "\u0001" + dataset), definitions, carry: true);
+                // until its own read below replaces it. One whose read fails so keeps the columns it had (still marked carried
+                // and Unconfirmed, so the next build reads it again) instead of giving them back and needing room above the floor.
+                var reused = currentHeld is not null ? BigQueryEntries.Known(currentHeld, definitions, carry: true) : [];
                 var entries = value.Listed.Select(item => reused.TryGetValue(BigQueryEntries.Key(item), out var had) ? item with { Detail = had.Detail } : item).ToArray();
                 reused.Clear();
                 ObjectIndexSkip? failed = null;
                 var failures = 0;
                 var calls = new List<int>();
-                // Only what pass 1 counted: an object whose reused details pass 1 could not keep stays as it was held.
-                foreach (var at in value.Read)
+                var readList = wholeFallback
+                    ? Enumerable.Range(0, entries.Length).Where(at => BigQueryEntries.HasDetails(entries[at])).ToArray()
+                    : value.Read;
+                long passBuiltBy = 0;
+                long bulkFetch = 0;
+                // Only what pass 1 counted (or every detailed object on whole-read fallback).
+                foreach (var at in readList)
                 {
                     if (rows is not null && BigQueryBulk.Detail(rows, entries[at], definitions) is { } read)
                     {
-                        entries[at] = entries[at] with { Detail = read };
+                        if (bulkFetch == 0) bulkFetch = Store.NextFetchNumber();
+                        if (passBuiltBy == 0) passBuiltBy = bulkFetch;
+                        entries[at] = entries[at] with { Detail = read with { DetailFetch = bulkFetch, Unconfirmed = false, PutBack = false }, Unconfirmed = false, PutBack = false };
                         Report(tickDone(), wanted, "details", false);
                     }
                     else calls.Add(at);
                 }
-                // A fixed set of workers per dataset takes the objects in turn, so a dataset of 100,000 tables parks at most
-                // Details tasks, not one per object; datasets are admitted by how many objects they read, so the details read but
-                // not yet held (outside the budget) stay bounded however many datasets pass 2 runs at once.
+                // A fixed set of workers per dataset takes the objects in batches of up to 64 (taking one detailFetch number before
+                // each batch), so a dataset of 100,000 tables parks at most Details tasks and fetch numbers advance cheaply.
                 try
                 {
+                    const int FetchBatchSize = 64;
                     using var admitted = calls.Count > 0 ? await admission.EnterAsync(calls.Count, readToken) : null;
-                    var taken = -1;
-                    var workers = Enumerable.Range(0, Math.Min(BigQueryIndexLimits.Details, calls.Count)).Select(_ => Task.Run(async () =>
+                    for (var batchStart = 0; batchStart < calls.Count; batchStart += FetchBatchSize)
                     {
-                        for (var next = Interlocked.Increment(ref taken); next < calls.Count; next = Interlocked.Increment(ref taken))
+                        var batchEnd = Math.Min(batchStart + FetchBatchSize, calls.Count);
+                        var batchFetch = Store.NextFetchNumber();
+                        if (passBuiltBy == 0) passBuiltBy = batchFetch;
+                        var taken = batchStart - 1;
+                        var workers = Enumerable.Range(0, Math.Min(BigQueryIndexLimits.Details, batchEnd - batchStart)).Select(_ => Task.Run(async () =>
                         {
-                            var index = calls[next];
-                            var item = entries[index];
-                            await slots.WaitAsync(readToken);
-                            try
+                            for (var next = Interlocked.Increment(ref taken); next < batchEnd; next = Interlocked.Increment(ref taken))
                             {
-                                var detail = item.Kind == "bqRoutine"
-                                    ? BigQueryEntries.FromRoutine(await source.RoutineAsync(args.ConnectionId, project, dataset, item.Name, readToken))
-                                    : BigQueryEntries.FromTable(await source.TableAsync(args.ConnectionId, project, dataset, item.Name, readToken));
-                                entries[index] = item with { Detail = detail };
-                            }
-                            catch (Exception error) when (!readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
-                            {
-                                // An object dropped since the listing keeps its name alone; any other failure is counted for the dataset's skip.
-                                var skip = SkipOf(error, project, dataset, item.Kind == "bqRoutine" ? "bigquery.routines.get" : "bigquery.tables.get");
-                                if (skip.Code == "NOT_FOUND") entries[index] = item with { Detail = null };
-                                else
+                                var index = calls[next];
+                                var item = entries[index];
+                                await slots.WaitAsync(readToken);
+                                try
                                 {
-                                    // What was carried from an earlier generation of the object is not kept as if it were this one's.
-                                    if (item.Detail is { Stale: true }) entries[index] = item with { Detail = null };
-                                    Interlocked.Increment(ref failures);
-                                    Interlocked.CompareExchange(ref failed, skip, null);
+                                    var detail = item.Kind == "bqRoutine"
+                                        ? BigQueryEntries.FromRoutine(await source.RoutineAsync(args.ConnectionId, project, dataset, item.Name, readToken))
+                                        : BigQueryEntries.FromTable(await source.TableAsync(args.ConnectionId, project, dataset, item.Name, readToken));
+                                    entries[index] = item with { Detail = detail with { DetailFetch = batchFetch, Unconfirmed = false, PutBack = false }, Unconfirmed = false, PutBack = false };
+                                }
+                                catch (Exception error) when (!readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
+                                {
+                                    // An object dropped since the listing keeps its name alone; any other failure marks Unconfirmed.
+                                    var skip = SkipOf(error, project, dataset, item.Kind == "bqRoutine" ? "bigquery.routines.get" : "bigquery.tables.get");
+                                    if (skip.Code == "NOT_FOUND") entries[index] = item with { Detail = null };
+                                    else
+                                    {
+                                        // What was carried from an earlier generation of the object is not kept as if it were this one's.
+                                        if (item.Detail is { Stale: true }) entries[index] = item with { Detail = null, Unconfirmed = true };
+                                        else if (item.Detail is { } carriedDetail) entries[index] = item with { Detail = carriedDetail with { Unconfirmed = true }, Unconfirmed = true };
+                                        else entries[index] = item with { Detail = null, Unconfirmed = true };
+                                        Interlocked.Increment(ref failures);
+                                        Interlocked.CompareExchange(ref failed, skip, null);
+                                    }
+                                }
+                                catch (Exception error) when (readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
+                                {
+                                    throw new OperationCanceledException(readToken);
+                                }
+                                finally
+                                {
+                                    slots.Release();
+                                    Report(tickDone(), wanted, "details", false);
                                 }
                             }
-                            catch (Exception error) when (readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
-                            {
-                                throw new OperationCanceledException(readToken);
-                            }
-                            finally
-                            {
-                                slots.Release();
-                                Report(tickDone(), wanted, "details", false);
-                            }
-                        }
-                    }, readToken)).ToArray();
-                    await Task.WhenAll(workers);
+                        }, readToken)).ToArray();
+                        await Task.WhenAll(workers);
+                    }
                 }
                 catch (OperationCanceledException) when (lease.Outgrown && !loop.IsCancellationRequested) { throw new BuildOutgrownException(); }
+                if (passBuiltBy == 0) passBuiltBy = Store.NextFetchNumber();
                 loop.ThrowIfCancellationRequested();
-                var forceSave = userRefresh || value.ForceSave || stale.Contains(target) || wholeProjects.ContainsKey(project) || seen.GetValueOrDefault(target) != 0;
+                var forceSave = userRefresh || value.ForceSave || stale.Contains(target) || seen.GetValueOrDefault(target) != 0;
                 var held = Hold(state, source2, project, dataset, entries, definitions, Discovered(project), loop, new(value.Cut, 0, Volatile.Read(ref failures), seen.GetValueOrDefault(target),
-                    storeSeen.GetValueOrDefault(target, long.MaxValue), BigQueryEntries.ListingDigest(value.Listed, value.Cut), ForceSave: forceSave), details: value.Read, lease: lease, willPass2: false);
+                    storeSeen.GetValueOrDefault(target, long.MaxValue), BigQueryEntries.ListingDigest(value.Listed, value.Cut), ForceSave: forceSave, BuiltBy: passBuiltBy), details: readList, lease: lease, willPass2: false);
                 if (held is not null)
                 {
                     Skip(held);
@@ -783,6 +856,11 @@ internal sealed partial class ObjectSearchService
                     {
                         state.Stale.Remove(gone);
                         stale.Remove(gone);
+                    }
+                    foreach (var gone in state.Relist.Where(pair => pair.Key.Project == project && pair.Value <= before).Select(pair => pair.Key).ToList())
+                    {
+                        state.Relist.Remove(gone);
+                        relist.Remove(gone);
                     }
                     if (state.StaleProjects.TryGetValue(project, out var projectMark) && projectMark <= before)
                         state.StaleProjects.Remove(project);
@@ -824,6 +902,8 @@ internal sealed partial class ObjectSearchService
                                 state.DatasetSkips.Remove((project, dataset));
                                 if (state.Stale.TryGetValue((project, dataset), out var mark) && mark <= beforeObjects)
                                     state.Stale.Remove((project, dataset));
+                                if (state.Relist.TryGetValue((project, dataset), out var relistMark) && relistMark <= beforeObjects)
+                                    state.Relist.Remove((project, dataset));
                                 PruneEmptyProjectLocked(project, beforeObjects);
                             }
                         }
@@ -847,25 +927,17 @@ internal sealed partial class ObjectSearchService
                     throw new OperationCanceledException(loop);
                 }
                 var earlier = state.Index.Get(key);
+                var sinkScope = state.Index.Sink?.Scope;
                 // DDL from another connection of the principal marks only the store: a held read it postdates is read whole.
                 var ddlMarked = marked || stale.Contains(target)
-                    || earlier is not null && state.Index.Sink?.Scope is { } sinkScope && Store.MarkedSince(sinkScope, earlier);
+                    || earlier is not null && sinkScope is not null && Store.MarkedSince(sinkScope, earlier);
                 var force = (scope is not null && !missingOnly) || ddlMarked;
-                var carried = BigQueryEntries.Known(earlier, definitions, carry: true);
                 var listed = BigQueryEntries.FromListing(listing);
-                // What pass 2 reads: every object with details that this build may not reuse: one the earlier read did not read
-                // whole, one created again or changed since, and all of them when the read is forced.
-                static bool Same((long Created, long? Modified, BigQueryDetail Detail) had, BigQueryEntry item) =>
-                    had.Created == item.Created && (item.Modified is null || item.Modified == had.Modified);
-                bool Reused(BigQueryEntry item) => !force && carried.TryGetValue(BigQueryEntries.Key(item), out var had) && !had.Detail.Carried && Same(had, item);
-                var again = listed.Select(item => BigQueryEntries.HasDetails(item) && !Reused(item)).ToArray();
                 var digest = BigQueryEntries.ListingDigest(listed, listing.Cut);
-                // The listing is the one the held read (loaded from its file, or read before) was made from, and it has nothing
-                // left to read: it stays as it is, and its file is only marked used rather than written again.
-                if (!force && !again.Any(read => read) && Unchanged(state, source2, project, dataset, earlier, digest, definitions))
+                // Pass 1 decides "unchanged" from hot Names facts or its stub BEFORE calling Known or loading any cold part.
+                if (!force && Unchanged(state, source2, project, dataset, earlier, digest, definitions, out var roomGatedSkip))
                 {
                     if (earlier is not null) state.Index.Sink?.Used(earlier);
-                    carried.Clear();
                     loop.ThrowIfCancellationRequested();
                     NamesHeld?.Invoke(project, dataset);
                     lock (state.Gate)
@@ -874,14 +946,34 @@ internal sealed partial class ObjectSearchService
                             state.Indexed++;
                             CheckedLocked(state, key);
                         }
-                    ObjectIndexSkip? cutSkip = null;
+                    ObjectIndexSkip? datasetSkip = null;
+                    if (roomGatedSkip && earlier is not null)
+                    {
+                        if (earlier.ChildrenLeftOut)
+                        {
+                            var cloSkip = new ObjectIndexSkip(dataset, ChildrenLeftOut, "The dataset's columns were left out: " + BigQueryPart + ", and the rest does not hold them.", Project: project);
+                            Skip(cloSkip);
+                            datasetSkip = cloSkip;
+                            onChildrenLeftOut?.Invoke(project);
+                            onIncomplete?.Invoke(project);
+                        }
+                        else if (BigQuerySync.From(earlier.Sync.Span) is { LeftOut: not 0 } prevSync)
+                        {
+                            var dloSkip = DetailsLeftOut(project, dataset, prevSync.LeftOut);
+                            Skip(dloSkip);
+                            datasetSkip = dloSkip;
+                            onIncomplete?.Invoke(project);
+                        }
+                    }
                     if (listing.Cut)
                     {
-                        cutSkip = new ObjectIndexSkip(dataset, "TOO_LARGE", "The dataset has more objects than the index lists; it keeps the first ones.", Project: project);
+                        var cutSkip = new ObjectIndexSkip(dataset, "TOO_LARGE", "The dataset has more objects than the index lists; it keeps the first ones.", Project: project);
                         Skip(cutSkip);
+                        datasetSkip ??= cutSkip;
                         onIncomplete?.Invoke(project);
                     }
-                    SetDatasetSkip(project, dataset, cutSkip);
+                    SetDatasetSkip(project, dataset, datasetSkip);
+                    ClearRelist(target);
                     if (!listing.Cut) Clear(target);
                     onDone?.Invoke(target);
                     onAttempted?.Invoke(target);
@@ -889,6 +981,33 @@ internal sealed partial class ObjectSearchService
                     Report(unchangedDone, Math.Max(unchangedDone, total()), "names", false);
                     return;
                 }
+                // Changed (or forced): load cold parts before calling Known so no rebuild ever runs on a partial unit;
+                // if parts cannot all be made hot (room/gone), fall back to a whole read without calling Known.
+                var effectiveDroppedAt = earlier is not null ? Store.GetEffectiveDroppedAt(sinkScope, IndexUnitKind.Dataset, earlier) : 0;
+                var canCarry = earlier is not null && !earlier.ChildrenLeftOut && !earlier.HydratedOnly && (!force || earlier.FullyHot);
+                if (canCarry && !earlier!.FullyHot)
+                {
+                    var hot = await EnsureAllPartsHotForRebuildAsync(args.ConnectionId, state, key, needListing: false, readToken);
+                    if (hot.Ready && hot.Unit is not null) earlier = hot.Unit;
+                    else canCarry = false;
+                }
+                Dictionary<(string Kind, string Name), (long Created, long? Modified, BigQueryDetail Detail)> carried;
+                if (canCarry)
+                {
+                    EnsureNotPartialForRebuild(earlier, "ReadPass1Async");
+                    carried = BigQueryEntries.Known(earlier, definitions, carry: true);
+                }
+                else
+                {
+                    carried = [];
+                }
+                // What pass 2 reads: every object with details that this build may not reuse: one the earlier read did not read
+                // whole, one created again or changed since, one marked Unconfirmed/PutBack, any when droppedAt > 0, and all when forced.
+                static bool Same((long Created, long? Modified, BigQueryDetail Detail) had, BigQueryEntry item) =>
+                    had.Created == item.Created && (item.Modified is null || item.Modified == had.Modified);
+                bool Reused(BigQueryEntry item) => !force && effectiveDroppedAt == 0 && carried.TryGetValue(BigQueryEntries.Key(item), out var had)
+                    && !had.Detail.Carried && !had.Detail.Unconfirmed && !had.Detail.PutBack && Same(had, item);
+                var again = listed.Select(item => BigQueryEntries.HasDetails(item) && !Reused(item)).ToArray();
                 // Pass 1 still holds what the earlier read had of those objects, by name, until pass 2 has read them again: a
                 // dataset whose columns fitted keeps their memory between the passes, rather than give it back and ask for it
                 // again above BigQuery's floor, where it would be refused once anything else has taken memory since. They are
@@ -903,9 +1022,10 @@ internal sealed partial class ObjectSearchService
                 loop.ThrowIfCancellationRequested();
                 var pendingCount = again.Count(read => read);
                 // A flagged dataset is written again only by an explicit refresh (Ctrl+Shift+R, Object Explorer's Refresh) or a DDL mark's read.
-                var forceSave = userRefresh || ddlMarked || wholeProjects.ContainsKey(project);
+                var forceSave = userRefresh || ddlMarked;
+                var pass1BuiltBy = pendingCount == 0 ? Store.NextFetchNumber() : 0;
                 var held = Hold(state, source2, project, dataset, entries, definitions, Discovered(project), loop, new(listing.Cut, pendingCount, 0, seen.GetValueOrDefault(target),
-                    storeSeen.GetValueOrDefault(target, long.MaxValue), digest, ForceSave: forceSave), lease: lease, willPass2: pendingCount > 0);
+                    storeSeen.GetValueOrDefault(target, long.MaxValue), digest, ForceSave: forceSave, BuiltBy: pass1BuiltBy), lease: lease, willPass2: pendingCount > 0);
                 NamesHeld?.Invoke(project, dataset);
                 if (held is { Code: not ChildrenLeftOut })
                 {
@@ -941,6 +1061,7 @@ internal sealed partial class ObjectSearchService
                     SetDatasetSkip(project, dataset, datasetSkip);
                     // A read that fit only without columns reads no details: they would not fit either, and its reused ones are gone.
                     int[] read = held is null ? [.. Enumerable.Range(0, entries.Count).Where(at => again[at])] : [];
+                    ClearRelist(target);
                     if (read.Length > 0) pending[target] = (listed, read, listing.Cut, forceSave);
                     else if (!listing.Cut) Clear(target);
                     onDone?.Invoke(target);
@@ -982,10 +1103,18 @@ internal sealed partial class ObjectSearchService
                     {
                         lock (state.Gate)
                         {
-                            if (Current() && state.Stale.TryGetValue((project, onlyDataset), out var mark) && mark <= beforeListing)
+                            if (Current())
                             {
-                                state.Stale.Remove((project, onlyDataset));
-                                stale.Remove((project, onlyDataset));
+                                if (state.Stale.TryGetValue((project, onlyDataset), out var mark) && mark <= beforeListing)
+                                {
+                                    state.Stale.Remove((project, onlyDataset));
+                                    stale.Remove((project, onlyDataset));
+                                }
+                                if (state.Relist.TryGetValue((project, onlyDataset), out var relistMark) && relistMark <= beforeListing)
+                                {
+                                    state.Relist.Remove((project, onlyDataset));
+                                    relist.Remove((project, onlyDataset));
+                                }
                             }
                         }
                     }
@@ -1040,8 +1169,11 @@ internal sealed partial class ObjectSearchService
                     }
                     targets.AddRange(stale.Where(item => allowedStale.Contains(item.Project))
                         .OrderBy(item => item.Project, StringComparer.Ordinal).ThenBy(item => item.Dataset, StringComparer.Ordinal));
-                    // Due by age: listed again like any dataset a build reads, so only what was created or changed since costs a get.
                     var listedTargets = targets.ToHashSet();
+                    foreach (var item in relist.Where(item => allowedStale.Contains(item.Project))
+                        .OrderBy(item => item.Project, StringComparer.Ordinal).ThenBy(item => item.Dataset, StringComparer.Ordinal))
+                        if (listedTargets.Add(item)) targets.Add(item);
+                    // Due by age: listed again like any dataset a build reads, so only what was created or changed since costs a get.
                     foreach (var key in due.Order(StringComparer.Ordinal))
                     {
                         var cut = key.IndexOf('\u0001', StringComparison.Ordinal);
@@ -1739,6 +1871,11 @@ internal sealed partial class ObjectSearchService
                                 state.Stale.Remove(gone);
                                 stale.Remove(gone);
                             }
+                            foreach (var gone in state.Relist.Keys.Where(key => !tracked.Contains(key.Project)).ToList())
+                            {
+                                state.Relist.Remove(gone);
+                                relist.Remove(gone);
+                            }
                             foreach (var gone in state.StaleProjects.Keys.Where(project => !tracked.Contains(project)).ToList())
                                 state.StaleProjects.Remove(gone);
                             foreach (var gone in state.ProjectListingSkips.Keys.Where(project => !tracked.Contains(project)).ToList())
@@ -1939,12 +2076,13 @@ internal sealed partial class ObjectSearchService
             && !state.PartialProjects.Contains(project);
         if (scope.Dataset is { } dataset)
         {
-            if (state.Stale.ContainsKey((project, dataset)) || state.DatasetSkips.ContainsKey((project, dataset))) return false;
+            if (state.Stale.ContainsKey((project, dataset)) || state.Relist.ContainsKey((project, dataset)) || state.DatasetSkips.ContainsKey((project, dataset))) return false;
             return state.Index.Get(project + "\u0001" + dataset) is not null || projectClean;
         }
         return projectClean
             && !state.DatasetSkips.Keys.Any(key => key.Project == project)
-            && !state.Stale.Keys.Any(key => key.Project == project);
+            && !state.Stale.Keys.Any(key => key.Project == project)
+            && !state.Relist.Keys.Any(key => key.Project == project);
     }
 
     /// <summary>Builds and holds a dataset's read. A read past BigQuery's part of the budget (its names floor, and its details floor,
@@ -1971,6 +2109,8 @@ internal sealed partial class ObjectSearchService
     private ObjectIndexSkip? Hold(State state, CancellationTokenSource owner, string project, string dataset, IReadOnlyList<BigQueryEntry> entries, bool definitions, bool discovered,
         CancellationToken token, BigQuerySaved saved, IReadOnlyList<int>? details, DatabaseIndex? old, IndexBuildLease? lease = null, bool willPass2 = false)
     {
+        // Pre-read merge of held copy & pending details + ChangeStamp capture for race guard (docs/index-tiering-plan.md, Hold).
+        entries = MergePendingIntoHoldEntries(state, project, dataset, entries, old, out var mergeStamp);
         var holdsDetails = old is { Detailed: true };
         var namesFloor = BigQueryNamesFloor;
         var detailsFloor = BigQueryDetailsFloor(discovered, holdsDetails);
@@ -1994,16 +2134,35 @@ internal sealed partial class ObjectSearchService
             // carried from an object created or changed since are, only when what pass 2 read has the same shape (and is
             // then what is kept). Which object a read runs out of room at says little, since the replaced read's share is
             // spent in listing order: an object that grew takes what a later one needs. So objects go back by what changed.
+            EnsureNotPartialForRebuild(old, "Hold");
             var own = BigQueryEntries.Known(old, definitions, carry: true);
             BigQueryDetail? Carried(BigQueryEntry entry) => own.TryGetValue(BigQueryEntries.Key(entry), out var had) ? had.Detail : null;
             BigQueryDetail? Had(BigQueryEntry entry) => Carried(entry) is not { } carried ? null : !carried.Stale ? carried
                 : entry.Detail is { } fresh && BigQueryReader.SameShape(fresh, carried) ? fresh : null;
             var attempt = entries.ToArray();
+            var inDetails = new bool[attempt.Length];
+            foreach (var d in details) if ((uint)d < (uint)inDetails.Length) inDetails[d] = true;
             var back = new bool[attempt.Length];
             var changed = false;
             void Back(int at)
             {
-                attempt[at] = entries[at] with { Detail = Had(entries[at]) };
+                if (!inDetails[at])
+                {
+                    back[at] = true;
+                    return;
+                }
+                var had = Had(entries[at]);
+                if (ReferenceEquals(had, entries[at].Detail))
+                {
+                    back[at] = true;
+                    return;
+                }
+                attempt[at] = entries[at] with
+                {
+                    Detail = had is not null ? had with { Unconfirmed = true, PutBack = true } : null,
+                    Unconfirmed = true,
+                    PutBack = true
+                };
                 back[at] = changed = true;
             }
             bool Fits()
@@ -2073,13 +2232,20 @@ internal sealed partial class ObjectSearchService
                 {
                     if (!state.Closed && ReferenceEquals(state.Build, owner))
                     {
-                        built.SaveWhenHeld = !(state.Stale.TryGetValue((project, dataset), out var mark) && mark != saved.Seen) && !state.StaleProjects.ContainsKey(project);
+                        built.SaveWhenHeld = !(state.Stale.TryGetValue((project, dataset), out var mark) && mark != saved.Seen);
                         built.ForceSave = saved.ForceSave;
                         built.StaleSeen = saved.StoreSeen;
                         // Pass 2 on pass 1 (or pass 1 on a loaded copy): saved over it at the same number when nothing moved between.
                         if (old is not null) built.BuiltOn = old.VersionCell;
                         // A read that fit only without columns has no details left to read: they would not fit either.
                         built.Sync = new BigQuerySync(saved.Cut, childrenLeftOut ? 0 : saved.Pending, saved.Failed, detailsLeftOut, saved.Listing).ToBytes();
+                        built.BuiltByNumber = saved.BuiltBy > 0 ? saved.BuiltBy : (old?.BuiltByNumber ?? 0);
+                        built.AppliedNumber = Math.Max(built.AppliedNumber, MaxDetailFetch(built.Facts));
+                        built.ClearsDroppedAt = !saved.Cut && (details is not null || (!willPass2 && !childrenLeftOut && entries.All(e => !BigQueryEntries.HasDetails(e))));
+                        Store.SetCopyBuiltBy(built, built.BuiltByNumber);
+                        Store.RaiseCopyApplied(built, built.AppliedNumber);
+                        built.RefreshStub();
+                        built.FreshWholeRead = details is not null && !childrenLeftOut && detailsLeftOut == 0 && saved.Failed == 0 && !saved.Cut && built.LeftOut == 0 && built.Stub.AllWhole;
                         // D14 & D4: Keep pass-1 datasets in pendingPass2 when pass 2 is scheduled in the same build and the store saves,
                         // EXCEPT a read-alone pass-1 dataset whose charge exceeds the write-queue cap (flushed alone while its slot is held).
                         var hasPendingPass2 = willPass2 && !childrenLeftOut && built.SaveWhenHeld && Store.Saves && state.Index.Sink?.Scope is not null;
@@ -2124,6 +2290,8 @@ internal sealed partial class ObjectSearchService
             if (pendingFlushes is not null) DispatchPendingPass2Flushes(pendingFlushes);
             if (!putAsPendingPass2)
                 RemovePendingPass2(state, built.Key, savedByPass2: details is not null && built.SaveWhenHeld && Store.Saves);
+            if (old is not null && old.ChangeStamp != mergeStamp)
+                RequeueMovedDetailsAfterHold(state, project, dataset, old, built);
             return childrenLeftOut
                 ? new(dataset, ChildrenLeftOut, "The dataset's columns were left out: " + BigQueryPart + ", and the rest does not hold them.", Project: project)
                 : detailsLeftOut != 0 ? DetailsLeftOut(project, dataset, detailsLeftOut)
@@ -2137,7 +2305,7 @@ internal sealed partial class ObjectSearchService
 
     /// <summary>What <see cref="Hold"/> is told for the dataset's file: whether the listing was cut, how many objects pass 2 has
     /// yet to read, how many it could not, the dataset's stale mark as this read of it began, and the listing's digest.</summary>
-    private readonly record struct BigQuerySaved(bool Cut, int Pending, int Failed, long Seen, long StoreSeen = long.MaxValue, string? Listing = null, bool ForceSave = false);
+    private readonly record struct BigQuerySaved(bool Cut, int Pending, int Failed, long Seen, long StoreSeen = long.MaxValue, string? Listing = null, bool ForceSave = false, long BuiltBy = 0);
 
     /// <summary>How many times pass 2 sends the object a dataset's read ran out of room at back to what was held and reads again,
     /// before every object goes back: each is a read of the whole dataset.</summary>
@@ -2299,10 +2467,11 @@ internal sealed partial class ObjectSearchService
             try
             {
                 BigQueryEntry freshEntry;
+                var detailFetch = Store.NextFetchNumber();
                 if (isRoutine)
                 {
                     var routine = await source.RoutineAsync(connectionId, project, dataset, name, sharedToken);
-                    var detail = BigQueryEntries.FromRoutine(routine);
+                    var detail = BigQueryEntries.FromRoutine(routine) with { DetailFetch = detailFetch, Unconfirmed = false, PutBack = false };
                     freshEntry = new("bqRoutine", "bqRoutines", detail.Subtype ?? BigQueryEntries.RoutineSubtype(routine.RoutineType),
                         name, routine.CreationTime ?? 0, routine.LastModifiedTime, Detail: detail);
                 }
@@ -2310,7 +2479,7 @@ internal sealed partial class ObjectSearchService
                 {
                     var table = await source.TableAsync(connectionId, project, dataset, name, sharedToken);
                     var kind = BigQueryEntries.TableKind(table.Type) ?? ("bqTable", "bqTables", null);
-                    var detail = BigQueryEntries.FromTable(table);
+                    var detail = BigQueryEntries.FromTable(table) with { DetailFetch = detailFetch, Unconfirmed = false, PutBack = false };
                     var created = table.CreationTime ?? 0;
                     freshEntry = new(kind.Kind, kind.Folder, detail.Subtype ?? kind.Subtype, name, created, detail.Modified, Detail: detail);
                 }
@@ -2392,6 +2561,51 @@ internal sealed partial class ObjectSearchService
         var key = project + "\u0001" + dataset;
         var namesFloor = BigQueryNamesFloor;
         var isFreshRoutine = freshEntry.Kind == "bqRoutine";
+
+        // Determine whether this dataset is in the index (held non-hydrated-only copy, stub-only, pendingPass2, cut, or stored on disk).
+        // Datasets IN the index go through the pending details overlay and off-request-path Apply job (never HydratedOnlyDatasets);
+        // external/unindexed datasets keep the direct HydratedOnlyDatasets path in memory.
+        DatabaseIndex? probe;
+        bool definitionsProbe;
+        IndexStoreScope? scopeProbe;
+        lock (state.Gate)
+        {
+            if (state.Closed)
+                return new(project, dataset, freshEntry.Name, "error", "NOT_CONNECTED");
+            probe = state.Index.Get(key);
+            definitionsProbe = state.Definitions;
+            scopeProbe = state.Index.Sink?.Scope;
+        }
+        var inIndex = (probe is not null && !probe.HydratedOnly)
+            || (probe is null && tracked && Store.Saves && scopeProbe is not null && Store.Find(scopeProbe, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background) is not null);
+        if (inIndex)
+        {
+            if (probe is not null && !probe.StubOnly && !probe.ChildrenLeftOut && probe.Facts is not null && freshEntry.Detail is { } fDetail
+                && Store.GetEffectiveDroppedAt(scopeProbe, IndexUnitKind.Dataset, probe) == 0)
+            {
+                var foundAt = FindTopLevelEntry(probe.Table, freshEntry.Name, isFreshRoutine);
+                if (foundAt >= 0 && probe.Facts.Of(foundAt) is { } fact)
+                {
+                    var digest = BigQueryEntries.DetailsDigest(fDetail, definitionsProbe, Limits.DefinitionChars);
+                    if (BigQueryEntries.DigestUnchanged(probe, fact, digest, definitionsProbe)
+                        && (freshEntry.Created == 0 || fact.Created == 0 || freshEntry.Created == fact.Created))
+                        return new(project, dataset, freshEntry.Name, "cached");
+                }
+            }
+            EnqueuePendingDetail(state, project, dataset, freshEntry, isHydrate: true, hydrateConnectionId: state.Connection);
+            lock (state.Gate)
+            {
+                if (!state.Closed)
+                {
+                    state.BigQuery = true;
+                    if (tracked) RecordQueriedProjectsLocked(state, [project]);
+                    state.HydrateNegativeCache.Remove((project, dataset, freshEntry.Name, isFreshRoutine));
+                }
+            }
+            Changed();
+            return new(project, dataset, freshEntry.Name, "hydrated");
+        }
+
         const int maxRetries = 3;
         for (var attempt = 0; attempt < maxRetries; attempt++)
         {

@@ -280,7 +280,15 @@ internal sealed partial class ObjectSearchService
 
             // Now load the saved unit's Names/Children/Definitions.
             var load = Store.Load(unit, state.Index, Limits, pool, children: children, token: selective.Token);
-            if (load.Value is not { } unitLoaded) return Count(ref reloadRefused, database, "refused:" + load.Problem);
+            if (load.Value is not { } unitLoaded)
+            {
+                if (load.Problem == IndexFileProblem.Budget)
+                {
+                    Interlocked.Increment(ref rebuildWholeFallbacks);
+                    RebuildFallbackForChecks?.Invoke(database, "room");
+                }
+                return Count(ref reloadRefused, database, "refused:" + load.Problem);
+            }
             loaded = unitLoaded;
             // Rewritten since it was found: its sync state is not the one compared.
             if (load.Header is not { } header || !IndexStoreNames.TryReadSync(header.Sync, out _, out _, out var ownSync) || !ownSync.AsSpan().SequenceEqual(unit.Sync))
@@ -293,6 +301,7 @@ internal sealed partial class ObjectSearchService
                 DropLoaded();
                 return Count(ref reloadWhole, database, "whole");
             }
+            EnsureNotPartialForRebuild(loaded, "ReloadAsync");
             plan = await WidenAsync(connection, database, render, perDatabase, plan, listing, loaded.Table, rows, selective.Token);
             if (!plan.Worth(rows.Count))
             {

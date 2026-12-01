@@ -105,9 +105,9 @@ internal sealed partial class ObjectSearchService
             if (BigQuerySync.From(unit.Sync) is null) { Interlocked.Increment(ref savedRefused); continue; }
             bool Standing()
             {
-                // Under state.Gate.
+                // Under state.Gate. Whole-project marks (D13) refuse nothing and keep stored rows.
                 return ReferenceEquals(state.Build, owner) && state.Index.Get(key) is null && !state.Stale.ContainsKey((project, dataset))
-                    && !state.StaleProjects.ContainsKey(project) && Store.Settled(unit, scope, since);
+                    && Store.Settled(unit, scope, since);
             }
             lock (state.Gate)
             {
@@ -147,6 +147,11 @@ internal sealed partial class ObjectSearchService
             read.Sync = unit.Sync;
             // As a read begun now: DDL any connection of the principal marks after this has its listing read the dataset whole.
             read.StaleSeen = since;
+            read.BuiltByNumber = unit.Listing;
+            read.AppliedNumber = Math.Max(unit.Applied, MaxDetailFetch(read.Facts));
+            Store.SetCopyBuiltBy(read, read.BuiltByNumber);
+            Store.RaiseCopyApplied(read, read.AppliedNumber);
+            read.RefreshStub();
             var held = false;
             lock (state.Gate)
             {
@@ -175,22 +180,53 @@ internal sealed partial class ObjectSearchService
     }
 
     /// <summary>
-    /// Whether a dataset's listing leaves its held read as it is: not forced (DDL, a refresh), no object's details to read
-    /// again, the earlier read whole (its columns held, nothing pending, failed or left out, definitions as this build keeps them) and made from a listing with the same
-    /// digest. Then nothing is read or held anew and the dataset's file is only marked used, so an unchanged dataset is never
-    /// saved again; a file that is gone (deleted by DDL from another connection, or never written) is saved by the usual read.
+    /// Whether a dataset's listing leaves its held read as it is, decided from hot Names facts or its <see cref="IndexStub"/>
+    /// without calling <see cref="BigQueryEntries.Known"/> or loading any cold part (docs/index-tiering-plan.md, Work that needs
+    /// a cold part): not forced (DDL, a refresh), matching definitions setting, no dropped details (<c>droppedAt == 0</c>),
+    /// matching listing digest, and either <see cref="IndexStub.AllWhole"/> or <see cref="IndexStub.RoomGatedWhole"/> whose
+    /// recorded need still exceeds free retry room.
     /// </summary>
-    private bool Unchanged(State state, CancellationTokenSource owner, string project, string dataset, DatabaseIndex? earlier, string digest, bool definitions)
+    private bool Unchanged(State state, CancellationTokenSource owner, string project, string dataset, DatabaseIndex? earlier, string digest, bool definitions, out bool roomGatedSkip)
     {
-        // A read with definitions stays one only for a build that keeps them (one without them reads its objects bare).
-        if (earlier is not { ChildrenLeftOut: false, FailedPart: false } || earlier.DefinitionsLeftOut == definitions || BigQuerySync.From(earlier.Sync.Span) is not { Whole: true } sync || sync.Listing != digest
-            || state.Index.Sink?.Scope is not { } scope) return false;
+        roomGatedSkip = false;
+        if (earlier is null || earlier.FailedPart || earlier.HydratedOnly || earlier.DefinitionsLeftOut == definitions) return false;
+        var scope = state.Index.Sink?.Scope;
+        if (Store.GetEffectiveDroppedAt(scope, IndexUnitKind.Dataset, earlier) > 0) return false;
+        if (BigQuerySync.From(earlier.Sync.Span) is not { } sync || sync.Listing != digest || sync.Pending != 0 || sync.Failed != 0) return false;
+
+        var stub = earlier.Stub;
+        if (stub.AllWhole && sync.LeftOut == 0 && !earlier.ChildrenLeftOut)
+        {
+            // Whole and unchanged.
+        }
+        else if (stub.RoomGatedWhole)
+        {
+            var needed = Math.Max(earlier.NeededBytes, stub.NeededBytes);
+            if (needed <= 0 || (needed <= Limits.MemoryBytes / 2 && FreeRetryRoomBytes() > needed))
+                return false;
+            roomGatedSkip = true;
+        }
+        else
+        {
+            return false;
+        }
+
         var key = project + "\u0001" + dataset;
-        SavedUnit? unit;
-        lock (state.Gate) unit = state.Saved.TryGetValue(key, out var saved) && saved.Read.TryGetTarget(out var loaded) && ReferenceEquals(loaded, earlier) ? saved.Unit : null;
-        // A read this session made: its file, if it is the one that read wrote.
-        unit ??= Store.Find(scope, IndexUnitKind.Dataset, project, dataset) is { } found && BigQuerySync.From(found.Sync) == sync ? found : null;
-        if (unit is null || !Store.MarkUsed(unit)) return false;
+        SavedUnit? unit = null;
+        if (Store.Saves && scope is not null)
+        {
+            lock (state.Gate) unit = state.Saved.TryGetValue(key, out var saved) && saved.Read.TryGetTarget(out var loaded) && ReferenceEquals(loaded, earlier) ? saved.Unit : null;
+            // A read this session made: its file, if it is the one that read wrote.
+            unit ??= Store.Find(scope, IndexUnitKind.Dataset, project, dataset) is { } found && BigQuerySync.From(found.Sync) == sync ? found : null;
+            if (unit is null)
+            {
+                if (!roomGatedSkip) return false;
+            }
+            else if (!Store.MarkUsed(unit))
+            {
+                return false;
+            }
+        }
         lock (state.Gate)
         {
             if (!ReferenceEquals(state.Build, owner) || !ReferenceEquals(state.Index.Get(key), earlier)) return false;
@@ -200,7 +236,7 @@ internal sealed partial class ObjectSearchService
                 SavedAtLocked(state);
             }
         }
-        Interlocked.Increment(ref savedUnchanged);
+        if (unit is not null) Interlocked.Increment(ref savedUnchanged);
         ledger.Touch(earlier, IndexLedgerTier.Names);
         return true;
     }

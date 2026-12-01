@@ -420,6 +420,18 @@ internal static class EditorLookup
                 var entry = hit.Entry;
                 var facts = lookup.FactsOf(entry);
                 var ds = lookup.Dataset(hit.Project, hit.Dataset);
+                var overlay = lookup.OverlayFor(hit.Project, hit.Dataset, entry.Name, entry, facts);
+                if (overlay is not null)
+                {
+                    var d = overlay.Detail;
+                    return new LanguageLookupItem(entry.Name, overlay.Kind, overlay.Subtype ?? entry.Subtype, Detail: d.Signature,
+                        Description: details ? d.Description : null, Shards: lookup.ShardsOf(entry),
+                        Tier: hit.Tier, NamesOnly: hit.NamesOnly ? true : null,
+                        Partial: d.ColumnsCut ? true : null,
+                        Rows: SafeCount(d.Rows), Bytes: SafeCount(d.Bytes),
+                        Partitioning: d.Partitioning, Clustering: d.Clustering,
+                        Recent: hit.Recent ? true : null, Project: hit.Project, Dataset: hit.Dataset);
+                }
                 return new LanguageLookupItem(entry.Name, entry.Kind, entry.Subtype, Detail: facts?.Signature,
                     Description: details ? lookup.DescriptionOf(entry) : null, Shards: lookup.ShardsOf(entry),
                     Tier: hit.Tier, NamesOnly: hit.NamesOnly ? true : null,
@@ -461,25 +473,50 @@ internal static class EditorLookup
                 var details = request.Details == true;
                 var dataset = lookup.LeaseDataset(lookup.Dataset(path[0], path[1]), details ? IndexLedgerTier.Names | IndexLedgerTier.Children : IndexLedgerTier.Names);
                 var resolved = dataset.State == LookupState.Absent && lookup.Project(path[0]) is null ? [.. path] : new List<string> { dataset.Project, dataset.Dataset };
-                IEnumerable<LookupObject> objects;
-                if (exact) objects = lookup.Object(dataset, prefix) is { } one ? [one] : [];
-                else objects = lookup.Objects(dataset).Where(entry => Keeps(entry.Name)).OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).ThenBy(entry => entry.Name, StringComparer.Ordinal);
-                var (items, truncated) = Take(objects.Select(entry =>
+                var objectList = exact
+                    ? (lookup.Object(dataset, prefix) is { } one ? [one] : new List<LookupObject>())
+                    : lookup.Objects(dataset).Where(entry => Keeps(entry.Name)).OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).ThenBy(entry => entry.Name, StringComparer.Ordinal).ToList();
+                var seenNames = new HashSet<string>(objectList.Select(e => e.Name), StringComparer.Ordinal);
+                var mapped = objectList.Select(entry =>
                 {
                     var facts = lookup.FactsOf(entry);
+                    var overlay = lookup.OverlayFor(dataset.Project, dataset.Dataset, entry.Name, entry, facts);
+                    if (overlay is not null)
+                    {
+                        var d = overlay.Detail;
+                        return new LanguageLookupItem(entry.Name, overlay.Kind, overlay.Subtype ?? entry.Subtype, Detail: d.Signature,
+                            Description: details ? d.Description : null, Shards: lookup.ShardsOf(entry),
+                            Partial: d.ColumnsCut ? true : null,
+                            Rows: SafeCount(d.Rows), Bytes: SafeCount(d.Bytes),
+                            Partitioning: d.Partitioning, Clustering: d.Clustering);
+                    }
                     return new LanguageLookupItem(entry.Name, entry.Kind, entry.Subtype, Detail: facts?.Signature,
                         Description: details ? lookup.DescriptionOf(entry) : null, Shards: lookup.ShardsOf(entry),
                         Partial: !IsDetailed(lookup, dataset, entry, facts) || facts?.ColumnsCut == true ? true : null,
                         Rows: SafeCount(facts?.Rows), Bytes: SafeCount(facts?.Bytes),
                         Partitioning: facts?.Partitioning, Clustering: facts?.Clustering);
-                }), ref left, ref bytesLeft, AnswerOverheadBytes(resolved, dataset.Skip?.Code));
+                });
+                var unlisted = lookup.UnlistedOverlayObjects(dataset.Project, dataset.Dataset, seenNames)
+                    .Where(item => Keeps(item.Name))
+                    .Select(item =>
+                    {
+                        var d = item.Detail;
+                        return new LanguageLookupItem(item.Name, item.Kind, item.Subtype, Detail: d.Signature,
+                            Description: details ? d.Description : null,
+                            Partial: d.ColumnsCut ? true : null,
+                            Rows: SafeCount(d.Rows), Bytes: SafeCount(d.Bytes),
+                            Partitioning: d.Partitioning, Clustering: d.Clustering);
+                    });
+                var (items, truncated) = Take(mapped.Concat(unlisted), ref left, ref bytesLeft, AnswerOverheadBytes(resolved, dataset.Skip?.Code));
                 return new(State(dataset.State), resolved, items, truncated, Skip: dataset.Skip?.Code);
             }
             default:
             {
                 var dataset = lookup.LeaseDataset(lookup.Dataset(path[0], path[1]), IndexLedgerTier.Names | IndexLedgerTier.Children);
                 var owner = lookup.Object(dataset, path[2]);
-                if (owner is not { } entry)
+                var heldFacts = owner is { } heldEntry ? lookup.FactsOf(heldEntry) : null;
+                var overlay = lookup.OverlayFor(dataset.Project, dataset.Dataset, owner?.Name ?? path[2], owner, heldFacts);
+                if (owner is null && overlay is null)
                 {
                     var earlyPath = lookup.Project(path[0]) is null ? [.. path] : new List<string> { dataset.Project, dataset.Dataset };
                     bytesLeft = Math.Max(0, bytesLeft - AnswerOverheadBytes(earlyPath, dataset.Skip?.Code));
@@ -487,11 +524,36 @@ internal static class EditorLookup
                     var missingState = lookup.IsHydratedOnly(dataset.Project, dataset.Dataset) ? LookupState.Absent : dataset.State;
                     return new(State(missingState), earlyPath, [], false, Skip: dataset.Skip?.Code);
                 }
-                var facts = lookup.FactsOf(entry);
+                var details = request.Details == true;
+                if (overlay is not null)
+                {
+                    var d = overlay.Detail;
+                    var resolvedName = owner?.Name ?? overlay.Name;
+                    var overlayMod = d.Modified is { } modMs ? DateTimeOffset.FromUnixTimeMilliseconds(modMs).UtcDateTime
+                        : (owner is { } owm ? owm.Table.Modified(owm.At) : null);
+                    var shownOverlay = new LanguageLookupObject(resolvedName, overlay.Kind, overlay.Subtype ?? owner?.Subtype, Detailed: true,
+                        SafeCount(d.Rows), SafeCount(d.Bytes), d.Partitioning, d.Clustering, d.Signature,
+                        owner is { } ow ? lookup.ShardsOf(ow) : null, d.ColumnsCut ? true : null,
+                        overlayMod, d.Description);
+                    var resolvedOverlayPath = new List<string> { dataset.Project, dataset.Dataset, resolvedName };
+                    var overlayOverhead = AnswerOverheadBytes(resolvedOverlayPath, dataset.Skip?.Code);
+                    var availOverlay = Math.Max(0, bytesLeft - reserveForLater - overlayOverhead);
+                    if (ObjectBytes(shownOverlay) > availOverlay)
+                    {
+                        bytesLeft = Math.Max(0, bytesLeft - overlayOverhead);
+                        return new(State(dataset.State), resolvedOverlayPath, [], true, null, dataset.Skip?.Code);
+                    }
+                    var overlayCols = d.Columns.Where(c => Keeps(c.Path))
+                        .Select(c => new LanguageLookupItem(c.Path, "bqColumn", Type: c.Type, Nullable: c.Nullable,
+                            Description: details ? c.Description : null));
+                    var (overlayItems, overlayTruncated) = Take(overlayCols, ref left, ref bytesLeft, overlayOverhead + ObjectBytes(shownOverlay));
+                    return new(State(dataset.State), resolvedOverlayPath, overlayItems, overlayTruncated, shownOverlay, dataset.Skip?.Code);
+                }
+                var entry = owner!.Value;
+                var facts = heldFacts;
                 var detailed = IsDetailed(lookup, dataset, entry, facts);
                 var shown = new LanguageLookupObject(entry.Name, entry.Kind, entry.Subtype, detailed, SafeCount(facts?.Rows), SafeCount(facts?.Bytes), facts?.Partitioning, facts?.Clustering,
                     facts?.Signature, lookup.ShardsOf(entry), facts?.ColumnsCut == true ? true : null, entry.Table.Modified(entry.At), lookup.DescriptionOf(entry));
-                var details = request.Details == true;
                 var columns = lookup.Columns(entry).Where(column => Keeps(column.Name));
                 var resolvedPath = new List<string> { dataset.Project, dataset.Dataset, entry.Name };
                 var baseOverhead = AnswerOverheadBytes(resolvedPath, dataset.Skip?.Code);

@@ -721,10 +721,12 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         if (bigQuery.Owns(args.ConnectionId))
         {
             var billing = ((IBigQueryIndexSource)bigQuery).BillingProject(args.ConnectionId);
+            await search.LoadColdPartsForLookupAsync(args.ConnectionId, args, isBigQuery: true, billing, token);
             using var reservation = await search.ReserveBigQueryLookupAsync(args.ConnectionId, EditorLookup.TouchedBigQueryDatasets(args), token: token);
             return EditorLookup.Answer(search.LookupBigQuery(args.ConnectionId, billing, reservation), args);
         }
         _ = Profile(args.ConnectionId);
+        await search.LoadColdPartsForLookupAsync(args.ConnectionId, args, isBigQuery: false, billing: null, token);
         using var sqlReservation = await search.ReserveSqlLookupAsync(args.ConnectionId, EditorLookup.TouchedSqlDatabases(args), token: token);
         return EditorLookup.Answer(search.Lookup(args.ConnectionId, sqlReservation), args);
     }

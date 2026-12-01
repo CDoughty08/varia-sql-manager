@@ -165,7 +165,9 @@ internal sealed partial class ObjectSearchService
         if (!state.BigQuery) return state.SqlStale.ContainsKey(key);
         var cut = key.IndexOf('\u0001', StringComparison.Ordinal);
         if (cut <= 0) return false;
-        return cut == key.Length - 1 ? state.StaleProjects.ContainsKey(key[..cut]) : state.Stale.ContainsKey((key[..cut], key[(cut + 1)..]));
+        if (cut == key.Length - 1) return state.StaleProjects.ContainsKey(key[..cut]);
+        var pair = (key[..cut], key[(cut + 1)..]);
+        return state.Stale.ContainsKey(pair) || state.Relist.ContainsKey(pair);
     }
 
     /// <summary>Under Gate: a BigQuery DDL mark on a dataset, or (with no dataset) on a project whole, was made or tried now: the
@@ -227,6 +229,9 @@ internal sealed partial class ObjectSearchService
             foreach (var (markedProject, markedDataset) in state.Stale.Keys.Where(key => (project is null || key.Project == project) && (dataset is null || key.Dataset == dataset)
                 && !state.StaleProjects.ContainsKey(key.Project)).ToList())
                 if (Retry(markedProject + "\u0001" + markedDataset)) state.Stale[(markedProject, markedDataset)] = ++state.StaleMarks;
+            foreach (var (relistProject, relistDataset) in state.Relist.Keys.Where(key => (project is null || key.Project == project) && (dataset is null || key.Dataset == dataset)
+                && !state.StaleProjects.ContainsKey(key.Project) && !state.Stale.ContainsKey(key)).ToList())
+                if (Retry(relistProject + "\u0001" + relistDataset)) state.Relist[(relistProject, relistDataset)] = ++state.StaleMarks;
         }
         // The server's own objects (and Agent's, read with them) are a unit too, used by a search of every database.
         IEnumerable<DatabaseIndex> reads = state.Index.Databases;
@@ -241,8 +246,8 @@ internal sealed partial class ObjectSearchService
             var key = isServer ? ServerScope : read.Key;
             // A loaded read no listing has checked yet is the running (or a failed) full build's: the status already says so.
             if (state.BigQuery && state.Saved.ContainsKey(key)) continue;
-            // A BigQuery dataset DDL marked was asked again above, with its mark: it is never due by age as well.
-            if (state.BigQuery && (state.Stale.ContainsKey((read.Database, read.Dataset!)) || state.StaleProjects.ContainsKey(read.Database))) continue;
+            // A BigQuery dataset DDL marked or re-list marked was asked again above, with its mark: it is never due by age as well.
+            if (state.BigQuery && (state.Stale.ContainsKey((read.Database, read.Dataset!)) || state.Relist.ContainsKey((read.Database, read.Dataset!)) || state.StaleProjects.ContainsKey(read.Database))) continue;
             // Flagged units (too_large / names_too_large) are never checked by age; only DDL marks retry them.
             if (state.Index.Sink is { } flaggedSink && flaggedSink.IsFlagged(isServer ? IndexUnitKind.Server : state.BigQuery ? IndexUnitKind.Dataset : IndexUnitKind.Database, read.Database, read.Dataset))
             {
@@ -288,7 +293,7 @@ internal sealed partial class ObjectSearchService
                 var p = needKey[..sep];
                 var d = needKey[(sep + 1)..];
                 if (project is not null && p != project || dataset is not null && d != dataset) continue;
-                if (state.Stale.ContainsKey((p, d)) || state.StaleProjects.ContainsKey(p)) continue;
+                if (state.Stale.ContainsKey((p, d)) || state.Relist.ContainsKey((p, d)) || state.StaleProjects.ContainsKey(p)) continue;
             }
             var unheldFloor = state.BigQuery ? BigQueryNamesFloor : 0;
             if (coordinator.AvailableRoomForRetry(0, unheldFloor) <= needed) continue;
@@ -325,6 +330,8 @@ internal sealed partial class ObjectSearchService
         if (state.BigQuery)
         {
             var datasets = new HashSet<(string, string)>(state.Stale.Keys.Where(key => !state.StaleProjects.ContainsKey(key.Project)));
+            foreach (var key in state.Relist.Keys)
+                if (!state.StaleProjects.ContainsKey(key.Project)) datasets.Add(key);
             foreach (var key in state.Due.Keys)
                 if (key.IndexOf('\u0001', StringComparison.Ordinal) is var cut and > 0 && !state.StaleProjects.ContainsKey(key[..cut])) datasets.Add((key[..cut], key[(cut + 1)..]));
             stale = datasets.Count + state.StaleProjects.Count;
@@ -585,12 +592,24 @@ internal sealed partial class ObjectSearchService
     /// enough room above its cutoff floor to read whole again (matching <see cref="DueOnUseLocked"/> so due marks never loop).</summary>
     internal bool ShouldRecoverUnchanged(DatabaseIndex unit)
     {
+        var needed = Math.Max(unit.NeededBytes, unit.Stub.NeededBytes);
         if (unit.LeftOut > 0)
-            return unit.NeededBytes > 0
-                ? coordinator.AvailableRoomForRetry(unit.Bytes, Limits.NamesReserveBytes) > unit.NeededBytes
-                : budget.Free >= Limits.NamesReserveBytes + unit.Bytes;
-        if (unit.ChildrenLeftOut)
-            return unit.NeededBytes == 0 || coordinator.AvailableRoomForRetry(unit.Bytes, 0) > unit.NeededBytes;
+        {
+            if (needed > 0)
+            {
+                if (needed > Limits.MemoryBytes / 2) return false;
+                var free = EvictionEnabled ? FreeRetryRoomBytes() : coordinator.AvailableRoomForRetry(unit.Bytes, Limits.NamesReserveBytes);
+                return free > needed;
+            }
+            return budget.Free >= Limits.NamesReserveBytes + unit.Bytes;
+        }
+        if (unit.ChildrenLeftOut || unit.Stub.ChildrenLeftOut)
+        {
+            if (needed == 0) return true;
+            if (needed > Limits.MemoryBytes / 2) return false;
+            var free = EvictionEnabled ? FreeRetryRoomBytes() : coordinator.AvailableRoomForRetry(unit.Bytes, 0);
+            return free > needed;
+        }
         return false;
     }
 
@@ -617,7 +636,8 @@ internal sealed partial class ObjectSearchService
         if (compared == "unchanged")
             // Definitions or children left out for memory come back once free room has grown past NeededBytes, matching DueOnUseLocked.
             return ShouldRecoverUnchanged(held) ? "whole" : "kept";
-        if (held.LeftOut > 0 || held.Extra.IsEmpty || SqlListing.View(held.Extra, held.Table.Count) is not { } listing) return "whole";
+        if (held.LeftOut > 0) return "whole";
+        DatabaseIndex? extraPin = null;
         DatabaseReader? reader = null;
         DatabaseIndex? kept = null;
         long listingCharged = 0;
@@ -632,6 +652,26 @@ internal sealed partial class ObjectSearchService
         selective.CancelAfter(SelectiveBudget ?? Limits.DatabaseBudget / 3);
         try
         {
+            // Load ONLY cold Listing first (K22) so Worth is checked before loading cold Names/Children/Definitions.
+            if (held.Extra.IsEmpty && held.DiskCopy == IndexDiskCopy.Saved && Store.Saves)
+            {
+                var listOutcome = await LoadPartAsync(state.Connection, database, IndexLedgerTier.Listing,
+                    IndexDbPool.Background, IndexAdmissionPriority.Background,
+                    reserveTimeout: TimeSpan.FromSeconds(5), token: selective.Token, allowDeletedReload: false);
+                if (listOutcome == PartLoadOutcome.Adopted)
+                {
+                    var adopted = state.Index.GetAndPin(database);
+                    if (adopted is null || SqlSync.From(adopted.Sync.Span) is not { } adoptedSync || !adoptedSync.Unchanged(saved))
+                    {
+                        if (adopted is not null) state.Index.Unpin(adopted);
+                        return "whole";
+                    }
+                    extraPin = adopted;
+                    held = adopted;
+                }
+            }
+            var entryCount = held.Table.Count > 0 ? held.Table.Count : held.Stub.Objects;
+            if (held.Extra.IsEmpty || SqlListing.View(held.Extra, entryCount) is not { } listing) return "whole";
             var rows = await ListingAsync(connection, database, perDatabase, selective.Token, addBytes =>
             {
                 var ok = lease is not null ? lease.TryChargeBudget(addBytes, 0, allowOutgrow: true) : budget.TryTake(addBytes, 0);
@@ -640,7 +680,32 @@ internal sealed partial class ObjectSearchService
                 return true;
             });
             if (rows is null) return "whole";
-            var plan = await WidenAsync(connection, database, render, perDatabase, SqlReloadPlan.Of(listing, rows), listing, held.Table, rows, selective.Token);
+            var basePlan = SqlReloadPlan.Of(listing, rows);
+            if (!basePlan.Worth(rows.Count)) return "whole";
+            // Load every remaining cold part before seeding or widening (no rebuild from a partial unit).
+            if (!held.FullyHot)
+            {
+                var hot = await EnsureAllPartsHotForRebuildAsync(state.Connection, state, database, needListing: true, selective.Token);
+                if (!hot.Ready || hot.Unit is null) return "whole";
+                if (!ReferenceEquals(hot.Unit, held))
+                {
+                    var adopted = state.Index.GetAndPin(database);
+                    if (adopted is null || !adopted.FullyHot || SqlSync.From(adopted.Sync.Span) is not { } adoptedSync || !adoptedSync.Unchanged(saved)
+                        || adopted.Extra.IsEmpty || SqlListing.View(adopted.Extra, adopted.Table.Count) is not { } adoptedListing)
+                    {
+                        if (adopted is not null) state.Index.Unpin(adopted);
+                        return "whole";
+                    }
+                    if (extraPin is not null) state.Index.Unpin(extraPin);
+                    extraPin = adopted;
+                    held = adopted;
+                    listing = adoptedListing;
+                    basePlan = SqlReloadPlan.Of(listing, rows);
+                    if (!basePlan.Worth(rows.Count)) return "whole";
+                }
+            }
+            EnsureNotPartialForRebuild(held, "RecheckAsync");
+            var plan = await WidenAsync(connection, database, render, perDatabase, basePlan, listing, held.Table, rows, selective.Token);
             if (AfterListing is { } listed) await listed(database);
             if (!plan.Worth(rows.Count)) return "whole";
             reader = new DatabaseReader(database, Limits, pool, held, lease) { Number = number, BuiltOnVersion = held.Version };
@@ -697,6 +762,7 @@ internal sealed partial class ObjectSearchService
         finally
         {
             ReleaseListingCharge();
+            if (extraPin is not null) state.Index.Unpin(extraPin);
         }
     }
 }

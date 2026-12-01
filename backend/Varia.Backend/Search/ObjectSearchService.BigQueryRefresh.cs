@@ -53,18 +53,60 @@ internal sealed partial class ObjectSearchService
         public bool Closed;
     }
 
-    /// <summary>A table-like object's details read by bigquery.properties: what the index holds of it is replaced when they differ.</summary>
-    public void TableRead(string connectionId, string project, string dataset, string name, Table table) =>
-        ObjectRead(connectionId, project, dataset, name, BigQueryEntries.TableKind(table.Type)?.Kind, BigQueryEntries.FromTable(table));
-
-    /// <summary>A routine's details read by bigquery.properties.</summary>
-    public void RoutineRead(string connectionId, string project, string dataset, string name, Routine routine) =>
-        ObjectRead(connectionId, project, dataset, name, "bqRoutine", BigQueryEntries.FromRoutine(routine));
-
-    private void ObjectRead(string connectionId, string project, string dataset, string name, string? kind, BigQueryDetail detail)
+    /// <summary>A table-like object's details read by bigquery.properties: queued off the request path for coalesced <c>Apply</c>
+    /// when its digest differs (or <c>droppedAt</c> is set).</summary>
+    public void TableRead(string connectionId, string project, string dataset, string name, Table table, long detailFetch = 0)
     {
-        if (kind is null || !states.TryGetValue(connectionId, out var state)) return;
-        if (Apply(state, project, dataset, new Dictionary<(string, string), BigQueryDetail> { [(kind, name)] = detail })) Interlocked.Increment(ref objectsRefreshed);
+        var kindInfo = BigQueryEntries.TableKind(table.Type);
+        if (kindInfo is null) return;
+        var detail = BigQueryEntries.FromTable(table);
+        var fetch = detailFetch > 0 ? detailFetch : Store.NextFetchNumber();
+        var stamped = detail with { DetailFetch = fetch, Unconfirmed = false, PutBack = false };
+        var entry = new BigQueryEntry(kindInfo.Value.Kind, kindInfo.Value.Folder, stamped.Subtype ?? kindInfo.Value.Subtype, name,
+            table.CreationTime ?? 0, stamped.Modified, Detail: stamped);
+        ObjectRead(connectionId, project, dataset, entry);
+    }
+
+    /// <summary>A routine's details read by bigquery.properties: queued off the request path for coalesced <c>Apply</c>.</summary>
+    public void RoutineRead(string connectionId, string project, string dataset, string name, Routine routine, long detailFetch = 0)
+    {
+        var detail = BigQueryEntries.FromRoutine(routine);
+        var fetch = detailFetch > 0 ? detailFetch : Store.NextFetchNumber();
+        var stamped = detail with { DetailFetch = fetch, Unconfirmed = false, PutBack = false };
+        var entry = new BigQueryEntry("bqRoutine", "bqRoutines", stamped.Subtype ?? BigQueryEntries.RoutineSubtype(routine.RoutineType), name,
+            routine.CreationTime ?? 0, routine.LastModifiedTime, Detail: stamped);
+        ObjectRead(connectionId, project, dataset, entry);
+    }
+
+    private void ObjectRead(string connectionId, string project, string dataset, BigQueryEntry entry)
+    {
+        if (entry.Detail is not { } detail || !states.TryGetValue(connectionId, out var state)) return;
+        var key = project + "\u0001" + dataset;
+        DatabaseIndex? held;
+        bool definitions;
+        IndexStoreScope? scope;
+        lock (state.Gate)
+        {
+            if (state.Closed || !state.BigQuery) return;
+            if (state.Saved.ContainsKey(key) || state.Stale.ContainsKey((project, dataset)) || state.StaleProjects.ContainsKey(project)) return;
+            held = state.Index.Get(key);
+            definitions = state.Definitions;
+            scope = state.Index.Sink?.Scope;
+        }
+        // If held copy is hot, non-cut, has droppedAt == 0, and digest matches -> drop immediately without scheduling Apply!
+        if (held is not null && !held.StubOnly && !held.ChildrenLeftOut && held.Facts is not null
+            && Store.GetEffectiveDroppedAt(scope, IndexUnitKind.Dataset, held) == 0)
+        {
+            var foundAt = FindTopLevelEntry(held.Table, entry.Name, entry.Kind == "bqRoutine");
+            if (foundAt >= 0 && held.Facts.Of(foundAt) is { } fact)
+            {
+                var digest = BigQueryEntries.DetailsDigest(detail, definitions, Limits.DefinitionChars);
+                if (BigQueryEntries.DigestUnchanged(held, fact, digest, definitions)
+                    && (entry.Created == 0 || fact.Created == 0 || entry.Created == fact.Created))
+                    return;
+            }
+        }
+        EnqueuePendingDetail(state, project, dataset, entry, isHydrate: false, hydrateConnectionId: null);
     }
 
     /// <summary>A held dataset read's entries as pass 1 would list them, each with the details the read holds (carried as they were
@@ -93,62 +135,6 @@ internal sealed partial class ObjectSearchService
     internal static bool SameDetails(BigQueryDetail had, BigQueryDetail now, bool definitions) =>
         (had.Subtype == "clone") == (now.Subtype == "clone") && (!definitions || had.Definition == now.Definition) && had.Partitioning == now.Partitioning && had.Clustering == now.Clustering
         && had.Signature == now.Signature && had.ColumnsCut == now.ColumnsCut && had.Columns.SequenceEqual(now.Columns);
-
-    /// <summary>
-    /// Replaces what a held dataset read holds of the objects in <paramref name="fresh"/> (by kind and name) where it differs, and
-    /// holds the read again, which saves it in place with the sync state it had. Nothing changes while a build or check of the
-    /// connection runs (it reads them itself), for a dataset DDL marked stale (whose read whole is coming), for one loaded and not yet
-    /// listed, or when the new read does not fit. True when it was replaced.
-    /// </summary>
-    private bool Apply(State state, string project, string dataset, IReadOnlyDictionary<(string Kind, string Name), BigQueryDetail> fresh)
-    {
-        var key = project + "\u0001" + dataset;
-        DatabaseIndex? held;
-        bool definitions, discovered;
-        lock (state.Gate)
-        {
-            if (!state.BigQuery || state.Building || state.Saved.ContainsKey(key) || state.Stale.ContainsKey((project, dataset)) || state.StaleProjects.ContainsKey(project)) return false;
-            // Pinned with the lookup: the new read takes its share as credit, which a drop meanwhile holds back.
-            held = state.Index.GetAndPin(key);
-            definitions = state.Definitions;
-            discovered = state.DiscoveredProjects.Contains(project);
-        }
-        try
-        {
-            if (held is not { ChildrenLeftOut: false, Facts: not null }) return false;
-            var entries = EntriesOf(held, definitions);
-            var changed = false;
-            for (var at = 0; at < entries.Count; at++)
-            {
-                var entry = entries[at];
-                if (!fresh.TryGetValue((entry.Kind, entry.Name), out var detail)) continue;
-                if (entry.Detail is { Carried: false, Stale: false } had && SameDetails(had, detail, definitions)) continue;
-                // A routine's listing carries its last change: the next listing compares it with this.
-                entries[at] = entry with { Detail = detail, Modified = entry.Kind is "bqRoutine" ? detail.Modified ?? entry.Modified : entry.Modified };
-                changed = true;
-            }
-            if (!changed) return false;
-            var detailsFloor = BigQueryDetailsFloor(discovered, held.Detailed);
-            var newDetailsFloor = BigQueryDetailsFloor(discovered, holds: false);
-            var heldDetailKeys = held.Detailed && newDetailsFloor > detailsFloor ? BigQueryEntries.HeldDetailKeys(held) : null;
-            var built = new BigQueryReader(Limits, pool, held, BigQueryNamesFloor, detailsFloor, newDetailsFloor: newDetailsFloor, heldDetailKeys: heldDetailKeys).Read(project, dataset, entries, true, definitions);
-            if (built is null) return false;
-            lock (state.Gate)
-            {
-                if (!state.Building && ReferenceEquals(state.Index.Get(key), held) && !state.Stale.ContainsKey((project, dataset)) && !state.StaleProjects.ContainsKey(project))
-                {
-                    built.Sync = held.Sync;
-                    built.StaleSeen = held.StaleSeen;
-                    built.BuiltOn = held.VersionCell;
-                    state.Index.Put(built);
-                    return true;
-                }
-            }
-            state.Index.Abandon(built);
-            return false;
-        }
-        finally { state.Index.Unpin(held); }
-    }
 
     /// <summary>Starts a BigQuery connection's background re-read once, after a full build ran its course.</summary>
     private void StartSweep(string connectionId, State state, IBigQueryIndexSource source)
@@ -209,7 +195,8 @@ internal sealed partial class ObjectSearchService
             long oldestAt = long.MaxValue;
             foreach (var read in state.Index.Databases)
             {
-                if (read is not { Dataset: not null, Detailed: true, ChildrenLeftOut: false } || state.Saved.ContainsKey(read.Key)) continue;
+                if (read is not { Dataset: not null, ChildrenLeftOut: false } || read.HydratedOnly || state.Saved.ContainsKey(read.Key)) continue;
+                if (!read.Detailed && read.Stub.AllWhole) continue;
                 // A dataset first seen here was read (details and all) no earlier than its read: its clock starts then.
                 if (!state.DetailsAt.TryGetValue(read.Key, out var at)) state.DetailsAt[read.Key] = at = Utc(read.ReadAt).Ticks;
                 if (at < oldestAt) (oldest, oldestAt) = (read.Key, at);
@@ -220,6 +207,15 @@ internal sealed partial class ObjectSearchService
         }
     }
 
+    /// <summary>Test seam: runs one 4 h background re-read pass on a single dataset immediately without waiting on <see cref="SweepAfter"/>.</summary>
+    internal Task SweepDatasetForTestsAsync(string connectionId, string project, string dataset, IBigQueryIndexSource source, CancellationToken stop)
+    {
+        if (!states.TryGetValue(connectionId, out var state)) return Task.CompletedTask;
+        return SweepDatasetAsync(connectionId, state, source, project + "\u0001" + dataset, stop);
+    }
+
+    private readonly record struct SweepTarget(string Kind, string Name, BigQueryObjectFacts Fact);
+
     private async Task SweepDatasetAsync(string connectionId, State state, IBigQueryIndexSource source, string key, CancellationToken stop)
     {
         var cut = key.IndexOf('\u0001', StringComparison.Ordinal);
@@ -227,40 +223,103 @@ internal sealed partial class ObjectSearchService
         DatabaseIndex? held;
         bool definitions;
         int from;
-        lock (state.Gate) { held = state.Index.Get(key); definitions = state.Definitions; from = state.SweepFrom.GetValueOrDefault(key); }
-        if (held is null) return;
-        var detailed = EntriesOf(held, definitions).Where(entry => BigQueryEntries.HasDetails(entry) && entry.Detail is not null).ToList();
-        if (from >= detailed.Count) from = 0;
-        var objects = detailed.Skip(from).Take(SweepObjects).ToList();
-        var end = from + objects.Count >= detailed.Count;
-        var fresh = new Dictionary<(string, string), BigQueryDetail>();
+        IndexStoreScope? scope;
+        lock (state.Gate)
+        {
+            held = state.Index.Get(key);
+            definitions = state.Definitions;
+            from = state.SweepFrom.GetValueOrDefault(key);
+            scope = state.Index.Sink?.Scope;
+        }
+        if (held is null || held.ChildrenLeftOut || held.HydratedOnly) return;
+
+        // If Names are cold (stub-only), load ONLY Names so we inspect Names and facts without loading cold Children/Definitions.
+        if (held.StubOnly)
+        {
+            var namesOutcome = await LoadPartAsync(connectionId, key, IndexLedgerTier.Names,
+                IndexDbPool.Background, IndexAdmissionPriority.Background,
+                reserveTimeout: TimeSpan.FromSeconds(5), token: stop, allowDeletedReload: false).ConfigureAwait(false);
+            held = state.Index.Get(key);
+            if (namesOutcome is not (PartLoadOutcome.Attached or PartLoadOutcome.Adopted) || held is null || held.StubOnly) return;
+        }
+
+        // Choose objects to get from hot Names and facts ONLY (never calling EntriesOf or Known upfront).
+        var targets = new List<SweepTarget>();
+        using (var lease = held.Lease(IndexLedgerTier.Names))
+        {
+            if ((lease.Hot & IndexLedgerTier.Names) == 0 || lease.Facts is not { } facts) return;
+            var table = lease.Table;
+            for (var at = 0; at < table.NamesCount; at++)
+            {
+                if (table.Parent(at) >= 0) continue;
+                var kind = table.Kind(at);
+                if (kind is "bqDataset" or "bqModel") continue;
+                if (facts.Of(at) is not { } fact) continue;
+                // Get detailed objects plus Unconfirmed, PutBack, and TextLeftOut objects (no room gate in 4 h pass).
+                if (!fact.Detailed && !fact.Unconfirmed && !fact.PutBack && !fact.TextLeftOut) continue;
+                targets.Add(new SweepTarget(kind, table.Name(at), fact));
+            }
+        }
+        if (from >= targets.Count) from = 0;
+        var objects = targets.Skip(from).Take(SweepObjects).ToList();
+        var end = from + objects.Count >= targets.Count;
+        var effectiveDroppedAt = Store.GetEffectiveDroppedAt(scope, IndexUnitKind.Dataset, held);
+
+        var fresh = new Dictionary<(string Kind, string Name), BigQueryDetail>();
         var failures = 0;
+        var anyFailed = false;
+        var anyChanged = false;
         var complete = true;
-        foreach (var entry in objects)
+        long passBuiltBy = 0;
+        long maxFetch = 0;
+
+        foreach (var target in objects)
         {
             lock (state.Gate)
                 if (state.Building || !ReferenceEquals(state.Index.Get(key), held)) { complete = false; break; }
-            if (SweepGetting is { } hook) await hook(project, dataset, entry.Name);
+            if (SweepGetting is { } hook) await hook(project, dataset, target.Name);
+            var detailFetch = Store.NextFetchNumber();
+            if (passBuiltBy == 0) passBuiltBy = detailFetch;
+            if (detailFetch > maxFetch) maxFetch = detailFetch;
             try
             {
                 Interlocked.Increment(ref sweepGets);
-                fresh[(entry.Kind, entry.Name)] = entry.Kind == "bqRoutine"
-                    ? BigQueryEntries.FromRoutine(await source.RoutineAsync(connectionId, project, dataset, entry.Name, stop))
-                    : BigQueryEntries.FromTable(await source.TableAsync(connectionId, project, dataset, entry.Name, stop));
+                var fetched = target.Kind == "bqRoutine"
+                    ? BigQueryEntries.FromRoutine(await source.RoutineAsync(connectionId, project, dataset, target.Name, stop))
+                    : BigQueryEntries.FromTable(await source.TableAsync(connectionId, project, dataset, target.Name, stop));
+                var stamped = fetched with { DetailFetch = detailFetch, Unconfirmed = false, PutBack = false };
+                fresh[(target.Kind, target.Name)] = stamped;
+
+                var digest = BigQueryEntries.DetailsDigest(stamped, definitions, Limits.DefinitionChars);
+                var unchanged = effectiveDroppedAt == 0
+                    && !target.Fact.Unconfirmed && !target.Fact.PutBack && !target.Fact.TextLeftOut
+                    && BigQueryEntries.DigestUnchanged(held, target.Fact, digest, definitions);
+                if (!unchanged) anyChanged = true;
                 failures = 0;
             }
             catch (Exception error) when (!stop.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
             {
+                anyFailed = true;
                 // An object gone (dropped meanwhile) means the listing is out of date: the dataset is due, and its next search re-lists it.
                 if (source.Map(error, project, null, stop) is RequestException { Code: "NOT_FOUND" })
                     lock (state.Gate)
-                        // A dataset DDL marked already waits for its read whole, which re-lists it: it is not due by age as well.
-                        if (!state.Due.ContainsKey(key) && !state.Stale.ContainsKey((project, dataset)) && !state.StaleProjects.ContainsKey(project)) state.Due[key] = ++state.StaleMarks;
+                        // A dataset already marked (Stale, Relist, StaleProjects) is not marked Due as well.
+                        if (!state.Due.ContainsKey(key) && !state.Stale.ContainsKey((project, dataset))
+                            && !state.Relist.ContainsKey((project, dataset)) && !state.StaleProjects.ContainsKey(project))
+                            state.Due[key] = ++state.StaleMarks;
                 if (++failures >= SweepFailures) break;
             }
-            await Task.Delay(SweepPace, stop);
+            if (SweepPace > TimeSpan.Zero) await Task.Delay(SweepPace, stop);
         }
-        if (fresh.Count > 0 && Apply(state, project, dataset, fresh)) Interlocked.Increment(ref sweepRewrites);
+
+        var fullPass = complete && from == 0 && end && !anyFailed;
+        var clearsDropped = fullPass && effectiveDroppedAt > 0;
+        if (fresh.Count > 0 && (anyChanged || clearsDropped))
+        {
+            if (await ApplySweepPassDirectlyAsync(connectionId, state, scope, project, dataset, key, fresh, definitions, passBuiltBy, maxFetch, fullPass, stop).ConfigureAwait(false))
+                Interlocked.Increment(ref sweepRewrites);
+        }
+
         // A pass cut short by a build is tried again after it; one that failed waits for its next turn, like a whole one. A pass
         // that did not reach the dataset's end leaves its details' age as it was, so the next pass goes on soon.
         if (complete)
@@ -269,5 +328,175 @@ internal sealed partial class ObjectSearchService
                 if (end) { state.SweepFrom.Remove(key); state.DetailsAt[key] = UtcNow().Ticks; }
                 else state.SweepFrom[key] = from + objects.Count;
             }
+    }
+
+    /// <summary>
+    /// Applies a 4 h background re-read pass directly under the unit's write turn (NEVER through the bounded <c>Apply</c> queue),
+    /// loading every cold part first (docs/index-tiering-plan.md, Work that needs a cold part -> 4 h re-read).
+    /// </summary>
+    private async Task<bool> ApplySweepPassDirectlyAsync(string connectionId, State state, IndexStoreScope? scope, string project, string dataset,
+        string key, Dictionary<(string Kind, string Name), BigQueryDetail> fresh, bool definitions, long passBuiltBy, long maxFetch, bool fullPass, CancellationToken stop)
+    {
+        bool discovered;
+        lock (state.Gate)
+        {
+            if (state.Closed || state.Building || state.Saved.ContainsKey(key) || state.Stale.ContainsKey((project, dataset)))
+                return false;
+            discovered = state.DiscoveredProjects.Contains(project, StringComparer.Ordinal);
+        }
+
+        // Load every cold part before merging (no rebuild from a partial unit).
+        var hot = await EnsureAllPartsHotForRebuildAsync(connectionId, state, key, needListing: false, stop).ConfigureAwait(false);
+        if (!hot.Ready || hot.Unit is null)
+        {
+            if (maxFetch > 0) Store.RaiseDroppedAt(scope, IndexUnitKind.Dataset, project, dataset, maxFetch);
+            return false;
+        }
+
+        var savedUnit = Store.Saves && scope is not null
+            ? Store.Find(scope, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background)
+            : null;
+
+        if (savedUnit is not null && scope is not null)
+        {
+            var pinned = state.Index.GetAndPin(key);
+            try
+            {
+                if (pinned is null || !pinned.FullyHot || pinned.ChildrenLeftOut) return false;
+                using var turn = await Store.AcquireUnitTurnAsync(scope, IndexUnitKind.Dataset, project, dataset, stop).ConfigureAwait(false);
+                var currentHeld = state.Index.Get(key);
+                if (currentHeld is null || !currentHeld.FullyHot || currentHeld.ChildrenLeftOut) return false;
+                EnsureNotPartialForRebuild(currentHeld, "ApplySweepPassDirectlyAsync");
+
+                var entries = EntriesOf(currentHeld, definitions);
+                var changed = false;
+                for (var at = 0; at < entries.Count; at++)
+                {
+                    var entry = entries[at];
+                    if (!fresh.TryGetValue((entry.Kind, entry.Name), out var detail)) continue;
+                    if (detail.Created != 0 && entry.Created != 0 && detail.Created != entry.Created) continue;
+                    var merged = MergeDetailsNewerWins(entry.Detail, detail);
+                    if (merged is null) continue;
+                    entries[at] = entry with
+                    {
+                        Detail = merged,
+                        Modified = entry.Kind == "bqRoutine" ? merged.Modified ?? entry.Modified : entry.Modified,
+                        Unconfirmed = merged.Unconfirmed,
+                        PutBack = merged.PutBack
+                    };
+                    changed = true;
+                }
+                if (!changed) return false;
+
+                var detailsFloor = BigQueryDetailsFloor(discovered, currentHeld.Detailed);
+                var newDetailsFloor = BigQueryDetailsFloor(discovered, holds: false);
+                var heldDetailKeys = currentHeld.Detailed && newDetailsFloor > detailsFloor ? BigQueryEntries.HeldDetailKeys(currentHeld) : null;
+                var built = new BigQueryReader(Limits, pool, currentHeld, BigQueryNamesFloor, detailsFloor, newDetailsFloor: newDetailsFloor, heldDetailKeys: heldDetailKeys)
+                    .Read(project, dataset, entries, children: true, definitions: definitions);
+                if (built is null)
+                {
+                    if (maxFetch > 0) Store.RaiseDroppedAt(scope, IndexUnitKind.Dataset, project, dataset, maxFetch);
+                    return false;
+                }
+
+                built.Sync = currentHeld.Sync;
+                built.StaleSeen = currentHeld.StaleSeen == long.MaxValue ? Store.StaleSeq : currentHeld.StaleSeen;
+                built.BuiltOnVersion = Store.GetSlotVersion(scope, IndexUnitKind.Dataset, project, dataset);
+                built.BuiltByNumber = passBuiltBy > 0 ? passBuiltBy : currentHeld.BuiltByNumber;
+                built.AppliedNumber = Math.Max(currentHeld.AppliedNumber, Math.Max(maxFetch, MaxDetailFetch(built.Facts)));
+                built.ClearsDroppedAt = fullPass;
+                built.SaveWhenHeld = false;
+                Store.SetCopyBuiltBy(built, built.BuiltByNumber);
+                Store.RaiseCopyApplied(built, built.AppliedNumber);
+                built.RefreshStub();
+                built.FreshWholeRead = fullPass && built.LeftOut == 0 && built.Stub.AllWhole;
+
+                var outcome = await Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built, turn, stop).ConfigureAwait(false);
+                if (outcome == ApplySaveOutcome.Committed)
+                {
+                    var placed = false;
+                    lock (state.Gate)
+                    {
+                        if (!state.Closed && !state.Building && ReferenceEquals(state.Index.Get(key), currentHeld))
+                        {
+                            built.SaveWhenHeld = false;
+                            state.Index.Put(built);
+                            placed = true;
+                        }
+                    }
+                    if (!placed) state.Index.Abandon(built);
+                    Changed();
+                    return placed;
+                }
+                state.Index.Abandon(built);
+                if (outcome == ApplySaveOutcome.FencedByDamage && maxFetch > 0)
+                    Store.RaiseDroppedAt(scope, IndexUnitKind.Dataset, project, dataset, maxFetch);
+                return false;
+            }
+            finally
+            {
+                state.Index.Unpin(pinned);
+            }
+        }
+        else
+        {
+            // No disk copy / store off: apply directly in memory with partial-unit guard.
+            var held = state.Index.GetAndPin(key);
+            try
+            {
+                if (held is null || !held.FullyHot || held.ChildrenLeftOut) return false;
+                EnsureNotPartialForRebuild(held, "ApplySweepPassDirectlyNoDisk");
+                var entries = EntriesOf(held, definitions);
+                var changed = false;
+                for (var at = 0; at < entries.Count; at++)
+                {
+                    var entry = entries[at];
+                    if (!fresh.TryGetValue((entry.Kind, entry.Name), out var detail)) continue;
+                    if (detail.Created != 0 && entry.Created != 0 && detail.Created != entry.Created) continue;
+                    var merged = MergeDetailsNewerWins(entry.Detail, detail);
+                    if (merged is null) continue;
+                    entries[at] = entry with
+                    {
+                        Detail = merged,
+                        Modified = entry.Kind == "bqRoutine" ? merged.Modified ?? entry.Modified : entry.Modified,
+                        Unconfirmed = merged.Unconfirmed,
+                        PutBack = merged.PutBack
+                    };
+                    changed = true;
+                }
+                if (!changed) return false;
+                var detailsFloor = BigQueryDetailsFloor(discovered, held.Detailed);
+                var newDetailsFloor = BigQueryDetailsFloor(discovered, holds: false);
+                var heldDetailKeys = held.Detailed && newDetailsFloor > detailsFloor ? BigQueryEntries.HeldDetailKeys(held) : null;
+                var built = new BigQueryReader(Limits, pool, held, BigQueryNamesFloor, detailsFloor, newDetailsFloor: newDetailsFloor, heldDetailKeys: heldDetailKeys)
+                    .Read(project, dataset, entries, children: true, definitions: definitions);
+                if (built is null)
+                {
+                    if (maxFetch > 0) Store.RaiseDroppedAt(scope, IndexUnitKind.Dataset, project, dataset, maxFetch);
+                    return false;
+                }
+                lock (state.Gate)
+                {
+                    if (!state.Closed && !state.Building && ReferenceEquals(state.Index.Get(key), held) && !state.Stale.ContainsKey((project, dataset)))
+                    {
+                        built.Sync = held.Sync;
+                        built.StaleSeen = held.StaleSeen;
+                        built.BuiltOn = held.VersionCell;
+                        built.BuiltByNumber = passBuiltBy > 0 ? passBuiltBy : held.BuiltByNumber;
+                        built.AppliedNumber = Math.Max(held.AppliedNumber, Math.Max(maxFetch, MaxDetailFetch(built.Facts)));
+                        built.ClearsDroppedAt = fullPass;
+                        Store.SetCopyBuiltBy(built, built.BuiltByNumber);
+                        Store.RaiseCopyApplied(built, built.AppliedNumber);
+                        built.RefreshStub();
+                        built.FreshWholeRead = fullPass && built.LeftOut == 0 && built.Stub.AllWhole;
+                        state.Index.Put(built);
+                        return true;
+                    }
+                }
+                state.Index.Abandon(built);
+                return false;
+            }
+            finally { state.Index.Unpin(held); }
+        }
     }
 }

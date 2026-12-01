@@ -50,12 +50,14 @@ internal sealed partial class BigQueryService
             var fullName = args.Project + "." + args.Dataset + "." + args.Name;
             if (routine)
             {
+                var detailFetch = ObjectDetails?.NextDetailFetch() ?? 0;
                 var found = await MetadataAsync(connection, BqMethod.RoutinesGet, t => connection.Client.Service.Routines.Get(args.Project, args.Dataset, args.Name).ExecuteAsync(t), budget.Token);
-                ObjectDetails?.RoutineRead(args.ConnectionId, args.Project, args.Dataset, args.Name, found);
+                ObjectDetails?.RoutineRead(args.ConnectionId, args.Project, args.Dataset, args.Name, found, detailFetch);
                 return MapRoutine(found, args.Name, fullName, watch.ElapsedMilliseconds);
             }
+            var tableFetch = ObjectDetails?.NextDetailFetch() ?? 0;
             var table = await MetadataAsync(connection, BqMethod.TablesGet, t => connection.Client.Service.Tables.Get(args.Project, args.Dataset, args.Name).ExecuteAsync(t), budget.Token);
-            ObjectDetails?.TableRead(args.ConnectionId, args.Project, args.Dataset, args.Name, table);
+            ObjectDetails?.TableRead(args.ConnectionId, args.Project, args.Dataset, args.Name, table, tableFetch);
             return MapTable(table, args.Name, fullName, watch.ElapsedMilliseconds);
         }
         catch (Exception error) when (error is not RequestException { Code: "INVALID_PARAMS" })

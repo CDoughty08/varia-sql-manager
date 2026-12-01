@@ -119,8 +119,12 @@ internal sealed partial class ObjectSearchService : IDisposable
         public long StaleMarks;
         /// <summary>BigQuery projects whose DDL could have touched any dataset (a script whose statements could not all be read, DDL
         /// with no target and no default dataset), by project (under Gate): the next stale-only build lists the project again and
-        /// reads every dataset in it whole.</summary>
+        /// marks each dataset for re-listing (D13); refuses no saves, loads or Apply.</summary>
         public readonly Dictionary<string, long> StaleProjects = new(StringComparer.Ordinal);
+        /// <summary>BigQuery datasets marked for re-listing (D13: spread from a whole-project mark, a hydrated re-created table,
+        /// or a 3-try fallback), by project and dataset (under Gate): listed again without forcing whole reads, cleared once the
+        /// dataset's own listing finishes.</summary>
+        public readonly Dictionary<(string Project, string Dataset), long> Relist = [];
         /// <summary>BigQuery reads loaded from the saved index that no listing has checked yet, by key, with the file each came
         /// from (under Gate): the status says how old they are while the build that checks them runs.</summary>
         /// The read is held weakly: one replaced or dropped (its charge given back) is not kept alive here.
@@ -137,8 +141,9 @@ internal sealed partial class ObjectSearchService : IDisposable
         public readonly Dictionary<string, long> RecordedNeed = new(StringComparer.Ordinal);
         /// <summary>The newest stale mark not yet spent, or null: index status carries it so the renderer asks a stale-only
         /// build once per new mark (never again for a mark a failed read left).</summary>
-        public long? StaleMark => Stale.Count + StaleProjects.Count + SqlStale.Count + Due.Count == 0 ? null
-            : Math.Max(Math.Max(Stale.Count == 0 ? 0 : Stale.Values.Max(), StaleProjects.Count == 0 ? 0 : StaleProjects.Values.Max()),
+        public long? StaleMark => Stale.Count + StaleProjects.Count + Relist.Count + SqlStale.Count + Due.Count == 0 ? null
+            : Math.Max(Math.Max(Math.Max(Stale.Count == 0 ? 0 : Stale.Values.Max(), StaleProjects.Count == 0 ? 0 : StaleProjects.Values.Max()),
+                Relist.Count == 0 ? 0 : Relist.Values.Max()),
                 Math.Max(SqlStale.Count == 0 ? 0 : SqlStale.Values.Max(), Due.Count == 0 ? 0 : Due.Values.Max()));
     }
 
@@ -171,6 +176,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         Store.Budget = budget;
         Store.WriteQueueChanged = coordinator.NotifyWriteQueueChanged;
         resources.Dropped = Store.ReleasedResource;
+        InitializeApplyCoordinator();
     }
 
     private readonly object reofferTimerGate = new();
@@ -214,7 +220,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         foreach (var state in states.Values)
             lock (state.Gate)
                 state.Index.Announce(read => read.FullyHot && !Store.IsCopyMarked(read)
-                    && (read.Dataset is not { } dataset || !state.Stale.ContainsKey((read.Database, dataset)) && !state.StaleProjects.ContainsKey(read.Database)));
+                    && (read.Dataset is not { } dataset || !state.Stale.ContainsKey((read.Database, dataset))));
     }
 
     /// <summary>Clear, key reset, mode change, or saving turned off (D6): after the store has ended its epoch and replaced (or
@@ -222,6 +228,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// hot units once when saving is on, and raises <see cref="IndexInvalidated"/> for every connection that had an index.</summary>
     private void OnStoreCleared()
     {
+        ClearPendingDetailsOnStoreClear();
         var invalidated = new List<string>();
         var droppedAny = false;
         foreach (var (connectionId, state) in states)
@@ -346,6 +353,8 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// records it stale for the connection's next check, and invokes <see cref="CopyMarked"/> outside every gate.</summary>
     private void OnUnitMarked(IndexMarkNotice notice)
     {
+        if (notice.Dataset is { } markedDataset)
+            OnUnitMarkedPending(notice.Scope, notice.Project, markedDataset, notice.Mark);
         List<(string ConnectionId, string Project, string Dataset, long Mark)>? told = null;
         var key = notice.Dataset is not null ? notice.Project + "\u0001" + notice.Dataset : null;
         foreach (var (connectionId, state) in states)
@@ -960,6 +969,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         CancellationTokenSource? singleUnitShutdown;
         lock (state.Gate) { state.Closed = true; state.Build = null; singleUnitShutdown = ClearPartReadStateLocked(state); PulseLocked(state); }
         CancelAndDispose(singleUnitShutdown);
+        CleanupPendingDetailsOnForget(connectionId, state);
         FlushPendingPass2For(state, clearFlushed: true);
         StopSweep(state);
         state.Index.Dispose();
@@ -971,6 +981,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     public void Dispose()
     {
         Volatile.Write(ref disposedService, 1);
+        DisposePendingDetails();
         Timer? timer;
         lock (reofferTimerGate) { timer = reofferTimer; reofferTimer = null; }
         timer?.Dispose();
