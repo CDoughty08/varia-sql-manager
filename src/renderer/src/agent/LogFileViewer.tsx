@@ -22,7 +22,7 @@ import { LiveGridPane } from '../live/LiveGridPane'
 import type { LiveSnapshot } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
-import type { HistoryStep, LogViewerState } from './LogViewerService'
+import { retentionNote, type HistoryStep, type LogViewerState } from './LogViewerService'
 
 const historySpec = liveProbes[agentHistoryProbe]
 const noSubscribe = () => () => {}
@@ -311,6 +311,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const stale = !end && (probe?.state === 'stale' || (probe?.state === 'failing' && !probe.error?.tables)) ? { since: probe?.lastSampleAt ?? Date.now() } : undefined
   const filtersOn = service.activeFilters(documentId)
   const none = state.checked?.length === 0
+  const retention = retentionNote(service.checkedJobs(documentId), state.caps)
   const message = state.message
   const logs = state.logs.length > 0
   const detailStep = state.selectedStep ?? state.headStep
@@ -407,6 +408,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
       {!none && runs?.descriptor.truncated && <p className="lfv-note" role="note">{state.skipped
         ? `The checked jobs read first filled the ${formatCount(agentLimits.historyRows)}-row limit, so ${formatCount(state.skipped)} checked ${state.skipped === 1 ? 'job was' : 'jobs were'} not read: check fewer jobs or narrow the window.`
         : `Only the newest ${formatCount(agentLimits.historyRows)} history rows were read: narrow the window or check fewer jobs to see older runs.`}</p>}
+      {!none && retention && <p className="lfv-note" role="note">{retention}</p>}
       {state.run && <section className="lfv-run" aria-label="Selected run">
         <ResizableSplit side="right" storageKey="agent.lfv.message" defaultWidth={430} minWidth={260} maxWidth={720} minOtherWidth={300}
           label="Resize Message details" railLabel="Message details" railClassName="lfv-details" mainClassName="lfv-run-steps"

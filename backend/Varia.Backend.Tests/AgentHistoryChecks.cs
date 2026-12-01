@@ -313,6 +313,48 @@ internal static class AgentHistoryChecks
         check(msx.SequenceEqual(["jobActivity", "properties", "history", "historyAll"]) && msxSample.Tables[0].Rows.Count == 2 && msxSample.Tables[0].Rows.All(row => row.Cells[1].Text == "Nightly")
             && msxSample.Tables[0].Rows.All(row => !row.Cells[6].Text!.EndsWith(":0", StringComparison.Ordinal)),
             "a multi-server job's target-server rows by @job_id are dropped and its history read from every job's, keeping only its rows: " + string.Join(", ", msx));
+        // SQL Server Agent's retention (sp_jobhistory_row_limiter) deletes the oldest history rows, so a job's last run as sysjobservers keeps it
+        // (sp_help_job's last_run_*) can be gone from the history: the jobs table says so. Nightly's last run is its outcome row 5 (03:00); Backup's
+        // last run at 08:00 has no outcome row; Remote is a multi-server job (type 2), whose history lives on its targets.
+        var remote = Guid.Parse("33333333-3333-3333-3333-333333333333");
+        object?[] LastRun(AgentStatement statement, Guid id, string name, int? time, int outcome, int type) => [.. statement.Columns.Select(column => (object?)(column switch
+        {
+            "job_id" => id, "name" => name, "enabled" => (byte)1, "owner" => "sa", "current_execution_status" => 4, "last_run_date" => time is null ? 0 : 20261115,
+            "last_run_time" => time ?? 0, "last_run_outcome" => outcome, "type" => type, _ => null
+        }))];
+        AgentReader Retained(List<string> log, bool clock = true) => Fake(log, statement => statement.Id switch
+        {
+            "jobActivity" => new(statement.Columns, [LastRun(statement, Nightly, "Nightly", 30000, 0, 1), LastRun(statement, Backup, "Backup", 80000, 1, 1), LastRun(statement, remote, "Remote", 90000, 1, 2)], false),
+            "clock" when !clock => throw ConnectionFailureChecks.Sql(229, 5, 14, "server", "The SELECT permission was denied."),
+            _ => null
+        });
+        var retained = await new AgentHistoryReader(new()) { Reader = Retained([]), TestService = () => (1, 4) }.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        var listed = retained.Tables[2].Rows.Select(Texts).ToList();
+        check(listed.Select(row => row[1] + ":" + row[7]).SequenceEqual(["Backup:Yes", "Nightly:No", "Remote:No"]) && listed[0][5].StartsWith("2026-11-15 08:00:00", StringComparison.Ordinal) && listed[0][6] == "Succeeded"
+            && listed[1][6] == "Failed",
+            "a local job whose last run (sp_help_job) has no outcome row in a whole history read is marked as removed by Agent's retention, with its last run and outcome; a job whose last run is read, and a multi-server job, are not: "
+            + string.Join(" | ", listed.Select(row => string.Join(",", row))));
+        var windowRead = await new AgentHistoryReader(new([Backup.ToString()], 1)) { Reader = Retained([]), TestService = () => (1, 4) }.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        var noClock = await new AgentHistoryReader(new([Backup.ToString()], 1)) { Reader = Retained([], clock: false), TestService = () => (1, 4) }.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        var weekAgo = await new AgentHistoryReader(new([Backup.ToString()], 7)) { Reader = Fake([], statement => statement.Id switch
+        {
+            "jobActivity" => new(statement.Columns, [LastRun(statement, Backup, "Backup", 80000, 1, 1)], false),
+            "clock" => new(statement.Columns, [[Day.AddDays(30)]], false),
+            _ => null
+        }), TestService = () => (1, 4) }.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(windowRead.Tables[2].Rows.Single(row => row.Cells[1].Text == "Backup").Cells[7].Text == "Yes"
+            && noClock.Tables[2].Rows.Single(row => row.Cells[1].Text == "Backup").Cells[7].Text == "No"
+            && weekAgo.Tables[2].Rows.Single(row => row.Cells[1].Text == "Backup").Cells[7].Text == "No",
+            "a checked job's last run in the window with no outcome row is removed; with no clock read the window's start is unknown, and a last run before the window is not looked for, so neither is flagged");
+        // A read cut at the cap holds a job's history whole only back to its oldest row: a last run older than that may simply not have been read.
+        var cutRead = await new AgentHistoryReader(new([Backup.ToString()])) { Reader = Fake([], statement => statement.Id switch
+        {
+            "jobActivity" => new(statement.Columns, [LastRun(statement, Backup, "Backup", 0, 1, 1)], false),
+            "history" => new(statement.Columns, [HistoryRow(statement, Row(Backup, 11, 0, 1, 1))], true),
+            _ => null
+        }), TestService = () => (1, 4) }.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(cutRead.Tables[2].Rows.Single(row => row.Cells[1].Text == "Backup").Cells[7].Text == "No",
+            "a last run older than the oldest row of a history read cut at the cap is not flagged as removed");
         // sp_help_jobactivity's start keeps milliseconds; run_time is whole seconds, so the running job's first step must still be In progress.
         var ms = new AgentHistoryReader(new()) { Reader = Fake([], statement => statement.Id == "activities" ? new(statement.Columns, [[Backup, Day.AddHours(9).AddMilliseconds(437), null]], false) : null), TestService = () => (1, 4) };
         var msSample = await ms.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);

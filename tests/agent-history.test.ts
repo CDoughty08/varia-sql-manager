@@ -11,7 +11,7 @@ import { liveProbes } from '../src/shared/live/catalog'
 import { liveArgsSchemas } from '../src/shared/live/schema'
 import { requestSchemas } from '../src/main/validation'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
-import { deleteOutcome, logViewerText } from '../src/renderer/src/agent/LogViewerService'
+import { deleteOutcome, logViewerText, retentionNote } from '../src/renderer/src/agent/LogViewerService'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 
@@ -23,9 +23,11 @@ const nightly = '11111111-1111-1111-1111-111111111111'
 const backup = '22222222-2222-2222-2222-222222222222'
 const uuid = '33333333-3333-4333-8333-333333333333'
 
-/** The source's jobs table (jobId, jobName, jobOwner, jobRunning, jobEnabled) as a LiveTable stand-in. */
-function jobsTable(rows: string[][]): LiveTable {
-  const columns = 5
+/** The source's jobs table (jobId, jobName, jobOwner, jobRunning, jobEnabled, jobLastRun, jobLastOutcome, jobRunRemoved; cells left out are
+ *  empty) as a LiveTable stand-in. */
+function jobsTable(given: string[][]): LiveTable {
+  const columns = liveProbes['agent.history.list'].tables![2].columns.length
+  const rows = given.map(row => Array.from({ length: columns }, (_, at) => row[at] ?? ''))
   return {
     handle: { getWindow: async (first: number, count: number) => { const slice = rows.slice(first, first + count); return { first, count: slice.length, colStart: 0, colEnd: columns, text: slice.flat(), flags: new Uint8Array(slice.length * columns) } } },
     descriptor: { rowsAvailable: rows.length, columns: Array.from({ length: columns }, () => ({})) }
@@ -140,6 +142,22 @@ describe('the Log File Viewer', () => {
     expect(logViewer.get(id)).toMatchObject({ checked: [nightly], caps: { maxRows: 1000, perJob: 100 }, jobs: [{ id: backup, name: 'Backup', running: true }, { id: nightly, name: 'Nightly', running: false }] })
     expect(logViewer.get(id)).not.toHaveProperty('pendingJob')
     expect(handle().args.at(-1)).toEqual({ jobs: [nightly], days: 7 })
+  })
+  it("says when SQL Server Agent's retention has deleted a checked job's last run", async () => {
+    const { logViewer, handle, tick } = viewer()
+    const id = logViewer.open('c1', { jobs: [backup] })
+    handle().tables.set('agent.history.list:2', jobsTable([
+      [backup, 'Backup', 'sa', 'No', 'Yes', '2026-11-30 06:00:00', 'Succeeded', 'Yes'], [nightly, 'Nightly', 'sa', 'No', 'Yes', '2026-11-30 02:00:00', 'Failed', 'Yes']
+    ]))
+    tick(1, [{ id: 'historyMaxRows', value: 1000 }, { id: 'historyMaxRowsPerJob', value: 100 }])
+    await settled()
+    const state = logViewer.get(id)!
+    expect(state.jobs[0]).toMatchObject({ id: backup, removed: true, lastRun: '2026-11-30 06:00:00', lastOutcome: 'Succeeded' })
+    // Only the checked job counts: Nightly is not checked.
+    expect(retentionNote(logViewer.checkedJobs(id), state.caps)).toBe("SQL Server Agent's history retention has deleted the last run of Backup (started 2026-11-30 06:00:00, Succeeded), so it does not show here; Job Activity Monitor still shows the last run. It keeps at most 1,000 history rows, 100 per job. To keep more, raise the limits in SQL Server Agent Properties › History.")
+    const many = ['A', 'B', 'C', 'D', 'E'].map(name => ({ id: name, name, owner: 'sa', running: false, removed: true }))
+    expect(retentionNote(many)).toBe("SQL Server Agent's history retention has deleted the last runs of 5 checked jobs (A, B, C and 2 more), so they do not show here; Job Activity Monitor still shows the last run. To keep more, raise the limits in SQL Server Agent Properties › History.")
+    expect(retentionNote([{ id: backup, name: 'Backup', owner: 'sa', running: false }])).toBeUndefined()
   })
   it('keeps how many checked jobs the history cap left unread, until a sample says none', async () => {
     const { logViewer, tick } = viewer()

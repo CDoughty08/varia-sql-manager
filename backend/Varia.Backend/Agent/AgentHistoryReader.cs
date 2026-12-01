@@ -94,8 +94,9 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
     internal Func<(int? Xps, int? State)>? TestService { get; init; }
 
     /// <summary>One read of the server: the jobs, their states, the history rows, whether the read was cut, and when.</summary>
+    /// <summary>Floors: the jobs whose history the read holds, each with the oldest start it holds whole from (null: all of it), for <see cref="Removed"/>.</summary>
     private sealed record Read(string Key, List<Job> Jobs, Dictionary<Guid, AgentHistoryJobState> States, List<AgentHistoryRow>? Rows, bool Truncated, AgentReadError? HistoryError,
-        DateTime? ServerNow, AgentOrphanLabel Label, List<LiveProbeError> Errors, int Skipped = 0);
+        DateTime? ServerNow, AgentOrphanLabel Label, List<LiveProbeError> Errors, int Skipped = 0, Dictionary<Guid, DateTime?>? Floors = null);
 
     public async Task<(int Spid, bool ServerState)> SessionAsync(SqlConnection connection, string prologue, string permission, CancellationToken token)
     {
@@ -194,6 +195,7 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
         List<AgentHistoryRow>? rows = null;
         var truncated = false;
         var skipped = 0;
+        var floors = new Dictionary<Guid, DateTime?>();
         AgentReadError? historyError = null;
         if (checkedJobs is null)
         {
@@ -203,6 +205,9 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
             {
                 rows = [.. Rows(result)];
                 truncated = result.Truncated;
+                // Newest first across every job: a cut read holds every job's history whole from its oldest row on.
+                var floor = truncated ? rows.Select(row => row.Started).Where(time => time is not null).Min() : null;
+                if (!truncated || floor is not null) foreach (var job in jobs) floors[job.Id] = floor;
             }
             else historyError = refused[0];
         }
@@ -229,8 +234,11 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
                     historyError = refused[0]; rows = null; break;
                 }
                 if (Distributed(result)) { distributed.Add(one); continue; }
-                rows.AddRange(Rows(result).Where(row => row.Job == one));
+                var own = Rows(result).Where(row => row.Job == one).ToList();
+                rows.AddRange(own);
                 truncated |= result.Truncated;
+                var oldest = result.Truncated ? own.Select(row => row.Started).Where(time => time is not null).Min() : null;
+                if (!result.Truncated || oldest is not null) floors[one] = oldest;
             }
             if (rows is not null && distributed.Count > 0)
             {
@@ -252,7 +260,7 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
             var (xps, state) = TestService?.Invoke() ?? await ServiceAsync(connection!, prologue, testText, token).ConfigureAwait(false);
             if (xps == 0 && state != 1) label = AgentOrphanLabel.XpsOff;
         }
-        return new(ReadKey(now), jobs, states, rows, truncated, historyError, serverNow, label, errors, skipped);
+        return new(ReadKey(now), jobs, states, rows, truncated, historyError, serverNow, label, errors, skipped, floors);
     }
 
     /// <summary>Agent XPs and the service's state (1 stopped), as agent.jobs.service reads them; a failed read is unknown, not an error.</summary>
@@ -278,8 +286,12 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
     {
         var errors = new List<LiveProbeError>(read.Errors);
         var names = read.Jobs.ToDictionary(job => job.Id, job => job.Name ?? job.Id.ToString("D"));
+        var since = now.Days is { } days && read.ServerNow is { } clock ? clock.AddDays(-days) : (DateTime?)null;
+        var removed = Removed(read, now.Days is not null, since);
         var jobsTable = new LiveReaderTable(2, [.. read.Jobs.OrderBy(job => job.Name, StringComparer.CurrentCultureIgnoreCase).Select(job => new LiveRow([
-            LiveCell.Of(job.Id), LiveCell.Of(job.Name), LiveCell.Of(job.Owner), LiveCell.Of(job.IsRunning ? "Yes" : "No"), LiveCell.Of(job.Enabled ? "Yes" : "No")
+            LiveCell.Of(job.Id), LiveCell.Of(job.Name), LiveCell.Of(job.Owner), LiveCell.Of(job.IsRunning ? "Yes" : "No"), LiveCell.Of(job.Enabled ? "Yes" : "No"),
+            Time(job.LastRun), job.LastRun is null || job.LastOutcome is not { } code ? LiveCell.Null : LiveCell.Of(Label(catalog.RunStatuses, code) ?? "Unknown"),
+            LiveCell.Of(removed.Contains(job.Id) ? "Yes" : "No")
         ]))]);
         if (read.Rows is not { } rows)
         {
@@ -287,7 +299,6 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
             return new(null, [new(0, []), new(1, []), jobsTable, new(3, [])], errors, Status: Status(read));
         }
         var runs = Group(rows, read.States, read.Label, windowed: now.Days is not null);
-        var since = now.Days is { } days && read.ServerNow is { } clock ? clock.AddDays(-days) : (DateTime?)null;
         var kept = runs.Where(run => Passes(run, now, since, names.GetValueOrDefault(run.Job))).OrderByDescending(run => run.Started ?? DateTime.MinValue).ThenByDescending(run => run.Key).ToList();
         var maxChars = (int)catalog.Limit("gridMessageChars");
         // Checked jobs read one by one may hold more runs than the table keeps: the newest stay and the table says it was cut.
@@ -298,6 +309,25 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
             steps = [.. chosen.Rows.Select(row => StepRow(row, maxChars))];
         var usual = now.Usual == true ? UsualRows(runs) : [];
         return new(null, [new(0, runRows, read.Truncated || kept.Count > cap ? 1 : 0), new(1, steps), jobsTable, new(3, usual)], errors, Status: Status(read));
+    }
+
+    /// <summary>
+    /// The jobs whose last run (sysjobservers, as sp_help_job reports it) the history no longer holds: SQL Server Agent's retention
+    /// (sp_jobhistory_row_limiter deletes the oldest rows past Maximum job history log size or rows per job whenever any job writes history)
+    /// removed it, so the viewer shows no run although Job Activity Monitor names the job's last run. Only a local job (a multi-server job's
+    /// history lives on its targets) whose history the read holds whole back to that run, with the run in the window (a window whose clock was
+    /// not read flags nothing), and with no job outcome row of that start.
+    /// </summary>
+    private static HashSet<Guid> Removed(Read read, bool windowed, DateTime? since)
+    {
+        var removed = new HashSet<Guid>();
+        if (read.Rows is not { } rows || read.Floors is not { } floors || windowed && since is null) return removed;
+        var outcomes = rows.Where(row => row.Step == 0 && row.Started is not null).Select(row => (row.Job, row.Started!.Value)).ToHashSet();
+        foreach (var job in read.Jobs)
+            if (job.LastRun is { } last && job.Local && floors.TryGetValue(job.Id, out var floor) && (floor is null || last >= floor) && (since is null || last >= since)
+                && !outcomes.Contains((job.Id, last)))
+                removed.Add(job.Id);
+        return removed;
     }
 
     /// <summary>How many of the newest succeeded runs the usual durations come from (docs/agent-ui-rethink.md, "usual 18 min").</summary>
@@ -442,10 +472,13 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
 
     // --- Helpers ---------------------------------------------------------------------------------------------------------
 
-    private sealed record Job(Guid Id, string? Name, string? Owner, bool Enabled, bool IsRunning)
+    /// <summary>A job as sp_help_job lists it, with its last run's start and outcome (sysjobservers) and whether it is local (type 1, or unread).</summary>
+    private sealed record Job(Guid Id, string? Name, string? Owner, bool Enabled, bool IsRunning, DateTime? LastRun = null, int? LastOutcome = null, bool Local = true)
     {
         public static Job Of(AgentResult result, object?[] row) => new((Guid)result.Value(row, "job_id")!, result.Value(row, "name") as string, result.Value(row, "owner") as string,
-            Int(result.Value(row, "enabled")) == 1, Running.Contains(Int(result.Value(row, "current_execution_status")) ?? 4));
+            Int(result.Value(row, "enabled")) == 1, Running.Contains(Int(result.Value(row, "current_execution_status")) ?? 4),
+            AgentJobsReader.When(Int(result.Value(row, "last_run_date")), Int(result.Value(row, "last_run_time"))), Int(result.Value(row, "last_run_outcome")),
+            (Int(result.Value(row, "type")) ?? 1) == 1);
     }
 
     /// <summary>A result's history rows, leaving out rows with no instance or step (a multi-server job's target-server rows).</summary>

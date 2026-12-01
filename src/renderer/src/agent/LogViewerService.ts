@@ -36,7 +36,12 @@ const errorLogSpec = liveProbes[agentErrorLogProbe]
 const entryColumns = Object.fromEntries(errorLogSpec.tables![0].columns.map((column, index) => [column.id, index])) as Record<string, number>
 
 /** A job the login may see, from the source's third table: the viewer's sources. */
-export interface HistoryJob { readonly id: string; readonly name: string; readonly owner: string; readonly running: boolean }
+/** A job Select logs lists. `removed`: SQL Server Agent's history retention has removed its last run (started `lastRun`, ended `lastOutcome`),
+ *  which Job Activity Monitor still names, so the runs grid cannot show it. */
+export interface HistoryJob {
+  readonly id: string; readonly name: string; readonly owner: string; readonly running: boolean
+  readonly lastRun?: string; readonly lastOutcome?: string; readonly removed?: boolean
+}
 /** The selected step row as its cells read, for the details pane's heading. */
 export interface HistoryStep { readonly instance: number; readonly stepId: string; readonly name: string; readonly outcome: string; readonly started: string; readonly duration: string; readonly messageId: string; readonly severity: string }
 /** The details pane's whole message: the row it is for (`job:instance`), and the message, its read in flight, or why it failed. */
@@ -101,6 +106,20 @@ export interface LogViewerServiceOptions extends CustomDocumentTargetOptions {
   readonly newId?: () => string
   /** After a Recycle: Object Explorer reloads the server's Error Logs folder, whose labels changed. */
   readonly recycled?: (connectionId: string) => void
+}
+
+/** Why a checked job shows no last run: Agent's retention deleted it (the probe's jobRunRemoved), with Agent's caps where read. Undefined when no checked job is affected. */
+export function retentionNote(jobs: readonly HistoryJob[], caps?: { readonly maxRows?: number; readonly perJob?: number }): string | undefined {
+  const removed = jobs.filter(job => job.removed)
+  if (!removed.length) return undefined
+  const count = (value: number) => value.toLocaleString('en-US')
+  const one = removed.length === 1 ? removed[0] : undefined
+  const which = one
+    ? `the last run of ${one.name}${one.lastRun ? ` (started ${one.lastRun}${one.lastOutcome ? `, ${one.lastOutcome}` : ''})` : ''}`
+    : `the last runs of ${count(removed.length)} checked jobs (${removed.slice(0, 3).map(job => job.name).join(', ')}${removed.length > 3 ? ` and ${count(removed.length - 3)} more` : ''})`
+  const kept = caps?.maxRows !== undefined && caps.maxRows >= 0
+    ? ` It keeps at most ${count(caps.maxRows)} history ${caps.maxRows === 1 ? 'row' : 'rows'}${caps.perJob !== undefined ? `, ${count(caps.perJob)} per job` : ''}.` : ''
+  return `SQL Server Agent's history retention has deleted ${which}, so ${one ? 'it does' : 'they do'} not show here; Job Activity Monitor still shows the last run.${kept} To keep more, raise the limits in SQL Server Agent Properties › History.`
 }
 
 export const logViewerText = {
@@ -291,7 +310,12 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     const jobs: HistoryJob[] = []
     for (let row = 0; row < window.count; row++) {
       const cell = (column: string) => window.text[row * columns + jobColumns[column]] ?? ''
-      if (cell('jobId')) jobs.push({ id: cell('jobId').toLowerCase(), name: cell('jobName'), owner: cell('jobOwner'), running: cell('jobRunning') === 'Yes' })
+      if (!cell('jobId')) continue
+      const removed = cell('jobRunRemoved') === 'Yes'
+      jobs.push({
+        id: cell('jobId').toLowerCase(), name: cell('jobName'), owner: cell('jobOwner'), running: cell('jobRunning') === 'Yes',
+        ...removed ? { removed, lastRun: cell('jobLastRun'), lastOutcome: cell('jobLastOutcome') } : {}
+      })
     }
     const state = this.get(id)
     if (!state) return

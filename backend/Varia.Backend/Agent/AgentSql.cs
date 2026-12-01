@@ -76,7 +76,7 @@ internal static partial class AgentSql
     /// <summary>A job's steps, for Start Job at Step (AG-2; every Agent role may read them).</summary>
     public static readonly AgentStatement JobSteps = new("jobSteps", "EXEC msdb.dbo.sp_help_jobstep @job_id = @job_id;", ["step_id", "step_name"], [new("@job_id", SqlDbType.UniqueIdentifier)], "stepsPerJob");
 
-    private static readonly string[] ActivityColumns = [.. JobColumns, "has_step", "has_schedule", "current_retry_attempt"];
+    private static readonly string[] ActivityColumns = [.. JobColumns, "has_step", "has_schedule", "current_retry_attempt", "type"];
 
     /// <summary>Job Activity Monitor's list (AG-3): every job the login may see with the columns its grid and tiles need.</summary>
     public static readonly AgentStatement JobActivity = new("jobActivity", "EXEC msdb.dbo.sp_help_job;", ActivityColumns, [], "listRows");

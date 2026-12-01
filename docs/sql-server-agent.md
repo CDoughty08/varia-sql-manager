@@ -459,7 +459,12 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   their start, so a run Agent never finished stays Unknown in any window; a run that started before the read (one longer than
   about a day) has its outcome row outside it, so its later steps read Unknown too, with a message that says so and that a wider
   window reads it; steps of a run that spans a daylight-saving fall-back
-  can read as an Unknown run, as msdb stores local times. A single-row filter bar (`Window` segmented control, `Outcome` select, `Job, step or message` text, `Step #`, `Clear`) regroups the last read in backend memory, without SQL; the text keeps runs whose job name, a step name or any row's message contains it (case-insensitive), so typing a job's name finds its runs; only the
+  can read as an Unknown run, as msdb stores local times. SQL Server Agent deletes the oldest history rows past Maximum job history log
+  size or Maximum rows per job whenever any job writes history, so on a server with many jobs a run from today can be gone from msdb while
+  Job Activity Monitor still names it as the job's last run (which Agent keeps apart from the history). When a checked local job's last run
+  (`sp_help_job`) falls in the window and the read holds that job's history back to it, but no job outcome row with that start, a note under
+  the grid says retention deleted it, with the run's start and outcome and Agent's limits. A read cut at `historyRows`, a window whose server
+  clock was not read, and multi-server jobs (whose history lives on their targets) flag nothing. A single-row filter bar (`Window` segmented control, `Outcome` select, `Job, step or message` text, `Step #`, `Clear`) regroups the last read in backend memory, without SQL; the text keeps runs whose job name, a step name or any row's message contains it (case-insensitive), so typing a job's name finds its runs; only the
   sources and the window read msdb again. Selecting a run shows its steps in a persisted resizable split beside the selected row's message in
   **Message details** with monospace timestamps and `Copy`; the grids cut messages at `gridMessageChars`, so the details pane reads the whole message
   with `agent.historyMessage` (`sysjobhistory` by instance in msdb, or, when msdb refuses that table, the job's
