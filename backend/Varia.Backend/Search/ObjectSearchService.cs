@@ -1260,6 +1260,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                     if (listLoad.Value is not { Length: > 0 } bytes)
                     {
                         ReleasePreload(state, preload);
+                        if (listLoad.Problem == IndexFileProblem.Cancelled) token.ThrowIfCancellationRequested();
                         Count(ref reloadRefused, database, "refused:" + listLoad.Problem);
                         effectiveSkipReload = true;
                         continue;
@@ -1326,6 +1327,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                 if (loaded.Value is null)
                 {
                     ReleasePreload(state, preload);
+                    if (loaded.Problem == IndexFileProblem.Cancelled) token.ThrowIfCancellationRequested();
                     if (loaded.Problem == IndexFileProblem.Budget && !needLoad.Unchanged)
                     {
                         Interlocked.Increment(ref rebuildWholeFallbacks);

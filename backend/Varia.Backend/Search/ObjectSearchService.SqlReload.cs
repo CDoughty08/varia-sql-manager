@@ -319,7 +319,15 @@ internal sealed partial class ObjectSearchService
                 }
                 var listingLoad = Store.LoadListing(unit, selective.Token);
                 if (listingLoad.Value is not { } loadedListingBytes)
+                {
+                    if (listingLoad.Problem == IndexFileProblem.Cancelled)
+                    {
+                        if (lease is { Outgrown: true } && !stop.IsCancellationRequested) throw new BuildOutgrownException();
+                        token.ThrowIfCancellationRequested();
+                        return Count(ref reloadFailed, database, "failed");
+                    }
                     return Count(ref reloadRefused, database, "refused:" + listingLoad.Problem);
+                }
                 savedListingBytes = loadedListingBytes;
             }
             if (SqlListing.View(savedListingBytes, unit.Summary.Objects) is not { } listing)
@@ -364,6 +372,12 @@ internal sealed partial class ObjectSearchService
             }
             if (load.Value is not { } unitLoaded)
             {
+                if (load.Problem == IndexFileProblem.Cancelled)
+                {
+                    if (lease is { Outgrown: true } && !stop.IsCancellationRequested) throw new BuildOutgrownException();
+                    token.ThrowIfCancellationRequested();
+                    return Count(ref reloadFailed, database, "failed");
+                }
                 if (load.Problem == IndexFileProblem.Budget)
                 {
                     var unitEstimate = Math.Max(unit.Summary.MemoryBytes, unit.Summary.NamesBytes)
