@@ -862,8 +862,9 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   with From and To, a window of at most 14 days anywhere in BigQuery's 180-day retention; moving one end past 14 days
   moves the other with it), Statements (statement types such as
   `SELECT, MERGE`), Started from Varia, and Search over job id, user, destination and the SQL preview. Clear filters keeps
-  the scope and the search. State, Type, Statements, Started from Varia and Search filter the jobs held, so a change shows at
-  once, stopping the sample under way, and lists nothing again; only the scope and range are BigQuery's (`allUsers`,
+  the scope and the search. State, Type, Statements, Started from Varia and Search filter the jobs held, so a change is
+  written at once (stopping the sample under way, or before any listing) and the refresh follows straight after; a
+  narrower range drops what it leaves out at once too; only the scope and range are BigQuery's (`allUsers`,
   `minCreationTime` and `maxCreationTime`), since `jobs.list` filters on nothing else that Job History offers.
 - **Details** (Enter, or the header's Details) reads the selected job with `bigquery.jobs.get`: its facts (times, bytes
   processed, bytes billed with their cost, slot time, cache hit, rows affected, default dataset, destination, maximum bytes billed, whether it ran

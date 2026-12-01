@@ -342,6 +342,8 @@ internal sealed class LiveSnapshotTable
     private List<(LiveRow Row, bool Departed, int At)> held = [];
     private long heldMore, heldBytes;
     private bool holding;
+    /// <summary>This revision's rows are held for a re-sort.</summary>
+    internal bool Holding => holding;
     /// <summary>The sort columns the newest revision was stored in: a re-sort that would not change them writes nothing.</summary>
     private (int Index, bool Descending)[] sorted = [];
     private List<LiveFacet>? sentFacets;

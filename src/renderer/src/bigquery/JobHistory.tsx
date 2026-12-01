@@ -150,11 +150,15 @@ function StatusLine({ state }: { readonly state: JobHistoryState }) {
   const status = state.status
   if (!status) return null
   const meter = status.loading && status.progress < 100
+  const text = jobHistoryStatusParts(status, gridTime).join(' · ')
   return <div className="bq-jobs-status">
     {meter && <span className="bq-jobs-meter" role="progressbar" aria-label="Range loaded" aria-valuemin={0} aria-valuemax={100} aria-valuenow={status.progress}
       aria-valuetext={`${status.progress}% of the range`}><i style={{ width: `${status.progress}%` }} /></span>}
-    {/* Quiet while the range loads (its counts change every sample, which the meter reports); heard once it is whole. */}
-    <p role="status" aria-live={meter ? 'off' : undefined}>{jobHistoryStatusParts(status, gridTime).join(' · ')}</p>
+    <p aria-hidden={!meter || undefined}>{text}</p>
+    {/* The line for screen readers (the visible one is hidden from them while this holds it): always live, so a change is heard,
+        and empty while the range loads (its counts change every sample; the meter reports progress), so the line is heard once
+        the range is whole. */}
+    <span className="visually-hidden" role="status">{meter ? '' : text}</span>
   </div>
 }
 

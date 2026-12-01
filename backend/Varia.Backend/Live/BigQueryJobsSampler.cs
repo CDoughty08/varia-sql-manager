@@ -166,11 +166,14 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         if (!widening) { view = new(args); return; }
         view.Args = args;
         var (min, _) = Range(args, now);
-        if (min < view.RangeMin && view.RangeMin != long.MaxValue)
+        if (view.RangeMin == long.MaxValue) return;
+        if (min < view.RangeMin)
         {
             AddSlices(view, min, view.RangeMin, now);
             view.RangeMin = min;
         }
+        // Narrower: what it leaves out goes now, so rows written at once are already the new range's.
+        else Slide(view, min);
     }
 
     /// <summary>The slices of [<paramref name="min"/>, <paramref name="max"/>] (null: up to now), newest first, each at most a slice long.</summary>
@@ -200,6 +203,9 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         }
         try
         {
+            // Filters alone changed on a view that has rows: they are written now, before any listing, and the next sample (asked
+            // for at once) refreshes.
+            var quick = view.Landed && !ReferenceEquals(args, view.Args) && args.SameListing(view.Args);
             Retarget(args, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             tables.BeginTick();
             var samples = new List<LiveSample>();
@@ -220,9 +226,13 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
                 throttled = null;
                 try
                 {
-                    loading = !await RefreshAsync(connection, view, item.BudgetMs, budget.Token);
-                    stalls = 0;
-                    pageSize = Math.Min(view.PageCeiling, pageSize * 2);
+                    if (quick) (loading, superseded) = (!view.Loaded, true);
+                    else
+                    {
+                        loading = !await RefreshAsync(connection, view, item.BudgetMs, budget.Token);
+                        stalls = 0;
+                        pageSize = Math.Min(view.PageCeiling, pageSize * 2);
+                    }
                 }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested && stop.IsCancellationRequested)
                 {
@@ -289,7 +299,12 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
                 var write = tables.Snapshot(item.Probe.Spec, 0).Write(rows, new(item.Sort, item.Filter, null, item.Tracks.GetValueOrDefault(0)));
                 var cost = (int)Math.Min(int.MaxValue, Environment.TickCount64 - started);
                 samples.Add(new LiveSample(Probe, cost, item.Probe.IntervalMs, item.ElapsedMs, item.Gap, item.Skipped, null, write.Sample is { } table ? [table] : null, null, status));
-                if (write.Budget) errors.Add(LiveErrors.Create(Probe, "BUDGET", LiveErrors.BudgetMessage) with { Tables = [0] });
+                if (write.Budget)
+                {
+                    errors.Add(LiveErrors.Create(Probe, "BUDGET", LiveErrors.BudgetMessage) with { Tables = [0] });
+                    // The write is what failed: the next keeps the budget's retry interval rather than follow at once.
+                    hurry = false;
+                }
             }
             return new LiveSampleBatch(samples, errors);
         }
@@ -910,12 +925,16 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
     public LiveSampleBatch Resort(IReadOnlyList<LiveDue> probes)
     {
         var batch = tables.Resort(probes);
-        if (batch.Samples.Count > 0 || !view.Landed && view.Held.Count == 0) return batch;
+        if (batch.Samples.Count > 0 || batch.Errors.Count > 0 || !view.Landed && view.Held.Count == 0) return batch;
+        // New filters a paused view has not sampled yet choose its rows too (only the listing waits for a sample).
+        lock (gate) if (!ReferenceEquals(pending, view.Args) && pending.SameListing(view.Args)) view.Args = pending;
         var samples = new List<LiveSample>();
-        var errors = new List<LiveProbeError>(batch.Errors);
+        var errors = new List<LiveProbeError>();
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         foreach (var item in probes.Where(item => item.Probe.Spec.Id == Probe))
         {
+            // Held rows the table re-sorted itself, or found already in this order: nothing to write.
+            if (tables.Snapshot(item.Probe.Spec, 0).Holding) continue;
             var write = tables.Snapshot(item.Probe.Spec, 0).Write(Rows(view, now), new(item.Sort, item.Filter, null, item.Tracks.GetValueOrDefault(0)));
             if (write.Sample is { } table) samples.Add(new LiveSample(Probe, 0, item.EffectiveIntervalMs, Tables: [table], Resorted: true));
             if (write.Budget) errors.Add(LiveErrors.Create(Probe, "BUDGET", LiveErrors.BudgetMessage) with { Tables = [0] });

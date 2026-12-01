@@ -278,8 +278,12 @@ internal static partial class BigQueryRealProjectChecks
         var samples = 0;
         do batch = await sampler.SampleAsync([due], CancellationToken.None);
         while (batch.Errors.Count == 0 && Status(batch, "loading") is 1 && ++samples < 120);
-        var window = await List("ListLight", BigQueryJobHistory.ListLight, now - BigQueryJobHistory.RangeMs, pages: 40);
-        var top = window?.Where(job => job.Statistics?.ParentJobId is null).Select(job => job.JobReference!.JobId).ToList() ?? [];
+        // The sampler's range slides with the clock: compare only jobs inside it at its last sample, with a minute's slack at each
+        // end (a job created after that sample is the next refresh's).
+        var sampled = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var window = await List("ListLight", BigQueryJobHistory.ListLight, sampled - BigQueryJobHistory.RangeMs, pages: 40);
+        bool Inside(JobList.JobsData job) => job.Statistics?.CreationTime is { } created && created >= sampled - BigQueryJobHistory.RangeMs + 60_000 && created <= sampled - 60_000;
+        var top = window?.Where(job => job.Statistics?.ParentJobId is null && Inside(job)).Select(job => job.JobReference!.JobId).ToList() ?? [];
         var held = batch.Errors.Count == 0 ? Convert.ToInt32(Status(batch, "held"), System.Globalization.CultureInfo.InvariantCulture) : -1;
         var missing = top.Count(id => sampler.HeldJob(id) is null);
         check(batch.Errors.Count == 0 && Status(batch, "loading") is 0 && Status(batch, "progress") is 100 && missing == 0 && Math.Abs(held - top.Count) <= 2,
