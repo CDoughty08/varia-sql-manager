@@ -56,6 +56,11 @@ internal sealed class ColdSearchManager : IDisposable
                 RemoveLocked(previous);
                 (toDispose ??= []).Add(previous);
             }
+            if (byId.TryGetValue((connectionId, searchId), out var duplicate))
+            {
+                RemoveLocked(duplicate);
+                (toDispose ??= []).Add(duplicate);
+            }
             if (!perConnection.TryGetValue(connectionId, out var list))
                 perConnection[connectionId] = list = new LinkedList<ColdSearchSession>();
             var cap = Math.Max(1, limits.MaxLiveSearchesPerConnection);
@@ -179,6 +184,7 @@ internal sealed class ColdSearchSession
     private const int PerUnitBlockBatchLimit = 8;
     private const int MaxNamesBlocksPerSlice = 8;
     private const int ScopeChildScanThreshold = 32;
+    private const int MaxStubNamesRawBytes = 64 * 1024 * 1024;
 
     private readonly ColdSearchManager manager;
     private readonly SearchQuery query;
@@ -192,10 +198,12 @@ internal sealed class ColdSearchSession
     private readonly ObjectIndexLimits limits;
     private readonly Stopwatch totalWatch = Stopwatch.StartNew();
     private readonly CancellationTokenSource lifetime = new();
+    private readonly SemaphoreSlim batchGate = new(1, 1);
     private readonly object callGate = new();
     private Timer? idleTimer;
     private int inFlight;
     private int closed;
+    private bool resourcesDisposed;
 
     private readonly List<ScanUnit> units;
     private readonly Dictionary<UnitIdKey, ScanUnit> unitById;
@@ -214,13 +222,13 @@ internal sealed class ColdSearchSession
     private byte[] scopeChildCursorUnit = [];
     private long scopeChildCursorGen = -1;
     private int scopeChildCursorBlock = -1;
+    private ScanUnit? pendingScopeChildUnit;
 
     private int unitIndex;
     private int emittedColdCount;
-    private int emittedExactCount;
     private int unitsDone;
     private bool partial;
-    private bool finished;
+    private volatile bool finished;
 
     // Diagnostics counters (for benchmarks and tests).
     internal long BlocksRead;
@@ -246,6 +254,7 @@ internal sealed class ColdSearchSession
         public required long Stamp { get; init; }
         public required IndexLedgerTier HotSearched { get; init; }
         public required int HotScannedEntries { get; init; }
+        public required bool HotDefinitionsScanned { get; init; }
         public required bool ScanNames { get; init; }
         public required bool ScanChildNames { get; init; }
         public required bool ScanDefinitions { get; init; }
@@ -258,14 +267,17 @@ internal sealed class ColdSearchSession
         public UnitStage Stage = UnitStage.Init;
         public int NextBlock;
         public bool ScopeChildComplete;
+        public int ScopeChildBlocksSeen;
         public bool UsedRecorded;
 
         // Deduplication for stub-only Names and cold Children -> cold Definitions:
         public HashSet<int>? ColdNamesMatched;
         public HashSet<int>? ColdChildrenMatched;
 
-        // Multi-slice continuation for oversized stub-only Names sections:
+        // Multi-slice continuation for oversized stub-only Names sections and pending blocks waiting on Names:
         public StubNamesCursor? NamesCursor;
+        public PendingChildNamesBlock? PendingChildBlock;
+        public PendingDefinitionsBlock? PendingDefBlock;
         // Disk shape table for freshly-built units whose hot Names table uses ObjectShapes.Snapshot while disk blocks use compact file.Shapes:
         public ObjectShapes.Shape[]? DiskShapes;
     }
@@ -341,6 +353,7 @@ internal sealed class ColdSearchSession
                 Stamp = scanned.Stamp,
                 HotSearched = scanned.HotSearched,
                 HotScannedEntries = scanned.HotScannedEntries,
+                HotDefinitionsScanned = scanned.HotDefinitionsScanned,
                 ScanNames = needNames,
                 ScanChildNames = needChildNames,
                 ScanDefinitions = needDefs,
@@ -370,19 +383,28 @@ internal sealed class ColdSearchSession
         }
     }
 
-    private void StopIdleTimer()
-    {
-        lock (callGate) idleTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-    }
-
     internal void CancelAndDispose()
     {
         if (Interlocked.Exchange(ref closed, 1) != 0) return;
         Timer? timer;
-        lock (callGate) { timer = idleTimer; idleTimer = null; }
+        var disposeNow = false;
+        lock (callGate)
+        {
+            timer = idleTimer;
+            idleTimer = null;
+            if (inFlight == 0 && !resourcesDisposed)
+            {
+                resourcesDisposed = true;
+                disposeNow = true;
+            }
+        }
         timer?.Dispose();
         try { lifetime.Cancel(); } catch (ObjectDisposedException) { }
-        lifetime.Dispose();
+        if (disposeNow)
+        {
+            lifetime.Dispose();
+            batchGate.Dispose();
+        }
     }
 
     /// <summary>Runs one bounded batch for <c>explorer.search.more</c>. Stops the idle timer on entry and restarts it on return if not done.</summary>
@@ -402,13 +424,6 @@ internal sealed class ColdSearchSession
 
         try
         {
-            if (store.CurrentEpoch != snapshot.Epoch || snapshot.Db.Closing)
-            {
-                finished = true;
-                partial = true;
-                return new(batchHits, batchPatches, 0, partial, true, totalWatch.ElapsedMilliseconds, unitsDone, units.Count);
-            }
-
             var remainingScan = limits.ColdScanBudget - totalWatch.Elapsed;
             if (remainingScan <= TimeSpan.Zero)
             {
@@ -423,27 +438,26 @@ internal sealed class ColdSearchSession
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(callToken, lifetime.Token);
             var token = linked.Token;
 
-            // Acquire 1 of the 2 global cold scan slots in strict arrival order (with its 8 MiB scratch).
-            // If waiting for a slot uses up the call budget, answer with no new hits rather than failing.
-            ColdSearchSlot? slot;
+            // Serialize concurrent explorer.search.more calls for the same session so mutable cursor/unit state is never raced.
+            var gateAcquired = false;
             try
             {
-                slot = await pool.AcquireAsync(callBudget, token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
-            {
-                finished = true;
-                return new(batchHits, batchPatches, 0, partial, true, totalWatch.ElapsedMilliseconds, unitsDone, units.Count);
-            }
+                try
+                {
+                    gateAcquired = await batchGate.WaitAsync(callBudget, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+                {
+                    finished = true;
+                    return new(batchHits, batchPatches, 0, partial, true, totalWatch.ElapsedMilliseconds, unitsDone, units.Count);
+                }
 
-            if (slot is null)
-            {
-                // Waited for a slot until callBudget expired: answer empty batch cleanly (done: false).
-                return new(batchHits, batchPatches, 0, partial, false, totalWatch.ElapsedMilliseconds, unitsDone, units.Count);
-            }
+                if (!gateAcquired)
+                    return new(batchHits, batchPatches, 0, partial, false, totalWatch.ElapsedMilliseconds, unitsDone, units.Count);
 
-            using (slot)
-            {
+                if (Volatile.Read(ref closed) != 0 || finished)
+                    return new(batchHits, batchPatches, 0, partial, true, totalWatch.ElapsedMilliseconds, unitsDone, units.Count);
+
                 if (store.CurrentEpoch != snapshot.Epoch || snapshot.Db.Closing)
                 {
                     finished = true;
@@ -451,54 +465,112 @@ internal sealed class ColdSearchSession
                     return new(batchHits, batchPatches, 0, partial, true, totalWatch.ElapsedMilliseconds, unitsDone, units.Count);
                 }
 
-                var sliceDeadline = Stopwatch.GetTimestamp() + (long)(limits.ColdSliceBudget.TotalSeconds * Stopwatch.Frequency);
-                var scanDeadline = totalWatch.Elapsed >= limits.ColdScanBudget;
-                if (!scanDeadline)
+                var remainingForPool = callBudget - callWatch.Elapsed;
+                if (remainingForPool <= TimeSpan.Zero)
+                    return new(batchHits, batchPatches, 0, partial, false, totalWatch.ElapsedMilliseconds, unitsDone, units.Count);
+
+                // Acquire 1 of the 2 global cold scan slots in strict arrival order (with its 8 MiB scratch).
+                // If waiting for a slot uses up the call budget, answer with no new hits rather than failing.
+                ColdSearchSlot? slot;
+                try
                 {
-                    try
-                    {
-                        await snapshot.Db.ReadAsync(IndexDbPool.Scan, dbSlice =>
-                        {
-                            RunSlice(dbSlice, slot, sliceDeadline, batchHits, batchPatches, ref totalAdded, token);
-                            return true;
-                        }, token).ConfigureAwait(false);
-                    }
-                    catch (IndexDbException)
+                    slot = await pool.AcquireAsync(remainingForPool, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+                {
+                    finished = true;
+                    return new(batchHits, batchPatches, 0, partial, true, totalWatch.ElapsedMilliseconds, unitsDone, units.Count);
+                }
+
+                if (slot is null)
+                {
+                    // Waited for a slot until callBudget expired: answer empty batch cleanly (done: false).
+                    return new(batchHits, batchPatches, 0, partial, false, totalWatch.ElapsedMilliseconds, unitsDone, units.Count);
+                }
+
+                using (slot)
+                {
+                    if (store.CurrentEpoch != snapshot.Epoch || snapshot.Db.Closing)
                     {
                         finished = true;
                         partial = true;
+                        return new(batchHits, batchPatches, 0, partial, true, totalWatch.ElapsedMilliseconds, unitsDone, units.Count);
                     }
-                    catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+
+                    var remainingCall = callBudget - callWatch.Elapsed;
+                    if (remainingCall <= TimeSpan.Zero)
+                        return new(batchHits, batchPatches, 0, partial, false, totalWatch.ElapsedMilliseconds, unitsDone, units.Count);
+
+                    var effectiveSlice = remainingCall < limits.ColdSliceBudget ? remainingCall : limits.ColdSliceBudget;
+                    var sliceDeadline = Stopwatch.GetTimestamp() + (long)(effectiveSlice.TotalSeconds * Stopwatch.Frequency);
+                    var scanDeadline = totalWatch.Elapsed >= limits.ColdScanBudget;
+                    if (!scanDeadline)
                     {
-                        finished = true;
+                        try
+                        {
+                            await snapshot.Db.ReadAsync(IndexDbPool.Scan, dbSlice =>
+                            {
+                                RunSlice(dbSlice, slot, sliceDeadline, batchHits, batchPatches, ref totalAdded, token);
+                                return true;
+                            }, token).ConfigureAwait(false);
+                        }
+                        catch (IndexDbException)
+                        {
+                            finished = true;
+                            partial = true;
+                        }
+                        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+                        {
+                            finished = true;
+                        }
+                        catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+                        {
+                            finished = true;
+                            partial = true;
+                        }
                     }
-                    catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+                    else
                     {
                         finished = true;
                         partial = true;
                     }
                 }
-                else
+
+                if (totalWatch.Elapsed >= limits.ColdScanBudget && !finished)
                 {
                     finished = true;
                     partial = true;
                 }
+                return new(batchHits, batchPatches, totalAdded, partial, finished, totalWatch.ElapsedMilliseconds, unitsDone, units.Count);
             }
-
-            if (totalWatch.Elapsed >= limits.ColdScanBudget && !finished)
+            finally
             {
-                finished = true;
-                partial = true;
+                if (gateAcquired) batchGate.Release();
             }
-            return new(batchHits, batchPatches, totalAdded, partial, finished, totalWatch.ElapsedMilliseconds, unitsDone, units.Count);
         }
         finally
         {
+            var disposeNow = false;
             lock (callGate)
             {
                 inFlight--;
-                if (inFlight == 0 && !finished && Volatile.Read(ref closed) == 0)
-                    ArmIdleTimer();
+                if (inFlight == 0)
+                {
+                    if (Volatile.Read(ref closed) != 0 && !resourcesDisposed)
+                    {
+                        resourcesDisposed = true;
+                        disposeNow = true;
+                    }
+                    else if (!finished && Volatile.Read(ref closed) == 0)
+                    {
+                        ArmIdleTimer();
+                    }
+                }
+            }
+            if (disposeNow)
+            {
+                lifetime.Dispose();
+                batchGate.Dispose();
             }
         }
     }
@@ -535,8 +607,18 @@ internal sealed class ColdSearchSession
             if (!BudgetLeft()) return;
             var u = units[unitIndex];
 
-            if (u.Stage == UnitStage.Done || u.Skipped)
+            if (u.Stage == UnitStage.Done)
             {
+                unitIndex++;
+                continue;
+            }
+            if (u.Skipped)
+            {
+                u.NamesCursor = null;
+                u.PendingChildBlock = null;
+                u.PendingDefBlock = null;
+                u.Stage = UnitStage.Done;
+                unitsDone++;
                 unitIndex++;
                 continue;
             }
@@ -729,6 +811,28 @@ internal sealed class ColdSearchSession
         ColdStubNames? currentStubNames = null;
         try
         {
+            if (pendingScopeChildUnit is { } pendingUnit && pendingUnit.PendingChildBlock is { } pendingBlock)
+            {
+                if (!budgetLeft()) return;
+                currentUnit = pendingUnit;
+                currentOpener = snapshot.Keys.For(snapshot.Db.StoreId, pendingUnit.UnitId, pendingUnit.PinnedGeneration, pendingUnit.Salt!).CreateBlockOpener();
+                var pendingOutcome = ResumePendingChildNamesBlock(dbSlice, slot, currentOpener, pendingUnit, pendingBlock, ref currentStubNames, ref sliceBytes, batchHits, ref totalAdded, token);
+                if (pendingOutcome == BlockOutcome.YieldForNames) return;
+                pendingUnit.PendingChildBlock = null;
+                pendingScopeChildUnit = null;
+                if (pendingOutcome == BlockOutcome.Damaged)
+                {
+                    store.ReportColdDamage(snapshot.Epoch, snapshot.ScopeId, pendingUnit.UnitId, pendingUnit.PinnedGeneration);
+                    pendingUnit.Skipped = true;
+                    partial = true;
+                }
+                else if (!pendingUnit.Skipped)
+                {
+                    pendingUnit.ScopeChildBlocksSeen++;
+                }
+                if (!budgetLeft()) return;
+            }
+
             while (budgetLeft())
             {
                 using var cmd = dbSlice.Command(IndexDbSql.SelectScopeChildNames);
@@ -744,19 +848,20 @@ internal sealed class ColdSearchSession
                 while (reader.Read())
                 {
                     rows++;
-                    var prevUnit = scopeChildCursorUnit;
-                    var prevGen = scopeChildCursorGen;
-                    var prevBlock = scopeChildCursorBlock;
                     var id = BoundedBlob(reader, 0, 5, IndexStoreKeys.HashBytes);
+                    if (id is null)
+                    {
+                        // Cannot advance keyset cursor past a corrupt or overlong unit id.
+                        partial = true;
+                        scopeChildDone = true;
+                        return;
+                    }
                     var gen = reader.GetInt64(1);
                     var blockNo = (int)reader.GetInt64(2);
-                    if (id is not null)
-                    {
-                        scopeChildCursorUnit = id;
-                        scopeChildCursorGen = gen;
-                        scopeChildCursorBlock = blockNo;
-                    }
-                    if (id is null || !unitById.TryGetValue(new UnitIdKey(id), out var u)) continue;
+                    scopeChildCursorUnit = id;
+                    scopeChildCursorGen = gen;
+                    scopeChildCursorBlock = blockNo;
+                    if (!unitById.TryGetValue(new UnitIdKey(id), out var u)) continue;
                     if (!u.ScanChildNames || u.Skipped || u.Salt is null || u.Summary is null || gen != u.PinnedGeneration) continue;
 
                     if (!ReferenceEquals(currentUnit, u))
@@ -788,9 +893,7 @@ internal sealed class ColdSearchSession
                     var outcome = ScanChildNamesBlock(dbSlice, slot, currentOpener!, u, blockNo, blobLen, currentLease, ref currentStubNames, ref sliceBytes, batchHits, ref totalAdded, token);
                     if (outcome == BlockOutcome.YieldForNames)
                     {
-                        scopeChildCursorUnit = prevUnit;
-                        scopeChildCursorGen = prevGen;
-                        scopeChildCursorBlock = prevBlock;
+                        pendingScopeChildUnit = u;
                         return;
                     }
                     if (outcome == BlockOutcome.Damaged)
@@ -799,12 +902,21 @@ internal sealed class ColdSearchSession
                         u.Skipped = true;
                         partial = true;
                     }
-                    if (!budgetLeft()) break;
+                    else if (!u.Skipped)
+                    {
+                        u.ScopeChildBlocksSeen++;
+                    }
+                    if (!budgetLeft()) return;
                 }
                 if (rows < ScopeChildBatchLimit)
                 {
                     foreach (var u in units)
-                        if (u.ScanChildNames) u.ScopeChildComplete = true;
+                    {
+                        if (!u.ScanChildNames) continue;
+                        u.ScopeChildComplete = true;
+                        if (!u.Skipped && u.Summary is not null && u.ScopeChildBlocksSeen < u.Summary.Blocks[(int)IndexSection.ChildNames])
+                            partial = true;
+                    }
                     scopeChildDone = true;
                     return;
                 }
@@ -885,7 +997,7 @@ internal sealed class ColdSearchSession
             var patchKey = u.ScanDefinitions ? new SearchHitKey(u.Unit.Key, u.Stamp, at) : null;
             var hit = BuildHit(bq, unitDb, shape, name, schema, parentKind, parentSchema, parentName, parentFolder, label,
                 [from, span], modified, null, via, approximate, null, shards, patchKey, rank == 0);
-            EmitColdHit(u, at, hit, rank == 0, batchHits, ref totalAdded);
+            EmitColdHit(u, at, hit, batchHits, ref totalAdded);
         }
 
         return true;
@@ -893,10 +1005,30 @@ internal sealed class ColdSearchSession
 
     // ---- Per-unit Cold ChildNames scanning ----
 
+    private sealed record PendingChildNamesBlock(byte[] RawCopy, int First, int N, int M, int[] StrOffsets, int[] StrLengths, byte[] StrForms, bool NeedsDottedParentCheck);
+
     private bool ScanUnitChildNamesStep(IndexDb.IndexDbSlice dbSlice, ColdSearchSlot slot, IndexStoreKeys.Generation.BlockOpener opener, ScanUnit u,
         IndexTierLease? namesLease, ref ColdStubNames? sliceStubNames, ref long sliceBytes, Func<bool> budgetLeft,
         List<ObjectSearchHit> batchHits, ref int totalAdded, CancellationToken token)
     {
+        if (u.PendingChildBlock is { } pending)
+        {
+            if (!budgetLeft()) return false;
+            var outcome = ResumePendingChildNamesBlock(dbSlice, slot, opener, u, pending, ref sliceStubNames, ref sliceBytes, batchHits, ref totalAdded, token);
+            if (outcome == BlockOutcome.YieldForNames) return false;
+            u.PendingChildBlock = null;
+            if (outcome == BlockOutcome.Damaged)
+            {
+                store.ReportColdDamage(snapshot.Epoch, snapshot.ScopeId, u.UnitId, u.PinnedGeneration);
+                u.Skipped = true;
+                partial = true;
+                return true;
+            }
+            if (u.Skipped) return true;
+            u.NextBlock++;
+            if (!budgetLeft()) return false;
+        }
+
         var totalBlocks = u.Summary!.Blocks[(int)IndexSection.ChildNames];
         while (u.NextBlock < totalBlocks)
         {
@@ -950,6 +1082,38 @@ internal sealed class ColdSearchSession
             }
         }
         return true;
+    }
+
+    private BlockOutcome ResumePendingChildNamesBlock(IndexDb.IndexDbSlice dbSlice, ColdSearchSlot slot, IndexStoreKeys.Generation.BlockOpener opener, ScanUnit u,
+        PendingChildNamesBlock pending, ref ColdStubNames? sliceStubNames, ref long sliceBytes,
+        List<ObjectSearchHit> batchHits, ref int totalAdded, CancellationToken token)
+    {
+        var stubNames = LoadOrContinueStubNames(dbSlice, slot, opener, u, ref sliceStubNames, ref sliceBytes, token);
+        if (stubNames is null) return u.Skipped ? BlockOutcome.Ok : BlockOutcome.YieldForNames;
+        if (pending.NeedsDottedParentCheck)
+        {
+            var ownerOffset = 8 + pending.N * 3;
+            var mayMatch = false;
+            var lastOwner = -1;
+            for (var item = 0; item < pending.N; item++)
+            {
+                var owner = BinaryPrimitives.ReadInt32LittleEndian(pending.RawCopy.AsSpan(ownerOffset + item * 4, 4));
+                if (owner == lastOwner) continue;
+                lastOwner = owner;
+                if ((uint)owner < (uint)stubNames.NamesCount
+                    && (stubNames.TextMayMatch(stubNames.NameId[owner], namesPreFilter)
+                        || (stubNames.SchemaId[owner] >= 0 && stubNames.TextMayMatch(stubNames.SchemaId[owner], namesPreFilter))))
+                {
+                    mayMatch = true;
+                    break;
+                }
+            }
+            if (!mayMatch) { BlocksPreFilterSkipped++; return BlockOutcome.Ok; }
+        }
+        u.DiskShapes = stubNames.Shapes;
+        return DecodeAndMatchChildNamesBlock(pending.RawCopy, pending.First, pending.N, pending.M, pending.StrOffsets, pending.StrLengths, pending.StrForms,
+            u, null, stubNames, stubNames.Shapes, slot, rawInBufferA: false, batchHits, ref totalAdded, token)
+            ? BlockOutcome.Ok : BlockOutcome.Damaged;
     }
 
     private enum BlockOutcome { Ok, YieldForNames, Damaged }
@@ -1023,10 +1187,15 @@ internal sealed class ColdSearchSession
             }
             else
             {
-                // Stub-only unit: resolve parent names from Names block(s) in scratch (finishing in next slice if needed).
+                // Stub-only unit: resolve parent names from Names block(s) in scratch (finishing in next slice if needed without re-decrypting).
                 var rawCopy = raw.ToArray();
                 var stubNames = LoadOrContinueStubNames(dbSlice, slot, opener, u, ref sliceStubNames, ref sliceBytes, token);
-                if (stubNames is null) return u.Skipped ? BlockOutcome.Ok : BlockOutcome.YieldForNames;
+                if (stubNames is null)
+                {
+                    if (u.Skipped) return BlockOutcome.Ok;
+                    u.PendingChildBlock = new PendingChildNamesBlock(rawCopy, first, n, m, strOffsets, strLengths, strForms, NeedsDottedParentCheck: true);
+                    return BlockOutcome.YieldForNames;
+                }
                 var lastOwner = -1;
                 for (var item = 0; item < n; item++)
                 {
@@ -1043,7 +1212,7 @@ internal sealed class ColdSearchSession
                 }
                 if (!mayMatch) { BlocksPreFilterSkipped++; return BlockOutcome.Ok; }
                 u.DiskShapes = stubNames.Shapes;
-                return DecodeAndMatchChildNamesBlock(rawCopy, first, n, m, strOffsets, strLengths, strForms, u, namesLease, stubNames, stubNames.Shapes, slot, batchHits, ref totalAdded, token)
+                return DecodeAndMatchChildNamesBlock(rawCopy, first, n, m, strOffsets, strLengths, strForms, u, namesLease, stubNames, stubNames.Shapes, slot, rawInBufferA: false, batchHits, ref totalAdded, token)
                     ? BlockOutcome.Ok : BlockOutcome.Damaged;
             }
         }
@@ -1059,9 +1228,14 @@ internal sealed class ColdSearchSession
         {
             var rawCopy = raw.ToArray();
             resolvedStubNames = LoadOrContinueStubNames(dbSlice, slot, opener, u, ref sliceStubNames, ref sliceBytes, token);
-            if (resolvedStubNames is null) return u.Skipped ? BlockOutcome.Ok : BlockOutcome.YieldForNames;
+            if (resolvedStubNames is null)
+            {
+                if (u.Skipped) return BlockOutcome.Ok;
+                u.PendingChildBlock = new PendingChildNamesBlock(rawCopy, first, n, m, strOffsets, strLengths, strForms, NeedsDottedParentCheck: false);
+                return BlockOutcome.YieldForNames;
+            }
             u.DiskShapes = resolvedStubNames.Shapes;
-            return DecodeAndMatchChildNamesBlock(rawCopy, first, n, m, strOffsets, strLengths, strForms, u, null, resolvedStubNames, resolvedStubNames.Shapes, slot, batchHits, ref totalAdded, token)
+            return DecodeAndMatchChildNamesBlock(rawCopy, first, n, m, strOffsets, strLengths, strForms, u, null, resolvedStubNames, resolvedStubNames.Shapes, slot, rawInBufferA: false, batchHits, ref totalAdded, token)
                 ? BlockOutcome.Ok : BlockOutcome.Damaged;
         }
 
@@ -1075,16 +1249,16 @@ internal sealed class ColdSearchSession
             var loadedShapes = LoadDiskShapesFromBlock0(dbSlice, slot, opener, u, ref sliceBytes);
             if (loadedShapes is null) return BlockOutcome.Damaged;
             u.DiskShapes = loadedShapes;
-            return DecodeAndMatchChildNamesBlock(rawCopy, first, n, m, strOffsets, strLengths, strForms, u, namesLease, resolvedStubNames, loadedShapes, slot, batchHits, ref totalAdded, token)
+            return DecodeAndMatchChildNamesBlock(rawCopy, first, n, m, strOffsets, strLengths, strForms, u, namesLease, resolvedStubNames, loadedShapes, slot, rawInBufferA: false, batchHits, ref totalAdded, token)
                 ? BlockOutcome.Ok : BlockOutcome.Damaged;
         }
 
-        return DecodeAndMatchChildNamesBlock(raw, first, n, m, strOffsets, strLengths, strForms, u, namesLease, resolvedStubNames, diskShapes, slot, batchHits, ref totalAdded, token)
+        return DecodeAndMatchChildNamesBlock(raw, first, n, m, strOffsets, strLengths, strForms, u, namesLease, resolvedStubNames, diskShapes, slot, rawInBufferA: inPlace, batchHits, ref totalAdded, token)
             ? BlockOutcome.Ok : BlockOutcome.Damaged;
     }
 
     private bool DecodeAndMatchChildNamesBlock(ReadOnlySpan<byte> raw, int first, int n, int m, int[] strOffsets, int[] strLengths, byte[] strForms,
-        ScanUnit u, IndexTierLease? namesLease, ColdStubNames? stubNames, IReadOnlyList<ObjectShapes.Shape> diskShapes, ColdSearchSlot slot,
+        ScanUnit u, IndexTierLease? namesLease, ColdStubNames? stubNames, IReadOnlyList<ObjectShapes.Shape> diskShapes, ColdSearchSlot slot, bool rawInBufferA,
         List<ObjectSearchHit> batchHits, ref int totalAdded, CancellationToken token)
     {
         BlocksDecoded++;
@@ -1102,8 +1276,8 @@ internal sealed class ColdSearchSession
 
         var bq = u.Kind == IndexUnitKind.Dataset;
         var unitDb = u.Kind is IndexUnitKind.Server or IndexUnitKind.Agent ? null : u.Unit.Database;
-        // Use tail of BufferA (or stack/temp) for Whole Word padding without touching BufferB which may hold raw.
-        var nameScratch = ColdSearchSlot.TailNameScratch(slot.BufferA);
+        // Pick the scratch half that does NOT hold raw so Whole Word padding can never alias raw bytes.
+        var nameScratch = ColdSearchSlot.TailNameScratch(rawInBufferA ? slot.BufferB : slot.BufferA);
 
         for (var item = 0; item < n; item++)
         {
@@ -1164,7 +1338,7 @@ internal sealed class ColdSearchSession
             var patchKey = u.ScanDefinitions ? new SearchHitKey(u.Unit.Key, u.Stamp, at) : null;
             var hit = BuildHit(bq, unitDb, shape, name, schema, parentKind, parentSchema, parentName, parentFolder, label,
                 [from, span], modified, null, via, approximate, colType, null, patchKey, rank == 0);
-            EmitColdHit(u, at, hit, rank == 0, batchHits, ref totalAdded);
+            EmitColdHit(u, at, hit, batchHits, ref totalAdded);
         }
         return true;
     }
@@ -1173,11 +1347,30 @@ internal sealed class ColdSearchSession
 
     private readonly record struct DefRecord(int Id, byte Use, byte Form, int Chars, int Bytes, int FrameBytes, int OwnerStart, int OwnerCount, int PayloadOffset, int PayloadLength);
     private readonly record struct DefOwner(int Entry, bool Detail, string? ChildName, ushort ChildShape, int ChildParent);
+    private sealed record PendingDefinitionsBlock(List<(DefRecord Record, DefinitionMatch Match)> Matched, List<DefOwner> Owners);
 
     private bool ScanUnitDefinitionsStep(IndexDb.IndexDbSlice dbSlice, ColdSearchSlot slot, IndexStoreKeys.Generation.BlockOpener opener, ScanUnit u,
         IndexTierLease? namesLease, ref ColdStubNames? sliceStubNames, ref long sliceBytes, Func<bool> budgetLeft,
         List<ObjectSearchHit> batchHits, List<ObjectSearchPatch> batchPatches, ref int totalAdded, CancellationToken token)
     {
+        if (u.PendingDefBlock is { } pending)
+        {
+            if (!budgetLeft()) return false;
+            var outcome = EmitMatchedDefinitions(dbSlice, slot, opener, u, pending.Matched, pending.Owners, namesLease, ref sliceStubNames, ref sliceBytes, batchHits, batchPatches, ref totalAdded, token);
+            if (outcome == BlockOutcome.YieldForNames) return false;
+            u.PendingDefBlock = null;
+            if (outcome == BlockOutcome.Damaged)
+            {
+                store.ReportColdDamage(snapshot.Epoch, snapshot.ScopeId, u.UnitId, u.PinnedGeneration);
+                u.Skipped = true;
+                partial = true;
+                return true;
+            }
+            if (u.Skipped) return true;
+            u.NextBlock++;
+            if (!budgetLeft()) return false;
+        }
+
         var totalBlocks = u.Summary!.Blocks[(int)IndexSection.Definitions];
         var records = new List<DefRecord>();
         var owners = new List<DefOwner>();
@@ -1222,6 +1415,7 @@ internal sealed class ColdSearchSession
                     partial = true;
                     return true;
                 }
+                if (u.Skipped) return true;
                 u.NextBlock++;
                 if (!budgetLeft()) return false;
             }
@@ -1283,6 +1477,7 @@ internal sealed class ColdSearchSession
             {
                 if (pos + 4 > raw.Length) return BlockOutcome.Damaged;
                 frameBytes = BinaryPrimitives.ReadInt32LittleEndian(raw[pos..]); pos += 4;
+                if (frameBytes <= 0) return BlockOutcome.Damaged;
             }
             if (pos + 4 > raw.Length) return BlockOutcome.Damaged;
             var ownerCount = BinaryPrimitives.ReadInt32LittleEndian(raw[pos..]); pos += 4;
@@ -1311,8 +1506,9 @@ internal sealed class ColdSearchSession
                     owners.Add(new DefOwner(entry, true, childName, childShape, childParent));
                 }
             }
-            var payloadLen = form == 3 ? frameBytes + IndexFileContainer.Padding((uint)bytes, (uint)frameBytes) : bytes;
-            records.Add(new DefRecord(id, use, form, chars, bytes, frameBytes, ownerStart, ownerCount, 0, payloadLen));
+            long payloadLenLong = form == 3 ? (long)frameBytes + IndexFileContainer.Padding((uint)bytes, (uint)frameBytes) : bytes;
+            if (payloadLenLong < 0 || payloadLenLong > int.MaxValue) return BlockOutcome.Damaged;
+            records.Add(new DefRecord(id, use, form, chars, bytes, frameBytes, ownerStart, ownerCount, 0, (int)payloadLenLong));
         }
 
         // Compute payload offsets and validate total block length.
@@ -1368,14 +1564,14 @@ internal sealed class ColdSearchSession
                     if (!defsPreFilter.MayMatchUtf8(payload)) { BlocksPreFilterSkipped++; continue; }
                     BlocksDecoded++;
                     var dest0 = ColdSearchSlot.FirstHalfChars(slot.BufferB);
-                    if (r.Chars > dest0.Length || !ColdSearchSlot.TryUtf8ToChars(payload, dest0, out var c0)) return BlockOutcome.Damaged;
+                    if (r.Chars > dest0.Length || !ColdSearchSlot.TryUtf8ToChars(payload, dest0, out var c0) || c0 != r.Chars) return BlockOutcome.Damaged;
                     textChars = dest0[..c0];
                     boundedScratch = ColdSearchSlot.SecondHalfChars(slot.BufferB);
                     break;
 
                 case 2: // Raw UTF-16: bypasses UTF-8 pre-filter!
                     BlocksDecoded++;
-                    if ((payload.Length & 1) != 0) return BlockOutcome.Damaged;
+                    if ((payload.Length & 1) != 0 || payload.Length != r.Chars * 2) return BlockOutcome.Damaged;
                     textChars = MemoryMarshal.Cast<byte, char>(payload);
                     boundedScratch = ColdSearchSlot.FirstHalfChars(slot.BufferB);
                     break;
@@ -1389,7 +1585,7 @@ internal sealed class ColdSearchSession
                     if (!defsPreFilter.MayMatchUtf8(utf8)) { BlocksPreFilterSkipped++; continue; }
                     BlocksDecoded++;
 
-                    // Transcode UTF-8 -> UTF-16 directly into scratch (reusing freed BufferA for oversized single-record blocks).
+                    // Transcode UTF-8 -> UTF-16 directly into scratch (never overlapping the remaining raw records in BufferA).
                     Span<char> charDest;
                     if (records.Count == 1)
                     {
@@ -1408,10 +1604,16 @@ internal sealed class ColdSearchSession
                         // Rare multi-record block with large text: transcode into tail of BufferB if it fits, else fallback.
                         var utf8Aligned = (r.Bytes + 7) & ~7;
                         var remainB = slot.BufferB.Length - utf8Aligned;
+                        var freeA = slot.BufferA.Length - rawEndAligned;
                         if (r.Chars * 2 <= remainB)
                         {
                             charDest = MemoryMarshal.Cast<byte, char>(slot.BufferB.AsSpan(utf8Aligned, remainB));
-                            boundedScratch = ColdSearchSlot.TailNameScratch(slot.BufferA);
+                            // Once utf8 is transcoded into BufferB[utf8Aligned..], BufferB[0..utf8Aligned] and BufferA[rawEndAligned..] are both disjoint from blockBuf and charDest.
+                            boundedScratch = utf8Aligned >= (r.Chars + 2) * 2
+                                ? MemoryMarshal.Cast<byte, char>(slot.BufferB.AsSpan(0, utf8Aligned))
+                                : freeA >= (r.Chars + 2) * 2
+                                    ? MemoryMarshal.Cast<byte, char>(slot.BufferA.AsSpan(rawEndAligned, freeA))
+                                    : default;
                         }
                         else
                         {
@@ -1420,7 +1622,7 @@ internal sealed class ColdSearchSession
                         }
                     }
 
-                    if (r.Chars > charDest.Length || !ColdSearchSlot.TryUtf8ToChars(utf8, charDest, out var c3)) return BlockOutcome.Damaged;
+                    if (r.Chars > charDest.Length || !ColdSearchSlot.TryUtf8ToChars(utf8, charDest, out var c3) || c3 != r.Chars) return BlockOutcome.Damaged;
                     textChars = charDest[..c3];
                     break;
 
@@ -1447,13 +1649,25 @@ internal sealed class ColdSearchSession
         }
 
         if (matchedRecords is null) return BlockOutcome.Ok;
+        return EmitMatchedDefinitions(dbSlice, slot, opener, u, matchedRecords, owners, namesLease, ref sliceStubNames, ref sliceBytes, batchHits, batchPatches, ref totalAdded, token);
+    }
 
+    private BlockOutcome EmitMatchedDefinitions(IndexDb.IndexDbSlice dbSlice, ColdSearchSlot slot, IndexStoreKeys.Generation.BlockOpener opener, ScanUnit u,
+        List<(DefRecord Record, DefinitionMatch Match)> matchedRecords, List<DefOwner> owners,
+        IndexTierLease? namesLease, ref ColdStubNames? sliceStubNames, ref long sliceBytes,
+        List<ObjectSearchHit> batchHits, List<ObjectSearchPatch> batchPatches, ref int totalAdded, CancellationToken token)
+    {
         // Resolve Names for stub-only units ONCE per unit per slice (never pooled), yielding across slices if Names exceeds slice share.
         ColdStubNames? stubNames = sliceStubNames;
         if (namesLease is null && stubNames is null)
         {
             stubNames = LoadOrContinueStubNames(dbSlice, slot, opener, u, ref sliceStubNames, ref sliceBytes, token);
-            if (stubNames is null) return u.Skipped ? BlockOutcome.Ok : BlockOutcome.YieldForNames;
+            if (stubNames is null)
+            {
+                if (u.Skipped) return BlockOutcome.Ok;
+                u.PendingDefBlock ??= new PendingDefinitionsBlock(matchedRecords, [.. owners]);
+                return BlockOutcome.YieldForNames;
+            }
             u.DiskShapes = stubNames.Shapes;
         }
 
@@ -1493,6 +1707,8 @@ internal sealed class ColdSearchSession
             {
                 var ow = owners[o];
                 var at = ow.Entry;
+                // Skip entries whose definitions were already scanned in RAM during a partial hot phase.
+                if (u.HotDefinitionsScanned && u.HotScannedEntries > 0 && at < u.HotScannedEntries) continue;
                 if (!ow.Detail)
                 {
                     // Names-tier entry owner.
@@ -1569,7 +1785,7 @@ internal sealed class ColdSearchSession
 
                     var hit = BuildHit(bq, unitDb, shape, name, schema, parentKind, parentSchema, parentName, parentFolder, label,
                         null, modified, defMatch, via, false, null, shards, null, false);
-                    EmitColdHit(u, at, hit, exact: false, batchHits, ref totalAdded);
+                    EmitColdHit(u, at, hit, batchHits, ref totalAdded);
                 }
                 else
                 {
@@ -1633,7 +1849,7 @@ internal sealed class ColdSearchSession
 
                     var hit = BuildHit(bq, unitDb, shape, name, null, parentKind, parentSchema, parentName, parentFolder, label,
                         null, null, defMatch, via, false, null, null, null, false);
-                    EmitColdHit(u, at, hit, exact: false, batchHits, ref totalAdded);
+                    EmitColdHit(u, at, hit, batchHits, ref totalAdded);
                 }
             }
         }
@@ -1642,10 +1858,10 @@ internal sealed class ColdSearchSession
 
     // ---- Stub-only Names reader (in slice scratch, never pooled, multi-slice capable) ----
 
-    private sealed class StubNamesCursor
+    private sealed class StubNamesCursor(int initialCapacity)
     {
         public int NextBlock;
-        public readonly MemoryStream Buffer = new();
+        public readonly MemoryStream Buffer = new(Math.Clamp(initialCapacity, 0, MaxStubNamesRawBytes));
     }
 
     private sealed class ColdStubNames
@@ -1686,9 +1902,17 @@ internal sealed class ColdSearchSession
         if (sliceStubNames is not null) return sliceStubNames;
         var summary = u.Summary!;
         var totalBlocks = summary.Blocks[(int)IndexSection.Names];
-        if (totalBlocks <= 0) { u.Skipped = true; partial = true; return null; }
+        var expectedRaw = summary.RawBytes[(int)IndexSection.Names];
+        if (totalBlocks <= 0 || expectedRaw < 0 || expectedRaw > MaxStubNamesRawBytes)
+        {
+            store.ReportColdDamage(snapshot.Epoch, snapshot.ScopeId, u.UnitId, u.PinnedGeneration);
+            u.Skipped = true;
+            partial = true;
+            u.NamesCursor = null;
+            return null;
+        }
 
-        var cursor = u.NamesCursor ??= new StubNamesCursor();
+        var cursor = u.NamesCursor ??= new StubNamesCursor((int)expectedRaw);
         var readThisSlice = 0;
 
         if (totalBlocks == 1)
@@ -1750,9 +1974,10 @@ internal sealed class ColdSearchSession
 
         if (cursor.NextBlock < totalBlocks) return null; // Finish remaining Names blocks in next slice!
 
-        var streamBytes = cursor.Buffer.ToArray();
+        var rawBuf = cursor.Buffer.GetBuffer();
+        var rawLen = (int)cursor.Buffer.Length;
         u.NamesCursor = null;
-        var parsed = ParseStubNamesStream(streamBytes, summary);
+        var parsed = ParseStubNamesStream(rawBuf, rawLen, summary);
         if (parsed is null)
         {
             store.ReportColdDamage(snapshot.Epoch, snapshot.ScopeId, u.UnitId, u.PinnedGeneration);
@@ -1861,14 +2086,15 @@ internal sealed class ColdSearchSession
         BytesDecrypted += plainLen;
         if (!IndexUnitCodec.TryUnframeInto(slot.BufferA.AsSpan(0, plainLen), slot.BufferB, out var rawLen, out var inPlace)) return false;
         var raw = inPlace ? slot.BufferA.AsSpan(5, rawLen) : slot.BufferB.AsSpan(0, rawLen);
+        if (cursor.Buffer.Length + rawLen > MaxStubNamesRawBytes) return false;
         cursor.Buffer.Write(raw);
         return true;
     }
 
-    private static ColdStubNames? ParseStubNamesStream(byte[] rawBytes, IndexUnitSummary summary)
+    private static ColdStubNames? ParseStubNamesStream(byte[] rawBytes, int rawLength, IndexUnitSummary summary)
     {
         var pos = 0;
-        bool Need(int count) => count >= 0 && pos + count <= rawBytes.Length;
+        bool Need(long count) => count >= 0 && (long)pos + count <= rawLength;
         byte ReadByte() => rawBytes[pos++];
         ushort ReadUInt16() { var v = BinaryPrimitives.ReadUInt16LittleEndian(rawBytes.AsSpan(pos)); pos += 2; return v; }
         int ReadInt32() { var v = BinaryPrimitives.ReadInt32LittleEndian(rawBytes.AsSpan(pos)); pos += 4; return v; }
@@ -1929,9 +2155,11 @@ internal sealed class ColdSearchSession
         var namesCount = ReadInt32();
         var nt = ReadInt32();
         pos += 7 * 4 + 8 + 8; // ct, dt, typeCount, typedCount, keyCount, keyColCount, descCount, descBytes, childDefs, childCut
-        if (namesCount < 0 || namesCount > totalEntries || nt < 0 || nt > IndexFileLimits.Texts) return null;
+        if (totalEntries != summary.Objects || namesCount != summary.NamesEntries
+            || namesCount < 0 || namesCount > IndexFileLimits.Objects || namesCount > totalEntries
+            || nt < 0 || nt > IndexFileLimits.Texts) return null;
 
-        if (!Need(namesCount * 3)) return null;
+        if (!Need((long)namesCount * 3L)) return null;
         var flags = new byte[namesCount];
         var shapesByEntry = new ushort[namesCount];
         for (var i = 0; i < namesCount; i++)
@@ -1941,7 +2169,7 @@ internal sealed class ColdSearchSession
             if (shapesByEntry[i] >= shapeCount) return null;
         }
 
-        if (!Need(namesCount * 20)) return null;
+        if (!Need((long)namesCount * 20L)) return null;
         var nameId = new int[namesCount];
         var schemaId = new int[namesCount];
         var owner = new int[namesCount];
@@ -1952,21 +2180,29 @@ internal sealed class ColdSearchSession
         pos += namesCount * 4; // definition ids
         for (var i = 0; i < namesCount; i++) modified[i] = ReadUInt32();
 
+        for (var i = 0; i < namesCount; i++)
+        {
+            if ((uint)nameId[i] >= (uint)nt) return null;
+            if (schemaId[i] < -1 || schemaId[i] >= nt) return null;
+            if (owner[i] < -1 || owner[i] >= namesCount) return null;
+        }
+
         if (!Need(4)) return null;
         var dateCount = ReadInt32();
-        if (dateCount < 0 || dateCount > IndexFileLimits.Dates || !Need(dateCount * 12)) return null;
+        if (dateCount < 0 || dateCount > IndexFileLimits.Dates || !Need((long)dateCount * 12L)) return null;
         Dictionary<int, DateTime>? dates = dateCount > 0 ? new Dictionary<int, DateTime>(dateCount) : null;
         for (var i = 0; i < dateCount; i++)
         {
             var at = ReadInt32();
             var packed = ReadInt64();
+            if (at < 0 || at >= totalEntries) return null;
             dates![at] = IndexFileUnit.Unpack(packed);
         }
 
         Dictionary<int, BigQueryShardsDto>? shards = null;
         if (dataset && (unitFlags & IndexFileUnit.FactsFlag) != 0)
         {
-            if (!Need(namesCount * 61)) return null;
+            if (!Need((long)namesCount * 61L)) return null;
             pos += namesCount * 61;
             if (!Need(4)) return null;
             var shardCount = ReadInt32();
@@ -1976,6 +2212,7 @@ internal sealed class ColdSearchSession
             {
                 if (!Need(4)) return null;
                 var at = ReadInt32();
+                if (at < 0 || at >= namesCount) return null;
                 if (!TryReadText(out var prefix) || !Need(4)) return null;
                 var cnt = ReadInt32();
                 if (!TryReadText(out var first) || !TryReadText(out var last)) return null;
@@ -1999,7 +2236,7 @@ internal sealed class ColdSearchSession
             pos += len;
         }
 
-        if (pos != rawBytes.Length) return null;
+        if (pos != rawLength) return null;
         return new ColdStubNames(nt)
         {
             Shapes = shapes,
@@ -2021,7 +2258,7 @@ internal sealed class ColdSearchSession
 
     // ---- Hit emission & deduplication ----
 
-    private void EmitColdHit(ScanUnit u, int entry, ObjectSearchHit hit, bool exact, List<ObjectSearchHit> batchHits, ref int totalAdded)
+    private void EmitColdHit(ScanUnit u, int entry, ObjectSearchHit hit, List<ObjectSearchHit> batchHits, ref int totalAdded)
     {
         var idKey = IndexSearch.HitIdentityKey(hit);
         if (!seenHitKeys.Add(idKey)) return;
@@ -2033,13 +2270,11 @@ internal sealed class ColdSearchSession
             store.RecordColdUse(snapshot.Epoch, u.UnitId);
         }
 
-        // Own On disk top-N cap equal to hot cap (coldLimit): never displace already-sent hits.
-        // Exact name matches on disk are still allowed up to coldLimit so the UI can promote/link them.
-        if (emittedColdCount < coldLimit || (exact && emittedExactCount < coldLimit))
+        // Own On disk top-N cap strictly equal to hot cap (coldLimit): never displace already-sent hits.
+        if (emittedColdCount < coldLimit)
         {
             batchHits.Add(hit);
             emittedColdCount++;
-            if (exact) emittedExactCount++;
             if (hit.PatchKey is not null) emittedColdRows.Add((u.Unit.Key, u.Stamp, entry));
         }
     }

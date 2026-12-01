@@ -13,9 +13,11 @@ namespace Varia.Backend.Search;
 internal sealed class ColdSearchPool
 {
     public const int MaxSlots = 2;
-    /// <summary>Each cold scan slot's fixed 8 MiB scratch budget (two 4 MiB buffers).</summary>
+    /// <summary>Each cold scan slot's fixed 8 MiB scratch budget (split into BufferA = 4 MiB + 64 B >= MostSealedBlock and BufferB = 4 MiB - 64 B).</summary>
     public const int SlotScratchBytes = 8 * 1024 * 1024;
     public const int HalfScratchBytes = 4 * 1024 * 1024;
+    public const int BufferABytes = HalfScratchBytes + 64;
+    public const int BufferBBytes = HalfScratchBytes - 64;
 
     private readonly object gate = new();
     private readonly Stack<ColdSearchSlot> free = new(MaxSlots);
@@ -128,28 +130,34 @@ internal sealed class ColdSearchSlot : IDisposable
     private readonly ColdSearchPool pool;
     private int returned;
 
-    /// <summary>4 MiB primary buffer: SQLite BLOB read + in-place decryption, or transcoded UTF-16 + boundedInput for oversized texts.</summary>
-    public byte[] BufferA { get; } = new byte[ColdSearchPool.HalfScratchBytes];
+    /// <summary>4 MiB + 64 B primary buffer (>= <see cref="IndexStore.MostSealedBlock"/>): SQLite BLOB read + in-place decryption, or transcoded UTF-16 + boundedInput for oversized texts.</summary>
+    public byte[] BufferA { get; } = new byte[ColdSearchPool.BufferABytes];
 
-    /// <summary>4 MiB secondary buffer: zstd decompressed block / packed text UTF-8, or UTF-16 + boundedInput for normal texts.</summary>
-    public byte[] BufferB { get; } = new byte[ColdSearchPool.HalfScratchBytes];
+    /// <summary>4 MiB - 64 B secondary buffer (total slot scratch = 8 MiB): zstd decompressed block / packed text UTF-8, or UTF-16 + boundedInput for normal texts.</summary>
+    public byte[] BufferB { get; } = new byte[ColdSearchPool.BufferBBytes];
 
-    /// <summary>Half of a 4 MiB buffer in UTF-16 chars (1,048,576 chars = 2 MiB), enough for max 1,000,000-char definition + 2 boundary chars.</summary>
-    public const int HalfBufferChars = ColdSearchPool.HalfScratchBytes / 4;
+    /// <summary>Half of a scratch buffer in UTF-16 chars (>= 1,048,560 chars), enough for max 1,000,000-char definition + 2 boundary chars.</summary>
+    public const int HalfBufferChars = (ColdSearchPool.BufferBBytes / 2) / 2;
 
     internal ColdSearchSlot(ColdSearchPool pool) => this.pool = pool;
 
-    /// <summary>Reinterprets the first 2 MiB of <paramref name="buffer"/> as UTF-16 chars (1,048,576 chars).</summary>
-    public static Span<char> FirstHalfChars(byte[] buffer) =>
-        MemoryMarshal.Cast<byte, char>(buffer.AsSpan(0, ColdSearchPool.HalfScratchBytes / 2));
+    /// <summary>Reinterprets the first half of <paramref name="buffer"/> as UTF-16 chars (>= 1,048,560 chars).</summary>
+    public static Span<char> FirstHalfChars(byte[] buffer)
+    {
+        var half = (buffer.Length / 2) & ~7;
+        return MemoryMarshal.Cast<byte, char>(buffer.AsSpan(0, half));
+    }
 
-    /// <summary>Reinterprets the second 2 MiB of <paramref name="buffer"/> as UTF-16 chars (1,048,576 chars, for <c>boundedInput</c>).</summary>
-    public static Span<char> SecondHalfChars(byte[] buffer) =>
-        MemoryMarshal.Cast<byte, char>(buffer.AsSpan(ColdSearchPool.HalfScratchBytes / 2, ColdSearchPool.HalfScratchBytes / 2));
+    /// <summary>Reinterprets the second half of <paramref name="buffer"/> as UTF-16 chars (>= 1,048,560 chars, for <c>boundedInput</c>).</summary>
+    public static Span<char> SecondHalfChars(byte[] buffer)
+    {
+        var half = (buffer.Length / 2) & ~7;
+        return MemoryMarshal.Cast<byte, char>(buffer.AsSpan(half, (buffer.Length - half) & ~7));
+    }
 
-    /// <summary>Small scratch region at the end of a 4 MiB buffer for short name/label boundary padding (up to 64K chars).</summary>
+    /// <summary>Small scratch region at the end of a scratch buffer for short name/label boundary padding (up to 64K chars).</summary>
     public static Span<char> TailNameScratch(byte[] buffer) =>
-        MemoryMarshal.Cast<byte, char>(buffer.AsSpan(ColdSearchPool.HalfScratchBytes - 128 * 1024, 128 * 1024));
+        MemoryMarshal.Cast<byte, char>(buffer.AsSpan(buffer.Length - 128 * 1024, 128 * 1024));
 
     /// <summary>Transcodes valid UTF-8 <paramref name="utf8"/> into <paramref name="dest"/> without heap allocation.</summary>
     public static bool TryUtf8ToChars(ReadOnlySpan<byte> utf8, Span<char> dest, out int charsWritten)

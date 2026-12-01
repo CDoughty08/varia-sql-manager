@@ -102,22 +102,26 @@ internal sealed class ColdSearchPreFilter
 
         string bestRun;
         bool effectiveCaseSensitive;
+        bool usesRegex;
         if (!query.Regex)
         {
             var literal = query.WholeWord ? query.Text : query.Text.Trim('*');
             bestRun = LongestAsciiRun(literal, splitDots, splitWildcards: true);
             effectiveCaseSensitive = query.CaseSensitive;
+            // SearchMatcher compiles plain wildcard patterns (* or ?) to RegexOptions.IgnoreCase, which matches non-ASCII case partners (ſ, K).
+            usesRegex = query.Text.IndexOfAny(['*', '?']) >= 0;
         }
         else
         {
             var extracted = ExtractRequiredRegexAsciiRun(query.Text, query.CaseSensitive, splitDots);
             if (extracted is null) return Bypass;
             (bestRun, effectiveCaseSensitive) = extracted.Value;
+            usesRegex = true;
         }
 
         if (bestRun.Length < MinRunLength) return Bypass;
-        var safeRun = effectiveCaseSensitive ? bestRun : LongestSafeRun(bestRun, query.Regex);
-        return new ColdSearchPreFilter(bestRun, safeRun, effectiveCaseSensitive, query.Regex);
+        var safeRun = effectiveCaseSensitive ? bestRun : LongestSafeRun(bestRun, usesRegex);
+        return new ColdSearchPreFilter(bestRun, safeRun, effectiveCaseSensitive, usesRegex);
     }
 
     /// <summary>Answers whether <paramref name="utf8"/> may contain a match. Returns false only when guaranteed no match exists.</summary>
@@ -144,7 +148,8 @@ internal sealed class ColdSearchPreFilter
     {
         if (!Active || string.IsNullOrEmpty(value)) return !Active;
         if (caseSensitive) return value.Contains(fullText, StringComparison.Ordinal);
-        if (!HasNonAscii(value)) return value.Contains(fullText, StringComparison.OrdinalIgnoreCase);
+        if (value.Contains(fullText, StringComparison.OrdinalIgnoreCase)) return true;
+        if (!safeDiffersFromFull || !HasNonAscii(value)) return false;
         if (safeText.Length < MinRunLength) return true;
         return value.Contains(safeText, StringComparison.OrdinalIgnoreCase);
     }
@@ -430,12 +435,14 @@ internal sealed class ColdSearchPreFilter
             currentCs = cs;
         }
 
+        var sawCloseParen = false;
         while (pos < pattern.Length)
         {
             var ch = pattern[pos];
             if (ch == ')' && stopAtCloseParen)
             {
                 pos++;
+                sawCloseParen = true;
                 break;
             }
             if (ch == '|')
@@ -506,7 +513,9 @@ internal sealed class ColdSearchPreFilter
                             return false;
                         continue;
                     }
-                    // Anything else (comments (?#...), lookarounds, etc.): skip conservatively.
+                    // Comments (?#...) ignore backslash escapes and are transparent to following quantifiers: bypass conservatively.
+                    if (pattern[pos] == '#') return false;
+                    // Anything else (lookarounds, conditionals, etc.): skip conservatively.
                     Flush();
                     if (!SkipToCloseParen(pattern, ref pos)) return false;
                     ConsumeQuantifier(pattern, ref pos);
@@ -555,6 +564,8 @@ internal sealed class ColdSearchPreFilter
                 };
                 if (literal is null)
                 {
+                    // Octal escapes and numeric backreferences (\0..\7) can consume up to 3 digits: bypass conservatively.
+                    if (esc is >= '0' and <= '7') return false;
                     // Skip \p{...}, \P{...}, \uXXXX, \xXX, \cX
                     if (esc is 'p' or 'P' && pos < pattern.Length && pattern[pos] == '{')
                     {
@@ -585,6 +596,7 @@ internal sealed class ColdSearchPreFilter
             if (quant.Max != 1) Flush();
         }
 
+        if (stopAtCloseParen && !sawCloseParen) return false;
         Flush();
         caseSensitive = cs;
         if (!hasTopLevelAlt) runs.AddRange(branchRuns);
@@ -629,6 +641,8 @@ internal sealed class ColdSearchPreFilter
         {
             var c = pattern[pos++];
             if (c == '\\' && pos < pattern.Length) { pos++; continue; }
+            // .NET character class subtraction (e.g. [a-z-[b]]): bypass conservatively rather than misparsing the outer ']'.
+            if (c == '-' && pos < pattern.Length && pattern[pos] == '[') return false;
             if (c == ']') return true;
         }
         return false;

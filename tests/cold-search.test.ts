@@ -114,8 +114,10 @@ describe('Lane T-5 cold search IPC & routing', () => {
   it('pins explorer.search.more and explorer.search.close lanes, deadlines, providers, and cancellable exclusions', () => {
     expect(methodPolicies['explorer.search.more']).toMatchObject({ kind: 'unary', lane: 'explorer', deadlineMs: objectSearchLimits.coldMoreDeadlineMs, providers: ['sqlserver', 'bigquery'] })
     expect(methodPolicies['explorer.search.close']).toMatchObject({ kind: 'unary', lane: 'control', providers: ['sqlserver', 'bigquery'] })
-    expect('explorer.search.more' in cancellableRequests).toBe(false)
-    expect('explorer.search.close' in cancellableRequests).toBe(false)
+    const channels = { explorer: 'explorer', scripting: 'scripting', actions: 'actions', ssis: 'ssis', activity: 'activity', connections: 'connections' }
+    expect(cancellableRequests('explorer.search', channels)).toBe('explorer')
+    expect(cancellableRequests('explorer.search.more', channels)).toBeUndefined()
+    expect(cancellableRequests('explorer.search.close', channels)).toBeUndefined()
   })
 
   it('validates surface parameter strictly (<= 48 chars) and explorer.search.more/close schemas', () => {
@@ -170,6 +172,26 @@ describe('Lane T-5 cold batch application, patches, exact matches, and scroll an
     expect(applied.result.hits[0]!.definition?.preview).toBe('SELECT Invoice')
     expect(applied.result.hits[1]!.object.name).toBe('RebuildLedger')
     expect(applied.coldStart).toBe(1)
+  })
+
+  it('applies patches to cold rows emitted in the same batch', () => {
+    const initial: ObjectSearchResult = { hits: [], total: 0, partial: false, elapsedMs: 1, index: readyIndex }
+    const batch: ObjectSearchMoreResult = {
+      hits: [makeHit('StubOnlyProc', { patchKey: { unit: 'StubDb', stamp: 4, entry: 1 } })],
+      patches: [
+        { key: { unit: 'StubDb', stamp: 4, entry: 1 }, definition: { line: 9, column: 1, preview: 'SELECT StubNeedle', range: [7, 10], before: false, after: false, matches: 1, cut: false } }
+      ],
+      totalAdded: 1,
+      done: true,
+      partial: false,
+      unitsDone: 1,
+      unitsTotal: 1,
+      elapsedMs: 6
+    }
+
+    const applied = applyColdBatch(initial, 0, batch, connA, false)
+    expect(applied.result.hits).toHaveLength(1)
+    expect(applied.result.hits[0]!.definition?.preview).toBe('SELECT StubNeedle')
   })
 
   it('promotes exact cold match to top before interaction, and lands at top of On disk with status link after interaction', () => {
@@ -227,7 +249,7 @@ describe('Lane T-5 ObjectSearchService cold streaming & lifecycle', () => {
         partial: false,
         elapsedMs: 3,
         index: readyIndex,
-        cold: { searchId: searchId1, unitsDone: 0, unitsTotal: 2, done: false, partial: false }
+        cold: { searchId: searchId1, unitsDone: 0, unitsTotal: 2, done: false }
       }
     }))
     h.moreQueues.set(searchId1, [
@@ -291,7 +313,7 @@ describe('Lane T-5 ObjectSearchService cold streaming & lifecycle', () => {
     const neverResolve = () => new Promise<{ ok: true; value: ObjectSearchMoreResult }>(() => {})
     h.searchHandlers.set(connA, async () => ({
       ok: true,
-      value: { hits: [], total: 0, partial: false, elapsedMs: 1, index: readyIndex, cold: { searchId: searchId1, unitsDone: 0, unitsTotal: 3, done: false, partial: false } }
+      value: { hits: [], total: 0, partial: false, elapsedMs: 1, index: readyIndex, cold: { searchId: searchId1, unitsDone: 0, unitsTotal: 3, done: false } }
     }))
 
     // 1. Tab close calls explorer.search.close.
@@ -335,11 +357,11 @@ describe('Lane T-5 ObjectSearchService cold streaming & lifecycle', () => {
     const h = createHarness([makeConnection(connA, 'SQL-A'), makeConnection(connB, 'SQL-B')])
     h.searchHandlers.set(connA, async () => ({
       ok: true,
-      value: { hits: [makeHit('HotA')], total: 1, partial: false, elapsedMs: 2, index: readyIndex, cold: { searchId: searchId1, unitsDone: 0, unitsTotal: 1, done: false, partial: false } }
+      value: { hits: [makeHit('HotA')], total: 1, partial: false, elapsedMs: 2, index: readyIndex, cold: { searchId: searchId1, unitsDone: 0, unitsTotal: 1, done: false } }
     }))
     h.searchHandlers.set(connB, async () => ({
       ok: true,
-      value: { hits: [makeHit('HotB')], total: 1, partial: false, elapsedMs: 3, index: readyIndex, cold: { searchId: searchId2, unitsDone: 0, unitsTotal: 1, done: false, partial: false } }
+      value: { hits: [makeHit('HotB')], total: 1, partial: false, elapsedMs: 3, index: readyIndex, cold: { searchId: searchId2, unitsDone: 0, unitsTotal: 1, done: false } }
     }))
     h.moreQueues.set(searchId1, [async () => ({
       ok: true,
@@ -371,6 +393,75 @@ describe('Lane T-5 ObjectSearchService cold streaming & lifecycle', () => {
     expect(groups[0]!.hits.map(hit => hit.object.name)).toEqual(['HotA', 'ColdA'])
     expect(groups[1]!.coldStart).toBe(1)
     expect(groups[1]!.hits.map(hit => hit.object.name)).toEqual(['HotB', 'ColdB'])
+    h.service.dispose()
+  })
+
+  it('keeps untouched server cold scan alive on partial All servers refresh and never resurrects stopped cold scans via fanout land', async () => {
+    const h = createHarness([makeConnection(connA, 'SQL-A')])
+    let releaseColdA!: () => void
+    const coldAReady = new Promise<void>(resolve => { releaseColdA = resolve })
+
+    h.searchHandlers.set(connA, async () => ({
+      ok: true,
+      value: { hits: [makeHit('HotA')], total: 1, partial: false, elapsedMs: 2, index: readyIndex, cold: { searchId: searchId1, unitsDone: 0, unitsTotal: 1, done: false } }
+    }))
+    h.moreQueues.set(searchId1, [async () => {
+      await coldAReady
+      return { ok: true, value: { hits: [makeHit('ColdA')], patches: [], totalAdded: 1, done: true, partial: false, unitsDone: 1, unitsTotal: 1, elapsedMs: 10 } }
+    }])
+
+    const tabId = h.service.open(undefined, 'needle', true)!
+    await vi.waitFor(() => expect(h.moreCalls.length).toBe(1))
+
+    // Server B connects while Server A's cold scan is still streaming: partial refresh only asks B!
+    let resolveSearchB!: (res: { ok: true; value: ObjectSearchResult }) => void
+    h.searchHandlers.set(connB, () => new Promise(resolve => { resolveSearchB = resolve }))
+    h.connections.set([makeConnection(connA, 'SQL-A'), makeConnection(connB, 'SQL-B')])
+    await vi.waitFor(() => expect(h.searchCalls.filter(c => c.connectionId === connB).length).toBe(1))
+
+    // Release A's cold batch while B is still pending: A's cold scan MUST finish and NOT be dropped by B's token!
+    releaseColdA()
+    await vi.waitFor(() => {
+      const groupA = serverGroups(h.service.getSnapshot().documents[tabId]!).find(g => g.connectionId === connA)
+      expect(groupA?.coldScanning).toBe(false)
+      expect(groupA?.hits.map(hit => hit.object.name)).toEqual(['HotA', 'ColdA'])
+    })
+    expect(h.closeCalls).toEqual([])
+
+    // Now Stop while B is still pending, then let B land with a cold state: B's cold scan must close immediately and NOT resurrect coldScanning!
+    h.service.stopColdSearch(tabId)
+    resolveSearchB({
+      ok: true,
+      value: { hits: [makeHit('HotB')], total: 1, partial: false, elapsedMs: 4, index: readyIndex, cold: { searchId: searchId2, unitsDone: 0, unitsTotal: 2, done: false } }
+    })
+    await vi.waitFor(() => expect(serverGroups(h.service.getSnapshot().documents[tabId]!).find(g => g.connectionId === connB)?.pending).toBeFalsy())
+    expect(h.service.getSnapshot().documents[tabId]?.coldScanning).toBe(false)
+    expect(h.closeCalls).toEqual([{ connectionId: connB, searchId: searchId2 }])
+    h.service.dispose()
+  })
+
+  it('closes cold search handles returned on discarded in-flight explorer.search responses', async () => {
+    const h = createHarness([makeConnection(connA, 'SQL-A')])
+    let resolveFirst!: (res: { ok: true; value: ObjectSearchResult }) => void
+    let callCount = 0
+    h.searchHandlers.set(connA, () => {
+      callCount++
+      if (callCount === 1) return new Promise(resolve => { resolveFirst = resolve })
+      return Promise.resolve({ ok: true, value: { hits: [makeHit('Second')], total: 1, partial: false, elapsedMs: 1, index: readyIndex } })
+    })
+
+    const tabId = h.service.open(connA, 'first')!
+    await vi.waitFor(() => expect(callCount).toBe(1))
+    // Supersede the first search before its hot response arrives.
+    h.service.setQuery(tabId, { text: 'second' })
+    await h.service.search(tabId)
+
+    // First hot response arrives late with a live cold searchId: MUST immediately close it on the backend!
+    resolveFirst({
+      ok: true,
+      value: { hits: [], total: 0, partial: false, elapsedMs: 2, index: readyIndex, cold: { searchId: searchId1, unitsDone: 0, unitsTotal: 2, done: false } }
+    })
+    await vi.waitFor(() => expect(h.closeCalls).toEqual([{ connectionId: connA, searchId: searchId1 }]))
     h.service.dispose()
   })
 })

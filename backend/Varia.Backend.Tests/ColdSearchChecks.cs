@@ -111,6 +111,25 @@ internal static class ColdSearchChecks
         check(!rxLongS.MayMatchUtf8("proce_order"u8) && !rxKelvin.MayMatchUtf8("chec_item"u8),
             "T-5: pure-ASCII blocks check the full literal without splitting on non-ASCII case partners");
 
+        // Plain wildcard queries execute as RegexOptions.IgnoreCase, so s/ſ and k/K must match via both MayMatchUtf8 and MatchesString.
+        var wildLongS = DefsFilter("process*");
+        var wildKelvin = DefsFilter("*check*");
+        check((!dotNetRxLongS || (wildLongS.MayMatchUtf8(longSUtf8) && wildLongS.MatchesString("proce\u017Fs_order")))
+            && (!dotNetRxKelvin || (wildKelvin.MayMatchUtf8(kelvinUtf8) && wildKelvin.MatchesString("chec\u212A_item"))),
+            "T-5: plain wildcard pre-filter uses regex case-partner table for UTF-8 and MatchesString (s/ſ, k/K)");
+
+        // Regex pre-filter edge cases: char-class subtraction, octal/backref escapes, inline comments before quantifiers, unclosed groups.
+        check(!DefsFilter("[a-z-[b]]foo", rx: true).Active
+            && !DefsFilter(@"\061foo", rx: true).Active
+            && !DefsFilter("(foo)(?#c)?", rx: true).Active
+            && !DefsFilter("(foo", rx: true).Active,
+            "T-5: regex pre-filter safely bypasses char-class subtraction, octal escapes, (?#...) comments, and unclosed groups");
+
+        // ColdSearchPool BufferA fits IndexStore.MostSealedBlock while total scratch stays 8 MiB.
+        check(ColdSearchPool.BufferABytes >= IndexStore.MostSealedBlock
+            && ColdSearchPool.BufferABytes + ColdSearchPool.BufferBBytes == ColdSearchPool.SlotScratchBytes,
+            $"T-5: ColdSearchPool.BufferA ({ColdSearchPool.BufferABytes} B) >= MostSealedBlock ({IndexStore.MostSealedBlock} B) within 8 MiB total");
+
         // SearchMatcher.Prepare uses caller-supplied scratch for WholeWord regex without growing matcher's own field.
         var (matcher, problem) = SearchMatcher.Create("Total", caseSensitive: false, wholeWord: true, regex: true, timeout: TimeSpan.FromSeconds(1));
         var scratch = new char[256];
@@ -434,6 +453,35 @@ internal static class ColdSearchChecks
         var (scopeCold, _, _, scopePartial) = await DrainColdAsync(service, connId, scopeHot.Cold!.SearchId);
         check(!scopePartial && scopeCold.Count == 1 && scopeCold[0].Object is { Database: "ScopeDb_35", Name: "NeedleScopeColumn" },
             $"T-5: >32-unit scope-wide sequential ChildNames scan finds target column (count={scopeCold.Count})");
+
+        // Scope-wide ChildNames scan with a tiny byte slice budget that expires mid-SQL-batch MUST still scan all 36 units!
+        using var tinyDir = new TempFolder("t5-tiny-scope");
+        using var tinyService = new ObjectSearchService(new FreshnessChecks.ProfileHost(), new ObjectIndexLimits { ColdSliceBytes = 128 });
+        tinyService.EvictionEnabled = true;
+        tinyService.Store.Configure(new IndexStoreConfigureArgs("encrypted", tinyDir.StorePath, 64, KeyBase64));
+        await tinyService.Store.WaitAsync(CancellationToken.None);
+        var tinyConnId = Guid.NewGuid().ToString();
+        var tinyConn = tinyService.IndexForChecks(tinyConnId, scope);
+        for (var u = 0; u < 36; u++)
+        {
+            var dbName = $"ScopeDb_{u:D2}";
+            var colName = u == 35 ? "NeedleScopeColumn" : $"Col_{u}";
+            var unit = BuildSqlUnit(tinyService.Budget, tinyService.Pool, dbName, b =>
+            {
+                var t = AddObj(b, "table", "tables", "dbo", $"Tbl_{u}");
+                AddChild(b, t, "column", "columns", colName);
+            }, modules: 0);
+            unit.Number = tinyService.Store.ReadNumber();
+            tinyConn.Put(unit);
+        }
+        await tinyService.Store.Idle();
+        for (var u = 0; u < 36; u++)
+            if (tinyConn.Get($"ScopeDb_{u:D2}") is { } du) tinyConn.Evict(du, IndexLedgerTier.Children);
+
+        var tinyHot = tinyService.Search(new ObjectSearchArgs(tinyConnId, Guid.NewGuid().ToString(), "NeedleScopeColumn", In: "names", Kinds: ["column"], Surface: "tab:tiny-scope"), CancellationToken.None);
+        var (tinyCold, _, _, tinyPartial) = await DrainColdAsync(tinyService, tinyConnId, tinyHot.Cold!.SearchId);
+        check(!tinyPartial && tinyCold.Count == 1 && tinyCold[0].Object is { Database: "ScopeDb_35", Name: "NeedleScopeColumn" },
+            $"T-5: scope-wide ChildNames scan resumes cleanly when slice byte budget expires mid-batch (count={tinyCold.Count}, partial={tinyPartial})");
     }
 
     // ---- 7. Lifecycle: 4-per-connection cap, close, idle timer between calls, Clear/disconnect ----
@@ -477,9 +525,63 @@ internal static class ColdSearchChecks
         check(closeRes.Closed && !closeAgain.Closed && afterClose.Done && service.ColdSearches.ActiveCountFor(connId) == 3,
             "T-5: explorer.search.close releases live search and makes subsequent more return done");
 
-        // Idle timer expires between calls after ColdIdleTimeout (200 ms).
-        await Task.Delay(320);
+        // Idle timer expires between calls after ColdIdleTimeout (200 ms) — poll rather than fixed sleep.
+        var idleWatch = System.Diagnostics.Stopwatch.StartNew();
+        while (service.ColdSearches.ActiveCountFor(connId) > 0 && idleWatch.Elapsed < TimeSpan.FromSeconds(5))
+            await Task.Delay(15);
         check(service.ColdSearches.ActiveCountFor(connId) == 0, $"T-5: idle timer expires live cold searches between calls (live={service.ColdSearches.ActiveCountFor(connId)})");
+
+        // Idle timer is stopped DURING explorer.search.more (even while waiting on busy global scan slots longer than ColdIdleTimeout).
+        var queuedHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "LifeNeedle", In: "definitions", Surface: "tab:queued"), CancellationToken.None);
+        var slot1 = await service.ColdSearches.Pool.AcquireAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+        var slot2 = await service.ColdSearches.Pool.AcquireAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+        var queuedTask = service.SearchMoreAsync(new ObjectSearchMoreArgs(connId, queuedHot.Cold!.SearchId), CancellationToken.None);
+        SpinWait.SpinUntil(() => service.ColdSearches.Pool.WaitingCount >= 1, 2_000);
+        await Task.Delay(320); // Longer than ColdIdleTimeout (200 ms) while in-flight!
+        slot1!.Dispose();
+        slot2!.Dispose();
+        var queuedBatch = await queuedTask;
+        check(queuedBatch.Done && queuedBatch.Hits.Count == 1,
+            $"T-5: idle timer does not fire during in-flight explorer.search.more waiting on global slots (done={queuedBatch.Done}, hits={queuedBatch.Hits.Count})");
+
+        // Concurrent explorer.search.more + concurrent explorer.search.close never throws ObjectDisposedException.
+        var raceHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "LifeNeedle", In: "definitions", Surface: "tab:race"), CancellationToken.None);
+        var raceId = raceHot.Cold!.SearchId;
+        var raceOk = true;
+        try
+        {
+            var tA = service.SearchMoreAsync(new ObjectSearchMoreArgs(connId, raceId), CancellationToken.None);
+            var tB = service.SearchMoreAsync(new ObjectSearchMoreArgs(connId, raceId), CancellationToken.None);
+            var tC = Task.Run(() => service.SearchClose(new ObjectSearchCloseArgs(connId, raceId)));
+            await Task.WhenAll(tA, tB, tC);
+        }
+        catch (ObjectDisposedException) { raceOk = false; }
+        check(raceOk, "T-5: concurrent SearchMoreAsync and SearchClose complete cleanly without ObjectDisposedException");
+
+        // Duplicate searchId on a different surface cleans up the prior surface entry (no orphaned live session).
+        var dupId = Guid.NewGuid().ToString();
+        _ = service.Search(new ObjectSearchArgs(connId, dupId, "LifeNeedle", In: "definitions", Surface: "tab:dup1"), CancellationToken.None);
+        _ = service.Search(new ObjectSearchArgs(connId, dupId, "LifeNeedle", In: "definitions", Surface: "tab:dup2"), CancellationToken.None);
+        check(service.ColdSearches.ActiveCountFor(connId) == 1,
+            $"T-5: duplicate searchId on another surface replaces prior session without orphan (live={service.ColdSearches.ActiveCountFor(connId)})");
+        service.SearchClose(new ObjectSearchCloseArgs(connId, dupId));
+
+        // Strict coldLimit cap: never emits more than query.Limit cold hits even with exact matches.
+        var capDb = BuildSqlUnit(service.Budget, service.Pool, "CapDb", b =>
+        {
+            AddObj(b, "table", "tables", "dbo", "CapAlpha");
+            AddObj(b, "table", "tables", "dbo", "CapBeta");
+            AddObj(b, "table", "tables", "dbo", "Cap");
+            AddObj(b, "table", "tables", "dbo", "CapGamma");
+        }, modules: 0);
+        capDb.Number = service.Store.ReadNumber();
+        conn.Put(capDb);
+        await service.Store.Idle();
+        conn.Evict(capDb, IndexLedgerTier.Names);
+        var capHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "Cap", In: "names", Database: "CapDb", Limit: 2, Surface: "tab:cap"), CancellationToken.None);
+        var (capCold, _, capTotal, _) = await DrainColdAsync(service, connId, capHot.Cold!.SearchId);
+        check(capCold.Count == 2 && capTotal == 4,
+            $"T-5: cold hit emission strictly obeys query.Limit while total counts every match (emitted={capCold.Count}, total={capTotal})");
 
         // Store Clear (invalidated) closes live cold scans.
         _ = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "LifeNeedle", In: "definitions", Surface: "tab:clear"), CancellationToken.None);

@@ -1959,7 +1959,7 @@ internal sealed record SearchQuery(string Text, bool CaseSensitive, bool WholeWo
 /// <summary>Per-unit state captured by the hot phase of <see cref="IndexSearch.Run"/> for a subsequent cold scan:
 /// the unit's pinned generation, read stamp, which tiers were hot-searched (none if the 5 s hot budget never reached it),
 /// and how many entries were hot-scanned if the hot budget expired partway through this unit (-1 when complete).</summary>
-internal sealed record HotScannedUnit(IndexUnitKind Kind, DatabaseIndex Unit, long PinnedGeneration, long Stamp, IndexLedgerTier HotSearched, int HotScannedEntries);
+internal sealed record HotScannedUnit(IndexUnitKind Kind, DatabaseIndex Unit, long PinnedGeneration, long Stamp, IndexLedgerTier HotSearched, int HotScannedEntries, bool HotDefinitionsScanned = false);
 
 /// <summary>Hot-phase output handed to the cold scan engine (and D15 non-tab surfaces).</summary>
 internal sealed class HotSearchReport
@@ -2125,8 +2125,12 @@ internal static class IndexSearch
                 sourceReached[sourceIndex] = -1; // Completed this source within hot budget.
             }
         done:
+            IndexLedgerTier[]? hotSearchedBySource = null;
+            bool[]? hotDefsScannedBySource = null;
             if (report is not null)
             {
+                hotSearchedBySource = new IndexLedgerTier[sources.Count];
+                hotDefsScannedBySource = new bool[sources.Count];
                 report.BudgetExpired = budgetExpired;
                 var allowsDetailChildren = QueryAllowsDetailChildren(query);
                 var hasColdObjects = false;
@@ -2151,19 +2155,23 @@ internal static class IndexSearch
                     var (_, table, _, kind, unit, _, pinnedGen, leaseHot) = sources[sourceIndex];
                     if (unit is null) continue;
                     var reached = sourceReached[sourceIndex];
+                    var hotDefsPresent = query.Definitions && (leaseHot & IndexLedgerTier.Definitions) != 0 && !table.DefinitionsCold;
                     var hotSearched = IndexLedgerTier.None;
                     if (reached == -1)
                     {
                         hotSearched = IndexLedgerTier.Names
                             | ((leaseHot & IndexLedgerTier.Children) != 0 && !table.ChildrenCold ? IndexLedgerTier.Children : IndexLedgerTier.None)
-                            | (query.Definitions && (leaseHot & IndexLedgerTier.Definitions) != 0 && !table.DefinitionsCold ? IndexLedgerTier.Definitions : IndexLedgerTier.None);
+                            | (hotDefsPresent ? IndexLedgerTier.Definitions : IndexLedgerTier.None);
                     }
                     else if (reached > 0)
                     {
                         // Partially scanned before 5 s hot budget expired: Names/Children entries < reached were hot-scanned.
                         hotSearched = (reached >= table.NamesCount ? IndexLedgerTier.Names : IndexLedgerTier.None);
                     }
-                    report.Units.Add(new(kind, unit, pinnedGen, unit.Stamp, hotSearched, reached));
+                    var hotDefsScanned = hotDefsPresent && reached != 0;
+                    hotSearchedBySource[sourceIndex] = hotSearched;
+                    hotDefsScannedBySource[sourceIndex] = hotDefsScanned;
+                    report.Units.Add(new(kind, unit, pinnedGen, unit.Stamp, hotSearched, reached, hotDefsScanned));
                     CheckOnDisk(unit, hotSearched);
                 }
                 foreach (var (kind, unit, pinnedGen) in stubOnlyUnits)
@@ -2196,8 +2204,10 @@ internal static class IndexSearch
                 var hit = Build(candidate, label, query, matcher, limits, watch, token, scratch, ref late, ref stopped);
                 if (report is not null && candidate.SourceIndex >= 0)
                 {
-                    var (_, table, _, _, unit, _, _, _) = sources[candidate.SourceIndex];
-                    if (unit is not null && stampPatchKeys && query.Definitions && (table.DefinitionsCold || !unit.IsHot(IndexLedgerTier.Definitions))
+                    var (_, _, _, _, unit, _, _, _) = sources[candidate.SourceIndex];
+                    var defsSearchedHot = (hotSearchedBySource is not null && hotSearchedBySource[candidate.SourceIndex].HasFlag(IndexLedgerTier.Definitions))
+                        || (hotDefsScannedBySource is not null && hotDefsScannedBySource[candidate.SourceIndex]);
+                    if (unit is not null && stampPatchKeys && query.Definitions && !defsSearchedHot
                         && unit.Stub.HasDefinitions && !unit.Stub.DefinitionsLeftOut && unit.DiskCopy == IndexDiskCopy.Saved && unit.Generation > 0)
                     {
                         var patchKey = new SearchHitKey(unit.Key, unit.Stamp, candidate.At);
@@ -2266,16 +2276,6 @@ internal static class IndexSearch
             (rank, score, approximate) = (3 + (int)tier, cost, true);
         }
         return from >= 0;
-    }
-
-    /// <summary>Tests whether a hot table entry matches the hot phase's name rule (used by cold definition deduplication).</summary>
-    internal static bool MatchesHotName(string? database, ObjectTable table, int at, SearchQuery query, SearchMatcher matcher, FuzzyName? fuzzy, bool dotted, Span<char> scratch)
-    {
-        if (!query.Names) return false;
-        var name = table.Name(at);
-        var label = table.Label(at);
-        return MatchNameParts(database, name, table.Schema(at), table.ParentSchema(at), table.ParentName(at), label, query, matcher, fuzzy, dotted, scratch,
-            out _, out _, out _, out _, out _);
     }
 
     /// <summary>Whether <paramref name="item"/> is a hit, with its rank and name range. Builds nothing for a name that matches

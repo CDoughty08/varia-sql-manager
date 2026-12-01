@@ -309,14 +309,6 @@ export function applyColdBatch(
   let coldStart = existingColdStart ?? hits.length
   let exactOnDisk: ExactOnDiskLink | undefined
 
-  for (const patch of batch.patches) {
-    const index = hits.findIndex(hit => hit.patchKey !== undefined
-      && hit.patchKey.unit === patch.key.unit
-      && hit.patchKey.stamp === patch.key.stamp
-      && hit.patchKey.entry === patch.key.entry)
-    if (index >= 0) hits[index] = { ...hits[index]!, definition: patch.definition }
-  }
-
   const seen = new Set(hits.map(hitKey))
   let promotedAt = 0
   let coldExactAt = 0
@@ -337,6 +329,14 @@ export function applyColdBatch(
     } else {
       hits.push(hit)
     }
+  }
+
+  for (const patch of batch.patches) {
+    const index = hits.findIndex(hit => hit.patchKey !== undefined
+      && hit.patchKey.unit === patch.key.unit
+      && hit.patchKey.stamp === patch.key.stamp
+      && hit.patchKey.entry === patch.key.entry)
+    if (index >= 0) hits[index] = { ...hits[index]!, definition: patch.definition }
   }
 
   return {
@@ -402,6 +402,8 @@ interface Fanout {
   readonly previous: readonly ServerAnswer[]
   readonly done: Promise<void>
   readonly settle: () => void
+  /** Set by Stop so still-pending servers in this fanout do not start new cold scans when they land. */
+  stoppedCold?: boolean
 }
 const emptyQuery: SearchQueryState = { text: '', caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, scope: 'all', types: [] }
 /** A connected server Search Objects indexes: SQL Server's catalogs, or BigQuery's projects through its REST API. */
@@ -453,8 +455,8 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   private readonly fanouts = new Map<string, Fanout>()
   /** Active cold scans streaming On disk hits, keyed by document id then connection id. */
   private readonly coldScans = new Map<string, Map<string, ColdScanHandle>>()
-  /** Latest search token per document, used to ignore stale cold batches after a newer search starts. */
-  private readonly searchTokens = new Map<string, string>()
+  /** Latest search token per document and connection, used to ignore stale cold batches without disrupting untouched servers. */
+  private readonly searchTokens = new Map<string, Map<string, string>>()
   private focusedList: string | undefined
   private readonly registrations: Disposable[] = []
   private known = new Set<string>()
@@ -1017,6 +1019,15 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   /** Stops any active cold scan on `id`, closing its backend session(s) and keeping the hits found so far. */
   stopColdSearch(id: string): void {
     this.closeColdSearches(id)
+    const fanout = this.fanouts.get(id)
+    if (fanout) {
+      fanout.stoppedCold = true
+      for (const [connectionId, answer] of fanout.answers) {
+        if (answer?.coldScanning) {
+          fanout.answers.set(connectionId, { ...answer, coldScanning: false, ...answer.result ? { result: { ...answer.result, partial: true } } : {} })
+        }
+      }
+    }
     const document = this.getSnapshot().documents[id]
     if (!document || !document.coldScanning) return
     if (document.allServers && document.servers) {
@@ -1041,16 +1052,22 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     if (document.allServers) return this.searchAll(document, asked)
     if (!this.searchable(document)) { this.putDocument({ ...document, requestId: undefined, coldScanning: false, error: 'The server is not connected.' }); return Promise.resolve() }
     const requestId = this.newId()
-    this.searchTokens.set(id, requestId)
+    this.searchTokens.delete(id)
+    this.setSearchToken(id, document.connectionId, requestId)
     const { coldStart: _cs, coldScanning: _csc, coldUnitsDone: _cd, coldUnitsTotal: _ct, exactOnDisk: _eod, ...cleanDoc } = document
     this.putDocument({ ...cleanDoc, requestId, interacted: false, error: undefined })
     return this.ask(id, document.connectionId, requestId, asked).then(result => {
       const current = this.getSnapshot().documents[id]
-      if (this.disposed || current?.requestId !== requestId || current.connectionId !== document.connectionId || !this.searchable(current)) return
+      if (this.disposed || current?.requestId !== requestId || current.connectionId !== document.connectionId || !this.searchable(current)) {
+        if (result.ok && result.value.cold && !result.value.cold.done) this.closeColdId(document.connectionId, result.value.cold.searchId)
+        return
+      }
       const { requestId: _done, ...rest } = current
       if (result.ok) {
         const isTab = id !== explorerSearchId && id !== quickSearchId
-        const cold = isTab ? result.value.cold : undefined
+        const rawCold = result.value.cold && !result.value.cold.done ? result.value.cold : undefined
+        const cold = isTab && !!this.o.api.explorerSearchMore ? rawCold : undefined
+        if (rawCold && !cold) this.closeColdId(document.connectionId, rawCold.searchId)
         const next: SearchDocumentState = {
           ...rest,
           result: result.value,
@@ -1244,7 +1261,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
       return Promise.resolve()
     }
     const requestId = this.newId()
-    this.searchTokens.set(id, requestId)
+    if (!only) this.searchTokens.delete(id)
     let settle = () => {}
     const done = new Promise<void>(resolve => { settle = resolve })
     const fanout: Fanout = {
@@ -1266,19 +1283,26 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   private askServer(id: string, fanout: Fanout, connectionId: string): void {
     this.closeColdSearch(id, connectionId)
     const requestId = this.newId()
+    this.setSearchToken(id, connectionId, requestId)
     fanout.requests.set(connectionId, requestId)
     fanout.answers.delete(connectionId)
     void this.ask(id, connectionId, requestId, fanout.asked).then(result => {
-      if (this.disposed || this.fanouts.get(id) !== fanout || fanout.requests.get(connectionId) !== requestId) return
+      if (this.disposed || this.fanouts.get(id) !== fanout || fanout.requests.get(connectionId) !== requestId) {
+        if (result.ok && result.value.cold && !result.value.cold.done) this.closeColdId(connectionId, result.value.cold.searchId)
+        return
+      }
       fanout.requests.delete(connectionId)
       const label = fanout.order.find(server => server.connectionId === connectionId)?.label ?? connectionId
       const isTab = id !== explorerSearchId && id !== quickSearchId
-      const cold = result.ok && isTab ? result.value.cold : undefined
+      const rawCold = result.ok && result.value.cold && !result.value.cold.done ? result.value.cold : undefined
+      const cold = isTab && !fanout.stoppedCold && !!this.o.api.explorerSearchMore ? rawCold : undefined
+      if (rawCold && !cold) this.closeColdId(connectionId, rawCold.searchId)
+      const landedResult = result.ok && rawCold && fanout.stoppedCold ? { ...result.value, partial: true } : result.ok ? result.value : undefined
       fanout.answers.set(connectionId, result.ok
-        ? { connectionId, label, result: result.value, ...cold ? { coldStart: result.value.hits.length, coldScanning: true, coldUnitsDone: cold.unitsDone, coldUnitsTotal: cold.unitsTotal } : {} }
+        ? { connectionId, label, result: landedResult!, ...cold ? { coldStart: landedResult!.hits.length, coldScanning: true, coldUnitsDone: cold.unitsDone, coldUnitsTotal: cold.unitsTotal } : {} }
         : result.code === 'CANCELLED' ? null : { connectionId, label, error: result.error })
       this.land(id, fanout)
-      if (cold) this.startColdSearch(id, connectionId, cold.searchId, fanout.requestId)
+      if (cold) this.startColdSearch(id, connectionId, cold.searchId, requestId)
     }, onUnexpectedError)
   }
 
@@ -1318,6 +1342,16 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     this.closeColdSearches(document.id)
   }
 
+  private setSearchToken(documentId: string, connectionId: string, token: string): void {
+    let byConn = this.searchTokens.get(documentId)
+    if (!byConn) { byConn = new Map(); this.searchTokens.set(documentId, byConn) }
+    byConn.set(connectionId, token)
+  }
+
+  private getSearchToken(documentId: string, connectionId: string): string | undefined {
+    return this.searchTokens.get(documentId)?.get(connectionId)
+  }
+
   /** Starts sequentially streaming `explorer.search.more` batches for one server of a Search Objects tab. */
   private startColdSearch(documentId: string, connectionId: string, searchId: string, token: string): void {
     const more = this.o.api.explorerSearchMore
@@ -1332,7 +1366,10 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
       void more({ connectionId, searchId }).then(batch => {
         if (this.disposed || handle.closed || this.coldScans.get(documentId)?.get(connectionId) !== handle) return
         const doc = this.getSnapshot().documents[documentId]
-        if (!doc || this.searchTokens.get(documentId) !== token) { this.finishColdHandle(handle); return }
+        if (!doc || this.getSearchToken(documentId, connectionId) !== token) {
+          this.closeColdSearch(documentId, connectionId)
+          return
+        }
         if (!batch.ok) {
           this.finishColdHandle(handle)
           this.endColdState(documentId, connectionId, batch.code !== 'CANCELLED')
@@ -1340,7 +1377,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
         }
         const done = batch.value.done
         if (done) this.finishColdHandle(handle)
-        this.receiveColdBatch(documentId, connectionId, token, batch.value)
+        this.receiveColdBatch(documentId, connectionId, batch.value)
         if (!done && !handle.closed) step()
       }, error => {
         onUnexpectedError(error)
@@ -1354,7 +1391,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   }
 
   /** Merges one cold batch into the document (and its All servers fanout if still landing), preserving `current` by `serverHitKey`. */
-  private receiveColdBatch(documentId: string, connectionId: string, token: string, batch: ObjectSearchMoreResult): void {
+  private receiveColdBatch(documentId: string, connectionId: string, batch: ObjectSearchMoreResult): void {
     const doc = this.getSnapshot().documents[documentId]
     if (!doc || this.disposed) return
     const prevKey = selectedKey(doc)
@@ -1375,7 +1412,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
           coldUnitsTotal: batch.unitsTotal
         }
         const fanout = this.fanouts.get(documentId)
-        if (fanout && fanout.requestId === token) fanout.answers.set(connectionId, updated)
+        if (fanout && !fanout.requests.has(connectionId) && fanout.answers.has(connectionId)) fanout.answers.set(connectionId, updated)
         return updated
       })
       const merged = mergeAnswers(servers)
@@ -1408,6 +1445,13 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
 
   /** Clears cold scanning state on one server when its stream ends abnormally or is closed. */
   private endColdState(documentId: string, connectionId: string, markPartial: boolean): void {
+    const fanout = this.fanouts.get(documentId)
+    if (fanout) {
+      const existing = fanout.answers.get(connectionId)
+      if (existing && existing.coldScanning) {
+        fanout.answers.set(connectionId, { ...existing, coldScanning: false, ...markPartial && existing.result ? { result: { ...existing.result, partial: true } } : {} })
+      }
+    }
     const doc = this.getSnapshot().documents[documentId]
     if (!doc || this.disposed) return
     if (doc.allServers && doc.servers) {
@@ -1430,13 +1474,17 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     }
   }
 
+  private closeColdId(connectionId: string, searchId: string): void {
+    if (this.o.api.explorerSearchClose) {
+      void this.o.api.explorerSearchClose({ connectionId, searchId }).catch(onUnexpectedError)
+    }
+  }
+
   private closeColdSearch(documentId: string, connectionId: string): void {
     const handle = this.coldScans.get(documentId)?.get(connectionId)
     if (!handle) return
     this.finishColdHandle(handle)
-    if (this.o.api.explorerSearchClose) {
-      void this.o.api.explorerSearchClose({ connectionId: handle.connectionId, searchId: handle.searchId }).catch(onUnexpectedError)
-    }
+    this.closeColdId(handle.connectionId, handle.searchId)
   }
 
   private closeColdSearches(documentId: string): void {

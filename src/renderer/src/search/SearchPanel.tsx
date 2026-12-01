@@ -407,7 +407,7 @@ function GroupHead({ group, color, environment, note, expanded, controls, tabbab
 }) {
   const accent = useConnectionAccent(color)
   // The list's one tab stop roves to a header while it has focus (listTabStop), so Tab from a header leaves the list.
-  return <h3 className="object-search-group-head">
+  return <h3 className="object-search-group-head" data-anchor-key={`group:${group.connectionId}`}>
     <button type="button" data-group-head={group.connectionId} tabIndex={tabbable ? 0 : -1} aria-expanded={expanded} aria-controls={expanded ? controls : undefined} onClick={onToggle}
       title={expanded ? 'Collapse (Left Arrow)' : 'Expand (Right Arrow)'}>
       <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
@@ -476,21 +476,26 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const shownKey = useRef<string | undefined>(undefined)
   // Scroll anchor: keeps the top visible row steady while On disk subgroups above the viewport grow.
   const scrollAnchor = useRef<ScrollAnchor | null>(null)
+  const askedKey = state?.asked ? JSON.stringify(state.asked) : undefined
+  const askedKeyRef = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
     const hits = list.current, rows = [...hits?.querySelectorAll<HTMLElement>('[data-hit]') ?? []]
     // Rows are found by their hit's index: a collapsed group (All servers) leaves its hits out of the list.
     const rowOf = (index: number | undefined) => index === undefined ? undefined : rows.find(row => Number(row.dataset.index) === index)
     const focused = !!hits && hits.contains(hits.ownerDocument.activeElement)
+    const queryChanged = askedKey !== askedKeyRef.current
+    askedKeyRef.current = askedKey
+    if (queryChanged) scrollAnchor.current = null
     const selectionChanged = current !== undefined && selectedKey !== shownKey.current
     if (selectionChanged) rowOf(current)?.scrollIntoView({ block: 'nearest' })
-    else applyScrollAnchor(hits, scrollAnchor.current)
+    else if (!queryChanged) applyScrollAnchor(hits, scrollAnchor.current)
     scrollAnchor.current = captureScrollAnchor(hits)
     shownKey.current = selectedKey
     if (!focusInList.current || focused) return
     const row = rowOf(current) ?? rows[0]
     if (row) row.focus()
     else { focusInList.current = false; focusInput() }
-  }, [current, selectedKey, state?.result, state?.collapsed])
+  }, [current, selectedKey, askedKey, state?.result, state?.collapsed, state?.coldScanning, state?.servers])
   // The tab's details pane follows the selection (and reads it once the selection settles), on the hit's own server; Object
   // Explorer's band has none.
   useEffect(() => {
@@ -514,6 +519,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   /** Copy on a focused hit (its key, or Edit › Copy's copy event) copies the hit's name; hits have no text to select. */
   const copyName = (event: { preventDefault(): void }) => {
     event.preventDefault()
+    objectSearch.markInteracted(searchId)
     void commands.execute('search.copyName', undefined, 'keybinding')
   }
   const onInputKey = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -522,7 +528,10 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     // so Enter again goes on to the next one. The tab's Enter searches at once; its hits reveal with Enter or a double-click.
     if (event.key === 'Enter' && state.text.trim() && pane) void objectSearch.step(searchId, event.shiftKey ? -1 : 1).then(hit => { if (hit) reveal(hit) }, onUnexpectedError)
     else if (event.key === 'Enter' && state.text.trim()) void objectSearch.search(searchId)
-    else if (event.key === 'ArrowDown' && rows().length) (rows().find(row => Number(row.dataset.index) === current) ?? rows()[0])?.focus()
+    else if (event.key === 'ArrowDown' && rows().length) {
+      objectSearch.markInteracted(searchId)
+      ;(rows().find(row => Number(row.dataset.index) === current) ?? rows()[0])?.focus()
+    }
     else if (event.key === 'Escape' && state.text) set({ text: '' })
     else if (onLeave && (event.key === 'Escape' || event.key === 'ArrowDown' || event.key === 'Enter')) onLeave()
     else return
@@ -537,6 +546,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   /** Focuses a stop; a hit is selected too. */
   const moveTo = (stop: HTMLElement | undefined) => {
     if (!stop) return
+    objectSearch.markInteracted(searchId)
     if (stop.dataset.hit !== undefined) objectSearch.pick(searchId, Number(stop.dataset.index))
     stop.focus()
   }
@@ -764,7 +774,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
           const gHot = group.hits.slice(0, gColdStart)
           const gCold = group.hits.slice(gColdStart)
           const gShowCold = gCold.length > 0 || !!group.coldScanning
-          return <section key={group.connectionId} data-anchor-key={`group:${group.connectionId}`} className="object-search-group">
+          return <section key={group.connectionId} className="object-search-group">
             <GroupHead group={group} color={connection?.color} environment={connection?.options.environment} note={groupNote(group, snapshot.indexes[group.connectionId])}
               expanded={expanded} controls={controls} tabbable={stop.head === group.connectionId} onToggle={() => objectSearch.toggleGroup(searchId, group.connectionId)} />
             {expanded && (gHot.length > 0 || gShowCold) && <ul id={controls} role="listbox" className="object-search-group-hits" aria-label={`Results on ${group.label}`}>
@@ -829,7 +839,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
         <button type="button" className="icon-button" aria-pressed={!detailsHidden} aria-label="Details pane" title={detailsHidden ? 'Show the details pane' : 'Hide the details pane'}
           onClick={() => searchDetails.setHidden(!detailsHidden)}><Icon name="split-horizontal" /></button>
       </div>}
-      {pane && showHits && !state.requestId && result?.onDisk && <p className="object-search-on-disk">
+      {pane && showHits && !state.requestId && !state.error && result?.onDisk && !result.problem && <p className="object-search-on-disk">
         Some {result.onDisk} are on disk. <button type="button" className="object-search-link" onClick={openPaneInTab}>Search Objects</button> searches them.
       </p>}
     </div>
