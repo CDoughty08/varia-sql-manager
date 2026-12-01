@@ -708,7 +708,9 @@ Results and tab close behave as for a query. It reads at most 1,000 rows through
 rows past them are counted, not read; when the result budget or the computer's low memory stops it early, Messages says
 which. Views, materialized views and external tables have no stored rows to list, so the menu
 does not offer it (Script As › SELECT queries them, billed). A table with row access policies answers `ROW_ACCESS`, since
-`tabledata.list` cannot apply them. Execute on the tab runs its text as a normal, billed query.
+`tabledata.list` cannot apply them. A refusal names the table and the permission refused: `bigquery.tables.get` when the
+table's metadata cannot be read, `bigquery.tables.getData` when its schema can but its rows cannot (`PERMISSION_DENIED`).
+Execute on the tab runs its text as a normal, billed query.
 
 ### Script As
 
@@ -772,7 +774,11 @@ Sections appear in canonical order, omitting tabs that do not apply to the objec
 - **Labels** (`flow`, when labels are present on tables or datasets): Key-value label chips with per-label copy and **Copy all**.
 - **Preview Rows** (`fill`, native tables, snapshots and clones only): Lazy-loaded only when the tab is selected (never on
   open and never while arrowing past tabs), using the free `tabledata.list` preview path in `ResultsStack` with zero billed
-  queries.
+  queries. A read that keeps no rows (a refused `bigquery.tables.getData`, row access policies, a timeout, full result memory) shows its error
+  with Retry instead of an empty grid, and, since `tables.get` needs only `bigquery.tables.get`, **Show Columns** opens the
+  schema from metadata on the Columns tab; a read that stopped after keeping rows shows them under a notice saying why it stopped, in place of the grid's own incomplete line.
+  When the object's metadata cannot be read at all, the inspector's banner shows that refusal at once with Retry, and
+  Definition says only that the definition cannot be shown (its source chip reads **Metadata unavailable**).
 
 Alongside the formatted `groups` and Search Objects' flattened `columns` (`columnsCut`, up to 1,000 path rows),
 `bigquery.properties` returns bounded structured fields from the single free metadata call (`src/shared/bigquery/objects.ts`,
@@ -911,7 +917,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 | `AUTH_EXPIRED` | A refused refresh (`invalid_grant`) of a user sign-in, HTTP 401, or no credentials at all | "Your Google sign-in has expired." or "No Google credentials were found.", with `gcloud auth application-default login` |
 | `AUTH_KEY_FILE` | A key or configuration file Varia cannot read or use, a refused shape, a deleted key (`invalid_grant` for a service account), a federated token Google's STS refuses (`invalid_grant` in federation mode), an unreadable subject token | Names the rule or field; choose the file again |
 | `AUTH_IDENTITY` | The credential now signs in as another principal | Reconnect to use the new account |
-| `PERMISSION_DENIED` | `accessDenied` or HTTP 403 | Names the missing permission (`bigquery.jobs.create` for connect, with BigQuery Job User; `bigquery.datasets.get` for Test Connection) and the project, then Google's own text (left out of Search Objects skips, which name no object). projects.list needs no single permission, so its refusal names none |
+| `PERMISSION_DENIED` | `accessDenied` or HTTP 403 | Names the missing permission (`bigquery.jobs.create` for connect, with BigQuery Job User; `bigquery.datasets.get` for Test Connection) and the project, then Google's own text (left out of Search Objects skips, which name no object). projects.list needs no single permission, so its refusal names none. Preview Rows says it once for the table instead ("Preview Rows cannot read …: the account lacks the … permission on it"), with no project advice and Google's text only when it words the refusal otherwise ([Preview Rows](#preview-rows)) |
 | `PERMISSION_DENIED` (VPC Service Controls) | `accessDenied`, HTTP 403 or a Storage API `PermissionDenied` whose message opens "VPC Service Controls:" or "Request is prohibited by organization's policy", or whose details hold an `ErrorInfo` with reason `SECURITY_POLICY_VIOLATED` or a `PreconditionFailure` violation of type `VPC_SERVICE_CONTROLS` | "VPC Service Controls blocked this request…": connect from inside the perimeter or ask an administrator, with Google's identifier for the audit log (left out when longer than 128 characters), never a guessed permission and no project, since the blocked resource may be another's. Job History adds no permission advice to it, and an Object Explorer node it refused keeps Retry |
 | `API_DISABLED` | `accessNotConfigured`, `SERVICE_DISABLED` | Enable the BigQuery API in the Google Cloud console |
 | `BILLING_DISABLED` | `billingNotEnabled` | Explains the sandbox limits |
