@@ -24,6 +24,7 @@ internal static class SsisActionChecks
         Lint(check);
         await ValidationAsync(check);
         Refusals(check);
+        await ReferencesAsync(check);
         await RefusedFirstAsync(check);
         await GatesAsync(check);
     }
@@ -35,7 +36,7 @@ internal static class SsisActionChecks
     {
         var catalog = SsisCatalog.Current;
         var stop = catalog.Action("stopOperation");
-        check(catalog.Actions.Select(action => action.Verb).SequenceEqual(["stopOperation", "configureCatalog", "createCatalog"]) && stop is { Title: "Stop Operation", Revision: false, WindowsAuthOnBox: true, Server: false }
+        check(catalog.Actions.Select(action => action.Verb).SequenceEqual(["stopOperation", "configureCatalog", "createCatalog", "addReference", "removeReference"]) && stop is { Title: "Stop Operation", Revision: false, WindowsAuthOnBox: true, Server: false }
             && stop.Steps.SequenceEqual(["Stop the operation"]) && stop.Procedures.SequenceEqual(["stop_operation"]) && catalog.Action("startExecution") is null,
             "the embedded catalogue's ssis.execute verbs: Stop Operation, one step calling catalog.stop_operation, no revision, Windows authentication on a box server; then Configure Catalog (SsisConfigureChecks) and Create Catalog (SsisCreateChecks)");
         check(catalog.StoppableOperationTypes.Order().SequenceEqual([200, 300, 301]) && catalog.FinalStatuses.Order().SequenceEqual([3, 4, 6, 7, 9]) && catalog.OpenStatuses.Order().SequenceEqual([1, 2, 5, 8])
@@ -148,6 +149,89 @@ internal static class SsisActionChecks
         check(before is { Code: "CONNECTION_LOST", Retryable: true } && before.Message == "The connection to the server was lost before Varia could stop operation 42, so nothing changed. Try again."
             && during is { Code: "CONNECTION_LOST" } && during.Message.Contains("whether it did stop operation 42 is not known", StringComparison.Ordinal),
             "a write's lost connection says nothing changed before its step was sent, and that the outcome is unknown after: " + before.Message + " | " + during.Message);
+    }
+
+    private static SsisExecuteArgs Add(string type = "A", string? folder = "Finance", string? project = "Loads", string? environmentFolder = "Shared", string? environment = "Prod") =>
+        new(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), new SsisActionDto("addReference", Folder: folder, Project: project, Type: type, EnvironmentFolder: environmentFolder, Environment: environment));
+    private static SsisExecuteArgs Remove(long? referenceId = 7, string? folder = "Finance", string? project = "Loads") =>
+        new(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), new SsisActionDto("removeReference", Folder: folder, Project: project, ReferenceId: referenceId));
+
+    /// <summary>Project Properties' References (Add and Remove Reference): what each verb takes, its preflight's refusals, the catalog's
+    /// own refusals in the page's words, and the templates, which pass a relative reference's folder as NULL as the catalog requires.</summary>
+    private static async Task ReferencesAsync(Action<bool, string> check)
+    {
+        var catalog = SsisCatalog.Current;
+        check(catalog.Action("addReference") is { Title: "Add Reference", Revision: false, WindowsAuthOnBox: true, Server: false } add && add.Procedures.SequenceEqual(["create_environment_reference"])
+            && catalog.Action("removeReference") is { Title: "Remove Reference", Revision: false, WindowsAuthOnBox: true, Server: false } remove && remove.Procedures.SequenceEqual(["delete_environment_reference"])
+            && !catalog.Retryable("ALREADY_REFERENCED"),
+            "Add and Remove Reference are catalog verbs of one step each, calling only their procedure, refused to a SQL Server login on a box server");
+        using var reads = new SsisService(new SsisChecks.FakeHost());
+        using var service = new SsisActionService(new SsisChecks.FakeHost(), reads);
+        string Code(SsisExecuteArgs args)
+        {
+            try { service.Validate(args); return "ok"; }
+            catch (RequestException error) { return error.Code; }
+        }
+        var name = new string('n', 128);
+        var cases = new (SsisExecuteArgs Args, string Expected)[]
+        {
+            (Add(), "ok"), (Add("R", environmentFolder: "Finance"), "ok"), (Add(folder: name, project: name, environmentFolder: name, environment: name), "ok"),
+            (Add("R"), "INVALID_PARAMS"), (Add("X"), "INVALID_PARAMS"), (Add(folder: null), "INVALID_PARAMS"), (Add(project: ""), "INVALID_PARAMS"), (Add(environment: name + "n"), "INVALID_PARAMS"),
+            (Add(environmentFolder: null), "INVALID_PARAMS"), (Add(environment: "a\0b"), "INVALID_PARAMS"),
+            (Add() with { Action = Add().Action with { ReferenceId = 7 } }, "INVALID_PARAMS"), (Add() with { Action = Add().Action with { OperationId = 7 } }, "INVALID_PARAMS"),
+            (Add() with { Revision = new string('a', 64) }, "INVALID_PARAMS"),
+            (Remove(), "ok"), (Remove(MaxSafeInteger), "ok"), (Remove(0), "INVALID_PARAMS"), (Remove(null), "INVALID_PARAMS"), (Remove(folder: null), "INVALID_PARAMS"),
+            (Remove() with { Action = Remove().Action with { Environment = "Prod" } }, "INVALID_PARAMS"), (Remove() with { Action = Remove().Action with { Type = "R" } }, "INVALID_PARAMS"),
+            (Stop() with { Action = Stop().Action with { Folder = "Finance" } }, "INVALID_PARAMS")
+        };
+        var wrong = cases.Where(item => Code(item.Args) != item.Expected).Select(item => JsonSerializer.Serialize(item.Args, Json) + " " + Code(item.Args)).ToList();
+        check(wrong.Count == 0, "Add Reference takes a folder, project, type and environment (a relative one in the project's own folder), Remove Reference a folder, project and id; "
+            + "names are sysname without NUL, and neither takes another verb's members or a revision: " + string.Join("; ", wrong));
+
+        var refusals = new (SsisActionDto Action, SsisActionService.ReferenceFacts? Facts, string? Code, string Text)[]
+        {
+            (Add().Action, null, "NOT_FOUND", "Project Loads in folder Finance does not exist"),
+            (Add().Action, new(3, false, false), "NOT_FOUND", "Environment Prod does not exist in folder Shared"),
+            (Add().Action, new(3, true, true), "ALREADY_REFERENCED", "already references Shared\\Prod"),
+            (Add("R", environmentFolder: "Finance").Action, new(3, true, true), "ALREADY_REFERENCED", "already references .\\Prod"),
+            (Add().Action, new(3, true, false), null, ""),
+            (Remove().Action, null, "NOT_FOUND", "Project Loads in folder Finance"),
+            (Remove().Action, new(3, false, false), "NOT_FOUND", "The reference no longer exists"),
+            (Remove().Action, new(3, false, true), null, "")
+        };
+        var refused = refusals.Where(item => service.ReferenceRefusal(item.Action, item.Facts) is var error && (error?.Code != item.Code || error is not null && !error.Message.Contains(item.Text, StringComparison.Ordinal)))
+            .Select(item => item.Action.Verb + " " + JsonSerializer.Serialize(service.ReferenceRefusal(item.Action, item.Facts), Json)).ToList();
+        check(refused.Count == 0, "the reference preflight refuses a project or environment it cannot see, a reference the project already holds, and one another session removed: " + string.Join("; ", refused));
+        var mapped = new (int Number, SsisActionDto Action, string? Code)[]
+        {
+            (27204, Add().Action, "ALREADY_REFERENCED"), (27182, Add().Action, "NOT_FOUND"), (27114, Remove().Action, "NOT_FOUND"), (27109, Add().Action, "NOT_FOUND"),
+            (27194, Remove().Action, "PERMISSION_DENIED"), (27123, Add().Action, null), (50000, Remove().Action, null)
+        };
+        var unmapped = mapped.Where(item => service.ReferenceError(item.Action, item.Number)?.Code != item.Code).Select(item => item.Number + " " + service.ReferenceError(item.Action, item.Number)?.Code).ToList();
+        check(unmapped.Count == 0, "the catalog's refusals after the preflight read as what happened: already referenced, gone meanwhile, or no Modify permission (27123 keeps its mapping): " + string.Join("; ", unmapped));
+        check(SsisSql.All(catalog.Views).Any(item => item.Id == "referencePreflight" && item.Text == SsisSql.ReferencePreflight && SsisSql.Lint(item.Text, item.List).Count == 0)
+            && SsisSql.ReferencePreflight.StartsWith("SET LOCK_TIMEOUT 10000;\n", StringComparison.Ordinal)
+            && SsisSql.WriteTemplates("addReference")[0].Contains("@environment_folder_name = @environment_folder_name", StringComparison.Ordinal)
+            && SsisSql.WriteTemplates("addReference")[0].Contains("@reference_id = @reference_id OUTPUT", StringComparison.Ordinal)
+            && SsisSql.WriteTemplates("removeReference")[0] == "SET LOCK_TIMEOUT -1;\nEXEC [catalog].[delete_environment_reference] @reference_id = @reference_id;"
+            && SsisActionService.ReferenceName("R", "Finance", "Prod") == ".\\Prod" && SsisActionService.ReferenceName("A", "Shared", "Prod") == "Shared\\Prod",
+            "the reference preflight passes the read lint at LOCK_TIMEOUT 10000, and the templates call their procedure with values as parameters");
+
+        using var sql = new SqlService();
+        async Task<string> Dispatch(string body)
+        {
+            try { await sql.DispatchAsync("ssis.execute", JsonDocument.Parse(body).RootElement, Json); return "ok"; }
+            catch (RequestException error) { return error.Code; }
+            catch (JsonException) { return "JSON"; }
+        }
+        var ids = "\"connectionId\":\"" + Guid.NewGuid() + "\",\"requestId\":\"" + Guid.NewGuid() + "\"";
+        var codes = new[]
+        {
+            await Dispatch("{" + ids + ",\"action\":{\"verb\":\"addReference\",\"folder\":\"Finance\",\"project\":\"Loads\",\"type\":\"A\",\"environmentFolder\":\"Shared\",\"environment\":\"Prod\"}}"),
+            await Dispatch("{" + ids + ",\"action\":{\"verb\":\"removeReference\",\"folder\":\"Finance\",\"project\":\"Loads\",\"referenceId\":7}}"),
+            await Dispatch("{" + ids + ",\"action\":{\"verb\":\"removeReference\",\"folder\":\"Finance\",\"project\":\"Loads\",\"referenceId\":0}}")
+        };
+        check(codes.SequenceEqual(["NOT_CONNECTED", "NOT_CONNECTED", "INVALID_PARAMS"]), "ssis.execute reads Add and Remove Reference's members from main's request and checks them before the connection: " + string.Join(", ", codes));
     }
 
     /// <summary>What the server cannot do is answered at once, with no connection: no catalog before 2016 or on Linux, and SQL

@@ -282,7 +282,7 @@ export const ssisVerbs = [
 ] as const
 export type SsisVerb = typeof ssisVerbs[number]
 export type SsisVerbClass = 'document' | 'confirm' | 'inline'
-export type SsisCommandId = 'ssis.folderProperties' | 'ssis.projectProperties' | 'ssis.packageProperties' | 'ssis.environmentProperties' | 'ssis.refreshProperties'
+export type SsisCommandId = 'ssis.folderProperties' | 'ssis.projectProperties' | 'ssis.packageProperties' | 'ssis.environmentProperties' | 'ssis.refreshProperties' | 'ssis.addReference' | 'ssis.removeReference'
 export interface SsisVerbSpec {
   /** The palette's title; menus show `menuTitle`. */
   readonly title: string
@@ -331,12 +331,12 @@ export const ssisVerbContextValues = (state: Readonly<Record<SsisVerb, SsisVerbS
 export interface SsisCommandEntry {
   readonly title: string
   readonly category: 'Integration Services'
-  readonly icon: 'settings-gear' | 'refresh'
+  readonly icon: 'settings-gear' | 'refresh' | 'add' | 'trash'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly unavailableHint: string
   readonly keybindings?: readonly { readonly key: string; readonly when: string }[]
-  readonly menus?: readonly { readonly menu: 'explorer.context'; readonly group: string; readonly order: number; readonly title: string; readonly mnemonic: string; readonly when: string }[]
+  readonly menus?: readonly { readonly menu: 'explorer.context' | 'output.context'; readonly group: string; readonly order: number; readonly title: string; readonly mnemonic: string; readonly when: string }[]
 }
 const nodeIs = (kinds: readonly NodeKind[]) => kinds.length === 1 ? `explorerNode == '${kinds[0]}'` : `(${kinds.map(kind => `explorerNode == '${kind}'`).join(' || ')})`
 /** The SSIS commands: one per verb, and Refresh for the properties documents (F5 there, as in Object Explorer). */
@@ -358,7 +358,18 @@ export function ssisCommandEntries(): { readonly [K in SsisCommandId]: SsisComma
     title: 'Refresh Properties', category: 'Integration Services', icon: 'refresh', keywords: ['ssis', 'reload', 'catalog'], precondition: 'backendReady && activeDocumentIsSsis',
     unavailableHint: 'Open the properties of an SSIS Catalog object first.', keybindings: [{ key: 'f5', when: "activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus" }]
   }
-  return { ...verbs, 'ssis.refreshProperties': refresh } as { readonly [K in SsisCommandId]: SsisCommandEntry }
+  // Project Properties' References (inline in the document, as SSMS's Configure › References): Add opens the section's Add panel,
+  // Remove asks in the section about the selected reference. The list's menu offers both (its rows are 'ssisReference').
+  const onReferences = "outputView == 'live' && outputLiveRows == 'ssisReference'"
+  const addReference: SsisCommandEntry = {
+    title: 'Add Reference', category: 'Integration Services', icon: 'add', keywords: ['ssis', 'environment', 'reference', 'project', 'configure'], precondition: 'backendReady && activeDocumentIsSsis',
+    unavailableHint: 'Open the properties of an SSIS Catalog project first.', menus: [{ menu: 'output.context', group: '0_reference', order: 1, title: 'Add Reference…', mnemonic: 'f', when: onReferences }]
+  }
+  const removeReference: SsisCommandEntry = {
+    title: 'Remove Reference', category: 'Integration Services', icon: 'trash', keywords: ['ssis', 'environment', 'reference', 'project', 'delete', 'configure'], precondition: 'backendReady && activeDocumentIsSsis',
+    unavailableHint: 'Select a reference in Project Properties › References first.', menus: [{ menu: 'output.context', group: '0_reference', order: 2, title: 'Remove Reference…', mnemonic: 'm', when: onReferences }]
+  }
+  return { ...verbs, 'ssis.refreshProperties': refresh, 'ssis.addReference': addReference, 'ssis.removeReference': removeReference } as { readonly [K in SsisCommandId]: SsisCommandEntry }
 }
 /** What ssis.execute does (D-ssis 4.4), by verb: its title, the steps it runs in order (reported back as done, failed,
  *  cancelled or skipped), the only catalog procedures its statements may call (SsisSql's write lint), whether it takes a
@@ -390,7 +401,14 @@ export const ssisActions = {
   createCatalog: {
     title: 'Create Catalog', procedures: [], revision: false, windowsAuthOnBox: false, scope: 'server',
     steps: ['Enable CLR integration', 'Restore the catalog database', 'Create the master key', 'Register the Integration Services assembly and startup procedure', 'Create the maintenance job']
-  }
+  },
+  /** Project Properties › References › Add reference (SSMS's Configure › References › Add): catalog.create_environment_reference.
+   *  A reference picked from the project's own folder is relative ('R': the environment of that name in whatever folder the
+   *  project is in), one picked from a named folder absolute ('A'). */
+  addReference: { title: 'Add Reference', steps: ['Add the environment reference'], procedures: ['create_environment_reference'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Project Properties › References › Remove: catalog.delete_environment_reference. Parameters bound to its variables keep
+   *  their binding (SSISDB does not unbind them). */
+  removeReference: { title: 'Remove Reference', steps: ['Remove the environment reference'], procedures: ['delete_environment_reference'], revision: false, windowsAuthOnBox: true, scope: 'catalog' }
 } as const satisfies { readonly [verb: string]: SsisActionSpec }
 export type SsisActionVerb = keyof typeof ssisActions
 export const ssisActionVerbs = Object.keys(ssisActions) as SsisActionVerb[]
@@ -508,6 +526,8 @@ export const ssisErrorRetryable = {
   CLR_REQUIRED: false,
   /** Create Catalog would enable CLR while other sp_configure changes wait for a RECONFIGURE, which would apply them too. */
   CONFIGURATION_PENDING: false,
+  /** Add Reference to an environment the project already references the same way (relative, or absolute to that folder). */
+  ALREADY_REFERENCED: false,
   SQL_ERROR: true
 } as const
 export type SsisErrorCode = keyof typeof ssisErrorRetryable
@@ -522,7 +542,8 @@ export const ssisLimits = {
   description: 1_024,
   /** A parameter, variable or catalog property value, as text. */
   value: 4_000,
-  /** Rows one describe list holds (packages, parameters, references, variables, properties); more set `truncated`. */
+  /** Rows one describe list holds (packages, parameters, references, variables, properties, and a project's environments,
+   *  bindings and binding variables); more set `truncated`. */
   rows: 2_048,
   /** A describe answer's estimated size; rows past it set `truncated`, well inside the 16 MiB response limit. */
   describeBytes: 4_000_000,

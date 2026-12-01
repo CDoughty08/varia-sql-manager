@@ -58,7 +58,7 @@ describe('SSIS catalogue', () => {
   it('gives each verb one command, on Object Explorer\'s menu for its own kind only, and each document its own view', () => {
     expect(ssisVerbs).toEqual(['folderProperties', 'projectProperties', 'packageProperties', 'environmentProperties'])
     const entries = ssisCommandEntries()
-    expect(Object.keys(entries)).toEqual([...ssisVerbs.map(verb => ssisVerbSpecs[verb].command), 'ssis.refreshProperties'])
+    expect(Object.keys(entries)).toEqual([...ssisVerbs.map(verb => ssisVerbSpecs[verb].command), 'ssis.refreshProperties', 'ssis.addReference', 'ssis.removeReference'])
     for (const verb of ssisVerbs) {
       const spec = ssisVerbSpecs[verb], key = ssisVerbContextKey(verb), kind = spec.kinds[0]
       expect(spec, verb).toMatchObject({ class: 'document', writes: false, document: kind, menuTitle: 'Properties', group: '9_properties', mnemonic: 'p' })
@@ -89,7 +89,7 @@ describe('SSIS catalogue', () => {
     expect(ssisErrorRetryable).toMatchObject({ CATALOG_EXISTS: false, CLR_REQUIRED: false })
   })
   it('declares each ssis.execute verb with its steps, procedures and gates, Stop Operation first', () => {
-    expect(ssisActionVerbs).toEqual(['stopOperation', 'configureCatalog', 'createCatalog'])
+    expect(ssisActionVerbs).toEqual(['stopOperation', 'configureCatalog', 'createCatalog', 'addReference', 'removeReference'])
     // Configure Catalog calls configure_catalog once per changed property: a step per writable property, compared with the describe's revision.
     expect(ssisActions.configureCatalog).toMatchObject({ title: 'Configure Catalog', procedures: ['configure_catalog'], revision: true, windowsAuthOnBox: true, scope: 'catalog' })
     expect(ssisActions.configureCatalog.steps).toEqual(catalogPropertySpecs.filter(spec => spec.writable).map(spec => `Set ${spec.label}`))
@@ -100,6 +100,9 @@ describe('SSIS catalogue', () => {
       title: 'Create Catalog', procedures: [], revision: false, windowsAuthOnBox: false, scope: 'server',
       steps: ['Enable CLR integration', 'Restore the catalog database', 'Create the master key', 'Register the Integration Services assembly and startup procedure', 'Create the maintenance job']
     })
+    // Project Properties' References: one catalog procedure each, refused to a SQL Server login on a box server as SSISDB does (27123).
+    expect(ssisActions.addReference).toEqual({ title: 'Add Reference', steps: ['Add the environment reference'], procedures: ['create_environment_reference'], revision: false, windowsAuthOnBox: true, scope: 'catalog' })
+    expect(ssisActions.removeReference).toEqual({ title: 'Remove Reference', steps: ['Remove the environment reference'], procedures: ['delete_environment_reference'], revision: false, windowsAuthOnBox: true, scope: 'catalog' })
     for (const verb of ssisActionVerbs) {
       const spec = ssisActions[verb]
       expect(spec.steps.length, verb).toBeGreaterThan(0)

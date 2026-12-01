@@ -2,7 +2,9 @@
   "actions": [
     {"procedures":["stop_operation"],"revision":false,"scope":"catalog","steps":["Stop the operation"],"title":"Stop Operation","verb":"stopOperation","windowsAuthOnBox":true},
     {"procedures":["configure_catalog"],"revision":true,"scope":"catalog","steps":["Set Clean logs periodically","Set Retention period (days)","Set Server-wide default logging level","Set Customized logging level","Set Periodically remove old versions","Set Maximum number of versions per project","Set Server-wide default execution mode"],"title":"Configure Catalog","verb":"configureCatalog","windowsAuthOnBox":true},
-    {"procedures":[],"revision":false,"scope":"server","steps":["Enable CLR integration","Restore the catalog database","Create the master key","Register the Integration Services assembly and startup procedure","Create the maintenance job"],"title":"Create Catalog","verb":"createCatalog","windowsAuthOnBox":false}
+    {"procedures":[],"revision":false,"scope":"server","steps":["Enable CLR integration","Restore the catalog database","Create the master key","Register the Integration Services assembly and startup procedure","Create the maintenance job"],"title":"Create Catalog","verb":"createCatalog","windowsAuthOnBox":false},
+    {"procedures":["create_environment_reference"],"revision":false,"scope":"catalog","steps":["Add the environment reference"],"title":"Add Reference","verb":"addReference","windowsAuthOnBox":true},
+    {"procedures":["delete_environment_reference"],"revision":false,"scope":"catalog","steps":["Remove the environment reference"],"title":"Remove Reference","verb":"removeReference","windowsAuthOnBox":true}
   ],
   "catalogDatabase": "SSISDB",
   "catalogProperties": [
@@ -43,6 +45,7 @@
     {"code":"CATALOG_EXISTS","retryable":false},
     {"code":"CLR_REQUIRED","retryable":false},
     {"code":"CONFIGURATION_PENDING","retryable":false},
+    {"code":"ALREADY_REFERENCED","retryable":false},
     {"code":"SQL_ERROR","retryable":true}
   ],
   "features": ["customizedLoggingLevels","scaleOut","eventMessageGuid","executedCount","operationLogSize","checkSchemaVersion"],

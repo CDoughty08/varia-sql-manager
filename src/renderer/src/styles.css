@@ -3173,6 +3173,40 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-properties-grid { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--varia-panel-border); }
 .ssis-properties-note { margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-properties-none { color: var(--varia-descriptionForeground); }
+/* Project Properties › References: editable in place, the Add panel and the Remove question above the list. */
+.ssis-references { display: flex; flex-direction: column; gap: var(--varia-space-2); min-width: 0; }
+.ssis-references-summary { display: flex; flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-4); margin: 0; padding: var(--varia-space-1) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.ssis-references-missing { min-width: 0; color: var(--varia-warningForeground); }
+.ssis-references .ssis-chip { max-width: 24em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.ssis-references-effect { min-width: 0; overflow-wrap: anywhere; }
+.ssis-chip { display: inline-block; margin-left: var(--varia-space-1); padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
+.ssis-chip.warning { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
+.ssis-references-bar { display: flex; align-items: center; gap: var(--varia-space-1); }
+.ssis-references-bar > button:first-child { border-color: var(--varia-button-border); }
+.ssis-references-panel { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.ssis-references-panel h3 { margin: 0; font-size: var(--varia-size-md); font-weight: 600; }
+.ssis-references-field { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: var(--varia-space-2); align-items: start; }
+.ssis-references-field > label, .ssis-references-label { padding-top: var(--varia-space-1); color: var(--varia-descriptionForeground); }
+.ssis-references-picker { display: flex; flex-direction: column; min-width: 0; max-width: 44em; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); }
+.ssis-references-picker > input { border: 0; border-bottom: 1px solid var(--varia-panel-border); border-radius: 0; }
+.ssis-references-options { max-height: calc(var(--varia-row) * 9); overflow: auto; padding-bottom: var(--varia-space-1); }
+.ssis-references-heading { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: var(--varia-space-1) var(--varia-space-2) 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 600; }
+.ssis-references-group.level-2 .ssis-references-heading { padding-left: calc(var(--varia-space-2) + var(--varia-space-4)); }
+.ssis-references-option { display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-row); padding: 0 var(--varia-space-2) 0 calc(var(--varia-space-2) + var(--varia-space-4)); cursor: pointer; }
+.ssis-references-group.level-2 .ssis-references-option { padding-left: calc(var(--varia-space-2) + var(--varia-space-4) * 2); }
+.ssis-references-option:hover { background: var(--varia-list-hoverBackground); }
+.ssis-references-option[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
+.ssis-references-option[aria-disabled="true"] { color: var(--varia-descriptionForeground); cursor: default; }
+.ssis-references-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-references-meta { flex: none; margin-left: auto; padding-left: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
+.ssis-references-value { display: flex; flex-direction: column; min-width: 0; padding-top: var(--varia-space-1); }
+.ssis-references-path { overflow-wrap: anywhere; }
+.ssis-references-empty { padding: var(--varia-space-1) var(--varia-space-2); color: var(--varia-descriptionForeground); }
+.ssis-references-actions { display: flex; justify-content: flex-end; gap: var(--varia-space-1); }
+.ssis-references-remove { align-items: flex-start; }
+.ssis-references-remove > div { flex: 1; min-width: 0; }
+.ssis-references-remove p, .ssis-references-remove ul { margin: 0 0 var(--varia-space-1); }
+.ssis-references-remove ul { max-height: calc(var(--varia-row) * 8); overflow: auto; padding-left: var(--varia-space-4); overflow-wrap: anywhere; }
 /* A narrow document puts its section list across the top, and its verbs under the title. */
 @container (max-width: 640px) {
   .document-header, .document-heading, .document-crumbs ol { flex-wrap: wrap; }

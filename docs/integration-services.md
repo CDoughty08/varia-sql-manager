@@ -1,10 +1,11 @@
 # Integration Services (SSIS Catalog)
 
 Object Explorer shows the SSIS Catalog (`SSISDB`) read-only: its folders, projects, packages and environments. Properties
-on any of them (and Enter or a double-click on a package or environment, as in SSMS) opens its properties as a read-only
-document tab, which `ssis.describe` reads. Varia changes it in three ways so far: Create Catalog (Integration Services
+on any of them (and Enter or a double-click on a package or environment, as in SSMS) opens its properties as a document
+tab, which `ssis.describe` reads. Varia changes it in four ways so far: Create Catalog (Integration Services
 Catalogs › Create Catalog…, S9a), which creates `SSISDB` as SSMS 22 does; Stop Operation (`ssis.execute`), which the
-backend runs and the Operations view (S3) offers; and the catalog's own properties, below.
+backend runs and the Operations view (S3) offers; Project Properties' References section (Project references, below),
+which adds and removes a project's environment references; and the catalog's own properties, below.
 
 ## Catalog Properties
 
@@ -70,6 +71,31 @@ and a login that may not open or read it are said in the page, with Back, not th
 (`SsisExecutionLiveChecks`, `VARIA_TEST_SQL_SCRATCH=1`) run against the fake catalog; the reference part below lists its
 reads and the event chips.
 
+## Project references
+
+Project Properties' References section changes which environments a project references, in the document itself rather than
+in a dialog of its own (SSMS's Configure › References). Above the list, a summary says how many of the project's parameters
+are bound to an environment variable and names any that no reference supplies (a run with no reference holding that variable
+fails). The list shows each reference's environment, its folder (`.` for the project's own, as SSMS shows it), its variable
+count, the bound parameters it supplies and its validation status.
+
+- **Add reference** (the toolbar button, or Add Reference… on the list's menu) opens a panel below the toolbar with SSMS's
+  Browse Environments tree: "Local folder (Finance)" with the project's folder's environments, then SSISDB with every folder
+  and its environments, and a filter box (Up and Down move, Enter adds, Escape closes). Picking under Local folder adds a
+  reference that follows the project if it moves to another folder (relative); picking under a folder of SSISDB adds one to
+  that folder (absolute). Before you add it, the panel says which bound parameters the environment would supply; an
+  environment the project references already cannot be picked.
+- **Remove** (with a reference selected, or Remove Reference… on its row's menu) asks in place, with Cancel focused, and
+  names the bound parameters no other reference would supply afterwards; a SQL Server Agent job step that names the
+  reference stops working too.
+
+Each change runs through `ssis.execute` (Add Reference and Remove Reference, below), then the project is read again; the
+outcome stays above the list until you dismiss it. On a box server SSISDB refuses SQL Server logins, so with one the
+section is read-only and says why. The toolbar, the list's menu and the palette (Integration Services: Add Reference, Remove
+Reference) are the ways in; there are no keys for them yet.
+
+## What the SSIS work builds on
+
 This page records what is known about the catalog that the SSIS work builds on, how it was found out, and the test
 fixtures that stand in for a catalog where there is none; its last part, generated from `src/shared/ssis/catalog.ts`,
 is the reference for the tree, the reads, the catalog's code tables and the limits. The design is D-ssis (wave 4).
@@ -82,7 +108,7 @@ Everything is in `tests/fixtures/ssisdb/`:
 | --- | --- | --- |
 | `manifest.json` | The catalog's shape per SQL Server band: every `catalog` view's columns, every `catalog` procedure's and function's parameters, the `internal` tables' identities, indexes and foreign keys, the procedures that refuse SQL Server authentication, SSISDB's SSIS-to-SQL type map, the catalog's error texts, and, for the record only, where it was read, the database settings and the catalog properties | Rewritten by the .NET checks with `VARIA_TEST_SQL_SCRATCH=1 VARIA_TEST_SSIS=1 VARIA_UPDATE_SSIS_MANIFEST=1` (from `SSISDB` when it exists, otherwise from the catalog backup); never by hand |
 | `schema.sql` | The fake catalog's tables, one per catalog view, with the view's columns, types and nullability, identities where the view reads its internal table's identity, and that table's indexes | Generated from the newest manifest entry: `npx vitest run tests/ssisdb-fixtures.test.ts -u` |
-| `procedures.sql` | The fake's procedures: stubs of `configure_catalog`, `create_execution`, `set_execution_parameter_value`, `start_execution` and `stop_operation` with the real signatures, refusals and error numbers (`configure_catalog` raises 27101 for every refused value, the only one of its numbers the manifest records), and the fake's own `varia_fake_seed`, `varia_fake_run` and `varia_fake_finish` | By hand; the checks below keep it honest |
+| `procedures.sql` | The fake's procedures: stubs of `configure_catalog`, `create_execution`, `set_execution_parameter_value`, `start_execution`, `stop_operation`, `create_environment_reference` and `delete_environment_reference` with the real signatures, refusals and error numbers (`configure_catalog` raises 27101 for every refused value, the only one of its numbers the manifest records), and the fake's own `varia_fake_seed`, `varia_fake_run` and `varia_fake_finish` | By hand; the checks below keep it honest |
 | `probe.sql` | The read-only probe for a person to run against a real catalog (`sqlcmd -S <server> -E -C -v CatalogDatabase=SSISDB -i tests/fixtures/ssisdb/probe.sql`). It changes nothing, and unlike Varia's own SQL it uses metadata built-ins | By hand |
 
 The fake catalog is a marked scratch database, `VariaScratch_…_ssis`, that the .NET checks create from `schema.sql` and
@@ -359,7 +385,7 @@ change to a role's members; a sysadmin's are not evaluated.
 | --- | --- | --- |
 | `catalog` | `ssisCatalog` | The connection's profile (band, engine, host platform, authentication, RCSI, features, roles), the folders the login may read, and `catalog_properties` for ssis_admin and sysadmin |
 | `folder` | `ssisFolder` | Id, name, description, creator, created time, and its project and environment counts |
-| `project` | `ssisProject` | Its row (deployment, version LSN, validation), its packages, its parameters (object type 20) and its environment references |
+| `project` | `ssisProject` | Its row (deployment, version LSN, validation), its packages, its parameters (object type 20), its environment references, every environment the login may read (for Add reference), the parameters of the project and its packages bound to an environment variable, and which environments hold a variable of those names |
 | `package` | `ssisPackage` | Its row (format, version, entry point, validation) and its parameters (object type 30) |
 | `environment` | `ssisEnvironment` | Its row and its variables; a sensitive variable's value is never read |
 
@@ -397,13 +423,14 @@ change to a role's members; a sysadmin's are not evaluated.
 | `CATALOG_EXISTS` | No |
 | `CLR_REQUIRED` | No |
 | `CONFIGURATION_PENDING` | No |
+| `ALREADY_REFERENCED` | No |
 | `SQL_ERROR` | Yes |
 
 ### Verbs and documents
 
 Each verb is one command (the palette shows it under Integration Services), on Object Explorer's menu for the kinds that offer it,
 and enabled by its context key, which the selected node sets. A verb marked as the default action runs on Enter and a double-click,
-as in SSMS. None of them changes the catalog yet. docs/commands.md lists the commands with their keys and menus.
+as in SSMS. None of them changes the catalog; Project Properties' References section does (below). docs/commands.md lists the commands with their keys and menus.
 
 | Verb | Command | Menu item | Offered on | Opens | Default action | Context key |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -412,7 +439,7 @@ as in SSMS. None of them changes the catalog yet. docs/commands.md lists the com
 | `packageProperties` | `ssis.packageProperties` | Properties | Package | Package Properties | Yes | `ssisVerbPackageProperties` |
 | `environmentProperties` | `ssis.environmentProperties` | Properties | Environment | Environment Properties | Yes | `ssisVerbEnvironmentProperties` |
 
-A properties document is a read-only document tab named as SSMS names the dialog ("Folder Properties - Finance"), with one
+A properties document is a document tab named as SSMS names the dialog ("Folder Properties - Finance"), read-only but for Project Properties' References, with one
 section per page. Opening an object that has a tab shows that tab and reads it again, and Refresh (F5 in the document,
 `ssis.refreshProperties`) reads it again while the last model stays on screen. A sensitive value always shows as `********`.
 Each list (packages, parameters, references, variables) is a results grid: cell and row selection, Copy and Copy with
@@ -426,7 +453,7 @@ Headers, header sort, column resize and Save Results As, with the results grid's
 | `ssisEnvironment` | Environment Properties | `environment` | General, Variables |
 
 Validation statuses shown in words: `N` Not validated; any other code shows as the catalog stores it.
-Commands: `ssis.folderProperties`, `ssis.projectProperties`, `ssis.packageProperties`, `ssis.environmentProperties`, `ssis.refreshProperties`.
+Commands: `ssis.folderProperties`, `ssis.projectProperties`, `ssis.packageProperties`, `ssis.environmentProperties`, `ssis.refreshProperties`, `ssis.addReference`, `ssis.removeReference`.
 
 ### Writes (`ssis.execute`)
 
@@ -444,6 +471,8 @@ Windows authentication answers `WINDOWS_AUTH_REQUIRED` before it connects. Nothi
 | `stopOperation` | Stop Operation | The catalog's database | Stop the operation | `catalog.stop_operation` | No | Windows authentication only |
 | `configureCatalog` | Configure Catalog | The catalog's database | Set Clean logs periodically; Set Retention period (days); Set Server-wide default logging level; Set Customized logging level; Set Periodically remove old versions; Set Maximum number of versions per project; Set Server-wide default execution mode | `catalog.configure_catalog` | Yes | Windows authentication only |
 | `createCatalog` | Create Catalog | `master` | Enable CLR integration; Restore the catalog database; Create the master key; Register the Integration Services assembly and startup procedure; Create the maintenance job | — | No | Any authentication |
+| `addReference` | Add Reference | The catalog's database | Add the environment reference | `catalog.create_environment_reference` | No | Windows authentication only |
+| `removeReference` | Remove Reference | The catalog's database | Remove the environment reference | `catalog.delete_environment_reference` | No | Windows authentication only |
 
 Stop Operation's preflight reads the operation from `catalog.operations`: one this login cannot see, or that no longer exists,
 answers `NOT_FOUND`; one that is not an execution or validation (types `200`, `300`, `301`), `NOT_SUPPORTED`; one that has
@@ -481,6 +510,17 @@ values. Only ssis_admin and sysadmin may run it (27140, `PERMISSION_DENIED`). A 
 
 A property a catalog has that this list does not name shows read-only under General; one it lacks (`DEFAULT_EXECUTION_MODE`
 before SQL Server 2017) shows no row.
+
+Add Reference and Remove Reference come from Project Properties' References section. A relative reference (`R`) passes no environment
+folder, so the catalog looks in the project's own folder; an absolute one (`A`) names it, and the request must name the project's
+folder for a relative one. Their preflight reads, in one statement, the project, whether the environment exists in that folder, and
+whether the project holds the reference already (the same type and environment, and folder for an absolute one; for Remove, the
+reference id): a missing project, environment or reference answers `NOT_FOUND`, a reference the project holds `ALREADY_REFERENCED`.
+The catalog's own refusals map the same way when the catalog changes between the preflight and the call (27204 `ALREADY_REFERENCED`;
+27182, 27114 and 27109 (the project gone, or no MODIFY on it) `NOT_FOUND`; 27194 `PERMISSION_DENIED`). The project's answer reads the
+referenced environments' variables first, so a truncated answer still says what each reference supplies. Neither changes a parameter's binding:
+SSISDB keeps a parameter bound to its variable name whatever references the project holds, and a run fails when the reference it
+uses has no variable of that name.
 
 #### Create Catalog
 
@@ -762,7 +802,7 @@ Environment reference types: `R` Relative, `A` Absolute. Parameter value types: 
 | `packageName` | 260 | UTF-16 code units in a package name (`catalog.packages.name` is nvarchar(260)) |
 | `description` | 1,024 | Characters in a description |
 | `value` | 4,000 | Characters of a parameter, variable or catalog property value; a longer one ends in "…" |
-| `rows` | 2,048 | Rows one describe list holds (packages, parameters, references, variables, properties); more set `truncated` |
+| `rows` | 2,048 | Rows one describe list holds (packages, parameters, references, variables, properties, and a project's environments, bindings and binding variables); more set `truncated` |
 | `describeBytes` | 4,000,000 | Estimated bytes of one describe answer; rows past it set `truncated` |
 | `revision` | 64 | Characters in a revision (a SHA-256 in hex) |
 | `messageChars` | 2,048 | Characters in an error message |

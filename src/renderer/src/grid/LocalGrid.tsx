@@ -5,7 +5,7 @@ import { gridTarget } from './anchor'
 import { boundTable, LocalCopyTooLarge, localCopyText, localTableLimits, type LocalTableData } from '../../../shared/results/local-table'
 import { onUnexpectedError } from '../core/errors'
 import { useWorkbench } from '../core/WorkbenchContext'
-import { registerLiveOutput, type LiveOutput } from '../menus/targets'
+import { registerLiveOutput, type LiveOutput, type LiveRowActions } from '../menus/targets'
 import type { GridViewState } from '../results/ResultsService'
 import { formatCount, plural } from '../results/status'
 import { gridLimits as g } from './constants'
@@ -53,6 +53,8 @@ export interface LocalGridProps {
   readonly onActiveRow?: (row: number | undefined) => void
   /** Called when the user activates a row (Enter or double-click on a cell); returns true if handled. */
   readonly onActivateRow?: (row: number, column: number) => boolean | void
+  /** What the rows are to their owner, with its actions on the active row, which the grid's menu offers (LiveOutput.rows). */
+  readonly rows?: LiveRowActions
 }
 
 /** The most keys a local table sorts by, as a results view's. */
@@ -95,7 +97,7 @@ const columnsOf = (table: LocalTableData) => table.columns.map(column => `${colu
  * work as in a results grid; Copy and Save write the same text through the TypeScript twin of ResultTextWriter (copy
  * here, a save in main). The menu reaches it as a grid with its own source (OutputTarget view `live`, LiveOutput).
  */
-function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, onActiveRow, onActivateRow }: LocalGridProps) {
+function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, onActiveRow, onActivateRow, rows: rowActions }: LocalGridProps) {
   const { commands, platform } = useWorkbench()
   const bound = useMemo(() => boundTable(table), [table])
   const columnsKey = useMemo(() => columnsOf(bound), [bound])
@@ -127,8 +129,9 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
   const apiRef = useRef<GridShellApi | undefined>(undefined)
   const sourceRef = useRef<LocalSource | undefined>(undefined)
   const own = useMemo<GridViewState>(() => state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }, [state, bound])
-  const latest = useRef({ label, suggestedName, onActiveRow, onActivateRow })
-  latest.current = { label, suggestedName, onActiveRow, onActivateRow }
+  const latest = useRef({ label, suggestedName, onActiveRow, onActivateRow, rowActions })
+  latest.current = { label, suggestedName, onActiveRow, onActivateRow, rowActions }
+  const rowKind = rowActions?.kind
   const rows = shown.rows.length, columns = shown.columns.length
   /** The keys the current source was sorted by. */
   const sourceKeys = useRef(keys)
@@ -228,9 +231,10 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
             else if (saved.value) setNotice({ text: `Saved ${formatCount(saved.value.rows)} ${plural(saved.value.rows, 'row')} to ${saved.value.fileName}.` })
           }, onUnexpectedError)
       },
-      canFind: () => false, find: () => {}
+      canFind: () => false, find: () => {},
+      ...rowKind ? { rows: { kind: rowKind, can: action => !!latest.current.rowActions?.can(action), run: action => latest.current.rowActions?.run(action) } satisfies LiveRowActions } : {}
     }
-  }, [bound, rows, columns, keys, sortable, filterable, filters, setFilter, preset, platform, sortBy, report, setNotice])
+  }, [bound, rows, columns, keys, sortable, filterable, filters, setFilter, preset, platform, sortBy, report, setNotice, rowKind])
   const [root, setRoot] = useState<HTMLDivElement | null>(null)
   useEffect(() => root ? registerLiveOutput(root, output) : undefined, [output, root])
   const onApi = useCallback((api: GridShellApi | undefined) => { apiRef.current = api }, [])

@@ -1213,8 +1213,15 @@ internal sealed record SsisParameterDto(string Name, string DataType, bool Requi
     string? Variable);
 internal sealed record SsisPackageRowDto(string Name, bool EntryPoint, string? Description, string Version);
 internal sealed record SsisReferenceDto(long Id, string Type, string? Folder, string Environment, string ValidationStatus);
+/// <summary>An environment Add reference offers: its folder, name and variable count.</summary>
+internal sealed record SsisEnvironmentChoiceDto(string Folder, string Name, long Variables);
+/// <summary>A parameter bound to an environment variable: Object is its package, null for a project parameter.</summary>
+internal sealed record SsisBindingDto(string? Object, string Parameter, string Variable);
+/// <summary>An environment holding a variable named as a binding's.</summary>
+internal sealed record SsisBindingVariableDto(string Folder, string Environment, string Variable);
 internal sealed record SsisProjectModel(string View, long Id, string Folder, string Name, string? Description, int? FormatVersion, string DeployedBy, string Deployed, string Created,
-    long VersionLsn, string ValidationStatus, string? Validated, List<SsisPackageRowDto> Packages, List<SsisParameterDto> Parameters, List<SsisReferenceDto> References, bool Truncated);
+    long VersionLsn, string ValidationStatus, string? Validated, List<SsisPackageRowDto> Packages, List<SsisParameterDto> Parameters, List<SsisReferenceDto> References,
+    List<SsisEnvironmentChoiceDto> Environments, List<SsisBindingDto> Bindings, List<SsisBindingVariableDto> BindingVariables, bool Truncated);
 internal sealed record SsisPackageModel(string View, long Id, string Folder, string Project, string Name, string? Description, int FormatVersion, string Version, string? VersionComments,
     bool EntryPoint, string ValidationStatus, string? Validated, List<SsisParameterDto> Parameters, bool Truncated);
 internal sealed record SsisVariableDto(string Name, string Type, string? Description, bool Sensitive, string? Value);
@@ -1222,12 +1229,13 @@ internal sealed record SsisEnvironmentModel(string View, long Id, string Folder,
 /// <summary>ssis.execute's action (src/shared/ssis/schema.ts SsisAction): the verb and its own members, null for other verbs'.
 /// SsisActionService.Validate refuses a member its verb does not take.
 /// Create Catalog's Password is the catalog's encryption password: the request is sensitive, and the record never prints it.</summary>
-internal sealed record SsisActionDto(string Verb, long? OperationId = null, string? Password = null, bool? EnableClr = null, bool? StartupProcedure = null, List<SsisPropertyDto>? Properties = null)
+internal sealed record SsisActionDto(string Verb, long? OperationId = null, string? Password = null, bool? EnableClr = null, bool? StartupProcedure = null,
+    string? Folder = null, string? Project = null, string? Type = null, string? EnvironmentFolder = null, string? Environment = null, long? ReferenceId = null, List<SsisPropertyDto>? Properties = null)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
         builder.Append("Verb = ").Append(Verb).Append(", OperationId = ").Append(OperationId).Append(", Password = ").Append(Password is null ? "null" : "<redacted>")
-            .Append(", EnableClr = ").Append(EnableClr).Append(", StartupProcedure = ").Append(StartupProcedure).Append(", Properties = ").Append(Properties is null ? "null" : Properties.Count + " properties");
+            .Append(", EnableClr = ").Append(EnableClr).Append(", StartupProcedure = ").Append(StartupProcedure).Append(", ReferenceId = ").Append(ReferenceId).Append(", Properties = ").Append(Properties is null ? "null" : Properties.Count + " properties");
         return true;
     }
 }
