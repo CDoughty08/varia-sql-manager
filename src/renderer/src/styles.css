@@ -5208,6 +5208,16 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .lfv-step { width: 64px; }
 .lfv-grid { border: 0; flex: 1 1 88px; min-height: 88px; }
 .lfv-main > .lfv-note { padding: var(--varia-space-1) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); }
+/* Removed last runs: one warning line under the filters, wrapping on narrow panes; the action keeps its size at the line's end. */
+.lfv-removed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.lfv-removed > [data-icon] { flex: none; }
+.lfv-removed-text { flex: 1 1 260px; min-width: 0; }
+.lfv-removed-action { flex: none; margin-left: auto; padding: 2px 8px; border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font: inherit; }
+.lfv-removed-action:hover { background: var(--varia-toolbar-hoverBackground); }
+.lfv-removed-details { flex: none; font-family: inherit; white-space: pre-wrap; }
+.lfv-run.lfv-run-removed { flex: none; min-height: 0; }
+.lfv-run-removed .lfv-details-head { flex-wrap: wrap; row-gap: 0; }
+.lfv-removed-error { flex-basis: 100%; color: var(--varia-errorForeground); }
 .lfv-errorlog { flex: 1 1 168px; gap: 0; min-height: 168px; }
 .lfv-grid + .lfv-errorlog { border-top: 1px solid var(--varia-panel-border); }
 .lfv-errorlog > .lfv-details { flex: 0 1 140px; min-height: 80px; border: 0; border-top: 2px solid var(--varia-panel-border); }

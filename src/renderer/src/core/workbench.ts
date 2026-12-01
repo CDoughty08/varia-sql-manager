@@ -660,17 +660,20 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt),
     focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-agent-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })
+  const agentFixes = createAgentOverviewFixes({ jobActivity, jobDocuments, dialogs, operatorsDocuments, schedules, explorer, commands: () => commands })
   const logViewer = new LogViewerService({
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf,
     focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-lfv="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
     // A Recycle renames every Agent error log: Object Explorer's Error Logs folder of that server, if listed, reloads.
-    recycled: connectionId => { const folder = explorer.folderNode(connectionId, { kind: 'agent' }, 'agentErrorLogs'); if (folder !== undefined) explorer.reconcile(folder) }
+    recycled: connectionId => { const folder = explorer.folderNode(connectionId, { kind: 'agent' }, 'agentErrorLogs'); if (folder !== undefined) explorer.reconcile(folder) },
+    // Removed last runs point at Agent's history limits: SQL Server Agent Properties on History, as the overview's fix opens it.
+    agentProperties: connectionId => agentFixes.agentProperties(connectionId, 'history')
   })
   // SQL Server Agent's overview (AG-15): each check's fix runs through the surface that owns it; the overview itself writes nothing.
   const agentOverview = new AgentOverviewService({
     documents, panes, groups: editorGroups, live, connections, targetIdOf,
     focus: id => focusLater(() => { focusAgentOverview(id) }),
-    fixes: createAgentOverviewFixes({ jobActivity, jobDocuments, dialogs, operatorsDocuments, schedules, explorer, commands: () => commands })
+    fixes: agentFixes
   })
   const objectSearch = new ObjectSearchService({
     api, documents, connections, settings, targetIdOf, events,
