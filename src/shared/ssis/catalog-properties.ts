@@ -80,12 +80,13 @@ export function chooseLoggingLevel(draft: CatalogDraft, choice: string): Catalog
   return choice.startsWith('custom:') ? { ...draft, SERVER_LOGGING_LEVEL: '100', SERVER_CUSTOMIZED_LOGGING_LEVEL: choice.slice('custom:'.length) } : { ...draft, SERVER_LOGGING_LEVEL: choice }
 }
 
-/** What is wrong with a draft's values, by property: integers out of range (configure_catalog's own bounds), or not whole numbers. */
-export function catalogDraftProblems(draft: CatalogDraft): Readonly<Record<string, string>> {
+/** What is wrong with a draft's values, by property: integers out of range (configure_catalog's own bounds), or not whole numbers.
+ *  With `base` (the read's draft), only values the user changed: one the catalog already holds is not the user's to fix. */
+export function catalogDraftProblems(draft: CatalogDraft, base?: CatalogDraft): Readonly<Record<string, string>> {
   const problems: Record<string, string> = {}
   for (const [name, value] of Object.entries(draft)) {
     const editor = specByName.get(name)?.editor
-    if (editor?.kind !== 'integer') continue
+    if (editor?.kind !== 'integer' || (base && base[name] === value)) continue
     const number = /^\s*\d+\s*$/.test(value) ? Number(value) : undefined
     if (number === undefined || number < editor.min || number > editor.max) problems[name] = `Enter a whole number from ${editor.min.toLocaleString('en-US')} to ${editor.max.toLocaleString('en-US')}${editor.unit ? ` ${editor.unit}` : ''}.`
   }
@@ -117,6 +118,17 @@ function levelChanges(base: CatalogDraft, draft: CatalogDraft): CatalogPropertyC
   return level === undefined || level === base.SERVER_LOGGING_LEVEL ? [] : [{ name: 'SERVER_LOGGING_LEVEL', value: level }]
 }
 
+/** A fresh read's draft with changes laid on it again: the edits a CONFLICT, Stop or failure left unapplied, over what the catalog holds now
+ *  (a change the catalog already has is then no change). */
+export function rebaseCatalogDraft(model: Pick<SsisCatalogModel, 'properties'>, changes: readonly CatalogPropertyChange[]): CatalogDraft {
+  let draft = initialCatalogDraft(model)
+  for (const change of changes) {
+    if (change.name === 'SERVER_CUSTOMIZED_LOGGING_LEVEL') draft = chooseLoggingLevel(draft, customizedLevelChoice(change.value))
+    else if (change.name in draft) draft = { ...draft, [change.name]: change.value }
+  }
+  return draft
+}
+
 /** The step a change is in Apply's result: "Set Retention period (days) to 90". */
 export function catalogChangeSummary(change: CatalogPropertyChange): string {
   const spec = specByName.get(change.name)
@@ -141,9 +153,9 @@ export function catalogPropertiesScript(changes: readonly CatalogPropertyChange[
 export const catalogPropertiesText = {
   notAdmin: 'Only members of ssis_admin or sysadmin can read or change the catalog\'s properties.',
   windowsAuth: (server: string) => `SSISDB changes its properties only for Windows logins. Connect to ${server} again with Windows authentication to change them.`,
-  applied: (count: number) => count === 1 ? 'Applied 1 change to the catalog.' : `Applied ${count} changes to the catalog.`,
-  noChanges: '-- No changes.',
-  fixFirst: '-- Fix the values marked in red first.',
+  applied: 'The changes were applied.',
+  stale: 'What the catalog holds now may differ from what is shown. Refresh to read it again; your changes are kept.',
+  fixFirst: 'Fix the values marked in red before scripting.',
   truncated: 'The catalog has more properties than Varia reads; they cannot be changed here.',
   maintenance: 'Clean logs periodically and Periodically remove old versions run in the SSIS Server Maintenance Job (SQL Server Agent), daily at midnight by default.'
 } as const
@@ -155,11 +167,11 @@ export function catalogReadOnlyReason(model: Pick<SsisCatalogModel, 'profile' | 
 }
 
 /** The commands: Properties on the SSISDB node, and the document's Refresh, Discard Changes and Apply (the palette offers them too). */
-export type CatalogPropertiesCommandId = 'ssis.catalogProperties' | 'ssisCatalogProperties.apply' | 'ssisCatalogProperties.discard' | 'ssisCatalogProperties.refresh'
+export type CatalogPropertiesCommandId = 'ssis.catalogProperties' | 'ssisCatalogProperties.apply' | 'ssisCatalogProperties.discard' | 'ssisCatalogProperties.refresh' | 'ssisCatalogProperties.stop'
 export interface CatalogPropertiesCommandEntry {
   readonly title: string
   readonly category: 'Integration Services'
-  readonly icon: 'settings-gear' | 'check' | 'discard' | 'refresh'
+  readonly icon: 'settings-gear' | 'check' | 'discard' | 'refresh' | 'debug-stop'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly unavailableHint: string
@@ -185,6 +197,11 @@ export function catalogPropertiesCommandEntries(): { readonly [K in CatalogPrope
     'ssisCatalogProperties.refresh': {
       title: 'Refresh Catalog Properties', category: 'Integration Services', icon: 'refresh', keywords: ['ssis', 'ssisdb', 'reload', 'read'],
       precondition: inDocument, unavailableHint: 'Apply or discard the changes first, on a connected server.'
+    },
+    // No backendReady: Stop must work while the backend is busy with the Apply it stops.
+    'ssisCatalogProperties.stop': {
+      title: 'Stop Applying Catalog Properties', category: 'Integration Services', icon: 'debug-stop', keywords: ['ssis', 'ssisdb', 'cancel', 'apply'],
+      precondition: 'activeDocumentIsSsisCatalog', unavailableHint: 'The changes are not being applied.'
     }
   }
 }

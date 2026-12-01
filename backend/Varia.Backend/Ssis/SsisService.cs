@@ -605,13 +605,16 @@ internal sealed class SsisService : IDisposable
                         properties.Add(new(reader.GetString(0), value));
                     }
                 }
+                // Truncated covers the properties only: it voids the revision, and a long list of customized levels must not stop Apply
+                // (a level cut from the list is just not offered).
+                var truncated = budget.Truncated;
                 List<string>? levels = null;
-                if (profile.Roles.Admin && profile.Features.CustomizedLoggingLevels && await reader.NextResultAsync(token))
+                if (!truncated && profile.Roles.Admin && profile.Features.CustomizedLoggingLevels && await reader.NextResultAsync(token))
                 {
                     levels = [];
                     while (await reader.ReadAsync(token) && budget.Take(levels.Count, rows, reader.GetString(0).Length)) levels.Add(reader.GetString(0));
                 }
-                model = new SsisCatalogModel("catalog", target.Name!, profile.View(), folders, properties, budget.Truncated, levels);
+                model = new SsisCatalogModel("catalog", target.Name!, profile.View(), folders, properties, truncated, levels);
                 break;
             }
             case "folder":

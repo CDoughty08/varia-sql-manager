@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (477)
+## Commands (478)
 
 ### File
 
@@ -438,6 +438,7 @@ keys it uses are listed below.
 | Apply Catalog Properties | `ssisCatalogProperties.apply` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
 | Discard Catalog Property Changes | `ssisCatalogProperties.discard` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
 | Refresh Catalog Properties | `ssisCatalogProperties.refresh` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
+| Stop Applying Catalog Properties | `ssisCatalogProperties.stop` | — | — | — | `activeDocumentIsSsisCatalog` | — |
 
 ### Tools
 

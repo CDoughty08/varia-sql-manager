@@ -89,7 +89,8 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
     ...([
       ['ssisCatalogProperties.apply', (id: string) => ssisCatalogProperties.canApply(id), (id: string) => ssisCatalogProperties.apply(id)],
       ['ssisCatalogProperties.discard', (id: string) => ssisCatalogProperties.canDiscard(id), (id: string) => ssisCatalogProperties.discard(id)],
-      ['ssisCatalogProperties.refresh', (id: string) => ssisCatalogProperties.canRefresh(id), (id: string) => ssisCatalogProperties.refresh(id)]
+      ['ssisCatalogProperties.refresh', (id: string) => ssisCatalogProperties.canRefresh(id), (id: string) => ssisCatalogProperties.refresh(id)],
+      ['ssisCatalogProperties.stop', (id: string) => ssisCatalogProperties.canStop(id), (id: string) => ssisCatalogProperties.stop(id)]
     ] as const).map(([command, can, act]) => {
       const catalogDocument = (args?: CommandArgs) => { const id = args?.tabId ?? documents.getSnapshot().activeId; return id && ssisCatalogProperties.get(id) ? id : undefined }
       return commands.register(command, {

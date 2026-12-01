@@ -3214,14 +3214,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
    hovered or holds focus. The sections column is the container the sheet's layout follows. */
 .document-sections { container: document-sections / inline-size; }
 .properties-fields { display: flex; flex-direction: column; gap: var(--varia-space-1); }
-/* Catalog Properties: a number with its unit beside it, and what the last Apply did, one line per property. */
-.ssis-catalog-fields > .field-note { display: flex; align-items: center; gap: var(--varia-space-1); }
-.ssis-catalog-number { display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; }
-.ssis-catalog-number > input { width: 120px; }
-.ssis-catalog-number > input:where(:not(.ui-field)) { height: 28px; }
-.ssis-catalog-steps { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.ssis-catalog-steps > li { display: flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); }
-.ssis-catalog-steps > li[data-status="failed"] { color: var(--varia-errorForeground); }
+/* Catalog Properties: the maintenance note, its icon at the first line. */
+.ssis-catalog-fields > .field-note { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
 .property-field { display: grid; grid-template-columns: minmax(160px, 30%) minmax(0, 360px); align-items: center; column-gap: var(--varia-space-3); padding: var(--varia-space-0) 0; }
 .property-field-label { display: flex; align-items: baseline; gap: var(--varia-space-1); min-width: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; }
 .property-field[data-changed] .property-field-label { font-weight: 600; }
@@ -3252,6 +3246,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .property-field-note > .codicon, .property-field-error > .codicon { font-size: var(--varia-size-sm); }
 .property-input { width: min(100%, 360px); min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .property-input[data-changed] { font-weight: 600; }
+/* An inset focus ring, as the inspector's and Agent's fields: drawn outside it would cover the error line beneath. */
+.property-field-control .property-input:focus-visible { outline-offset: calc(-1 * var(--varia-space-0)); }
+.property-input[aria-invalid="true"]:not(:focus-visible) { border-color: var(--varia-errorForeground); }
 /* Every property control greys the same way, the words beside a switch with it. */
 .property-input:disabled, .property-browse:disabled, .segmented-option:disabled, .switch:disabled, .switch:disabled + .switch-state { opacity: .5; }
 .property-value { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; unicode-bidi: isolate; user-select: text; }

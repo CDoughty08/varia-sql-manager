@@ -5,8 +5,8 @@ import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
 import type { ScriptDestination } from '../../../shared/scripting/catalog.ts'
 import { catalogDatabase, catalogPropertySections, ssisLimits } from '../../../shared/ssis/catalog.ts'
 import {
-  catalogChangeSummary, catalogDraftProblems, catalogPropertiesScript, catalogPropertiesTabName, catalogPropertyChanges, catalogReadOnlyReason, chooseLoggingLevel, initialCatalogDraft,
-  type CatalogDraft, type CatalogPropertyChange
+  catalogChangeSummary, catalogDraftProblems, catalogPropertiesScript, catalogPropertiesTabName, catalogPropertiesText, catalogPropertyChanges, catalogReadOnlyReason, chooseLoggingLevel,
+  initialCatalogDraft, rebaseCatalogDraft, type CatalogDraft, type CatalogPropertyChange
 } from '../../../shared/ssis/catalog-properties.ts'
 import type { SsisCatalogModel } from '../../../shared/ssis/schema.ts'
 import { onUnexpectedError } from '../core/errors'
@@ -25,7 +25,9 @@ export type CatalogPropertiesPhase = 'loading' | 'loadFailed' | 'ready' | 'apply
 
 /**
  * One Catalog Properties document. `model` and `revision` are the last good read (kept while Refresh reads, and after a failure);
- * `draft` is what the fields show; `steps` are the last Apply's, shown with `notice` or `error`.
+ * `draft` is what the fields show; `steps` are the last Apply's, shown with `notice` or `error`. `stale`: the catalog may no longer be
+ * what `model` says (a CONFLICT, or an Apply whose outcome the document could not read back), so Apply waits for a Refresh, which
+ * runs over changes and lays them on the fresh read (an edit the catalog already took is then no change).
  */
 export interface CatalogPropertiesState {
   readonly id: string
@@ -41,6 +43,7 @@ export interface CatalogPropertiesState {
   readonly notice?: string
   readonly steps?: readonly ActionStep[]
   readonly disconnected: boolean
+  readonly stale?: boolean
   /** Moves with each edit, so the close prompt can tell a document changed since it last asked. */
   readonly edits: number
   readonly frame: FrameState
@@ -60,7 +63,11 @@ export interface CatalogPropertiesServiceOptions extends CustomDocumentTargetOpt
 
 const retryableCodes: ReadonlySet<ErrorCode> = new Set(['BACKEND_LOST', 'BACKEND_UNAVAILABLE', 'BACKEND_CRASH', 'CONNECTION_LOST', 'SESSION_LOST', 'TIMEOUT', 'BUSY', 'TOO_MANY_REQUESTS', 'DUPLICATE_REQUEST'])
 export const catalogPropertiesMessages = {
-  applying: 'The catalog\'s properties are being changed. Wait for Apply to finish before closing it.',
+  applying: 'The changes are being applied. Stop them, or wait for them to finish.',
+  fixFirst: 'Fix the values marked in red before applying.',
+  disconnected: 'The server is not connected. Connect to it again to apply the changes.',
+  connectionLost: 'The connection was lost while the changes were applied, so what the catalog holds is unknown. Connect again and Refresh; your changes are kept.',
+  readLost: 'The connection was lost while the catalog was read.',
   noProperties: 'The SSIS Catalog sent no properties.'
 } as const
 
@@ -124,7 +131,10 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
     const state = this.get(id)
     return state?.model && state.draft ? catalogPropertyChanges(state.model, state.draft) : []
   }
-  problems(id: string): Readonly<Record<string, string>> { const draft = this.get(id)?.draft; return draft ? catalogDraftProblems(draft) : {} }
+  problems(id: string): Readonly<Record<string, string>> {
+    const state = this.get(id)
+    return state?.model && state.draft ? catalogDraftProblems(state.draft, initialCatalogDraft(state.model)) : {}
+  }
   changed(id: string): boolean { return this.changes(id).length > 0 || Object.keys(this.problems(id)).length > 0 }
   /** Whether the fields take edits: read, not applying, connected, and the login may change the properties. */
   canEdit(id: string): boolean {
@@ -133,12 +143,13 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
   }
   canApply(id: string | undefined): boolean {
     const state = this.get(id)
-    return !!state && this.canEdit(state.id) && !!state.revision && this.changes(state.id).length > 0 && Object.keys(this.problems(state.id)).length === 0
+    return !!state && this.canEdit(state.id) && !!state.revision && !state.stale && this.changes(state.id).length > 0 && Object.keys(this.problems(state.id)).length === 0
   }
-  canDiscard(id: string | undefined): boolean { const state = this.get(id); return !!state && state.phase !== 'applying' && this.changed(state.id) }
+  // Not while a read runs: a read over a stale draft lays the edits back on what it reads.
+  canDiscard(id: string | undefined): boolean { const state = this.get(id); return !!state && state.phase === 'ready' && this.changed(state.id) }
   canRefresh(id: string | undefined): boolean {
     const state = this.get(id)
-    return !!state && state.phase !== 'loading' && state.phase !== 'applying' && !this.changed(state.id) && !this.disposed && !!this.live(state.connectionId)
+    return !!state && state.phase !== 'loading' && state.phase !== 'applying' && (!this.changed(state.id) || !!state.stale) && !this.disposed && !!this.live(state.connectionId)
       && this.targetBindings.matchesConnection(state.id, state.connectionId) && this.options.documents.get(state.id)?.connectionId === state.connectionId
   }
 
@@ -149,7 +160,8 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
   private edit(id: string, change: (draft: CatalogDraft) => CatalogDraft): void {
     const state = this.get(id)
     if (!state?.draft || !this.canEdit(id)) return
-    this.patch(id, { draft: change(state.draft), edits: state.edits + 1, notice: undefined, steps: undefined, ...state.error?.code === 'CONFLICT' ? {} : { error: undefined } })
+    // An Apply's error and steps stay while the user edits, as Database Properties' do: they say what the catalog holds.
+    this.patch(id, { draft: change(state.draft), edits: state.edits + 1, notice: undefined })
     this.options.documents.setDirty(id, this.changed(id))
   }
   discard(id: string): void {
@@ -158,13 +170,32 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
     this.patch(id, { draft: initialCatalogDraft(state.model), edits: state.edits + 1, notice: undefined, steps: undefined, error: undefined })
     this.options.documents.setDirty(id, false)
   }
-  refresh(id: string): void { if (this.canRefresh(id)) void this.describe(id) }
+  /** Reads the catalog again; over a stale read it keeps the edits not known to be applied. */
+  refresh(id: string): void {
+    const state = this.get(id)
+    if (!state || !this.canRefresh(id)) return
+    void this.describe(id, state.stale ? { rebase: this.changes(id) } : {})
+  }
+  /** Stop: cancels the running Apply in SQL Server; the steps that completed stay applied, and the answer says which. */
+  stop(id: string): void {
+    const requestId = this.requests.get(id)
+    if (requestId && this.get(id)?.phase === 'applying') this.cancel([requestId])
+  }
+  canStop(id: string | undefined): boolean { return this.get(id)?.phase === 'applying' }
   setFrame(id: string, frame: FrameState): void { if (this.get(id)?.frame !== frame) this.patch(id, { frame }) }
 
-  /** Apply: the changed properties in one ssis.execute, then a fresh read. A refusal keeps the draft. */
+  /** Apply: the changed properties in one ssis.execute, then a fresh read. A refusal keeps the draft; a fresh read keeps the edits
+   *  that did not go through. When the outcome cannot be read back, the document is stale until a Refresh. */
   async apply(id: string): Promise<boolean> {
     const state = this.get(id)
-    if (!state || !this.canApply(id)) return false
+    if (!state?.model || state.phase !== 'ready') return false
+    // As Database Properties: nothing to apply is saved; otherwise the reason it cannot apply is shown (Save and Ctrl+S reach here).
+    if (!this.changed(id)) return true
+    const refuse = (error: CatalogPropertiesError) => { this.patch(id, { error, notice: undefined }); this.options.documents.activate(id); return false }
+    if (state.disconnected || !this.live(state.connectionId)) return refuse({ code: 'CONNECTION_LOST', message: catalogPropertiesMessages.disconnected, retryable: false })
+    if (state.stale) return refuse({ code: 'CONFLICT', message: catalogPropertiesText.stale, retryable: false })
+    if (Object.keys(this.problems(id)).length) return refuse({ code: 'INVALID_PARAMS', message: catalogPropertiesMessages.fixFirst, retryable: false })
+    if (!this.canApply(id)) return false
     const changes = this.changes(id), requestId = this.newId()
     this.requests.set(id, requestId)
     this.patch(id, { phase: 'applying', error: undefined, notice: undefined, steps: undefined })
@@ -177,12 +208,16 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
     const steps = (result.ok ? result.value.steps : []).map((step, index) => changes[index] ? { ...step, title: catalogChangeSummary(changes[index]) } : step)
     const error = result.ok ? result.value.error : this.mainError(result)
     const done = steps.filter(step => step.status === 'done').length
-    this.patch(id, { phase: 'ready', steps, ...error ? { error } : { notice: done === 1 ? 'Applied 1 change to the catalog.' : `Applied ${done} changes to the catalog.` } })
-    // Whatever went through is the catalog's now: read it again, keeping the draft's other changes only when nothing was applied.
-    if (done > 0) {
-      this.options.documents.setDirty(id, false)
-      await this.describe(id, true)
+    // Main's failure (the backend went, the request was lost) leaves the outcome unknown, and CONFLICT says the read is old: either way
+    // the draft stays, and Refresh lays it on what the catalog holds now.
+    if (!result.ok || error?.code === 'CONFLICT') {
+      this.patch(id, { phase: 'ready', steps, error, stale: true })
+      return false
     }
+    this.patch(id, { phase: 'ready', steps, ...error ? { error } : {} })
+    if (done === 0) return !error
+    // The edits that did not go through stay edits over the fresh read.
+    await this.describe(id, { rebase: changes.filter((_, index) => steps[index]?.status !== 'done'), afterApply: true })
     return !error
   }
 
@@ -197,7 +232,9 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
     } catch (failure) { this.patch(id, { scriptNotice: failure instanceof Error ? failure.message : 'The script could not be delivered.' }) }
   }
 
-  private async describe(id: string, afterApply = false): Promise<void> {
+  /** Reads the catalog. `rebase`: edits to keep over the fresh read. `afterApply`: the read after an Apply, which keeps its error and
+   *  steps, says it applied when it has no error, and, when it fails, leaves the document stale. */
+  private async describe(id: string, { rebase, afterApply = false }: { readonly rebase?: readonly CatalogPropertyChange[]; readonly afterApply?: boolean } = {}): Promise<void> {
     const state = this.get(id)
     if (!state) return
     const requestId = this.newId()
@@ -212,20 +249,28 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
     if (!current) return
     const model = result.ok ? result.value.model : undefined
     if (model?.view === 'catalog') {
-      const keep = current.model && current.draft && !afterApply && this.changed(id)
-      this.patch(id, { phase: 'ready', model, revision: result.ok ? result.value.revision : undefined, draft: keep ? current.draft : initialCatalogDraft(model), ...afterApply ? {} : { error: undefined } })
-      if (!keep) this.options.documents.setDirty(id, false)
+      const draft = rebase?.length ? rebaseCatalogDraft(model, rebase) : initialCatalogDraft(model)
+      this.patch(id, {
+        phase: 'ready', model, revision: result.ok ? result.value.revision : undefined, draft, stale: undefined,
+        ...afterApply ? current.error ? {} : { notice: catalogPropertiesText.applied } : { error: undefined }
+      })
+      this.options.documents.setDirty(id, this.changed(id))
       return
     }
     const error: CatalogPropertiesError = result.ok ? result.value.error ?? { code: 'BACKEND_ERROR', message: catalogPropertiesMessages.noProperties, retryable: true } : this.mainError(result)
-    this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', ...afterApply && current.error ? {} : { error } })
+    // After an Apply the catalog has changed but could not be read: what the fields show is not the catalog until a Refresh.
+    this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', ...afterApply ? { stale: true, ...current.error ? {} : { error } } : { error } })
   }
   private mainError(result: { readonly error: string; readonly code?: ErrorCode; readonly details?: ErrorDetails }): CatalogPropertiesError {
     return { code: result.code ?? 'BACKEND_ERROR', message: result.error, retryable: result.code !== undefined && retryableCodes.has(result.code), ...result.details ? { details: result.details } : {} }
   }
 
   // --- CustomDocumentProvider -------------------------------------------------------------------------------------------
-  save(id: string): Promise<boolean> { return this.apply(id) }
+  /** File › Save and the close prompt's Save: the document comes forward first, so its progress and Stop show while it applies. */
+  save(id: string): Promise<boolean> {
+    if (this.canApply(id)) this.options.documents.activate(id)
+    return this.apply(id)
+  }
   canClose(id: string): string | undefined { return this.get(id)?.phase === 'applying' ? catalogPropertiesMessages.applying : undefined }
   revision(id: string): number { return this.get(id)?.edits ?? 0 }
   focus(id: string): void { this.options.focus?.(id) }
@@ -241,11 +286,21 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
     this.publish({ documents: rest })
   }
 
-  /** A disconnect keeps the model and draft; the document reads again once its own connection is back. */
+  /** A disconnect keeps the model and draft; once its own connection is back, a document without changes reads again. */
   private connectionsChanged(): void {
     for (const state of Object.values(this.getSnapshot().documents)) {
       const disconnected = !this.live(state.connectionId) || !this.targetBindings.matchesConnection(state.id, state.connectionId) || this.options.documents.get(state.id)?.connectionId !== state.connectionId
-      if (state.disconnected !== disconnected) this.patch(state.id, { disconnected })
+      if (state.disconnected === disconnected) continue
+      this.patch(state.id, { disconnected })
+      // As Database Properties: a request in flight is cancelled; a lost Apply's outcome is unknown, and a lost read leaves the last one.
+      const requestId = disconnected ? this.requests.get(state.id) : undefined
+      if (requestId) {
+        this.requests.delete(state.id)
+        this.cancel([requestId])
+        if (state.phase === 'applying') this.patch(state.id, { phase: 'ready', stale: true, error: { code: 'CONNECTION_LOST', message: catalogPropertiesMessages.connectionLost, retryable: false } })
+        else if (state.phase === 'loading') this.patch(state.id, { phase: state.model ? 'ready' : 'loadFailed', ...state.model ? { stale: true } : {}, error: { code: 'CONNECTION_LOST', message: catalogPropertiesMessages.readLost, retryable: true } })
+      }
+      if (!disconnected && !this.changed(state.id)) this.refresh(state.id)
     }
   }
 

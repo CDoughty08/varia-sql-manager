@@ -17,9 +17,15 @@ SSISDB › Properties opens Catalog Properties as a document tab, one per connec
 
 The logging level list includes the catalog's customized logging levels. Choosing one sets the level to Custom with it, as
 SSMS does. Values out of range are marked before Apply, and the Script drawer shows the `catalog.configure_catalog` calls
-Apply makes. Apply sends only the changed properties, one call each; each call is a Configure catalog operation in the catalog.
-If another session changed the properties since they were read, Apply changes nothing and offers Discard and Refresh.
-If the catalog refuses a property, the properties before it keep their new values and the rest are skipped.
+Apply makes. Apply sends only the changed properties, one call each; each call is a Configure catalog operation in the catalog. As in
+Database Properties, the header offers Refresh, Discard Changes and Apply, and only Stop while Apply runs. Stop cancels the
+call in progress; the properties set before it keep their new values. If the catalog refuses a property, the properties
+before it keep their new values, the rest are skipped, and the fields keep those edits over a fresh read.
+
+If another session changed the properties since they were read, Apply changes nothing. When Apply's outcome is unknown (the
+connection or backend went while it ran, or the read after it failed), some properties may already have their new values.
+Either way Apply waits for a Refresh, which reads the catalog again and keeps the edits not yet applied on top of it. Save
+(Ctrl+S) applies too, and says why when it cannot.
 
 The properties are read-only for a login that is not ssis_admin or sysadmin (the catalog shows such a login no properties)
 and for a SQL Server login on a box server, which `configure_catalog` refuses as every catalog write does. The SSIS Server
