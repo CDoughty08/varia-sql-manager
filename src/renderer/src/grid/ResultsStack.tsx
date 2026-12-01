@@ -352,7 +352,8 @@ const ResultCaption = memo(function ResultCaption({ tabId, tab, entry, collapsed
  * optional compact statement selector strip when statements > 1, then Combined, each server's grids in target order,
  * and comparisons last). Each grid sits under its calm caption with zero left-border accent stripes.
  */
-export default function ResultsStack({ tabId, tab, revealFocused = false }: { tabId: string; tab: TabResults; revealFocused?: boolean }) {
+/** `incompleteNoted`: the host already says why the result stopped early (Preview Rows' notice), so its grid does not. */
+export default function ResultsStack({ tabId, tab, revealFocused = false, incompleteNoted = false }: { tabId: string; tab: TabResults; revealFocused?: boolean; incompleteNoted?: boolean }) {
   const { results, resultsSearch } = useWorkbench()
   const view = results.viewState(tabId)
   const search = useServiceSnapshot(resultsSearch)[tabId]
@@ -651,7 +652,7 @@ export default function ResultsStack({ tabId, tab, revealFocused = false }: { ta
       {!plain && <ResultCaption tabId={tabId} tab={tab} entry={entry} collapsed={shut} totalBatches={entryTotalBatches(tab, entry)} sort={sort} running={tab.status === 'running'} others={slot?.others ?? ''} named={!!slot?.named} {...slot?.view === 'pivot' && !tab.bare ? { pivotOf: slot.group, pivotSource: slot.source, stale: !!slot.stale } : {}} onToggle={toggle} onClose={closable ? close : undefined} />}
       {!shut && <EntryNoticeBars tabId={tabId} tab={tab} entry={entry} running={tab.status === 'running'} onClose={closable ? close : undefined} onRebuiltFocus={() => focusRebuilt(entry.key)} />}
       {!shut && mounted.has(entry.key) && <ResultGrid key={setKey(entry.descriptor)} tabId={tabId} entry={entry} count={tab.numbered} focused={entry.key === focused} budget={budget} sort={sort}
-        view={slot?.view} group={slot?.group} bare={tab.bare} onFocus={focus} onWide={wide} />}
+        view={slot?.view} group={slot?.group} bare={tab.bare} incompleteNoted={incompleteNoted} onFocus={focus} onWide={wide} />}
     </div>)
     if (index < count - 1) {
       const top = layout.offsets[index] + layout.heights[index]
