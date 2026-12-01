@@ -202,6 +202,13 @@ internal sealed partial class ObjectSearchService
 
         // Listing is loaded directly when requested alone; Names/Children/Definitions go through the charged unit load path.
         var storeGivenUp = StoreGivenUpForChecks?.Invoke() ?? Store.Db.Terminal;
+        // Check for BigQuery DDL mark before checking DiskCopy.Gone (OnUnitMarked may have already flipped DiskCopy = Gone),
+        // only while saving is active (NoKeyStore/Disabled/Unavailable answers Partial without touching the unit).
+        if (!storeGivenUp && sink is not null && Store.Saves && kind == IndexUnitKind.Dataset && Store.MarkedSince(sink.Scope, unit))
+        {
+            HandleMarkedUnit(state, unit);
+            return PartLoadOutcome.Marked;
+        }
         if (diskCopy == IndexDiskCopy.Gone || storeGivenUp)
         {
             if (preReserved is not null) { onDeferredFallback?.Invoke(); return PartLoadOutcome.Partial; }
@@ -212,12 +219,6 @@ internal sealed partial class ObjectSearchService
             return PartLoadOutcome.Partial;
 
         var scope = sink.Scope;
-        // Check for BigQuery DDL mark before touching disk.
-        if (kind == IndexUnitKind.Dataset && Store.MarkedSince(scope, unit))
-        {
-            HandleMarkedUnit(state, unit);
-            return PartLoadOutcome.Marked;
-        }
 
         var epochBefore = Store.CurrentEpoch;
         if (epochBefore <= 0)
