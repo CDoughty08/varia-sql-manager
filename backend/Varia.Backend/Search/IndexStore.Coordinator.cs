@@ -50,6 +50,9 @@ internal sealed class UnitWriteTurn : IDisposable
 internal readonly record struct IndexCommitNotice(IndexStoreScope Scope, IndexUnitKind Kind, string Database, string? Dataset,
     long Generation, int Version, long ListingSeq, long Applied, bool Refused, DatabaseIndex? Read);
 
+/// <summary>Off-gate notice when a slower BigQuery read arrived below <c>slot.Applied</c> and must merge off the writer thread.</summary>
+internal readonly record struct IndexBelowAppliedNotice(IndexStoreScope Scope, DatabaseIndex Slower, long SlotApplied);
+
 internal sealed partial class IndexStore
 {
     internal readonly record struct UnitCoordKey(string ScopeHex, IndexUnitKind Kind, string Database, string? Dataset);
@@ -83,7 +86,9 @@ internal sealed partial class IndexStore
 
     /// <summary>Callback invoked off the writer lock when a BigQuery save's snapshot is behind <c>slot.Applied</c> (a slower read
     /// below <c>applied</c>) so it merges the current version's newer details before saving.</summary>
-    internal Func<IndexStoreScope, DatabaseIndex, SavedUnit?, long, CancellationToken, DatabaseIndex?>? MergeBelowApplied { get; set; }
+    /// <summary>Off-gate callback invoked when a slower BigQuery save arrives below <c>slot.Applied</c>, so merging newer
+    /// details runs asynchronously off the store writer thread with proper admission reservation and held-copy adoption.</summary>
+    internal Action<IndexBelowAppliedNotice>? DeferMergeBelowApplied { get; set; }
 
     /// <summary>Takes the next per-object detail fetch number from the backend's single counter (0 for objects only listed).</summary>
     public long NextFetchNumber() => Db.Counter.Next();
@@ -410,27 +415,57 @@ internal sealed partial class IndexStore
 
     internal void ReleaseUnitTurn(UnitCoord coord)
     {
-        List<SaveWork>? deferred = null;
+        List<SaveTracker>? toComplete = null;
         lock (gate)
         {
             coord.ExternalTurnHeld = false;
             if (deferredTurnSaves.Remove(coord.Key, out var queued) && queued.Count > 0)
             {
-                deferred = queued;
-                if (!disposed && open is { Saves: true } at)
+                var fence = lastEpochCause == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.FencedByClear;
+                var active = !disposed && open is { Saves: true } ? open : null;
+                foreach (var work in queued)
                 {
-                    foreach (var work in deferred)
+                    if (active is not null && work.Epoch == active.Epoch)
                     {
-                        if (work.Epoch == at.Epoch) QueueLocked(at, work.Name, work);
-                        else work.Tracker?.Complete();
+                        if (QueueLocked(active, work.Name, work) is { } replaced)
+                            (toComplete ??= []).Add(replaced);
                     }
-                    deferred = null;
+                    else
+                    {
+                        work.Outcome?.TrySetResult(fence);
+                        if (work.Tracker is { } tracker) (toComplete ??= []).Add(tracker);
+                    }
                 }
             }
         }
         coord.Turn.Release();
-        if (deferred is not null)
-            foreach (var work in deferred) work.Tracker?.Complete();
+        CompleteTrackers(toComplete);
+    }
+
+    /// <summary>Records a store-less BigQuery dataset <c>Put</c> on the logical coordinator (advancing <c>Listing</c>,
+    /// <c>Applied</c>, and <c>Version</c>) and dispatches an off-gate commit notice so pending overlay/cut-unit rules run
+    /// even when saving is off.</summary>
+    internal void NotifyStorelessPut(IndexStoreScope scope, IndexUnitKind kind, DatabaseIndex read)
+    {
+        if (kind != IndexUnitKind.Dataset || read.Dataset is null || read.PendingPass2) return;
+        var listingSeq = read.StaleSeen != long.MaxValue ? read.StaleSeen : Db.Counter.Next();
+        var applied = Math.Max(listingSeq, Math.Max(read.AppliedNumber, CopyApplied(read)));
+        var coord = GetOrAddCoord(CoordKeyOf(scope, kind, read.Database, read.Dataset));
+        int version;
+        long nextListing, nextApplied;
+        lock (coord.Lock)
+        {
+            coord.Version++;
+            coord.Listing = Math.Max(coord.Listing, listingSeq);
+            coord.Applied = Math.Max(coord.Applied, applied);
+            version = coord.Version;
+            nextListing = coord.Listing;
+            nextApplied = coord.Applied;
+        }
+        if (read.ClearsDroppedAt && read.BuiltByNumber > 0)
+            ClearDroppedAtOnPass(scope, kind, read.Database, read.Dataset, read);
+        if (UnitCommitted is not null)
+            EnqueueNotice(new IndexCommitNotice(scope, kind, read.Database, read.Dataset, Generation: 0, version, nextListing, nextApplied, Refused: false, read));
     }
 
     /// <summary>Submits a unit save while holding its <see cref="UnitWriteTurn"/> and awaits its exact coordinator outcome.</summary>

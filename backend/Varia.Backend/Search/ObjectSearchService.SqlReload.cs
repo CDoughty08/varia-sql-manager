@@ -202,15 +202,14 @@ internal sealed partial class ObjectSearchService
             return new(null);
         }
 
-        // K22: For a selective re-read, check the summary flags and load ONLY the saved Listing blocks first, merge against the
-        // current listing, and check Worth BEFORE loading Names/Children/Definitions from disk.
+        // K22: For a selective re-read, check the summary flags and merge recorded-need gate first, then reserve saved Listing
+        // bytes BEFORE decoding Listing blocks, merge against current listing, and check Worth BEFORE loading Names/Children/Definitions.
         if ((unit.Summary.Flags & IndexUnitSummary.Flag.LeftOut) != 0 || unit.Summary.Blocks[(int)IndexSection.Listing] == 0)
             return Count(ref reloadWhole, database, "whole");
-
-        var listingLoad = Store.LoadListing(unit, token);
-        if (listingLoad.Value is not { } savedListingBytes)
-            return Count(ref reloadRefused, database, "refused:" + listingLoad.Problem);
-        if (SqlListing.View(savedListingBytes, unit.Summary.Objects) is not { } listing)
+        long priorMergeNeed;
+        lock (state.Gate) priorMergeNeed = state.RecordedNeed.GetValueOrDefault(database);
+        if (priorMergeNeed > 0 && (priorMergeNeed > Limits.MemoryBytes / 2
+            || (EvictionEnabled ? FreeRetryRoomBytes() : coordinator.AvailableRoomForRetry(0, 0)) <= priorMergeNeed))
             return Count(ref reloadWhole, database, "whole");
 
         DatabaseIndex? loaded = null;
@@ -257,14 +256,26 @@ internal sealed partial class ObjectSearchService
         var number = Store.ReadNumber();
         try
         {
-            // Reserve saved listing bytes before opening ListingAsync (K22); given back if Worth refuses.
-            var savedLen = savedListingBytes.Length;
-            if (savedLen > 0)
+            // Reserve saved listing bytes BEFORE loading saved listing blocks from disk (K22).
+            var savedRawLen = Math.Max(0, unit.Summary.RawBytes[(int)IndexSection.Listing]);
+            if (savedRawLen > 0)
             {
-                var ok = lease is not null ? lease.TryChargeBudget(savedLen, 0, allowOutgrow: true) : budget.TryTake(savedLen, 0);
-                if (!ok) return Count(ref reloadWhole, database, "whole");
-                savedListingCharged = savedLen;
+                var ok = lease is not null ? lease.TryChargeBudget(savedRawLen, 0, allowOutgrow: true) : budget.TryTake(savedRawLen, 0);
+                if (!ok)
+                {
+                    Interlocked.Increment(ref rebuildWholeFallbacks);
+                    RecordNeed(state, database, savedRawLen);
+                    RebuildFallbackForChecks?.Invoke(database, "listing-room");
+                    return Count(ref reloadWhole, database, "whole");
+                }
+                savedListingCharged = savedRawLen;
             }
+            var listingLoad = Store.LoadListing(unit, selective.Token);
+            if (listingLoad.Value is not { } savedListingBytes)
+                return Count(ref reloadRefused, database, "refused:" + listingLoad.Problem);
+            if (SqlListing.View(savedListingBytes, unit.Summary.Objects) is not { } listing)
+                return Count(ref reloadWhole, database, "whole");
+
             var rows = await ListingAsync(connection, database, perDatabase, selective.Token, addBytes =>
             {
                 var ok = lease is not null ? lease.TryChargeBudget(addBytes, 0, allowOutgrow: true) : budget.TryTake(addBytes, 0);
@@ -272,19 +283,49 @@ internal sealed partial class ObjectSearchService
                 listingCharged += addBytes;
                 return true;
             });
-            if (rows is null) return Count(ref reloadWhole, database, "whole");
+            if (rows is null)
+            {
+                Interlocked.Increment(ref rebuildWholeFallbacks);
+                RecordNeed(state, database, savedListingCharged + listingCharged);
+                RebuildFallbackForChecks?.Invoke(database, "listing-room");
+                return Count(ref reloadWhole, database, "whole");
+            }
             var plan = SqlReloadPlan.Of(listing, rows);
             // Check Worth BEFORE loading cold Names/Children/Definitions (K22).
             if (!plan.Worth(rows.Count))
                 return Count(ref reloadWhole, database, "whole");
 
-            // Now load the saved unit's Names/Children/Definitions.
-            var load = Store.Load(unit, state.Index, Limits, pool, children: children, token: selective.Token);
+            // Load the saved unit's Names/Children/Definitions (through admission when EvictionEnabled so full cache evicts cleanly).
+            var unitEstimate = Math.Max(unit.Summary.MemoryBytes, unit.Summary.NamesBytes)
+                + (unit.Summary.Definitions ? Math.Max(unit.FileBytes / 2, 4096) : 0);
+            IndexReservation? loadReservation = null;
+            if (EvictionEnabled && unitEstimate > 0)
+            {
+                loadReservation = await admission.ReserveAsync(unitEstimate, Limits.Shares.HeldBack, IndexAdmissionPriority.Background,
+                    TimeSpan.FromSeconds(5), selective.Token).ConfigureAwait(false);
+                if (loadReservation is null)
+                {
+                    Interlocked.Increment(ref rebuildWholeFallbacks);
+                    RecordNeed(state, database, unitEstimate);
+                    RebuildFallbackForChecks?.Invoke(database, "room");
+                    return Count(ref reloadWhole, database, "whole");
+                }
+            }
+            IndexLoad<DatabaseIndex> load;
+            try
+            {
+                load = Store.Load(unit, state.Index, Limits, pool, children: children, token: selective.Token, reservation: loadReservation);
+            }
+            finally
+            {
+                loadReservation?.Dispose();
+            }
             if (load.Value is not { } unitLoaded)
             {
                 if (load.Problem == IndexFileProblem.Budget)
                 {
                     Interlocked.Increment(ref rebuildWholeFallbacks);
+                    RecordNeed(state, database, unitEstimate);
                     RebuildFallbackForChecks?.Invoke(database, "room");
                 }
                 return Count(ref reloadRefused, database, "refused:" + load.Problem);

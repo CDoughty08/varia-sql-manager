@@ -48,11 +48,37 @@ internal sealed partial class ObjectSearchService
         public required BigQueryDetail Detail;
         public long EstimatedBytes;
         public bool IsHydrate;
-        public string? HydrateConnectionId;
+        public HashSet<string>? HydrateConnectionIds;
         public long Order;
         public bool WaitRelist;
         public bool KeepOnCut;
         public bool WaitMark;
+    }
+
+    private sealed class ScopeDatasetKeyComparer : IEqualityComparer<(string ScopeHex, string Project, string Dataset)>
+    {
+        public static readonly ScopeDatasetKeyComparer Instance = new();
+        public bool Equals((string ScopeHex, string Project, string Dataset) x, (string ScopeHex, string Project, string Dataset) y) =>
+            string.Equals(x.ScopeHex, y.ScopeHex, StringComparison.Ordinal)
+            && string.Equals(x.Project, y.Project, StringComparison.Ordinal)
+            && string.Equals(x.Dataset, y.Dataset, StringComparison.OrdinalIgnoreCase);
+        public int GetHashCode((string ScopeHex, string Project, string Dataset) obj) =>
+            HashCode.Combine(
+                StringComparer.Ordinal.GetHashCode(obj.ScopeHex),
+                StringComparer.Ordinal.GetHashCode(obj.Project),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Dataset));
+    }
+
+    private sealed class ProjectDatasetKeyComparer : IEqualityComparer<(string Project, string Dataset)>
+    {
+        public static readonly ProjectDatasetKeyComparer Instance = new();
+        public bool Equals((string Project, string Dataset) x, (string Project, string Dataset) y) =>
+            string.Equals(x.Project, y.Project, StringComparison.Ordinal)
+            && string.Equals(x.Dataset, y.Dataset, StringComparison.OrdinalIgnoreCase);
+        public int GetHashCode((string Project, string Dataset) obj) =>
+            HashCode.Combine(
+                StringComparer.Ordinal.GetHashCode(obj.Project),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Dataset));
     }
 
     private sealed class PendingDatasetBucket(string scopeHex, IndexStoreScope? scope, string project, string dataset)
@@ -72,7 +98,7 @@ internal sealed partial class ObjectSearchService
     }
 
     private readonly object pendingDetailsGate = new();
-    private readonly Dictionary<(string ScopeHex, string Project, string Dataset), PendingDatasetBucket> pendingDatasets = new();
+    private readonly Dictionary<(string ScopeHex, string Project, string Dataset), PendingDatasetBucket> pendingDatasets = new(ScopeDatasetKeyComparer.Instance);
     private long pendingOrderSeq;
     private int pendingTotalObjects;
     private long pendingTotalBytes;
@@ -94,7 +120,7 @@ internal sealed partial class ObjectSearchService
     private void InitializeApplyCoordinator()
     {
         Store.UnitCommitted += OnUnitCommitted;
-        Store.MergeBelowApplied = MergeBelowAppliedSave;
+        Store.DeferMergeBelowApplied = OnDeferMergeBelowApplied;
     }
 
     /// <summary>Estimates memory weight for a pending <see cref="BigQueryDetail"/> (used for the 16 MiB / 2 MiB bounds).</summary>
@@ -168,7 +194,7 @@ internal sealed partial class ObjectSearchService
         }
         if (found is null) return null;
         // Attach current slot listing sequence outside pendingDetailsGate (strict lock order: never take IndexStore.gate under pendingDetailsGate).
-        var result = new Dictionary<(string Project, string Dataset), IReadOnlyList<PendingBigQueryObject>>(found.Count);
+        var result = new Dictionary<(string Project, string Dataset), IReadOnlyList<PendingBigQueryObject>>(found.Count, ProjectDatasetKeyComparer.Instance);
         foreach (var (proj, ds, list) in found)
         {
             var slotListing = Store.GetSlotListing(scope, IndexUnitKind.Dataset, proj, ds);
@@ -177,6 +203,40 @@ internal sealed partial class ObjectSearchService
             result[(proj, ds)] = stamped;
         }
         return result;
+    }
+
+    private static string CanonicalizeDatasetName(State state, string project, string dataset)
+    {
+        lock (state.Gate)
+        {
+            if (state.Closed) return dataset;
+            if (state.Index.Get(project + "\u0001" + dataset) is not null) return dataset;
+            foreach (var held in state.Index.Databases)
+                if (held.Dataset is not null && string.Equals(held.Database, project, StringComparison.Ordinal)
+                    && string.Equals(held.Dataset, dataset, StringComparison.OrdinalIgnoreCase))
+                    return held.Dataset;
+        }
+        return dataset;
+    }
+
+    /// <summary>Raises own <c>droppedAt</c> and <c>applied</c> on held copies of <paramref name="project"/>.<paramref name="dataset"/>
+    /// across connections of the scope when a hydrate detail exits the pending set without being merged into them.</summary>
+    private void RaiseOwnDroppedAtAndAppliedOnHeldCopies(IndexStoreScope? scope, string scopeHex, string project, string dataset, long detailFetch)
+    {
+        if (detailFetch <= 0) return;
+        var key = project + "\u0001" + dataset;
+        foreach (var state in ConnectionsOfScope(scopeHex))
+        {
+            DatabaseIndex? held;
+            lock (state.Gate) held = state.Closed ? null : state.Index.Get(key);
+            if (held is not null && held.AppliedNumber < detailFetch)
+            {
+                Store.RaiseCopyDroppedAt(held, detailFetch);
+                Store.RaiseCopyApplied(held, detailFetch);
+            }
+        }
+        if (scope is not null && !Store.Saves)
+            Store.RaiseAppliedInMemory(scope, IndexUnitKind.Dataset, project, dataset, detailFetch);
     }
 
     /// <summary>Looks up a pending detail for a specific object (Properties / checks).</summary>
@@ -195,11 +255,12 @@ internal sealed partial class ObjectSearchService
     private void EnqueuePendingDetail(State state, string project, string dataset, BigQueryEntry entry, bool isHydrate, string? hydrateConnectionId)
     {
         if (entry.Detail is not { } detail) return;
+        dataset = CanonicalizeDatasetName(state, project, dataset);
         var scope = state.Index.Sink?.Scope;
         var scopeHex = scope?.SeedHex ?? "";
         var estBytes = EstimatePendingDetailBytes(entry.Name, detail);
         var nowTicks = UtcNow().Ticks;
-        List<(IndexStoreScope? Scope, string Project, string Dataset, long MaxFetch)>? dropped = null;
+        List<(IndexStoreScope? Scope, string ScopeHex, string Project, string Dataset, long MaxFetch, bool WasHydrate)>? dropped = null;
         List<PendingDatasetBucket>? timersToReset = null;
 
         lock (pendingDetailsGate)
@@ -219,8 +280,10 @@ internal sealed partial class ObjectSearchService
             var objKey = (entry.Kind, entry.Name);
             if (bucket.Items.TryGetValue(objKey, out var existing))
             {
-                // Newer detail replaces older (preserving hydrate flag if either is hydrate).
+                // Newer detail replaces older (preserving hydrate flag and connection IDs if either is hydrate).
                 var merged = MergeDetailsNewerWins(existing.Detail, detail) ?? detail;
+                if (isHydrate && hydrateConnectionId is not null)
+                    (existing.HydrateConnectionIds ??= new(StringComparer.Ordinal)).Add(hydrateConnectionId);
                 if (ReferenceEquals(merged, existing.Detail) && (!isHydrate || existing.IsHydrate))
                     return;
                 var newIsHydrate = existing.IsHydrate || isHydrate;
@@ -233,7 +296,6 @@ internal sealed partial class ObjectSearchService
                 existing.Detail = merged;
                 existing.EstimatedBytes = newBytes;
                 existing.IsHydrate = newIsHydrate;
-                if (isHydrate && hydrateConnectionId is not null) existing.HydrateConnectionId = hydrateConnectionId;
                 if (entry.Created != 0) existing.Created = entry.Created;
                 if (entry.Modified is not null) existing.Modified = entry.Modified;
                 if (entry.Subtype is not null) existing.Subtype = entry.Subtype;
@@ -255,7 +317,7 @@ internal sealed partial class ObjectSearchService
                     Detail = detail,
                     EstimatedBytes = estBytes,
                     IsHydrate = isHydrate,
-                    HydrateConnectionId = hydrateConnectionId,
+                    HydrateConnectionIds = isHydrate && hydrateConnectionId is not null ? new HashSet<string>(StringComparer.Ordinal) { hydrateConnectionId } : null,
                     Order = Interlocked.Increment(ref pendingOrderSeq)
                 };
                 bucket.Items[objKey] = item;
@@ -291,7 +353,11 @@ internal sealed partial class ObjectSearchService
         if (dropped is not null)
         {
             foreach (var d in dropped)
-                if (d.MaxFetch > 0) Store.RaiseDroppedAt(d.Scope, IndexUnitKind.Dataset, d.Project, d.Dataset, d.MaxFetch);
+                if (d.MaxFetch > 0)
+                {
+                    Store.RaiseDroppedAt(d.Scope, IndexUnitKind.Dataset, d.Project, d.Dataset, d.MaxFetch);
+                    if (d.WasHydrate) RaiseOwnDroppedAtAndAppliedOnHeldCopies(d.Scope, d.ScopeHex, d.Project, d.Dataset, d.MaxFetch);
+                }
         }
 
         if (timersToReset is not null)
@@ -301,7 +367,7 @@ internal sealed partial class ObjectSearchService
         }
     }
 
-    private bool DropOldestPendingItemLocked(bool hydrateOnly, ref List<(IndexStoreScope? Scope, string Project, string Dataset, long MaxFetch)>? dropped)
+    private bool DropOldestPendingItemLocked(bool hydrateOnly, ref List<(IndexStoreScope? Scope, string ScopeHex, string Project, string Dataset, long MaxFetch, bool WasHydrate)>? dropped)
     {
         PendingDatasetBucket? victimBucket = null;
         (string Kind, string Name) victimKey = default;
@@ -325,7 +391,7 @@ internal sealed partial class ObjectSearchService
         if (victimBucket is null || victimItem is null) return false;
         RemovePendingItemLocked(victimBucket, victimKey, victimItem);
         Interlocked.Increment(ref pendingDroppedCount);
-        (dropped ??= []).Add((victimBucket.Scope, victimBucket.Project, victimBucket.Dataset, victimItem.Detail.DetailFetch));
+        (dropped ??= []).Add((victimBucket.Scope, victimBucket.ScopeHex, victimBucket.Project, victimBucket.Dataset, victimItem.Detail.DetailFetch, victimItem.IsHydrate));
         return true;
     }
 
@@ -616,7 +682,7 @@ internal sealed partial class ObjectSearchService
                 {
                     if (pp2.FullyHot && !pp2.ChildrenLeftOut)
                     {
-                        var (merged, maxFetch, changed, recreated) = BuildMergedDataset(state, pp2, project, dataset, snapshot, defs, slotListing, discovered: false);
+                        var (merged, maxFetch, changed, recreated) = BuildMergedDataset(state, pp2, project, dataset, snapshot, defs, slotListing, discovered: false, credit: pp2);
                         if (recreated is { Count: > 0 }) MarkRecreatedHydrates(state, bucket, project, dataset, recreated);
                         if (changed && merged is not null)
                         {
@@ -629,7 +695,13 @@ internal sealed partial class ObjectSearchService
                             merged.AppliedNumber = Math.Max(pp2.AppliedNumber, maxFetch);
                             Store.SetCopyBuiltBy(merged, merged.BuiltByNumber);
                             Store.RaiseCopyApplied(merged, merged.AppliedNumber);
-                            foreach (var s in snapshot) merged.RecordMovedDetail(s.Kind, s.Name, s.Detail);
+                            foreach (var s in snapshot)
+                            {
+                                var cid = s.HydrateConnectionIds?.FirstOrDefault();
+                                merged.RecordMovedDetail(s.Kind, s.Name, s.Detail, s.IsHydrate, cid);
+                                // Also record on pp2 so a concurrent Hold that already pinned pp2 sees the moved detail.
+                                pp2.RecordMovedDetail(s.Kind, s.Name, s.Detail, s.IsHydrate, cid);
+                            }
                             merged.RefreshStub();
                             lock (state.Gate)
                             {
@@ -646,7 +718,8 @@ internal sealed partial class ObjectSearchService
                         {
                             if (merged is not null) state.Index.Abandon(merged);
                             // Record moved details on pp2 so Hold's race check carries them.
-                            foreach (var s in snapshot) pp2.RecordMovedDetail(s.Kind, s.Name, s.Detail);
+                            foreach (var s in snapshot)
+                                pp2.RecordMovedDetail(s.Kind, s.Name, s.Detail, s.IsHydrate, s.HydrateConnectionIds?.FirstOrDefault());
                             if (maxFetch > 0) Store.RaiseAppliedInMemory(scope, IndexUnitKind.Dataset, project, dataset, maxFetch);
                             mergedPendingPass2 = true;
                         }
@@ -696,7 +769,9 @@ internal sealed partial class ObjectSearchService
                 return;
             }
 
-            // 4. Determine whether a stored generation exists on disk.
+            // 4. Determine whether a stored generation exists on disk (waiting if a damaged-file replacement is in progress).
+            if (Store.Db.State == IndexDbHostState.Replacing)
+                await Store.WaitAsync(token).ConfigureAwait(false);
             var savedUnit = Store.Saves && scope is not null
                 ? Store.Find(scope, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background)
                 : null;
@@ -745,6 +820,7 @@ internal sealed partial class ObjectSearchService
     {
         const int MaxTries = 3;
         var savedUnit = initialSaved;
+        var fallbackWithoutDisk = false;
         for (var attempt = 0; attempt < MaxTries; attempt++)
         {
             var slotVersion = Store.GetSlotVersion(scope, IndexUnitKind.Dataset, project, dataset);
@@ -775,7 +851,7 @@ internal sealed partial class ObjectSearchService
                             ? EstimateLoadBytes(savedUnit, pinnedHeld.Stub, IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions, adoptingNewer: true)
                             : Math.Max(savedUnit.Summary.RawBytes.Sum(), savedUnit.Summary.NamesBytes))
                         : 0) + pendingBytes;
-                    using var reservation = estimate > 0
+                    var reservation = estimate > 0
                         ? await admission.ReserveAsync(estimate, Limits.Shares.HeldBack, IndexAdmissionPriority.Background, TimeSpan.FromSeconds(5), token).ConfigureAwait(false)
                         : IndexReservation.Empty;
                     if (reservation is null)
@@ -786,145 +862,162 @@ internal sealed partial class ObjectSearchService
                         return "no-room";
                     }
 
-                    using var turn = await Store.AcquireUnitTurnAsync(scope, IndexUnitKind.Dataset, project, dataset, token).ConfigureAwait(false);
-                    var versionUnderTurn = Store.GetSlotVersion(scope, IndexUnitKind.Dataset, project, dataset);
-                    if (versionUnderTurn != slotVersion)
+                    try
                     {
-                        var refreshed = Store.Find(scope, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background);
-                        if (refreshed is null) return ApplyWithoutDiskCopy(bucket, scope, conns, project, dataset, key, snapshot);
-                        savedUnit = refreshed;
-                        continue;
-                    }
-
-                    var lastMark = Store.GetSlotLastMark(scope, IndexUnitKind.Dataset, project, dataset);
-                    var slotListing = Store.GetSlotListing(scope, IndexUnitKind.Dataset, project, dataset);
-                    if (lastMark > 0 && slotListing <= lastMark)
-                    {
-                        DropMarkedAndPark(bucket, snapshot, lastMark);
-                        return "wait-mark";
-                    }
-
-                    // Pick base copy at slotVersion: prefer a fully hot held copy at current version, else load from savedUnit.
-                    DatabaseIndex? baseCopy = null;
-                    var loadedTemp = false;
-                    if (pinnedHeld is not null && pinnedHeld.FullyHot && pinnedHeld.Version == versionUnderTurn)
-                    {
-                        baseCopy = pinnedHeld;
-                    }
-                    else
-                    {
-                        foreach (var (_, other) in extraPins)
-                            if (other.FullyHot && other.Version == versionUnderTurn) { baseCopy = other; break; }
-                    }
-                    if (baseCopy is null)
-                    {
-                        var loaded = Store.Load(savedUnit, primaryState.Index, Limits, pool, credit: null, children: true, discovered: discovered,
-                            childrenFallback: false, token: token, readerPool: IndexDbPool.Background, reservation: reservation, applyBigQueryFloors: BigQueryFloorsActive);
-                        if (loaded.Value is not { } diskCopy)
+                        using var turn = await Store.AcquireUnitTurnAsync(scope, IndexUnitKind.Dataset, project, dataset, token).ConfigureAwait(false);
+                        var versionUnderTurn = Store.GetSlotVersion(scope, IndexUnitKind.Dataset, project, dataset);
+                        if (versionUnderTurn != slotVersion)
                         {
-                            if (loaded.Problem == IndexFileProblem.Budget)
+                            var refreshed = Store.Find(scope, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background);
+                            if (refreshed is null) { fallbackWithoutDisk = true; break; }
+                            savedUnit = refreshed;
+                            continue;
+                        }
+
+                        var lastMark = Store.GetSlotLastMark(scope, IndexUnitKind.Dataset, project, dataset);
+                        var slotListing = Store.GetSlotListing(scope, IndexUnitKind.Dataset, project, dataset);
+                        if (lastMark > 0 && slotListing <= lastMark)
+                        {
+                            DropMarkedAndPark(bucket, snapshot, lastMark);
+                            return "wait-mark";
+                        }
+
+                        // Pick base copy at slotVersion: prefer a fully hot held copy at current version, else load from savedUnit.
+                        DatabaseIndex? baseCopy = null;
+                        var loadedTemp = false;
+                        if (pinnedHeld is not null && pinnedHeld.FullyHot && pinnedHeld.Version == versionUnderTurn)
+                        {
+                            baseCopy = pinnedHeld;
+                        }
+                        else
+                        {
+                            foreach (var (_, other) in extraPins)
+                                if (other.FullyHot && other.Version == versionUnderTurn) { baseCopy = other; break; }
+                        }
+                        if (baseCopy is null)
+                        {
+                            var loaded = Store.Load(savedUnit, primaryState.Index, Limits, pool, credit: null, children: true, discovered: discovered,
+                                childrenFallback: false, token: token, readerPool: IndexDbPool.Background, reservation: reservation, applyBigQueryFloors: BigQueryFloorsActive);
+                            if (loaded.Value is not { } diskCopy)
+                            {
+                                if (loaded.Problem == IndexFileProblem.Budget)
+                                {
+                                    Interlocked.Increment(ref rebuildWholeFallbacks);
+                                    RebuildFallbackForChecks?.Invoke(key, "apply-room");
+                                }
+                                DropNonHydrateRaisingDroppedAt(bucket, scope, snapshot);
+                                return "load-failed:" + loaded.Problem;
+                            }
+                            diskCopy.Sync = savedUnit.Sync;
+                            diskCopy.BuiltByNumber = savedUnit.Listing;
+                            diskCopy.AppliedNumber = Math.Max(savedUnit.Applied, MaxDetailFetch(diskCopy.Facts));
+                            diskCopy.SaveWhenHeld = false;
+                            diskCopy.RefreshStub();
+                            baseCopy = diskCopy;
+                            loadedTemp = true;
+                        }
+                        // Release admission reservation before BuildMergedDataset so BigQueryReader.Read never double-charges pending bytes.
+                        reservation.Dispose();
+
+                        try
+                        {
+                            if (baseCopy.ChildrenLeftOut)
+                            {
+                                MarkCutUnitKeepHydrate(bucket, scope, snapshot);
+                                return "cut-unit";
+                            }
+                            EnsureNotPartialForRebuild(baseCopy, "ApplyWithDiskCopyAsync");
+
+                            var (built, maxFetch, changed, recreated) = BuildMergedDataset(primaryState, baseCopy, project, dataset, snapshot, definitions, slotListing, discovered, credit: pinnedHeld);
+                            if (recreated is { Count: > 0 }) MarkRecreatedHydrates(primaryState, bucket, project, dataset, recreated);
+                            if (!changed)
+                            {
+                                if (built is not null) primaryState.Index.Abandon(built);
+                                // Drop superseded non-recreated items.
+                                DropMatchedItems(bucket, snapshot, hydrateToo: true, skipRecreated: recreated);
+                                return "unchanged";
+                            }
+                            if (built is null)
                             {
                                 Interlocked.Increment(ref rebuildWholeFallbacks);
                                 RebuildFallbackForChecks?.Invoke(key, "apply-room");
+                                DropNonHydrateRaisingDroppedAt(bucket, scope, snapshot);
+                                return "no-room";
                             }
-                            DropNonHydrateRaisingDroppedAt(bucket, scope, snapshot);
-                            return "load-failed:" + loaded.Problem;
-                        }
-                        diskCopy.Sync = savedUnit.Sync;
-                        diskCopy.BuiltByNumber = savedUnit.Listing;
-                        diskCopy.AppliedNumber = Math.Max(savedUnit.Applied, MaxDetailFetch(diskCopy.Facts));
-                        diskCopy.SaveWhenHeld = false;
-                        diskCopy.RefreshStub();
-                        baseCopy = diskCopy;
-                        loadedTemp = true;
-                    }
 
-                    try
-                    {
-                        if (baseCopy.ChildrenLeftOut)
-                        {
-                            MarkCutUnitKeepHydrate(bucket, scope, snapshot);
-                            return "cut-unit";
-                        }
-                        EnsureNotPartialForRebuild(baseCopy, "ApplyWithDiskCopyAsync");
+                            built.Sync = baseCopy.Sync;
+                            built.StaleSeen = baseCopy.StaleSeen == long.MaxValue ? Store.StaleSeq : baseCopy.StaleSeen;
+                            built.BuiltOnVersion = versionUnderTurn;
+                            built.BuiltByNumber = baseCopy.BuiltByNumber;
+                            built.AppliedNumber = Math.Max(baseCopy.AppliedNumber, maxFetch);
+                            built.SaveWhenHeld = false; // Saved directly via SaveUnderTurnAsync below.
+                            Store.SetCopyBuiltBy(built, built.BuiltByNumber);
+                            Store.RaiseCopyApplied(built, built.AppliedNumber);
+                            built.RefreshStub();
 
-                        var (built, maxFetch, changed, recreated) = BuildMergedDataset(primaryState, baseCopy, project, dataset, snapshot, definitions, slotListing, discovered);
-                        if (recreated is { Count: > 0 }) MarkRecreatedHydrates(primaryState, bucket, project, dataset, recreated);
-                        if (!changed)
-                        {
-                            if (built is not null) primaryState.Index.Abandon(built);
-                            // Drop superseded non-recreated items.
-                            DropMatchedItems(bucket, snapshot, hydrateToo: true, skipRecreated: recreated);
-                            return "unchanged";
-                        }
-                        if (built is null)
-                        {
-                            Interlocked.Increment(ref rebuildWholeFallbacks);
-                            RebuildFallbackForChecks?.Invoke(key, "apply-room");
-                            DropNonHydrateRaisingDroppedAt(bucket, scope, snapshot);
-                            return "no-room";
-                        }
-
-                        built.Sync = baseCopy.Sync;
-                        built.StaleSeen = baseCopy.StaleSeen == long.MaxValue ? Store.StaleSeq : baseCopy.StaleSeen;
-                        built.BuiltOnVersion = versionUnderTurn;
-                        built.BuiltByNumber = baseCopy.BuiltByNumber;
-                        built.AppliedNumber = Math.Max(baseCopy.AppliedNumber, maxFetch);
-                        built.SaveWhenHeld = false; // Saved directly via SaveUnderTurnAsync below.
-                        Store.SetCopyBuiltBy(built, built.BuiltByNumber);
-                        Store.RaiseCopyApplied(built, built.AppliedNumber);
-                        built.RefreshStub();
-
-                        var outcome = await Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built, turn, token).ConfigureAwait(false);
-                        switch (outcome)
-                        {
-                            case ApplySaveOutcome.Committed:
+                            var outcome = await Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built, turn, token).ConfigureAwait(false);
+                            switch (outcome)
                             {
-                                // Put built on primaryState if it still holds the old version (or stub/null), and update any other connections safely.
-                                var placedPrimary = false;
-                                lock (primaryState.Gate)
+                                case ApplySaveOutcome.Committed:
                                 {
-                                    if (!primaryState.Closed && (pinnedHeld is null || ReferenceEquals(primaryState.Index.Get(key), pinnedHeld)))
+                                    // Put built on primaryState if it still holds the old version (or stub/null), and update any other connections safely.
+                                    var placedPrimary = false;
+                                    lock (primaryState.Gate)
                                     {
-                                        built.SaveWhenHeld = false;
-                                        primaryState.Index.Put(built);
-                                        primaryState.HydratedOnlyDatasets.Remove((project, dataset));
-                                        placedPrimary = true;
+                                        if (!primaryState.Closed && (pinnedHeld is null || ReferenceEquals(primaryState.Index.Get(key), pinnedHeld)))
+                                        {
+                                            built.SaveWhenHeld = false;
+                                            primaryState.Index.Put(built);
+                                            primaryState.HydratedOnlyDatasets.Remove((project, dataset));
+                                            placedPrimary = true;
+                                        }
                                     }
+                                    if (!placedPrimary) primaryState.Index.Abandon(built);
+                                    DropMatchedItems(bucket, snapshot, hydrateToo: true, skipRecreated: recreated);
+                                    Interlocked.Increment(ref objectsRefreshed);
+                                    Changed();
+                                    return "committed";
                                 }
-                                if (!placedPrimary) primaryState.Index.Abandon(built);
-                                DropMatchedItems(bucket, snapshot, hydrateToo: true, skipRecreated: recreated);
-                                Interlocked.Increment(ref objectsRefreshed);
-                                Changed();
-                                return "committed";
+                                case ApplySaveOutcome.FencedByDamage:
+                                    primaryState.Index.Abandon(built);
+                                    // Reset coalescing timestamps to now so the retry waits for the replacement file & announce instead of spinning immediately.
+                                    lock (pendingDetailsGate)
+                                    {
+                                        var resetNow = UtcNow().Ticks;
+                                        bucket.FirstQueuedTicks = resetNow;
+                                        bucket.LastQueuedTicks = resetNow;
+                                        bucket.RescheduleRequested = true;
+                                    }
+                                    return "fenced-damage";
+                                case ApplySaveOutcome.FencedByClear:
+                                    primaryState.Index.Abandon(built);
+                                    DropBucketItems(bucket, hydrateToo: true, raiseDroppedAt: false);
+                                    return "fenced-clear";
+                                case ApplySaveOutcome.Marked:
+                                    primaryState.Index.Abandon(built);
+                                    DropMarkedAndPark(bucket, snapshot, Store.GetSlotLastMark(scope, IndexUnitKind.Dataset, project, dataset));
+                                    return "marked";
+                                case ApplySaveOutcome.VersionMoved:
+                                    primaryState.Index.Abandon(built);
+                                    var nextSaved = Store.Find(scope, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background);
+                                    if (nextSaved is null) { fallbackWithoutDisk = true; break; }
+                                    savedUnit = nextSaved;
+                                    continue;
+                                default: // RefusedDisk
+                                    primaryState.Index.Abandon(built);
+                                    fallbackWithoutDisk = true;
+                                    break;
                             }
-                            case ApplySaveOutcome.FencedByDamage:
-                                primaryState.Index.Abandon(built);
-                                // Put details back as pending (using no try), schedule again.
-                                ScheduleApplyBucket(bucket);
-                                return "fenced-damage";
-                            case ApplySaveOutcome.FencedByClear:
-                                primaryState.Index.Abandon(built);
-                                DropBucketItems(bucket, hydrateToo: true, raiseDroppedAt: false);
-                                return "fenced-clear";
-                            case ApplySaveOutcome.Marked:
-                                primaryState.Index.Abandon(built);
-                                DropMarkedAndPark(bucket, snapshot, Store.GetSlotLastMark(scope, IndexUnitKind.Dataset, project, dataset));
-                                return "marked";
-                            case ApplySaveOutcome.VersionMoved:
-                                primaryState.Index.Abandon(built);
-                                var nextSaved = Store.Find(scope, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background);
-                                if (nextSaved is null) return ApplyWithoutDiskCopy(bucket, scope, conns, project, dataset, key, snapshot);
-                                savedUnit = nextSaved;
-                                continue;
-                            default: // RefusedDisk
-                                primaryState.Index.Abandon(built);
-                                return ApplyWithoutDiskCopy(bucket, scope, conns, project, dataset, key, snapshot);
+                            if (fallbackWithoutDisk) break;
+                        }
+                        finally
+                        {
+                            if (loadedTemp) primaryState.Index.Abandon(baseCopy);
                         }
                     }
                     finally
                     {
-                        if (loadedTemp) primaryState.Index.Abandon(baseCopy);
+                        reservation.Dispose();
                     }
                 }
                 finally
@@ -936,7 +1029,10 @@ internal sealed partial class ObjectSearchService
             {
                 primaryState.Index.Unpin(pinnedHeld);
             }
+            if (fallbackWithoutDisk) break;
         }
+        if (fallbackWithoutDisk)
+            return ApplyWithoutDiskCopy(bucket, scope, conns, project, dataset, key, snapshot);
         // Exhausted 3 version-move tries: non-hydrate dropped (droppedAt), hydrate kept in overlay (no evicted).
         DropNonHydrateRaisingDroppedAt(bucket, scope, snapshot);
         return "exhausted-tries";
@@ -950,7 +1046,8 @@ internal sealed partial class ObjectSearchService
         var allHydrateConnectionsUpdated = true;
         var hydratedConns = new HashSet<string>(StringComparer.Ordinal);
         foreach (var s in snapshot)
-            if (s.IsHydrate && s.HydrateConnectionId is not null) hydratedConns.Add(s.HydrateConnectionId);
+            if (s.IsHydrate && s.HydrateConnectionIds is { Count: > 0 } cids)
+                foreach (var cid in cids) hydratedConns.Add(cid);
         var updatedConns = new HashSet<string>(StringComparer.Ordinal);
         long maxFetchAll = 0;
         foreach (var s in snapshot)
@@ -987,7 +1084,7 @@ internal sealed partial class ObjectSearchService
                     continue;
                 }
                 EnsureNotPartialForRebuild(held, "ApplyWithoutDiskCopy");
-                var (built, maxFetch, changed, recreated) = BuildMergedDataset(state, held, project, dataset, snapshot, definitions, slotListing, discovered);
+                var (built, maxFetch, changed, recreated) = BuildMergedDataset(state, held, project, dataset, snapshot, definitions, slotListing, discovered, credit: held);
                 if (recreated is { Count: > 0 }) MarkRecreatedHydrates(state, bucket, project, dataset, recreated);
                 if (!changed)
                 {
@@ -1048,7 +1145,7 @@ internal sealed partial class ObjectSearchService
     }
 
     private (DatabaseIndex? Built, long MaxFetch, bool Changed, HashSet<(string Kind, string Name)>? Recreated) BuildMergedDataset(
-        State state, DatabaseIndex baseCopy, string project, string dataset, List<PendingDetailItem> items, bool definitions, long slotListing, bool discovered)
+        State state, DatabaseIndex baseCopy, string project, string dataset, List<PendingDetailItem> items, bool definitions, long slotListing, bool discovered, DatabaseIndex? credit)
     {
         var entries = EntriesOf(baseCopy, definitions);
         var byKey = new Dictionary<(string Kind, string Name), int>(entries.Count);
@@ -1079,9 +1176,12 @@ internal sealed partial class ObjectSearchService
                 }
                 var merged = MergeDetailsNewerWins(existing.Detail, item.Detail);
                 if (merged is null) continue;
-                // Check digest/SameDetails when existing is whole, not stale, not unconfirmed, and droppedAt == 0.
-                if (effectiveDroppedAt == 0 && existing.Detail is { Carried: false, Stale: false, Unconfirmed: false, PutBack: false } had
-                    && SameDetails(had, merged, definitions) && merged.Unconfirmed == had.Unconfirmed && merged.PutBack == had.PutBack)
+                // Check digest when existing is whole, not stale, not unconfirmed, definitions setting matches, and droppedAt == 0.
+                if (effectiveDroppedAt == 0 && baseCopy.DefinitionsLeftOut != definitions
+                    && existing.Detail is { Carried: false, Stale: false, Unconfirmed: false, PutBack: false } had
+                    && merged.Unconfirmed == had.Unconfirmed && merged.PutBack == had.PutBack
+                    && BigQueryEntries.DetailsDigest(had, definitions, Limits.DefinitionChars)
+                        == BigQueryEntries.DetailsDigest(merged, definitions, Limits.DefinitionChars))
                     continue;
                 entries[at] = existing with
                 {
@@ -1106,7 +1206,7 @@ internal sealed partial class ObjectSearchService
         var detailsFloor = BigQueryDetailsFloor(discovered, baseCopy.Detailed);
         var newDetailsFloor = BigQueryDetailsFloor(discovered, holds: false);
         var heldDetailKeys = baseCopy.Detailed && newDetailsFloor > detailsFloor ? BigQueryEntries.HeldDetailKeys(baseCopy) : null;
-        var built = new BigQueryReader(Limits, pool, baseCopy, BigQueryNamesFloor, detailsFloor, newDetailsFloor: newDetailsFloor, heldDetailKeys: heldDetailKeys)
+        var built = new BigQueryReader(Limits, pool, credit, BigQueryNamesFloor, detailsFloor, newDetailsFloor: newDetailsFloor, heldDetailKeys: heldDetailKeys)
             .Read(project, dataset, entries, children: true, definitions: definitions);
         return (built, maxFetch, true, recreated);
     }
@@ -1225,16 +1325,25 @@ internal sealed partial class ObjectSearchService
         var scopeHex = notice.Scope.SeedHex;
         var bucketKey = (scopeHex, notice.Database, dataset);
         var wakeApply = false;
+        long cutDroppedAt = 0;
+        long hydrateExitDroppedAt = 0;
         List<(string ConnectionId, string Project, string Dataset, string Name)>? evictedHydrates = null;
+
+        // Read slot mark OUTSIDE pendingDetailsGate (strict lock order: never acquire IndexStore.gate under pendingDetailsGate).
+        var lastMark = Store.GetSlotLastMark(notice.Scope, IndexUnitKind.Dataset, notice.Database, dataset);
+        var read = notice.Read;
+        var isCutCommit = read is { ChildrenLeftOut: true };
+        var builtBy = read?.BuiltByNumber ?? 0;
+        var freshWhole = read is { FreshWholeRead: true };
+        var readDefs = read is not null && !read.DefinitionsLeftOut;
+        // Lease Names once outside pendingDetailsGate so we read consistent Table/Facts safely even under concurrent eviction.
+        using var readLease = read is not null && !read.StubOnly ? read.Lease(IndexLedgerTier.Names) : null;
+        var leasedTable = readLease is not null && (readLease.Hot & IndexLedgerTier.Names) != 0 ? readLease.Table : null;
+        var leasedFacts = leasedTable is not null ? readLease!.Facts : null;
 
         lock (pendingDetailsGate)
         {
             if (!pendingDatasets.TryGetValue(bucketKey, out var bucket) || bucket.Items.Count == 0) return;
-            var read = notice.Read;
-            var isCutCommit = read is { ChildrenLeftOut: true };
-            var builtBy = read?.BuiltByNumber ?? 0;
-            var freshWhole = read is { FreshWholeRead: true };
-            var lastMark = Store.GetSlotLastMark(notice.Scope, IndexUnitKind.Dataset, notice.Database, dataset);
 
             foreach (var (objKey, item) in bucket.Items.ToList())
             {
@@ -1255,21 +1364,41 @@ internal sealed partial class ObjectSearchService
                 {
                     if (!item.IsHydrate)
                     {
+                        if (item.Detail.DetailFetch > cutDroppedAt) cutDroppedAt = item.Detail.DetailFetch;
                         RemovePendingItemLocked(bucket, objKey, item);
                         continue;
                     }
-                    // Kept hydrate detail on a ChildrenLeftOut cut read: stays if object still exists with matching creation time;
-                    // if dropped or re-created differently, exits overlay and emits one evicted notice.
-                    if (read is not null && !read.StubOnly)
+                    // Kept hydrate detail on a ChildrenLeftOut cut read: stays if object still exists with matching creation time
+                    // (or if missing only because listingSeq <= detailFetch); exits on drop/recreate (emitting evicted) or newer digest match.
+                    if (leasedTable is not null)
                     {
-                        var foundAt = FindTopLevelEntry(read.Table, item.Name, item.Kind == "bqRoutine");
-                        var fact = foundAt >= 0 ? read.Facts?.Of(foundAt) : null;
-                        var mismatch = foundAt < 0 || (item.Created != 0 && fact is { Created: > 0 } f && f.Created != item.Created);
-                        if (mismatch)
+                        var foundAt = FindTopLevelEntry(leasedTable, item.Name, item.Kind == "bqRoutine");
+                        var fact = foundAt >= 0 ? leasedFacts?.Of(foundAt) : null;
+                        if (foundAt < 0)
+                        {
+                            if (notice.ListingSeq > item.Detail.DetailFetch)
+                            {
+                                if (item.Detail.DetailFetch > hydrateExitDroppedAt) hydrateExitDroppedAt = item.Detail.DetailFetch;
+                                RemovePendingItemLocked(bucket, objKey, item);
+                                if (item.HydrateConnectionIds is { Count: > 0 } cids)
+                                    foreach (var cid in cids)
+                                        (evictedHydrates ??= []).Add((cid, notice.Database, dataset, item.Name));
+                            }
+                            else item.KeepOnCut = true;
+                        }
+                        else if (item.Created != 0 && fact is { Created: > 0 } f && f.Created != item.Created)
+                        {
+                            if (item.Detail.DetailFetch > hydrateExitDroppedAt) hydrateExitDroppedAt = item.Detail.DetailFetch;
+                            RemovePendingItemLocked(bucket, objKey, item);
+                            if (item.HydrateConnectionIds is { Count: > 0 } cids)
+                                foreach (var cid in cids)
+                                    (evictedHydrates ??= []).Add((cid, notice.Database, dataset, item.Name));
+                        }
+                        else if (fact is { Detailed: true, Whole: true, Stale: false, Unconfirmed: false } fw
+                            && fw.DetailFetch >= item.Detail.DetailFetch
+                            && fw.Digest == BigQueryEntries.DetailsDigest(item.Detail, readDefs, Limits.DefinitionChars))
                         {
                             RemovePendingItemLocked(bucket, objKey, item);
-                            if (item.HydrateConnectionId is { } cid)
-                                (evictedHydrates ??= []).Add((cid, notice.Database, dataset, item.Name));
                         }
                         else
                         {
@@ -1286,22 +1415,37 @@ internal sealed partial class ObjectSearchService
                     wakeApply = true;
                 }
 
-                // Dropped once saved: fresh whole read numbered above detailFetch, or applied >= detailFetch (for non-hydrate,
-                // or hydrate when read has the object detailed).
-                if ((freshWhole && builtBy >= item.Detail.DetailFetch)
-                    || (!item.IsHydrate && notice.Applied >= item.Detail.DetailFetch && item.Detail.DetailFetch > 0))
+                // Dropped once saved: fresh whole read numbered above detailFetch, OR per-object DetailFetch covered on this read,
+                // OR object dropped by a listing newer than detailFetch. Never drop unrelated objects via dataset-wide notice.Applied.
+                if (freshWhole && builtBy >= item.Detail.DetailFetch)
                 {
                     RemovePendingItemLocked(bucket, objKey, item);
                 }
-                else if (item.IsHydrate && notice.Applied >= item.Detail.DetailFetch && item.Detail.DetailFetch > 0
-                    && read is not null && !read.StubOnly && !read.ChildrenLeftOut)
+                else if (leasedTable is not null && item.Detail.DetailFetch > 0)
                 {
-                    var foundAt = FindTopLevelEntry(read.Table, item.Name, item.Kind == "bqRoutine");
-                    var fact = foundAt >= 0 ? read.Facts?.Of(foundAt) : null;
-                    if (fact is { Detailed: true } factVal && factVal.DetailFetch >= item.Detail.DetailFetch)
+                    var foundAt = FindTopLevelEntry(leasedTable, item.Name, item.Kind == "bqRoutine");
+                    var fact = foundAt >= 0 ? leasedFacts?.Of(foundAt) : null;
+                    if (foundAt >= 0 && fact is { Detailed: true } factVal && factVal.DetailFetch >= item.Detail.DetailFetch)
+                    {
                         RemovePendingItemLocked(bucket, objKey, item);
+                    }
+                    else if (foundAt < 0 && notice.ListingSeq > item.Detail.DetailFetch)
+                    {
+                        RemovePendingItemLocked(bucket, objKey, item);
+                        if (item.IsHydrate && item.HydrateConnectionIds is { Count: > 0 } cids)
+                            foreach (var cid in cids)
+                                (evictedHydrates ??= []).Add((cid, notice.Database, dataset, item.Name));
+                    }
                 }
             }
+        }
+
+        if (cutDroppedAt > 0)
+            Store.RaiseDroppedAt(notice.Scope, IndexUnitKind.Dataset, notice.Database, dataset, cutDroppedAt);
+        if (hydrateExitDroppedAt > 0)
+        {
+            Store.RaiseDroppedAt(notice.Scope, IndexUnitKind.Dataset, notice.Database, dataset, hydrateExitDroppedAt);
+            RaiseOwnDroppedAtAndAppliedOnHeldCopies(notice.Scope, scopeHex, notice.Database, dataset, hydrateExitDroppedAt);
         }
 
         if (evictedHydrates is not null)
@@ -1356,7 +1500,7 @@ internal sealed partial class ObjectSearchService
         var scope = closedState.Index.Sink?.Scope;
         var scopeHex = scope?.SeedHex ?? "";
         var hasOtherConnections = ConnectionsOfScope(scopeHex).Count > 0;
-        List<(IndexStoreScope? Scope, string Project, string Dataset, long MaxFetch)>? raised = null;
+        List<(IndexStoreScope? Scope, string ScopeHex, string Project, string Dataset, long MaxFetch, bool WasHydrate)>? raised = null;
 
         lock (pendingDetailsGate)
         {
@@ -1364,22 +1508,29 @@ internal sealed partial class ObjectSearchService
             {
                 if (!string.Equals(bucket.ScopeHex, scopeHex, StringComparison.Ordinal)) continue;
                 long maxDrop = 0;
+                var hadHydrateExit = false;
                 foreach (var (objKey, item) in bucket.Items.ToList())
                 {
-                    if ((item.IsHydrate && string.Equals(item.HydrateConnectionId, connectionId, StringComparison.Ordinal))
-                        || !hasOtherConnections)
+                    var dropItem = !hasOtherConnections;
+                    if (!dropItem && item.IsHydrate && item.HydrateConnectionIds is { } cids && cids.Remove(connectionId))
+                        dropItem = cids.Count == 0;
+                    if (dropItem)
                     {
                         if (item.Detail.DetailFetch > maxDrop) maxDrop = item.Detail.DetailFetch;
+                        if (item.IsHydrate) hadHydrateExit = true;
                         RemovePendingItemLocked(bucket, objKey, item);
                     }
                 }
-                if (maxDrop > 0) (raised ??= []).Add((bucket.Scope, bucket.Project, bucket.Dataset, maxDrop));
+                if (maxDrop > 0) (raised ??= []).Add((bucket.Scope, bucket.ScopeHex, bucket.Project, bucket.Dataset, maxDrop, hadHydrateExit));
             }
         }
         if (raised is not null)
         {
             foreach (var r in raised)
+            {
                 Store.RaiseDroppedAt(r.Scope, IndexUnitKind.Dataset, r.Project, r.Dataset, r.MaxFetch);
+                if (r.WasHydrate) RaiseOwnDroppedAtAndAppliedOnHeldCopies(r.Scope, r.ScopeHex, r.Project, r.Dataset, r.MaxFetch);
+            }
         }
     }
 
@@ -1390,140 +1541,351 @@ internal sealed partial class ObjectSearchService
     }
 
     /// <summary>
-    /// Slower-read merge callback for <see cref="IndexStore.MergeBelowApplied"/>: when a slower BigQuery read saves with its
-    /// snapshot behind <c>slot.Applied</c>, merges any newer per-object details from the current version on disk so the slower
-    /// read never overwrites newer applied/hydrated details.
+    /// Off-writer-thread handler for <see cref="IndexStore.DeferMergeBelowApplied"/>: when a slower BigQuery save arrives
+    /// behind <c>slot.Applied</c>, runs asynchronously with admission reservation and the unit write turn, merges newer
+    /// per-object details from disk (or held copy) into <c>slower</c>, saves under turn, and replaces <c>slower</c> on any
+    /// connection holding it so its held copy stays current and evictable (zero budget/pool leaks).
     /// </summary>
-    private DatabaseIndex? MergeBelowAppliedSave(IndexStoreScope scope, DatabaseIndex slower, SavedUnit? currentSaved, long slotApplied, CancellationToken token)
+    private void OnDeferMergeBelowApplied(IndexBelowAppliedNotice notice)
     {
-        if (slower.Dataset is not { } dataset || slower.ChildrenLeftOut || currentSaved is null) return null;
+        if (Volatile.Read(ref disposedService) != 0) return;
+        Task? task = null;
+        task = Task.Run(async () =>
+        {
+            try { await MergeBelowAppliedAsync(notice).ConfigureAwait(false); }
+            catch (Exception) { }
+            finally { if (task is not null) activeApplyTasks.TryRemove(task, out _); }
+        });
+        activeApplyTasks.TryAdd(task, 0);
+    }
+
+    private async Task MergeBelowAppliedAsync(IndexBelowAppliedNotice notice)
+    {
+        var slower = notice.Slower;
+        if (slower.Dataset is not { } dataset || slower.ChildrenLeftOut) return;
+        var scope = notice.Scope;
+        var project = slower.Database;
+        var key = project + "\u0001" + dataset;
         var conns = ConnectionsOfScope(scope.SeedHex);
-        if (conns.Count == 0) return null;
-        var state = conns[0];
+        if (conns.Count == 0) return;
+        var primaryState = conns[0];
         var definitions = !slower.DefinitionsLeftOut;
-        var loaded = Store.Load(currentSaved, state.Index, Limits, pool, credit: null, children: true, discovered: false,
-            childrenFallback: false, token: token, readerPool: IndexDbPool.Background, applyBigQueryFloors: BigQueryFloorsActive);
-        if (loaded.Value is not { } currentCopy) return null;
+        var discovered = false;
+        lock (primaryState.Gate)
+        {
+            if (primaryState.Closed) return;
+            discovered = primaryState.DiscoveredProjects.Contains(project, StringComparer.Ordinal);
+        }
+
+        // Pin slower on any connection still holding it so it cannot be evicted while we read/merge it.
+        var pinnedConns = new List<(State State, DatabaseIndex Unit)>();
         try
         {
-            if (currentCopy.ChildrenLeftOut || !currentCopy.FullyHot) return null;
-            var currentKnown = BigQueryEntries.Known(currentCopy, definitions, carry: true);
-            var entries = EntriesOf(slower, definitions);
-            var changed = false;
-            long maxFetch = slower.AppliedNumber;
-            for (var i = 0; i < entries.Count; i++)
+            foreach (var c in conns)
             {
-                var entry = entries[i];
-                if (!currentKnown.TryGetValue(BigQueryEntries.Key(entry), out var cur)) continue;
-                if (cur.Created != 0 && entry.Created != 0 && cur.Created != entry.Created) continue;
-                var merged = MergeDetailsNewerWins(entry.Detail, cur.Detail);
-                if (merged is not null && !ReferenceEquals(merged, entry.Detail))
+                lock (c.Gate)
                 {
-                    entries[i] = entry with { Detail = merged, Unconfirmed = merged.Unconfirmed, PutBack = merged.PutBack };
-                    if (merged.DetailFetch > maxFetch) maxFetch = merged.DetailFetch;
-                    changed = true;
+                    if (!c.Closed && ReferenceEquals(c.Index.Get(key), slower) && c.Index.GetAndPin(key) is { } p)
+                        pinnedConns.Add((c, p));
                 }
             }
-            if (!changed) return null;
-            var built = new BigQueryReader(Limits, pool, slower, BigQueryNamesFloor, BigQueryDetailsFloor(false, slower.Detailed))
-                .Read(slower.Database, dataset, entries, children: true, definitions: definitions);
-            if (built is null) return null;
-            built.Sync = slower.Sync;
-            built.StaleSeen = slower.StaleSeen;
-            built.BuiltOn = slower.BuiltOn;
-            built.BuiltByNumber = slower.BuiltByNumber;
-            built.AppliedNumber = Math.Max(slotApplied, maxFetch);
-            built.ClearsDroppedAt = slower.ClearsDroppedAt;
-            built.FreshWholeRead = slower.FreshWholeRead;
-            Store.SetCopyBuiltBy(built, built.BuiltByNumber);
-            Store.RaiseCopyApplied(built, built.AppliedNumber);
-            built.RefreshStub();
-            return built;
+            if (!slower.FullyHot) return;
+
+            var currentSaved = Store.Saves ? Store.Find(scope, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background) : null;
+            var estimate = currentSaved is not null
+                ? Math.Max(currentSaved.Summary.RawBytes.Sum(), currentSaved.Summary.NamesBytes)
+                : slower.Bytes;
+            var reservation = estimate > 0
+                ? await admission.ReserveAsync(estimate, Limits.Shares.HeldBack, IndexAdmissionPriority.Background, TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false)
+                : IndexReservation.Empty;
+            if (reservation is null)
+            {
+                Store.RaiseDroppedAt(scope, IndexUnitKind.Dataset, project, dataset, Math.Max(notice.SlotApplied, slower.AppliedNumber));
+                return;
+            }
+            try
+            {
+                using var turn = await Store.AcquireUnitTurnAsync(scope, IndexUnitKind.Dataset, project, dataset, CancellationToken.None).ConfigureAwait(false);
+                var slotVersion = Store.GetSlotVersion(scope, IndexUnitKind.Dataset, project, dataset);
+                var slotApplied = Store.GetSlotApplied(scope, IndexUnitKind.Dataset, project, dataset);
+                currentSaved = Store.Saves ? Store.Find(scope, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background) : null;
+                DatabaseIndex? currentCopy = null;
+                var loadedTemp = false;
+                if (currentSaved is not null)
+                {
+                    var loaded = Store.Load(currentSaved, primaryState.Index, Limits, pool, credit: null, children: true, discovered: discovered,
+                        childrenFallback: false, token: CancellationToken.None, readerPool: IndexDbPool.Background, reservation: reservation, applyBigQueryFloors: BigQueryFloorsActive);
+                    if (loaded.Value is { } diskCopy)
+                    {
+                        currentCopy = diskCopy;
+                        loadedTemp = true;
+                    }
+                }
+                reservation.Dispose();
+                if (currentCopy is null || currentCopy.ChildrenLeftOut || !currentCopy.FullyHot)
+                {
+                    if (loadedTemp && currentCopy is not null) primaryState.Index.Abandon(currentCopy);
+                    Store.RaiseDroppedAt(scope, IndexUnitKind.Dataset, project, dataset, Math.Max(slotApplied, slower.AppliedNumber));
+                    return;
+                }
+
+                DatabaseIndex? built = null;
+                try
+                {
+                    EnsureNotPartialForRebuild(currentCopy, "MergeBelowAppliedAsync");
+                    EnsureNotPartialForRebuild(slower, "MergeBelowAppliedAsync");
+                    var currentKnown = BigQueryEntries.Known(currentCopy, definitions, carry: true);
+                    var entries = EntriesOf(slower, definitions);
+                    long maxFetch = slower.AppliedNumber;
+                    for (var i = 0; i < entries.Count; i++)
+                    {
+                        var entry = entries[i];
+                        if (!currentKnown.TryGetValue(BigQueryEntries.Key(entry), out var cur)) continue;
+                        if (cur.Created != 0 && entry.Created != 0 && cur.Created != entry.Created) continue;
+                        var merged = MergeDetailsNewerWins(entry.Detail, cur.Detail);
+                        if (merged is not null && !ReferenceEquals(merged, entry.Detail))
+                        {
+                            entries[i] = entry with { Detail = merged, Unconfirmed = merged.Unconfirmed, PutBack = merged.PutBack };
+                            if (merged.DetailFetch > maxFetch) maxFetch = merged.DetailFetch;
+                        }
+                    }
+                    built = new BigQueryReader(Limits, pool, pinnedConns.Count > 0 ? slower : null, BigQueryNamesFloor, BigQueryDetailsFloor(discovered, slower.Detailed))
+                        .Read(project, dataset, entries, children: true, definitions: definitions);
+                    if (built is null)
+                    {
+                        Store.RaiseDroppedAt(scope, IndexUnitKind.Dataset, project, dataset, Math.Max(slotApplied, maxFetch));
+                        return;
+                    }
+                    built.Sync = slower.Sync;
+                    built.StaleSeen = slower.StaleSeen;
+                    built.BuiltOn = slower.BuiltOn;
+                    built.BuiltOnVersion = slotVersion;
+                    built.BuiltByNumber = slower.BuiltByNumber;
+                    built.AppliedNumber = Math.Max(slotApplied, maxFetch);
+                    built.ClearsDroppedAt = slower.ClearsDroppedAt;
+                    built.FreshWholeRead = slower.FreshWholeRead;
+                    built.SaveWhenHeld = false;
+                    Store.SetCopyBuiltBy(built, built.BuiltByNumber);
+                    Store.RaiseCopyApplied(built, built.AppliedNumber);
+                    built.RefreshStub();
+                }
+                finally
+                {
+                    if (loadedTemp) primaryState.Index.Abandon(currentCopy);
+                }
+
+                var outcome = await Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built, turn, CancellationToken.None).ConfigureAwait(false);
+                if (outcome == ApplySaveOutcome.Committed)
+                {
+                    var placed = false;
+                    foreach (var (c, _) in pinnedConns)
+                    {
+                        lock (c.Gate)
+                        {
+                            if (!c.Closed && ReferenceEquals(c.Index.Get(key), slower) && !placed)
+                            {
+                                built.SaveWhenHeld = false;
+                                c.Index.Put(built);
+                                placed = true;
+                            }
+                        }
+                    }
+                    if (!placed) primaryState.Index.Abandon(built);
+                }
+                else
+                {
+                    primaryState.Index.Abandon(built);
+                    if (outcome != ApplySaveOutcome.FencedByClear)
+                        Store.RaiseDroppedAt(scope, IndexUnitKind.Dataset, project, dataset, Math.Max(slotApplied, built.AppliedNumber));
+                }
+            }
+            finally
+            {
+                reservation.Dispose();
+            }
         }
         finally
         {
-            state.Index.Abandon(currentCopy);
+            foreach (var (c, p) in pinnedConns) c.Index.Unpin(p);
         }
     }
 
     /// <summary>
     /// Pre-read merge for <see cref="Hold"/> (docs/index-tiering-plan.md, Work that needs a cold part -> Hold):
-    /// captures <paramref name="mergeStamp"/> from the currently held copy and merges newer details from the held copy and the
-    /// pending details set into <paramref name="entries"/> before <see cref="BigQueryReader.Read"/> runs.
+    /// captures <paramref name="mergeStamp"/> and <paramref name="mergedRef"/> from the currently held copy under
+    /// <c>state.Gate</c> and merges newer details from the held copy's hot table/facts, its moved details, and the pending
+    /// details set into <paramref name="entries"/> before <see cref="BigQueryReader.Read"/> runs.
     /// </summary>
     private IReadOnlyList<BigQueryEntry> MergePendingIntoHoldEntries(State state, string project, string dataset,
-        IReadOnlyList<BigQueryEntry> entries, DatabaseIndex? old, out long mergeStamp)
+        IReadOnlyList<BigQueryEntry> entries, bool definitions, DatabaseIndex? old, long passMinFetch, out long mergeStamp, out DatabaseIndex? mergedRef)
     {
         var scope = state.Index.Sink?.Scope;
         var scopeHex = scope?.SeedHex ?? "";
-        mergeStamp = old?.ChangeStamp ?? 0;
+        var key = project + "\u0001" + dataset;
 
-        Dictionary<(string Kind, string Name), BigQueryDetail>? pendingForDs = null;
-        lock (pendingDetailsGate)
+        DatabaseIndex? pinnedLive = null;
+        DatabaseIndex? live;
+        lock (state.Gate)
         {
-            if (pendingDatasets.TryGetValue((scopeHex, project, dataset), out var bucket) && bucket.Items.Count > 0)
+            if (state.Closed) live = old;
+            else
             {
-                pendingForDs = new Dictionary<(string, string), BigQueryDetail>(bucket.Items.Count);
-                foreach (var (k, v) in bucket.Items)
-                    if (!v.WaitRelist && !v.WaitMark) pendingForDs[k] = v.Detail;
+                var cur = state.Index.Get(key);
+                if (ReferenceEquals(cur, old)) live = old;
+                else
+                {
+                    pinnedLive = state.Index.GetAndPin(key);
+                    live = pinnedLive ?? old;
+                }
             }
+            mergeStamp = live?.ChangeStamp ?? 0;
+            mergedRef = live;
         }
-        var movedOnOld = old?.SnapshotMovedDetails();
-        if ((pendingForDs is null || pendingForDs.Count == 0) && (movedOnOld is null || movedOnOld.Count == 0))
-            return entries;
+        try
+        {
+            Dictionary<(string Kind, string Name), BigQueryDetail>? pendingForDs = null;
+            lock (pendingDetailsGate)
+            {
+                if (pendingDatasets.TryGetValue((scopeHex, project, dataset), out var bucket) && bucket.Items.Count > 0)
+                {
+                    pendingForDs = new Dictionary<(string, string), BigQueryDetail>(bucket.Items.Count);
+                    foreach (var (k, v) in bucket.Items)
+                        if (!v.WaitRelist && !v.WaitMark) pendingForDs[k] = v.Detail;
+                }
+            }
+            var movedOnLive = live?.SnapshotMovedDetails();
+            Dictionary<(string Kind, string Name), (long Created, long? Modified, BigQueryDetail Detail)>? hotLiveKnown = null;
+            if (live is { FullyHot: true, ChildrenLeftOut: false, Detailed: true } && passMinFetch > 0)
+            {
+                using var lease = live.Lease();
+                if ((lease.Hot & (IndexLedgerTier.Names | IndexLedgerTier.Children)) == (IndexLedgerTier.Names | IndexLedgerTier.Children)
+                    && !lease.Table.ChildrenCold)
+                    hotLiveKnown = BigQueryEntries.Known(live, definitions, carry: false);
+            }
+            if ((pendingForDs is null || pendingForDs.Count == 0)
+                && (movedOnLive is null || movedOnLive.Count == 0)
+                && (hotLiveKnown is null || hotLiveKnown.Count == 0))
+                return entries;
 
-        var copy = entries.ToArray();
-        var touched = false;
-        Dictionary<(string Kind, string Name), BigQueryDetail>? movedMap = null;
-        if (movedOnOld is { Count: > 0 })
-        {
-            movedMap = new Dictionary<(string, string), BigQueryDetail>(movedOnOld.Count);
-            foreach (var (k, n, d) in movedOnOld) movedMap[(k, n)] = d;
-        }
+            var copy = entries.ToArray();
+            var touched = false;
+            Dictionary<(string Kind, string Name), BigQueryDetail>? movedMap = null;
+            if (movedOnLive is { Count: > 0 })
+            {
+                movedMap = new Dictionary<(string, string), BigQueryDetail>(movedOnLive.Count);
+                foreach (var (k, n, d, _, _) in movedOnLive) movedMap[(k, n)] = d;
+            }
 
-        for (var i = 0; i < copy.Length; i++)
-        {
-            var entry = copy[i];
-            var objKey = (entry.Kind, entry.Name);
-            var best = entry.Detail;
-            if (movedMap is not null && movedMap.TryGetValue(objKey, out var movedDetail))
+            for (var i = 0; i < copy.Length; i++)
             {
-                if (movedDetail.Created == 0 || entry.Created == 0 || movedDetail.Created == entry.Created)
-                    best = MergeDetailsNewerWins(best, movedDetail);
+                var entry = copy[i];
+                var objKey = (entry.Kind, entry.Name);
+                var best = entry.Detail;
+                var entryFloor = entry.Detail?.DetailFetch ?? (entry.Unconfirmed ? passMinFetch : 0);
+                if (hotLiveKnown is not null && hotLiveKnown.TryGetValue(objKey, out var hotItem)
+                    && !hotItem.Detail.Carried && !hotItem.Detail.Stale
+                    && hotItem.Detail.DetailFetch > Math.Max(passMinFetch, entryFloor))
+                {
+                    if (hotItem.Created == 0 || entry.Created == 0 || hotItem.Created == entry.Created)
+                        best = MergeDetailsNewerWins(best, hotItem.Detail);
+                }
+                if (movedMap is not null && movedMap.TryGetValue(objKey, out var movedDetail)
+                    && movedDetail.DetailFetch > entryFloor)
+                {
+                    if (movedDetail.Created == 0 || entry.Created == 0 || movedDetail.Created == entry.Created)
+                        best = MergeDetailsNewerWins(best, movedDetail);
+                }
+                if (pendingForDs is not null && pendingForDs.TryGetValue(objKey, out var pendDetail)
+                    && pendDetail.DetailFetch > entryFloor)
+                {
+                    if (pendDetail.Created == 0 || entry.Created == 0 || pendDetail.Created == entry.Created)
+                        best = MergeDetailsNewerWins(best, pendDetail);
+                }
+                if (!ReferenceEquals(best, entry.Detail) && best is not null)
+                {
+                    copy[i] = entry with { Detail = best, Unconfirmed = best.Unconfirmed, PutBack = best.PutBack };
+                    touched = true;
+                }
             }
-            if (pendingForDs is not null && pendingForDs.TryGetValue(objKey, out var pendDetail))
-            {
-                if (pendDetail.Created == 0 || entry.Created == 0 || pendDetail.Created == entry.Created)
-                    best = MergeDetailsNewerWins(best, pendDetail);
-            }
-            if (!ReferenceEquals(best, entry.Detail) && best is not null)
-            {
-                copy[i] = entry with { Detail = best, Unconfirmed = best.Unconfirmed, PutBack = best.PutBack };
-                touched = true;
-            }
+            return touched ? copy : entries;
         }
-        return touched ? copy : entries;
+        finally
+        {
+            state.Index.Unpin(pinnedLive);
+        }
     }
 
     /// <summary>
-    /// Post-Put race handler for <see cref="Hold"/>: if <paramref name="old"/>'s <c>ChangeStamp</c> moved between pre-read merge
-    /// and <c>Put</c>, re-queues any moved detail whose <c>DetailFetch</c> beats <paramref name="built"/>'s into the pending set
-    /// and raises <paramref name="built"/>'s <c>AppliedNumber</c>. Never blocks the <c>Put</c>.
+    /// Collects moved details under <c>state.Gate</c> right BEFORE <see cref="Hold"/>'s <c>Put(built)</c>: checks both
+    /// <paramref name="live"/> and <paramref name="old"/> when either reference or <c>ChangeStamp</c> changed since
+    /// <see cref="MergePendingIntoHoldEntries"/>, raises <c>built.AppliedNumber</c> BEFORE <c>Put</c>, and returns moved
+    /// details to re-queue (and hydrated targets to emit <c>evicted</c> for) outside <c>state.Gate</c>.
     /// </summary>
-    private void RequeueMovedDetailsAfterHold(State state, string project, string dataset, DatabaseIndex old, DatabaseIndex built)
+    private List<(string Kind, string Name, BigQueryDetail Detail, bool IsHydrate, string? HydrateConnectionId)>? CollectMovedDetailsBeforeHoldPutLocked(
+        DatabaseIndex? live, DatabaseIndex? old, DatabaseIndex? mergedRef, long mergeStamp, DatabaseIndex built)
     {
-        var moved = old.SnapshotMovedDetails();
-        if (moved.Count == 0) return;
-        foreach (var (kind, name, detail) in moved)
+        var movedSources = new List<DatabaseIndex>(2);
+        if (live is not null && (!ReferenceEquals(live, mergedRef) || live.ChangeStamp != mergeStamp))
+            movedSources.Add(live);
+        if (old is not null && !ReferenceEquals(old, live) && (!ReferenceEquals(old, mergedRef) || old.ChangeStamp != mergeStamp))
+            movedSources.Add(old);
+        if (movedSources.Count == 0) return null;
+
+        List<(string Kind, string Name, BigQueryDetail Detail, bool IsHydrate, string? HydrateConnectionId)>? requeue = null;
+        var seen = new HashSet<(string Kind, string Name)>();
+        foreach (var src in movedSources)
+        {
+            var moved = src.SnapshotMovedDetails();
+            foreach (var item in moved)
+            {
+                if (!seen.Add((item.Kind, item.Name))) continue;
+                var foundAt = FindTopLevelEntry(built.Table, item.Name, item.Kind == "bqRoutine");
+                var builtFact = foundAt >= 0 ? built.Facts?.Of(foundAt) : null;
+                var builtFetch = builtFact?.DetailFetch ?? 0;
+                if (item.Detail.DetailFetch > builtFetch)
+                {
+                    (requeue ??= []).Add(item);
+                    if (item.Detail.DetailFetch > built.AppliedNumber)
+                        built.AppliedNumber = item.Detail.DetailFetch;
+                }
+            }
+        }
+        if (requeue is not null && built.AppliedNumber > 0)
+            Store.RaiseCopyApplied(built, built.AppliedNumber);
+        return requeue;
+    }
+
+    /// <summary>
+    /// Post-Put race handler for <see cref="Hold"/> (outside <c>state.Gate</c>): re-queues moved details collected before
+    /// <c>Put</c> (preserving <c>isHydrate</c> and checking <c>Created</c>) and emits <c>evicted</c> for hydrated targets
+    /// whose object was dropped or recreated on the new read.
+    /// </summary>
+    private void RequeueMovedDetailsAfterHold(State state, string project, string dataset, DatabaseIndex built,
+        List<(string Kind, string Name, BigQueryDetail Detail, bool IsHydrate, string? HydrateConnectionId)> moved)
+    {
+        List<(string ConnectionId, string Project, string Dataset, string Name)>? evicted = null;
+        foreach (var (kind, name, detail, isHydrate, hydrateCid) in moved)
         {
             var foundAt = FindTopLevelEntry(built.Table, name, kind == "bqRoutine");
-            var builtFetch = foundAt >= 0 && built.Facts?.Of(foundAt) is { } bf ? bf.DetailFetch : 0;
-            if (detail.DetailFetch > builtFetch)
+            var builtFact = foundAt >= 0 ? built.Facts?.Of(foundAt) : null;
+            var createdMismatch = foundAt >= 0 && detail.Created != 0 && builtFact is { Created: > 0 } bf && bf.Created != detail.Created;
+            if (createdMismatch)
             {
-                var folder = kind == "bqRoutine" ? "bqRoutines" : "bqTables";
-                var entry = new BigQueryEntry(kind, folder, detail.Subtype, name, detail.Created, detail.Modified, Detail: detail);
-                EnqueuePendingDetail(state, project, dataset, entry, isHydrate: false, hydrateConnectionId: null);
-                Store.RaiseCopyApplied(built, detail.DetailFetch);
+                if (isHydrate)
+                    (evicted ??= []).Add((hydrateCid ?? state.Connection, project, dataset, name));
+                continue;
+            }
+            var folder = kind == "bqRoutine" ? "bqRoutines" : "bqTables";
+            var entry = new BigQueryEntry(kind, folder, detail.Subtype, name, detail.Created, detail.Modified, Detail: detail);
+            EnqueuePendingDetail(state, project, dataset, entry, isHydrate: isHydrate, hydrateConnectionId: isHydrate ? (hydrateCid ?? state.Connection) : null);
+        }
+        if (evicted is not null)
+        {
+            foreach (var group in evicted.GroupBy(x => x.ConnectionId, StringComparer.Ordinal))
+            {
+                var targets = group.Select(x => (x.Project, x.Dataset, x.Name)).ToList();
+                IndexChanges?.Evicted(group.Key, targets, truncated: false);
+                HydratedEvicted?.Invoke(group.Key, targets, false);
             }
         }
     }

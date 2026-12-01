@@ -496,17 +496,47 @@ internal static class EditorLookup
                         Rows: SafeCount(facts?.Rows), Bytes: SafeCount(facts?.Bytes),
                         Partitioning: facts?.Partitioning, Clustering: facts?.Clustering);
                 });
-                var unlisted = lookup.UnlistedOverlayObjects(dataset.Project, dataset.Dataset, seenNames)
-                    .Where(item => Keeps(item.Name))
-                    .Select(item =>
+                IEnumerable<LanguageLookupItem> unlisted;
+                if (exact)
+                {
+                    if (objectList.Count > 0)
                     {
-                        var d = item.Detail;
-                        return new LanguageLookupItem(item.Name, item.Kind, item.Subtype, Detail: d.Signature,
-                            Description: details ? d.Description : null,
-                            Partial: d.ColumnsCut ? true : null,
-                            Rows: SafeCount(d.Rows), Bytes: SafeCount(d.Bytes),
-                            Partitioning: d.Partitioning, Clustering: d.Clustering);
-                    });
+                        unlisted = [];
+                    }
+                    else
+                    {
+                        PendingBigQueryObject? exactMatch = null;
+                        PendingBigQueryObject? ciMatch = null;
+                        var ciMatches = 0;
+                        foreach (var item in lookup.UnlistedOverlayObjects(dataset.Project, dataset.Dataset, seenNames))
+                        {
+                            if (string.Equals(item.Name, prefix, StringComparison.Ordinal)) { exactMatch = item; break; }
+                            if (string.Equals(item.Name, prefix, StringComparison.OrdinalIgnoreCase)) { ciMatch = item; ciMatches++; }
+                        }
+                        var chosen = exactMatch ?? (ciMatches == 1 ? ciMatch : null);
+                        unlisted = chosen is { } c
+                            ? [new LanguageLookupItem(c.Name, c.Kind, c.Subtype, Detail: c.Detail.Signature,
+                                Description: details ? c.Detail.Description : null,
+                                Partial: c.Detail.ColumnsCut ? true : null,
+                                Rows: SafeCount(c.Detail.Rows), Bytes: SafeCount(c.Detail.Bytes),
+                                Partitioning: c.Detail.Partitioning, Clustering: c.Detail.Clustering)]
+                            : [];
+                    }
+                }
+                else
+                {
+                    unlisted = lookup.UnlistedOverlayObjects(dataset.Project, dataset.Dataset, seenNames)
+                        .Where(item => Keeps(item.Name))
+                        .Select(item =>
+                        {
+                            var d = item.Detail;
+                            return new LanguageLookupItem(item.Name, item.Kind, item.Subtype, Detail: d.Signature,
+                                Description: details ? d.Description : null,
+                                Partial: d.ColumnsCut ? true : null,
+                                Rows: SafeCount(d.Rows), Bytes: SafeCount(d.Bytes),
+                                Partitioning: d.Partitioning, Clustering: d.Clustering);
+                        });
+                }
                 var (items, truncated) = Take(mapped.Concat(unlisted), ref left, ref bytesLeft, AnswerOverheadBytes(resolved, dataset.Skip?.Code));
                 return new(State(dataset.State), resolved, items, truncated, Skip: dataset.Skip?.Code);
             }

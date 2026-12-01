@@ -372,24 +372,24 @@ internal sealed class DatabaseIndex
     public long ChangeStamp => Interlocked.Read(ref changeStamp);
     internal long BumpChangeStamp() => Interlocked.Increment(ref changeStamp);
     /// <summary>Details merged in-memory into this copy since it was created, keyed by (Kind, Name), for <c>Hold</c>'s race check.</summary>
-    private Dictionary<(string Kind, string Name), BigQueryDetail>? movedDetails;
-    internal void RecordMovedDetail(string kind, string name, BigQueryDetail detail)
+    private Dictionary<(string Kind, string Name), (BigQueryDetail Detail, bool IsHydrate, string? HydrateConnectionId)>? movedDetails;
+    internal void RecordMovedDetail(string kind, string name, BigQueryDetail detail, bool isHydrate = false, string? hydrateConnectionId = null)
     {
         lock (gate)
         {
             movedDetails ??= new();
-            if (!movedDetails.TryGetValue((kind, name), out var prev) || detail.DetailFetch >= prev.DetailFetch)
-                movedDetails[(kind, name)] = detail;
+            if (!movedDetails.TryGetValue((kind, name), out var prev) || detail.DetailFetch >= prev.Detail.DetailFetch)
+                movedDetails[(kind, name)] = (detail, isHydrate || prev.IsHydrate, hydrateConnectionId ?? prev.HydrateConnectionId);
             Interlocked.Increment(ref changeStamp);
         }
     }
-    internal List<(string Kind, string Name, BigQueryDetail Detail)> SnapshotMovedDetails()
+    internal List<(string Kind, string Name, BigQueryDetail Detail, bool IsHydrate, string? HydrateConnectionId)> SnapshotMovedDetails()
     {
         lock (gate)
         {
             if (movedDetails is null || movedDetails.Count == 0) return [];
-            var list = new List<(string, string, BigQueryDetail)>(movedDetails.Count);
-            foreach (var (k, v) in movedDetails) list.Add((k.Kind, k.Name, v));
+            var list = new List<(string, string, BigQueryDetail, bool, string?)>(movedDetails.Count);
+            foreach (var (k, v) in movedDetails) list.Add((k.Kind, k.Name, v.Detail, v.IsHydrate, v.HydrateConnectionId));
             return list;
         }
     }

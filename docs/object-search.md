@@ -428,7 +428,7 @@ index](#reloading-a-sql-server-index)).
   | A database the server no longer lists, while its index holds it | Its saved unit is deleted (one not held this session stays saved) |
   | A BigQuery dataset after its names are listed (pass 1) | Yes; its header says how many objects' details are still to read |
   | The same dataset once its details are read (pass 2) | Yes, in its place; it counts details that failed or were left out for memory, and whether the listing was cut. Each object's own facts say whether its details are whole |
-  | A dataset DDL marked stale | Its saved unit is deleted at once, and saved again by the build that reads it afterwards. A read begun before the DDL is not saved by any connection of the principal, whichever of them ran it and whether or not it indexes the project; DDL that may have touched any dataset of a project does the same for all of them |
+  | A dataset DDL marked stale | Its saved unit is deleted at once, and saved again by the build that reads it afterwards. A read begun before the DDL is not saved by any connection of the principal, whichever of them ran it and whether or not it indexes the project; DDL that may have touched any dataset of a project keeps the project's stored rows and cold parts, re-lists its datasets via `Relist`, and re-reads only datasets whose listing changed |
   | A dataset its project no longer lists | Its saved unit is deleted, whether the index holds it or it was not loaded |
   | A dataset a listing finds as it was saved, with nothing left to read | Nothing new; the unit is marked used |
   | A project that left what this connection indexes (no longer starred, or filtered) | Its saved units stay for the principal's other connections |

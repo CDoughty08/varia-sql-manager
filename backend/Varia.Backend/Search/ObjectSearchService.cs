@@ -386,9 +386,10 @@ internal sealed partial class ObjectSearchService : IDisposable
                             state.Index.Evict(read, IndexLedgerTier.Listing);
                         }
                     }
-                    if (!projectMarked && !state.StaleProjects.ContainsKey(read.Database) && !state.Stale.ContainsKey((read.Database, dataset)))
+                    if (!projectMarked && !state.Stale.ContainsKey((read.Database, dataset)))
                     {
                         state.Stale[(read.Database, dataset)] = ++state.StaleMarks;
+                        state.Relist.Remove((read.Database, dataset));
                         state.Due.Remove(read.Key);
                     }
                     (told ??= []).Add((connectionId, read.Database, dataset, notice.Mark));

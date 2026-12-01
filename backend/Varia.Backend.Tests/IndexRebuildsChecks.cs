@@ -159,6 +159,7 @@ internal static class IndexRebuildsChecks
         await Sweep4hColdPartsAndFlagsChecksAsync(check);
         await DetailLookupsLoadColdChildrenChecksAsync(check);
         await CtrlShiftRK14AndD13RelistChecksAsync(check);
+        await Round1RegressionChecksAsync(check);
     }
 
     // ---- 1. DetailsDigest ----
@@ -333,7 +334,7 @@ internal static class IndexRebuildsChecks
             new("bqTable", "bqTables", null, "t_unconf", 1000, null, Detail: d1, Unconfirmed: true, PutBack: false),
             new("bqTable", "bqTables", null, "t_putback", 1000, null, Detail: d2, Unconfirmed: true, PutBack: true)
         };
-        var reader = new BigQueryReader(search.Limits, new StringPool(search.Budget), null, 0, 0);
+        var reader = new BigQueryReader(search.Limits, search.Pool, null, 0, 0);
         // Build through a connection-owned pool by creating via source build + failed get!
         var source = new Source();
         source.Add(Billing, "mixed",
@@ -399,11 +400,18 @@ internal static class IndexRebuildsChecks
 
         // Dataset holding ONLY PutBack (+NeededBytes > Memory/2) IS RoomGatedWhole and stays unchanged in Pass 1!
         var putBackOnly = new BigQueryEntry("bqTable", "bqTables", null, "t_putback", 1000, null, Detail: d2, Unconfirmed: true, PutBack: true);
-        var pbUnit = new BigQueryReader(search.Limits, new StringPool(search.Budget), null, 0, 0).Read(Billing, "pb_only", [putBackOnly], children: true, definitions: true)!;
-        pbUnit.NeededBytes = search.Limits.MemoryBytes; // > limit/2 -> waits for room
-        pbUnit.RefreshStub();
-        check(!pbUnit.Stub.AllWhole && pbUnit.Stub.RoomGatedWhole,
-            "T-3b flags: PutBack-only unit sets RoomGatedWhole=true (waits for room)");
+        var pbUnit = new BigQueryReader(search.Limits, search.Pool, null, 0, 0).Read(Billing, "pb_only", [putBackOnly], children: true, definitions: true)!;
+        try
+        {
+            pbUnit.NeededBytes = search.Limits.MemoryBytes; // > limit/2 -> waits for room
+            pbUnit.RefreshStub();
+            check(!pbUnit.Stub.AllWhole && pbUnit.Stub.RoomGatedWhole,
+                "T-3b flags: PutBack-only unit sets RoomGatedWhole=true (waits for room)");
+        }
+        finally
+        {
+            index.Abandon(pbUnit);
+        }
     }
 
     // ---- 5. Off-request-path Apply: coalescing, bounds, droppedAt, overlay ----
@@ -505,13 +513,30 @@ internal static class IndexRebuildsChecks
         check(unit.ChangeStamp > stampBefore && unit.SnapshotMovedDetails().Count == 1,
             "T-3b Hold race: RecordMovedDetail bumps ChangeStamp and captures moved detail");
 
-        // Trigger a scoped rebuild; Hold merges movedDetail before BigQueryReader.Read so raced_col is preserved!
+        // Trigger a scoped rebuild with an older detail fetch; Hold merges movedDetail before BigQueryReader.Read so raced_col is preserved!
         source.Projects[Billing]["sales"] = [new Item("TABLE", "orders", 1000, Columns: 2)];
+        // Ensure movedDetail has higher DetailFetch than the scoped build's pass-2 batch fetch by recording it during CustomTable!
+        var racedFetch = 0L;
+        source.CustomTable = (_, _, _, _) =>
+        {
+            var cur = search.IndexOf(id)!.Get(Billing + "\u0001sales");
+            racedFetch = search.Store.NextFetchNumber() + 50;
+            var racedDetail = new BigQueryDetail(null, 1000, null, [new BigQueryColumn("raced_col", false, "STRING", true, null)], Rows: 1, Bytes: 10,
+                Created: 1000, DetailFetch: racedFetch);
+            cur?.RecordMovedDetail("bqTable", "orders", racedDetail);
+            return Task.FromResult<Table?>(MakeTable("orders", 1000, "col_0", "col_1"));
+        };
         await Build(search, source, id, scope: new(Billing, "sales"));
         await search.Store.Idle();
-        // Also check Apply waits out running build!
-        var buildStarted = new TaskCompletionSource();
-        var releaseBuild = new TaskCompletionSource();
+        source.CustomTable = null;
+        var afterRaceLookup = EditorLookup.Answer(search.LookupBigQuery(id, Billing), new LanguageLookupArgs(id, [new LanguageLookupPath([Billing, "sales", "orders"])]));
+        check(afterRaceLookup.Answers[0].Items.Any(i => i.Name == "raced_col"),
+            "T-3b Hold race: detail moved onto held copy during DetailAsync/Hold survives into built unit");
+
+        // Also check Apply waits out running build using condition-based synchronization (no fixed sleeps)!
+        var buildStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var applyEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseBuild = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         source.CustomTable = async (_, _, _, tok) =>
         {
             buildStarted.TrySetResult();
@@ -521,13 +546,17 @@ internal static class IndexRebuildsChecks
         var buildTask = Build(search, source, id, scope: new(Billing, "sales"));
         await buildStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var applyRanDuringBuild = false;
-        search.BeforeApplyJobForChecks = (_, _) => { return Task.CompletedTask; };
+        search.BeforeApplyJobForChecks = (_, _) =>
+        {
+            applyEntered.TrySetResult();
+            return Task.CompletedTask;
+        };
         search.AfterApplyJobForChecks = (_, _, outcome) =>
         {
             if (!releaseBuild.Task.IsCompleted && outcome == "committed") applyRanDuringBuild = true;
         };
         search.TableRead(id, Billing, "sales", "orders", MakeTable("orders", 1000, "col_0", "col_1", "after_build_col"));
-        await Task.Delay(80);
+        await applyEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         check(!applyRanDuringBuild, "T-3b Apply: waits out running build before committing");
         releaseBuild.SetResult();
         source.CustomTable = null;
@@ -839,5 +868,279 @@ internal static class IndexRebuildsChecks
         check(search.StaleProjectsOf(id).Count == 0 && search.RelistOf(id).Count == 0
             && k14Proj.Answers[0].Items.Any(i => i.Name == "proj_k14_2"),
             "T-3b K14: Ctrl+Shift+R BigQuery project-only scope runs Spread and refreshes stub-only datasets");
+    }
+
+    // ---- 13. Round 1 adversarial regression checks (#131 #16 & #135 #10c) ----
+
+    private static async Task Round1RegressionChecksAsync(Action<bool, string> check)
+    {
+        // 13a. SaveUnderTurnAsync never hangs on concurrent normal Save or MarkStale (no two-way deadlock or unresolved TCS).
+        {
+            using var folder = new TempFolder();
+            using var search = Session(folder);
+            var source = new Source();
+            source.Add(Billing, "turn_ds", new Item("TABLE", "t1", 1000, Columns: 2));
+            var id = Guid.NewGuid().ToString();
+            await Build(search, source, id);
+            await search.Store.Idle();
+
+            var index = search.IndexOf(id)!;
+            var scope = index.Sink!.Scope;
+            var cur = index.Get(Billing + "\u0001turn_ds")!;
+            var curEntries = ObjectSearchService.EntriesOf(cur, definitions: true);
+            var built1 = new BigQueryReader(search.Limits, search.Pool, null, 0, 0).Read(Billing, "turn_ds", curEntries, children: true, definitions: true)!;
+            built1.Sync = cur.Sync;
+            built1.StaleSeen = cur.StaleSeen;
+            built1.BuiltOnVersion = search.Store.GetSlotVersion(scope, IndexUnitKind.Dataset, Billing, "turn_ds");
+            built1.SaveWhenHeld = false;
+            var builtNormal = new BigQueryReader(search.Limits, search.Pool, null, 0, 0).Read(Billing, "turn_ds", curEntries, children: true, definitions: true)!;
+            builtNormal.Sync = cur.Sync;
+            builtNormal.StaleSeen = search.Store.StaleSeq;
+            builtNormal.SaveWhenHeld = true;
+
+            try
+            {
+                using var turn = await search.Store.AcquireUnitTurnAsync(scope, IndexUnitKind.Dataset, Billing, "turn_ds", CancellationToken.None);
+                var turnSaveTask = search.Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built1, turn, CancellationToken.None);
+                // Normal Save racing while ExternalTurn SaveWork is queued must defer (not displace/deadlock)!
+                search.Store.Save(scope, IndexUnitKind.Dataset, builtNormal);
+                var outcome1 = await turnSaveTask.WaitAsync(TimeSpan.FromSeconds(5));
+                check(outcome1 == ApplySaveOutcome.Committed,
+                    $"T-3b R1: SaveUnderTurnAsync commits cleanly without deadlocking against a racing normal Save ({outcome1})");
+            }
+            finally
+            {
+                index.Abandon(built1);
+                index.Abandon(builtNormal);
+            }
+            await search.Store.Idle();
+
+            // MarkStale displacing an ExternalTurn save resolves Outcome as Marked (never hangs).
+            var built2 = new BigQueryReader(search.Limits, search.Pool, null, 0, 0).Read(Billing, "turn_ds", curEntries, children: true, definitions: true)!;
+            built2.Sync = cur.Sync;
+            built2.StaleSeen = cur.StaleSeen;
+            built2.BuiltOnVersion = search.Store.GetSlotVersion(scope, IndexUnitKind.Dataset, Billing, "turn_ds");
+            built2.SaveWhenHeld = false;
+            try
+            {
+                using var turn2 = await search.Store.AcquireUnitTurnAsync(scope, IndexUnitKind.Dataset, Billing, "turn_ds", CancellationToken.None);
+                search.Store.MarkStale(scope, Billing, "turn_ds");
+                var outcome2 = await search.Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built2, turn2, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+                check(outcome2 == ApplySaveOutcome.Marked,
+                    $"T-3b R1: SaveUnderTurnAsync resolves Marked when DDL-marked ({outcome2})");
+            }
+            finally
+            {
+                index.Abandon(built2);
+            }
+            await search.Store.Idle();
+        }
+
+        // 13b. MergeBelowApplied: slower save behind slot.Applied merges newer details off writer thread, adopts onto held copy, and leaks 0 budget after Forget.
+        {
+            using var folder = new TempFolder();
+            using var search = Session(folder);
+            var source = new Source();
+            source.Add(Billing, "below_ds", new Item("TABLE", "t1", 1000, Columns: 2));
+            var id = Guid.NewGuid().ToString();
+            await Build(search, source, id);
+            await search.Store.Idle();
+
+            var index = search.IndexOf(id)!;
+            var scope = index.Sink!.Scope;
+            var baseCopy = index.Get(Billing + "\u0001below_ds")!;
+            var baseEntries = ObjectSearchService.EntriesOf(baseCopy, definitions: true);
+
+            // Apply a newer detail (fetch higher than slower read's fetch) and commit to disk so slot.Applied rises.
+            var newerFetch = search.NextDetailFetch() + 20;
+            search.TableRead(id, Billing, "below_ds", "t1", MakeTable("t1", 1000, "col_0", "col_1", "newer_applied_col"), detailFetch: newerFetch);
+            await search.FlushPendingApplyAsync();
+            await search.Store.Idle();
+
+            // Now submit a slower read whose AppliedNumber is below slot.Applied and whose FreshWholeRead is false.
+            var slower = new BigQueryReader(search.Limits, search.Pool, null, 0, 0).Read(Billing, "below_ds", baseEntries, children: true, definitions: true)!;
+            slower.Sync = baseCopy.Sync;
+            slower.StaleSeen = search.Store.StaleSeq;
+            slower.AppliedNumber = 1;
+            slower.FreshWholeRead = false;
+            slower.SaveWhenHeld = true;
+            slower.RefreshStub();
+            index.Put(slower);
+            await search.Store.Idle();
+            await search.FlushPendingApplyAsync();
+            await search.Store.Idle();
+
+            var afterLookup = EditorLookup.Answer(search.LookupBigQuery(id, Billing), new LanguageLookupArgs(id, [new([Billing, "below_ds", "t1"])]));
+            var preservedNewer = afterLookup.Answers[0].Items.Any(i => i.Name == "newer_applied_col");
+            search.Forget(id);
+            await search.Store.Idle();
+            check(preservedNewer && search.Budget.Used == 0,
+                $"T-3b R1: MergeBelowApplied preserves newer applied details and leaks zero budget after Forget (preserved={preservedNewer}, used={search.Budget.Used})");
+        }
+
+        // 13c. EntriesOf preserves Unconfirmed + PutBack on undetailed (Detail == null) entries.
+        {
+            using var search = Session(null);
+            var id = Guid.NewGuid().ToString();
+            var index = search.IndexForChecks(id, IndexStoreScope.BigQuery("u@test")!);
+            var undetailed = new List<BigQueryEntry>
+            {
+                new("bqTable", "bqTables", null, "t_fail", 1000, null, Detail: null, Unconfirmed: true, PutBack: false),
+                new("bqTable", "bqTables", null, "t_pb_null", 1000, null, Detail: null, Unconfirmed: true, PutBack: true)
+            };
+            var built = new BigQueryReader(search.Limits, search.Pool, null, 0, 0).Read(Billing, "und_ds", undetailed, children: true, definitions: true)!;
+            try
+            {
+                var roundTripped = ObjectSearchService.EntriesOf(built, definitions: true);
+                var eFail = roundTripped.Single(e => e.Name == "t_fail");
+                var ePb = roundTripped.Single(e => e.Name == "t_pb_null");
+                check(eFail.Detail is null && eFail.Unconfirmed && !eFail.PutBack
+                    && ePb.Detail is null && ePb.Unconfirmed && ePb.PutBack,
+                    "T-3b R1: EntriesOf preserves Unconfirmed and PutBack on Detail == null entries");
+            }
+            finally
+            {
+                index.Abandon(built);
+            }
+        }
+
+        // 13d. OnUnitCommitted with two pending objects (table A fetch=50, table B fetch=60) where ONLY table B commits: table A stays pending!
+        {
+            using var folder = new TempFolder();
+            using var search = Session(folder);
+            search.ApplyDelay = TimeSpan.FromSeconds(10);
+            search.ApplyMaxDelay = TimeSpan.FromSeconds(20);
+            var source = new Source();
+            source.Add(Billing, "two_obj",
+                new Item("TABLE", "tbl_a", 1000, Columns: 1),
+                new Item("TABLE", "tbl_b", 1000, Columns: 1));
+            var id = Guid.NewGuid().ToString();
+            await Build(search, source, id);
+            await search.Store.Idle();
+
+            var fetchA = search.NextDetailFetch();
+            var fetchB = search.NextDetailFetch();
+            search.TableRead(id, Billing, "two_obj", "tbl_a", MakeTable("tbl_a", 1000, "col_0", "pend_a"), detailFetch: fetchA);
+            search.TableRead(id, Billing, "two_obj", "tbl_b", MakeTable("tbl_b", 1000, "col_0", "pend_b"), detailFetch: fetchB);
+
+            // Commit a read that updates ONLY tbl_b with fetchB (leaving tbl_a at fetch < fetchA): OnUnitCommitted must keep tbl_a pending!
+            var index = search.IndexOf(id)!;
+            var cur = index.Get(Billing + "\u0001two_obj")!;
+            var entries = ObjectSearchService.EntriesOf(cur, definitions: true);
+            for (var i = 0; i < entries.Count; i++)
+                if (entries[i].Name == "tbl_b")
+                    entries[i] = entries[i] with { Detail = BigQueryEntries.FromTable(MakeTable("tbl_b", 1000, "col_0", "pend_b")) with { DetailFetch = fetchB } };
+            var onlyB = new BigQueryReader(search.Limits, search.Pool, null, 0, 0).Read(Billing, "two_obj", entries, children: true, definitions: true)!;
+            onlyB.Sync = cur.Sync;
+            onlyB.StaleSeen = search.Store.StaleSeq;
+            onlyB.AppliedNumber = fetchB;
+            onlyB.FreshWholeRead = false;
+            onlyB.SaveWhenHeld = true;
+            onlyB.RefreshStub();
+            index.Put(onlyB);
+            await search.Store.Idle();
+
+            check(search.TryGetPendingDetail(id, Billing, "two_obj", "bqTable", "tbl_a") is not null
+                && search.TryGetPendingDetail(id, Billing, "two_obj", "bqTable", "tbl_b") is null,
+                "T-3b R1: OnUnitCommitted drops per-object covered tbl_b while keeping uncovered earlier-fetch tbl_a pending");
+        }
+
+        // 13e. OverlayFor: older pending detail must NOT override newer held entry whose Children tier is cold (only ChildrenLeftOut counts as no details).
+        {
+            using var folder = new TempFolder();
+            using var search = Session(folder);
+            search.ApplyDelay = TimeSpan.FromSeconds(10);
+            var source = new Source();
+            source.Add(Billing, "cold_ov", new Item("TABLE", "t1", 1000, Columns: 2));
+            var id = Guid.NewGuid().ToString();
+            await Build(search, source, id);
+            await search.Store.Idle();
+
+            var index = search.IndexOf(id)!;
+            var unit = index.Get(Billing + "\u0001cold_ov")!;
+            // Enqueue an older pending detail (fetch = 1) while unit holds fetch > 1, then evict Children.
+            search.TableRead(id, Billing, "cold_ov", "t1", MakeTable("t1", 1000, "stale_overlay_col"), detailFetch: 1);
+            index.Evict(unit, IndexLedgerTier.Children);
+            var bqLookup = search.LookupBigQuery(id, Billing);
+            var ds = bqLookup.Dataset(Billing, "cold_ov");
+            var obj = bqLookup.Object(ds, "t1");
+            var facts = obj is { } o ? bqLookup.FactsOf(o) : null;
+            var winner = bqLookup.OverlayFor(Billing, "cold_ov", "t1", obj, facts);
+            check(unit.Table.ChildrenCold && winner is null,
+                "T-3b R1: OverlayFor does not let an older pending detail override a newer held entry with ChildrenCold");
+        }
+
+        // 13f. LoadColdPartsForLookupAsync: jump with details=true NEVER loads cold Children; SQL 3-part loads cold Children;
+        // stub-only ChildrenLeftOut loads Names without Children; cold Listing loads cleanly via LoadPartAsync + RebuildWholeFallbacks increments on room denial!
+        {
+            using var folder = new TempFolder();
+            using var search = Session(folder);
+            var source = new Source();
+            source.Add(Billing, "jump_ds", new Item("TABLE", "orders", 1000, Columns: 2, Description: "Desc"));
+            var id = Guid.NewGuid().ToString();
+            await Build(search, source, id);
+            await search.Store.Idle();
+
+            var bqIdx = search.IndexOf(id)!;
+            var bqUnit = bqIdx.Get(Billing + "\u0001jump_ds")!;
+            bqIdx.Evict(bqUnit, IndexLedgerTier.Children);
+            var jumpReq = new LanguageLookupArgs(id, [new LanguageLookupPath([], Mode: "jump", Dataset: "jump_ds", Details: true)]);
+            await search.LoadColdPartsForLookupAsync(id, jumpReq, isBigQuery: true, Billing, CancellationToken.None);
+            check(!bqUnit.IsHot(IndexLedgerTier.Children),
+                "T-3b R1: jump with details=true never loads cold Children");
+
+            // SQL Server: 3-part loads cold Children, stub-only ChildrenLeftOut loads Names only, and cold Listing loads via LoadPartAsync!
+            var sqlId = Guid.NewGuid().ToString();
+            var sqlScope = IndexStoreScope.SqlServer("srv", "auth")!;
+            var sqlIdx = search.IndexForChecks(sqlId, sqlScope);
+            var builder = new ObjectTable.Builder();
+            builder.Text("dbo");
+            builder.Text("Orders");
+            builder.Text("OrderId");
+            var tblAt = builder.Add("table", "Tables", null, "dbo", "Orders", null, false);
+            builder.Attach(builder.Add("column", "Columns", null, null, "OrderId", null, false), tblAt, false);
+            var rawTbl = builder.Build();
+            var tblTexts = new object?[rawTbl.Texts.Count];
+            for (var i = 0; i < tblTexts.Length; i++)
+                if (rawTbl.Texts[i] is { } txt)
+                    tblTexts[i] = search.Pool.TryAcquire(txt, 0, out _, force: true, namesTier: i < rawTbl.NameTextCount);
+            var tbl = rawTbl.WithTexts(tblTexts);
+            var (nb, cb, dbBytes) = tbl.ComputeTierStructuralBytes(null, true);
+            var sqlBytes = nb + cb + dbBytes + 8;
+            search.Budget.Force(sqlBytes);
+            var sqlDb = new DatabaseIndex("AppDb", tbl, sqlBytes, 0, 0, pooled: true)
+            {
+                Extra = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 },
+                Number = search.Store.ReadNumber(),
+                SaveWhenHeld = true
+            };
+            sqlDb.RefreshStub();
+            sqlIdx.Put(sqlDb);
+            await search.Store.Idle();
+
+            sqlIdx.Evict(sqlDb, IndexLedgerTier.Children);
+            sqlIdx.Evict(sqlDb, IndexLedgerTier.Listing);
+            var sqlReq3 = new LanguageLookupArgs(sqlId, [new LanguageLookupPath(["AppDb", "dbo", "Orders"])]);
+            await search.LoadColdPartsForLookupAsync(sqlId, sqlReq3, isBigQuery: false, null, CancellationToken.None);
+            check(sqlDb.IsHot(IndexLedgerTier.Children),
+                "T-3b R1: SQL Server 3-part language.lookup loads cold Children");
+
+            var listOutcome = await search.LoadPartAsync(sqlId, sqlDb.Key, IndexLedgerTier.Listing);
+            check(listOutcome is PartLoadOutcome.Attached or PartLoadOutcome.Adopted && !sqlDb.Extra.IsEmpty,
+                "T-3b R1: SQL Server cold Listing attaches cleanly via LoadPartAsync(Listing)");
+
+            // Tight-memory room fallback increments RebuildWholeFallbacks!
+            sqlIdx.Evict(sqlDb, IndexLedgerTier.Children);
+            sqlIdx.Evict(sqlDb, IndexLedgerTier.Names);
+            var squeeze = Math.Max(0, search.Budget.Free - 256);
+            var took = search.Budget.TryTake(squeeze, 0);
+            var roomDenied = false;
+            var partialOutcome = await search.LoadPartAsync(sqlId, sqlDb.Key, IndexLedgerTier.Names | IndexLedgerTier.Children,
+                IndexDbPool.Background, IndexAdmissionPriority.Background, reserveTimeout: TimeSpan.FromMilliseconds(30),
+                allowDeletedReload: false, onRoomDenied: () => roomDenied = true);
+            if (took) search.Budget.Release(squeeze);
+            check(partialOutcome == PartLoadOutcome.Partial && roomDenied,
+                "T-3b R1: room-denied cold load reports Partial + explicit roomDenied flag");
+        }
     }
 }

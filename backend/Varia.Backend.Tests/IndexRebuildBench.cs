@@ -99,6 +99,38 @@ internal static class IndexRebuildBench
             var outcome = await search.LoadPartAsync(id, db.Key,
                 IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
                 IndexDbPool.Background, IndexAdmissionPriority.Background, allowDeletedReload: false);
+            // Measure a 1-view merged copy beside the loaded cold parts (same shape as SQL Server selective re-read).
+            var reloaded = conn.Get(db.Key)!;
+            var mergeFit = false;
+            if (reloaded.FullyHot)
+            {
+                var copySeed = new ObjectTable.Builder();
+                copySeed.Text("dbo");
+                for (var t = 0; t < Tables; t++)
+                {
+                    var tn = $"tbl_{t:D5}";
+                    copySeed.Text(tn);
+                    var tid = copySeed.Add("table", "Tables", null, "dbo", tn, null, false);
+                    for (var c = 0; c < ColsPerObj; c++)
+                    {
+                        var cn = $"col_{c}";
+                        copySeed.Text(cn);
+                        copySeed.Attach(copySeed.Add("column", "Columns", null, null, cn, null, false), tid, false);
+                    }
+                }
+                var builtCopy = copySeed.Build();
+                var copyTexts = new object?[builtCopy.Texts.Count];
+                for (var i = 0; i < copyTexts.Length; i++)
+                    if (builtCopy.Texts[i] is { } txt)
+                        copyTexts[i] = search.Pool.TryAcquire(txt, 0, out _, force: true, namesTier: i < builtCopy.NameTextCount);
+                var copyTbl = builtCopy.WithTexts(copyTexts);
+                var (copyN, copyC, copyD) = copyTbl.ComputeTierStructuralBytes(null, true);
+                var copyCharge = copyN + copyC + copyD;
+                search.Budget.Force(copyCharge);
+                var mergedCopy = new DatabaseIndex("Sales300k", copyTbl, copyCharge, reloaded.Modules, 0, pooled: true);
+                mergeFit = mergedCopy.Table.Count > 0;
+                conn.Abandon(mergedCopy);
+            }
             swLoad.Stop();
             var usedAfterMiB = search.Budget.Used / (1024.0 * 1024.0);
 
@@ -117,12 +149,12 @@ internal static class IndexRebuildBench
 
             Console.WriteLine($"SQL 300k (1-view selective re-read shape):");
             Console.WriteLine($"  entries={table.Count:N0}, unit={fullMiB:F1} MiB, netBuildAllowance={buildAllowanceMiB:F1} MiB, build+save={swBuild.ElapsedMilliseconds} ms");
-            Console.WriteLine($"  cold-load open (512 MiB): outcome={outcome}, elapsed={swLoad.ElapsedMilliseconds} ms, budgetUsed={usedAfterMiB:F1} MiB, fallback={(outcome == PartLoadOutcome.Partial ? 1 : 0)}");
+            Console.WriteLine($"  cold-load + merged copy open (512 MiB): outcome={outcome}, mergeFit={mergeFit}, elapsed={swLoad.ElapsedMilliseconds} ms, budgetUsed={usedAfterMiB:F1} MiB, fallback={(outcome == PartLoadOutcome.Partial ? 1 : 0)}");
             Console.WriteLine($"  cold-load tight (8 MiB free): outcome={tightOutcome}, elapsed={swTight.ElapsedMilliseconds} ms, fallback={(tightOutcome == PartLoadOutcome.Partial ? 1 : 0)}");
         }
         finally
         {
-            try { Directory.Delete(folder, recursive: true); } catch { }
+            try { Directory.Delete(root, recursive: true); } catch { }
         }
     }
 
@@ -211,7 +243,7 @@ internal static class IndexRebuildBench
         }
         finally
         {
-            try { Directory.Delete(folder, recursive: true); } catch { }
+            try { Directory.Delete(root, recursive: true); } catch { }
         }
     }
 }

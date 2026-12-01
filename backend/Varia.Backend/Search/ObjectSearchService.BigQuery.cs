@@ -722,23 +722,41 @@ internal sealed partial class ObjectSearchService
                 using var readStop = CancellationTokenSource.CreateLinkedTokenSource(loop, lease.OutgrownToken);
                 var readToken = readStop.Token;
                 var key = project + "\u0001" + dataset;
-                var currentHeld = state.Index.Get(key);
                 var wholeFallback = false;
-                if (currentHeld is not null && !currentHeld.FullyHot)
+                Dictionary<(string Kind, string Name), (long Created, long? Modified, BigQueryDetail Detail)> reused;
+                var pinnedHeld = state.Index.GetAndPin(key);
+                try
                 {
-                    var hot = await EnsureAllPartsHotForRebuildAsync(args.ConnectionId, state, key, needListing: false, readToken);
-                    if (hot.Ready && hot.Unit is not null) currentHeld = hot.Unit;
+                    if (pinnedHeld is not null && !pinnedHeld.FullyHot)
+                    {
+                        state.Index.Unpin(pinnedHeld);
+                        pinnedHeld = null;
+                        var hot = await EnsureAllPartsHotForRebuildAsync(args.ConnectionId, state, key, needListing: false, readToken);
+                        if (hot.Ready && hot.Unit is not null)
+                            pinnedHeld = state.Index.GetAndPin(key);
+                        if (pinnedHeld is null || !pinnedHeld.FullyHot)
+                        {
+                            if (pinnedHeld is not null) { state.Index.Unpin(pinnedHeld); pinnedHeld = null; }
+                            wholeFallback = true;
+                        }
+                    }
+                    // The read pass 1 held is of this same listing: each object keeps what that read holds of it, whole or carried,
+                    // until its own read below replaces it. One whose read fails so keeps the columns it had (still marked carried
+                    // and Unconfirmed, so the next build reads it again) instead of giving them back and needing room above the floor.
+                    if (pinnedHeld is not null)
+                    {
+                        EnsureNotPartialForRebuild(pinnedHeld, "DetailAsync");
+                        reused = BigQueryEntries.Known(pinnedHeld, definitions, carry: true);
+                    }
                     else
                     {
-                        currentHeld = null;
-                        wholeFallback = true;
+                        reused = [];
                     }
                 }
-                if (currentHeld is not null) EnsureNotPartialForRebuild(currentHeld, "DetailAsync");
-                // The read pass 1 held is of this same listing: each object keeps what that read holds of it, whole or carried,
-                // until its own read below replaces it. One whose read fails so keeps the columns it had (still marked carried
-                // and Unconfirmed, so the next build reads it again) instead of giving them back and needing room above the floor.
-                var reused = currentHeld is not null ? BigQueryEntries.Known(currentHeld, definitions, carry: true) : [];
+                finally
+                {
+                    state.Index.Unpin(pinnedHeld);
+                }
                 var entries = value.Listed.Select(item => reused.TryGetValue(BigQueryEntries.Key(item), out var had) ? item with { Detail = had.Detail } : item).ToArray();
                 reused.Clear();
                 ObjectIndexSkip? failed = null;
@@ -981,25 +999,37 @@ internal sealed partial class ObjectSearchService
                     Report(unchangedDone, Math.Max(unchangedDone, total()), "names", false);
                     return;
                 }
-                // Changed (or forced): load cold parts before calling Known so no rebuild ever runs on a partial unit;
+                // Changed (or forced): pin and load cold parts before calling Known so no rebuild ever runs on a partial unit;
                 // if parts cannot all be made hot (room/gone), fall back to a whole read without calling Known.
                 var effectiveDroppedAt = earlier is not null ? Store.GetEffectiveDroppedAt(sinkScope, IndexUnitKind.Dataset, earlier) : 0;
-                var canCarry = earlier is not null && !earlier.ChildrenLeftOut && !earlier.HydratedOnly && (!force || earlier.FullyHot);
-                if (canCarry && !earlier!.FullyHot)
-                {
-                    var hot = await EnsureAllPartsHotForRebuildAsync(args.ConnectionId, state, key, needListing: false, readToken);
-                    if (hot.Ready && hot.Unit is not null) earlier = hot.Unit;
-                    else canCarry = false;
-                }
                 Dictionary<(string Kind, string Name), (long Created, long? Modified, BigQueryDetail Detail)> carried;
-                if (canCarry)
+                var pinnedEarlier = state.Index.GetAndPin(key);
+                try
                 {
-                    EnsureNotPartialForRebuild(earlier, "ReadPass1Async");
-                    carried = BigQueryEntries.Known(earlier, definitions, carry: true);
+                    var canCarry = pinnedEarlier is not null && !pinnedEarlier.ChildrenLeftOut && !pinnedEarlier.HydratedOnly && (!force || pinnedEarlier.FullyHot);
+                    if (canCarry && !pinnedEarlier!.FullyHot)
+                    {
+                        state.Index.Unpin(pinnedEarlier);
+                        pinnedEarlier = null;
+                        var hot = await EnsureAllPartsHotForRebuildAsync(args.ConnectionId, state, key, needListing: false, readToken);
+                        if (hot.Ready && hot.Unit is not null)
+                            pinnedEarlier = state.Index.GetAndPin(key);
+                        if (pinnedEarlier is null || !pinnedEarlier.FullyHot || pinnedEarlier.ChildrenLeftOut || pinnedEarlier.HydratedOnly)
+                            canCarry = false;
+                    }
+                    if (canCarry && pinnedEarlier is not null)
+                    {
+                        EnsureNotPartialForRebuild(pinnedEarlier, "ReadPass1Async");
+                        carried = BigQueryEntries.Known(pinnedEarlier, definitions, carry: true);
+                    }
+                    else
+                    {
+                        carried = [];
+                    }
                 }
-                else
+                finally
                 {
-                    carried = [];
+                    state.Index.Unpin(pinnedEarlier);
                 }
                 // What pass 2 reads: every object with details that this build may not reuse: one the earlier read did not read
                 // whole, one created again or changed since, one marked Unconfirmed/PutBack, any when droppedAt > 0, and all when forced.
@@ -1482,6 +1512,11 @@ internal sealed partial class ObjectSearchService
                                 state.Stale.Remove(gone);
                                 stale.Remove(gone);
                             }
+                            foreach (var gone in state.Relist.Keys.Where(key => removedStarred.Contains(key.Project)).ToList())
+                            {
+                                state.Relist.Remove(gone);
+                                relist.Remove(gone);
+                            }
                             foreach (var gone in removedStarred) state.StaleProjects.Remove(gone);
                         }
                     }
@@ -1528,6 +1563,11 @@ internal sealed partial class ObjectSearchService
                         {
                             state.Stale.Remove(gone);
                             stale.Remove(gone);
+                        }
+                        foreach (var gone in state.Relist.Keys.Where(key => key.Project == project).ToList())
+                        {
+                            state.Relist.Remove(gone);
+                            relist.Remove(gone);
                         }
                         state.StaleProjects.Remove(project);
                         state.PartialProjects.Remove(project);
@@ -2110,8 +2150,8 @@ internal sealed partial class ObjectSearchService
         CancellationToken token, BigQuerySaved saved, IReadOnlyList<int>? details, DatabaseIndex? old, IndexBuildLease? lease = null, bool willPass2 = false)
     {
         // Pre-read merge of held copy & pending details + ChangeStamp capture for race guard (docs/index-tiering-plan.md, Hold).
-        entries = MergePendingIntoHoldEntries(state, project, dataset, entries, old, out var mergeStamp);
-        var holdsDetails = old is { Detailed: true };
+        entries = MergePendingIntoHoldEntries(state, project, dataset, entries, definitions, old, saved.BuiltBy, out var mergeStamp, out var mergedRef);
+        var holdsDetails = old is { Detailed: true, FullyHot: true };
         var namesFloor = BigQueryNamesFloor;
         var detailsFloor = BigQueryDetailsFloor(discovered, holdsDetails);
         var newDetailsFloor = BigQueryDetailsFloor(discovered, holds: false);
@@ -2121,7 +2161,8 @@ internal sealed partial class ObjectSearchService
         var failedNeed = reader.NeededBytes;
         var childrenLeftOut = false;
         var detailsLeftOut = 0;
-        if (built is null && old is { Detailed: true })
+        long putBackWeight = 0;
+        if (built is null && old is { Detailed: true, FullyHot: true })
         {
             // In pass 1 what does not fit is the names of what is new: the dataset stays as it was until there is room, rather
             // than lose its columns to list a new object.
@@ -2205,7 +2246,15 @@ internal sealed partial class ObjectSearchService
                 return DetailsLeftOut(project, dataset, -1);
             }
             // Only what pass 2 read counts: an object it did not read went back to an equal copy of what was held.
-            detailsLeftOut = details.Count(at => !ReferenceEquals(attempt[at].Detail, entries[at].Detail));
+            foreach (var at in details)
+            {
+                if (!ReferenceEquals(attempt[at].Detail, entries[at].Detail))
+                {
+                    detailsLeftOut++;
+                    if (entries[at].Detail is { } droppedFresh)
+                        putBackWeight += BigQueryReader.Weight(droppedFresh);
+                }
+            }
         }
         if (built is null)
         {
@@ -2219,12 +2268,13 @@ internal sealed partial class ObjectSearchService
         if (built is not null)
         {
             if (childrenLeftOut || detailsLeftOut != 0)
-                built.NeededBytes = Math.Max(built.NeededBytes, failedNeed);
+                built.NeededBytes = Math.Max(built.NeededBytes, Math.Max(failedNeed, putBackWeight));
             var totalQueueBytes = lease is not null ? Math.Max(built.Bytes, lease.ChargedBytes + built.Credited) : built.Bytes;
             built.QueueBytes = totalQueueBytes;
             var superseded = token.IsCancellationRequested;
             long replacedPendingBytes = 0;
             List<(IndexStoreScope Scope, List<DatabaseIndex> Reads, long Bytes)>? pendingFlushes = null;
+            List<(string Kind, string Name, BigQueryDetail Detail, bool IsHydrate, string? HydrateConnectionId)>? movedToRequeue = null;
             var putAsPendingPass2 = false;
             if (!superseded)
             {
@@ -2232,6 +2282,7 @@ internal sealed partial class ObjectSearchService
                 {
                     if (!state.Closed && ReferenceEquals(state.Build, owner))
                     {
+                        var liveHeld = state.Index.Get(built.Key);
                         built.SaveWhenHeld = !(state.Stale.TryGetValue((project, dataset), out var mark) && mark != saved.Seen);
                         built.ForceSave = saved.ForceSave;
                         built.StaleSeen = saved.StoreSeen;
@@ -2244,6 +2295,9 @@ internal sealed partial class ObjectSearchService
                         built.ClearsDroppedAt = !saved.Cut && (details is not null || (!willPass2 && !childrenLeftOut && entries.All(e => !BigQueryEntries.HasDetails(e))));
                         Store.SetCopyBuiltBy(built, built.BuiltByNumber);
                         Store.RaiseCopyApplied(built, built.AppliedNumber);
+                        // Collect any details merged into liveHeld/old while Hold built outside state.Gate BEFORE Put(built)
+                        // so built.AppliedNumber reflects them before IndexStore.Save queues built!
+                        movedToRequeue = CollectMovedDetailsBeforeHoldPutLocked(liveHeld, old, mergedRef, mergeStamp, built);
                         built.RefreshStub();
                         built.FreshWholeRead = details is not null && !childrenLeftOut && detailsLeftOut == 0 && saved.Failed == 0 && !saved.Cut && built.LeftOut == 0 && built.Stub.AllWhole;
                         // D14 & D4: Keep pass-1 datasets in pendingPass2 when pass 2 is scheduled in the same build and the store saves,
@@ -2290,8 +2344,8 @@ internal sealed partial class ObjectSearchService
             if (pendingFlushes is not null) DispatchPendingPass2Flushes(pendingFlushes);
             if (!putAsPendingPass2)
                 RemovePendingPass2(state, built.Key, savedByPass2: details is not null && built.SaveWhenHeld && Store.Saves);
-            if (old is not null && old.ChangeStamp != mergeStamp)
-                RequeueMovedDetailsAfterHold(state, project, dataset, old, built);
+            if (movedToRequeue is { Count: > 0 })
+                RequeueMovedDetailsAfterHold(state, project, dataset, built, movedToRequeue);
             return childrenLeftOut
                 ? new(dataset, ChildrenLeftOut, "The dataset's columns were left out: " + BigQueryPart + ", and the rest does not hold them.", Project: project)
                 : detailsLeftOut != 0 ? DetailsLeftOut(project, dataset, detailsLeftOut)
@@ -2580,16 +2634,20 @@ internal sealed partial class ObjectSearchService
             || (probe is null && tracked && Store.Saves && scopeProbe is not null && Store.Find(scopeProbe, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background) is not null);
         if (inIndex)
         {
-            if (probe is not null && !probe.StubOnly && !probe.ChildrenLeftOut && probe.Facts is not null && freshEntry.Detail is { } fDetail
+            if (probe is not null && !probe.StubOnly && !probe.ChildrenLeftOut && freshEntry.Detail is { } fDetail
                 && Store.GetEffectiveDroppedAt(scopeProbe, IndexUnitKind.Dataset, probe) == 0)
             {
-                var foundAt = FindTopLevelEntry(probe.Table, freshEntry.Name, isFreshRoutine);
-                if (foundAt >= 0 && probe.Facts.Of(foundAt) is { } fact)
+                using var lease = probe.Lease(IndexLedgerTier.Names);
+                if ((lease.Hot & IndexLedgerTier.Names) != 0 && lease.Facts is { } facts)
                 {
-                    var digest = BigQueryEntries.DetailsDigest(fDetail, definitionsProbe, Limits.DefinitionChars);
-                    if (BigQueryEntries.DigestUnchanged(probe, fact, digest, definitionsProbe)
-                        && (freshEntry.Created == 0 || fact.Created == 0 || freshEntry.Created == fact.Created))
-                        return new(project, dataset, freshEntry.Name, "cached");
+                    var foundAt = FindTopLevelEntry(lease.Table, freshEntry.Name, isFreshRoutine);
+                    if (foundAt >= 0 && facts.Of(foundAt) is { } fact)
+                    {
+                        var digest = BigQueryEntries.DetailsDigest(fDetail, definitionsProbe, Limits.DefinitionChars);
+                        if (BigQueryEntries.DigestUnchanged(probe, fact, digest, definitionsProbe)
+                            && (freshEntry.Created == 0 || fact.Created == 0 || freshEntry.Created == fact.Created))
+                            return new(project, dataset, freshEntry.Name, "cached");
+                    }
                 }
             }
             EnqueuePendingDetail(state, project, dataset, freshEntry, isHydrate: true, hydrateConnectionId: state.Connection);

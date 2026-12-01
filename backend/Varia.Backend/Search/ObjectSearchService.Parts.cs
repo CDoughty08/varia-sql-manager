@@ -71,7 +71,7 @@ internal sealed partial class ObjectSearchService
     {
         if (unit is null) return;
         if (!unit.FullyHot || unit.StubOnly)
-            throw new InvalidOperationException($"No rebuild from a partial unit ({caller}): unit {unit.Key} has HotTiers={unit.HotTiers}, StubOnly={unit.StubOnly}.");
+            throw new InvalidOperationException($"No rebuild from a partial unit ({caller}): HotTiers={unit.HotTiers}, StubOnly={unit.StubOnly}.");
     }
 
     /// <summary>Returns the maximum per-object <c>DetailFetch</c> across <paramref name="facts"/>, or 0 if none.</summary>
@@ -114,26 +114,41 @@ internal sealed partial class ObjectSearchService
             return new(false, current, false, 0);
         }
 
-        var want = IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions
-            | (needListing ? IndexLedgerTier.Listing : IndexLedgerTier.None);
+        var wantData = IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions;
         var kind = current.Dataset is not null ? IndexUnitKind.Dataset : IndexUnitKind.Database;
         var saved = Store.Find(sink.Scope, kind, current.Database, current.Dataset, IndexDbPool.Background);
+        var wantAll = wantData | (needListing ? IndexLedgerTier.Listing : IndexLedgerTier.None);
         var estimate = saved is not null
-            ? EstimateLoadBytes(saved, current.Stub, want, adoptingNewer: current.Generation >= 0 && saved.Generation != current.Generation)
+            ? EstimateLoadBytes(saved, current.Stub, wantAll, adoptingNewer: current.Generation >= 0 && saved.Generation != current.Generation)
             : Math.Max(current.Stub.LastBytes, current.NeededBytes);
 
-        var outcome = await LoadPartAsync(connectionId, unitKey, want,
-            IndexDbPool.Background, IndexAdmissionPriority.Background,
-            reserveTimeout: TimeSpan.FromSeconds(5), token: token, allowDeletedReload: false).ConfigureAwait(false);
-
+        var roomDenied = false;
+        var outcome = PartLoadOutcome.Attached;
+        if (!current.FullyHot)
+        {
+            outcome = await LoadPartAsync(connectionId, unitKey, wantData,
+                IndexDbPool.Background, IndexAdmissionPriority.Background,
+                reserveTimeout: TimeSpan.FromSeconds(5), token: token, allowDeletedReload: false,
+                onRoomDenied: () => roomDenied = true).ConfigureAwait(false);
+        }
         current = state.Index.Get(unitKey);
+        if (outcome is PartLoadOutcome.Attached or PartLoadOutcome.Adopted && current is not null && current.FullyHot
+            && needListing && current.Extra.IsEmpty)
+        {
+            outcome = await LoadPartAsync(connectionId, unitKey, IndexLedgerTier.Listing,
+                IndexDbPool.Background, IndexAdmissionPriority.Background,
+                reserveTimeout: TimeSpan.FromSeconds(5), token: token, allowDeletedReload: false,
+                onRoomDenied: () => roomDenied = true).ConfigureAwait(false);
+            current = state.Index.Get(unitKey);
+        }
+
         if (outcome is PartLoadOutcome.Attached or PartLoadOutcome.Adopted
             && current is not null && current.FullyHot && (!needListing || !current.Extra.IsEmpty))
         {
             return new(true, current, false, 0);
         }
 
-        var forRoom = outcome == PartLoadOutcome.Partial && current is not null && current.DiskCopy != IndexDiskCopy.Gone && Store.Saves;
+        var forRoom = roomDenied && outcome == PartLoadOutcome.Partial && current is not null && current.DiskCopy != IndexDiskCopy.Gone && Store.Saves;
         if (forRoom)
         {
             Interlocked.Increment(ref rebuildWholeFallbacks);
@@ -246,7 +261,7 @@ internal sealed partial class ObjectSearchService
     /// </summary>
     internal async Task<PartLoadOutcome> LoadPartAsync(string connectionId, string unitKey, IndexLedgerTier tiers,
         IndexDbPool readerPool = IndexDbPool.Interactive, IndexAdmissionPriority priority = IndexAdmissionPriority.Interactive,
-        TimeSpan? reserveTimeout = null, CancellationToken token = default, bool allowDeletedReload = true)
+        TimeSpan? reserveTimeout = null, CancellationToken token = default, bool allowDeletedReload = true, Action? onRoomDenied = null)
     {
         if (tiers == IndexLedgerTier.None || !states.TryGetValue(connectionId, out var state)) return PartLoadOutcome.NotFound;
 
@@ -283,6 +298,12 @@ internal sealed partial class ObjectSearchService
 
         // Listing is loaded directly when requested alone; Names/Children/Definitions go through the charged unit load path.
         var storeGivenUp = StoreGivenUpForChecks?.Invoke() ?? Store.Db.Terminal;
+        // Check for BigQuery DDL mark BEFORE DiskCopy == Gone when saving is active so a unit whose OnUnitMarked already flipped DiskCopy = Gone still returns Marked.
+        if (!storeGivenUp && Store.Saves && kind == IndexUnitKind.Dataset && sink is not null && Store.MarkedSince(sink.Scope, unit))
+        {
+            HandleMarkedUnit(state, unit);
+            return PartLoadOutcome.Marked;
+        }
         if (diskCopy == IndexDiskCopy.Gone || storeGivenUp)
             return allowDeletedReload
                 ? await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, sink?.Scope, storeGivenUp, token).ConfigureAwait(false)
@@ -292,12 +313,6 @@ internal sealed partial class ObjectSearchService
             return PartLoadOutcome.Partial;
 
         var scope = sink.Scope;
-        // Check for BigQuery DDL mark before touching disk.
-        if (kind == IndexUnitKind.Dataset && Store.MarkedSince(scope, unit))
-        {
-            HandleMarkedUnit(state, unit);
-            return PartLoadOutcome.Marked;
-        }
 
         var epochBefore = Store.CurrentEpoch;
         if (epochBefore <= 0)
@@ -329,7 +344,7 @@ internal sealed partial class ObjectSearchService
         // SqlListing (entry indices for the newer ObjectTable) onto an older generation's DatabaseIndex.
         var adoptingNewer = expectedGen >= 0 && saved.Generation != expectedGen;
         if (tiers == IndexLedgerTier.Listing && !adoptingNewer)
-            return await LoadListingPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, saved, epochBefore, readerPool, priority, reserveTimeout, token).ConfigureAwait(false);
+            return await LoadListingPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, saved, epochBefore, readerPool, priority, reserveTimeout, token, onRoomDenied).ConfigureAwait(false);
 
         for (var attempt = 0; attempt < 2; attempt++)
         {
@@ -352,6 +367,7 @@ internal sealed partial class ObjectSearchService
                     // Plan: "If the swap does not fit, it drops to its stub and is adopted when room frees."
                     state.Index.Evict(unit, IndexLedgerTier.Names);
                 }
+                onRoomDenied?.Invoke();
                 return PartLoadOutcome.Partial;
             }
 
@@ -379,6 +395,7 @@ internal sealed partial class ObjectSearchService
                 if (loaded.Problem == IndexFileProblem.Budget)
                 {
                     if (adoptingNewer) state.Index.Evict(unit, IndexLedgerTier.Names);
+                    onRoomDenied?.Invoke();
                     return PartLoadOutcome.Partial;
                 }
                 if (loaded.Problem == IndexFileProblem.Corrupt)
@@ -414,6 +431,7 @@ internal sealed partial class ObjectSearchService
                 {
                     state.Index.Abandon(read);
                     state.Index.Evict(unit, IndexLedgerTier.Names);
+                    onRoomDenied?.Invoke();
                     return PartLoadOutcome.Partial;
                 }
                 return CompleteAdoption(connectionId, state, unit, stamp, saved, read, loaded.Extra, tiers);
@@ -557,14 +575,14 @@ internal sealed partial class ObjectSearchService
 
     private async Task<PartLoadOutcome> LoadListingPartAsync(string connectionId, State state, DatabaseIndex unit, IndexUnitKind kind,
         IndexStoreScope scope, bool storeGivenUp, long stamp, SavedUnit saved, long epochBefore,
-        IndexDbPool readerPool, IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token)
+        IndexDbPool readerPool, IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token, Action? onRoomDenied = null)
     {
         var estimate = Math.Max(0, saved.Summary.RawBytes[(int)IndexSection.Listing]);
         var keepFree = priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack;
         using var reservation = estimate > 0
             ? await admission.ReserveAsync(estimate, keepFree, priority, reserveTimeout ?? TimeSpan.FromSeconds(5), token).ConfigureAwait(false)
             : IndexReservation.Empty;
-        if (reservation is null) return PartLoadOutcome.Partial;
+        if (reservation is null) { onRoomDenied?.Invoke(); return PartLoadOutcome.Partial; }
 
         var loaded = Store.LoadListing(saved, token, readerPool);
         if (Store.CurrentEpoch != epochBefore) return PartLoadOutcome.Partial;
@@ -642,6 +660,8 @@ internal sealed partial class ObjectSearchService
             bytes += Math.Max(stub.ChildEntries * IndexMemory.RecordBytes, 4096);
         if ((tiers & IndexLedgerTier.Definitions) != 0)
             bytes += Math.Max(saved.FileBytes / 2, 4096);
+        if ((tiers & IndexLedgerTier.Listing) != 0)
+            bytes += Math.Max(saved.Summary.RawBytes[(int)IndexSection.Listing], 4096);
         return Math.Max(bytes, 4096);
     }
 
@@ -915,8 +935,7 @@ internal sealed partial class ObjectSearchService
                             }
                             else
                             {
-                                built.SaveWhenHeld = !(state.Stale.TryGetValue((project, dataset), out var mark) && mark != seenMark)
-                                    && !state.StaleProjects.ContainsKey(project);
+                                built.SaveWhenHeld = !(state.Stale.TryGetValue((project, dataset), out var mark) && mark != seenMark);
                             }
                             if (lease.ReadAlone) built.ReadAloneRelease = lease.HandOffReadAlone();
                             state.Index.Put(built);
@@ -1041,12 +1060,8 @@ internal sealed partial class ObjectSearchService
         {
             foreach (var req in args.Requests)
             {
-                if (req.Mode == "jump")
-                {
-                    if (req.Details == true && !string.IsNullOrEmpty(billing) && !string.IsNullOrEmpty(req.Dataset))
-                        ResolveBigQueryTarget(held, billing, req.Dataset, IndexLedgerTier.Names | IndexLedgerTier.Children, Want);
-                    continue;
-                }
+                // A jump with details never loads or waits (docs/index-tiering-plan.md): answers descriptions from hot Children only.
+                if (req.Mode == "jump") continue;
                 if (req.Path.Count >= 3)
                     ResolveBigQueryTarget(held, req.Path[0], req.Path[1], IndexLedgerTier.Names | IndexLedgerTier.Children, Want);
                 else if (req.Path.Count == 2)
@@ -1057,7 +1072,7 @@ internal sealed partial class ObjectSearchService
         {
             foreach (var req in args.Requests)
             {
-                if (req.Path.Count == 0) continue;
+                if (req.Mode == "jump" || req.Path.Count == 0) continue;
                 var want = req.Path.Count >= 3 ? IndexLedgerTier.Names | IndexLedgerTier.Children : IndexLedgerTier.Names;
                 DatabaseIndex? match = null;
                 var ci = 0;
@@ -1066,8 +1081,12 @@ internal sealed partial class ObjectSearchService
                     if (string.Equals(u.Database, req.Path[0], StringComparison.Ordinal)) { match = u; ci = 1; break; }
                     if (string.Equals(u.Database, req.Path[0], StringComparison.OrdinalIgnoreCase)) { match = u; ci++; }
                 }
-                if (ci == 1 && match is not null && (match.HotTiers & want) != want)
-                    Want(match.Key, want);
+                if (ci == 1 && match is not null)
+                {
+                    var effectiveWant = match.ChildrenLeftOut ? want & ~IndexLedgerTier.Children : want;
+                    if (effectiveWant != IndexLedgerTier.None && (match.HotTiers & effectiveWant) != effectiveWant)
+                        Want(match.Key, effectiveWant);
+                }
             }
         }
 
@@ -1096,7 +1115,11 @@ internal sealed partial class ObjectSearchService
                 ci++;
             }
         }
-        if (ci == 1 && match is not null && !match.ChildrenLeftOut && (match.HotTiers & want) != want)
-            add(match.Key, want);
+        if (ci == 1 && match is not null)
+        {
+            var effectiveWant = match.ChildrenLeftOut ? want & ~IndexLedgerTier.Children : want;
+            if (effectiveWant != IndexLedgerTier.None && (match.HotTiers & effectiveWant) != effectiveWant)
+                add(match.Key, effectiveWant);
+        }
     }
 }

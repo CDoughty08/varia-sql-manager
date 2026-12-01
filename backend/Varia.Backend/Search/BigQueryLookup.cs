@@ -769,7 +769,7 @@ internal sealed class BigQueryLookup
             if (match.Created != 0 && heldCreated != 0 && match.Created != heldCreated)
                 return match.Created > heldCreated ? match : null;
             if (cut) return match;
-            var heldDetailed = heldFacts?.Detailed == true && !(heldObj.Kind is not ("bqRoutine" or "bqModel") && heldObj.Table.ChildrenCold);
+            var heldDetailed = heldFacts?.Detailed == true;
             var heldFetch = heldFacts?.DetailFetch ?? 0;
             var heldUnconf = heldFacts?.Unconfirmed == true;
             return ObjectSearchService.OverlayBeatsHeld(match.Detail.DetailFetch, match.Detail.Unconfirmed, heldFetch, heldDetailed, heldUnconf)
