@@ -361,7 +361,8 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
     public int FailedAt { get; private set; } = -1;
     /// <summary>Room (bytes) this read needed if cut or TOO_LARGE; 0 when read whole.</summary>
     public long NeededBytes => neededBytes;
-    private long nameCredit = credit?.NameBytes ?? 0, detailCredit = (credit?.Bytes ?? 0) - (credit?.NameBytes ?? 0);
+    // Clamp nameCredit to credit.Bytes so an evicted/stub-only predecessor (whose Bytes < init NameBytes) never over-credits or produces negative detailCredit.
+    private long nameCredit = Math.Min(credit?.NameBytes ?? 0, credit?.Bytes ?? 0), detailCredit = Math.Max(0, (credit?.Bytes ?? 0) - (credit?.NameBytes ?? 0));
     private int modules, cut, leftOut;
     private readonly ObjectTable.Builder objects = new();
     private readonly Dictionary<int, BigQueryObjectFacts> facts = [];

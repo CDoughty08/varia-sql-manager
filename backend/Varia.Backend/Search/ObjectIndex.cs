@@ -372,24 +372,39 @@ internal sealed class DatabaseIndex
     public long ChangeStamp => Interlocked.Read(ref changeStamp);
     internal long BumpChangeStamp() => Interlocked.Increment(ref changeStamp);
     /// <summary>Details merged in-memory into this copy since it was created, keyed by (Kind, Name), for <c>Hold</c>'s race check.</summary>
-    private Dictionary<(string Kind, string Name), (BigQueryDetail Detail, bool IsHydrate, string? HydrateConnectionId)>? movedDetails;
-    internal void RecordMovedDetail(string kind, string name, BigQueryDetail detail, bool isHydrate = false, string? hydrateConnectionId = null)
+    private Dictionary<(string Kind, string Name), (BigQueryDetail Detail, bool IsHydrate, HashSet<string>? HydrateConnectionIds)>? movedDetails;
+    internal void RecordMovedDetail(string kind, string name, BigQueryDetail detail, bool isHydrate = false, IReadOnlyCollection<string>? hydrateConnectionIds = null)
     {
         lock (gate)
         {
             movedDetails ??= new();
-            if (!movedDetails.TryGetValue((kind, name), out var prev) || detail.DetailFetch >= prev.Detail.DetailFetch)
-                movedDetails[(kind, name)] = (detail, isHydrate || prev.IsHydrate, hydrateConnectionId ?? prev.HydrateConnectionId);
+            if (movedDetails.TryGetValue((kind, name), out var prev))
+            {
+                var ids = prev.HydrateConnectionIds;
+                if (hydrateConnectionIds is { Count: > 0 })
+                {
+                    ids ??= new(StringComparer.Ordinal);
+                    foreach (var cid in hydrateConnectionIds) ids.Add(cid);
+                }
+                var bestDetail = detail.DetailFetch >= prev.Detail.DetailFetch ? detail : prev.Detail;
+                movedDetails[(kind, name)] = (bestDetail, isHydrate || prev.IsHydrate, ids);
+            }
+            else
+            {
+                HashSet<string>? ids = hydrateConnectionIds is { Count: > 0 } ? new(hydrateConnectionIds, StringComparer.Ordinal) : null;
+                movedDetails[(kind, name)] = (detail, isHydrate, ids);
+            }
             Interlocked.Increment(ref changeStamp);
         }
     }
-    internal List<(string Kind, string Name, BigQueryDetail Detail, bool IsHydrate, string? HydrateConnectionId)> SnapshotMovedDetails()
+    internal List<(string Kind, string Name, BigQueryDetail Detail, bool IsHydrate, string[]? HydrateConnectionIds)> SnapshotMovedDetails()
     {
         lock (gate)
         {
             if (movedDetails is null || movedDetails.Count == 0) return [];
-            var list = new List<(string, string, BigQueryDetail, bool, string?)>(movedDetails.Count);
-            foreach (var (k, v) in movedDetails) list.Add((k.Kind, k.Name, v.Detail, v.IsHydrate, v.HydrateConnectionId));
+            var list = new List<(string, string, BigQueryDetail, bool, string[]?)>(movedDetails.Count);
+            foreach (var (k, v) in movedDetails)
+                list.Add((k.Kind, k.Name, v.Detail, v.IsHydrate, v.HydrateConnectionIds is { Count: > 0 } ids ? [.. ids] : null));
             return list;
         }
     }

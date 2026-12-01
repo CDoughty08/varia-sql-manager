@@ -94,6 +94,11 @@ internal sealed partial class ObjectSearchService
     /// single-unit reader (the caller falls back to a whole read instead). Returns <c>Ready = true</c> only when the returned copy
     /// is <see cref="DatabaseIndex.FullyHot"/> (and has <c>Extra</c> when <paramref name="needListing"/> is true).
     /// </summary>
+    internal Task<RebuildHotResult> EnsureAllPartsHotForRebuildForChecksAsync(string connectionId, string unitKey, bool needListing, CancellationToken token = default) =>
+        states.TryGetValue(connectionId, out var state)
+            ? EnsureAllPartsHotForRebuildAsync(connectionId, state, unitKey, needListing, token)
+            : Task.FromResult(new RebuildHotResult(false, null, false, 0));
+
     private async Task<RebuildHotResult> EnsureAllPartsHotForRebuildAsync(string connectionId, State state, string unitKey,
         bool needListing, CancellationToken token)
     {
@@ -124,7 +129,15 @@ internal sealed partial class ObjectSearchService
 
         var roomDenied = false;
         var outcome = PartLoadOutcome.Attached;
-        if (!current.FullyHot)
+        var adoptingFromStart = saved is not null && current.Generation >= 0 && saved.Generation != current.Generation;
+        if (adoptingFromStart)
+        {
+            outcome = await LoadPartAsync(connectionId, unitKey, wantAll,
+                IndexDbPool.Background, IndexAdmissionPriority.Background,
+                reserveTimeout: TimeSpan.FromSeconds(5), token: token, allowDeletedReload: false,
+                onRoomDenied: () => roomDenied = true).ConfigureAwait(false);
+        }
+        else if (!current.FullyHot)
         {
             outcome = await LoadPartAsync(connectionId, unitKey, wantData,
                 IndexDbPool.Background, IndexAdmissionPriority.Background,
@@ -140,6 +153,14 @@ internal sealed partial class ObjectSearchService
                 reserveTimeout: TimeSpan.FromSeconds(5), token: token, allowDeletedReload: false,
                 onRoomDenied: () => roomDenied = true).ConfigureAwait(false);
             current = state.Index.Get(unitKey);
+            if (outcome == PartLoadOutcome.Adopted && current is not null && !current.FullyHot)
+            {
+                outcome = await LoadPartAsync(connectionId, unitKey, wantData,
+                    IndexDbPool.Background, IndexAdmissionPriority.Background,
+                    reserveTimeout: TimeSpan.FromSeconds(5), token: token, allowDeletedReload: false,
+                    onRoomDenied: () => roomDenied = true).ConfigureAwait(false);
+                current = state.Index.Get(unitKey);
+            }
         }
 
         if (outcome is PartLoadOutcome.Attached or PartLoadOutcome.Adopted
@@ -344,7 +365,7 @@ internal sealed partial class ObjectSearchService
         // SqlListing (entry indices for the newer ObjectTable) onto an older generation's DatabaseIndex.
         var adoptingNewer = expectedGen >= 0 && saved.Generation != expectedGen;
         if (tiers == IndexLedgerTier.Listing && !adoptingNewer)
-            return await LoadListingPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, saved, epochBefore, readerPool, priority, reserveTimeout, token, onRoomDenied).ConfigureAwait(false);
+            return await LoadListingPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, saved, epochBefore, readerPool, priority, reserveTimeout, token, allowDeletedReload, onRoomDenied).ConfigureAwait(false);
 
         for (var attempt = 0; attempt < 2; attempt++)
         {
@@ -415,7 +436,7 @@ internal sealed partial class ObjectSearchService
                 if (Store.CurrentEpoch != epochBefore || !Store.Saves) return PartLoadOutcome.Partial;
                 var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);
                 if (retry is not null && retry.Generation != saved.Generation)
-                    return await AdoptNewerGenerationAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, retry, tiers, epochBefore, readerPool, priority, reserveTimeout, token, allowDeletedReload).ConfigureAwait(false);
+                    return await AdoptNewerGenerationAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, retry, tiers, epochBefore, readerPool, priority, reserveTimeout, token, allowDeletedReload, onRoomDenied).ConfigureAwait(false);
                 unit.MarkDiskGone(IndexLeftOutCause.DiskSpace);
                 return allowDeletedReload
                     ? await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false)
@@ -465,7 +486,7 @@ internal sealed partial class ObjectSearchService
 
     private async Task<PartLoadOutcome> AdoptNewerGenerationAsync(string connectionId, State state, DatabaseIndex unit, IndexUnitKind kind,
         IndexStoreScope scope, bool storeGivenUp, long stamp, SavedUnit newer, IndexLedgerTier tiers, long epochBefore,
-        IndexDbPool readerPool, IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token, bool allowDeletedReload = true)
+        IndexDbPool readerPool, IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token, bool allowDeletedReload = true, Action? onRoomDenied = null)
     {
         var needChildren = newer.Summary.Children;
         var estimate = EstimateLoadBytes(newer, unit.Stub, tiers | IndexLedgerTier.Names | (needChildren ? IndexLedgerTier.Children : IndexLedgerTier.None), adoptingNewer: true);
@@ -476,6 +497,7 @@ internal sealed partial class ObjectSearchService
         if (reservation is null)
         {
             state.Index.Evict(unit, IndexLedgerTier.Names);
+            onRoomDenied?.Invoke();
             return PartLoadOutcome.Partial;
         }
 
@@ -497,7 +519,11 @@ internal sealed partial class ObjectSearchService
         }
         if (loaded.Value is not { } read)
         {
-            if (loaded.Problem == IndexFileProblem.Budget) state.Index.Evict(unit, IndexLedgerTier.Names);
+            if (loaded.Problem == IndexFileProblem.Budget)
+            {
+                state.Index.Evict(unit, IndexLedgerTier.Names);
+                onRoomDenied?.Invoke();
+            }
             else if (loaded.Problem == IndexFileProblem.Corrupt)
             {
                 unit.MarkDiskGone(IndexLeftOutCause.Damage);
@@ -513,6 +539,7 @@ internal sealed partial class ObjectSearchService
         {
             state.Index.Abandon(read);
             state.Index.Evict(unit, IndexLedgerTier.Names);
+            onRoomDenied?.Invoke();
             return PartLoadOutcome.Partial;
         }
         return CompleteAdoption(connectionId, state, unit, stamp, newer, read, loaded.Extra, tiers);
@@ -575,7 +602,7 @@ internal sealed partial class ObjectSearchService
 
     private async Task<PartLoadOutcome> LoadListingPartAsync(string connectionId, State state, DatabaseIndex unit, IndexUnitKind kind,
         IndexStoreScope scope, bool storeGivenUp, long stamp, SavedUnit saved, long epochBefore,
-        IndexDbPool readerPool, IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token, Action? onRoomDenied = null)
+        IndexDbPool readerPool, IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token, bool allowDeletedReload = true, Action? onRoomDenied = null)
     {
         var estimate = Math.Max(0, saved.Summary.RawBytes[(int)IndexSection.Listing]);
         var keepFree = priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack;
@@ -600,7 +627,7 @@ internal sealed partial class ObjectSearchService
             var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);
             if (retry is not null && retry.Generation != saved.Generation)
                 return await AdoptNewerGenerationAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, retry, IndexLedgerTier.Listing,
-                    epochBefore, readerPool, priority, reserveTimeout, token).ConfigureAwait(false);
+                    epochBefore, readerPool, priority, reserveTimeout, token, allowDeletedReload, onRoomDenied).ConfigureAwait(false);
             return PartLoadOutcome.Partial;
         }
         if (loaded.Value is not { Length: > 0 } bytes) return PartLoadOutcome.Partial;
@@ -609,6 +636,7 @@ internal sealed partial class ObjectSearchService
         if (delta > 0 && !budget.TryTake(delta, keepFree))
         {
             if (fromRes > 0) reservation.Return(fromRes);
+            onRoomDenied?.Invoke();
             return PartLoadOutcome.Partial;
         }
 
@@ -638,6 +666,7 @@ internal sealed partial class ObjectSearchService
             {
                 state.StaleMarks++;
                 state.Stale[(unit.Database, dataset)] = state.StaleMarks;
+                state.Relist.Remove((unit.Database, dataset));
                 state.Due.Remove(unit.Key);
             }
     }
@@ -1033,10 +1062,10 @@ internal sealed partial class ObjectSearchService
 
     /// <summary>
     /// Loads cold Names/Children tiers needed by a <c>language.lookup</c> request before <see cref="EditorLookup.Answer"/> runs
-    /// (docs/index-tiering-plan.md, Work that needs a cold part -> Requests with details): BigQuery 2-part requests with
-    /// <c>details: true</c>, BigQuery 3-part requests, BigQuery jump with <c>details: true</c> and a default dataset, and SQL
-    /// Server 3-part requests load Children (plus Names if stub-only); 2-part BigQuery / 1-2-part SQL Server load cold Names.
-    /// Zero overhead when target units are already hot.
+    /// (docs/index-tiering-plan.md, Work that needs a cold part -> Requests with details): skips <c>mode == "jump"</c>;
+    /// BigQuery 2-part requests with <c>details: true</c>, BigQuery 3-part requests, and SQL Server 3-part requests load
+    /// Children (plus Names if stub-only, stripping Children when <c>ChildrenLeftOut</c>); 2-part BigQuery without details /
+    /// 1-2-part SQL Server load cold Names. Zero overhead when target units are already hot.
     /// </summary>
     internal async Task LoadColdPartsForLookupAsync(string connectionId, LanguageLookupArgs args, bool isBigQuery, string? billing, CancellationToken token)
     {

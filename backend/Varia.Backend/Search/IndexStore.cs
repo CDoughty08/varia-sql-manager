@@ -833,6 +833,7 @@ internal sealed partial class IndexStore : IDisposable
                 (files, bytes) = (0, 0);
             }
             epochDb = db;
+            lastEpochCause = IndexEpochCause.None;
             NormalizeStorelessCoordsLocked();
             epochOpened.TrySetResult();
             db.Damaged = () => _ = Task.Run(() => DamagedFile(db));
@@ -1438,13 +1439,13 @@ internal sealed partial class IndexStore : IDisposable
             older.Outcome?.TrySetResult(ApplySaveOutcome.VersionMoved);
             return older.Tracker;
         }
-        // A normal save must never displace or cancel an ExternalTurn save (would deadlock SaveUnderTurnAsync while the normal
-        // save defers on ExternalTurnHeld): defer the non-turn save until ReleaseUnitTurn re-queues it.
+        // A normal save must never displace, cancel, or race ahead of an ExternalTurn holder (which may still be loading/building
+        // before calling SaveUnderTurnAsync): defer any non-turn save whenever ExternalTurnHeld is true or an ExternalTurn save is queued.
         if (work is SaveWork { ExternalTurn: null, Scope: { } ntScope, Read: { } ntRead } nonTurn)
         {
             var ntKey = CoordKeyOf(ntScope, nonTurn.Kind, ntRead.Database, ntRead.Dataset);
             if ((earlier is SaveWork { ExternalTurn: not null })
-                || (currentName == name && unitCoords.TryGetValue(ntKey, out var ntCoord) && ntCoord.ExternalTurnHeld))
+                || (unitCoords.TryGetValue(ntKey, out var ntCoord) && ntCoord.ExternalTurnHeld))
             {
                 if (!deferredTurnSaves.TryGetValue(ntKey, out var dList))
                     deferredTurnSaves[ntKey] = dList = [];
@@ -1640,12 +1641,12 @@ internal sealed partial class IndexStore : IDisposable
             catch (OperationCanceledException)
             {
                 if (work is SaveWork sw)
-                    sw.Outcome?.TrySetResult(LastEpochCause == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.FencedByClear);
+                    sw.Outcome?.TrySetResult(OutcomeForCanceled(at, sw));
             }
             catch (IndexDbException error) when (error.Failure is IndexDbFailure.Closed or IndexDbFailure.Interrupted)
             {
                 if (work is SaveWork sw)
-                    sw.Outcome?.TrySetResult(LastEpochCause == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.FencedByClear);
+                    sw.Outcome?.TrySetResult(OutcomeForCanceled(at, sw));
             }
             catch (Exception)
             {
@@ -1658,11 +1659,25 @@ internal sealed partial class IndexStore : IDisposable
                 stop.Dispose();
                 if (!deferredSave && work is SaveWork finishedSave)
                 {
-                    finishedSave.Outcome?.TrySetResult(LastEpochCause == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.Skipped);
+                    finishedSave.Outcome?.TrySetResult(OutcomeForCanceled(at, finishedSave));
                     finishedSave.Tracker?.Complete();
                 }
                 else if (work is BatchSaveWork { Tracker: { } batchTracker }) batchTracker.Complete();
             }
+        }
+    }
+
+    private ApplySaveOutcome OutcomeForCanceled(Open? at, SaveWork sw)
+    {
+        lock (gate)
+        {
+            if (disposed || at is null || open?.Epoch != at.Epoch)
+                return lastEpochCause == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.FencedByClear;
+            if (sw is { Read: { } read, Scope: { } scope } && Stale(scope, read))
+                return ApplySaveOutcome.Marked;
+            if (pending.TryGetValue(sw.Name, out var next))
+                return next is MarkWork ? ApplySaveOutcome.Marked : ApplySaveOutcome.VersionMoved;
+            return ApplySaveOutcome.Skipped;
         }
     }
 
@@ -2038,6 +2053,7 @@ internal sealed partial class IndexStore : IDisposable
         var incomingHintWrote = false;
         var incomingListing = 0L;
         var incomingApplied = 0L;
+        var incomingDroppedAt = 0L;
         var incomingStaleSkip = false;
         var clearTarget = 0L;
         long postPages = 0, postFreelist = 0;
@@ -2237,9 +2253,14 @@ internal sealed partial class IndexStore : IDisposable
                                 else
                                 {
                                     incomingListing = Math.Max(inc.Slot.Listing, inc.Number);
-                                    incomingApplied = Math.Max(inc.Slot.Applied, inc.Number);
+                                    incomingApplied = Math.Max(inc.Slot.Applied, Math.Max(inc.Number, inc.Work.Read is { } rr ? CopyApplied(rr) : 0L));
                                     mark = inc.Slot.LastMark;
-                                    droppedAt = inc.Slot.DroppedAt;
+                                    droppedAt = inc.Work.Kind == IndexUnitKind.Dataset && inc.Work.Read is { } dr0
+                                        ? (dr0.ClearsDroppedAt && Math.Max(dr0.BuiltByNumber, CopyBuiltBy(dr0)) > inc.Slot.DroppedAt
+                                            ? (CopyDroppedAt(dr0) >= Math.Max(dr0.BuiltByNumber, CopyBuiltBy(dr0)) ? CopyDroppedAt(dr0) : 0L)
+                                            : Math.Max(inc.Slot.DroppedAt, CopyDroppedAt(dr0)))
+                                        : inc.Slot.DroppedAt;
+                                    incomingDroppedAt = droppedAt;
                                 }
                             }
                             if (!incomingStaleSkip)
@@ -2345,9 +2366,13 @@ internal sealed partial class IndexStore : IDisposable
                     s.SavedByReoffer = false;
                 }
             }
-            if (refusedInTx && incoming is { } inc && !incomingStaleSkip)
+            if (refusedInTx && incoming is { } inc)
             {
-                if (incomingHintWrote)
+                if (incomingStaleSkip)
+                {
+                    inc.Work.Outcome?.TrySetResult(ApplySaveOutcome.Marked);
+                }
+                else if (incomingHintWrote)
                 {
                     if (inc.Slot.Generation is { } old)
                     {
@@ -2364,6 +2389,7 @@ internal sealed partial class IndexStore : IDisposable
                     if (incomingTooLarge) inc.Slot.TooLarge = true;
                     inc.Slot.Listing = incomingListing;
                     inc.Slot.Applied = incomingApplied;
+                    inc.Slot.DroppedAt = incomingDroppedAt;
                     inc.Slot.Version++;
                     inc.Slot.SavedByReoffer = false;
                     SetFlaggedLocked(inc.Work.Name, inc.Slot.TooLarge, inc.Slot.NamesTooLarge);
@@ -2581,11 +2607,11 @@ internal sealed partial class IndexStore : IDisposable
             return false;
         }
         var number = Counted(work.Number);
-        // Slower BigQuery read below slot.Applied: never overwrite newer applied details on disk with stale data; hand off
-        // to an off-writer-thread merge job that reserves room, acquires the unit turn, merges newer details, saves, and adopts.
+        // Slower BigQuery read below slot.Applied (with listing >= slot.Listing; stale listings < slot.Listing are left to Accept to reject):
+        // never overwrite newer applied details on disk with stale data; hand off to an off-writer-thread merge job.
         if (work.Kind == IndexUnitKind.Dataset && work.Read is { } bqRead && work.Scope is { } bqScope
             && work.ExternalTurn is null && !work.Reoffer && !work.Announced && !bqRead.FreshWholeRead
-            && slot.Generation is not null
+            && slot.Generation is not null && number >= slot.Listing
             && slot.Applied > Math.Max(number, Math.Max(CopyApplied(bqRead), bqRead.BuiltOnApplied)))
         {
             Interlocked.Increment(ref skipped);
@@ -3160,7 +3186,7 @@ internal sealed partial class IndexStore : IDisposable
                     var itemNumber = Counted(item.Number);
                     deferAlone = (item.Read is { } rCheck && (
                         (unitCoords.TryGetValue(CoordKeyOf(item.Scope, item.Kind, rCheck.Database, rCheck.Dataset), out var coord) && coord.ExternalTurnHeld)
-                        || (slot.Generation is not null && slot.Applied > Math.Max(itemNumber, CopyApplied(rCheck)))));
+                        || (slot.Generation is not null && itemNumber >= slot.Listing && slot.Applied > Math.Max(itemNumber, Math.Max(CopyApplied(rCheck), rCheck.BuiltOnApplied)))));
                 }
                 if (deferAlone) { alone.Add(item); continue; }
                 var number = Counted(item.Number);
@@ -5097,12 +5123,29 @@ internal sealed partial class IndexStore : IDisposable
         }
         BeginShutdown();
         List<SaveTracker> ended;
+        List<TaskCompletionSource<ApplySaveOutcome>> canceledOutcomes;
         lock (gate)
         {
             disposed = true;
             ended = [];
+            canceledOutcomes = [];
             foreach (var work in pending.Values)
-                if (work is SaveWork { Tracker: { } tracker }) ended.Add(tracker);
+            {
+                if (work is SaveWork sw)
+                {
+                    if (sw.Tracker is { } tracker) ended.Add(tracker);
+                    if (sw.Outcome is { } outcome) canceledOutcomes.Add(outcome);
+                }
+            }
+            foreach (var dList in deferredTurnSaves.Values)
+            {
+                foreach (var sw in dList)
+                {
+                    if (sw.Tracker is { } tracker) ended.Add(tracker);
+                    if (sw.Outcome is { } outcome) canceledOutcomes.Add(outcome);
+                }
+            }
+            deferredTurnSaves.Clear();
             while (batchQueue.TryDequeue(out var batch))
                 if (batch.Tracker is { } tracker) ended.Add(tracker);
             queuedBatchNames.Clear();
@@ -5117,6 +5160,7 @@ internal sealed partial class IndexStore : IDisposable
             holds.Clear();
             thread = worker;
         }
+        foreach (var outcome in canceledOutcomes) outcome.TrySetResult(ApplySaveOutcome.FencedByClear);
         CompleteTrackers(ended);
         useTimer?.Dispose();
         try { lifetime.Cancel(); } catch (ObjectDisposedException) { }

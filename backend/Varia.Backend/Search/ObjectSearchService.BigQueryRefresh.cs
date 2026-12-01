@@ -456,17 +456,24 @@ internal sealed partial class ObjectSearchService
             for (var attempt = 0; attempt < MaxTries; attempt++)
             {
                 var slotVersion = Store.GetSlotVersion(scope, IndexUnitKind.Dataset, project, dataset);
-                var pinned = state.Index.GetAndPin(key);
+                // Only pin a held copy BEFORE ReserveAsync when it is already hot at slotVersion (never pin a stale/cold copy across ReserveAsync so admission can evict it).
+                DatabaseIndex? pinned = null;
+                lock (state.Gate)
+                {
+                    if (!state.Closed && state.Index.Get(key) is { FullyHot: true, ChildrenLeftOut: false } cur && cur.Version == slotVersion)
+                        pinned = state.Index.GetAndPin(key);
+                }
                 try
                 {
                     var needCold = pinned is null || !pinned.FullyHot || pinned.Version != slotVersion;
-                    long estimate = 0;
-                    foreach (var d in fresh.Values) estimate += EstimatePendingDetailBytes("", d);
+                    long freshBytes = 0;
+                    foreach (var d in fresh.Values) freshBytes += EstimatePendingDetailBytes("", d);
+                    long estimate = freshBytes;
                     if (needCold)
                     {
-                        estimate += pinned is not null
-                            ? EstimateLoadBytes(savedUnit, pinned.Stub, IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions, adoptingNewer: true)
-                            : Math.Max(savedUnit.Summary.RawBytes.Sum(), savedUnit.Summary.NamesBytes);
+                        var diskEst = Math.Max(savedUnit.Summary.RawBytes.Sum(), savedUnit.Summary.NamesBytes);
+                        // Account for both the temporary diskCopy load AND the rebuilt copy's structural charge while diskCopy is alive.
+                        estimate += diskEst + Math.Max(savedUnit.Summary.MemoryBytes, savedUnit.Summary.NamesBytes);
                     }
                     var reservation = estimate > 0
                         ? await admission.ReserveAsync(estimate, Limits.Shares.HeldBack, IndexAdmissionPriority.Background, TimeSpan.FromSeconds(5), stop).ConfigureAwait(false)
@@ -489,6 +496,12 @@ internal sealed partial class ObjectSearchService
                             savedUnit = refreshed;
                             continue;
                         }
+                        // Pin any currently held copy now (after ReserveAsync) so Build gets its credit and commit checks identity cleanly.
+                        if (pinned is null)
+                        {
+                            lock (state.Gate)
+                                if (!state.Closed) pinned = state.Index.GetAndPin(key);
+                        }
                         DatabaseIndex? baseCopy = null;
                         var loadedTemp = false;
                         if (pinned is not null && pinned.FullyHot && !pinned.ChildrenLeftOut && pinned.Version == versionUnderTurn)
@@ -510,6 +523,7 @@ internal sealed partial class ObjectSearchService
                                 return false;
                             }
                             diskCopy.Sync = savedUnit.Sync;
+                            diskCopy.StaleSeen = savedUnit.Listing > 0 ? savedUnit.Listing : Store.StaleSeq;
                             diskCopy.BuiltByNumber = savedUnit.Listing;
                             diskCopy.AppliedNumber = Math.Max(savedUnit.Applied, MaxDetailFetch(diskCopy.Facts));
                             diskCopy.SaveWhenHeld = false;
@@ -517,6 +531,7 @@ internal sealed partial class ObjectSearchService
                             baseCopy = diskCopy;
                             loadedTemp = true;
                         }
+                        // Release remaining reservation bytes before BigQueryReader.Read so they return to free budget for the build.
                         reservation.Dispose();
 
                         try
@@ -538,7 +553,7 @@ internal sealed partial class ObjectSearchService
                             }
 
                             built.Sync = baseCopy.Sync;
-                            built.StaleSeen = baseCopy.StaleSeen == long.MaxValue ? Store.StaleSeq : baseCopy.StaleSeen;
+                            built.StaleSeen = baseCopy.StaleSeen != long.MaxValue ? baseCopy.StaleSeen : baseCopy.BuiltByNumber > 0 ? baseCopy.BuiltByNumber : Store.StaleSeq;
                             built.BuiltOnVersion = versionUnderTurn;
                             built.BuiltByNumber = passBuiltBy > 0 ? passBuiltBy : baseCopy.BuiltByNumber;
                             built.AppliedNumber = Math.Max(baseCopy.AppliedNumber, Math.Max(maxFetch, MaxDetailFetch(built.Facts)));
@@ -555,7 +570,7 @@ internal sealed partial class ObjectSearchService
                                 var placed = false;
                                 lock (state.Gate)
                                 {
-                                    if (!state.Closed && !state.Building && (pinned is null || ReferenceEquals(state.Index.Get(key), pinned)))
+                                    if (!state.Closed && !state.Building && pinned is not null && ReferenceEquals(state.Index.Get(key), pinned))
                                     {
                                         built.SaveWhenHeld = false;
                                         state.Index.Put(built);

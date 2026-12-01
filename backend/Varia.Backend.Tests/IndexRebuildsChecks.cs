@@ -160,6 +160,7 @@ internal static class IndexRebuildsChecks
         await DetailLookupsLoadColdChildrenChecksAsync(check);
         await CtrlShiftRK14AndD13RelistChecksAsync(check);
         await Round1RegressionChecksAsync(check);
+        await Round2RegressionChecksAsync(check);
     }
 
     // ---- 1. DetailsDigest ----
@@ -1134,13 +1135,324 @@ internal static class IndexRebuildsChecks
             sqlIdx.Evict(sqlDb, IndexLedgerTier.Names);
             var squeeze = Math.Max(0, search.Budget.Free - 256);
             var took = search.Budget.TryTake(squeeze, 0);
-            var roomDenied = false;
-            var partialOutcome = await search.LoadPartAsync(sqlId, sqlDb.Key, IndexLedgerTier.Names | IndexLedgerTier.Children,
-                IndexDbPool.Background, IndexAdmissionPriority.Background, reserveTimeout: TimeSpan.FromMilliseconds(30),
-                allowDeletedReload: false, onRoomDenied: () => roomDenied = true);
+            var fallbacksBefore = search.RebuildWholeFallbacks;
+            var hotFail = await search.EnsureAllPartsHotForRebuildForChecksAsync(sqlId, sqlDb.Key, needListing: false);
             if (took) search.Budget.Release(squeeze);
-            check(partialOutcome == PartLoadOutcome.Partial && roomDenied,
-                "T-3b R1: room-denied cold load reports Partial + explicit roomDenied flag");
+            check(!hotFail.Ready && hotFail.ForRoom && search.RebuildWholeFallbacks > fallbacksBefore,
+                $"T-3b R1: room-denied cold load reports ForRoom and increments RebuildWholeFallbacks (ready={hotFail.Ready}, forRoom={hotFail.ForRoom}, before={fallbacksBefore}, after={search.RebuildWholeFallbacks})");
+        }
+    }
+
+    // ---- 14. Round 2 regression checks (#160 & #161) ----
+
+    private static async Task Round2RegressionChecksAsync(Action<bool, string> check)
+    {
+        // 14a: In-flight MarkStale cancelling an active SaveUnderTurnAsync resolves ApplySaveOutcome.Marked (not FencedByClear).
+        using (var folder = new TempFolder())
+        {
+            using var search = Session(folder);
+            var source = new Source();
+            source.Add(Billing, "r2mark", new Item("TABLE", "t1", 1_700_000_000_000));
+            var id = Guid.NewGuid().ToString();
+            await Build(search, source, id);
+            await search.Store.Idle();
+            var idx = search.Held(id);
+            var scope = idx.Sink!.Scope;
+            var key = Billing + "\u0001r2mark";
+            var baseCopy = idx.Get(key)!;
+            var baseVer = search.Store.GetSlotVersion(scope, IndexUnitKind.Dataset, Billing, "r2mark");
+
+            var fetchNum = search.Store.NextFetchNumber();
+            var entries = new List<BigQueryEntry>
+            {
+                new("bqTable", "bqTables", null, "t1", 1_700_000_000_000, null,
+                    Detail: new BigQueryDetail(null, null, null, [new BigQueryColumn("id", false, "INT64", false, null)],
+                        Description: "in-flight write", Created: 1_700_000_000_000, DetailFetch: fetchNum))
+            };
+            var built = new BigQueryReader(search.Limits, search.Pool, null).Read(Billing, "r2mark", entries, children: true, definitions: true)!;
+            built.Sync = baseCopy.Sync;
+            built.StaleSeen = baseCopy.StaleSeen;
+            built.BuiltOnVersion = baseVer;
+            built.BuiltByNumber = baseCopy.BuiltByNumber;
+            built.AppliedNumber = fetchNum;
+            built.SaveWhenHeld = false;
+            built.RefreshStub();
+
+            var writingEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowWriteContinue = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            search.Store.Committing = _ =>
+            {
+                writingEntered.TrySetResult();
+                allowWriteContinue.Task.Wait(TimeSpan.FromSeconds(5));
+            };
+
+            ApplySaveOutcome inflightOutcome;
+            try
+            {
+                using var turn = await search.Store.AcquireUnitTurnAsync(scope, IndexUnitKind.Dataset, Billing, "r2mark", CancellationToken.None);
+                var saveTask = search.Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built, turn, CancellationToken.None);
+                await writingEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                // Trigger MarkStale while SaveUnderTurnAsync is actively in-flight on the writer thread.
+                search.Store.MarkStale(scope, Billing, "r2mark");
+                allowWriteContinue.TrySetResult();
+                inflightOutcome = await saveTask.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                search.Store.Committing = null;
+                allowWriteContinue.TrySetResult();
+                idx.Abandon(built);
+            }
+            await search.Store.Idle();
+            check(inflightOutcome == ApplySaveOutcome.Marked,
+                $"T-3b R2: in-flight MarkStale cancelling SaveUnderTurnAsync returns Marked, not FencedByClear (outcome={inflightOutcome})");
+            search.Forget(id);
+            await search.Store.Idle();
+            check(search.Budget.Used == 0 && search.Pool.Stats.Texts == 0,
+                $"T-3b R2 (14a): budget and pool drain to zero (used={search.Budget.Used}, texts={search.Pool.Stats.Texts})");
+        }
+
+        // 14b: MergeBelowApplied with BuiltOn = baseCopy.VersionCell succeeds (no VersionMoved), AND stale listing (< slot.Listing) is rejected without overwriting disk.
+        using (var folder = new TempFolder())
+        {
+            using var search = Session(folder);
+            var source = new Source();
+            source.Add(Billing, "r2merge", new Item("TABLE", "t1", 1_700_000_000_000));
+            var id = Guid.NewGuid().ToString();
+            await Build(search, source, id);
+            await search.Store.Idle();
+            var idx = search.Held(id);
+            var scope = idx.Sink!.Scope;
+            var key = Billing + "\u0001r2merge";
+            var v1Copy = idx.Get(key)!;
+            var v1Listing = search.Store.GetSlotListing(scope, IndexUnitKind.Dataset, Billing, "r2merge");
+
+            // Apply a newer detail via TableRead (advances disk version to v2 and slot.Applied > v1Listing).
+            search.TableRead(id, Billing, "r2merge", "t1", new Table
+            {
+                Type = "TABLE",
+                CreationTime = 1_700_000_000_000,
+                Description = "newer applied detail",
+                Schema = new TableSchema { Fields = [new TableFieldSchema { Name = "applied_col", Type = "STRING", Mode = "NULLABLE" }] }
+            });
+            await search.FlushPendingApplyAsync();
+            await search.Store.Idle();
+            var appliedSlot = search.Store.GetSlotApplied(scope, IndexUnitKind.Dataset, Billing, "r2merge");
+            var v2Version = search.Store.GetSlotVersion(scope, IndexUnitKind.Dataset, Billing, "r2merge");
+
+            // Slower Pass-2-style copy: BuiltOn = v1Copy.VersionCell (points at pre-Apply v1!), StaleSeen == v1Listing (>= slot.Listing), older detailFetch.
+            var slowerEntries = new List<BigQueryEntry>
+            {
+                new("bqTable", "bqTables", null, "t1", 1_700_000_000_000, null,
+                    Detail: new BigQueryDetail(null, null, null, [new BigQueryColumn("old_col", false, "STRING", false, null)],
+                        Description: "slower pass2 detail", Created: 1_700_000_000_000, DetailFetch: Math.Max(1, v1Listing - 1)))
+            };
+            var slower = new BigQueryReader(search.Limits, search.Pool, null).Read(Billing, "r2merge", slowerEntries, children: true, definitions: true)!;
+            slower.Sync = v1Copy.Sync;
+            slower.StaleSeen = v1Listing;
+            slower.BuiltOn = v1Copy.VersionCell; // Points at v1, which moved to v2 when Apply committed!
+            slower.BuiltByNumber = v1Listing;
+            slower.AppliedNumber = Math.Max(1, v1Listing - 1);
+            slower.SaveWhenHeld = true;
+            slower.RefreshStub();
+            idx.Put(slower);
+            await search.Store.Idle();
+            await search.FlushPendingApplyAsync();
+            await search.Store.Idle();
+
+            var afterMerge = idx.Get(key)!;
+            var mergedColNames = Enumerable.Range(0, afterMerge.Table.Count).Where(i => afterMerge.Table.Parent(i) >= 0).Select(i => afterMerge.Table.Name(i)).ToList();
+            var v3Version = search.Store.GetSlotVersion(scope, IndexUnitKind.Dataset, Billing, "r2merge");
+            check(v3Version > v2Version && mergedColNames.Contains("applied_col"),
+                $"T-3b R2: MergeBelowApplied with BuiltOn=v1Cell commits onto v2 preserving applied_col (v2={v2Version}, v3={v3Version}, cols={string.Join(',', mergedColNames)})");
+
+            // Now add t2 via a newer listing (raises slot.Listing above v1Listing), then save a STALE listing (StaleSeen < slot.Listing, only t1).
+            source.Add(Billing, "r2merge", new Item("TABLE", "t1", 1_700_000_000_000), new Item("TABLE", "t2", 1_700_000_000_100));
+            await Build(search, source, id, scope: new BigQueryIndexScope(Billing, "r2merge"));
+            await search.Store.Idle();
+            var newerListing = search.Store.GetSlotListing(scope, IndexUnitKind.Dataset, Billing, "r2merge");
+            // Raise applied above newerListing via TableRead on t2.
+            search.TableRead(id, Billing, "r2merge", "t2", MakeTable("t2", 1_700_000_000_100, "t2_col"));
+            await search.FlushPendingApplyAsync();
+            await search.Store.Idle();
+
+            var staleEntries = new List<BigQueryEntry>
+            {
+                new("bqTable", "bqTables", null, "t1", 1_700_000_000_000, null,
+                    Detail: new BigQueryDetail(null, null, null, [new BigQueryColumn("stale_col", false, "STRING", false, null)],
+                        Created: 1_700_000_000_000, DetailFetch: 1))
+            };
+            var staleCopy = new BigQueryReader(search.Limits, search.Pool, null).Read(Billing, "r2merge", staleEntries, children: true, definitions: true)!;
+            staleCopy.Sync = v1Copy.Sync;
+            staleCopy.StaleSeen = v1Listing; // Strictly < newerListing!
+            staleCopy.BuiltByNumber = v1Listing;
+            staleCopy.AppliedNumber = 1;
+            staleCopy.SaveWhenHeld = true;
+            staleCopy.RefreshStub();
+            var versionBeforeStale = search.Store.GetSlotVersion(scope, IndexUnitKind.Dataset, Billing, "r2merge");
+            search.Store.Save(scope, IndexUnitKind.Dataset, staleCopy);
+            await search.Store.Idle();
+            await search.FlushPendingApplyAsync();
+            await search.Store.Idle();
+            idx.Abandon(staleCopy);
+
+            var savedAfterStale = search.Store.Find(scope, IndexUnitKind.Dataset, Billing, "r2merge");
+            var loadedAfterStale = search.Store.Load(savedAfterStale!, idx, search.Limits, search.Pool);
+            var hasT2 = loadedAfterStale.Value is { } diskAfterStale && Enumerable.Range(0, diskAfterStale.Table.Count).Any(i => diskAfterStale.Table.Name(i) == "t2");
+            if (loadedAfterStale.Value is not null) idx.Abandon(loadedAfterStale.Value);
+            check(hasT2 && search.Store.GetSlotVersion(scope, IndexUnitKind.Dataset, Billing, "r2merge") == versionBeforeStale,
+                $"T-3b R2: stale listing (StaleSeen < slot.Listing) is rejected and never overwrites newer disk listing with t2 (hasT2={hasT2})");
+
+            search.Forget(id);
+            await search.Store.Idle();
+            check(search.Budget.Used == 0 && search.Pool.Stats.Texts == 0,
+                $"T-3b R2 (14b): budget and pool drain to zero (used={search.Budget.Used}, texts={search.Pool.Stats.Texts})");
+        }
+
+        // 14c: OnUnitCommitted on a ChildrenLeftOut cut commit: matching DetailsDigest keeps hydrate in overlay; differing DetailsDigest exits + raises droppedAt + emits evicted.
+        using (var folder = new TempFolder())
+        {
+            using var search = Session(folder);
+            var source = new Source();
+            source.Add(Billing, "r2cut", new Item("TABLE", "t1", 1_700_000_000_000, Columns: 2));
+            var id = Guid.NewGuid().ToString();
+            await Build(search, source, id);
+            await search.Store.Idle();
+            var idx = search.Held(id);
+            var scope = idx.Sink!.Scope;
+
+            // Replace held unit with a ChildrenLeftOut cut unit on disk.
+            var origDetail = new BigQueryDetail(null, null, null,
+                [new BigQueryColumn("col_0", false, "STRING", true, null), new BigQueryColumn("col_1", false, "STRING", true, null)],
+                Created: 1_700_000_000_000, DetailFetch: search.Store.NextFetchNumber());
+            var cutEntries = new List<BigQueryEntry> { new("bqTable", "bqTables", null, "t1", 1_700_000_000_000, null, Detail: origDetail) };
+            var cutRead = new BigQueryReader(search.Limits, search.Pool, null).Read(Billing, "r2cut", cutEntries, children: false, definitions: true)!;
+            cutRead.Sync = new BigQuerySync(false, 0, 0, 0, null).ToBytes();
+            cutRead.StaleSeen = search.Store.StaleSeq;
+            cutRead.SaveWhenHeld = true;
+            cutRead.RefreshStub();
+            idx.Put(cutRead);
+            await search.Store.Idle();
+
+            var evictedEvents = new List<string>();
+            search.HydratedEvicted = (_, targets, _) => { foreach (var t in targets) evictedEvents.Add(t.Name); };
+
+            // Hydrate t1 -> kept in overlay on cut unit.
+            await search.HydrateBigQueryAsync(new LanguageHydrateArgs(id, [new LanguageHydrateTarget(Billing, "r2cut", "t1", "table")]), source, CancellationToken.None);
+            await search.FlushPendingApplyAsync();
+            check(search.TryGetPendingDetail(id, Billing, "r2cut", "bqTable", "t1") is not null,
+                "T-3b R2 (14c): hydrate detail stays kept in overlay on ChildrenLeftOut cut unit");
+
+            // Commit another ChildrenLeftOut cut read with SAME DetailsDigest (and higher DetailFetch) -> hydrate MUST stay in overlay (no evicted).
+            var sameDetailFetch = search.Store.NextFetchNumber();
+            var sameCutEntries = new List<BigQueryEntry>
+            {
+                new("bqTable", "bqTables", null, "t1", 1_700_000_000_000, null,
+                    Detail: origDetail with { DetailFetch = sameDetailFetch })
+            };
+            var sameCut = new BigQueryReader(search.Limits, search.Pool, null).Read(Billing, "r2cut", sameCutEntries, children: false, definitions: true)!;
+            sameCut.Sync = cutRead.Sync;
+            sameCut.StaleSeen = search.Store.StaleSeq;
+            sameCut.SaveWhenHeld = true;
+            sameCut.RefreshStub();
+            idx.Put(sameCut);
+            await search.Store.Idle();
+            check(search.TryGetPendingDetail(id, Billing, "r2cut", "bqTable", "t1") is not null && evictedEvents.Count == 0,
+                $"T-3b R2 (14c): cut commit with matching DetailsDigest keeps hydrate in overlay without evicted (evicted={evictedEvents.Count})");
+
+            // Commit a ChildrenLeftOut cut read with DIFFERING DetailsDigest (added column, higher DetailFetch) -> hydrate exits, raises droppedAt, emits evicted!
+            var diffDetailFetch = search.Store.NextFetchNumber();
+            var diffDetail = origDetail with
+            {
+                Columns = [.. origDetail.Columns, new BigQueryColumn("col_new", false, "INT64", true, null)],
+                DetailFetch = diffDetailFetch
+            };
+            var diffCutEntries = new List<BigQueryEntry> { new("bqTable", "bqTables", null, "t1", 1_700_000_000_000, null, Detail: diffDetail) };
+            var diffCut = new BigQueryReader(search.Limits, search.Pool, null).Read(Billing, "r2cut", diffCutEntries, children: false, definitions: true)!;
+            diffCut.Sync = cutRead.Sync;
+            diffCut.StaleSeen = search.Store.StaleSeq;
+            diffCut.SaveWhenHeld = true;
+            diffCut.RefreshStub();
+            idx.Put(diffCut);
+            await search.Store.Idle();
+            check(search.TryGetPendingDetail(id, Billing, "r2cut", "bqTable", "t1") is null
+                && evictedEvents.Contains("t1")
+                && search.Store.GetEffectiveDroppedAt(scope, IndexUnitKind.Dataset, diffCut) > 0,
+                $"T-3b R2 (14c): cut commit with differing DetailsDigest removes hydrate, emits evicted, and raises droppedAt (evicted={evictedEvents.Count}, droppedAt={search.Store.GetEffectiveDroppedAt(scope, IndexUnitKind.Dataset, diffCut)})");
+
+            search.Forget(id);
+            await search.Store.Idle();
+            check(search.Budget.Used == 0 && search.Pool.Stats.Texts == 0,
+                $"T-3b R2 (14c): budget and pool drain to zero (used={search.Budget.Used}, texts={search.Pool.Stats.Texts})");
+        }
+
+        // 14d: Cold-part Apply never forges slot.Listing, non-hydrate WaitMark wakes on listing commit, and chained pendingPass2 merges preserve all movedDetails.
+        using (var folder = new TempFolder())
+        {
+            using var search = Session(folder);
+            var source = new Source();
+            source.Add(Billing, "r2misc", new Item("TABLE", "t1", 1_700_000_000_000), new Item("TABLE", "t2", 1_700_000_000_000));
+            var id = Guid.NewGuid().ToString();
+            await Build(search, source, id);
+            await search.Store.Idle();
+            var idx = search.Held(id);
+            var scope = idx.Sink!.Scope;
+            var key = Billing + "\u0001r2misc";
+            var origListing = search.Store.GetSlotListing(scope, IndexUnitKind.Dataset, Billing, "r2misc");
+
+            // Evict dataset to stub-only, then run cold-part Apply -> slot.Listing must NOT advance!
+            var heldUnit = idx.Get(key)!;
+            idx.Evict(heldUnit, IndexLedgerTier.Names);
+            search.TableRead(id, Billing, "r2misc", "t1", MakeTable("t1", 1_700_000_000_000, "cold_applied_col"));
+            await search.FlushPendingApplyAsync();
+            await search.Store.Idle();
+            var listingAfterColdApply = search.Store.GetSlotListing(scope, IndexUnitKind.Dataset, Billing, "r2misc");
+            check(listingAfterColdApply == origListing,
+                $"T-3b R2 (14d): cold-part Apply preserves slot.Listing without forging a new counter (orig={origListing}, after={listingAfterColdApply})");
+
+            // Chained pendingPass2 merges preserve earlier movedDetails (t1 then t2 both present on final merged pp2).
+            var pp2 = idx.Get(key)!;
+            pp2.PendingPass2 = true;
+            search.TableRead(id, Billing, "r2misc", "t1", MakeTable("t1", 1_700_000_000_000, "pp2_col_1"));
+            await search.FlushPendingApplyAsync();
+            search.TableRead(id, Billing, "r2misc", "t2", MakeTable("t2", 1_700_000_000_000, "pp2_col_2"));
+            await search.FlushPendingApplyAsync();
+            var finalPp2 = idx.Get(key)!;
+            var movedNames = finalPp2.SnapshotMovedDetails().Select(m => m.Name).ToHashSet(StringComparer.Ordinal);
+            check(movedNames.Contains("t1") && movedNames.Contains("t2"),
+                $"T-3b R2 (14d): chained pendingPass2 Apply merges carry forward earlier movedDetails (moved={string.Join(',', movedNames)})");
+            finalPp2.PendingPass2 = false;
+
+            // Non-hydrate WaitMark wakes automatically when a newer listing commits (without requiring any hydrate).
+            search.ApplyDelay = TimeSpan.FromMinutes(1);
+            search.ApplyMaxDelay = TimeSpan.FromMinutes(1);
+            var postMarkFetch = search.Store.NextFetchNumber() + 10;
+            search.TableRead(id, Billing, "r2misc", "t1", MakeTable("t1", 1_700_000_000_000, "post_mark_col"), detailFetch: postMarkFetch);
+            search.Store.MarkStale(scope, Billing, "r2misc");
+            await search.Store.Idle();
+            search.ApplyDelay = TimeSpan.FromMilliseconds(20);
+            search.ApplyMaxDelay = TimeSpan.FromMilliseconds(80);
+            await search.FlushPendingApplyAsync();
+            check(search.TryGetPendingDetail(id, Billing, "r2misc", "bqTable", "t1") is not null,
+                "T-3b R2 (14d): non-hydrate post-mark TableRead parks on WaitMark until a listing > mark commits");
+
+            var wokeApply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            search.AfterApplyJobForChecks = (_, ds, outcome) =>
+            {
+                if (ds == "r2misc" && outcome is "committed" or "in-memory" or "unchanged")
+                    wokeApply.TrySetResult(outcome);
+            };
+            await Build(search, source, id, scope: new BigQueryIndexScope(Billing, "r2misc"));
+            await search.Store.Idle();
+            var wokeOutcome = await wokeApply.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            search.AfterApplyJobForChecks = null;
+            check(wokeOutcome is "committed" or "in-memory" or "unchanged" && search.TryGetPendingDetail(id, Billing, "r2misc", "bqTable", "t1") is null,
+                $"T-3b R2 (14d): non-hydrate WaitMark item wakes and drains automatically on listing commit (outcome={wokeOutcome})");
+
+            search.Forget(id);
+            await search.Store.Idle();
+            check(search.Budget.Used == 0 && search.Pool.Stats.Texts == 0,
+                $"T-3b R2 (14d): budget and pool drain to zero (used={search.Budget.Used}, texts={search.Pool.Stats.Texts})");
         }
     }
 }

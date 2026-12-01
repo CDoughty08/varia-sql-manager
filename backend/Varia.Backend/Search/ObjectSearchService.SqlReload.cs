@@ -140,10 +140,24 @@ internal sealed partial class ObjectSearchService
     /// the database's budget when null).</summary>
     internal TimeSpan? SelectiveBudget { get; set; }
 
+    /// <summary>Phase-1 handoff from <see cref="ReloadAsync"/> to <see cref="ReadOnceAsync"/> so <see cref="IndexAdmissionQueue.ReserveAsync"/>
+    /// and <see cref="IndexStore.Load"/> run strictly outside <c>coordinator</c>, <c>total</c>, <c>SqlConnection</c>, and listing charges.</summary>
+    private sealed record ReloadLoadRequest(SavedUnit Unit, bool Unchanged, long ListingEstimate = 0);
+
+    /// <summary>Pre-loaded saved unit / listing carried from phase 1 into phase 2 of <see cref="ReadOnceAsync"/> (owned by the outer loop until consumed).</summary>
+    private sealed class ReloadPreload
+    {
+        public SavedUnit? Unit;
+        public IndexLoad<DatabaseIndex>? LoadedUnit;
+        public byte[]? ListingBytes;
+        public long ListingCharged;
+        public bool ConsumedUnit;
+    }
+
     /// <summary>A reload's answer when it held the database (or found it too large): the skip to report, or null. With
     /// <see cref="Reopen"/> it held nothing: the login's permissions changed, the pools are cleared, and the whole read that
     /// follows opens a session that signs in again.</summary>
-    private sealed record Reloaded(ObjectIndexSkip? Skip, bool Reopen = false, long NeededBytes = 0);
+    private sealed record Reloaded(ObjectIndexSkip? Skip, bool Reopen = false, long NeededBytes = 0, ReloadLoadRequest? NeedLoad = null);
 
     /// <summary>
     /// Holds the saved read of <paramref name="database"/> when its fingerprint (<see cref="ObjectSearchSql.Fingerprint"/>) still
@@ -153,7 +167,7 @@ internal sealed partial class ObjectSearchService
     /// much changed. A saved read is never searchable before one of these passes.
     /// </summary>
     private async Task<Reloaded?> ReloadAsync(SqlConnection connection, State state, string database, SqlRender render, bool definitions, bool perDatabase, bool children,
-        CancellationToken token, CancellationToken stop, IndexBuildLease? lease = null)
+        CancellationToken token, CancellationToken stop, IndexBuildLease? lease = null, ReloadPreload? preload = null)
     {
         // A restarted backend waits for its predecessor to let go of the store (at most the lock's 15 s, within the database's
         // budget), so the reload finds what was saved rather than reading the database whole.
@@ -178,7 +192,21 @@ internal sealed partial class ObjectSearchService
         if (compared == "whole") return Count(ref reloadWhole, database, "whole");
         if (compared == "unchanged")
         {
-            var unchangedLoad = Store.Load(unit, state.Index, Limits, pool, children: children, token: token);
+            IndexLoad<DatabaseIndex> unchangedLoad;
+            if (preload?.LoadedUnit is { Value: not null } pre && !preload.ConsumedUnit && preload.Unit?.Generation == unit.Generation)
+            {
+                unchangedLoad = pre;
+                preload.ConsumedUnit = true;
+            }
+            else if (EvictionEnabled && preload is null)
+            {
+                // Run admission.ReserveAsync + Store.Load strictly outside coordinator/total/SqlConnection (no hold-and-wait).
+                return new(null, NeedLoad: new(unit, Unchanged: true));
+            }
+            else
+            {
+                unchangedLoad = Store.Load(unit, state.Index, Limits, pool, children: children, token: token);
+            }
             if (unchangedLoad.Value is not { } loadedUnchanged) return Count(ref reloadRefused, database, "refused:" + unchangedLoad.Problem);
             // Rewritten since it was found (another connection's build saved it meanwhile): its sync state is not the one compared.
             if (unchangedLoad.Header is not { } unchangedHeader || !IndexStoreNames.TryReadSync(unchangedHeader.Sync, out _, out _, out var own) || !own.AsSpan().SequenceEqual(unit.Sync))
@@ -256,23 +284,34 @@ internal sealed partial class ObjectSearchService
         var number = Store.ReadNumber();
         try
         {
-            // Reserve saved listing bytes BEFORE loading saved listing blocks from disk (K22).
-            var savedRawLen = Math.Max(0, unit.Summary.RawBytes[(int)IndexSection.Listing]);
-            if (savedRawLen > 0)
+            byte[]? savedListingBytes;
+            if (preload?.ListingBytes is { } preListing && preload.Unit?.Generation == unit.Generation)
             {
-                var ok = lease is not null ? lease.TryChargeBudget(savedRawLen, 0, allowOutgrow: true) : budget.TryTake(savedRawLen, 0);
-                if (!ok)
-                {
-                    Interlocked.Increment(ref rebuildWholeFallbacks);
-                    RecordNeed(state, database, savedRawLen);
-                    RebuildFallbackForChecks?.Invoke(database, "listing-room");
-                    return Count(ref reloadWhole, database, "whole");
-                }
-                savedListingCharged = savedRawLen;
+                savedListingBytes = preListing;
             }
-            var listingLoad = Store.LoadListing(unit, selective.Token);
-            if (listingLoad.Value is not { } savedListingBytes)
-                return Count(ref reloadRefused, database, "refused:" + listingLoad.Problem);
+            else
+            {
+                // Reserve saved listing bytes BEFORE loading saved listing blocks from disk (K22).
+                var savedRawLen = Math.Max(0, unit.Summary.RawBytes[(int)IndexSection.Listing]);
+                if (savedRawLen > 0)
+                {
+                    var ok = lease is not null ? lease.TryChargeBudget(savedRawLen, 0, allowOutgrow: true) : budget.TryTake(savedRawLen, 0);
+                    if (!ok)
+                    {
+                        if (EvictionEnabled && preload is null)
+                            return new(null, NeedLoad: new(unit, Unchanged: false, ListingEstimate: savedRawLen));
+                        Interlocked.Increment(ref rebuildWholeFallbacks);
+                        RecordNeed(state, database, savedRawLen);
+                        RebuildFallbackForChecks?.Invoke(database, "listing-room");
+                        return Count(ref reloadWhole, database, "whole");
+                    }
+                    savedListingCharged = savedRawLen;
+                }
+                var listingLoad = Store.LoadListing(unit, selective.Token);
+                if (listingLoad.Value is not { } loadedListingBytes)
+                    return Count(ref reloadRefused, database, "refused:" + listingLoad.Problem);
+                savedListingBytes = loadedListingBytes;
+            }
             if (SqlListing.View(savedListingBytes, unit.Summary.Objects) is not { } listing)
                 return Count(ref reloadWhole, database, "whole");
 
@@ -295,35 +334,28 @@ internal sealed partial class ObjectSearchService
             if (!plan.Worth(rows.Count))
                 return Count(ref reloadWhole, database, "whole");
 
-            // Load the saved unit's Names/Children/Definitions (through admission when EvictionEnabled so full cache evicts cleanly).
-            var unitEstimate = Math.Max(unit.Summary.MemoryBytes, unit.Summary.NamesBytes)
-                + (unit.Summary.Definitions ? Math.Max(unit.FileBytes / 2, 4096) : 0);
-            IndexReservation? loadReservation = null;
-            if (EvictionEnabled && unitEstimate > 0)
-            {
-                loadReservation = await admission.ReserveAsync(unitEstimate, Limits.Shares.HeldBack, IndexAdmissionPriority.Background,
-                    TimeSpan.FromSeconds(5), selective.Token).ConfigureAwait(false);
-                if (loadReservation is null)
-                {
-                    Interlocked.Increment(ref rebuildWholeFallbacks);
-                    RecordNeed(state, database, unitEstimate);
-                    RebuildFallbackForChecks?.Invoke(database, "room");
-                    return Count(ref reloadWhole, database, "whole");
-                }
-            }
+            // Load the saved unit's Names/Children/Definitions (when EvictionEnabled, return to phase 1 so admission.ReserveAsync
+            // + Store.Load run outside coordinator/total/SqlConnection/listingCharged — zero hold-and-wait).
             IndexLoad<DatabaseIndex> load;
-            try
+            if (preload?.LoadedUnit is { Value: not null } preUnit && !preload.ConsumedUnit && preload.Unit?.Generation == unit.Generation)
             {
-                load = Store.Load(unit, state.Index, Limits, pool, children: children, token: selective.Token, reservation: loadReservation);
+                load = preUnit;
+                preload.ConsumedUnit = true;
             }
-            finally
+            else if (EvictionEnabled && preload?.LoadedUnit is null)
             {
-                loadReservation?.Dispose();
+                return new(null, NeedLoad: new(unit, Unchanged: false));
+            }
+            else
+            {
+                load = Store.Load(unit, state.Index, Limits, pool, children: children, token: selective.Token);
             }
             if (load.Value is not { } unitLoaded)
             {
                 if (load.Problem == IndexFileProblem.Budget)
                 {
+                    var unitEstimate = Math.Max(unit.Summary.MemoryBytes, unit.Summary.NamesBytes)
+                        + (unit.Summary.Definitions ? Math.Max(unit.FileBytes / 2, 4096) : 0);
                     Interlocked.Increment(ref rebuildWholeFallbacks);
                     RecordNeed(state, database, unitEstimate);
                     RebuildFallbackForChecks?.Invoke(database, "room");

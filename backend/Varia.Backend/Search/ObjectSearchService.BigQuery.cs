@@ -731,7 +731,9 @@ internal sealed partial class ObjectSearchService
                     {
                         state.Index.Unpin(pinnedHeld);
                         pinnedHeld = null;
-                        var hot = await EnsureAllPartsHotForRebuildAsync(args.ConnectionId, state, key, needListing: false, readToken);
+                        RebuildHotResult hot;
+                        try { hot = await EnsureAllPartsHotForRebuildAsync(args.ConnectionId, state, key, needListing: false, readToken); }
+                        catch (OperationCanceledException) when (lease.Outgrown && !loop.IsCancellationRequested) { throw new BuildOutgrownException(); }
                         if (hot.Ready && hot.Unit is not null)
                             pinnedHeld = state.Index.GetAndPin(key);
                         if (pinnedHeld is null || !pinnedHeld.FullyHot)
@@ -1011,7 +1013,9 @@ internal sealed partial class ObjectSearchService
                     {
                         state.Index.Unpin(pinnedEarlier);
                         pinnedEarlier = null;
-                        var hot = await EnsureAllPartsHotForRebuildAsync(args.ConnectionId, state, key, needListing: false, readToken);
+                        RebuildHotResult hot;
+                        try { hot = await EnsureAllPartsHotForRebuildAsync(args.ConnectionId, state, key, needListing: false, readToken); }
+                        catch (OperationCanceledException) when (lease.Outgrown && !loop.IsCancellationRequested) { throw new BuildOutgrownException(); }
                         if (hot.Ready && hot.Unit is not null)
                             pinnedEarlier = state.Index.GetAndPin(key);
                         if (pinnedEarlier is null || !pinnedEarlier.FullyHot || pinnedEarlier.ChildrenLeftOut || pinnedEarlier.HydratedOnly)
@@ -2274,7 +2278,7 @@ internal sealed partial class ObjectSearchService
             var superseded = token.IsCancellationRequested;
             long replacedPendingBytes = 0;
             List<(IndexStoreScope Scope, List<DatabaseIndex> Reads, long Bytes)>? pendingFlushes = null;
-            List<(string Kind, string Name, BigQueryDetail Detail, bool IsHydrate, string? HydrateConnectionId)>? movedToRequeue = null;
+            List<(string Kind, string Name, BigQueryDetail Detail, bool IsHydrate, string[]? HydrateConnectionIds)>? movedToRequeue = null;
             var putAsPendingPass2 = false;
             if (!superseded)
             {

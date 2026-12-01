@@ -99,37 +99,72 @@ internal static class IndexRebuildBench
             var outcome = await search.LoadPartAsync(id, db.Key,
                 IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
                 IndexDbPool.Background, IndexAdmissionPriority.Background, allowDeletedReload: false);
-            // Measure a 1-view merged copy beside the loaded cold parts (same shape as SQL Server selective re-read).
+            // Measure a 1-view merged copy beside the loaded cold parts (same shape as SQL Server selective re-read: 5k tables + 25k views).
             var reloaded = conn.Get(db.Key)!;
             var mergeFit = false;
             if (reloaded.FullyHot)
             {
                 var copySeed = new ObjectTable.Builder();
                 copySeed.Text("dbo");
+                var copyTableIds = new int[Tables];
+                var copyViewIds = new int[Views];
                 for (var t = 0; t < Tables; t++)
                 {
                     var tn = $"tbl_{t:D5}";
                     copySeed.Text(tn);
-                    var tid = copySeed.Add("table", "Tables", null, "dbo", tn, null, false);
-                    for (var c = 0; c < ColsPerObj; c++)
-                    {
-                        var cn = $"col_{c}";
-                        copySeed.Text(cn);
-                        copySeed.Attach(copySeed.Add("column", "Columns", null, null, cn, null, false), tid, false);
-                    }
+                    copyTableIds[t] = copySeed.Add("table", "Tables", null, "dbo", tn, null, false);
                 }
+                for (var v = 0; v < Views; v++)
+                {
+                    var vn = $"vw_{v:D5}";
+                    copySeed.Text(vn);
+                    copyViewIds[v] = copySeed.Add("view", "Views", null, "dbo", vn, null, false);
+                    var def = DefinitionText.Hold(v == 0
+                        ? $"CREATE VIEW dbo.vw_{v:D5} AS SELECT col_0, col_1, col_2 FROM dbo.tbl_00000;"
+                        : $"CREATE VIEW dbo.vw_{v:D5} AS SELECT col_0, col_1 FROM dbo.tbl_{v % Tables:D5};");
+                    copySeed.Text(def);
+                    copySeed.SetDefinition(copyViewIds[v], def, cut: false);
+                }
+                for (var c = 0; c < ColsPerObj; c++) { copySeed.Text($"col_{c}"); copySeed.Text($"vcol_{c}"); }
+                for (var t = 0; t < Tables; t++)
+                    for (var c = 0; c < ColsPerObj; c++)
+                        copySeed.Attach(copySeed.Add("column", "Columns", null, null, $"col_{c}", null, false), copyTableIds[t], false);
+                for (var v = 0; v < Views; v++)
+                    for (var c = 0; c < ColsPerObj; c++)
+                        copySeed.Attach(copySeed.Add("column", "Columns", null, null, $"vcol_{c}", null, false), copyViewIds[v], false);
                 var builtCopy = copySeed.Build();
                 var copyTexts = new object?[builtCopy.Texts.Count];
+                var textsOk = true;
                 for (var i = 0; i < copyTexts.Length; i++)
+                {
                     if (builtCopy.Texts[i] is { } txt)
-                        copyTexts[i] = search.Pool.TryAcquire(txt, 0, out _, force: true, namesTier: i < builtCopy.NameTextCount);
-                var copyTbl = builtCopy.WithTexts(copyTexts);
-                var (copyN, copyC, copyD) = copyTbl.ComputeTierStructuralBytes(null, true);
-                var copyCharge = copyN + copyC + copyD;
-                search.Budget.Force(copyCharge);
-                var mergedCopy = new DatabaseIndex("Sales300k", copyTbl, copyCharge, reloaded.Modules, 0, pooled: true);
-                mergeFit = mergedCopy.Table.Count > 0;
-                conn.Abandon(mergedCopy);
+                    {
+                        copyTexts[i] = search.Pool.TryAcquire(txt, 0, out _, force: false, namesTier: i < builtCopy.NameTextCount);
+                        if (copyTexts[i] is null) { textsOk = false; break; }
+                    }
+                }
+                if (textsOk)
+                {
+                    var copyTbl = builtCopy.WithTexts(copyTexts);
+                    var (copyN, copyC, copyD) = copyTbl.ComputeTierStructuralBytes(null, true);
+                    var copyCharge = copyN + copyC + copyD;
+                    if (search.Budget.TryTake(copyCharge, 0))
+                    {
+                        var mergedCopy = new DatabaseIndex("Sales300k", copyTbl, copyCharge, reloaded.Modules, 0, pooled: true);
+                        mergeFit = mergedCopy.Table.Count > 0;
+                        conn.Abandon(mergedCopy);
+                    }
+                    else
+                    {
+                        search.Pool.Release(copyTexts.Take(builtCopy.NameTextCount), namesTier: true);
+                        search.Pool.Release(copyTexts.Skip(builtCopy.NameTextCount), namesTier: false);
+                    }
+                }
+                else
+                {
+                    search.Pool.Release(copyTexts.Take(builtCopy.NameTextCount), namesTier: true);
+                    search.Pool.Release(copyTexts.Skip(builtCopy.NameTextCount), namesTier: false);
+                }
             }
             swLoad.Stop();
             var usedAfterMiB = search.Budget.Used / (1024.0 * 1024.0);

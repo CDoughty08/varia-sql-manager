@@ -698,7 +698,6 @@ internal sealed partial class ObjectSearchService
             // Definitions or children left out for memory come back once free room has grown past NeededBytes, matching DueOnUseLocked.
             return ShouldRecoverUnchanged(held) ? "whole" : "kept";
         if (held.LeftOut > 0) return "whole";
-        DatabaseIndex? extraPin = null;
         DatabaseReader? reader = null;
         DatabaseIndex? kept = null;
         long listingCharged = 0;
@@ -795,7 +794,6 @@ internal sealed partial class ObjectSearchService
         finally
         {
             ReleaseListingCharge();
-            if (extraPin is not null) state.Index.Unpin(extraPin);
         }
     }
 }
