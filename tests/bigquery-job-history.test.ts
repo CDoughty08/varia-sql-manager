@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  agoText, cancelQuestion, rerunAsks, rerunQuestion, consoleJobLink, customRange, parseStatements, defaultJobHistoryFilters, jobHistoryActionState, jobHistoryActiveFilters, jobHistoryArgs, jobHistoryColumns, jobHistoryLimits,
+  agoText, cancelQuestion, rerunAsks, rerunQuestion, consoleJobLink, customRange, moveCustomRange, jobHistoryStatusParts, jobHistoryRanges, parseStatements, defaultJobHistoryFilters, jobHistoryActionState, jobHistoryActiveFilters, jobHistoryArgs, jobHistoryColumns, jobHistoryLimits,
   jobHistoryDetailsSchema, qualifiedJobId, type JobHistoryDetails, type JobHistoryRow
 } from '../src/shared/bigquery/history'
 import { jobsByProject, jobsUnavailableText } from '../src/shared/bigquery/jobs'
@@ -60,15 +60,33 @@ describe('Job History rules', () => {
     expect(jobHistoryActiveFilters(defaultJobHistoryFilters)).toBe(0)
     expect(jobHistoryActiveFilters({ ...defaultJobHistoryFilters, hours: 1, states: ['failed'], varia: true })).toBe(3)
   })
-  it("read the statement filter's text and keep a custom range within BigQuery's retention", () => {
+  it("read the statement filter's text and keep a custom range within BigQuery's retention and 14 days", () => {
     expect(parseStatements('select, merge;CREATE_TABLE_AS_SELECT  select bad-one 1x')).toEqual(['SELECT', 'MERGE', 'CREATE_TABLE_AS_SELECT'])
     expect(parseStatements(Array.from({ length: 30 }, (_, index) => 'S_' + String.fromCharCode(65 + index % 26) + (index >= 26 ? 'X' : '')).join(' '))).toHaveLength(jobHistoryLimits.statements)
     const now = 200 * 86_400_000, day = 86_400_000
     expect(customRange(now - day, now, now)).toEqual({ from: now - day, to: now })
-    expect(customRange(now - 400 * day, now - 100 * day, now)).toEqual({ from: now - 180 * day, to: now - 100 * day })
+    expect(customRange(now - 190 * day, now - 170 * day, now)).toEqual({ from: now - 180 * day, to: now - 170 * day })
+    expect(customRange(now - 400 * day, now - 100 * day, now)).toBeUndefined()
+    expect(customRange(now - 15 * day, now, now)).toBeUndefined()
+    expect(customRange(now - 14 * day, now, now)).toEqual({ from: now - 14 * day, to: now })
+    // Moving one edge past 14 days carries the other with it, anywhere in the retention.
+    expect(moveCustomRange({ from: now - day, to: now }, 'from', now - 100 * day, now)).toEqual({ from: now - 100 * day, to: now - 86 * day })
+    expect(moveCustomRange({ from: now - 100 * day, to: now - 99 * day }, 'to', now, now)).toEqual({ from: now - 14 * day, to: now })
+    expect(moveCustomRange({ from: now - 3 * day, to: now }, 'from', now - 2 * day, now)).toEqual({ from: now - 2 * day, to: now })
+    expect(moveCustomRange({ from: now - day, to: now }, 'from', Number.NaN, now)).toBeUndefined()
+    expect(liveArgsSchemas['bigquery.jobs'].safeParse({ scope: 'mine', from: now - 15 * day, to: now }).success).toBe(false)
+    expect(jobHistoryRanges.map(range => range.hours)).toEqual([1, 24, 168, 336])
+    expect(liveArgsSchemas['bigquery.jobs'].safeParse({ scope: 'mine', hours: 720 }).success).toBe(false)
     expect(customRange(now, now - day, now)).toBeUndefined()
     expect(customRange(Number.NaN, now, now)).toBeUndefined()
-    expect(liveArgsSchemas['bigquery.jobs'].safeParse(jobHistoryArgs({ ...defaultJobHistoryFilters, custom: customRange(now - 400 * day, now, now)! }, [], true)).success).toBe(true)
+    expect(liveArgsSchemas['bigquery.jobs'].safeParse(jobHistoryArgs({ ...defaultJobHistoryFilters, custom: customRange(now - 186 * day, now - 172 * day, now)! }, [], true)).success).toBe(true)
+  })
+  it('say how far a range still loading has come, and when it holds more than the view keeps', () => {
+    const base = { held: 1200, more: false, loading: true, unreachable: '', open: 0, progress: 40, reached: 5 }
+    expect(jobHistoryStatusParts(base, () => 'Nov 20')).toEqual(['1,200 jobs', 'loading, back to Nov 20 (40% of the range)'])
+    expect(jobHistoryStatusParts({ ...base, reached: 0 }, () => 'x')).toEqual(['1,200 jobs', 'still loading'])
+    expect(jobHistoryStatusParts({ ...base, held: 35_000, loading: false, progress: 100, more: true, open: 1, unreachable: 'EU' }, () => 'x'))
+      .toEqual(['35,000 jobs', '1 running or pending', 'the range holds more than 35,000 jobs: choose a shorter one', 'not read from EU'])
   })
   it('offer each action only where it applies, saying why not', () => {
     expect(jobHistoryActionState('openResults', row(), {})).toEqual({ enabled: true })
@@ -242,7 +260,7 @@ describe('Job History documents', () => {
     const { service, handle, settings } = history()
     const id = service.open('bq1')
     handle().deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'bigquery.jobs.list', costMs: 1, effectiveIntervalMs: 5000, status: [{ id: 'held', value: 1000 }, { id: 'more', value: 1 }, { id: 'loading', value: 0 }, { id: 'unreachable', value: 'asia-east1' }, { id: 'open', value: 2 }, { id: 'allUsersDenied', value: 0 }] }] })
-    expect(service.get(id)?.status).toEqual({ held: 1000, more: true, loading: false, unreachable: 'asia-east1', open: 2 })
+    expect(service.get(id)?.status).toEqual({ held: 1000, more: true, loading: false, unreachable: 'asia-east1', open: 2, progress: 100, reached: 0 })
     service.setText(id, '  orders  ')
     expect(handle().probes.at(-1)).toEqual({ probe: 'bigquery.jobs.list', patch: { filter: { text: 'orders', columns: ['job', 'user', 'destination', 'sql'] } } })
     await settings.update({ 'queryExecution.bigQuery.showCost': 'bytes' })

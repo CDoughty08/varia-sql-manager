@@ -820,15 +820,24 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   fails the listing with its own error, as it fails a pinned job's or a script's children's read instead of leaving them
   out. In All users a second, minimal listing without `allUsers`
   marks the principal's own jobs (never an email comparison).
-- **Listing and refresh.** The newest 1,000 top-level jobs in the range, newest first, in pages of 100 with `projection=full`;
-  each job's SQL is cut to a one-line, 200-character preview as its page is read, and a refresh reads at most 10 MiB of
-  answers within its time budget (0.8 of the interval, at most 10 s), going on from there next time (the status line says "still loading"). A refresh asks for
-  jobs created since a minute before the newest job a whole listing read (filtered out or not; a refresh the budget stops
-  goes on from its page next time, since each page's token is kept as it lands; it stops between pages at three quarters of the time budget), for the open jobs (`stateFilter` pending and running, from the oldest open job held) and, for
-  each open job that left that answer, its final state (`jobs.get`, or one `stateFilter=done` listing over their creation
-  window for other users' jobs when `jobs.get` on them is refused); an open job in a location the answer could not read
-  stays open until it can. A DONE job never changes and is never read again; new scope or filters list from scratch, at
-  once, even when the sample under way then finds nothing open. Three samples in a row that the time budget cuts before
+- **Listing and refresh.** Every top-level job in the range, newest first, from `jobs.list` in pages of 1,000 with
+  `projection=full`, cut into day slices (newest first) of which up to 4 are read at once once the first page has landed;
+  each job's SQL is cut to a one-line, 200-character preview as its page is read. The view holds the range's jobs
+  unfiltered, at most 35,000 (the newest; the status line then says the range holds more and to choose a shorter one, and
+  older slices are not read), about 30 MB with the backend's copy and the table. A refresh reads at most 10 MiB of answers
+  within its time budget (0.8 of the interval, at most 10 s; a quarter of it on a new range's first sample, so its first
+  rows show soon), writes what it holds, and while the range is still loading asks for the next sample at once; the status
+  line says "loading, back to <time> (N% of the range)" with a meter. Each page's token is kept as it lands, so a refresh
+  the budget stops goes on from its page; it stops between pages at three quarters of the budget. Once the range is
+  whole a refresh asks for jobs created since a minute before the newest job a whole listing read, and for the open jobs
+  (`stateFilter` pending and running, from the oldest open job held) and, for each open job that left that answer, its
+  final state (`jobs.get`, or one `stateFilter=done` listing over their creation window for other users' jobs when
+  `jobs.get` on them is refused); an open job in a location the answer could not read stays open until it can. New jobs
+  are read in full; the open jobs' listing and a finished job's `jobs.get` ask (`fields`) for everything but the SQL,
+  since bytes and slot time change while a job runs, and the job keeps the SQL it was first read with. A DONE job never
+  changes and is never read again. A new scope or range stops the sample under way and lists again at once; a wider live
+  range of the same scope keeps what it holds and lists only the part it adds, and a range that slides or narrows drops
+  the jobs it leaves. Three samples in a row that the time budget cuts before
   any answer lands (a stalled network) fail with `TIMEOUT`, as does each one
   after until an answer lands, so the retries back off; each such sample asks for a quarter of the jobs a page (down to one,
   doubling back once samples finish), so a page too slow for the budget still lands, as does a sample in which another
@@ -836,10 +845,9 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   open jobs' listing goes on from its page as the others do, ahead of the refresh listing while it is under way, and a job missing from it counts as finished once it is whole. The `bigquery.jobs` live source refreshes every 5 s while a job is running or
   pending and every 60 s otherwise (its `idleIntervalMs`, [docs/live.md](live.md)), and the load guard leaves it alone: its
   cost is network and quota waits, which a longer interval would not ease. Pinned jobs (a link, the dialog) are read by id
-  and shown whatever the filters say (pinning clears the search); an open job the filters leave out is still followed
-  until it finishes (up to 1,000 of them, apart from the 1,000 jobs shown); a hidden document pauses, and Refresh (F5) and
-  Pause are in its header. The status line counts the jobs and open jobs, says when more exist in the range, and names
-  locations BigQuery could not read.
+  and shown whatever the filters say (pinning clears the search); a hidden document pauses, and Refresh (F5) and
+  Pause are in its header. The status line counts the jobs and open jobs, says how far a loading range has come and when
+  the range holds more than the view keeps, and names locations BigQuery could not read.
 - **Columns.** State (Running, Pending, Done, Failed, Cancelled, with row tones: failed and cancelled are DONE jobs with an
   error, cancelled when its reason is `stopped` and it did not time out), Job ID, Type, Statement, User, Created, Duration,
   Processed, Billed, Cost (on demand, from bytes billed; empty with Show cost as Bytes only), Slot time, Cache, Location,
@@ -848,11 +856,13 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   and its children's count): hidden columns ([docs/live.md](live.md)), never shown, copied or saved, though Search still
   matches the job reference. A script shows ▸; "Show statements in grid" in the details pane lists up to
   1,000 of its statements (the newest, when it has more) under it in statement order (at most 4 scripts at once), read again only while it runs.
-- **Filters.** State and Type chips (every chip on is no filter), Range (last hour, 24 hours, 7 days, 30 days, or Custom…
-  with From and To, at most 180 days and no older than BigQuery's 180-day retention), Statements (statement types such as
+- **Filters.** State and Type chips (every chip on is no filter), Range (last hour, 24 hours, 7 days, 14 days, or Custom…
+  with From and To, a window of at most 14 days anywhere in BigQuery's 180-day retention; moving one end past 14 days
+  moves the other with it), Statements (statement types such as
   `SELECT, MERGE`), Started from Varia, and Search over job id, user, destination and the SQL preview. Clear filters keeps
-  the scope and the search. A State filter of only Running and Pending lists open jobs alone (both states, so a pending job is
-  there when it starts); a finished job the filters leave out is not kept, and the 1,000-job cap counts the jobs shown.
+  the scope and the search. State, Type, Statements, Started from Varia and Search filter the jobs held, so a change shows at
+  once, stopping the sample under way, and lists nothing again; only the scope and range are BigQuery's (`allUsers`,
+  `minCreationTime` and `maxCreationTime`), since `jobs.list` filters on nothing else that Job History offers.
 - **Details** (Enter, or the header's Details) reads the selected job with `bigquery.jobs.get`: its facts (times, bytes
   processed, bytes billed with their cost, slot time, cache hit, rows affected, default dataset, destination, maximum bytes billed, whether it ran
   in a session, labels), its error with its position, its whole SQL with GoogleSQL highlighting (up to 1,000,000

@@ -41,6 +41,9 @@ internal sealed class BigQueryFake
     public Func<Request, Exception?>? Fault { get; set; }
     /// <summary>Holds a request until the token ends (a server that never answers).</summary>
     public Func<Request, bool>? Hang { get; set; }
+    /// <summary>How long a request waits before its answer (ms), cut short by its cancellation: an answer that is late for real,
+    /// so a caller's other requests and its own cancellation go on meanwhile.</summary>
+    public Func<Request, int>? Delay { get; set; }
 
     public IHttpClientFactory Factory => new FakeFactory(this);
 
@@ -125,6 +128,7 @@ internal sealed class BigQueryFake
         Seen.Enqueue(request);
         if (Fault?.Invoke(request) is { } fault) throw fault;
         if (Hang?.Invoke(request) == true) await Task.Delay(Timeout.Infinite, token);
+        if (Delay?.Invoke(request) is > 0 and var delay) await Task.Delay(delay, token);
         Func<Request, Reply>? answer = null;
         lock (gate)
             for (var index = routes.Count - 1; index >= 0 && answer is null; index--)

@@ -357,7 +357,8 @@ internal sealed class LiveSnapshotTable
         this.spec = spec;
         this.index = index;
         key = [.. spec.Key.Select(id => spec.Columns.FindIndex(column => column.Id == id))];
-        rowCap = Math.Clamp(spec.RowCap > 0 ? spec.RowCap : owner.Limits.SnapshotRows, 1, owner.Limits.SnapshotRows);
+        // A source that holds its rows itself (Job History) may cap higher than a SQL read, which reads at most SnapshotRows.
+        rowCap = Math.Clamp(spec.RowCap > 0 ? spec.RowCap : owner.Limits.SnapshotRows, 1, Math.Max(owner.Limits.SnapshotRows, owner.Limits.HeldSnapshotRows));
     }
 
     public long Revision => revision;

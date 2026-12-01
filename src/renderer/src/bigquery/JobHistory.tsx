@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { formatBytes, formatDollars } from '../../../shared/bigquery/cost'
 import {
-  customRange, jobHistoryActiveFilters, jobHistoryProbe, parseStatements, jobHistoryRanges, jobHistoryStateLabels, jobHistoryStates, jobHistoryTitle, jobHistoryTypeLabels, jobHistoryTypes,
-  type JobHistoryAction, type JobHistoryDetails
+  customRange, jobHistoryActiveFilters, jobHistoryStatusParts, moveCustomRange, jobHistoryProbe, parseStatements, jobHistoryRanges, jobHistoryStateLabels, jobHistoryStates, jobHistoryTitle, jobHistoryTypeLabels, jobHistoryTypes,
+  type JobHistoryAction, type JobHistoryDetails, type JobHistoryHours
 } from '../../../shared/bigquery/history'
 import { liveProbes } from '../../../shared/live/catalog'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -87,7 +87,7 @@ function Filters({ state, service }: { readonly state: JobHistoryState; readonly
             service.update(id, ({ hours: _hours, ...current }) => ({ ...current, custom }))
             return
           }
-          const hours = Number(event.target.value) as 1 | 24 | 168 | 720
+          const hours = Number(event.target.value) as JobHistoryHours
           service.update(id, ({ custom: _custom, ...current }) => ({ ...current, hours }))
         }}>
           {jobHistoryRanges.map(range => <option key={range.hours} value={range.hours}>{range.label}</option>)}
@@ -96,11 +96,11 @@ function Filters({ state, service }: { readonly state: JobHistoryState; readonly
       </span>
       {filters.custom && <>
         <CommitField id={`${id}-jobs-from`} label="From" type="datetime-local" value={localText(filters.custom.from)} onCommit={text => {
-          const custom = filters.custom && customRange(new Date(text).getTime(), filters.custom.to, Date.now())
+          const custom = filters.custom && moveCustomRange(filters.custom, 'from', new Date(text).getTime(), Date.now())
           if (custom) service.update(id, current => ({ ...current, custom }))
         }} />
         <CommitField id={`${id}-jobs-to`} label="To" type="datetime-local" value={localText(filters.custom.to)} onCommit={text => {
-          const custom = filters.custom && customRange(filters.custom.from, new Date(text).getTime(), Date.now())
+          const custom = filters.custom && moveCustomRange(filters.custom, 'to', new Date(text).getTime(), Date.now())
           if (custom) service.update(id, current => ({ ...current, custom }))
         }} />
       </>}
@@ -141,16 +141,16 @@ function pressedRow(container: Element, from: Element): number | undefined {
   return undefined
 }
 
-/** The status line: how many jobs, whether more exist, whether the list is still loading, the locations not read. */
+/** The status line: how many jobs, whether the range holds more, how far a range still loading has come (with a meter), the
+ *  locations not read. */
 function StatusLine({ state }: { readonly state: JobHistoryState }) {
   const status = state.status
   if (!status) return null
-  const parts = [`${status.held.toLocaleString('en-US')} ${status.held === 1 ? 'job' : 'jobs'}`]
-  if (status.open) parts.push(`${status.open} running or pending`)
-  if (status.more) parts.push('more exist in this range: choose a narrower one')
-  if (status.loading) parts.push('still loading')
-  if (status.unreachable) parts.push(`not read from ${status.unreachable}`)
-  return <p className="bq-jobs-status" role="status">{parts.join(' · ')}</p>
+  const meter = status.loading && status.progress < 100
+  return <div className="bq-jobs-status">
+    {meter && <span className="bq-jobs-meter" role="progressbar" aria-label="Range loaded" aria-valuemin={0} aria-valuemax={100} aria-valuenow={status.progress}><i style={{ width: `${status.progress}%` }} /></span>}
+    <p role="status">{jobHistoryStatusParts(status, ms => new Date(ms).toLocaleString()).join(' · ')}</p>
+  </div>
 }
 
 function SqlText({ sql }: { readonly sql: string }) {

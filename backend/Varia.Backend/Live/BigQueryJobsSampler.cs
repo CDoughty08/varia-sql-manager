@@ -5,14 +5,20 @@ namespace Varia.Backend.Live;
 
 /// <summary>
 /// bigquery.jobs (docs/bigquery.md, Job History): a BigQuery connection's jobs, read through BigQuery's REST API by
-/// <see cref="BigQueryService"/>, never by SQL. A new listing (the first sample, new scope or filters) reads the newest jobs of the
-/// range page by page, newest first, up to <see cref="BigQueryJobHistory.MaxJobs"/>; each later sample asks for jobs created since
-/// a minute before the newest one held, for the open jobs (stateFilter pending and running), and, for each held open job missing
-/// from that answer, its final state (jobs.get, or one stateFilter=done listing over their creation window where jobs.get is not
-/// allowed). A DONE job never changes, so it is kept and never read again. In All users a minimal My jobs listing marks the
-/// principal's own jobs. A sample stops at its budget or <see cref="BigQueryJobHistory.ResponseBytes"/> of answers and goes on
-/// from there at the next one, which comes at the asked interval while the list is loading or a job is open, else at the
-/// catalogue's idleIntervalMs (<see cref="IsIdle"/>). Every table goes through the live table writers (LiveTables.cs).
+/// <see cref="BigQueryService"/>, never by SQL. A view holds every top-level job of its scope and range, unfiltered, up to
+/// <see cref="BigQueryJobHistory.MaxJobs"/> (the newest stay): the state, type, statement and Started from Varia filters only
+/// choose which held jobs are written, so changing them writes at once and lists nothing again. A new listing (the first sample,
+/// a new scope or range) reads the range in slices of <see cref="BigQueryJobHistory.SliceMs"/>, newest first, up to
+/// <see cref="BigQueryJobHistory.Slices"/> at once once a page has landed, page by page with each page's token kept, and writes
+/// what it holds after each sample; a wider live range lists only the part it adds. Once the newest slice is whole, each sample
+/// also asks for jobs created since a minute before the newest one held, for the open jobs (stateFilter pending and running,
+/// without the query text), and, for each held open job missing from that answer, its final state (jobs.get without the query
+/// text, or one stateFilter=done listing of its creation millisecond where jobs.get is not allowed). A DONE job never changes,
+/// so it is never read again. In All users a minimal My jobs listing marks the principal's own jobs. A sample stops at its
+/// budget or <see cref="BigQueryJobHistory.ResponseBytes"/> of answers and goes on from there at the next one, which comes at
+/// once while the range is loading (<see cref="Hurry"/>), at the asked interval while a job is open, else at the catalogue's
+/// idleIntervalMs (<see cref="IsIdle"/>). New args stop the sample under way, which writes under them at once. Every table goes
+/// through the live table writers (LiveTables.cs).
 /// </summary>
 internal sealed class BigQueryJobsSampler : ILiveSampler
 {
@@ -26,8 +32,13 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
     private readonly Lock gate = new();
     private BigQueryJobHistoryArgs pending;
     private View view;
+    /// <summary>The running sample's stop for new args (under <see cref="gate"/>): Apply cancels it.</summary>
+    private CancellationTokenSource? superseding;
     /// <summary>The last sample left nothing open and nothing to load (read by the subscription after the sample).</summary>
     private volatile bool idle;
+    /// <summary>The last sample should be followed at once: the range is still loading and the sample made progress, or new args
+    /// stopped it.</summary>
+    private volatile bool hurry;
     /// <summary>Answers read so far, and the samples in a row the budget cut before any answer landed (a stalled network, rate
     /// limits retried until the budget ran out): after <see cref="StallsBeforeTimeout"/> the probe fails with TIMEOUT rather than
     /// say "still loading" for ever.</summary>
@@ -36,10 +47,10 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
     /// <summary>Jobs a page asks for: a quarter after each stalled sample (a page too slow for the time budget, as long query
     /// texts on a slow link make it, would otherwise never land), doubling back after each sample that finished.</summary>
     private int pageSize = BigQueryJobHistory.PageJobs;
-    /// <summary>A listing's request, sent in the sample's first quarter, is in flight before any page of that listing landed this
-    /// sample: if the budget's cancellation cuts it, that listing made no progress in most of the budget, whatever other listings
+    /// <summary>Listing requests in flight that were sent in the sample's first quarter before any page of their listing landed this
+    /// sample: if the budget's cancellation cuts one, that listing made no progress in most of the budget, whatever other listings
     /// read, and the page size shrinks. One sent later had less time than a page may need, so its cut says nothing.</summary>
-    private bool stuck;
+    private int stuck;
     /// <summary>The end of the running sample's first quarter (<see cref="Environment.TickCount64"/>).</summary>
     private long early;
     internal const int StallsBeforeTimeout = 3;
@@ -48,8 +59,21 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
     private Exception? throttled;
     private void Throttled(Exception error) => Volatile.Write(ref throttled, error);
 
-    /// <summary>What one listing holds: the top-level jobs by id, which of them are the principal's (All users), how far the
-    /// first listing has read, the newest creation time held, and the children of expanded scripts.</summary>
+    /// <summary>One slice of the range a listing reads: its creation window (Max null: up to now), the page to go on from, whether
+    /// it is whole, and the oldest creation time it has read (its progress, newest first).</summary>
+    private sealed class Slice(long min, long? max, long top)
+    {
+        public long Min { get; set; } = min;
+        public long? Max { get; } = max;
+        public string? Token { get; set; }
+        public bool Done { get; set; }
+        public bool Taken { get; set; }
+        public long Reached { get; set; } = max ?? top;
+        public HistoryListing Listing(bool allUsers) => new(allUsers, Min, Max);
+    }
+
+    /// <summary>What one listing holds: the top-level jobs by id (every one of the range, filters or not), which are the
+    /// principal's (All users), the slices still to read, the newest creation time held, and the children of expanded scripts.</summary>
     private sealed class View(BigQueryJobHistoryArgs args)
     {
         public BigQueryJobHistoryArgs Args { get; set; } = args;
@@ -57,21 +81,21 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         public HashSet<string> Mine { get; } = new(StringComparer.Ordinal);
         /// <summary>Jobs a My jobs listing has already been asked about (All users), so each is classified once.</summary>
         public HashSet<string> Classified { get; } = new(StringComparer.Ordinal);
-        public string? FirstToken { get; set; }
-        /// <summary>The first listing's window while it goes on from <see cref="FirstToken"/>: a page token belongs to its request.</summary>
-        public HistoryListing? First { get; set; }
+        /// <summary>The range's slices, newest first; the oldest creation time they cover.</summary>
+        public List<Slice> Slices { get; } = [];
+        public long RangeMin { get; set; } = long.MaxValue;
+        /// <summary>A page of this view has landed: its slices may be read several at once.</summary>
+        public bool Landed { get; set; }
         /// <summary>Where the pinned jobs' reads start this sample, so a large answer early in the list cannot starve a later job.</summary>
         public int PinnedStart { get; set; }
-        public bool FirstDone { get; set; }
-        /// <summary>The newest creation time a listing has read so far; it becomes <see cref="Newest"/> only once that listing is
-        /// whole, so a refresh stopped after its first page lists its later pages again rather than leave a gap.</summary>
+        /// <summary>The newest creation time the newest slice has read so far; it becomes <see cref="Newest"/> once that slice is
+        /// whole, and later the newest a whole refresh listing read, so a refresh stopped after its first page lists its later
+        /// pages again rather than leave a gap.</summary>
         public long Candidate { get; set; } = -1;
         /// <summary>A refresh listing the budget stopped, and where it goes on next time.</summary>
         public HistoryListing? Since { get; set; }
         public string? SinceToken { get; set; }
-        /// <summary>The jobs shown that the refresh under way has merged, over every sample it took: its cap.</summary>
-        public int SinceMerged { get; set; }
-        /// <summary>The unreachable locations the listing under way has reported (they replace the last whole listing's).</summary>
+        /// <summary>The unreachable locations the listings under way have reported (they replace the last whole listing's).</summary>
         public SortedSet<string> Reporting { get; } = new(StringComparer.Ordinal);
         /// <summary>All users: a My jobs listing the budget stopped while classifying, and where it goes on next time.</summary>
         public HistoryListing? Classifying { get; set; }
@@ -86,7 +110,9 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         /// <summary>The jobs the window under way classifies: those held when it began, since an earlier page went by before a
         /// job listed later was held.</summary>
         public HashSet<string>? ClassifyIds { get; set; }
+        /// <summary>The range holds more jobs than the view keeps: the oldest were dropped, the newest of them created at Cutoff.</summary>
         public bool More { get; set; }
+        public long? Cutoff { get; set; }
         public long Newest { get; set; } = -1;
         public SortedSet<string> Unreachable { get; } = new(StringComparer.Ordinal);
         public bool AllUsersDenied { get; set; }
@@ -95,6 +121,8 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         public Dictionary<string, (List<HistoryJob> Items, bool More)> Children { get; } = new(StringComparer.Ordinal);
         /// <summary>Pinned jobs BigQuery no longer has (or never had), left out without asking again.</summary>
         public HashSet<string> Missing { get; } = new(StringComparer.Ordinal);
+        public bool Loaded => Slices.All(slice => slice.Done);
+        public bool NewestDone => Slices.Count == 0 || Slices[0].Done;
     }
 
     public BigQueryJobsSampler(BigQueryService service, ResultStore store, string subscriptionId, string connectionId, BigQueryJobHistoryArgs? args, LiveLimitsJson limits)
@@ -110,103 +138,180 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
     public bool Ended => false;
     public bool HasRates => false;
     public bool IsIdle(string probe) => idle;
+    public bool Hurry(string probe) => hurry;
 
+    /// <summary>New args: the sample under way stops (its pages so far are kept) and writes under them.</summary>
     public void Apply(object value)
     {
-        lock (gate) pending = (BigQueryJobHistoryArgs)value;
-    }
-
-    /// <summary>Only a new listing (scope or filters) reads again at once: expanded scripts and prices change what is written.</summary>
-    public IReadOnlyCollection<string>? Rereads(object value)
-    {
-        lock (gate) return ((BigQueryJobHistoryArgs)value).SameListing(pending) ? [] : null;
+        lock (gate)
+        {
+            pending = (BigQueryJobHistoryArgs)value;
+            // Off the update's lock: the cancellation's callbacks end HTTP requests.
+            if (superseding is { } running) _ = running.CancelAsync();
+        }
     }
 
     public Task<LiveOpening> OpenAsync(IReadOnlyList<LiveProbeState> probes, IReadOnlyList<LiveCursor> resume, CancellationToken token) =>
         Task.FromResult(new LiveOpening([.. probes.Select(probe => new LiveOpenedProbe(probe.Spec.Id, probe.IntervalMs, probe.Spec.IntervalMs.Min, probe.Spec.IntervalMs.Max, "ok"))]));
 
+    /// <summary>The view under new args: the same listing keeps everything (filters only change what is written); a wider live
+    /// range of the same scope keeps what it holds and lists the slices it adds; anything else lists from scratch.</summary>
+    private void Retarget(BigQueryJobHistoryArgs args, long now)
+    {
+        if (args.SameListing(view.Args)) { view.Args = args; return; }
+        var widening = args.Scope == view.Args.Scope && args.Pinned is null && view.Args.Pinned is null && args.From is null && view.Args.From is null && !view.AllUsersDenied;
+        if (!widening) { view = new(args); return; }
+        view.Args = args;
+        var (min, _) = Range(args, now);
+        if (min < view.RangeMin && view.RangeMin != long.MaxValue)
+        {
+            AddSlices(view, min, view.RangeMin, now);
+            view.RangeMin = min;
+        }
+    }
+
+    /// <summary>The slices of [<paramref name="min"/>, <paramref name="max"/>] (null: up to now), newest first, each at most a slice long.</summary>
+    private static void AddSlices(View state, long min, long? max, long now)
+    {
+        var top = max ?? now;
+        var end = top;
+        var first = true;
+        do
+        {
+            var start = Math.Max(min, end - BigQueryJobHistory.SliceMs);
+            state.Slices.Add(new Slice(start, first ? max : end, top));
+            (first, end) = (false, start);
+        }
+        while (end > min);
+    }
+
     public async Task<LiveSampleBatch> SampleAsync(IReadOnlyList<LiveDue> due, CancellationToken token)
     {
         BigQueryJobHistoryArgs args;
-        lock (gate) args = pending;
-        // New scope or filters list from scratch; new expanded scripts or prices only change what is written.
-        if (!args.SameListing(view.Args)) view = new(args);
-        else view.Args = args;
-        tables.BeginTick();
-        var samples = new List<LiveSample>();
-        var errors = new List<LiveProbeError>();
-        foreach (var item in due)
+        // Not disposed: Apply may still be cancelling it as the sample ends, and it holds no timer.
+        var stop = new CancellationTokenSource();
+        lock (gate)
         {
-            if (item.Probe.Spec.Id != Probe) continue;
-            var started = Environment.TickCount64;
-            var connection = service.Find(connectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
-            using var lease = connection.Lease() ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
-            budget.CancelAfter(Math.Max(1000, item.BudgetMs));
-            var loading = false;
-            LiveProbeError? failure = null;
-            var answered = answers;
-            stuck = false;
-            throttled = null;
-            try
-            {
-                loading = !await RefreshAsync(connection, view, item.BudgetMs, budget.Token);
-                stalls = 0;
-                pageSize = Math.Min(BigQueryJobHistory.PageJobs, pageSize * 2);
-            }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested)
-            {
-                loading = true;
-                if (answers == answered && Volatile.Read(ref throttled) is { } limited)
-                {
-                    // The client's retries absorbed BigQuery's rate limit until the budget ran out: say so, and fail, so the
-                    // schedule backs off. A refusal says nothing about the page size, so it is kept; BigQuery did answer, so the
-                    // run of stalls ends.
-                    failure = Failure(limited, connection.Options.Project);
-                    stalls = 0;
-                }
-                else
-                {
-                    // Every stalled sample past the threshold fails, so the schedule's back-off grows; an answer starts the count again.
-                    stalls = answers == answered ? stalls + 1 : 0;
-                    // Also when another listing answered first (the refresh before the open jobs' listing): the cut one is stuck.
-                    if (stalls > 0 || stuck) pageSize = Math.Max(1, pageSize / 4);
-                }
-                if (failure is null && stalls >= StallsBeforeTimeout)
-                {
-                    failure = LiveErrors.Create(Probe, "TIMEOUT", "BigQuery did not answer the job listing within the refresh's time budget, several times in a row.");
-                }
-            }
-            catch (Exception error) when (!token.IsCancellationRequested)
-            {
-                failure = Failure(error, connection.Options.Project);
-                // A refusal BigQuery sent (a Google API answer, not a lost transport) ends a run of stalls too.
-                if (error is Google.GoogleApiException) stalls = 0;
-            }
-            if (failure is not null)
-            {
-                errors.Add(failure);
-                idle = false;
-                continue;
-            }
-            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var rows = Rows(view, now);
-            // Idle only once nothing followed is open, shown or not; the status line counts what the filters show.
-            idle = !loading && !view.Held.Values.Any(job => job.Open) && view.Children.Values.All(children => !children.Items.Any(child => child.Open));
-            var shown = view.Held.Values.Where(job => Shown(view.Args, job)).ToList();
-            var open = shown.Count(job => job.Open);
-            var unreachable = string.Join(", ", view.Unreachable);
-            var status = new List<LiveStatus>
-            {
-                new("held", shown.Count), new("more", view.More ? 1 : 0), new("loading", loading ? 1 : 0),
-                new("unreachable", unreachable.Length <= 128 ? unreachable : unreachable[..127] + "…"), new("open", open), new("allUsersDenied", view.AllUsersDenied ? 1 : 0)
-            };
-            var write = tables.Snapshot(item.Probe.Spec, 0).Write(rows, new(item.Sort, item.Filter, null, item.Tracks.GetValueOrDefault(0)));
-            var cost = (int)Math.Min(int.MaxValue, Environment.TickCount64 - started);
-            samples.Add(new LiveSample(Probe, cost, item.Probe.IntervalMs, item.ElapsedMs, item.Gap, item.Skipped, null, write.Sample is { } table ? [table] : null, null, status));
-            if (write.Budget) errors.Add(LiveErrors.Create(Probe, "BUDGET", LiveErrors.BudgetMessage) with { Tables = [0] });
+            args = pending;
+            superseding = stop;
         }
-        return new LiveSampleBatch(samples, errors);
+        try
+        {
+            Retarget(args, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            tables.BeginTick();
+            var samples = new List<LiveSample>();
+            var errors = new List<LiveProbeError>();
+            foreach (var item in due)
+            {
+                if (item.Probe.Spec.Id != Probe) continue;
+                var started = Environment.TickCount64;
+                var connection = service.Find(connectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+                using var lease = connection.Lease() ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(token, stop.Token);
+                budget.CancelAfter(Math.Max(1000, item.BudgetMs));
+                var loading = false;
+                var superseded = false;
+                LiveProbeError? failure = null;
+                var answered = Interlocked.Read(ref answers);
+                stuck = 0;
+                throttled = null;
+                try
+                {
+                    loading = !await RefreshAsync(connection, view, item.BudgetMs, budget.Token);
+                    stalls = 0;
+                    pageSize = Math.Min(BigQueryJobHistory.PageJobs, pageSize * 2);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested && stop.IsCancellationRequested)
+                {
+                    // New args: what was read is kept (each page's token is saved as it lands); the rows are written under them now.
+                    loading = superseded = true;
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    loading = true;
+                    var progressed = Interlocked.Read(ref answers) != answered;
+                    if (!progressed && Volatile.Read(ref throttled) is { } limited)
+                    {
+                        // The client's retries absorbed BigQuery's rate limit until the budget ran out: say so, and fail, so the
+                        // schedule backs off. A refusal says nothing about the page size, so it is kept; BigQuery did answer, so the
+                        // run of stalls ends.
+                        failure = Failure(limited, connection.Options.Project);
+                        stalls = 0;
+                    }
+                    else
+                    {
+                        // Every stalled sample past the threshold fails, so the schedule's back-off grows; an answer starts the count again.
+                        stalls = progressed ? 0 : stalls + 1;
+                        // Also when another listing answered first: the cut one is stuck.
+                        if (stalls > 0 || Volatile.Read(ref stuck) > 0) pageSize = Math.Max(1, pageSize / 4);
+                    }
+                    if (failure is null && stalls >= StallsBeforeTimeout)
+                    {
+                        failure = LiveErrors.Create(Probe, "TIMEOUT", "BigQuery did not answer the job listing within the refresh's time budget, several times in a row.");
+                    }
+                }
+                catch (Exception error) when (!token.IsCancellationRequested && error is not OperationCanceledException)
+                {
+                    failure = Failure(error, connection.Options.Project);
+                    // A refusal BigQuery sent (a Google API answer, not a lost transport) ends a run of stalls too.
+                    if (error is Google.GoogleApiException) stalls = 0;
+                }
+                if (failure is not null)
+                {
+                    errors.Add(failure);
+                    idle = hurry = false;
+                    continue;
+                }
+                var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if (superseded)
+                {
+                    lock (gate) args = pending;
+                    Retarget(args, now);
+                }
+                var rows = Rows(view, now);
+                // Idle only once nothing followed is open; the status line counts what the filters show.
+                idle = !loading && !view.Held.Values.Any(job => job.Open) && view.Children.Values.All(children => !children.Items.Any(child => child.Open));
+                // Back to back while the range loads, unless the sample made no progress (a stalled network backs off instead).
+                hurry = superseded || loading && !view.Loaded && Interlocked.Read(ref answers) != answered;
+                var shown = view.Held.Values.Where(job => Shown(view.Args, job)).ToList();
+                var open = shown.Count(job => job.Open);
+                var unreachable = string.Join(", ", view.Unreachable);
+                var (progress, reached) = Progress(view, now);
+                var status = new List<LiveStatus>
+                {
+                    new("held", shown.Count), new("more", view.More ? 1 : 0), new("loading", loading || !view.Loaded ? 1 : 0),
+                    new("unreachable", unreachable.Length <= 128 ? unreachable : unreachable[..127] + "…"), new("open", open), new("allUsersDenied", view.AllUsersDenied ? 1 : 0),
+                    new("progress", progress), new("reached", reached)
+                };
+                var write = tables.Snapshot(item.Probe.Spec, 0).Write(rows, new(item.Sort, item.Filter, null, item.Tracks.GetValueOrDefault(0)));
+                var cost = (int)Math.Min(int.MaxValue, Environment.TickCount64 - started);
+                samples.Add(new LiveSample(Probe, cost, item.Probe.IntervalMs, item.ElapsedMs, item.Gap, item.Skipped, null, write.Sample is { } table ? [table] : null, null, status));
+                if (write.Budget) errors.Add(LiveErrors.Create(Probe, "BUDGET", LiveErrors.BudgetMessage) with { Tables = [0] });
+            }
+            return new LiveSampleBatch(samples, errors);
+        }
+        finally
+        {
+            lock (gate) superseding = null;
+        }
+    }
+
+    /// <summary>How much of the range is loaded (0 to 100, by creation time) and the creation time back to which every job is
+    /// (epoch ms; the range's start once whole). A pinned view is whole once its jobs are read.</summary>
+    private static (int Progress, long Reached) Progress(View state, long now)
+    {
+        if (state.Slices.Count == 0) return (100, state.RangeMin == long.MaxValue ? 0 : state.RangeMin);
+        var top = state.Slices[0].Max ?? now;
+        var span = Math.Max(1, top - state.RangeMin);
+        long left = 0;
+        foreach (var slice in state.Slices) if (!slice.Done) left += Math.Max(0, Math.Min(slice.Reached, slice.Max ?? now) - slice.Min);
+        var reached = top;
+        foreach (var slice in state.Slices)
+        {
+            if (!slice.Done) { reached = Math.Min(reached, slice.Reached); break; }
+            reached = Math.Min(reached, slice.Min);
+        }
+        return ((int)Math.Clamp(100 - left * 100 / span, 0, 100), reached);
     }
 
     /// <summary>A failure as the probe's error: BigQuery's refusals by their codes (AUTH_EXPIRED, PERMISSION_DENIED, QUOTA,
@@ -225,17 +330,18 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         return LiveErrors.Create(Probe, code, request.Message);
     }
 
-    /// <summary>One sample's reads; false when the budget stopped the listing before it was whole (it goes on next time).</summary>
+    /// <summary>One sample's reads; false when the budget stopped a listing before it was whole (it goes on next time).</summary>
     private async Task<bool> RefreshAsync(BigQueryConnection connection, View state, int budgetMs, CancellationToken token)
     {
         long bytes = BigQueryJobHistory.ResponseBytes;
         // Every loop asks Left() before its next request: past three quarters of the time budget it answers 0, so a listing stops
         // between pages. Each listing saves its page token as each page lands, so the budget's cancellation, the backstop, loses
-        // only the request it cut.
-        var deadline = Environment.TickCount64 + Math.Max(1000, budgetMs) * 3 / 4;
+        // only the request it cut. A new view's first sample stops sooner, so its first rows show at once.
+        var fresh = !state.Landed && state.Held.Count == 0;
+        var deadline = Environment.TickCount64 + Math.Max(1000, budgetMs) * (fresh ? 1 : 3) / 4;
         early = Environment.TickCount64 + Math.Max(1000, budgetMs) / 4;
-        int Left() => Environment.TickCount64 >= deadline ? 0 : (int)Math.Clamp(bytes, 0, int.MaxValue);
-        void Spend(long spent) { bytes -= spent; answers++; }
+        int Left() => Environment.TickCount64 >= deadline ? 0 : (int)Math.Clamp(Interlocked.Read(ref bytes), 0, int.MaxValue);
+        void Spend(long spent) { Interlocked.Add(ref bytes, -spent); Interlocked.Increment(ref answers); }
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var args = state.Args;
         var (min, max) = Range(args, now);
@@ -251,40 +357,102 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         }
         else
         {
-            // What leaves the range as it slides (Last hour and the rest are counted back from now) leaves the view.
-            foreach (var old in state.Held.Values.Where(job => job.Created is { } created && created < min).Select(job => job.Id).ToList()) state.Held.Remove(old);
-            var listing = new HistoryListing(args.AllUsers, min, max, ServerStates(args));
+            if (state.RangeMin == long.MaxValue)
+            {
+                AddSlices(state, min, max, now);
+                state.RangeMin = min;
+            }
+            Slide(state, min);
+            var listing = new HistoryListing(args.AllUsers, min, max);
             var whole = true;
             try
             {
-                if (!state.FirstDone)
-                {
-                    state.First ??= listing;
-                    var done = await ListAsync(connection, state, state.First, state.FirstToken, next => state.FirstToken = next, token, Left, Spend, first: true);
-                    if (done) (state.First, state.FirstToken, state.FirstDone) = (null, null, true);
-                    else whole = false;
-                    // A first listing that takes several samples follows the open jobs it has read so far.
-                    if (!done && !await FinishedAsync(connection, state, listing, token, Left, Spend)) whole = false;
-                }
-                else
+                // An open jobs' listing under way goes on first, so a listing that fills each sample does not leave it behind for ever.
+                // A slice that became whole this sample read its jobs just now: they are refreshed and followed from the next one.
+                var opening = state.Open is not null;
+                var (loaded, newest) = (state.Loaded, state.NewestDone);
+                if (opening && !await FinishedAsync(connection, state, listing, token, Left, Spend)) whole = false;
+                if (!await SlicesAsync(connection, state, token, Left, Spend)) whole = false;
+                if (newest)
                 {
                     // A stopped refresh goes on from its page with its own window; a new one starts at the newest job read whole.
-                    // Open jobs are followed even while new jobs are still being listed. An open jobs' listing under way goes on
-                    // first, so a refresh listing that fills each sample does not leave it behind for ever.
-                    var opening = state.Open is not null;
-                    if (opening && !await FinishedAsync(connection, state, listing, token, Left, Spend)) whole = false;
                     state.Since ??= listing with { MinCreated = Math.Max(min, state.Newest - BigQueryJobHistory.OverlapMs) };
-                    var done = await ListAsync(connection, state, state.Since, state.SinceToken, next => state.SinceToken = next, token, Left, Spend, first: false);
-                    if (done) (state.Since, state.SinceToken, state.SinceMerged) = (null, null, 0);
+                    var done = await ListAsync(connection, state, state.Since, state.SinceToken, next => state.SinceToken = next, token, Left, Spend);
+                    if (done)
+                    {
+                        (state.Since, state.SinceToken) = (null, null);
+                        Whole(state);
+                    }
                     else whole = false;
-                    if (!opening && !await FinishedAsync(connection, state, listing, token, Left, Spend)) whole = false;
                 }
+                if (!opening && (loaded || !state.Loaded) && !await FinishedAsync(connection, state, listing, token, Left, Spend)) whole = false;
             }
             finally { Trim(state); }
             if (args.AllUsers && !state.AllUsersDenied && !await ClassifyAsync(connection, state, token, Left, Spend)) whole = false;
-            return await ExpandAsync(connection, state, token, Left, Spend) && whole;
+            return await ExpandAsync(connection, state, token, Left, Spend) && whole && state.Loaded;
         }
         return await ExpandAsync(connection, state, token, Left, Spend);
+    }
+
+    /// <summary>What leaves the range as it slides (Last hour and the rest are counted back from now), or as it narrows, leaves the
+    /// view: its jobs and the slices that held only them.</summary>
+    private static void Slide(View state, long min)
+    {
+        if (min <= state.RangeMin) return;
+        state.RangeMin = min;
+        foreach (var old in state.Held.Values.Where(job => job.Created is { } created && created < min).Select(job => job.Id).ToList()) Drop(state, old);
+        state.Slices.RemoveAll(slice => slice.Max is { } end && end < min && !slice.Taken);
+        foreach (var slice in state.Slices) if (slice.Min < min && !slice.Taken && slice.Token is null) slice.Min = min;
+    }
+
+    private static void Drop(View state, string id)
+    {
+        state.Held.Remove(id);
+        state.Children.Remove(id);
+    }
+
+    /// <summary>The range's slices: one at a time until a page of this view has landed, then up to
+    /// <see cref="BigQueryJobHistory.Slices"/> at once, each worker taking the newest slice not yet whole. Whether every slice is
+    /// whole.</summary>
+    private async Task<bool> SlicesAsync(BigQueryConnection connection, View state, CancellationToken token, Func<int> left, Action<long> spend)
+    {
+        if (state.Loaded) return true;
+        var workers = state.Landed ? BigQueryJobHistory.Slices : 1;
+        Slice? Next()
+        {
+            lock (state)
+            {
+                var slice = state.Slices.FirstOrDefault(slice => !slice.Done && !slice.Taken);
+                if (slice is not null) slice.Taken = true;
+                return slice;
+            }
+        }
+        async Task Work()
+        {
+            while (left() > 0 && Next() is { } slice)
+            {
+                try
+                {
+                    var newest = ReferenceEquals(slice, state.Slices[0]);
+                    var done = await ListAsync(connection, state, slice.Listing(state.Args.AllUsers), slice.Token, next => slice.Token = next, token, left, spend, slice);
+                    lock (state)
+                    {
+                        if (done) slice.Done = true;
+                        // The newest slice whole: refreshes list from its newest job (from its start when it held none, so a
+                        // quiet day does not make each refresh list the whole range again).
+                        if (done && newest)
+                        {
+                            state.Candidate = Math.Max(state.Candidate, slice.Min);
+                            Whole(state);
+                        }
+                    }
+                    if (!done) return;
+                }
+                finally { slice.Taken = false; }
+            }
+        }
+        await Task.WhenAll(Enumerable.Range(0, workers).Select(_ => Work()));
+        return state.Loaded;
     }
 
     /// <summary>The range's creation window in epoch ms: hours back from now, or a custom from and to kept within BigQuery's
@@ -296,24 +464,18 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         return (Math.Max(now - (args.Hours ?? 24) * 3_600_000L, oldest), null);
     }
 
-    /// <summary>The states the listing asks BigQuery for: pending and running when the state filter names only those (both, since
-    /// a pending job the listing left out could start running behind its watermark), else every state, since an open job is
-    /// followed until it finishes (and done, failed and cancelled split only after).</summary>
-    internal static string[]? ServerStates(BigQueryJobHistoryArgs args) =>
-        args.States is { Length: > 0 } states && states.All(state => state is "running" or "pending") ? ["pending", "running"] : null;
-
-    /// <summary>Whether a job passes the type, statement and Started from Varia filters (the state filter applies as rows are
-    /// written).</summary>
+    /// <summary>Whether a job passes the type, statement and Started from Varia filters (the state filter applies with them as rows
+    /// are written).</summary>
     internal static bool Passes(BigQueryJobHistoryArgs args, HistoryJob job) =>
         (args.Types is not { } types || types.Contains(job.Type, StringComparer.Ordinal))
         && (args.Statements is not { } statements || job.Statement is { } statement && statements.Contains(statement, StringComparer.Ordinal))
         && (args.Varia is not true || job.Varia);
 
-    /// <summary>Pages of a listing merged into the view; with <paramref name="first"/> the newest jobs up to the cap (More says
-    /// the range holds more). Returns whether it read to the end; <paramref name="save"/> gets the token to go on from as each
-    /// page lands.</summary>
+    /// <summary>Pages of a listing merged into the view. Returns whether it read to the end; <paramref name="save"/> gets the token
+    /// to go on from as each page lands. A slice's listing moves its progress and stops once the jobs it reaches are older than
+    /// the view keeps.</summary>
     private async Task<bool> ListAsync(BigQueryConnection connection, View state, HistoryListing listing, string? pageToken, Action<string?> save, CancellationToken token,
-        Func<int> left, Action<long> spend, bool first)
+        Func<int> left, Action<long> spend, Slice? slice = null)
     {
         var size = pageSize;
         var landed = false;
@@ -322,38 +484,47 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
             token.ThrowIfCancellationRequested();
             if (left() <= 0) return false;
             HistoryPage? page;
-            stuck = !landed && Environment.TickCount64 < early;
+            var early = !landed && Environment.TickCount64 < this.early;
+            if (early) Interlocked.Increment(ref stuck);
             try { page = await ListPageAsync(connection, state, listing, pageToken, size, left(), token); }
             catch (BigQueryOverLimit)
             {
+                if (early) Interlocked.Decrement(ref stuck);
                 // Kept for the samples after (doubling back as they finish), so each does not download the large page again.
                 if (size > 1 && left() >= BigQueryJobHistory.JobBytes) { size = pageSize = Math.Max(1, size / 4); continue; }
-                stuck = false;
                 return false;
             }
-            (stuck, landed) = (false, true);
+            if (early) Interlocked.Decrement(ref stuck);
+            landed = true;
             if (page is null) return true;
             spend(page.Bytes);
-            foreach (var place in page.Unreachable) state.Reporting.Add(place);
-            foreach (var job in page.Items)
+            lock (state)
             {
-                // Every top-level job moves the watermark, filtered out or not: else a rare filter would list the whole range anew.
-                if (job.Parent is null && job.Created is { } created && created > state.Candidate) state.Candidate = created;
-                if (Merge(state, job) && !first) state.SinceMerged++;
+                state.Landed = true;
+                foreach (var place in page.Unreachable) state.Reporting.Add(place);
+                foreach (var job in page.Items)
+                {
+                    if (job.Parent is not null) continue;
+                    // Every top-level job of the newest window moves the watermark.
+                    if ((slice is null || ReferenceEquals(slice, state.Slices[0])) && job.Created is { } created && created > state.Candidate) state.Candidate = created;
+                    if (slice is not null && job.Created is { } at) slice.Reached = Math.Min(slice.Reached, at);
+                    Merge(state, job);
+                }
+                Trim(state);
+                if (page.Next is not null && slice is not null && state.Cutoff is { } cutoff && slice.Reached <= cutoff)
+                {
+                    // What this slice would read next is older than the jobs the view keeps.
+                    save(null);
+                    return true;
+                }
             }
             pageToken = page.Next;
             save(pageToken);
-            // The cap: the newest 1,000 jobs shown. A refresh after a long pause stops there too, since Trim keeps only those.
-            if (pageToken is null || (first ? state.Held.Values.Count(job => Shown(state.Args, job)) : state.SinceMerged) >= BigQueryJobHistory.MaxJobs)
-            {
-                if (pageToken is not null) state.More = true;
-                Whole(state);
-                return true;
-            }
+            if (pageToken is null) return true;
         }
     }
 
-    /// <summary>A listing read to its end (or to the cap): its newest job and its unreachable locations stand.</summary>
+    /// <summary>A listing read to its end: its newest job and its unreachable locations stand.</summary>
     private static void Whole(View state)
     {
         state.Newest = Math.Max(state.Newest, state.Candidate);
@@ -370,51 +541,52 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         catch (Exception error) when (listing.AllUsers && !token.IsCancellationRequested && error is not BigQueryOverLimit
             && BigQueryErrors.Map(error, connection.Options.Project) is RequestException { Code: "PERMISSION_DENIED" } denied && !BigQueryErrors.IsPerimeter(denied))
         {
-            state.AllUsersDenied = true;
-            state.Held.Clear();
+            lock (state)
+            {
+                state.AllUsersDenied = true;
+                state.Held.Clear();
+                foreach (var slice in state.Slices) slice.Done = true;
+            }
             return null;
         }
     }
 
-    /// <summary>A listed top-level job into the view: one the filters show, or any open one, which is followed until it finishes
-    /// (a pending job may not show its statement type yet, nor a running one its final state; Rows writes only those shown). A
-    /// finished job the filters leave out never changes, so it is dropped. True when it is shown.</summary>
-    private static bool Merge(View state, HistoryJob job)
+    /// <summary>A listed top-level job into the view, whatever the filters say. A finished job never opens again (an older answer,
+    /// as the refresh's overlap gives, does not undo what jobs.get read), and an answer without the query text (the reads that
+    /// follow a held job) keeps the SQL already read.</summary>
+    private static void Merge(View state, HistoryJob job)
     {
-        if (job.Parent is not null) return false;
-        // A finished job never opens again: an older listing's answer (the refresh's overlap) does not undo what jobs.get read.
-        if (job.Open && state.Held.TryGetValue(job.Id, out var held) && !held.Open) return Shown(state.Args, held);
-        var shown = Shown(state.Args, job);
-        if (shown || job.Open) state.Held[job.Id] = job;
-        else state.Held.Remove(job.Id);
-        return shown;
+        if (job.Parent is not null) return;
+        if (state.Held.TryGetValue(job.Id, out var held))
+        {
+            if (job.Open && !held.Open) return;
+            if (job.Sql is null && !job.Hidden && held.Sql is not null) job = job with { Sql = held.Sql };
+        }
+        state.Held[job.Id] = job;
     }
 
-    /// <summary>The cap: the newest jobs shown stay, and apart from them the newest open jobs the filters leave out, followed
-    /// until they finish into the filters (each up to <see cref="BigQueryJobHistory.MaxJobs"/>); dropping a shown one says the range
-    /// holds more.</summary>
+    /// <summary>The safety bound: past <see cref="BigQueryJobHistory.MaxJobs"/> the oldest jobs go and the view says the range holds
+    /// more; <see cref="View.Cutoff"/> is the newest creation time dropped, past which nothing needs listing.</summary>
     private static void Trim(View state)
     {
-        // What the view no longer holds needs no classification kept (All users would otherwise remember every job it saw).
-        state.Classified.IntersectWith(state.Held.Keys);
-        state.Mine.IntersectWith(state.Held.Keys);
-        if (state.Held.Count <= BigQueryJobHistory.MaxJobs) return;
-        static IEnumerable<HistoryJob> Newest(IEnumerable<HistoryJob> jobs) => jobs.OrderByDescending(job => job.Created ?? 0).ThenBy(job => job.Id, StringComparer.Ordinal);
-        var shown = Newest(state.Held.Values.Where(job => Shown(state.Args, job))).Skip(BigQueryJobHistory.MaxJobs).ToList();
-        var followed = Newest(state.Held.Values.Where(job => !Shown(state.Args, job) && job.Open)).Skip(BigQueryJobHistory.MaxJobs);
-        if (shown.Count > 0) state.More = true;
-        foreach (var job in shown.Concat(followed).ToList())
+        if (state.Held.Count > BigQueryJobHistory.MaxJobs)
         {
-            state.Held.Remove(job.Id);
-            state.Children.Remove(job.Id);
+            var dropped = state.Held.Values.OrderByDescending(job => job.Created ?? 0).ThenBy(job => job.Id, StringComparer.Ordinal).Skip(BigQueryJobHistory.MaxJobs).ToList();
+            foreach (var job in dropped) Drop(state, job.Id);
+            state.More = true;
+            state.Cutoff = Math.Max(state.Cutoff ?? 0, dropped.Max(job => job.Created ?? 0));
         }
-        state.Classified.IntersectWith(state.Held.Keys);
-        state.Mine.IntersectWith(state.Held.Keys);
+        // Slices older than every job kept need no reading.
+        if (state.Cutoff is { } cutoff)
+            foreach (var slice in state.Slices.Where(slice => !slice.Done && !slice.Taken && (slice.Max ?? long.MaxValue) <= cutoff)) slice.Done = true;
+        // What the view no longer holds needs no classification kept (All users would otherwise remember every job it saw).
+        if (state.Classified.Count > state.Held.Count) state.Classified.IntersectWith(state.Held.Keys);
+        if (state.Mine.Count > state.Held.Count) state.Mine.IntersectWith(state.Held.Keys);
     }
 
-    /// <summary>The open jobs: a pending and running listing updates them, and those missing from it have finished since, read by
-    /// jobs.get (the principal's own, and others' unless BigQuery refused that once) or by one done listing over their creation
-    /// window.</summary>
+    /// <summary>The open jobs: a pending and running listing without the query text updates them (their bytes and slot time move
+    /// while they run), and those missing from it have finished since, read by jobs.get without the query text (the principal's
+    /// own, and others' unless BigQuery refused that once) or by one done listing of each one's creation millisecond.</summary>
     private async Task<bool> FinishedAsync(BigQueryConnection connection, View state, HistoryListing listing, CancellationToken token, Func<int> left, Action<long> spend)
     {
         var held = state.Held.Values.Where(job => job.Open).ToList();
@@ -424,7 +596,7 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
             // Over the held open jobs' own window: an open job created before the oldest of them is new, and the refresh lists it.
             var start = listing.MinCreated ?? 0;
             var oldest = held.All(job => job.Created is not null) ? held.Min(job => job.Created!.Value) : start;
-            state.Open = listing with { States = ["pending", "running"], MinCreated = Math.Max(start, oldest) };
+            state.Open = listing with { States = ["pending", "running"], MinCreated = Math.Max(start, oldest), Light = true };
             state.OpenIds.UnionWith(held.Select(job => job.Id));
         }
         var size = pageSize;
@@ -433,25 +605,28 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         {
             if (left() <= 0) return false;
             HistoryPage? page;
-            stuck = !landed && Environment.TickCount64 < early;
+            var early = !landed && Environment.TickCount64 < this.early;
+            if (early) Interlocked.Increment(ref stuck);
             try { page = await ListPageAsync(connection, state, state.Open, state.OpenToken, size, left(), token); }
             catch (BigQueryOverLimit)
             {
-                // Pages of long query texts: fewer jobs a page, as the listing does.
+                if (early) Interlocked.Decrement(ref stuck);
                 if (size > 1 && left() >= BigQueryJobHistory.JobBytes) { size = pageSize = Math.Max(1, size / 4); continue; }
-                stuck = false;
                 return false;
             }
-            (stuck, landed) = (false, true);
+            if (early) Interlocked.Decrement(ref stuck);
+            landed = true;
             if (page is null) { EndOpen(state); return true; }
             spend(page.Bytes);
-            state.OpenUnreachable.UnionWith(page.Unreachable);
-            foreach (var job in page.Items)
+            lock (state)
             {
-                state.OpenSeen.Add(job.Id);
-                // A listing that spans samples keeps its first window: what the sliding range has dropped since stays out.
-                if (job.Created is { } created && created < (listing.MinCreated ?? 0)) continue;
-                Merge(state, job);
+                state.OpenUnreachable.UnionWith(page.Unreachable);
+                foreach (var job in page.Items)
+                {
+                    state.OpenSeen.Add(job.Id);
+                    // Only jobs the view holds: the answer has no query text, and a new job comes from the refresh listing with it.
+                    if (state.Held.ContainsKey(job.Id)) Merge(state, job);
+                }
             }
             // Kept as each page lands, so a listing larger than one sample goes on from here rather than start again.
             state.OpenToken = page.Next;
@@ -473,10 +648,9 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
             var limit = Math.Min(left(), BigQueryJobHistory.JobBytes);
             try
             {
-                var read = await service.ReadHistoryJobAsync(connection, job.Id, job.Location, limit, detail: false, token, Throttled);
+                var read = await service.ReadHistoryJobAsync(connection, job.Id, job.Location, limit, detail: false, token, Throttled, light: true);
                 spend(read.Bytes);
-                // Merged: a job that finished in a state the filters leave out is dropped.
-                if (read.Job is { } done && done.Id == job.Id) Merge(state, done);
+                if (read.Job is { } done && done.Id == job.Id) lock (state) Merge(state, done);
             }
             catch (BigQueryOverLimit) when (limit < BigQueryJobHistory.JobBytes) { return false; }
             // Larger than a job's whole limit: its own done listing, which may take what is left of the sample, reads it.
@@ -485,7 +659,7 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
             catch (Exception error) when (!token.IsCancellationRequested && BigQueryErrors.Map(error, connection.Options.Project) is RequestException { Code: var code } mapped
                 && code is "PERMISSION_DENIED" or "NOT_FOUND" && !BigQueryErrors.IsPerimeter(mapped))
             {
-                if (code == "NOT_FOUND") state.Held.Remove(job.Id);
+                if (code == "NOT_FOUND") lock (state) Drop(state, job.Id);
                 else if (own) throw;
                 else { state.GetDenied = true; others.Add(job); }
             }
@@ -495,7 +669,7 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         // Each one's own millisecond, so an old one is never starved behind the pages of every job that finished since.
         foreach (var other in others)
         {
-            var window = listing with { States = ["done"], MinCreated = other.Created ?? 0, MaxCreated = (other.Created ?? 0) + 1 };
+            var window = listing with { States = ["done"], MinCreated = other.Created ?? 0, MaxCreated = (other.Created ?? 0) + 1, Light = true };
             string? pageToken = null;
             size = pageSize;
             while (true)
@@ -510,7 +684,7 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
                 }
                 if (page is null) return true;
                 spend(page.Bytes);
-                if (page.Items.FirstOrDefault(job => job.Id == other.Id) is { } done) { Merge(state, done); break; }
+                if (page.Items.FirstOrDefault(job => job.Id == other.Id) is { } done) { lock (state) Merge(state, done); break; }
                 pageToken = page.Next;
                 if (pageToken is null) break;
             }
@@ -574,22 +748,23 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         }
     }
 
-    /// <summary>Pinned jobs (a Messages link, records without a tab): each read with jobs.get whatever its age, again only while
-    /// it is open, and marked the principal's by a minimal My jobs listing over their creation window.</summary>
+    /// <summary>Pinned jobs (a Messages link, records without a tab): each read with jobs.get whatever its age, again (without the
+    /// query text) only while it is open, and marked the principal's by a minimal My jobs listing over their creation window.</summary>
     private async Task<bool> PinnedAsync(BigQueryConnection connection, View state, BigQueryJobReference[] pinned, CancellationToken token, Func<int> left, Action<long> spend)
     {
         var start = state.PinnedStart++ % pinned.Length;
         foreach (var reference in pinned.Skip(start).Concat(pinned.Take(start)))
         {
-            if (state.Missing.Contains(reference.JobId) || state.Held.TryGetValue(reference.JobId, out var held) && !held.Open) continue;
+            var known = state.Held.TryGetValue(reference.JobId, out var held);
+            if (state.Missing.Contains(reference.JobId) || known && !held!.Open) continue;
             if (left() <= 0) return false;
             var limit = Math.Min(left(), BigQueryJobHistory.JobBytes);
             try
             {
-                var read = await service.ReadHistoryJobAsync(connection, reference.JobId, reference.Location, limit, detail: false, token, Throttled);
+                var read = await service.ReadHistoryJobAsync(connection, reference.JobId, reference.Location, limit, detail: false, token, Throttled, light: known);
                 spend(read.Bytes);
                 // A pinned view shows its jobs whatever the other filters say.
-                if (read.Job is { } job && job.Id == reference.JobId) state.Held[job.Id] = job;
+                if (read.Job is { } job && job.Id == reference.JobId) state.Held[job.Id] = known && job.Sql is null && !job.Hidden ? job with { Sql = held!.Sql } : job;
                 else state.Missing.Add(reference.JobId);
             }
             // Over what was left of this sample's budget: next time. Over a job's whole limit: it is never shown.
@@ -613,8 +788,8 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         {
             if (!state.Held.TryGetValue(id, out var parent) || !parent.Script)
             {
-                // A script the view no longer holds (finished out of the filters, slid out of the range) keeps no children,
-                // which would otherwise keep the probe from ever going idle.
+                // A script the view no longer holds (slid out of the range) keeps no children, which would otherwise keep the probe
+                // from ever going idle.
                 state.Children.Remove(id);
                 continue;
             }
@@ -644,7 +819,7 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
     private static bool Shown(BigQueryJobHistoryArgs args, HistoryJob job) =>
         args.Pinned is not null || Passes(args, job) && (args.States is not { } states || states.Contains(job.State, StringComparer.Ordinal));
 
-    /// <summary>The grid's rows: held jobs newest first that pass the state filter, each expanded script's children under it in
+    /// <summary>The grid's rows: held jobs newest first that pass the filters, each expanded script's children under it in
     /// statement order.</summary>
     private static List<LiveRow> Rows(View state, long now)
     {
@@ -653,10 +828,9 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         var expanded = args.Expand?.Select(job => job.JobId).ToHashSet(StringComparer.Ordinal) ?? [];
         // A pinned statement of a script that is pinned and expanded too shows under its script alone: a row's key is its job id.
         var under = expanded.Where(state.Held.ContainsKey).SelectMany(id => state.Children.TryGetValue(id, out var listed) ? listed.Items : []).Select(child => child.Id).ToHashSet(StringComparer.Ordinal);
-        foreach (var job in state.Held.Values.OrderByDescending(job => job.Created ?? 0).ThenBy(job => job.Id, StringComparer.Ordinal))
+        foreach (var job in state.Held.Values.Where(job => Shown(args, job)).OrderByDescending(job => job.Created ?? 0).ThenBy(job => job.Id, StringComparer.Ordinal))
         {
             if (under.Contains(job.Id)) continue;
-            if (!Shown(args, job)) continue;
             var mine = args.AllUsers || args.Pinned is not null ? state.Mine.Contains(job.Id) : true;
             var open = expanded.Contains(job.Id) && state.Children.TryGetValue(job.Id, out var children) ? children.Items : null;
             rows.Add(Row(job, now, mine, args.Prices != false, job.Script ? open is null ? "▸ " : "▾ " : "", null));
@@ -707,6 +881,9 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
             LiveCell.Of(job.State switch { "running" => "running", "failed" => "error", "cancelled" => "muted", _ => null })
         ]);
     }
+
+    /// <summary>A job the view holds, for the checks.</summary>
+    internal HistoryJob? HeldJob(string id) => view.Held.GetValueOrDefault(id);
 
     public LiveSampleBatch Resort(IReadOnlyList<LiveDue> probes) => tables.Resort(probes);
     public uint[] Keep() => tables.Keep(tables.Limits.Kept);
