@@ -5,6 +5,7 @@ using System.Globalization;
 using Microsoft.Data.SqlClient;
 using Varia.Backend.Common;
 using Varia.Backend.Explorer;
+using Varia.Backend.Scripting;
 
 namespace Varia.Backend.Ssis;
 
@@ -66,7 +67,26 @@ internal sealed class SsisActionService : IDisposable
         {
             case "stopOperation":
                 if (action.OperationId is not (>= 1 and <= MaxSafeInteger)) throw Invalid("operationId.");
-                if (action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null) throw Invalid("Stop Operation takes only an operationId.");
+                if (action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null || HasReferenceMembers(action)) throw Invalid("Stop Operation takes only an operationId.");
+                break;
+            case "addReference":
+                Name(action.Folder, "folder");
+                Name(action.Project, "project");
+                Name(action.EnvironmentFolder, "environmentFolder");
+                Name(action.Environment, "environment");
+                if (action.Type is not ("R" or "A")) throw Invalid("type.");
+                // A relative reference is to an environment in the project's own folder; the catalog looks for it there.
+                if (action.Type == "R" && !string.Equals(action.EnvironmentFolder, action.Folder, StringComparison.Ordinal)) throw Invalid("A relative reference is to an environment in the project's own folder.");
+                if (action.ReferenceId is not null || action.OperationId is not null || action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null)
+                    throw Invalid("Add Reference takes a folder, project, type, environmentFolder and environment.");
+                break;
+            case "removeReference":
+                Name(action.Folder, "folder");
+                Name(action.Project, "project");
+                if (action.ReferenceId is not (>= 1 and <= MaxSafeInteger)) throw Invalid("referenceId.");
+                if (action.Type is not null || action.EnvironmentFolder is not null || action.Environment is not null || action.OperationId is not null || action.Password is not null
+                    || action.EnableClr is not null || action.StartupProcedure is not null)
+                    throw Invalid("Remove Reference takes a folder, project and referenceId.");
                 break;
             case "createCatalog":
                 // The password's length and characters only: SQL Server's own policy decides the rest, and nothing echoes it. A lone
@@ -74,7 +94,7 @@ internal sealed class SsisActionService : IDisposable
                 if (action.Password is not { Length: > 0 } password || password.Length > catalog.Limit("catalogPassword") || password.Contains('\0') || !SsisCreate.WellFormed(password))
                     throw Invalid("password.");
                 if (action.EnableClr is null || action.StartupProcedure is null) throw Invalid("Create Catalog needs enableClr and startupProcedure.");
-                if (action.OperationId is not null) throw Invalid("Create Catalog takes no operationId.");
+                if (action.OperationId is not null || HasReferenceMembers(action)) throw Invalid("Create Catalog takes no operationId.");
                 break;
             default:
                 throw Invalid("verb.");
@@ -82,6 +102,15 @@ internal sealed class SsisActionService : IDisposable
         if (args.Revision is { } revision && (!spec.Revision || revision.Length != catalog.Limit("revision") || !revision.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')))
             throw Invalid(spec.Revision ? "revision." : spec.Title + " takes no revision.");
         return spec;
+    }
+
+    private static bool HasReferenceMembers(SsisActionDto action) =>
+        action.Folder is not null || action.Project is not null || action.Type is not null || action.EnvironmentFolder is not null || action.Environment is not null || action.ReferenceId is not null;
+
+    /// <summary>A folder, project or environment name: sysname, no NUL (SQL Server would read it cut there).</summary>
+    private void Name(string? value, string member)
+    {
+        if (value is not { Length: > 0 } || value.Length > catalog.Limit("name") || value.Contains('\0')) throw Invalid(member + ".");
     }
 
     public async Task<SsisExecuteResult> ExecuteAsync(SsisExecuteArgs args, CancellationToken token)
@@ -224,6 +253,7 @@ internal sealed class SsisActionService : IDisposable
                         {
                             "stopOperation" => await StopOperationAsync(connection, args.Action.OperationId!.Value, spec, token),
                             "createCatalog" => await CreateCatalogAsync(connection, args.ConnectionId, args.Action, spec, progress, token),
+                            "addReference" or "removeReference" => await ReferenceAsync(connection, args.Action, spec, token),
                             _ => throw new InvalidOperationException("Unknown SSIS verb.")
                         };
                     }
@@ -250,6 +280,8 @@ internal sealed class SsisActionService : IDisposable
     {
         "stopOperation" => "stop " + Subject(action.OperationId!.Value).ToLowerInvariant(),
         "createCatalog" => "create the SSIS Catalog",
+        "addReference" => "add the environment reference",
+        "removeReference" => "remove the environment reference",
         _ => action.Verb
     };
 
@@ -376,6 +408,94 @@ internal sealed class SsisActionService : IDisposable
         }
         return new(steps, 0, failure);
     }
+
+    // --- Add and Remove Reference ----------------------------------------------------------------------------------------------
+
+    /// <summary>What the reference preflight found: the project's id, whether the environment exists, and whether the project already
+    /// holds the reference (by id for Remove, or the same type to the same environment for Add). Null when the project does not exist
+    /// or the login may not read it.</summary>
+    internal sealed record ReferenceFacts(long ProjectId, bool EnvironmentExists, bool Referenced);
+
+    private static async Task<ReferenceFacts?> ReferenceFactsAsync(SqlConnection connection, SsisActionDto action, CancellationToken token)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = SsisSql.ReferencePreflight;
+        command.CommandTimeout = 0;
+        command.Parameters.Add(new SqlParameter("@folder", SqlDbType.NVarChar, 128) { Value = action.Folder });
+        command.Parameters.Add(new SqlParameter("@project", SqlDbType.NVarChar, 128) { Value = action.Project });
+        command.Parameters.Add(new SqlParameter("@environment_folder", SqlDbType.NVarChar, 128) { Value = (object?)action.EnvironmentFolder ?? DBNull.Value });
+        command.Parameters.Add(new SqlParameter("@environment_name", SqlDbType.NVarChar, 128) { Value = (object?)action.Environment ?? DBNull.Value });
+        command.Parameters.Add(new SqlParameter("@reference_type", SqlDbType.Char, 1) { Value = (object?)action.Type ?? DBNull.Value });
+        command.Parameters.Add(new SqlParameter("@reference_id", SqlDbType.BigInt) { Value = (object?)action.ReferenceId ?? DBNull.Value });
+        await using var reader = await command.ExecuteReaderAsync(token);
+        if (!await reader.ReadAsync(token)) return null;
+        return new(reader.GetInt64(0), reader.GetBoolean(1), reader.GetBoolean(2));
+    }
+
+    /// <summary>The reference as the page names it: ".\Prod" for a relative one, "Shared\Prod" for an absolute one.</summary>
+    internal static string ReferenceName(string type, string? folder, string environment) => (type == "R" ? "." : ScriptingErrors.Display(folder ?? "")) + "\\" + ScriptingErrors.Display(environment);
+
+    /// <summary>Why an Add or Remove Reference cannot run as the catalog stands, or null when the catalog should be asked.</summary>
+    internal SsisError? ReferenceRefusal(SsisActionDto action, ReferenceFacts? facts)
+    {
+        var project = "Project " + ScriptingErrors.Display(action.Project ?? "") + " in folder " + ScriptingErrors.Display(action.Folder ?? "");
+        if (facts is null) return Error("NOT_FOUND", project + " does not exist, or you may not read it. Refresh Object Explorer.");
+        if (action.Verb == "removeReference")
+            return facts.Referenced ? null : Error("NOT_FOUND", "The reference no longer exists: another session removed it. The project was read again.");
+        var reference = ReferenceName(action.Type!, action.EnvironmentFolder, action.Environment!);
+        if (!facts.EnvironmentExists)
+            return Error("NOT_FOUND", "Environment " + ScriptingErrors.Display(action.Environment!) + " does not exist in folder " + ScriptingErrors.Display(action.EnvironmentFolder!) + ", or you may not read it.");
+        if (facts.Referenced) return Error("ALREADY_REFERENCED", project + " already references " + reference + ".");
+        return null;
+    }
+
+    private async Task<SsisExecuteResult> ReferenceAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
+    {
+        using (var preflight = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            preflight.CancelAfter(Options.PreflightBudget);
+            ReferenceFacts? facts;
+            try { facts = await ReferenceFactsAsync(connection, action, preflight.Token); }
+            catch (Exception error) when (error is OperationCanceledException or SqlException && preflight.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                return new([], 0, Error("TIMEOUT", "Checking the project took longer than " + (int)Options.PreflightBudget.TotalSeconds + " seconds. Try again."));
+            }
+            if (ReferenceRefusal(action, facts) is { } refused) return new([], 0, refused);
+        }
+        if (Options.BeforeWrite is { } hook) await hook(token);
+        var template = SsisSql.WriteTemplates(spec.Verb)[0];
+        return await RunStepsAsync(connection, [(spec.Steps[0], async () =>
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = template;
+            command.CommandTimeout = 0;
+            if (action.Verb == "addReference")
+            {
+                command.Parameters.Add(new SqlParameter("@folder_name", SqlDbType.NVarChar, 128) { Value = action.Folder });
+                command.Parameters.Add(new SqlParameter("@project_name", SqlDbType.NVarChar, 128) { Value = action.Project });
+                command.Parameters.Add(new SqlParameter("@environment_name", SqlDbType.NVarChar, 128) { Value = action.Environment });
+                command.Parameters.Add(new SqlParameter("@reference_type", SqlDbType.Char, 1) { Value = action.Type });
+                // The catalog refuses a folder for a relative reference: it looks in the project's own.
+                command.Parameters.Add(new SqlParameter("@environment_folder_name", SqlDbType.NVarChar, 128) { Value = action.Type == "A" ? action.EnvironmentFolder : DBNull.Value });
+            }
+            else command.Parameters.Add(new SqlParameter("@reference_id", SqlDbType.BigInt) { Value = action.ReferenceId });
+            await command.ExecuteNonQueryAsync(token);
+        })], error => Task.FromResult(ReferenceError(action, error.Number)), Doing(action), "", token);
+    }
+
+    /// <summary>The catalog's refusals after the preflight found the project, in the page's words: another session got there first
+    /// (27204, 27182, 27114), the project went or the login may not change it (27109, the catalog's "does not exist or you do not
+    /// have sufficient permissions"), or the login may not remove the reference (27194).</summary>
+    internal SsisError? ReferenceError(SsisActionDto action, int number) => number switch
+    {
+        27204 => Error("ALREADY_REFERENCED", "The project already references " + ReferenceName(action.Type ?? "A", action.EnvironmentFolder, action.Environment ?? "") + "."),
+        27182 => Error("NOT_FOUND", "Environment " + ScriptingErrors.Display(action.Environment ?? "") + " no longer exists in folder " + ScriptingErrors.Display(action.EnvironmentFolder ?? "") + ", or you may not read it."),
+        27114 => Error("NOT_FOUND", "The reference no longer exists: another session removed it. The project was read again."),
+        27109 => Error("NOT_FOUND", "Project " + ScriptingErrors.Display(action.Project ?? "") + " no longer exists in folder " + ScriptingErrors.Display(action.Folder ?? "")
+            + ", or you may not change it (changing its references needs Modify permission on it)."),
+        27194 => Error("PERMISSION_DENIED", "You need Modify permission on project " + ScriptingErrors.Display(action.Project ?? "") + " to change its references."),
+        _ => null
+    };
 
     // --- Create Catalog -----------------------------------------------------------------------------------------------------
 

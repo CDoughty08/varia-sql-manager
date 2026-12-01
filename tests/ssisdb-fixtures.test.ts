@@ -82,7 +82,7 @@ describe('SSIS catalog fixtures', () => {
   it('keeps the stub procedures to the real signatures', () => {
     const found = stubs(read('./fixtures/ssisdb/procedures.sql'))
     const real = [...found.keys()].filter((name) => !name.startsWith('varia_')).sort()
-    expect(real).toEqual(['create_execution', 'set_execution_parameter_value', 'start_execution', 'stop_operation'])
+    expect(real).toEqual(['create_environment_reference', 'create_execution', 'delete_environment_reference', 'set_execution_parameter_value', 'start_execution', 'stop_operation'])
     for (const name of real) {
       const expected = newest.procedures[name].map((item) => `${item.name} ${typeText({ ...item, precision: 0, scale: 0 })}${item.default ? ` = ${item.default}` : ''}${item.output ? ' OUTPUT' : ''}`)
       expect(found.get(name), name).toEqual(expected)

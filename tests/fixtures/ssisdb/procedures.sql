@@ -352,3 +352,105 @@ BEGIN
     RETURN 0;
 END
 GO
+
+-- As the real one: 27123, then the null and value checks (27138, 27101), then in one serializable transaction the project
+-- (27109), the environment in the folder the reference names, the project's own for a relative one (27182), and a reference of
+-- the same type to the same environment (27204). A relative reference stores no folder.
+CREATE PROCEDURE [catalog].[create_environment_reference]
+    @folder_name nvarchar(128),
+    @project_name nvarchar(128),
+    @environment_name nvarchar(128),
+    @reference_type char(1),
+    @environment_folder_name nvarchar(128) = NULL,
+    @reference_id bigint OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @folder_name IS NULL OR @project_name IS NULL OR @environment_name IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 6) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @reference_type NOT IN ('R', 'A')
+    BEGIN
+        RAISERROR(27101, 16, 10, N'reference_type') WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @reference_type = 'A' AND @environment_folder_name IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 6) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @reference_type = 'R' AND @environment_folder_name IS NOT NULL
+    BEGIN
+        RAISERROR(27101, 16, 10, N'environment_folder_name') WITH NOWAIT;
+        RETURN 1;
+    END
+    SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    BEGIN TRANSACTION;
+    DECLARE @project_id bigint, @environment_id bigint;
+    SELECT @project_id = p.[project_id] FROM [catalog].[projects] AS p JOIN [catalog].[folders] AS f ON f.[folder_id] = p.[folder_id]
+    WHERE p.[name] = @project_name AND f.[name] = @folder_name;
+    IF @project_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27109, 16, 1, @project_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    SELECT @environment_id = e.[environment_id] FROM [catalog].[environments] AS e JOIN [catalog].[folders] AS f ON f.[folder_id] = e.[folder_id]
+    WHERE e.[name] = @environment_name AND f.[name] = CASE WHEN @reference_type = 'A' THEN @environment_folder_name ELSE @folder_name END;
+    IF @environment_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27182, 16, 1, @environment_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF EXISTS (SELECT 1 FROM [catalog].[environment_references] WHERE [project_id] = @project_id AND [reference_type] = @reference_type AND [environment_name] = @environment_name
+        AND (@reference_type = 'R' OR [environment_folder_name] = @environment_folder_name))
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27204, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    INSERT [catalog].[environment_references] ([project_id], [reference_type], [environment_folder_name], [environment_name], [validation_status], [last_validation_time])
+    VALUES (@project_id, @reference_type, CASE WHEN @reference_type = 'A' THEN @environment_folder_name END, @environment_name, 'N', NULL);
+    SET @reference_id = SCOPE_IDENTITY();
+    COMMIT TRANSACTION;
+    RETURN 0;
+END
+GO
+
+-- As the real one: 27123, the null check (27138), then in one serializable transaction the reference (27114) and its row.
+CREATE PROCEDURE [catalog].[delete_environment_reference]
+    @reference_id bigint
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @reference_id IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 6) WITH NOWAIT;
+        RETURN 1;
+    END
+    SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    BEGIN TRANSACTION;
+    IF NOT EXISTS (SELECT 1 FROM [catalog].[environment_references] WHERE [reference_id] = @reference_id)
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27114, 16, 1, @reference_id) WITH NOWAIT;
+        RETURN 1;
+    END
+    DELETE [catalog].[environment_references] WHERE [reference_id] = @reference_id;
+    COMMIT TRANSACTION;
+    RETURN 0;
+END
+GO

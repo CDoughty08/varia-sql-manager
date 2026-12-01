@@ -28,7 +28,7 @@ const limitNotes: Readonly<Record<keyof typeof ssisLimits, string>> = {
   packageName: 'UTF-16 code units in a package name (`catalog.packages.name` is nvarchar(260))',
   description: 'Characters in a description',
   value: 'Characters of a parameter, variable or catalog property value; a longer one ends in "…"',
-  rows: 'Rows one describe list holds (packages, parameters, references, variables, properties); more set `truncated`',
+  rows: 'Rows one describe list holds (packages, parameters, references, variables, properties, and a project\'s environments, bindings and binding variables); more set `truncated`',
   describeBytes: 'Estimated bytes of one describe answer; rows past it set `truncated`',
   revision: 'Characters in a revision (a SHA-256 in hex)',
   messageChars: 'Characters in an error message',
@@ -70,7 +70,7 @@ const limitNotes: Readonly<Record<keyof typeof ssisLimits, string>> = {
 const viewNotes: Readonly<Record<typeof describeViews[number], string>> = {
   catalog: 'The connection\'s profile (band, engine, host platform, authentication, RCSI, features, roles), the folders the login may read, and `catalog_properties` for ssis_admin and sysadmin',
   folder: 'Id, name, description, creator, created time, and its project and environment counts',
-  project: 'Its row (deployment, version LSN, validation), its packages, its parameters (object type 20) and its environment references',
+  project: 'Its row (deployment, version LSN, validation), its packages, its parameters (object type 20), its environment references, every environment the login may read (for Add reference), the parameters of the project and its packages bound to an environment variable, and which environments hold a variable of those names',
   package: 'Its row (format, version, entry point, validation) and its parameters (object type 30)',
   environment: 'Its row and its variables; a sensitive variable\'s value is never read'
 }
@@ -152,14 +152,14 @@ export function renderSsisDocs(): string {
     '',
     'Each verb is one command (the palette shows it under Integration Services), on Object Explorer\'s menu for the kinds that offer it,',
     'and enabled by its context key, which the selected node sets. A verb marked as the default action runs on Enter and a double-click,',
-    'as in SSMS. None of them changes the catalog yet. docs/commands.md lists the commands with their keys and menus.',
+    'as in SSMS. None of them changes the catalog; Project Properties\' References section does (below). docs/commands.md lists the commands with their keys and menus.',
     '',
     table(['Verb', 'Command', 'Menu item', 'Offered on', 'Opens', 'Default action', 'Context key'], ssisVerbs.map(verb => {
       const spec = ssisVerbSpecs[verb]
       return [code(verb), code(spec.command), spec.menuTitle, spec.kinds.map(kind => kindSpecs[kind].title).join(', '), spec.document ? ssisDocumentSpecs[spec.document].title : '—', spec.defaultAction ? 'Yes' : 'No', code(ssisVerbContextKey(verb))]
     })),
     '',
-    'A properties document is a read-only document tab named as SSMS names the dialog ("Folder Properties - Finance"), with one',
+    'A properties document is a document tab named as SSMS names the dialog ("Folder Properties - Finance"), read-only but for Project Properties\' References, with one',
     'section per page. Opening an object that has a tab shows that tab and reads it again, and Refresh (F5 in the document,',
     `${code('ssis.refreshProperties')}) reads it again while the last model stays on screen. A sensitive value always shows as ${code('********')}.`,
     'Each list (packages, parameters, references, variables) is a results grid: cell and row selection, Copy and Copy with',
@@ -199,6 +199,17 @@ export function renderSsisDocs(): string {
     'its outcome is unknown. The catalog records its stop operation as Running before its own transaction, and a cancelled statement',
     'never reaches its error path, so Stop during `catalog.stop_operation` (waiting on a lock) rolls the stop back but may leave that',
     'Stop operation Running until SQL Server restarts and the catalog\'s startup procedure ends it; the `CANCELLED` reply says so.',
+    '',
+    'Add Reference and Remove Reference come from Project Properties\' References section. A relative reference (`R`) passes no environment',
+    'folder, so the catalog looks in the project\'s own folder; an absolute one (`A`) names it, and the request must name the project\'s',
+    'folder for a relative one. Their preflight reads, in one statement, the project, whether the environment exists in that folder, and',
+    'whether the project holds the reference already (the same type and environment, and folder for an absolute one; for Remove, the',
+    'reference id): a missing project, environment or reference answers `NOT_FOUND`, a reference the project holds `ALREADY_REFERENCED`.',
+    'The catalog\'s own refusals map the same way when the catalog changes between the preflight and the call (27204 `ALREADY_REFERENCED`;',
+    '27182, 27114 and 27109 (the project gone, or no MODIFY on it) `NOT_FOUND`; 27194 `PERMISSION_DENIED`). The project\'s answer reads the',
+    'referenced environments\' variables first, so a truncated answer still says what each reference supplies. Neither changes a parameter\'s binding:',
+    'SSISDB keeps a parameter bound to its variable name whatever references the project holds, and a run fails when the reference it',
+    'uses has no variable of that name.',
     '',
     '#### Create Catalog',
     '',
