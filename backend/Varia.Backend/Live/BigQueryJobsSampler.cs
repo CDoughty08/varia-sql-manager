@@ -44,6 +44,8 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
     /// say "still loading" for ever.</summary>
     private long answers;
     private int stalls;
+    /// <summary>The last sample failed: the next lists again (its retry keeps the back-off) rather than write filters alone.</summary>
+    private bool failed;
     /// <summary>Jobs a page asks for: a quarter after each stalled sample (a page too slow for the time budget, as long query
     /// texts on a slow link make it, would otherwise never land), doubling back after each sample that finished.</summary>
     private int pageSize = BigQueryJobHistory.PageJobs;
@@ -205,7 +207,10 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         {
             // Filters alone changed on a view that has rows: they are written now, before any listing, and the next sample (asked
             // for at once) refreshes.
-            var quick = view.Landed && !ReferenceEquals(args, view.Args) && args.SameListing(view.Args);
+            // Not after a failure (the retry must reach BigQuery, so the back-off holds), nor for a newly expanded script, whose
+            // statements are read by the refresh.
+            var quick = view.Landed && !failed && !ReferenceEquals(args, view.Args) && args.SameListing(view.Args)
+                && (args.Expand ?? []).Select(job => job.JobId).SequenceEqual((view.Args.Expand ?? []).Select(job => job.JobId), StringComparer.Ordinal);
             Retarget(args, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             tables.BeginTick();
             var samples = new List<LiveSample>();
@@ -269,6 +274,7 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
                     // A refusal BigQuery sent (a Google API answer, not a lost transport) ends a run of stalls too.
                     if (error is Google.GoogleApiException) stalls = 0;
                 }
+                failed = failure is not null;
                 if (failure is not null)
                 {
                     errors.Add(failure);
@@ -921,13 +927,12 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
     internal HistoryJob? HeldJob(string id) => view.Held.GetValueOrDefault(id);
 
     /// <summary>A new sort: the table's held rows when they fit its hold allowance; otherwise (a range of thousands of jobs) the rows
-    /// are written again from the jobs the view holds, without listing, rather than wait for the next sample.</summary>
+    /// are written again from the jobs the view holds, without listing, rather than wait for the next sample. Either way under the
+    /// filters the rows shown were written with: new ones are the next sample's.</summary>
     public LiveSampleBatch Resort(IReadOnlyList<LiveDue> probes)
     {
         var batch = tables.Resort(probes);
         if (batch.Samples.Count > 0 || batch.Errors.Count > 0 || !view.Landed && view.Held.Count == 0) return batch;
-        // New filters a paused view has not sampled yet choose its rows too (only the listing waits for a sample).
-        lock (gate) if (!ReferenceEquals(pending, view.Args) && pending.SameListing(view.Args)) view.Args = pending;
         var samples = new List<LiveSample>();
         var errors = new List<LiveProbeError>();
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

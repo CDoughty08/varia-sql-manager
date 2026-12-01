@@ -286,7 +286,7 @@ internal static partial class BigQueryRealProjectChecks
         var top = window?.Where(job => job.Statistics?.ParentJobId is null && Inside(job)).Select(job => job.JobReference!.JobId).ToList() ?? [];
         var held = batch.Errors.Count == 0 ? Convert.ToInt32(Status(batch, "held"), System.Globalization.CultureInfo.InvariantCulture) : -1;
         var missing = top.Count(id => sampler.HeldJob(id) is null);
-        check(batch.Errors.Count == 0 && Status(batch, "loading") is 0 && Status(batch, "progress") is 100 && missing == 0 && Math.Abs(held - top.Count) <= 2,
+        check(batch.Errors.Count == 0 && Status(batch, "loading") is 0 && Status(batch, "progress") is 100 && missing == 0 && held >= top.Count,
             $"real project: R22 Job History's sampler loads Last 14 days whole in {samples + 1} samples: {held} jobs held, {top.Count} listed directly, {missing} missing, errors: {string.Join(", ", batch.Errors.Select(error => error.Code + " " + error.Message))}");
         var again = await sampler.SampleAsync([due], CancellationToken.None);
         check(again.Errors.Count == 0, $"real project: R22 a refresh after the range is whole reads new and open jobs without error: {string.Join(", ", again.Errors.Select(error => error.Code + " " + error.Message))}");

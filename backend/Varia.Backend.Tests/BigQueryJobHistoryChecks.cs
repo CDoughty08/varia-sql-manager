@@ -715,6 +715,8 @@ internal static class BigQueryJobHistoryChecks
         using var sampler = harness.Sampler(new("mine", Hours: 24));
         var day = await SampleAsync(sampler);
         var dayHeld = Status(day, "held");
+        // The day's range started a day before its sample, by the clock (a starved runner gets here long after the fake's Now).
+        var dayStart = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 86_400_000L;
         sampler.Apply(new BigQueryJobHistoryArgs("mine", Hours: 336));
         var before = harness.Listings().Count;
         var batches = new List<LiveSampleBatch>();
@@ -729,9 +731,10 @@ internal static class BigQueryJobHistoryChecks
         check(whole.Errors.Count == 0 && Status(whole, "held") is 2880 && Rows(whole) == 2880 && Status(whole, "more") is 0 && Status(whole, "progress") is 100
             && sampler.HeldJob("busy_2879") is not null && reached <= oldest,
             $"a 14-day range with 2,880 jobs loads every one, back to its oldest (held {Status(whole, "held")}, rows {Rows(whole)}, {batches.Count} samples)");
-        // 13 days, and a sliver of a 14th when the clock moved between the day's sample and the widening.
+        // 13 day windows by their ends: the oldest is shorter by how far the clock moved since the day's sample, and its start moves
+        // on as the range slides, so it may be listed under more than one start.
         var atOnce = busy.AnsweredWithin(300);
-        check(dayHeld is > 0 and < 300 && windows.Count is 13 or 14 && windows.Count(window => window.Max - window.Min >= BigQueryJobHistory.SliceMs - 60_000) == 13 && windows.All(window => window.Max <= harness.Now - 86_400_000L + 60_000 && window.Max - window.Min <= BigQueryJobHistory.SliceMs)
+        check(dayHeld is > 0 and < 300 && windows.Select(window => window.Max).Distinct().Count() == 13 && windows.All(window => window.Max <= dayStart + 60_000 && window.Max - window.Min <= BigQueryJobHistory.SliceMs)
             && atOnce >= 2,
             $"widening Last 24 hours to Last 14 days keeps what it holds and lists only the 13 older days, in day slices up to {atOnce} at once: {windows.Count} windows");
         check(batches.Count > 1 && batches.SkipLast(1).All(batch => Status(batch, "loading") is 1 && Rows(batch) > 0) && !sampler.Hurry(BigQueryJobsSampler.Probe),
@@ -844,7 +847,8 @@ internal static class BigQueryJobHistoryChecks
         using var loaded = new Harness();
         await loaded.ConnectAsync(key);
         var small = new Busy(loaded.Now, 300, 60_000L);
-        loaded.Fake.On("GET", Jobs, small.Answer);
+        var failing = false;
+        loaded.Fake.On("GET", Jobs, request => failing ? BigQueryFake.Fixture("error-not-found", 404) : small.Answer(request));
         using var whole = loaded.Sampler(new("mine", Hours: 24));
         var all = await SampleAsync(whole);
         var listed = loaded.Listings().Count;
@@ -858,6 +862,16 @@ internal static class BigQueryJobHistoryChecks
         check(Status(all, "held") is 300 && Status(narrowed, "held") is 30 && Rows(narrowed) == 30 && Status(widened, "held") is 300 && since.Count == 0 && whole.Hurry(BigQueryJobsSampler.Probe) is false
             && refresh.Errors.Count == 0 && later.Count > 0 && later.All(query => Bound(query, "minCreationTime") >= loaded.Now - 2 * BigQueryJobHistory.OverlapMs - 2000),
             "on a loaded range a filter, narrower or wider, writes at once from the jobs held before any listing, and the next sample lists only new ones: " + string.Join(" | ", later));
+
+        // After a failed sample a filter change still lists: the retry reaches BigQuery, so the back-off holds.
+        failing = true;
+        var broken = await SampleAsync(whole);
+        failing = false;
+        var beforeRetry = loaded.Listings().Count;
+        whole.Apply(new BigQueryJobHistoryArgs("mine", Hours: 24, States: ["done"]));
+        var retried = await SampleAsync(whole);
+        check(broken.Errors.Count > 0 && retried.Errors.Count == 0 && loaded.Listings().Count > beforeRetry,
+            $"after a failed sample a filter change lists again rather than write from what is held ({loaded.Listings().Count - beforeRetry} listings)");
     }
 
     /// <summary>BigQuery's refusals reach the probe as their liveErrorCodes.</summary>
