@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { actionLimits } from '../../../../shared/actions/catalog.ts'
 import { fileTypeLabel } from '../../../../shared/actions/database.ts'
 import type { DatabaseStateModel } from '../../../../shared/actions/schema.ts'
 import { displayText } from '../../../../shared/explorer/refs.ts'
+import type { LocalTableData } from '../../../../shared/results/local-table.ts'
 import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
+import { LocalGrid } from '../../grid/LocalGrid'
 import Icon from '../../Icon'
 import StatusPill from '../../kit/StatusPill'
 import { detachConfirmLabel, detachStateWords, detachStatisticsBlocked, type DetachDraft } from '../definitions'
@@ -47,6 +49,10 @@ export default function DetachDatabasePage({ open, editable }: PageProps) {
   const name = model ? displayText(model.name) : open.label
   const sessions = model?.sessions ?? 0
   const files = model?.files ?? []
+  const filesTable = useMemo<LocalTableData>(() => ({
+    columns: [{ name: 'Logical Name' }, { name: 'File Type' }, { name: 'Path' }],
+    rows: files.map(file => [displayText(file.name), fileTypeLabel[file.type], displayText(file.path)])
+  }), [model?.files])
   const choose = (patch: Partial<DetachDraft>) => dialogs.updateDraft(patch)
   const before = open.phase === 'ready' || open.phase === 'loading' || open.phase === 'failed' || open.phase === 'stopped'
   const gone = open.phase === 'succeeded'
@@ -88,13 +94,7 @@ export default function DetachDatabasePage({ open, editable }: PageProps) {
     </div>}
     {model && files.length > 0 && <>
       <div className="object-dialog-caption object-dialog-files-caption" id="detach-database-files">Files that stay on the server</div>
-      <table className="object-dialog-grid object-dialog-files" aria-labelledby="detach-database-files">
-        <thead><tr><th scope="col" className="object-dialog-col-file">Logical Name</th><th scope="col" className="object-dialog-col-type">File Type</th><th scope="col">Path</th></tr></thead>
-        <tbody>{files.map(file => <tr key={file.fileId}>
-          <td title={displayText(file.name)}><bdi>{displayText(file.name)}</bdi></td><td>{fileTypeLabel[file.type]}</td>
-          <td className="object-dialog-cell-path" title={displayText(file.path)}><bdi>{displayText(file.path)}</bdi></td>
-        </tr>)}</tbody>
-      </table>
+      <LocalGrid table={filesTable} label="Files that stay on the server" preset="card" maxRows={6} />
       {model.filesTruncated && <p className="field-note">Only the first {files.length.toLocaleString('en-US')} files are listed.</p>}
     </>}
     {model && (before || files.length > 0) && <div className="object-dialog-actions">

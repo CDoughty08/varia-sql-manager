@@ -8,7 +8,9 @@ import { copyText, exportText, jsonKeyBytes, NO_COLUMN_NAME, type TextColumn, ty
 
 /** How a column's values read: numbers right-align, sort by value and are numbers in JSON; the rest is text. */
 export type LocalColumnKind = 'text' | 'number'
-export interface LocalColumn { readonly name: string; readonly kind?: LocalColumnKind }
+/** `maxChars` caps the width the grid first gives the column (a long program name in a dialog's narrow list), so the
+ *  columns after it stay in view; the user can still widen it, and its text is never cut. */
+export interface LocalColumn { readonly name: string; readonly kind?: LocalColumnKind; readonly maxChars?: number }
 /** A cell's display text, or null for NULL. */
 export type LocalCell = string | null
 /** `tones`, by row, colour a row as a live table's tone column does (an attention row, a failed step): drawn only, never

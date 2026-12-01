@@ -392,7 +392,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     grid swaps in. A new table object is a new grid, unless its owner keeps the view state (`state`) and the columns are the
     same: then it is swapped into the same view (a live chart's table re-sampled each tick), so a drag or resize under way goes on. `boundTable` (`src/shared/results/local-table.ts`) holds a table to `localTableLimits`. The table is
     built from the text shown, so a masked value copies and saves masked. A table's optional `tones` colour its rows through
-    the hidden tone column a live table has (drawn only: never copied, saved, sorted or filtered; `toneLabel` says it aloud). Its menu and keys are Query Output's, as a grid
+    the hidden tone column a live table has (drawn only: never copied, saved, sorted or filtered; `toneLabel` says it aloud), and a column's `maxChars` caps the width it is first given so later columns stay in view. Its menu and keys are Query Output's, as a grid
     with its own source (view `live`, `LiveOutput`); a `card` has no Save, and a `fit` page (a list in a scrolling column) is
     sized to its rows as a card is but keeps Save. A kept view state's selection is held to a new table's rows and columns. Its strip says what the bounds left out (rows
     past the first, columns past the first, cells cut). A copy formats a page at a time, stops past the clipboard's bound,

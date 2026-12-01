@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { actionLimits } from '../../../../shared/actions/catalog.ts'
 import { promptTabFacts } from '../../../../shared/actions/prompts.ts'
 import type { DatabaseStateModel } from '../../../../shared/actions/schema.ts'
 import { displayText } from '../../../../shared/explorer/refs.ts'
 import type { StatusTone } from '../../../../shared/theme/tones'
+import type { LocalTableData } from '../../../../shared/results/local-table.ts'
 import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
+import { LocalGrid } from '../../grid/LocalGrid'
 import Icon from '../../Icon'
 import StatusPill from '../../kit/StatusPill'
 import type { TakeOfflineDraft } from '../definitions'
@@ -59,24 +61,16 @@ export function useOwnTransactions(open: OpenObjectDialog): readonly string[] {
 }
 
 /** A session's login, program or host: clipped to its column, in full on hover. */
-function SessionText({ value }: { value: string | undefined }) {
-  const text = value ? displayText(value) : ''
-  return <td title={text || undefined}><bdi>{text}</bdi></td>
-}
-
 /** The sessions in the database (VIEW SERVER STATE): a disclosure, open on Take Offline and closed on Detach (spec D3 §6). */
 export function SessionsDisclosure({ model, name, defaultOpen }: { model: DatabaseStateModel; name: string; defaultOpen: boolean }) {
+  const table = useMemo<LocalTableData>(() => ({
+    columns: [{ name: 'Session', kind: 'number' }, { name: 'Login' }, { name: 'Program', maxChars: 24 }, { name: 'Host', maxChars: 16 }, { name: 'Open transactions', kind: 'number' }],
+    rows: model.sessionList.map(session => [String(session.sessionId), session.login ? displayText(session.login) : '', session.program ? displayText(session.program) : '', session.host ? displayText(session.host) : '', String(session.openTransactions)])
+  }), [model.sessionList])
   if (model.sessionList.length === 0) return null
   return <details className="object-dialog-sessions" open={defaultOpen}>
     <summary><Icon name="chevron-right" className="object-dialog-twisty" />Sessions in <bdi>{name}</bdi> ({(model.sessions ?? 0).toLocaleString('en-US')})</summary>
-    <table className="object-dialog-grid" role="grid" aria-label="Sessions">
-      <thead><tr><th scope="col" className="object-dialog-col-session">Session</th><th scope="col">Login</th><th scope="col">Program</th><th scope="col">Host</th>
-        <th scope="col" className="object-dialog-col-count">Open transactions</th></tr></thead>
-      <tbody>{model.sessionList.map(session => <tr key={session.sessionId}>
-        <td>{session.sessionId}</td><SessionText value={session.login} /><SessionText value={session.program} /><SessionText value={session.host} />
-        <td className="object-dialog-cell-count">{session.openTransactions}</td>
-      </tr>)}</tbody>
-    </table>
+    <LocalGrid table={table} label="Sessions" preset="card" maxRows={6} />
     {model.sessionsTruncated && <p className="field-note">Only the first {model.sessionList.length} sessions are listed.</p>}
   </details>
 }

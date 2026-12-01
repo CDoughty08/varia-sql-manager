@@ -170,6 +170,9 @@ describe('local tables', () => {
     expect(widths[1]).toBe(5)
     expect(widths[2]).toBeGreaterThanOrEqual('line break'.length)
     expect(localDescriptor(table).columns.map(column => column.dataType)).toEqual(['nvarchar', 'decimal', 'nvarchar'])
+    // A column's maxChars caps the width it is first given, so a long value does not push later columns out of view.
+    const capped = new LocalSource({ columns: [{ name: 'Program', maxChars: 12 }, { name: 'Host' }], rows: [['Report Builder ' + 'p'.repeat(40), 'BUILD-1']] })
+    expect([...(await capped.measure(0, 1, 0, 2)).widths]).toEqual([12, 7])
     // A cell cut to the bound is flagged truncated wherever a sort shows it; a row past the text bound takes its cuts with it.
     const cutting = boundTable({ columns: [{ name: 'a' }, { name: 'b' }], rows: [['short', 'z'], ['x'.repeat(localTableLimits.cellChars + 1), 'y']] })
     expect([...cutting.cut]).toEqual([2])

@@ -83,9 +83,9 @@ export class LocalSource implements GridSource {
     for (let row = from; row < to; row++) {
       const cells = this.table.rows[this.rowOf(row)]
       for (let column = start; column < end; column++) {
-        const at = column - start, value = cells[column]
-        if (widths[at] >= cap) continue
-        const wide = value === null ? 4 : displayColumns(displayText(value.slice(0, cap)), cap)
+        const at = column - start, value = cells[column], most = Math.min(cap, this.table.columns[column].maxChars ?? cap)
+        if (widths[at] >= most) continue
+        const wide = value === null ? 4 : displayColumns(displayText(value.slice(0, most)), most)
         if (wide > widths[at]) widths[at] = wide
       }
     }

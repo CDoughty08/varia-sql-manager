@@ -2064,7 +2064,10 @@ try {
   await expect(offlineDialog()).toBeVisible()
   await expect(objectDialogProgress(offlineDialog())).toHaveText('Ready')
   await expect(stateCells(offlineDialog())).toHaveText(['AppData', '', 'Not ready', '2 active connections (1 with an open transaction)'])
-  await expect(offlineDialog().getByRole('grid', { name: 'Sessions', exact: true }).locator('tbody tr')).toHaveText(stubSessions.map(session => [session.sessionId, session.login, session.program, session.host, session.openTransactions].join('')))
+  const offlineSessions = localGrid(offlineDialog(), 'Sessions')
+  for (const [row, session] of stubSessions.entries()) {
+    for (const [column, value] of [session.sessionId, session.login, session.program, session.host, session.openTransactions].entries()) await expect(gridCell(offlineSessions, row, column)).toHaveText(String(value))
+  }
   await expect(offlineDialog().getByRole('note').first()).toHaveText('Drop All Active Connections rolls back the open transaction of 1 session.')
   await expect(okButton(offlineDialog())).toBeDisabled()
   await expect(okButton(offlineDialog())).toHaveAccessibleDescription('2 sessions are connected: check Drop All Active Connections, or Check Again once they leave.')
@@ -2073,7 +2076,8 @@ try {
   await page.emulateMedia({ forcedColors: 'active' })
   expect(await statusChipFits(offlineDialog()), 'the Not ready chip fits under forced colours').toBe(true)
   await page.emulateMedia({ forcedColors: 'none' })
-  await expect(offlineDialog().getByRole('grid', { name: 'Sessions', exact: true }).getByRole('gridcell', { name: stubSessions[0].program, exact: true })).toHaveAttribute('title', stubSessions[0].program)
+  // A long program name is whole in its cell (the grid widens or scrolls the column; Copy writes it in full).
+  await expect(gridCell(offlineSessions, 0, 2)).toHaveText(stubSessions[0].program)
   await page.screenshot({ path: resolve('artifacts', 'object-actions-take-offline-dark.png') })
   // Script Action shows the statement OK would run, with ROLLBACK IMMEDIATE only once the box is checked.
   await dropBox().check()
@@ -2242,9 +2246,11 @@ try {
   await expect(detachDrop()).not.toBeChecked()
   await expect(detachStatistics()).not.toBeChecked()
   await expect(detachDialog().getByRole('note').first()).toHaveText('Drop Connections rolls back the open transaction of 1 session.')
-  // A read-only table, not a grid: it has no cells to move between.
-  await expect(detachDialog().getByRole('table', { name: 'Files that stay on the server', exact: true }).locator('tbody tr'))
-    .toHaveText(detachFiles.map(file => file.name + { rows: 'ROWS Data', log: 'LOG' }[file.type] + file.path))
+  // A local grid: sort, resize, select and Copy.
+  const detachFilesGrid = localGrid(detachDialog(), 'Files that stay on the server')
+  for (const [row, file] of detachFiles.entries()) {
+    for (const [column, value] of [file.name, { rows: 'ROWS Data', log: 'LOG' }[file.type], file.path].entries()) await expect(gridCell(detachFilesGrid, row, column)).toHaveText(value)
+  }
   await expect(okButton(detachDialog())).toBeDisabled()
   await expect(okButton(detachDialog())).toHaveAccessibleDescription('2 sessions are connected: check Drop Connections, or Check Again once they leave.')
   await page.screenshot({ path: resolve('artifacts', 'object-actions-detach-dark.png') })
@@ -2255,10 +2261,11 @@ try {
   // Enter on the closed Sessions list opens it, as a disclosure does, and never runs the detach.
   const detachSessions = () => detachDialog().getByText(/^Sessions in AppData \(2\)$/)
   const executesBefore = (await stubCalls('actions.execute')).length
-  await expect(detachDialog().getByRole('grid', { name: 'Sessions', exact: true })).toBeHidden()
+  await expect(localGrid(detachDialog(), 'Sessions')).toBeHidden()
   await detachSessions().focus()
   await page.keyboard.press('Enter')
-  await expect(detachDialog().getByRole('grid', { name: 'Sessions', exact: true })).toBeVisible()
+  await expect(localGrid(detachDialog(), 'Sessions')).toBeVisible()
+  await page.screenshot({ path: resolve('artifacts', 'object-actions-detach-sessions-dark.png') })
   await expect(objectDialogProgress(detachDialog())).toHaveText('Ready')
   expect((await stubCalls('actions.execute')).length).toBe(executesBefore)
   await detachDialog().getByRole('button', { name: 'Script options', exact: true }).click()
@@ -2404,8 +2411,10 @@ try {
   const rollback = '4 sessions have open transactions, which Close existing connections rolls back.'
   await expect(objectDialogSessionsToggle(dialog())).toHaveText('Sessions using AppData (23)')
   await expect(objectDialogSessionsToggle(dialog())).toHaveAttribute('aria-expanded', 'true')
-  await expect(objectDialogSessions(dialog())).toHaveCount(8)
-  await expect(objectDialogSessions(dialog()).first().getByRole('cell')).toHaveText(['61', /^Report Builder 1 p+$/, /^BUILD-1-h+$/, 'Yes'])
+  // Eight sessions in a grid four rows tall, which scrolls by itself (its pool draws only the rows in view).
+  await expect(localGrid(dialog(), 'Sessions using the database')).toHaveAttribute('aria-rowcount', '9')
+  const deleteSessions = localGrid(dialog(), 'Sessions using the database')
+  for (const [column, value] of ['61', /^Report Builder 1 p+$/, /^BUILD-1-h+$/, 'Yes'].entries()) await expect(gridCell(deleteSessions, 0, column)).toHaveText(value)
   await expect(dialog().getByText('More sessions are connected than are listed.', { exact: true })).toBeVisible()
   await expect(closeOption()).toHaveAccessibleDescription(rollback)
   /** Whether the option's box and the note under it show inside the page without scrolling it. */

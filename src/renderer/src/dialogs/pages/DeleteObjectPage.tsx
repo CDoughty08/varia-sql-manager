@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { agentOperatorText } from '../../../../shared/actions/agent-operator.ts'
 import { loginDeleteText, mappedUserKept } from '../../../../shared/actions/logins.ts'
 import { loginConnectionsText } from '../../../../shared/actions/prompts.ts'
 import { displayText } from '../../../../shared/explorer/refs.ts'
+import type { LocalTableData } from '../../../../shared/results/local-table.ts'
 import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
+import { LocalGrid } from '../../grid/LocalGrid'
 import type { ActionWarning, DeleteTarget } from '../../../../shared/actions/schema.ts'
 import { queryWindowsOn } from '../database-gone'
 import { canCloseConnections, canDropMappedUsers, closeDescription, dropMappedUsersNote, loginDeleteRefusal, rollbackNote, type DeleteDraft } from '../definitions'
@@ -32,6 +34,10 @@ export default function DeleteObjectPage({ open, editable }: PageProps) {
   const message = open.phase === 'failed' ? failed?.message ?? open.error?.message ?? '' : ''
   const closable = !!model && canCloseConnections(model)
   const blockers = database ? model?.blockers ?? [] : []
+  const sessions = useMemo<LocalTableData>(() => ({
+    columns: [{ name: 'Session', kind: 'number' }, { name: 'Program', maxChars: 24 }, { name: 'Host', maxChars: 16 }, { name: 'Open transaction' }],
+    rows: blockers.map(blocker => [String(blocker.sessionId), blocker.program ? displayText(blocker.program) : '', blocker.host ? displayText(blocker.host) : '', blocker.openTransaction ? 'Yes' : ''])
+  }), [database, model?.blockers])
   const listed = model?.blockersTruncated && (model.sessions ?? 0) > blockers.length ? model.sessions! : blockers.length
   const rollback = database && model ? rollbackNote(model, open) : ''
   const usage = database && model ? [
@@ -64,13 +70,7 @@ export default function DeleteObjectPage({ open, editable }: PageProps) {
       <button type="button" id="delete-object-sessions-toggle" className="object-dialog-disclosure" aria-expanded={sessionsOpen} aria-controls="delete-object-sessions"
         onClick={() => setSessionsOpen(!sessionsOpen)}><Icon name={sessionsOpen ? 'chevron-down' : 'chevron-right'} /><span>Sessions using <bdi>{displayText(model.name)}</bdi> ({listed.toLocaleString('en-US')})</span></button>
       {sessionsOpen && <div className="object-dialog-sessions-body" id="delete-object-sessions">
-        <table className="object-dialog-grid" aria-label="Sessions using the database">
-          <thead><tr><th scope="col">Session</th><th scope="col">Program</th><th scope="col">Host</th><th scope="col">Open transaction</th></tr></thead>
-          <tbody>{blockers.map(blocker => {
-            const program = blocker.program ? displayText(blocker.program) : '', host = blocker.host ? displayText(blocker.host) : ''
-            return <tr key={blocker.sessionId}><td>{blocker.sessionId}</td><td title={program}><bdi>{program}</bdi></td><td title={host}><bdi>{host}</bdi></td><td>{blocker.openTransaction ? 'Yes' : ''}</td></tr>
-          })}</tbody>
-        </table>
+        <LocalGrid table={sessions} label="Sessions using the database" preset="card" maxRows={4} />
         {model.blockersTruncated && <p className="field-note">More sessions are connected than are listed.</p>}
       </div>}
     </section>}
