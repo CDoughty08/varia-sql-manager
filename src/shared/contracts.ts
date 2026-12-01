@@ -19,7 +19,7 @@ import type { ErrorCode, ErrorReason } from './ipc/wire/protocol'
 import type { AuthenticationMode, BigQueryAuthenticationMode } from './auth'
 import type { ProviderId } from './providers'
 import type { ExplorerChildrenParams, ExplorerNodeRef } from './explorer/refs.ts'
-import type { BigQueryIndexEstimateRequest, BigQueryIndexEstimateResult, ObjectIndexParams, ObjectIndexProgress, ObjectIndexResult, ObjectIndexStatusParams, ObjectSearchParams, ObjectSearchResult } from './explorer/search.ts'
+import type { BigQueryIndexEstimateRequest, BigQueryIndexEstimateResult, ObjectIndexParams, ObjectIndexProgress, ObjectIndexResult, ObjectIndexStatusParams, ObjectSearchCloseParams, ObjectSearchCloseResult, ObjectSearchMoreParams, ObjectSearchMoreResult, ObjectSearchParams, ObjectSearchResult } from './explorer/search.ts'
 import type { LanguageHydrateRequest, LanguageHydrateResult, LanguageLookupRequest, LanguageLookupResult } from './language-lookup.ts'
 import type { ExplorerIcon, NodeStatus, NodeSubtype } from './explorer/catalog.ts'
 import type { PeekDefinitionParams, PeekDefinitionResult, PeekDependenciesParams, PeekDependenciesResult, PeekParams, PeekResult } from './explorer/peek.ts'
@@ -863,8 +863,12 @@ export interface RpcMethods {
   /** (Re)builds the connection's object index in backend memory; progress EVENTs, and Stop is varia:explorer-cancel. */
   'explorer.index': { params: ObjectIndexParams; result: ObjectIndexResult }
   'explorer.indexStatus': { params: ObjectIndexStatusParams; result: ObjectIndexResult }
-  /** Searches the connection's object index (names and module definitions), in backend memory. */
+  /** Searches the connection's object index (names and module definitions), in backend memory; a `tab:` surface may start a live on-disk scan. */
   'explorer.search': { params: ObjectSearchParams; result: ObjectSearchResult }
+  /** Continues a live Search Objects on-disk scan by its `searchId`, returning the next bounded batch of hits, patches and progress. */
+  'explorer.search.more': { params: ObjectSearchMoreParams; result: ObjectSearchMoreResult }
+  /** Cancels any slice in flight and releases a live Search Objects on-disk scan on the control lane. */
+  'explorer.search.close': { params: ObjectSearchCloseParams; result: ObjectSearchCloseResult }
   /** Peek: a table's, view's or module's properties (and a module's text), on the Object Explorer pool; Stop is varia:explorer-cancel. */
   'explorer.peek': { params: PeekParams; result: PeekResult }
   /** Peek's Dependencies: what the object uses and what uses it (sys.sql_expression_dependencies and foreign keys), read apart from the facts when the tab is chosen, on Peek's slot; Stop is varia:explorer-cancel. */
@@ -1173,6 +1177,10 @@ export interface VariaApi {
   explorerIndexStatus(params: ObjectIndexStatusParams): Promise<ApiResult<ObjectIndexResult>>
   /** Searches a connection's object index; a search replaced by a newer one is cancelled with explorerCancel. */
   explorerSearch(params: ObjectSearchParams): Promise<ApiResult<ObjectSearchResult>>
+  /** Fetches the next batch of on-disk hits and patches for a live Search Objects cold scan. */
+  explorerSearchMore(params: ObjectSearchMoreParams): Promise<ApiResult<ObjectSearchMoreResult>>
+  /** Cancels and releases a live Search Objects cold scan on the control lane. */
+  explorerSearchClose(params: ObjectSearchCloseParams): Promise<ApiResult<ObjectSearchCloseResult>>
   /** Peek's read of one object; a card closed before it answers cancels it with explorerCancel. */
   explorerPeek(params: PeekParams): Promise<ApiResult<PeekResult>>
   explorerPeekDependencies(params: PeekDependenciesParams): Promise<ApiResult<PeekDependenciesResult>>

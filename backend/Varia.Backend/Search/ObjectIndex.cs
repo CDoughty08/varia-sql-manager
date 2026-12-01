@@ -1089,6 +1089,18 @@ internal sealed class ObjectIndexLimits
     public TimeSpan DatabaseBudget { get; set; } = TimeSpan.FromSeconds(120);
     /// <summary>One search's work; a slower search answers what it found, marked partial.</summary>
     public TimeSpan SearchBudget { get; set; } = TimeSpan.FromSeconds(5);
+    /// <summary>Cold on-disk scan deadline per search (decision D2, 30 s default).</summary>
+    public TimeSpan ColdScanBudget { get; set; } = TimeSpan.FromSeconds(30);
+    /// <summary>Idle timer between explorer.search.more calls (10 s default, running only between calls).</summary>
+    public TimeSpan ColdIdleTimeout { get; set; } = TimeSpan.FromSeconds(10);
+    /// <summary>Internal per-call budget for explorer.search.more (safely inside the 15 s IPC deadline).</summary>
+    public TimeSpan ColdMoreBudget { get; set; } = TimeSpan.FromSeconds(14);
+    /// <summary>Target duration of one cold scan slice (~100 ms).</summary>
+    public TimeSpan ColdSliceBudget { get; set; } = TimeSpan.FromMilliseconds(100);
+    /// <summary>Byte budget per cold scan slice (raw bytes inspected before yielding the slot and reader).</summary>
+    public long ColdSliceBytes { get; set; } = 16L << 20;
+    /// <summary>Maximum live cold searches per connection (oldest closed past this).</summary>
+    public int MaxLiveSearchesPerConnection { get; set; } = 4;
     /// <summary>A regular expression's own bound per match (NonBacktracking runs in linear time; this bounds a huge input).</summary>
     public TimeSpan MatchTimeout { get; init; } = TimeSpan.FromSeconds(2);
     /// <summary>Hits a search may sort before it keeps the best `limit`; past it, the count goes on and the result is partial.</summary>
@@ -1706,9 +1718,18 @@ internal sealed class SearchMatcher
     /// dot must contain it, which spares building the qualified name of every object that cannot.</summary>
     private readonly string hint;
 
+    /// <summary>Whether the matcher requires a padded boundary buffer (<see cref="Prepare(ReadOnlySpan{char}, Span{char})"/>).</summary>
+    internal bool NeedsBounded => bounded;
+    internal string PatternText => text;
+    internal bool CaseSensitive => comparison == StringComparison.Ordinal;
+    internal bool WholeWord => wholeWord;
+    internal bool IsRegex => regex is not null && !plain;
+    private readonly bool plain;
+
     private SearchMatcher(string text, bool caseSensitive, bool wholeWord, Regex? regex, bool plain, bool bounded = false)
     {
         this.text = text;
+        this.plain = plain;
         hint = plain ? text.Split(['.', '*', '?']).MaxBy(part => part.Length) ?? "" : "";
         comparison = caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         this.wholeWord = wholeWord;
@@ -1826,9 +1847,17 @@ internal sealed class SearchMatcher
 
     private bool Has(string? value) => value is not null && value.Contains(hint, comparison);
 
+    /// <summary>Whether a plain search's longest literal run is in any of the given name parts or database.</summary>
+    public bool MightParts(string? name, string? schema, string? parentSchema, string? parentName, string? database) =>
+        hint.Length == 0 || Has(name) || Has(schema) || Has(parentSchema) || Has(parentName) || Has(database);
+
     /// <summary>The first match at or after <paramref name="start"/>.</summary>
     public bool Find(ReadOnlySpan<char> value, int start, out int index, out int length) =>
         FindPrepared(Prepare(value), start, out index, out length);
+
+    /// <summary>The first match at or after <paramref name="start"/>, using <paramref name="scratch"/> for Whole Word padding when needed.</summary>
+    internal bool Find(ReadOnlySpan<char> value, int start, Span<char> scratch, out int index, out int length) =>
+        FindPrepared(Prepare(value, scratch), start, out index, out length);
 
     /// <summary>Whole-word patterns consume one separator on each side. Pad the true ends with line breaks, which keep ^ and $
     /// true there, so the same pattern works at any offset. The span is valid until the next Prepare on this query's matcher.</summary>
@@ -1838,6 +1867,19 @@ internal sealed class SearchMatcher
         var size = value.Length + 2;
         if (boundedInput.Length < size) boundedInput = new char[Math.Max(size, boundedInput.Length * 2)];
         var padded = boundedInput.AsSpan(0, size);
+        padded[0] = padded[^1] = '\n';
+        value.CopyTo(padded[1..]);
+        return padded;
+    }
+
+    /// <summary>Like <see cref="Prepare(ReadOnlySpan{char})"/>, but writes the padded input into <paramref name="scratch"/>
+    /// (taken from a cold scan's 8 MiB scratch) so <c>boundedInput</c> is never grown beside it.</summary>
+    internal ReadOnlySpan<char> Prepare(ReadOnlySpan<char> value, Span<char> scratch)
+    {
+        if (!bounded) return value;
+        var size = value.Length + 2;
+        if (scratch.Length < size) return Prepare(value);
+        var padded = scratch[..size];
         padded[0] = padded[^1] = '\n';
         value.CopyTo(padded[1..]);
         return padded;
@@ -1914,6 +1956,24 @@ internal sealed record SearchQuery(string Text, bool CaseSensitive, bool WholeWo
     }
 }
 
+/// <summary>Per-unit state captured by the hot phase of <see cref="IndexSearch.Run"/> for a subsequent cold scan:
+/// the unit's pinned generation, read stamp, which tiers were hot-searched (none if the 5 s hot budget never reached it),
+/// and how many entries were hot-scanned if the hot budget expired partway through this unit (-1 when complete).</summary>
+internal sealed record HotScannedUnit(IndexUnitKind Kind, DatabaseIndex Unit, long PinnedGeneration, long Stamp, IndexLedgerTier HotSearched, int HotScannedEntries);
+
+/// <summary>Hot-phase output handed to the cold scan engine (and D15 non-tab surfaces).</summary>
+internal sealed class HotSearchReport
+{
+    public List<HotScannedUnit> Units { get; } = [];
+    /// <summary>Internal keys of hot rows actually sent (up to Limit) whose unit has cold definitions that may patch them.</summary>
+    public HashSet<(string UnitKey, long Stamp, int Entry)> SentHotKeys { get; } = [];
+    /// <summary>Identity keys of every emitted row so no two rows share a <c>serverHitKey</c>.</summary>
+    public HashSet<string> SeenHitKeys { get; } = new(StringComparer.Ordinal);
+    /// <summary>Relevant items on disk ("objects", "columns", or "definitions") when any in-scope cold tier exists.</summary>
+    public string? OnDiskKind { get; set; }
+    public bool BudgetExpired { get; set; }
+}
+
 /// <summary>Searches a connection's index. Names rank first (an exact name, then one that starts with the text, then any, then
 /// under Fuzzy Match the approximate ones: every word found but apart, within edits, then by sound, each by fewest edits),
 /// definition matches after them; within each, user objects before system ones, then by database, schema and name. The
@@ -1931,8 +1991,46 @@ internal static class IndexSearch
     private readonly record struct Candidate(int Rank, int Score, string? Database, ObjectTable Table, int At, int From, int Length, bool Approximate, int DefinitionAt, int DefinitionLength,
         BigQueryFacts? Facts = null, int SourceIndex = -1);
 
+    /// <summary>Stable per-connection hit identity matching the renderer's <c>hitKey</c> (and per-server <c>serverHitKey</c>).</summary>
+    internal static string HitIdentityKey(ObjectSearchHit hit)
+    {
+        var o = hit.Object;
+        var p = o.Parent;
+        return string.Join("\u0000",
+            o.Kind,
+            o.Database ?? "\u0001",
+            o.Schema ?? "\u0001",
+            o.Name ?? "\u0001",
+            p is null ? "\u0001" : p.Kind,
+            p?.Schema ?? "\u0001",
+            p?.Name ?? "\u0001",
+            o.Project ?? "\u0001",
+            o.Dataset ?? "\u0001",
+            o.Table ?? "\u0001",
+            hit.Folder);
+    }
+
+    private static bool QueryAllowsDetailChildren(SearchQuery query)
+    {
+        if (query.Kinds is null) return true;
+        foreach (var kind in query.Kinds)
+            if (IndexTiers.DetailChild(kind)) return true;
+        return false;
+    }
+
+    private static bool QueryAllowsColumnsOnly(SearchQuery query)
+    {
+        if (query.Kinds is null || query.Kinds.Count == 0) return false;
+        foreach (var kind in query.Kinds)
+            if (kind is not ("column" or "bqColumn")) return false;
+        return true;
+    }
+
+    private static bool QueryAllowsColumns(SearchQuery query) =>
+        query.Kinds is null || query.Kinds.Contains("column") || query.Kinds.Contains("bqColumn");
+
     public static ObjectSearchResult Run(ConnectionIndex index, SearchQuery query, SearchMatcher matcher, ObjectIndexLimits limits, ObjectIndexStatus status, CancellationToken token,
-        IndexLedger? ledger = null, Action<DatabaseIndex, IndexTierLease>? onLease = null)
+        IndexLedger? ledger = null, Action<DatabaseIndex, IndexTierLease>? onLease = null, HotSearchReport? report = null, bool stampPatchKeys = false)
     {
         var watch = Stopwatch.StartNew();
         // The candidates, worst first: past the cap a better hit takes the worst one's place, so approximate or definition hits
@@ -1947,22 +2045,25 @@ internal static class IndexSearch
         var scratch = new PackedText.Scratch();
         var databases = index.Databases.OrderBy(value => value.Database, StringComparer.OrdinalIgnoreCase).ThenBy(value => value.Dataset ?? "", StringComparer.OrdinalIgnoreCase).ToList();
         var wanted = IndexLedgerTier.Names | IndexLedgerTier.Children | (query.Definitions ? IndexLedgerTier.Definitions : IndexLedgerTier.None);
-        var sources = new List<(string? Database, ObjectTable Table, BigQueryFacts? Facts, IndexUnitKind Kind, DatabaseIndex? Unit, ResourceSet? Resource)>();
+        var sources = new List<(string? Database, ObjectTable Table, BigQueryFacts? Facts, IndexUnitKind Kind, DatabaseIndex? Unit, ResourceSet? Resource, long PinnedGen, IndexLedgerTier LeaseHot)>();
+        var stubOnlyUnits = new List<(IndexUnitKind Kind, DatabaseIndex Unit, long PinnedGen)>();
         var leases = new List<IndexTierLease>();
         try
         {
             void AddUnit(string? database, IndexUnitKind kind, DatabaseIndex unit)
             {
+                var pinnedGen = unit.Generation;
                 var lease = unit.Lease(wanted);
                 if (lease.Hot == IndexLedgerTier.None || lease.Table.Count == 0)
                 {
                     try { onLease?.Invoke(unit, lease); }
                     finally { lease.Dispose(); }
+                    stubOnlyUnits.Add((kind, unit, pinnedGen));
                     return;
                 }
                 leases.Add(lease);
                 onLease?.Invoke(unit, lease);
-                sources.Add((database, lease.Table, lease.Facts, kind, unit, null));
+                sources.Add((database, lease.Table, lease.Facts, kind, unit, null, pinnedGen, lease.Hot));
             }
             if (query.Database is null && index.Server is { } server) AddUnit(null, IndexUnitKind.Server, server);
             if (query.Database is null && index.Agent is { } agent) AddUnit(null, IndexUnitKind.Agent, agent);
@@ -1975,10 +2076,14 @@ internal static class IndexSearch
                     AddUnit(value.Database, value.Dataset is null ? IndexUnitKind.Database : IndexUnitKind.Dataset, value);
             }
             if (index.Resource is { } resource)
-                sources.Add((query.Database ?? databases.FirstOrDefault(value => value.Database == "master")?.Database ?? databases.FirstOrDefault()?.Database ?? "master", resource.Table, null, IndexUnitKind.Resource, null, resource));
+                sources.Add((query.Database ?? databases.FirstOrDefault(value => value.Database == "master")?.Database ?? databases.FirstOrDefault()?.Database ?? "master", resource.Table, null, IndexUnitKind.Resource, null, resource, -1, IndexLedgerTier.All));
+
+            var sourceReached = new int[sources.Count];
+            Array.Fill(sourceReached, 0);
+            var budgetExpired = false;
             for (var sourceIndex = 0; sourceIndex < sources.Count; sourceIndex++)
             {
-                var (name, table, facts, _, unit, _) = sources[sourceIndex];
+                var (name, table, facts, _, unit, _, _, _) = sources[sourceIndex];
                 if (unit is not null)
                 {
                     var touched = IndexLedgerTier.Names
@@ -1997,7 +2102,13 @@ internal static class IndexSearch
                     {
                         scratch.Unpacked = 0;
                         token.ThrowIfCancellationRequested();
-                        if (watch.Elapsed > limits.SearchBudget) { partial = true; goto done; }
+                        if (watch.Elapsed > limits.SearchBudget)
+                        {
+                            partial = true;
+                            budgetExpired = true;
+                            sourceReached[sourceIndex] = at;
+                            goto done;
+                        }
                     }
                     if (kept is not null && !kept[table.ShapeOf(at)]) continue;
                     if (!Match(name, table, at, query, matcher, fuzzy, dotted, scratch, out var candidate)) continue;
@@ -2011,8 +2122,60 @@ internal static class IndexSearch
                         if (found.TryPeek(out _, out var worst) && key.CompareTo(worst) < 0) found.DequeueEnqueue(candidate, key);
                     }
                 }
+                sourceReached[sourceIndex] = -1; // Completed this source within hot budget.
             }
         done:
+            if (report is not null)
+            {
+                report.BudgetExpired = budgetExpired;
+                var allowsDetailChildren = QueryAllowsDetailChildren(query);
+                var hasColdObjects = false;
+                var hasColdColumns = false;
+                var hasColdDefinitions = false;
+                void CheckOnDisk(DatabaseIndex unit, IndexLedgerTier hotSearched)
+                {
+                    if (unit.DiskCopy != IndexDiskCopy.Saved || unit.Generation <= 0) return;
+                    var stub = unit.Stub;
+                    if (!stub.Holds(query.Kinds)) return;
+                    if (query.Names && (hotSearched & IndexLedgerTier.Names) == 0) hasColdObjects = true;
+                    if (query.Names && allowsDetailChildren && stub.HasDetailChildren && !stub.ChildrenLeftOut && (hotSearched & IndexLedgerTier.Children) == 0)
+                    {
+                        if (QueryAllowsColumns(query)) hasColdColumns = true;
+                        else hasColdObjects = true;
+                    }
+                    if (query.Definitions && stub.HasDefinitions && !stub.DefinitionsLeftOut && (hotSearched & IndexLedgerTier.Definitions) == 0)
+                        hasColdDefinitions = true;
+                }
+                for (var sourceIndex = 0; sourceIndex < sources.Count; sourceIndex++)
+                {
+                    var (_, table, _, kind, unit, _, pinnedGen, leaseHot) = sources[sourceIndex];
+                    if (unit is null) continue;
+                    var reached = sourceReached[sourceIndex];
+                    var hotSearched = IndexLedgerTier.None;
+                    if (reached == -1)
+                    {
+                        hotSearched = IndexLedgerTier.Names
+                            | ((leaseHot & IndexLedgerTier.Children) != 0 && !table.ChildrenCold ? IndexLedgerTier.Children : IndexLedgerTier.None)
+                            | (query.Definitions && (leaseHot & IndexLedgerTier.Definitions) != 0 && !table.DefinitionsCold ? IndexLedgerTier.Definitions : IndexLedgerTier.None);
+                    }
+                    else if (reached > 0)
+                    {
+                        // Partially scanned before 5 s hot budget expired: Names/Children entries < reached were hot-scanned.
+                        hotSearched = (reached >= table.NamesCount ? IndexLedgerTier.Names : IndexLedgerTier.None);
+                    }
+                    report.Units.Add(new(kind, unit, pinnedGen, unit.Stamp, hotSearched, reached));
+                    CheckOnDisk(unit, hotSearched);
+                }
+                foreach (var (kind, unit, pinnedGen) in stubOnlyUnits)
+                {
+                    report.Units.Add(new(kind, unit, pinnedGen, unit.Stamp, IndexLedgerTier.None, 0));
+                    CheckOnDisk(unit, IndexLedgerTier.None);
+                }
+                if (hasColdObjects) report.OnDiskKind = QueryAllowsColumnsOnly(query) ? "columns" : "objects";
+                else if (hasColdColumns) report.OnDiskKind = "columns";
+                else if (hasColdDefinitions) report.OnDiskKind = "definitions";
+            }
+
             var best = found.UnorderedItems.Select(value => (Candidate: value.Element, Label: value.Element.Table.Label(value.Element.At)))
                 .OrderBy(value => value.Candidate.Rank).ThenBy(value => value.Candidate.Score).ThenBy(value => value.Candidate.Table.System(value.Candidate.At))
                 .ThenBy(value => value.Candidate.Database ?? "", StringComparer.OrdinalIgnoreCase)
@@ -2030,15 +2193,28 @@ internal static class IndexSearch
             {
                 token.ThrowIfCancellationRequested();
                 late = late || watch.Elapsed > limits.SearchBudget;
-                hits.Add(Build(candidate, label, query, matcher, limits, watch, token, scratch, ref late, ref stopped));
+                var hit = Build(candidate, label, query, matcher, limits, watch, token, scratch, ref late, ref stopped);
+                if (report is not null && candidate.SourceIndex >= 0)
+                {
+                    var (_, table, _, _, unit, _, _, _) = sources[candidate.SourceIndex];
+                    if (unit is not null && stampPatchKeys && query.Definitions && (table.DefinitionsCold || !unit.IsHot(IndexLedgerTier.Definitions))
+                        && unit.Stub.HasDefinitions && !unit.Stub.DefinitionsLeftOut && unit.DiskCopy == IndexDiskCopy.Saved && unit.Generation > 0)
+                    {
+                        var patchKey = new SearchHitKey(unit.Key, unit.Stamp, candidate.At);
+                        hit = hit with { PatchKey = patchKey };
+                        report.SentHotKeys.Add((unit.Key, unit.Stamp, candidate.At));
+                    }
+                    report.SeenHitKeys.Add(HitIdentityKey(hit));
+                }
+                hits.Add(hit);
                 if (sink is not null && candidate.SourceIndex >= 0 && (usedSources ??= []).Add(candidate.SourceIndex))
                 {
-                    var (_, _, _, kind, unit, res) = sources[candidate.SourceIndex];
+                    var (_, _, _, kind, unit, res, _, _) = sources[candidate.SourceIndex];
                     if (res is not null) sink.UsedResource(res.Key);
                     else if (unit is not null) sink.Used(kind, unit.Database, unit.Dataset);
                 }
             }
-            return new(hits, total, partial || stopped, watch.ElapsedMilliseconds, status);
+            return new(hits, total, partial || stopped, watch.ElapsedMilliseconds, status, OnDisk: report?.OnDiskKind);
         }
         finally
         {
@@ -2048,6 +2224,59 @@ internal static class IndexSearch
 
     /// <summary>The rank of a hit only its definition matched.</summary>
     internal const int DefinitionRank = 6;
+
+    /// <summary>Matches an object's name parts with the hot phase's whole rule (<see cref="SearchMatcher"/>, dotted label, and
+    /// <see cref="FuzzyName.Match"/>). Used by the cold scan both to rank cold Names/Children hits and to test whether a cold
+    /// definition hit's owner already matched in the hot phase.</summary>
+    internal static bool MatchNameParts(string? database, string name, string? schema, string? parentSchema, string? parentName, string label,
+        SearchQuery query, SearchMatcher matcher, FuzzyName? fuzzy, bool dotted, Span<char> scratch,
+        out int rank, out int score, out int from, out int span, out bool approximate)
+    {
+        rank = DefinitionRank;
+        score = 0;
+        from = -1;
+        span = 0;
+        approximate = false;
+        if (!query.Names) return false;
+        var offset = label.Length - name.Length;
+        if (matcher.Find(name, 0, scratch, out var index, out var length))
+        {
+            (from, span) = (offset + index, length);
+            rank = length == name.Length ? 0 : index == 0 ? 1 : 2;
+        }
+        else if (dotted && query.Regex)
+        {
+            if (matcher.Find(label, 0, scratch, out index, out length)) (from, span, rank) = (index, length, 2);
+        }
+        else if (dotted && matcher.MightParts(name, schema, parentSchema, parentName, database))
+        {
+            var prefix = database is null ? 1 : database.Length + 2;
+            var qualified = database is null ? "." + label + "." : "." + database + "." + label + ".";
+            if (matcher.Find(qualified, 0, scratch, out index, out length))
+            {
+                var start = Math.Clamp(index - prefix, 0, label.Length);
+                var end = Math.Clamp(index + length - prefix, 0, label.Length);
+                (from, span) = (start, end - start);
+                rank = end == start ? 2 : start == 0 && end == label.Length ? 0 : start == 0 ? 1 : 2;
+            }
+        }
+        if (from < 0 && fuzzy is not null && fuzzy.Match(name, schema ?? parentSchema, parentName, out var tier, out var cost, out var word, out var width))
+        {
+            (from, span) = (offset + word, width);
+            (rank, score, approximate) = (3 + (int)tier, cost, true);
+        }
+        return from >= 0;
+    }
+
+    /// <summary>Tests whether a hot table entry matches the hot phase's name rule (used by cold definition deduplication).</summary>
+    internal static bool MatchesHotName(string? database, ObjectTable table, int at, SearchQuery query, SearchMatcher matcher, FuzzyName? fuzzy, bool dotted, Span<char> scratch)
+    {
+        if (!query.Names) return false;
+        var name = table.Name(at);
+        var label = table.Label(at);
+        return MatchNameParts(database, name, table.Schema(at), table.ParentSchema(at), table.ParentName(at), label, query, matcher, fuzzy, dotted, scratch,
+            out _, out _, out _, out _, out _);
+    }
 
     /// <summary>Whether <paramref name="item"/> is a hit, with its rank and name range. Builds nothing for a name that matches
     /// without a dot; a definition is searched here only when the name did not match (the rank needs it), and a name hit's

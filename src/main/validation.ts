@@ -14,7 +14,7 @@ import { connectionPrincipalIdSchema } from './connection-principal'
 import { limits } from '../shared/ipc/wire/protocol'
 import { localTableLimits } from '../shared/results/local-table'
 import { dependenciesParamsSchema, explorerChildrenParamsSchema, peekDefinitionParamsSchema, peekDependenciesParamsSchema, peekParamsSchema } from '../shared/explorer/schema.ts'
-import { bigQueryIndexEstimateRequestSchema, bigQueryIndexEstimateResultSchema, objectIndexParamsSchema, objectIndexStatusParamsSchema, objectSearchLimits, objectSearchParamsSchema } from '../shared/explorer/search.ts'
+import { bigQueryIndexEstimateRequestSchema, bigQueryIndexEstimateResultSchema, objectIndexParamsSchema, objectIndexStatusParamsSchema, objectSearchCloseParamsSchema, objectSearchLimits, objectSearchMoreParamsSchema, objectSearchParamsSchema } from '../shared/explorer/search.ts'
 import { languageHydrateRequestSchema, languageHydrateResultSchema, languageLookupRequestSchema, languageLookupResultSchema } from '../shared/language-lookup.ts'
 import { scriptRequestSchema } from '../shared/scripting/schema.ts'
 import { actionDescribeSchema, actionExecuteRequestSchema, actionExecuteResultSchema, actionScriptRequestSchema } from '../shared/actions/schema.ts'
@@ -143,6 +143,8 @@ export const requestSchemas = {
   'explorer.index': objectIndexParamsSchema,
   'explorer.indexStatus': objectIndexStatusParamsSchema,
   'explorer.search': objectSearchParamsSchema,
+  'explorer.search.more': objectSearchMoreParamsSchema,
+  'explorer.search.close': objectSearchCloseParamsSchema,
   'explorer.peek': peekParamsSchema,
   'explorer.peekDependencies': peekDependenciesParamsSchema,
   'explorer.peekDefinition': peekDefinitionParamsSchema,

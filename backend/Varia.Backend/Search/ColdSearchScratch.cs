@@ -1,0 +1,169 @@
+using System.Buffers;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace Varia.Backend.Search;
+
+/// <summary>
+/// Global pool of at most <see cref="MaxSlots"/> concurrent cold scan slots across all connections (docs/index-tiering-plan.md,
+/// Searching cold parts). Each slot owns an 8 MiB scratch budget (<see cref="ColdSearchSlot"/>), taken per ~100 ms slice and
+/// returned at slice end so an idle live search holds no scratch. Slots are granted strictly in arrival order (FIFO) so an All
+/// servers search interleaves fairly and never starves servers past the second.
+/// </summary>
+internal sealed class ColdSearchPool
+{
+    public const int MaxSlots = 2;
+    /// <summary>Each cold scan slot's fixed 8 MiB scratch budget (two 4 MiB buffers).</summary>
+    public const int SlotScratchBytes = 8 * 1024 * 1024;
+    public const int HalfScratchBytes = 4 * 1024 * 1024;
+
+    private readonly object gate = new();
+    private readonly Stack<ColdSearchSlot> free = new(MaxSlots);
+    private readonly Queue<Waiter> waiters = new();
+    private int created;
+    private int active;
+
+    private sealed class Waiter(TaskCompletionSource<ColdSearchSlot?> tcs)
+    {
+        public TaskCompletionSource<ColdSearchSlot?> Tcs { get; } = tcs;
+        public bool Done;
+    }
+
+    /// <summary>Number of slots currently checked out (for tests and memory reporting).</summary>
+    public int ActiveSlots { get { lock (gate) return active; } }
+
+    /// <summary>Number of waiters currently queued for a slot (for FIFO tests).</summary>
+    internal int WaitingCount { get { lock (gate) return waiters.Count; } }
+
+    /// <summary>Total scratch bytes allocated across all created slots (at most 16 MiB).</summary>
+    public long AllocatedBytes { get { lock (gate) return (long)created * SlotScratchBytes; } }
+
+    /// <summary>
+    /// Acquires one of the 2 global cold scan slots in strict arrival order, waiting up to <paramref name="timeout"/>.
+    /// Returns null if <paramref name="timeout"/> expires before a slot becomes available (the caller returns an empty
+    /// batch rather than failing). Throws <see cref="OperationCanceledException"/> if <paramref name="token"/> cancels.
+    /// </summary>
+    public async Task<ColdSearchSlot?> AcquireAsync(TimeSpan timeout, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        Waiter waiter;
+        lock (gate)
+        {
+            if (waiters.Count == 0 && TryTakeLocked() is { } immediate) return immediate;
+            if (timeout <= TimeSpan.Zero) return null;
+            waiter = new Waiter(new TaskCompletionSource<ColdSearchSlot?>(TaskCreationOptions.RunContinuationsAsynchronously));
+            waiters.Enqueue(waiter);
+        }
+
+        using var timeoutCts = new CancellationTokenSource(timeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, timeoutCts.Token);
+        using var reg = linked.Token.Register(() =>
+        {
+            lock (gate)
+            {
+                if (waiter.Done) return;
+                waiter.Done = true;
+            }
+            if (token.IsCancellationRequested) waiter.Tcs.TrySetCanceled(token);
+            else waiter.Tcs.TrySetResult(null);
+        });
+        return await waiter.Tcs.Task.ConfigureAwait(false);
+    }
+
+    private ColdSearchSlot? TryTakeLocked()
+    {
+        if (free.Count > 0)
+        {
+            active++;
+            var reused = free.Pop();
+            reused.MarkAcquired();
+            return reused;
+        }
+        if (created < MaxSlots)
+        {
+            created++;
+            active++;
+            return new ColdSearchSlot(this);
+        }
+        return null;
+    }
+
+    internal void Return(ColdSearchSlot slot)
+    {
+        Waiter? next = null;
+        lock (gate)
+        {
+            while (waiters.Count > 0)
+            {
+                var candidate = waiters.Dequeue();
+                if (!candidate.Done)
+                {
+                    candidate.Done = true;
+                    next = candidate;
+                    break;
+                }
+            }
+            if (next is null)
+            {
+                active--;
+                free.Push(slot);
+            }
+        }
+        if (next is not null)
+        {
+            slot.MarkAcquired();
+            if (!next.Tcs.TrySetResult(slot)) Return(slot);
+        }
+    }
+}
+
+/// <summary>
+/// One cold scan slot's 8 MiB reusable scratch (two 4 MiB byte arrays: <see cref="BufferA"/> and <see cref="BufferB"/>).
+/// Holds the sealed block for in-place decryption, the unpacked raw block / UTF-8 text, the UTF-16 transcoding destination,
+/// <see cref="SearchMatcher.Prepare(ReadOnlySpan{char}, Span{char})"/>'s boundary buffer, and stub-only Names slice buffers —
+/// never growing past 8 MiB and never touching <see cref="StringPool"/>.
+/// </summary>
+internal sealed class ColdSearchSlot : IDisposable
+{
+    private readonly ColdSearchPool pool;
+    private int returned;
+
+    /// <summary>4 MiB primary buffer: SQLite BLOB read + in-place decryption, or transcoded UTF-16 + boundedInput for oversized texts.</summary>
+    public byte[] BufferA { get; } = new byte[ColdSearchPool.HalfScratchBytes];
+
+    /// <summary>4 MiB secondary buffer: zstd decompressed block / packed text UTF-8, or UTF-16 + boundedInput for normal texts.</summary>
+    public byte[] BufferB { get; } = new byte[ColdSearchPool.HalfScratchBytes];
+
+    /// <summary>Half of a 4 MiB buffer in UTF-16 chars (1,048,576 chars = 2 MiB), enough for max 1,000,000-char definition + 2 boundary chars.</summary>
+    public const int HalfBufferChars = ColdSearchPool.HalfScratchBytes / 4;
+
+    internal ColdSearchSlot(ColdSearchPool pool) => this.pool = pool;
+
+    /// <summary>Reinterprets the first 2 MiB of <paramref name="buffer"/> as UTF-16 chars (1,048,576 chars).</summary>
+    public static Span<char> FirstHalfChars(byte[] buffer) =>
+        MemoryMarshal.Cast<byte, char>(buffer.AsSpan(0, ColdSearchPool.HalfScratchBytes / 2));
+
+    /// <summary>Reinterprets the second 2 MiB of <paramref name="buffer"/> as UTF-16 chars (1,048,576 chars, for <c>boundedInput</c>).</summary>
+    public static Span<char> SecondHalfChars(byte[] buffer) =>
+        MemoryMarshal.Cast<byte, char>(buffer.AsSpan(ColdSearchPool.HalfScratchBytes / 2, ColdSearchPool.HalfScratchBytes / 2));
+
+    /// <summary>Small scratch region at the end of a 4 MiB buffer for short name/label boundary padding (up to 64K chars).</summary>
+    public static Span<char> TailNameScratch(byte[] buffer) =>
+        MemoryMarshal.Cast<byte, char>(buffer.AsSpan(ColdSearchPool.HalfScratchBytes - 128 * 1024, 128 * 1024));
+
+    /// <summary>Transcodes valid UTF-8 <paramref name="utf8"/> into <paramref name="dest"/> without heap allocation.</summary>
+    public static bool TryUtf8ToChars(ReadOnlySpan<byte> utf8, Span<char> dest, out int charsWritten)
+    {
+        if (System.Text.Unicode.Utf8.ToUtf16(utf8, dest, out _, out charsWritten, replaceInvalidSequences: false) == OperationStatus.Done)
+            return true;
+        charsWritten = 0;
+        return false;
+    }
+
+    internal void MarkAcquired() => Volatile.Write(ref returned, 0);
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref returned, 1) == 0) pool.Return(this);
+    }
+}

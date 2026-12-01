@@ -38,6 +38,12 @@ if (args is [IndexCacheCoreBench.Argument, ..])
     await IndexCacheCoreBench.RunAsync(args);
     return;
 }
+// Lane T-5 cold search benchmarks (2 GiB definitions + 5,000-unit child names), run by hand: measures only, no checks.
+if (args is [ColdSearchBench.Argument, ..])
+{
+    await ColdSearchBench.RunAsync(args);
+    return;
+}
 // What one large database read whole charges (docs/index-tiering-plan.md, D4), run by hand: measures only, no checks.
 if (args is [IndexAllowanceBench.Argument, var allowanceServer, var allowanceDatabase])
 {
@@ -242,6 +248,12 @@ if (args is [IndexChangedChecks.Argument])
 {
     await IndexChangedChecks.RunAsync(Check);
     Console.WriteLine("Passed " + passed + " explorer.index.changed checks.");
+    return;
+}
+if (args is [ColdSearchChecks.Argument])
+{
+    await ColdSearchChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " cold search checks.");
     return;
 }
 if (args is [IndexBuildLimitChecks.BenchArgument])
@@ -704,6 +716,7 @@ if (liveGroup is null)
         ("IndexAccountingAdmission", () => IndexAccountingAdmissionChecks.RunAsync(Check)),
         ("IndexCacheCore", () => IndexCacheCoreChecks.RunAsync(Check)),
         ("IndexChanged", () => IndexChangedChecks.RunAsync(Check)),
+        ("ColdSearch", () => ColdSearchChecks.RunAsync(Check)),
         ("IndexStubLookup", () => IndexStubLookupChecks.RunAsync(Check)),
         ("IndexK19", () => IndexK19Checks.RunAsync(Check)),
         ("IndexStoreCopies", () => IndexStoreCopiesChecks.RunAsync(Check)),

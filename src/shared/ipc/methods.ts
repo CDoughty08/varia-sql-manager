@@ -163,6 +163,10 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   // Reads the index's counters only: what a stopped build kept, since its CANCELLED answer carries no status.
   'explorer.indexStatus': { kind: 'unary', lane: 'explorer', deadlineMs: 5_000, ...both },
   'explorer.search': { kind: 'unary', lane: 'explorer', deadlineMs: 15_000, ...both },
+  // Continues a live cold scan by searchId (15 s per-method deadline; returns empty batch rather than failing when slot-queued).
+  'explorer.search.more': { kind: 'unary', lane: 'explorer', deadlineMs: 15_000, ...both },
+  // Cancels a live cold scan's token and releases it immediately on the control lane.
+  'explorer.search.close': { ...control, ...both },
   // The backend answers its own 15 s budget (peekLimits.budgetMs) as a TIMEOUT value, inside this deadline.
   'explorer.peek': { kind: 'unary', lane: 'explorer', deadlineMs: 30_000 },
   'explorer.peekDependencies': { kind: 'unary', lane: 'explorer', deadlineMs: 30_000 },

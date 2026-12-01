@@ -35,7 +35,16 @@ export interface QuickPickAnswer { readonly items: readonly QuickPickAnswerItem[
 export type HideReason = 'accept' | 'cancel' | 'blur' | 'replace'
 export type QuickInputMove = 'next' | 'previous' | 'pageNext' | 'pagePrevious' | 'first' | 'last'
 export type ValueSelection = 'end' | 'afterPrefix' | 'all'
-export interface QuickInputMessage { readonly text: string; readonly severity: 'info' | 'error' }
+export interface QuickInputMessageAction {
+  readonly label: string
+  readonly suffix?: string
+  readonly run: () => void
+}
+export interface QuickInputMessage {
+  readonly text: string
+  readonly severity: 'info' | 'error'
+  readonly action?: QuickInputMessageAction
+}
 /** What the widget opens below, centred on it, instead of the top of the window: the element the user opened it from. */
 export interface QuickInputAnchor { getBoundingClientRect(): { readonly left: number; readonly right: number; readonly bottom: number } }
 export interface QuickPickOptions<T extends QuickPickItem> {

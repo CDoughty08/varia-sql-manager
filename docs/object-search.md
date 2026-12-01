@@ -41,6 +41,15 @@ stays active on its object as other servers answer. The search ends when the wid
 In all of them the hits are a listbox announcing the selected option, and each hit has a [context menu](#a-hits-menu):
 right-click (which selects the hit), or Shift+F10 or the context-menu key on the selected hit.
 
+### Searching on disk (cold search)
+
+When parts of an index have been evicted to the encrypted SQLite store (definitions, columns/children, or stub-only units past the names cap):
+
+- **Search Objects tabs** search hot memory first, drop all hot leases when the hot phase returns, and immediately stream hits from disk via `explorer.search.more` into an **On disk** group below the hot hits (with its own top-N cap equal to the hot cap, and per-server **On disk** subgroups with scroll anchoring under **All servers**).
+- **Stable list & patches.** Hits never move once you have interacted with the list (clicked, used arrow keys, scrolled, or opened a menu): before interaction, an exact name match found on disk moves to the top; after interaction, it lands at the top of its **On disk** group with a clickable status link. Hot rows that also match a cold definition are patched in place with their match count and preview (never duplicated and never counted twice in `total`), and patches from replaced reads or unsent rows are dropped.
+- **Bounded work & pre-filter.** At most 2 cold scans run globally in strict arrival order, each taking an 8 MiB scratch slot per ~100 ms slice (released between slices and IPC calls, never pinning a SQLite WAL reader across IPC). Whole blocks are decrypted in place into scratch and filtered by a SIMD UTF-8 byte pre-filter before UTF-16 transcoding (pure-ASCII blocks check the full ASCII run; non-ASCII blocks split only on characters with non-ASCII case partners such as `s`/`ſ` or `k`/`K`; raw UTF-16 blocks, `< 3`-char runs, fuzzy searches, and literal-free regexes bypass the pre-filter). Live scans exist only for `tab:` surfaces, are capped at 4 per connection (closing the oldest), and end on the 30 s scan deadline, 10 s idle timeout between calls, Stop, tab close (including popouts) via `explorer.search.close`, `invalidated`, or disconnect.
+- **Ctrl+Q and Object Explorer's search box** never scan disk so they stay instant. Whenever relevant parts are on disk, they show a note (*"Some definitions/columns/objects are on disk. Search Objects searches them."*) with a link that opens the full query (text, scope, types, Match Case, Whole Word, Regular Expression, Fuzzy Match) in a Search Objects tab.
+
 ## The index
 
 - **Lifetime.** Held in backend memory, one per connection; built on connect (`objectExplorer.search.indexOnConnect`) or by
