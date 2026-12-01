@@ -375,9 +375,11 @@ internal static class BigQueryJobHistoryChecks
         check(tree.Errors.Count == 0 && Rows(tree) == 9 && children.Count == 1, $"an expanded script's two children show under it ({Rows(tree)} rows, {children.Count} child listings)");
         await SampleAsync(sampler);
         check(expanded.Listings().Count(query => query.Contains("parentJobId=", StringComparison.Ordinal)) == 1, "a finished script's children are not listed again");
+        var beforeCollapse = expanded.Listings().Count;
         sampler.Apply(new BigQueryJobHistoryArgs("mine", Hours: 24, Prices: false));
         var collapsed = await SampleAsync(sampler);
-        check(Rows(collapsed) == 7 && Status(collapsed, "held") is 7, "collapsing the script drops its children without listing again");
+        check(Rows(collapsed) == 7 && Status(collapsed, "held") is 7 && expanded.Listings().Count == beforeCollapse,
+            $"collapsing the script drops its children at once, before any listing ({expanded.Listings().Count - beforeCollapse} listings)");
 
         // A script's children VPC Service Controls refuses are no empty list: the sample fails naming the perimeter.
         using var fencedTree = new Harness();
@@ -734,6 +736,10 @@ internal static class BigQueryJobHistoryChecks
         // 13 day windows by their ends: the oldest is shorter by how far the clock moved since the day's sample, and its start moves
         // on as the range slides, so it may be listed under more than one start.
         var atOnce = busy.AnsweredWithin(300);
+        // Besides the day windows only the refresh lists, from the newest job held: the day already held is not listed again.
+        var open = added.Where(query => Bound(query, "maxCreationTime") is null && !query.Contains("pageToken=", StringComparison.Ordinal)).ToList();
+        check(open.All(query => Bound(query, "minCreationTime") >= harness.Now - 2 * BigQueryJobHistory.OverlapMs - 2000),
+            "widening lists no window without an end but the refresh's: " + string.Join(" | ", open.Take(3)));
         check(dayHeld is > 0 and < 300 && windows.Select(window => window.Max).Distinct().Count() == 13 && windows.All(window => window.Max <= dayStart + 60_000 && window.Max - window.Min <= BigQueryJobHistory.SliceMs)
             && atOnce >= 2,
             $"widening Last 24 hours to Last 14 days keeps what it holds and lists only the 13 older days, in day slices up to {atOnce} at once: {windows.Count} windows");
@@ -870,7 +876,7 @@ internal static class BigQueryJobHistoryChecks
         var beforeRetry = loaded.Listings().Count;
         whole.Apply(new BigQueryJobHistoryArgs("mine", Hours: 24, States: ["done"]));
         var retried = await SampleAsync(whole);
-        check(broken.Errors.Count > 0 && retried.Errors.Count == 0 && loaded.Listings().Count > beforeRetry,
+        check(broken.Errors.Count > 0 && retried.Errors.Count == 0 && loaded.Listings().Count > beforeRetry && Status(retried, "held") is 270 && Rows(retried) == 270,
             $"after a failed sample a filter change lists again rather than write from what is held ({loaded.Listings().Count - beforeRetry} listings)");
     }
 

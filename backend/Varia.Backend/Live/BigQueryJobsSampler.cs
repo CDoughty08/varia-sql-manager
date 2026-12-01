@@ -209,8 +209,8 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
             // for at once) refreshes.
             // Not after a failure (the retry must reach BigQuery, so the back-off holds), nor for a newly expanded script, whose
             // statements are read by the refresh.
-            var quick = view.Landed && !failed && !ReferenceEquals(args, view.Args) && args.SameListing(view.Args)
-                && (args.Expand ?? []).Select(job => job.JobId).SequenceEqual((view.Args.Expand ?? []).Select(job => job.JobId), StringComparer.Ordinal);
+            var expanded = view.Args.Expand?.Select(job => job.JobId).ToHashSet(StringComparer.Ordinal) ?? [];
+            var quick = view.Landed && !failed && !ReferenceEquals(args, view.Args) && args.SameListing(view.Args) && (args.Expand ?? []).All(job => expanded.Contains(job.JobId));
             Retarget(args, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             tables.BeginTick();
             var samples = new List<LiveSample>();
