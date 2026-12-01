@@ -984,6 +984,81 @@ internal static class IndexStoreCopiesChecks
             check(olderUnit.DiskCopy == IndexDiskCopy.None && search6.Store.CurrentEpoch == 0,
                 $"store-copies R3 #82.6: back-to-back Saves->!Saves still fires Cleared (copy={olderUnit.DiskCopy}, epoch={search6.Store.CurrentEpoch})");
 
+            // Round 4 (#86 #1 & #86 #4):
+            // (1) Re-enable store; announce coalesced behind a queued non-Announced live save propagates NotifySaved so
+            //     the secondary connection's hot copy becomes Saved instead of staying pinned at DiskCopy.None.
+            search6.Store.Configure(new IndexStoreConfigureArgs("encrypted", folderR3.Path, 64, KeyA));
+            await search6.Store.WaitAsync(CancellationToken.None);
+            await search6.Store.Idle();
+
+            var gateBlock = new ManualResetEventSlim(false);
+            var gateEntered = new ManualResetEventSlim(false);
+            var blocking = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "GateBlockerDb", 840);
+            blocking.Number = search6.Store.ReadNumber();
+            var blockerSaved = false;
+            search6.Store.Saving = _ =>
+            {
+                if (blockerSaved) return;
+                blockerSaved = true;
+                gateEntered.Set();
+                gateBlock.Wait(TimeSpan.FromSeconds(5));
+            };
+            cOne.Put(blocking);
+            check(gateEntered.Wait(TimeSpan.FromSeconds(5)), "store-copies R4 #86.1: writer paused on blocker save");
+            try
+            {
+                // Queue a non-Announced live save on cTwo, then coalesce an Announced save for the same unit on cOne behind it.
+                var coalLive = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "CoalesceNotifyDb", 841);
+                coalLive.Number = search6.Store.ReadNumber();
+                coalLive.Sync = syncA;
+                var coalAnn = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "CoalesceNotifyDb", 841);
+                coalAnn.Number = coalLive.Number;
+                coalAnn.Sync = syncA;
+                coalAnn.SaveWhenHeld = false;
+                cOne.Put(coalAnn);
+                coalAnn.SaveWhenHeld = true;
+                cTwo.Put(coalLive); // queues live SaveWork (!Announced)
+                cOne.Sink!.Announced(IndexUnitKind.Database, coalAnn); // coalesced behind coalLive -> sets NotifySaved = true!
+
+                // #86 #4: SaveBatch read is visible via IsSaveQueued while queued in batchQueue.
+                var batchDs = BigQueryUnit(search6, "proj-r4-batch", "ds_batch_q", 2);
+                batchDs.StaleSeen = search6.Store.StaleSeq;
+                batchDs.SaveWhenHeld = false;
+                bqC1.Put(batchDs);
+                search6.Store.SaveBatch(bqScope, [batchDs]);
+                check(search6.Store.IsSaveQueued(batchDs),
+                    "store-copies R4 #86.4: IsSaveQueued returns true for queued SaveBatch read");
+
+                gateBlock.Set();
+                await search6.Store.Idle();
+                check(!search6.Store.IsSaveQueued(batchDs),
+                    "store-copies R4 #86.4: IsSaveQueued returns false once SaveBatch finishes");
+                check(Until(() => coalLive.DiskCopy == IndexDiskCopy.Saved && coalAnn.DiskCopy == IndexDiskCopy.Saved, 5_000)
+                    && coalAnn.Generation == coalLive.Generation,
+                    $"store-copies R4 #86.1: live save with propagated NotifySaved updates coalesced secondary copy (live={coalLive.DiskCopy}/g{coalLive.Generation}, ann={coalAnn.DiskCopy}/g{coalAnn.Generation})");
+
+                // #86 #4: An unnumbered (Number == 0) announce does NOT mark a numbered copy Saved(0).
+                var unnumSrc = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "UnnumGuardDb", 842);
+                unnumSrc.Number = 0; // unnumbered pre-configure copy
+                unnumSrc.Sync = syncA;
+                var numberedCopy = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "UnnumGuardDb", 843);
+                numberedCopy.Number = search6.Store.ReadNumber();
+                numberedCopy.Sync = syncA;
+                numberedCopy.SaveWhenHeld = false;
+                cOne.Put(unnumSrc);
+                cTwo.Put(numberedCopy);
+                await search6.Store.Idle();
+                await search6.Store.ClearAsync();
+                await search6.Store.Idle();
+                check(unnumSrc.DiskCopy == IndexDiskCopy.Saved && numberedCopy.DiskCopy == IndexDiskCopy.None,
+                    $"store-copies R4 #86.4: unnumbered (0) announce does not mark numbered copy Saved (unnum={unnumSrc.DiskCopy}, numbered={numberedCopy.DiskCopy})");
+            }
+            finally
+            {
+                search6.Store.Saving = null;
+                gateBlock.Set();
+            }
+
             search6.Forget("r3-c1");
             search6.Forget("r3-c2");
             search6.Forget("r3-bq1");

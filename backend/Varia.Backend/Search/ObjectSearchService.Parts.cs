@@ -101,7 +101,7 @@ internal sealed partial class ObjectSearchService
             stubs += IndexStub.Bytes;
             var unitUnevictable = unit.PendingPass2 || unit.Pins > 0
                 || (unit.DiskCopy == IndexDiskCopy.None && !unit.HydratedOnly)
-                || (!unit.HydratedOnly && Store.Configured && !Store.Saves && !Store.Db.Terminal);
+                || (!unit.HydratedOnly && Store.Configured && !Store.Saves && (!Store.Db.Terminal || unit.DiskCopy == IndexDiskCopy.Saved));
             if (unitUnevictable)
             {
                 unevictable += Math.Max(0, unit.Bytes + unit.LookupBytes - IndexStub.Bytes);
@@ -467,6 +467,8 @@ internal sealed partial class ObjectSearchService
         }
         if (loaded.Problem == IndexFileProblem.Io)
         {
+            // Release the dead listing reservation before probing/adopting so AdoptNewerGenerationAsync does not double-charge.
+            reservation.Dispose();
             if (!Store.Saves || Store.CurrentEpoch != epochBefore) return PartLoadOutcome.Partial;
             var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);
             if (retry is not null && retry.Generation != saved.Generation)

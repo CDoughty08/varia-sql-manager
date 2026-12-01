@@ -302,35 +302,40 @@ internal sealed partial class ObjectSearchService : IDisposable
         foreach (var state in states.Values)
         {
             if (state.Index.Sink?.Scope is not { } scope || scope.SeedHex != notice.Scope.SeedHex) continue;
-            var unit = notice.Kind switch
+            lock (state.Gate)
             {
-                IndexUnitKind.Server => state.Index.Server,
-                IndexUnitKind.Agent => state.Index.Agent,
-                _ => state.Index.Get(key)
-            };
-            if (unit is null || ReferenceEquals(unit, notice.Source) || unit.DiskCopy == IndexDiskCopy.Saved || !unit.FullyHot) continue;
-            if (unit.HydratedOnly || unit.PendingPass2 || Store.IsSaveLost(unit) || Store.IsCopyMarked(unit) || Store.IsSaveQueued(unit)) continue;
-            if (unit.DiskCopy == IndexDiskCopy.Gone && unit.GoneCause != IndexLeftOutCause.Damage && unit.GoneCause != IndexLeftOutCause.DiskSpace) continue;
-            // Never mark a newer unsaved rebuild Saved(0) from an older announce/re-offer notice.
-            var unitNumber = notice.Kind == IndexUnitKind.Dataset ? unit.StaleSeen : unit.Number;
-            var hasUnitNumber = notice.Kind == IndexUnitKind.Dataset
-                ? unitNumber > 0 && unitNumber != long.MaxValue
-                : unitNumber > 0;
-            if (hasSourceNumber && hasUnitNumber && unitNumber > notice.SourceNumber) continue;
-            var (unitTable, stubOnly) = unit.SnapshotTable();
-            if (stubOnly) continue;
-            var sameContent = notice.Generation > 0 && notice.Sync.Length > 0
-                && unitTable.NamesCount == notice.NamesCount && unitTable.Count == notice.Count
-                && unit.Modules == notice.Modules && unit.Cut == notice.Cut
-                && unit.Detailed == notice.Detailed && unit.ChildrenLeftOut == notice.ChildrenLeftOut
-                && unit.DefinitionsLeftOut == notice.DefinitionsLeftOut
-                && unit.Sync.Span.SequenceEqual(notice.Sync);
-            unit.MarkStored(sameContent ? notice.Generation : 0);
-            if (notice.StoredBytes > 0) unit.LastBytes = notice.StoredBytes;
-            if (sameContent)
-            {
-                unit.Version = notice.Version;
-                Store.SetCopyKeyGen(unit, notice.KeyGen);
+                // Canonical lock order (state.Gate -> IndexStore.gate) prevents racing with OnStoreCleared's ResetDiskCopy.
+                if (state.Closed || state.Index.Disposed || !Store.Saves || Store.CurrentEpoch != notice.Epoch) continue;
+                var unit = notice.Kind switch
+                {
+                    IndexUnitKind.Server => state.Index.Server,
+                    IndexUnitKind.Agent => state.Index.Agent,
+                    _ => state.Index.Get(key)
+                };
+                if (unit is null || ReferenceEquals(unit, notice.Source) || unit.DiskCopy == IndexDiskCopy.Saved || !unit.FullyHot) continue;
+                if (unit.HydratedOnly || unit.PendingPass2 || Store.IsSaveLost(unit) || Store.IsCopyMarked(unit) || Store.IsSaveQueued(unit)) continue;
+                if (unit.DiskCopy == IndexDiskCopy.Gone && unit.GoneCause != IndexLeftOutCause.Damage && unit.GoneCause != IndexLeftOutCause.DiskSpace) continue;
+                // Never mark a numbered copy Saved(0) from an unnumbered (0/unset) or older notice.
+                var unitNumber = notice.Kind == IndexUnitKind.Dataset ? unit.StaleSeen : unit.Number;
+                var hasUnitNumber = notice.Kind == IndexUnitKind.Dataset
+                    ? unitNumber > 0 && unitNumber != long.MaxValue
+                    : unitNumber > 0;
+                if (hasUnitNumber && (!hasSourceNumber || unitNumber > notice.SourceNumber)) continue;
+                var (unitTable, stubOnly) = unit.SnapshotTable();
+                if (stubOnly) continue;
+                var sameContent = notice.Generation > 0 && notice.Sync.Length > 0
+                    && unitTable.NamesCount == notice.NamesCount && unitTable.Count == notice.Count
+                    && unit.Modules == notice.Modules && unit.Cut == notice.Cut
+                    && unit.Detailed == notice.Detailed && unit.ChildrenLeftOut == notice.ChildrenLeftOut
+                    && unit.DefinitionsLeftOut == notice.DefinitionsLeftOut
+                    && unit.Sync.Span.SequenceEqual(notice.Sync);
+                unit.MarkStored(sameContent ? notice.Generation : 0);
+                if (notice.StoredBytes > 0) unit.LastBytes = notice.StoredBytes;
+                if (sameContent)
+                {
+                    unit.Version = notice.Version;
+                    Store.SetCopyKeyGen(unit, notice.KeyGen);
+                }
             }
         }
     }

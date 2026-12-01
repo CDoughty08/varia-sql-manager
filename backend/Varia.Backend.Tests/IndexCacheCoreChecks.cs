@@ -1104,9 +1104,11 @@ internal static class IndexCacheCoreChecks
                 offSearch.Forget("conn-r3-off");
             }
 
-            // (g) #82 #4: Tight budget adoption with an evictable sibling uses new generation's summary to evict and adopt without stripping definitions.
+            // (g) #82 #4 & #86 #6: Tight budget adoption with an evictable sibling genuinely evicts the sibling using new generation's summary
+            //     and adopts gen 2 without stripping definitions; AND when definitions WOULD be stripped (read.LeftOut > 0 while saved had none),
+            //     adoption rejects the stripped read and evicts the old copy to its stub.
             {
-                var tightLimits = new ObjectIndexLimits { MemoryBytes = 512 * 1024, NamesReserveBytes = 128 * 1024 };
+                var tightLimits = new ObjectIndexLimits { MemoryBytes = 256 * 1024, NamesReserveBytes = 128 * 1024 };
                 using var tightSearch = new ObjectSearchService(new FreshnessChecks.ProfileHost(), tightLimits);
                 tightSearch.EvictionEnabled = true;
                 var tightRoot = Path.Combine(Path.GetTempPath(), "varia-t3a2-r3-tight-" + Guid.NewGuid().ToString("N"));
@@ -1128,20 +1130,72 @@ internal static class IndexCacheCoreChecks
                     tc2.Put(g2);
                     await tightSearch.Store.Idle();
                     tightSearch.Forget("tight-2");
-                    // Fill most of the tight budget with an evictable saved sibling.
-                    var filler = ManyNames(tightSearch.Budget, tightSearch.Pool, "TightFillerDb", 900);
+                    // Fill almost the entire 256 KiB budget with an evictable saved sibling so Budget.Free < adoption estimate,
+                    // forcing the admission queue to genuinely evict filler during adoption.
+                    var filler = ManyNames(tightSearch.Budget, tightSearch.Pool, "TightFillerDb", 1100);
                     filler.Number = tightSearch.Store.ReadNumber();
                     tc1.Put(filler);
                     await tightSearch.Store.Idle();
                     tc1.Evict(g1, IndexLedgerTier.Names);
+                    var pinPad = Math.Max(0, tightSearch.Budget.Free - 2048);
+                    tightSearch.Budget.Force(pinPad);
                     var rTight = await tightSearch.LoadPartAsync("tight-1", "TightAdoptDb", IndexLedgerTier.Names);
+                    tightSearch.Budget.Release(pinPad);
                     var adoptedTight = tc1.Get("TightAdoptDb")!;
-                    check(rTight == PartLoadOutcome.Adopted && adoptedTight.Generation == g2.Generation && adoptedTight.LeftOut == 0,
-                        $"T-3a-2 R3 #82.4: tight-budget adoption evicts sibling and adopts gen 2 without stripping definitions (outcome={rTight}, gen={adoptedTight.Generation}/{g2.Generation}, leftOut={adoptedTight.LeftOut})");
+                    check(rTight == PartLoadOutcome.Adopted && adoptedTight.Generation == g2.Generation && adoptedTight.LeftOut == 0
+                        && !filler.FullyHot && filler.StubOnly,
+                        $"T-3a-2 R4 #86.6: tight-budget adoption genuinely evicts sibling and adopts gen 2 cleanly (outcome={rTight}, gen={adoptedTight.Generation}/{g2.Generation}, leftOut={adoptedTight.LeftOut}, fillerHot={filler.FullyHot}, fillerStub={filler.StubOnly})");
+
+                    // Direct check for rejecting a definition-stripped adoption ((Flag.LeftOut == 0) && read.LeftOut > 0):
+                    // build gen 2 with 30 distinct 1,500-char random view definitions (~90 KiB pooled, ~46 KiB on disk) so
+                    // EstimateLoadBytes reserves ~30 KiB, while an unevictable hold leaves only ~40 KiB above NamesReserveBytes (128 KiB).
+                    var tc3 = tightSearch.IndexForChecks("tight-3", sqlScope);
+                    var stripG1 = Unit(tightSearch.Budget, tightSearch.Pool, "StripAdoptDb", 940);
+                    stripG1.Number = tightSearch.Store.ReadNumber();
+                    tc1.Put(stripG1);
+                    await tightSearch.Store.Idle();
+
+                    var sb = new ObjectTable.Builder();
+                    sb.Text("dbo");
+                    var rng = new Random(941);
+                    var buf = new char[1500];
+                    for (var i = 0; i < 30; i++)
+                    {
+                        var vName = "v_strip_" + i;
+                        sb.Text(vName);
+                        var at = sb.Add("view", "Views", null, "dbo", vName, null, false);
+                        for (var k = 0; k < buf.Length; k++) buf[k] = (char)rng.Next(33, 126);
+                        var def = DefinitionText.Hold("CREATE VIEW dbo." + vName + " AS SELECT 1 -- " + new string(buf));
+                        sb.Text(def);
+                        sb.SetDefinition(at, def, cut: false);
+                    }
+                    var stripTable = sb.Build();
+                    var stripCopies = new object?[stripTable.Texts.Count];
+                    for (var i = 0; i < stripCopies.Length; i++)
+                        if (stripTable.Texts[i] is { } text) stripCopies[i] = tightSearch.Pool.TryAcquire(text, 0, out _, force: true, namesTier: i < stripTable.NameTextCount);
+                    var stripPooled = stripTable.WithTexts(stripCopies);
+                    var (sn, sc, sd) = stripPooled.ComputeTierStructuralBytes(null, true);
+                    tightSearch.Budget.Force(sn + sc + sd);
+                    var stripG2 = new DatabaseIndex("StripAdoptDb", stripPooled, sn + sc + sd, modules: 30, cut: 0, pooled: true) { Number = tightSearch.Store.ReadNumber() };
+                    tc3.Put(stripG2);
+                    await tightSearch.Store.Idle();
+                    tightSearch.Forget("tight-3");
+                    tc1.Evict(stripG1, IndexLedgerTier.Definitions);
+                    // Evict other evictable units so only unevictable forced hold controls Free = NamesReserve (128 KiB) + 40 KiB.
+                    tc1.Evict(adoptedTight, IndexLedgerTier.Names);
+                    tc1.Evict(filler, IndexLedgerTier.Names);
+                    var targetFree = tightLimits.NamesReserveBytes + 40 * 1024;
+                    var holdBytes = Math.Max(0, tightSearch.Budget.Free - targetFree);
+                    tightSearch.Budget.Force(holdBytes);
+                    var rStrip = await tightSearch.LoadPartAsync("tight-1", "StripAdoptDb", IndexLedgerTier.Definitions);
+                    tightSearch.Budget.Release(holdBytes);
+                    check(rStrip == PartLoadOutcome.Partial && stripG1.StubOnly && ReferenceEquals(tc1.Get("StripAdoptDb"), stripG1),
+                        $"T-3a-2 R4 #86.6: definition-stripped adoption is rejected and evicts old copy to stub (outcome={rStrip}, stubOnly={stripG1.StubOnly}, keptOld={ReferenceEquals(tc1.Get("StripAdoptDb"), stripG1)})");
+
                     tightSearch.Forget("tight-1");
                     await tightSearch.Store.Idle();
                     check(tightSearch.Budget.Used == 0 && tightSearch.Pool.Stats.Texts == 0,
-                        $"T-3a-2 R3 #82.4 drains cleanly to zero (Used={tightSearch.Budget.Used})");
+                        $"T-3a-2 R4 #86.6 drains cleanly to zero (Used={tightSearch.Budget.Used}, texts={tightSearch.Pool.Stats.Texts})");
                 }
                 finally
                 {

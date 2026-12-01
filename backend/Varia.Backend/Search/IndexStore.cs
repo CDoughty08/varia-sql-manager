@@ -62,7 +62,7 @@ internal readonly record struct IndexMarkNotice(IndexStoreScope Scope, string Pr
 /// already on disk): delivered after the store's gate is released with commit-time metadata so secondary connections holding
 /// hot copies of the same unit update their <see cref="IndexDiskCopy"/> without reading <see cref="Source"/> off-gate.</summary>
 internal readonly record struct IndexUnitSavedNotice(long Epoch, IndexStoreScope Scope, IndexUnitKind Kind, string Database, string? Dataset,
-    DatabaseIndex Source, long Generation, int Version, int KeyGen, long StoredBytes, long SourceNumber,
+    DatabaseIndex? Source, long Generation, int Version, int KeyGen, long StoredBytes, long SourceNumber,
     int NamesCount, int Count, int Modules, int Cut, bool Detailed, bool ChildrenLeftOut, bool DefinitionsLeftOut, byte[] Sync);
 
 /// <summary>
@@ -117,7 +117,7 @@ internal sealed class IndexStore : IDisposable
     /// <paramref name="Reoffer"/>: a re-offer (T-3a-2), which preserves recorded <c>used_at</c> and never pushes out held units.
     /// <paramref name="Announced"/>: a fully hot unit announced to a new file (Clear, key reset, mode change, first damaged-file replacement).</summary>
     private sealed record SaveWork(long Epoch, string Name, IndexUnitKind Kind, DatabaseIndex? Read, ResourceSet? Set, byte[] UnitId, byte[] ScopeId, byte[] Sync, ReadOnlyMemory<byte> Extra,
-        IndexStoreScope? Scope, long Number, int BuiltOn, bool TouchFirst = false, SaveTracker? Tracker = null, bool ForceSave = false, bool Reoffer = false, bool Announced = false) : Work(Epoch);
+        IndexStoreScope? Scope, long Number, int BuiltOn, bool TouchFirst = false, SaveTracker? Tracker = null, bool ForceSave = false, bool Reoffer = false, bool Announced = false, bool NotifySaved = false) : Work(Epoch);
     /// <summary>A batch of BigQuery pass-1 datasets flushed together with shared block and swap transactions (D14).</summary>
     private sealed record BatchSaveWork(long Epoch, IReadOnlyList<SaveWork> Items, SaveTracker? Tracker = null) : Work(Epoch);
     /// <summary>A whole project's DDL mark (each of its datasets' rows in the scope), or with <paramref name="Whole"/> every row of
@@ -250,8 +250,12 @@ internal sealed class IndexStore : IDisposable
     private readonly Queue<BatchSaveWork> batchQueue = new();
     /// <summary>Refcounted unit names present in <see cref="batchQueue"/> (guarded by <see cref="gate"/> so <see cref="TrimSlotsLocked"/> and <see cref="Settled"/> see queued batches).</summary>
     private readonly Dictionary<string, int> queuedBatchNames = new(StringComparer.Ordinal);
+    /// <summary>Refcounted reads present in <see cref="batchQueue"/> (guarded by <see cref="gate"/> so <see cref="IsSaveQueued"/> sees queued batches).</summary>
+    private readonly Dictionary<DatabaseIndex, int> queuedBatchReads = new(ReferenceEqualityComparer.Instance);
     /// <summary>Unit names in the currently executing <see cref="BatchSaveWork"/> (guarded by <see cref="gate"/>).</summary>
     private HashSet<string>? currentBatchNames;
+    /// <summary>Reads in the currently executing <see cref="BatchSaveWork"/> (guarded by <see cref="gate"/>).</summary>
+    private HashSet<DatabaseIndex>? currentBatchReads;
     private readonly Queue<Work> controls = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly ConditionalWeakTable<ResourceSet, object> savedSets = [];
@@ -705,6 +709,7 @@ internal sealed class IndexStore : IDisposable
         while (batchQueue.TryDequeue(out var batch))
             if (batch.Tracker is { } tracker) complete.Add(tracker);
         queuedBatchNames.Clear();
+        queuedBatchReads.Clear();
         foreach (var work in controls)
             if (work is DropProjectWork { Whole: false } drop) Remember(new(drop.Scope, IndexUnitKind.Dataset, drop.Project, null, Project: true, drop.Mark));
             else if (work is DropProjectWork { Whole: true } or MarkWork) laterOverflow = true;
@@ -1019,7 +1024,11 @@ internal sealed class IndexStore : IDisposable
             {
                 batchQueue.Enqueue(new BatchSaveWork(at.Epoch, items, tracker));
                 foreach (var item in items)
+                {
                     queuedBatchNames[item.Name] = queuedBatchNames.TryGetValue(item.Name, out var count) ? count + 1 : 1;
+                    if (item.Read is { } batchRead)
+                        queuedBatchReads[batchRead] = queuedBatchReads.TryGetValue(batchRead, out var rCount) ? rCount + 1 : 1;
+                }
                 Wake();
             }
         }
@@ -1388,12 +1397,17 @@ internal sealed class IndexStore : IDisposable
             return older.Tracker;
         }
         // An announced save never displaces a live save (or an announced save with a newer number) already queued for the unit.
+        // Propagate NotifySaved onto a queued live save so secondary copies whose announce was coalesced behind it still receive
+        // IndexUnitSavedNotice when that live save commits (or loses Accept to an existing live generation).
         if (work is SaveWork { Announced: true } ann && earlier is SaveWork existing
             && (!existing.Announced || Begun(existing.Number, 0) > Begun(ann.Number, 0)))
         {
+            if (!existing.Announced && !existing.NotifySaved) pending[name] = existing with { NotifySaved = true };
             Interlocked.Increment(ref skipped);
             return ann.Tracker;
         }
+        if (earlier is SaveWork { NotifySaved: true } && work is SaveWork replacingSave && !replacingSave.Announced && !replacingSave.Reoffer && !replacingSave.NotifySaved)
+            work = replacingSave with { NotifySaved = true };
         SaveTracker? replaced = null;
         if (queued) replaced = Unqueue(name, earlier!);
         else order.Enqueue(name);
@@ -1484,6 +1498,7 @@ internal sealed class IndexStore : IDisposable
                     {
                         work = batch;
                         var activeNames = new HashSet<string>(batch.Items.Count, StringComparer.Ordinal);
+                        var activeReads = new HashSet<DatabaseIndex>(batch.Items.Count, ReferenceEqualityComparer.Instance);
                         foreach (var item in batch.Items)
                         {
                             activeNames.Add(item.Name);
@@ -1492,8 +1507,18 @@ internal sealed class IndexStore : IDisposable
                                 if (c <= 1) queuedBatchNames.Remove(item.Name);
                                 else queuedBatchNames[item.Name] = c - 1;
                             }
+                            if (item.Read is { } batchRead)
+                            {
+                                activeReads.Add(batchRead);
+                                if (queuedBatchReads.TryGetValue(batchRead, out var rc))
+                                {
+                                    if (rc <= 1) queuedBatchReads.Remove(batchRead);
+                                    else queuedBatchReads[batchRead] = rc - 1;
+                                }
+                            }
                         }
                         currentBatchNames = activeNames;
+                        currentBatchReads = activeReads;
                     }
                     while (work is null && order.TryDequeue(out var name))
                         if (pending.Remove(name, out work)) work = Taken(work, ref droppedOnTake);
@@ -1552,7 +1577,7 @@ internal sealed class IndexStore : IDisposable
             catch (Exception) { Interlocked.Increment(ref failed); }
             finally
             {
-                lock (gate) (currentName, currentRead, currentBatchNames, currentStop, dropping, runningDrop, runningUrgent) = (null, null, null, null, null, null, null);
+                lock (gate) (currentName, currentRead, currentBatchNames, currentBatchReads, currentStop, dropping, runningDrop, runningUrgent) = (null, null, null, null, null, null, null, null);
                 stop.Dispose();
                 if (work is SaveWork { Tracker: { } saveTracker }) saveTracker.Complete();
                 else if (work is BatchSaveWork { Tracker: { } batchTracker }) batchTracker.Complete();
@@ -1577,10 +1602,12 @@ internal sealed class IndexStore : IDisposable
     /// <summary>Reads the store holds for queued saves (for the checks).</summary>
     internal int QueuedReads { get { lock (gate) return queuedSaves.Count; } }
 
-    /// <summary>True when <paramref name="read"/> currently has a queued or in-flight save in this store.</summary>
+    /// <summary>True when <paramref name="read"/> currently has a queued or in-flight save (single or batched) in this store.</summary>
     internal bool IsSaveQueued(DatabaseIndex read)
     {
-        lock (gate) return queuedSaves.ContainsKey(read) || ReferenceEquals(currentRead, read);
+        lock (gate)
+            return queuedSaves.ContainsKey(read) || ReferenceEquals(currentRead, read)
+                || queuedBatchReads.ContainsKey(read) || (currentBatchReads is not null && currentBatchReads.Contains(read));
     }
 
     /// <summary>Throws when the epoch <paramref name="at"/> belongs to has ended (inside every writer item, before it writes). An
@@ -2425,26 +2452,42 @@ internal sealed class IndexStore : IDisposable
         var number = Counted(work.Number);
         if (work.Announced)
         {
-            if (slot.Generation is not null)
+            IndexUnitSavedNotice? existingNotice = null;
+            var hasLiveGen = false;
+            lock (gate)
             {
-                // An announce finding a live generation already on disk (e.g. Encrypted -> NoKeyStore/Unavailable -> Encrypted
-                // reopening the kept file, or another connection's Put committing first) marks the hot copy Saved(0) and notifies
-                // secondary copies so no hot copy stays permanently pinned at DiskCopy.None.
-                if (work.Read is { } annRead && annRead.FullyHot && !annRead.HydratedOnly && !annRead.PendingPass2
-                    && !IsSaveLost(annRead) && !IsCopyMarked(annRead))
+                if (disposed || open?.Epoch != at.Epoch || epochDb is null) return;
+                if (slot.Generation is not null)
                 {
-                    if (annRead.DiskCopy != IndexDiskCopy.Saved)
+                    hasLiveGen = true;
+                    // An announce finding a live generation already on disk (e.g. Encrypted -> NoKeyStore/Unavailable -> Encrypted
+                    // reopening the kept file, or another connection's Put committing first) marks the hot copy Saved(0) under gate
+                    // (epoch-fenced against Clear/Configure(!Saves)) and notifies secondary copies off-gate.
+                    if (work.Read is { } annRead && annRead.FullyHot && !annRead.HydratedOnly && !annRead.PendingPass2
+                        && !IsSaveLost(annRead) && !IsCopyMarked(annRead))
                     {
-                        annRead.MarkStored(0);
-                        if (slot.StoredBytes > 0) annRead.LastBytes = slot.StoredBytes;
+                        if (annRead.DiskCopy != IndexDiskCopy.Saved)
+                        {
+                            annRead.MarkStored(0);
+                            if (slot.StoredBytes > 0) annRead.LastBytes = slot.StoredBytes;
+                        }
+                        if (work.Scope is { } annScope && UnitSaved is not null)
+                        {
+                            var rawNum = work.Kind == IndexUnitKind.Dataset
+                                ? (annRead.StaleSeen == long.MaxValue ? 0 : annRead.StaleSeen)
+                                : annRead.Number;
+                            existingNotice = new IndexUnitSavedNotice(at.Epoch, annScope, work.Kind, annRead.Database, annRead.Dataset,
+                                annRead, Generation: 0, Version: -1, KeyGen: 0, slot.StoredBytes,
+                                Math.Max(slot.Listing, rawNum),
+                                NamesCount: 0, Count: 0, Modules: 0, Cut: 0, Detailed: false, ChildrenLeftOut: false, DefinitionsLeftOut: false,
+                                Sync: []);
+                        }
                     }
-                    if (work.Scope is { } annScope && UnitSaved is not null)
-                        EnqueueNotice(new IndexUnitSavedNotice(at.Epoch, annScope, work.Kind, annRead.Database, annRead.Dataset,
-                            annRead, Generation: 0, Version: -1, KeyGen: 0, slot.StoredBytes,
-                            work.Kind == IndexUnitKind.Dataset ? annRead.StaleSeen : annRead.Number,
-                            NamesCount: 0, Count: 0, Modules: 0, Cut: 0, Detailed: false, ChildrenLeftOut: false, DefinitionsLeftOut: false,
-                            Sync: []));
                 }
+            }
+            if (hasLiveGen)
+            {
+                if (existingNotice is { } en) EnqueueNotice(en);
                 Interlocked.Increment(ref skipped);
                 return;
             }
@@ -2490,6 +2533,19 @@ internal sealed class IndexStore : IDisposable
         if (!accept)
         {
             if (!work.Announced && !work.Reoffer && work.Read is { } lost) MarkSaveLost(lost);
+            if (work.NotifySaved && work.Scope is { } lostScope && work.Read is { } lostRead && UnitSaved is not null)
+            {
+                IndexUnitSavedNotice? lostNotice = null;
+                lock (gate)
+                {
+                    if (!disposed && open?.Epoch == at.Epoch && epochDb is not null && slot.Generation is not null)
+                        lostNotice = new IndexUnitSavedNotice(at.Epoch, lostScope, work.Kind, lostRead.Database, lostRead.Dataset,
+                            Source: null, Generation: 0, Version: -1, KeyGen: 0, slot.StoredBytes, slot.Listing,
+                            NamesCount: 0, Count: 0, Modules: 0, Cut: 0, Detailed: false, ChildrenLeftOut: false, DefinitionsLeftOut: false,
+                            Sync: []);
+                }
+                if (lostNotice is { } ln) EnqueueNotice(ln);
+            }
             Interlocked.Increment(ref skipped);
             return;
         }
@@ -2701,12 +2757,17 @@ internal sealed class IndexStore : IDisposable
                 read.LastBytes = stored;
                 if (read.IsPass1) read.VersionCell.Pass1Saved = true;
                 else if (work.Kind == IndexUnitKind.Dataset && read.BuiltOn is { Pass1Saved: true }) Interlocked.Increment(ref datasetsWrittenTwice);
-                if ((work.Announced || work.Reoffer) && work.Scope is { } sc && UnitSaved is not null)
+                if ((work.Announced || work.Reoffer || work.NotifySaved) && work.Scope is { } sc && UnitSaved is not null)
+                {
+                    var rawNum = work.Kind == IndexUnitKind.Dataset
+                        ? (read.StaleSeen == long.MaxValue ? 0 : read.StaleSeen)
+                        : read.Number;
                     savedNotice = new IndexUnitSavedNotice(at.Epoch, sc, work.Kind, read.Database, read.Dataset, read,
                         generation, slot.Version, keyGen, stored,
-                        work.Kind == IndexUnitKind.Dataset ? read.StaleSeen : read.Number,
+                        Math.Max(slot.Listing, rawNum),
                         unit.Table.NamesCount, unit.Table.Count, read.Modules, read.Cut, read.Detailed,
                         read.ChildrenLeftOut, read.DefinitionsLeftOut, read.Sync.ToArray());
+                }
             }
             if (work.Set is { } savedSet) savedSets.AddOrUpdate(savedSet, savedSet);
             if (!work.Reoffer) uses.Remove(work.Name);
@@ -4756,6 +4817,7 @@ internal sealed class IndexStore : IDisposable
             while (batchQueue.TryDequeue(out var batch))
                 if (batch.Tracker is { } tracker) ended.Add(tracker);
             queuedBatchNames.Clear();
+            queuedBatchReads.Clear();
             pending.Clear();
             order.Clear();
             deletions.Clear();
