@@ -40,27 +40,32 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   - **Details**: folder, project, package, times, who ran it and where, beside the parameters the run used in their own grid (a
     sensitive one's value is never read). Switching reads nothing again; each step keeps its view, chips and task for Back.
 
-  The run history and the task timeline take the height they need and the messages (or details) fill the rest, so at a
-  usual window size only the grid and the message scroll. In a short document the page scrolls as one, keeping the messages
-  at least 320 px tall, rather than the summary scrolling on its own. The package page never scrolls: its grid fills the rest.
+  The run history and the task timeline take the height they need and the messages (or details) fill the rest. When that
+  leaves the messages less than 320 px (a short document, a long task list, Show all), the page scrolls as one, rather than
+  the summary scrolling on its own or the grid shrinking out of use. The package page's grid fills the rest of its page the
+  same way, scrolling as one when the grid would be under 240 px.
 
 ### Run history
 
 The package page and the run page chart a package's runs the same way: one bar per run, oldest on the left, its height the
 run's duration on a round scale (the value axis on the left, start days or, when every run started the same day, times
 under it). Succeeded runs are in the accent colour, failed and unexpectedly ended runs in the error colour, canceled and
-never-started runs grey, and a running run hatched to the server's clock. A dashed line is the median of the succeeded runs
-(the usual duration) and a shaded band their middle half (25th to 75th percentile), so a slow run stands out without
-reading numbers; a dot above a bar marks a run with warnings. On a run page this run is outlined and measured against the
-others (it is left out of the median).
+never-started runs grey, and a running run hatched to the server's clock; a run of a few seconds still shows as a short bar.
+A dashed line is the median of the succeeded (and completed) runs (between two middle runs, their mean; on a run page the
+header's usual duration), and a shaded band their middle half (25th to 75th percentile), so a slow run stands out without reading
+numbers; a dot above a bar marks a run with warnings (past 120 runs, where bars lose their gaps, the dots are left out). The legend names each colour and mark. On a run page this run is
+outlined and measured against the others (it is left out of the median).
 
-Hovering or focusing a bar shows its card: ID, status, start, duration against the median, and, on the package page, errors,
-warnings and caller. A click or Enter opens that run in the document (Back returns). The bars are one tab stop: Left and
-Right move between them, Home and End go to the oldest and newest.
+Hovering or focusing a bar shows its card: ID, status, start, duration against the median, errors, warnings (every operation
+message, as the package's runs count them, so a run that failed before its package logged can show an error the run's own
+message counts do not) and caller. It
+sits over the bar, or under the chart when the page has no room above. A click or Enter opens that run in the document
+(Back returns). The bars are one tab stop: Left and Right move between them, Home and End go to the oldest and newest.
 
-The package page adds tiles over the chart: success rate (succeeded among the finished runs shown), failed (and the last
+The package page adds tiles over the chart, for the runs it shows (the header's facts count every run read): success rate
+(succeeded among the finished runs; a created run that never started is not finished), failed (and the last
 failure's day), median, P90 (9 in 10 succeeded runs finished within it), trend (the median of the newest 10 succeeded runs
-against the 10 before them; it needs 5 of each, and warns past +10%) and the succeeded streak. Its **Runs** control shows
+against the 10 before them; it needs at least 15 succeeded runs, and warns past +10%) and the succeeded streak. Its **Runs** control shows
 the newest 20, 50 or 100 runs or all the page read; the choice is the
 [`integrationServices.runHistoryRuns`](settings.md) setting. The chart is plain buttons rather than a live chart: it draws
 from the page's read and polls nothing.
@@ -576,7 +581,8 @@ one batch on the SSIS read pool, under the read gates, the read prologue and the
 - the newest messages of the chosen types, and of one task when `source` names it (`message_source_name`), from `catalog.event_messages`, newest first: at most 5,000, and fewer past the answer's size estimate, which set `truncated`;
 - the task timeline: each of `catalog.executables`, its `catalog.executable_statistics` rows summed (a task in a loop runs more than once), in the order they started, at most 1,000;
 - the parameter values the run used (`catalog.execution_parameter_values`, at most 1,000); a sensitive one's value is never read;
-- this run and the package's 29 runs before it (the run history), and the package's next run (Newer run);
+- this run and the package's 29 runs before it (the run history), each with its caller and its error and warning message counts (one pass over
+  its `catalog.operation_messages`), and the package's next run (Newer run);
 - each task's usual duration: the median of its successful runs in the package's last 30 succeeded runs (status 7) before this one.
 
 A message, path, task name or parameter value keeps 4,000 characters (read one past, so a longer one ends in "…"). The type filter is one

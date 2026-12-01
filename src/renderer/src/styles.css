@@ -4372,9 +4372,16 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-crumb-separator > .codicon { font-size: var(--varia-glyph-sm); }
 .ssis-nav-position { flex: none; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .ssis-tool { display: inline-flex; align-items: center; gap: var(--varia-space-1); border-color: var(--varia-button-border); }
-/* A package's and a run's page: one screen, never a scroll around a grid. The summary sits above, and the grid takes the rest
-   of the height as the page's only vertical scroll. */
+/* A package's and a run's page: the summary sits above and the grid takes the rest of the height. When the summary and the
+   grid's least height do not fit, the package and run pages scroll as one (below) rather than cut the grid off. */
 .ssis-page { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-3) var(--varia-space-4); }
+/* The package page: its run history takes the height it needs and the grid the rest; in a short document the page scrolls as
+   one, keeping the grid tall enough to use, rather than cutting the grid off. */
+.ssis-page[data-ssis-page="package"] { overflow-y: auto; }
+.ssis-page[data-ssis-page="package"] > .ssis-fill-grid { min-height: 240px; }
+/* A page's grids keep their own layers (overlay, corner, progress) to themselves, under the lifted run history and its card. */
+.ssis-page .ssis-fill-grid { isolation: isolate; }
+.ssis-run-history { position: relative; z-index: 1; }
 .ssis-page > * { flex: none; }
 .ssis-page > .ssis-fill-grid, .ssis-run-messages, .ssis-run-details { flex: 1 1 0; min-height: 160px; }
 .ssis-fill-grid { position: relative; display: flex; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); }
@@ -4431,22 +4438,30 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-callout > .codicon { flex: none; color: var(--varia-errorForeground); }
 .ssis-callout-text { flex: 1; min-width: 0; user-select: text; white-space: pre-wrap; }
 .ssis-callout-where { color: var(--varia-descriptionForeground); }
-.ssis-history { display: flex; flex-direction: column; gap: var(--varia-space-2); }
+/* A container (for the tiles' columns) is its own stacking context: lifted over the grid (whose layers are isolated below), so
+   a card shown under the chart is not hidden by it. */
+.ssis-history { position: relative; z-index: 1; display: flex; flex-direction: column; gap: var(--varia-space-2); container-type: inline-size; }
 .ssis-history-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-3); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-history-title { margin: 0; color: var(--varia-foreground); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; }
 .ssis-history-sub, .ssis-history-control-label { color: var(--varia-descriptionForeground); }
 .ssis-history-control { display: inline-flex; align-items: center; gap: var(--varia-space-2); margin-left: auto; }
 .ssis-history-legend { display: inline-flex; flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .ssis-history-legend i { display: inline-block; width: 8px; height: 8px; margin-right: var(--varia-space-1); border-radius: var(--varia-radius-sm); vertical-align: -1px; }
-.ssis-history-legend i[data-outcome="succeeded"], .ssis-history-bar[data-outcome="succeeded"] { background: var(--varia-list-highlightForeground); }
-.ssis-history-legend i[data-outcome="failed"], .ssis-history-bar[data-outcome="failed"] { background: var(--varia-errorForeground); }
-.ssis-history-legend i[data-outcome="canceled"], .ssis-history-bar[data-outcome="canceled"] { background: var(--varia-descriptionForeground); }
-.ssis-history-legend i[data-outcome="running"], .ssis-history-bar[data-outcome="running"] { background: repeating-linear-gradient(45deg, var(--varia-warningForeground) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--varia-warningForeground); }
+/* The outcome colours outrank the buttons' hover background (button:hover:not(:disabled)), so a hovered bar keeps its colour. */
+.ssis-history-legend i[data-outcome="succeeded"], .ssis-history-plot > .ssis-history-bar[data-outcome="succeeded"] { background: var(--varia-list-highlightForeground); }
+.ssis-history-legend i[data-outcome="failed"], .ssis-history-plot > .ssis-history-bar[data-outcome="failed"] { background: var(--varia-errorForeground); }
+.ssis-history-legend i[data-outcome="canceled"], .ssis-history-plot > .ssis-history-bar[data-outcome="canceled"] { background: var(--varia-descriptionForeground); }
+.ssis-history-legend i[data-outcome="running"], .ssis-history-plot > .ssis-history-bar[data-outcome="running"] { background: repeating-linear-gradient(45deg, var(--varia-warningForeground) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--varia-warningForeground); }
 .ssis-history-legend .ssis-history-key-median { width: 12px; height: 0; border-top: 1px dashed var(--varia-descriptionForeground); border-radius: 0; vertical-align: 2px; }
 .ssis-history-legend .ssis-history-key-band { background: var(--varia-list-highlightForeground); opacity: .3; }
-.ssis-history-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: var(--varia-space-2); }
+.ssis-history-legend .ssis-history-key-warnings { width: 4px; height: 4px; border-radius: var(--varia-radius-pill); background: var(--varia-warningForeground); vertical-align: 1px; }
+/* Six tiles in a row, or two rows of three in a narrow document: never five and one left over. */
+.ssis-history-tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--varia-space-2); }
+@container (max-width: 820px) { .ssis-history-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container (max-width: 420px) { .ssis-history-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .ssis-history-tiles > .tile { padding: var(--varia-space-2) var(--varia-space-3); }
-.ssis-history-verdict { margin: 0 0 var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.ssis-history-verdict-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--varia-space-1) var(--varia-space-3); margin: 0 0 var(--varia-space-1); }
+.ssis-history-verdict { margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 /* The chart: a value axis, the plot and the day labels under it; the plot's height is the chart's less the labels. */
 .ssis-history-chart { display: grid; grid-template-columns: 52px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 18px; margin-top: var(--varia-space-2); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .ssis-history-y { position: relative; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
@@ -4454,10 +4469,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-history-plot { position: relative; display: flex; align-items: flex-end; gap: 2px; min-width: 0; border-bottom: 1px solid var(--varia-panel-border); }
 .ssis-history-plot[data-dense] { gap: 0; }
 .ssis-history-grid { position: absolute; left: 0; right: 0; height: 0; border-top: 1px solid var(--varia-panel-border); pointer-events: none; }
-.ssis-history-band { position: absolute; left: 0; right: 0; background: var(--varia-list-highlightForeground); opacity: .12; pointer-events: none; }
+.ssis-history-band { position: absolute; left: 0; right: 0; background: var(--varia-list-highlightForeground); opacity: .16; pointer-events: none; }
 .ssis-history-median { position: absolute; z-index: 2; left: 0; right: 0; height: 0; border-top: 1px dashed var(--varia-descriptionForeground); pointer-events: none; }
 .ssis-history-median > span { position: absolute; right: 0; bottom: 1px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-descriptionForeground); white-space: nowrap; }
-.ssis-history-bar { position: relative; z-index: 1; flex: 1 1 0; min-width: 2px; max-width: 48px; padding: 0; border: none; border-top-left-radius: var(--varia-radius-sm); border-top-right-radius: var(--varia-radius-sm); opacity: .75; cursor: pointer; }
+.ssis-history-bar { position: relative; z-index: 1; flex: 1 1 0; min-width: 0; max-width: 48px; padding: 0; border: none; border-top-left-radius: var(--varia-radius-sm); border-top-right-radius: var(--varia-radius-sm); opacity: .75; cursor: pointer; }
 .ssis-history-plot[data-dense] .ssis-history-bar { min-width: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
 .ssis-history-bar:hover, .ssis-history-bar:focus-visible { opacity: 1; }
 .ssis-history-bar[data-outcome="failed"] { opacity: .9; }
@@ -4468,10 +4483,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-history-bar[data-selected] { opacity: 1; outline: 1px solid var(--varia-focusBorder); outline-offset: 1px; }
 .ssis-history-x { grid-column: 2; display: flex; gap: 2px; min-width: 0; color: var(--varia-descriptionForeground); }
 .ssis-history-x[data-dense] { gap: 0; }
-.ssis-history-x > span { position: relative; flex: 1 1 0; min-width: 2px; max-width: 48px; }
+.ssis-history-x > span { position: relative; flex: 1 1 0; min-width: 0; max-width: 48px; }
 .ssis-history-x[data-dense] > span { min-width: 0; }
 .ssis-history-x > span > span { position: absolute; top: 2px; left: 50%; transform: translateX(-50%); white-space: nowrap; }
-.ssis-history-card { position: absolute; z-index: 3; bottom: calc(100% + var(--varia-space-1)); min-width: 220px; max-width: 360px; padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); color: var(--varia-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); pointer-events: none; transform: translateX(-50%); }
+.ssis-history-card { position: absolute; z-index: 3; bottom: calc(100% + var(--varia-space-1)); min-width: 260px; max-width: 360px; padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); color: var(--varia-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); pointer-events: none; transform: translateX(-50%); }
+.ssis-history-card[data-place="below"] { top: calc(100% + 22px); bottom: auto; }
 .ssis-history-card[data-align="start"] { transform: translateX(-12px); }
 .ssis-history-card[data-align="end"] { transform: translateX(calc(-100% + 12px)); }
 .ssis-history-card-head { display: flex; align-items: center; gap: var(--varia-space-2); margin-bottom: var(--varia-space-1); font-weight: 600; }
@@ -4487,6 +4503,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-history-card p { margin: var(--varia-space-1) 0 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 /* This run: full strength and outlined, so it is told apart without colour alone (aria-current for assistive technology). */
 .ssis-history-bar[aria-current="true"] { opacity: 1; outline: 1px solid var(--varia-foreground); outline-offset: 1px; cursor: default; }
+/* Focus wins over the outlines that mark this run and the grid's run, which would otherwise hide where the keyboard is. */
+.ssis-history-bar:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
 .ssis-timeline { display: grid; grid-template-columns: minmax(140px, max-content) minmax(160px, 1fr) max-content max-content; column-gap: var(--varia-space-3); row-gap: 1px; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-timeline-head, .ssis-timeline-row { display: contents; }
 .ssis-timeline-head > span { color: var(--varia-descriptionForeground); padding-bottom: var(--varia-space-1); }
@@ -4505,11 +4523,22 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-task-delta[data-tone="error"] { color: var(--varia-errorForeground); }
 .ssis-task-delta[data-tone="warning"] { color: var(--varia-warningForeground); }
 @media (forced-colors: active) {
-  .ssis-history-bar, .ssis-track > i { background: Highlight; forced-color-adjust: none; }
-  .ssis-history-bar[data-outcome="failed"], .ssis-timeline-row[data-failed] .ssis-track > i { background: Mark; }
-  .ssis-history-bar[data-outcome="canceled"] { background: GrayText; }
-  .ssis-history-bar[data-outcome="running"] { background: repeating-linear-gradient(45deg, Highlight 0 3px, Canvas 3px 6px); }
+  .ssis-history-plot > .ssis-history-bar[data-outcome], .ssis-track > i { background: Highlight; forced-color-adjust: none; }
+  .ssis-history-plot > .ssis-history-bar[data-outcome="failed"], .ssis-timeline-row[data-failed] .ssis-track > i { background: Mark; }
+  .ssis-history-plot > .ssis-history-bar[data-outcome="canceled"] { background: GrayText; }
+  .ssis-history-plot > .ssis-history-bar[data-outcome="running"] { background: repeating-linear-gradient(45deg, Highlight 0 3px, Canvas 3px 6px); box-shadow: none; }
+  .ssis-history-bar[aria-current="true"] { outline-color: CanvasText; }
+  .ssis-history-bar[data-selected] { outline: 1px dashed CanvasText; }
+  .ssis-history-bar:focus-visible { outline: 2px solid Highlight; }
   .ssis-history-band { background: none; opacity: 1; border-top: 1px dotted CanvasText; border-bottom: 1px dotted CanvasText; }
+  .ssis-history-legend { forced-color-adjust: none; color: CanvasText; }
+  .ssis-history-legend i, .ssis-history-legend .ssis-history-key-warnings { background: Highlight; opacity: 1; }
+  .ssis-history-legend i[data-outcome="failed"] { background: Mark; }
+  .ssis-history-legend i[data-outcome="canceled"] { background: GrayText; }
+  .ssis-history-legend i[data-outcome="running"] { background: repeating-linear-gradient(45deg, Highlight 0 3px, Canvas 3px 6px); box-shadow: none; }
+  .ssis-history-legend .ssis-history-key-median { background: none; border-top-color: CanvasText; }
+  .ssis-history-legend .ssis-history-key-band { background: none; border-top: 1px dotted CanvasText; border-bottom: 1px dotted CanvasText; }
+  .ssis-history-bar[data-warnings]::after { background: CanvasText; }
   .ssis-crumbs .link-button { color: LinkText; }
 }
 /* BigQuery Properties inspector (OP-2b): surface-specific pills, flow section headers, fill toolbars and label chips. */

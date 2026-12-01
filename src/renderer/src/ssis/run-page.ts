@@ -109,9 +109,11 @@ export interface RunHistory {
   readonly lastFailed?: { readonly id: number; readonly started?: string }
   readonly axis: readonly RunAxisLabel[]
 }
+/** catalog.executions.status of a run created and not started. */
+const createdStatus = 1
 /** The runs on each side of the trend's comparison, and the fewest of each it is drawn from. */
 export const trendRuns = 10
-const trendMinimum = 5
+export const trendMinimum = 5
 /** The value axis' round tops, in seconds; past a day, whole days. */
 const durationSteps = [10, 15, 30, 60, 120, 300, 600, 900, 1200, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400]
 export const durationCeiling = (seconds: number): number => durationSteps.find(step => step >= seconds) ?? Math.ceil(seconds / 86_400) * 86_400
@@ -150,7 +152,8 @@ export function runHistory(runs: readonly SsisPackageRun[], current?: number, no
       label: `Execution ${run.id}${run.id === current ? ' (this run)' : ''}: ${statusLabel(run.status)}${length === undefined ? '' : `, ${durationText(length)}`}${run.started ? `, started ${ssisTime(run.started)}` : ''}`
     }
   })
-  const finished = runs.filter(run => runOutcome(run.status) !== 'running')
+  // A created run that never started (status 1, often abandoned) is not finished: it neither lowers the rate nor ends the streak.
+  const finished = runs.filter(run => runOutcome(run.status) !== 'running' && run.status !== createdStatus)
   const succeeded = finished.filter(run => runOutcome(run.status) === 'succeeded').length
   const failed = finished.filter(run => runOutcome(run.status) === 'failed').length
   const succeededTimes = runs.filter(run => runOutcome(run.status) === 'succeeded').map(seconds).filter((value): value is number => value !== undefined)
@@ -166,7 +169,7 @@ export function runHistory(runs: readonly SsisPackageRun[], current?: number, no
   return {
     bars, top, ...median !== undefined ? { median } : {}, ...band ? { band } : {}, ...sorted.length >= 2 ? { p90: percentile(sorted, 0.9)! } : {},
     finished: finished.length, succeeded, failed, ...finished.length ? { rate: succeeded / finished.length } : {}, ...trend !== undefined ? { trend } : {},
-    streak: streak < 0 ? finished.length : streak, ...lastFailed ? { lastFailed: { id: lastFailed.id, ...lastFailed.started ? { started: lastFailed.started } : {} } } : {}, axis
+    streak: streak < 0 ? finished.length : streak, ...lastFailed ? { lastFailed: { id: lastFailed.id, ...(lastFailed.started ?? lastFailed.created) ? { started: lastFailed.started ?? lastFailed.created } : {} } } : {}, axis
   }
 }
 /** "+18%", "−7%" or "0%": a fraction against the median. */

@@ -154,9 +154,29 @@ describe('SSIS run page helpers', () => {
     expect(history.trend).toBeUndefined()
     // The runs span two days, so the labels are days, in the catalog's own offset.
     expect(history.axis).toEqual([{ index: 0, text: 'Nov 14' }, { index: 1, text: 'Nov 14' }, { index: 2, text: 'Nov 15' }, { index: 3, text: 'Nov 15' }])
-    expect(runVerdict(history)).toBe('Failed after 00:01:05, +8% against the median 00:01:00 · Success rate 75% · 1 failed of 4')
+    expect(runVerdict(history)).toBe('Failed after 00:01:05, +8% against the median 00:01:00 · Success rate 75% · 1 failed of 4 finished')
     expect(runHistory([])).toMatchObject({ bars: [], finished: 0, streak: 0 })
   })
+  it('keeps the verdict whole for a median of 0, a pending run and completed runs', () => {
+    const run = (id: number, status: number, ago: number, seconds?: number) => ({ id, status, started: at(-ago), ...seconds === undefined ? {} : { ended: at(-ago + seconds) } })
+    // Succeeded runs under a second: a median of 0 gives no ratio, never Infinity or NaN.
+    const quick = runHistory([run(10, 4, 0, 5), run(9, 7, 60, 0), run(8, 7, 120, 0)], 10)
+    expect(quick.median).toBe(0)
+    expect(runVerdict(quick)).toBe('Failed after 00:00:05, the median is 00:00:00 · Success rate 66.7% · 1 failed of 3 finished')
+    // A pending run has no length yet: its status alone.
+    const pending = runHistory([{ id: 11, status: 5 }, run(9, 7, 60, 20)], 11)
+    expect(runVerdict(pending)).toBe('Pending, the median is 00:00:20 · Success rate 100% · 0 failed of 1 finished')
+    // A created run that never started is not finished: the rate and the streak skip it.
+    const created = runHistory([{ id: 12, status: 1, created: at(0) }, run(9, 7, 60, 20), run(8, 4, 120, 5)])
+    expect(created).toMatchObject({ finished: 2, succeeded: 1, failed: 1, rate: 0.5, streak: 1 })
+    // A failure that never started still has a day for the Failed tile: its created time.
+    expect(runHistory([{ id: 13, status: 4, created: at(-60) }]).lastFailed).toEqual({ id: 13, started: at(-60) })
+    // Completed (9) runs count as succeeded for the median, the band and the usual duration alike.
+    const completed = runHistory([9, 8, 7, 6].map(id => run(id, 9, id * 60, id * 10)))
+    expect(completed).toMatchObject({ median: 75, band: [68, 83] })
+    expect(usualSeconds([9, 8, 7, 6].map(id => run(id, 9, id * 60, id * 10)))).toBe(75)
+  })
+
   it('sums a package\'s run history: the middle half, the trend of the newest succeeded runs, the streak and a running run', () => {
     const run = (id: number, status: number, ago: number, seconds?: number) => ({ id, status, started: at(-ago), ...seconds === undefined ? {} : { ended: at(-ago + seconds) } })
     const runs = [
@@ -164,11 +184,13 @@ describe('SSIS run page helpers', () => {
       run(79, 3, 60 * 21, 4), run(78, 4, 60 * 22, 6)
     ]
     const history = runHistory(runs, undefined, at(3))
-    expect(history).toMatchObject({ median: 10, band: [10, 12], finished: 22, succeeded: 20, failed: 1, streak: 20, top: 15 })
+    // Between the two middle runs (10 s and 12 s) the median is their mean, inside the middle half.
+    expect(history).toMatchObject({ median: 11, band: [10, 12], finished: 22, succeeded: 20, failed: 1, streak: 20, top: 15 })
     expect(history.trend).toBeCloseTo(0.2)
     expect(history.rate).toBeCloseTo(20 / 22)
     // The running run's bar runs to the server's clock and is measured against the median.
-    expect(history.bars.at(-1)).toMatchObject({ id: 100, outcome: 'running', seconds: 3, delta: -0.7 })
+    expect(history.bars.at(-1)).toMatchObject({ id: 100, outcome: 'running', seconds: 3 })
+    expect(history.bars.at(-1)!.delta).toBeCloseTo(3 / 11 - 1)
     expect(history.bars.slice(0, 2).map(bar => bar.outcome)).toEqual(['failed', 'canceled'])
     // Every run started the same day: the labels are times, at most six of them.
     expect(history.axis.length).toBeLessThanOrEqual(runAxisLabels)

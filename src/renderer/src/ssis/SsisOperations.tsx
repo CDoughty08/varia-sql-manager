@@ -36,8 +36,8 @@ import {
 } from './SsisOperationsService'
 import type { SsisPackageState, SsisPlaceError, SsisRunState } from './SsisPlacesService'
 import { ssisTime } from './properties-view'
-import { PackageRunHistory, RunHistoryChart, runVerdict } from './RunHistory'
-import { messagesTable, nameList, overviewRows, parametersTable, runHistory, runsTable, timeline, timelineRows } from './run-page'
+import { Legend, PackageRunHistory, RunHistoryChart, runVerdict } from './RunHistory'
+import { messagesTable, nameList, overviewRows, parametersTable, runHistory, runsTable, timeline, timelineRows, type RunHistory as RunHistoryModel } from './run-page'
 
 const probeSpec = liveProbes[operationsProbe]
 const textFields: readonly { readonly field: TextFilter; readonly label: string }[] = [
@@ -314,6 +314,13 @@ function MessagePane({ message, onShowErrors }: { readonly message?: SsisExecuti
 // --- The package page ----------------------------------------------------------------------------------------------------
 
 const tables = new WeakMap<object, LocalTableData>()
+const histories = new WeakMap<object, RunHistoryModel>()
+/** A run page's run history, once per read: a re-render (a snapshot elsewhere) keeps the same bars and any open card. */
+function historyOf(model: SsisExecutionModel): RunHistoryModel {
+  let history = histories.get(model)
+  if (!history) histories.set(model, history = runHistory(model.runs, model.overview.id, model.overview.now))
+  return history
+}
 const tableOf = (owner: object, build: () => LocalTableData): LocalTableData => {
   let table = tables.get(owner)
   if (!table) tables.set(owner, table = build())
@@ -329,12 +336,14 @@ function PackagePage({ documentId, state, place }: { readonly documentId: string
   const open = (executionId: number) => operations.go(documentId, { kind: 'execution', executionId })
   const choice = useServiceSnapshot(settings).values['integrationServices.runHistoryRuns']
   const [activeRow, setActiveRow] = useState<number | undefined>(undefined)
+  // The same runs while only the grid's cursor moves, so the chart is not worked out again on every arrow key.
+  const charted = useMemo(() => !model ? [] : choice === 'all' ? model.runs : model.runs.slice(0, Number(choice)), [model, choice])
   const failed = model?.runs.filter(run => run.status === 4 || run.status === 6).length ?? 0
   const usual = model ? usualSeconds(model.runs) : undefined
   const last = model?.runs[0]
   const facts: Fact[] = model ? [
     { label: 'Runs', value: model.runs.length.toLocaleString('en-US') + (model.truncated ? '+' : '') }, { label: 'Failed', value: failed.toLocaleString('en-US') },
-    { label: 'Usual duration', value: usual === undefined ? '—' : durationText(usual), title: 'The median of the succeeded runs' },
+    { label: 'Usual duration', value: usual === undefined ? '—' : durationText(usual), title: `The median of the succeeded runs of all ${model.runs.length.toLocaleString('en-US')} read; the run history's Median covers the runs it shows` },
     ...last ? [{ label: 'Last execution', value: `${ssisTime(last.started ?? last.created)} ${statusLabel(last.status)}` }] : []
   ] : []
   const verbs: Verb[] = [{ command: 'ssis.refreshOperations', args: { tabId: documentId }, label: 'Refresh' }]
@@ -343,7 +352,7 @@ function PackagePage({ documentId, state, place }: { readonly documentId: string
     <ReadProblem error={read?.error} gone={!!read?.gone} connected={connected} server={state.label} context={`Reading ${place.package}'s runs on ${state.label}`}
       onRetry={() => operations.refreshPlace(documentId)} onBack={canGoBack(state.trail) ? () => operations.step(documentId, -1) : undefined} />
     {!model ? !read?.gone && <Skeleton rows={6} label={`Reading ${place.package}'s runs`} /> : <>
-      <PackageRunHistory runs={choice === 'all' ? model.runs : model.runs.slice(0, Number(choice))} now={model.now} packageName={place.package} onOpen={open}
+      <PackageRunHistory runs={charted} now={model.now} packageName={place.package} onOpen={open}
         selected={activeRow === undefined ? undefined : model.runs[activeRow]?.id} countControl={<RunsShown id={`ssis-runs-shown-${documentId}`} value={choice} all={model.runs.length}
           onChange={value => void settings.update({ 'integrationServices.runHistoryRuns': value })} />} />
       <div className="ssis-fill-grid">
@@ -386,8 +395,8 @@ const sum = (model: SsisExecutionModel, types: readonly number[]) => model.count
 const eventIcon = (type: number) => type === 120 || type === 130 ? 'error' as const : type === 110 ? 'warning' as const : undefined
 
 /**
- * One run on one screen, with no page scroll (a grid never scrolls inside another scroll): its facts; what failed and its
- * first error; this run against the package's recent runs beside the task timeline (a task filters the messages); then
+ * One run on one screen (the page scrolls as one only when the messages would be under their least height): its facts; what
+ * failed and its first error; this run against the package's recent runs over the task timeline (a task filters the messages); then
  * Messages, every message of the chosen SSIS events in a core grid filling the rest with the selected message whole beside
  * it, or Details, the run's details and the parameters it used. The chips, the task and the view are this step's, so Back
  * shows the page as it was left.
@@ -431,7 +440,8 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     <button type="button" className="ssis-tool" disabled={model.newer === undefined} title={model.newer === undefined ? 'No later run' : `Execution ${model.newer}, the run of ${overview.package} after this one`} onClick={() => model.newer !== undefined && open(model.newer)}>Newer run<Icon name="arrow-right" /></button>
   </>
   const rows = timeline(model)
-  const history = runHistory(model.runs, overview.id, overview.now)
+  const history = historyOf(model)
+  const lastRuns = `${model.runs.length.toLocaleString('en-US')} ${model.runs.length === 1 ? 'run' : 'runs'}`
   const verdict = runVerdict(history)
   const failedAt = rows.filter(row => row.failed && row.depth > 0).map(row => row.name)
   const notRun = rows.filter(row => row.left === undefined && row.depth > 0).map(row => row.name)
@@ -455,11 +465,11 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     </div>}
     {executionRunning(overview.status) && <p className="ssis-properties-note" role="status">{executionText.running}</p>}
     <div className="ssis-run-summary">
-      <RunSection name={`This run against the last ${model.runs.length}`} className="ssis-run-history" expanded={values['integrationServices.runHistoryExpanded']}
+      <RunSection name={`This run against the last ${lastRuns}`} className="ssis-run-history" expanded={values['integrationServices.runHistoryExpanded']}
         onToggle={() => void settings.toggle('integrationServices.runHistoryExpanded')} folded={verdict}
         tools={<button type="button" className="ssis-tool ssis-run-section-tool" title={`Every run of ${overview.package}`} onClick={() => operations.go(documentId, { kind: 'package', folder: overview.folder, project: overview.project, package: overview.package })}>All runs<Icon name="arrow-right" /></button>}>
-        <p className="ssis-history-verdict">{verdict}</p>
-        <RunHistoryChart history={history} height={112} label={`This run against the last ${model.runs.length} runs of ${overview.package}`} onOpen={open} />
+        <div className="ssis-history-verdict-row"><p className="ssis-history-verdict">{verdict}</p><Legend history={history} /></div>
+        <RunHistoryChart history={history} height={112} label={`This run against the last ${lastRuns} of ${overview.package}`} onOpen={open} />
       </RunSection>
       <RunSection name="Tasks" className="ssis-run-tasks" expanded={values['integrationServices.runTasksExpanded']} onToggle={() => void settings.toggle('integrationServices.runTasksExpanded')}
         folded={[failedAt.length ? `Failed at ${nameList(failedAt)}` : '', notRun.length ? `${notRun.length} did not run` : '', `${rows.length.toLocaleString('en-US')} ${rows.length === 1 ? 'task' : 'tasks'}`].filter(Boolean).join(' · ')}>
