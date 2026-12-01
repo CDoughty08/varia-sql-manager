@@ -2,7 +2,8 @@
 // fake standing in for BigQuery's jobs API (VARIA_TEST_BIGQUERY_ENDPOINT; no Google project, no credential, nothing billed).
 // Connect opens a BigQuery connection, the server node's menu opens Job History with the jobs newest first and their tones,
 // Cancel Job asks, then posts jobs.cancel and the row turns Cancelled, Enter shows a script's details and statements, which
-// also show under it in the grid, All users refused by BigQuery turns back to My jobs and says why, and closing ends the view.
+// also show under it in the grid, All users refused by BigQuery turns back to My jobs and says why, Last 14 days lists only the
+// older days it adds, and closing ends the view.
 import { electron, expect } from './fixtures/smoke.mjs'
 import { createServer } from 'node:http'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
@@ -124,7 +125,7 @@ try {
     .toEqual(['Running varia_running running', 'Done ▸ script_1 none', 'Failed failed_1 error', 'Cancelled cancelled_1 muted'])
   const first = listings()[0]
   expect(first.query.get('projection')).toBe('full')
-  expect(first.query.get('maxResults')).toBe('100')
+  expect(first.query.get('maxResults')).toBe('1000')
   expect(first.query.has('allUsers')).toBe(false)
   await expect(frame().getByRole('status').filter({ hasText: '4 jobs · 1 running or pending' })).toBeVisible()
   await page.screenshot({ path: 'artifacts/bigquery-jobs-dark.png' })
@@ -182,6 +183,16 @@ try {
   // A change of scope folds the scripts again: My jobs lists its four top-level jobs anew.
   await expect.poll(async () => (await rows()).map(row => row.job)).toEqual(['varia_running', '▸ script_1', 'failed_1', 'cancelled_1'])
   console.log('All users passed: a refusal turns back to My jobs and says why.')
+
+  step = 'range'
+  // Last 14 days lists its older days in day windows (maxCreationTime), the rows already held staying, and the status says the
+  // jobs once the range is whole.
+  const before = listings().length
+  await frame().getByLabel('Range', { exact: true }).selectOption({ label: 'Last 14 days' })
+  await expect.poll(() => listings().slice(before).filter(request => request.query.has('maxCreationTime') && !request.query.has('pageToken')).length, { timeout: 20000 }).toBe(13)
+  await expect(frame().getByRole('status').filter({ hasText: /^4 jobs/ })).toBeVisible({ timeout: 20000 })
+  await expect.poll(async () => (await rows()).map(row => row.job)).toEqual(['varia_running', '▸ script_1', 'failed_1', 'cancelled_1'])
+  console.log('Range passed: Last 14 days lists only the 13 older days, keeping the rows held.')
 
   step = 'close'
   await page.getByRole('button', { name: `Close ${tabName}`, exact: true }).click()

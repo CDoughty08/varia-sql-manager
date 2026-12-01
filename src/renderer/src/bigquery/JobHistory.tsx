@@ -141,6 +141,9 @@ function pressedRow(container: Element, from: Element): number | undefined {
   return undefined
 }
 
+/** A local time as the grid's Created column shows it, to the minute: how far back a loading range has come. */
+const gridTime = (ms: number) => localText(ms).replace('T', ' ')
+
 /** The status line: how many jobs, whether the range holds more, how far a range still loading has come (with a meter), the
  *  locations not read. */
 function StatusLine({ state }: { readonly state: JobHistoryState }) {
@@ -149,7 +152,7 @@ function StatusLine({ state }: { readonly state: JobHistoryState }) {
   const meter = status.loading && status.progress < 100
   return <div className="bq-jobs-status">
     {meter && <span className="bq-jobs-meter" role="progressbar" aria-label="Range loaded" aria-valuemin={0} aria-valuemax={100} aria-valuenow={status.progress}><i style={{ width: `${status.progress}%` }} /></span>}
-    <p role="status">{jobHistoryStatusParts(status, ms => new Date(ms).toLocaleString()).join(' · ')}</p>
+    <p role="status">{jobHistoryStatusParts(status, gridTime).join(' · ')}</p>
   </div>
 }
 
