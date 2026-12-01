@@ -159,7 +159,7 @@ export function renderSsisDocs(): string {
       return [code(verb), code(spec.command), spec.menuTitle, spec.kinds.map(kind => kindSpecs[kind].title).join(', '), spec.document ? ssisDocumentSpecs[spec.document].title : '—', spec.defaultAction ? 'Yes' : 'No', code(ssisVerbContextKey(verb))]
     })),
     '',
-    'A properties document is a read-only document tab named as SSMS names the dialog ("Folder Properties - Finance"), with one',
+    'A properties document is a document tab named as SSMS names the dialog ("Folder Properties - Finance"), read-only but for Project Properties\' References, with one',
     'section per page. Opening an object that has a tab shows that tab and reads it again, and Refresh (F5 in the document,',
     `${code('ssis.refreshProperties')}) reads it again while the last model stays on screen. A sensitive value always shows as ${code('********')}.`,
     'Each list (packages, parameters, references, variables) is a results grid: cell and row selection, Copy and Copy with',
@@ -206,7 +206,8 @@ export function renderSsisDocs(): string {
     'whether the project holds the reference already (the same type and environment, and folder for an absolute one; for Remove, the',
     'reference id): a missing project, environment or reference answers `NOT_FOUND`, a reference the project holds `ALREADY_REFERENCED`.',
     'The catalog\'s own refusals map the same way when the catalog changes between the preflight and the call (27204 `ALREADY_REFERENCED`;',
-    '27182 and 27114 `NOT_FOUND`; 27109 and 27194, no MODIFY on the project, `PERMISSION_DENIED`). Neither changes a parameter\'s binding:',
+    '27182, 27114 and 27109 (the project gone, or no MODIFY on it) `NOT_FOUND`; 27194 `PERMISSION_DENIED`). The project\'s answer reads the',
+    'referenced environments\' variables first, so a truncated answer still says what each reference supplies. Neither changes a parameter\'s binding:',
     'SSISDB keeps a parameter bound to its variable name whatever references the project holds, and a run fails when the reference it',
     'uses has no variable of that name.',
     '',

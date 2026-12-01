@@ -204,7 +204,7 @@ internal static class SsisActionChecks
         check(refused.Count == 0, "the reference preflight refuses a project or environment it cannot see, a reference the project already holds, and one another session removed: " + string.Join("; ", refused));
         var mapped = new (int Number, SsisActionDto Action, string? Code)[]
         {
-            (27204, Add().Action, "ALREADY_REFERENCED"), (27182, Add().Action, "NOT_FOUND"), (27114, Remove().Action, "NOT_FOUND"), (27109, Add().Action, "PERMISSION_DENIED"),
+            (27204, Add().Action, "ALREADY_REFERENCED"), (27182, Add().Action, "NOT_FOUND"), (27114, Remove().Action, "NOT_FOUND"), (27109, Add().Action, "NOT_FOUND"),
             (27194, Remove().Action, "PERMISSION_DENIED"), (27123, Add().Action, null), (50000, Remove().Action, null)
         };
         var unmapped = mapped.Where(item => service.ReferenceError(item.Action, item.Number)?.Code != item.Code).Select(item => item.Number + " " + service.ReferenceError(item.Action, item.Number)?.Code).ToList();

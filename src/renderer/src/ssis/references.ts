@@ -15,13 +15,23 @@ export const referenceName = (reference: { readonly type: 'R' | 'A'; readonly fo
 /** A binding as the page names it: the parameter, after its package's name for a package parameter. */
 export const bindingName = (binding: SsisBinding): string => binding.object === undefined ? binding.parameter : `${binding.object} › ${binding.parameter}`
 
-const key = (folder: string, environment: string) => `${folder}\u0000${environment}`
-/** The variable names each environment holds, among those the project's parameters are bound to. */
+/** SSISDB compares folder, environment and variable names case-insensitively (its collation), so the page does too. */
+export const sameName = (a: string | undefined, b: string | undefined): boolean => fold(a ?? '') === fold(b ?? '')
+const fold = (name: string) => name.toLocaleUpperCase('en-US')
+/** An environment's key, as the catalog matches it. */
+export const environmentKey = (folder: string, environment: string): string => `${fold(folder)}\u0000${fold(environment)}`
+const key = environmentKey
+/** The variable names each environment holds, among those the project's parameters are bound to; built once per model's list, as
+ *  the list, the tree and the Remove question ask it per reference and per keystroke (up to 2,048 of each). */
+const holderMaps = new WeakMap<readonly unknown[], Map<string, Set<string>>>()
 function holders(model: Pick<SsisProjectModel, 'bindingVariables'>): Map<string, Set<string>> {
+  const known = holderMaps.get(model.bindingVariables)
+  if (known) return known
   const map = new Map<string, Set<string>>()
+  holderMaps.set(model.bindingVariables, map)
   for (const row of model.bindingVariables) {
     const names = map.get(key(row.folder, row.environment)) ?? new Set<string>()
-    names.add(row.variable)
+    names.add(fold(row.variable))
     map.set(key(row.folder, row.environment), names)
   }
   return map
@@ -30,7 +40,7 @@ function holders(model: Pick<SsisProjectModel, 'bindingVariables'>): Map<string,
 /** The bindings an environment would supply: those whose variable it holds. */
 export function suppliedBy(model: Pick<SsisProjectModel, 'bindings' | 'bindingVariables'>, folder: string, environment: string): readonly SsisBinding[] {
   const names = holders(model).get(key(folder, environment))
-  return names ? model.bindings.filter(binding => names.has(binding.variable)) : []
+  return names ? model.bindings.filter(binding => names.has(fold(binding.variable))) : []
 }
 /** The bindings a reference supplies, in its environment as it resolves now. */
 export const suppliedByReference = (model: Pick<SsisProjectModel, 'folder' | 'bindings' | 'bindingVariables'>, reference: SsisReference): readonly SsisBinding[] =>
@@ -40,7 +50,7 @@ export const suppliedByReference = (model: Pick<SsisProjectModel, 'folder' | 'bi
 export function unsupplied(model: Pick<SsisProjectModel, 'folder' | 'bindings' | 'bindingVariables'>, references: readonly SsisReference[]): readonly SsisBinding[] {
   const map = holders(model)
   const names = new Set(references.flatMap(reference => [...map.get(key(referenceFolderOf(reference, model.folder), reference.environment)) ?? []]))
-  return model.bindings.filter(binding => !names.has(binding.variable))
+  return model.bindings.filter(binding => !names.has(fold(binding.variable)))
 }
 /** What removing a reference leaves unsupplied that the references supply now. */
 export function lostByRemoving(model: Pick<SsisProjectModel, 'folder' | 'bindings' | 'bindingVariables' | 'references'>, referenceId: number): readonly SsisBinding[] {
@@ -50,8 +60,14 @@ export function lostByRemoving(model: Pick<SsisProjectModel, 'folder' | 'binding
 
 /** Whether the project holds this reference already (the catalog refuses a second one: same type, same environment, and for an
  *  absolute one the same folder). */
-export const alreadyReferenced = (model: Pick<SsisProjectModel, 'references'>, choice: ReferenceChoice): boolean =>
-  model.references.some(reference => reference.type === choice.type && reference.environment === choice.environment && (choice.type === 'R' || reference.folder === choice.folder))
+export const alreadyReferenced = (model: Pick<SsisProjectModel, 'references'>, choice: ReferenceChoice): boolean => referenceKeys(model.references).has(referenceKey(choice.type, choice.folder, choice.environment))
+const referenceKey = (type: 'R' | 'A', folder: string | undefined, environment: string) => `${type}\u0000${type === 'A' ? fold(folder ?? '') : ''}\u0000${fold(environment)}`
+const keySets = new WeakMap<readonly unknown[], Set<string>>()
+function referenceKeys(references: SsisProjectModel['references']): Set<string> {
+  let keys = keySets.get(references)
+  if (!keys) keySets.set(references, keys = new Set(references.map(reference => referenceKey(reference.type, reference.folder, reference.environment))))
+  return keys
+}
 
 export interface ReferenceTreeItem { readonly choice: ReferenceChoice; readonly variables: number; readonly taken: boolean }
 export interface ReferenceTreeGroup { readonly id: string; readonly label: string; readonly level: 1 | 2; readonly items: readonly ReferenceTreeItem[] }
@@ -67,7 +83,7 @@ export function referenceTree(model: Pick<SsisProjectModel, 'folder' | 'environm
     const choice: ReferenceChoice = { type, folder: environment.folder, environment: environment.name }
     return { choice, variables: environment.variables, taken: alreadyReferenced(model, choice) }
   }
-  const local = model.environments.filter(environment => environment.folder === model.folder && matches(environment.folder, environment.name)).map(environment => item('R', environment))
+  const local = model.environments.filter(environment => sameName(environment.folder, model.folder) && matches(environment.folder, environment.name)).map(environment => item('R', environment))
   const folders = [...new Set(model.environments.map(environment => environment.folder))]
   const named = folders.map(folder => ({ folder, items: model.environments.filter(environment => environment.folder === folder && matches(folder, environment.name)).map(environment => item('A', environment)) }))
     .filter(group => group.items.length > 0)

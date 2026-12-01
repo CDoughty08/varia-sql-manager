@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ApiResult } from '../src/shared/contracts'
 import { commandDescriptor } from '../src/shared/commands/catalog'
-import type { SsisExecuteRequest, SsisExecuteResult, SsisProjectModel } from '../src/shared/ssis/schema'
+import type { SsisDescribeResult, SsisExecuteRequest, SsisExecuteResult, SsisProjectModel } from '../src/shared/ssis/schema'
 import { ssisActionSchema } from '../src/shared/ssis/schema'
 import { alreadyReferenced, bindingName, lostByRemoving, referenceFolderOf, referenceName, referenceTree, sameChoice, suppliedByReference, unsupplied } from '../src/renderer/src/ssis/references'
 import { referencesReadOnlyReason } from '../src/renderer/src/ssis/SsisPropertiesService'
-import { referencesTable } from '../src/renderer/src/ssis/SsisReferences'
+import { referencesTable, referencesText } from '../src/renderer/src/ssis/SsisReferences'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import { deferred } from './fixtures/documents'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -24,6 +24,20 @@ const project: SsisProjectModel = {
 const [port, path, mode] = project.bindings
 
 describe('References helpers', () => {
+  it('matches names case-insensitively, as SSISDB\'s collation does', () => {
+    const folded: SsisProjectModel = {
+      ...project, folder: 'finance',
+      references: [{ id: 7, type: 'R', environment: 'test', validationStatus: 'N' }, { id: 8, type: 'A', folder: 'SHARED', environment: 'prod', validationStatus: 'N' }],
+      bindings: [{ parameter: 'Port', variable: 'portvariable' }],
+      bindingVariables: [{ folder: 'Finance', environment: 'Test', variable: 'PortVariable' }]
+    }
+    expect(suppliedByReference(folded, folded.references[0])).toEqual([folded.bindings[0]])
+    expect(unsupplied(folded, folded.references)).toEqual([])
+    expect(lostByRemoving(folded, 7)).toEqual([folded.bindings[0]])
+    expect(alreadyReferenced(folded, { type: 'A', folder: 'Shared', environment: 'Prod' })).toBe(true)
+    expect(referenceTree(folded, '').find(group => group.id === 'local')?.items.map(item => [item.choice.environment, item.taken])).toEqual([['Test', true], ['Dev', false]])
+    expect(referencesTable(folded).rows.map(row => row.slice(0, 3))).toEqual([['test', '.', '2'], ['prod', 'SHARED', '1']])
+  })
   it('names references and bindings as SSMS does, and resolves a relative reference in the project\'s folder', () => {
     expect(project.references.map(reference => referenceName(reference))).toEqual(['.\\Test', 'Shared\\Prod'])
     expect(project.references.map(reference => referenceFolderOf(reference, 'Finance'))).toEqual(['Finance', 'Shared'])
@@ -54,6 +68,26 @@ describe('References helpers', () => {
     expect(alreadyReferenced(project, { type: 'A', folder: 'Finance', environment: 'Test' })).toBe(false)
     expect(alreadyReferenced(project, { type: 'A', folder: 'Shared', environment: 'Prod' })).toBe(true)
     expect([sameChoice({ type: 'R', folder: 'Finance', environment: 'Test' }, { type: 'R', folder: 'Finance', environment: 'Test' }), sameChoice({ type: 'R', folder: 'Finance', environment: 'Test' }, { type: 'A', folder: 'Finance', environment: 'Test' }), sameChoice(undefined, undefined)]).toEqual([true, false, false])
+  })
+  it('hedges counts when the project\'s read was cut short', () => {
+    expect(referencesText.bound(3, true)).toBe('At least 3 parameters are bound to environment variables.')
+    expect(referencesText.bound(1)).toBe('1 parameter is bound to environment variables.')
+  })
+  it('stays quick at the row cap: the list and the tree derive in linear time', () => {
+    const rows = 2048
+    const big: SsisProjectModel = {
+      ...project, truncated: true,
+      references: Array.from({ length: rows }, (_, index) => ({ id: index + 1, type: 'A' as const, folder: `F${index % 64}`, environment: `E${index}`, validationStatus: 'N' })),
+      environments: Array.from({ length: rows }, (_, index) => ({ folder: `F${index % 64}`, name: `E${index}`, variables: 3 })),
+      bindings: Array.from({ length: rows }, (_, index) => ({ parameter: `P${index}`, variable: `V${index % 512}` })),
+      bindingVariables: Array.from({ length: rows }, (_, index) => ({ folder: `F${index % 64}`, environment: `E${index}`, variable: `V${index % 512}` }))
+    }
+    const started = performance.now()
+    referencesTable(big)
+    for (const filter of ['', 'f1', 'f1\\e1', 'e20']) referenceTree(big, filter)
+    lostByRemoving(big, 1)
+    // Quadratic derivations took over a second here; linear ones take a few milliseconds.
+    expect(performance.now() - started).toBeLessThan(700)
   })
   it('shows the list with the environment folder, variables and what each reference supplies', () => {
     expect(referencesTable(project).rows).toEqual([['Test', '.', '2', '2 (Port, Daily.dtsx › Path)', 'Not validated'], ['Prod', 'Shared', '1', '1 (Daily.dtsx › Path)', 'V']])
@@ -109,6 +143,44 @@ describe('Project Properties References editing', () => {
     await settled()
     expect(service.get(id)!.references).toMatchObject({ writing: undefined, notice: { tone: 'success', text: 'Add the reference to Shared\\Test: done.' } })
     expect(api.describeSsis.mock.calls.length).toBe(reads + 1)
+  })
+  it('reads the project again after a write, superseding a read that started during it', async () => {
+    const { service, api, id } = opened()
+    await settled()
+    service.selectReference(id, 8)
+    service.askRemoveReference(id)
+    const write = deferred<ApiResult<SsisExecuteResult>>()
+    api.executeSsis.mockReturnValueOnce(write.promise)
+    const confirm = service.confirmRemoveReference(id)
+    // F5 during the write: its read may see the catalog before the write commits.
+    const early = deferred<ApiResult<SsisDescribeResult>>()
+    api.describeSsis.mockReturnValueOnce(early.promise)
+    service.refresh(id)
+    expect(service.get(id)!.loading).toBe(true)
+    const before = api.describeSsis.mock.calls.length
+    const after = { ...project, references: [project.references[0]] }
+    api.describeSsis.mockResolvedValueOnce({ ok: true, value: { model: after, revision: 'b'.repeat(64), elapsedMs: 1 } })
+    write.resolve({ ok: true, value: { steps: [{ status: 'done', title: 'Remove the environment reference' }], elapsedMs: 1 } })
+    await confirm
+    await settled()
+    expect(api.describeSsis.mock.calls.length).toBe(before + 1)
+    expect(api.cancelSsis).toHaveBeenCalledWith([(api.describeSsis.mock.calls[before - 1][0] as { requestId: string }).requestId])
+    // The early read answers last, with the old list: it is dropped.
+    early.resolve({ ok: true, value: { model: project, revision: 'a'.repeat(64), elapsedMs: 1 } })
+    await settled()
+    expect(service.get(id)!.model).toEqual(after)
+  })
+  it('drops the choice when the filter hides it, so Add never adds what the list no longer shows', async () => {
+    const { service, api, id } = opened()
+    await settled()
+    service.openAddReference(id)
+    service.chooseReference(id, { type: 'A', folder: 'Shared', environment: 'Test' })
+    service.setReferenceFilter(id, 'shared')
+    expect(service.get(id)!.references.choice).toEqual({ type: 'A', folder: 'Shared', environment: 'Test' })
+    service.setReferenceFilter(id, 'dev')
+    expect(service.get(id)!.references).toMatchObject({ filter: 'dev', choice: undefined })
+    await service.confirmAddReference(id)
+    expect(api.executeSsis).not.toHaveBeenCalled()
   })
   it('refuses a reference the project already holds without asking the server', async () => {
     const { service, api, id } = opened()

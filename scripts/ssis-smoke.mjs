@@ -165,6 +165,12 @@ try {
   const addPanel = loads.getByRole('group', { name: 'Add reference', exact: true })
   await expect(addPanel.getByRole('combobox')).toBeFocused()
   await expect(addPanel.getByRole('group', { name: 'Local folder (Finance)', exact: true }).getByRole('option')).toHaveAttribute('aria-disabled', 'true')
+  // Escape closes the panel and focus goes back to Add reference, not the page's body.
+  await page.keyboard.press('Escape')
+  await expect(addPanel).toHaveCount(0)
+  await expect(referencesBar.getByRole('button', { name: 'Add reference', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(addPanel.getByRole('combobox')).toBeFocused()
   await addPanel.getByRole('group', { name: 'Shared', exact: true }).getByRole('option').filter({ hasText: 'Prod' }).click()
   await addPanel.getByRole('button', { name: 'Add reference', exact: true }).click()
   await expect(referenceList).toHaveAttribute('aria-label', 'References, 2 rows, 5 columns')
@@ -178,6 +184,8 @@ try {
   await expect(removeQuestion.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await removeQuestion.getByRole('button', { name: 'Remove reference', exact: true }).click()
   await expect(referenceList).toHaveAttribute('aria-label', 'References, 1 row, 5 columns')
+  // After the write and the read that follows it, focus is back on Add reference.
+  await expect(referencesBar.getByRole('button', { name: 'Add reference', exact: true })).toBeFocused()
   expect((await lines('calls.jsonl')).filter(call => call.method === 'ssis.execute').map(call => call.params.action.verb)).toEqual(['addReference', 'removeReference'])
   // A short list is as tall as its rows: its last row is inside its frame, with no band of empty rows under it.
   await expect.poll(() => rowShown(parameters, 'Parameters', 2)).toBe(true)
@@ -326,6 +334,8 @@ try {
   await expect(references).toHaveAttribute('aria-label', 'References, 2,048 rows, 5 columns')
   await expect(parameters).toHaveAttribute('aria-label', 'Parameters, 2,048 rows, 7 columns')
   await expect(documentBanner(frame('Loads'))).toContainText('each list shows its first 2,048')
+  // A cut read cannot say which bindings no reference supplies: the References summary says so instead.
+  await expect(frame('Loads').getByText('read was cut short', { exact: false }).first()).toBeVisible()
   // 6,144 rows of 4 to 7 cells each were 67,701 elements; each grid draws a screen of rows.
   const bounded = async () => {
     const { rows, nodes } = await drawn('Loads')

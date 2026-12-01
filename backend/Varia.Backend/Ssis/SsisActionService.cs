@@ -484,13 +484,16 @@ internal sealed class SsisActionService : IDisposable
     }
 
     /// <summary>The catalog's refusals after the preflight found the project, in the page's words: another session got there first
-    /// (27204, 27182, 27114), or the login may read the project but not change it (27109 and 27194 come from its MODIFY check).</summary>
+    /// (27204, 27182, 27114), the project went or the login may not change it (27109, the catalog's "does not exist or you do not
+    /// have sufficient permissions"), or the login may not remove the reference (27194).</summary>
     internal SsisError? ReferenceError(SsisActionDto action, int number) => number switch
     {
         27204 => Error("ALREADY_REFERENCED", "The project already references " + ReferenceName(action.Type ?? "A", action.EnvironmentFolder, action.Environment ?? "") + "."),
         27182 => Error("NOT_FOUND", "Environment " + ScriptingErrors.Display(action.Environment ?? "") + " no longer exists in folder " + ScriptingErrors.Display(action.EnvironmentFolder ?? "") + ", or you may not read it."),
         27114 => Error("NOT_FOUND", "The reference no longer exists: another session removed it. The project was read again."),
-        27109 or 27194 => Error("PERMISSION_DENIED", "You need Modify permission on project " + ScriptingErrors.Display(action.Project ?? "") + " to change its references."),
+        27109 => Error("NOT_FOUND", "Project " + ScriptingErrors.Display(action.Project ?? "") + " no longer exists in folder " + ScriptingErrors.Display(action.Folder ?? "")
+            + ", or you may not change it (changing its references needs Modify permission on it)."),
+        27194 => Error("PERMISSION_DENIED", "You need Modify permission on project " + ScriptingErrors.Display(action.Project ?? "") + " to change its references."),
         _ => null
     };
 

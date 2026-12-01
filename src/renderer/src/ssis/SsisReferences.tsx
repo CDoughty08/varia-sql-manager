@@ -9,7 +9,7 @@ import InlineError from '../kit/InlineError'
 import type { LiveRowActions } from '../menus/targets'
 import type { GridViewState } from '../results/ResultsService'
 import { formatCount } from '../results/status'
-import { bindingName, lostByRemoving, referenceName, referenceTree, sameChoice, suppliedBy, suppliedByReference, unsupplied, type ReferenceChoice } from './references'
+import { alreadyReferenced, bindingName, environmentKey, lostByRemoving, referenceName, referenceTree, sameChoice, suppliedBy, suppliedByReference, unsupplied, type ReferenceChoice } from './references'
 import { idleReferences } from './SsisPropertiesService'
 
 /** The section's words, in one place for its tests. */
@@ -17,8 +17,7 @@ export const referencesText = {
   add: 'Add reference',
   remove: 'Remove',
   empty: 'This project references no environments. Add one to run its packages with an environment\'s variables.',
-  relativeTitle: (folder: string) => `The project's own folder (now ${folder}): the reference follows the project if it is deployed to another folder.`,
-  bound: (count: number) => `${formatCount(count)} ${count === 1 ? 'parameter is' : 'parameters are'} bound to environment variables.`,
+  bound: (count: number, cut = false) => `${cut ? 'At least ' : ''}${formatCount(count)} ${count === 1 ? 'parameter is' : 'parameters are'} bound to environment variables.`,
   allSupplied: 'Every binding has a variable in a referenced environment.',
   unsupplied: (count: number) => `${formatCount(count)} with no variable in any reference:`,
   pick: 'Pick an environment to see which bound parameters it supplies.',
@@ -32,16 +31,18 @@ export const referencesText = {
   removeSafe: 'Every parameter it supplies is supplied by another reference too.',
   jobSteps: 'SQL Server Agent job steps that name this reference stop working.',
   noMatch: 'No environment matches.',
+  partial: 'The project\'s read was cut short, so what other environments supply may be missing here.',
+  chosenTaken: 'The project references this environment already.',
   taken: 'already referenced'
 } as const
 
 /** The list's rows as the page shows them (Copy and Save write this text). */
 export function referencesTable(model: SsisProjectModel): LocalTableData {
-  const variables = new Map(model.environments.map(environment => [`${environment.folder}\u0000${environment.name}`, environment.variables]))
+  const variables = new Map(model.environments.map(environment => [environmentKey(environment.folder, environment.name), environment.variables]))
   return {
     columns: [{ name: 'Environment' }, { name: 'Environment folder' }, { name: 'Variables' }, { name: 'Supplies' }, { name: 'Validation status' }],
     rows: model.references.map(reference => {
-      const folder = reference.type === 'R' ? model.folder : reference.folder ?? '', count = variables.get(`${folder}\u0000${reference.environment}`)
+      const folder = reference.type === 'R' ? model.folder : reference.folder ?? '', count = variables.get(environmentKey(folder, reference.environment))
       const supplied = suppliedByReference(model, reference)
       return [displayText(reference.environment), displayText(reference.type === 'R' ? '.' : reference.folder ?? ''), count === undefined ? '' : formatCount(count),
         supplied.length ? `${formatCount(supplied.length)} (${supplied.map(binding => displayText(bindingName(binding))).join(', ')})` : '', validationText(reference.validationStatus)]
@@ -49,6 +50,7 @@ export function referencesTable(model: SsisProjectModel): LocalTableData {
   }
 }
 const validationText = (code: string) => code === 'N' ? 'Not validated' : code
+const choiceKey = (choice: ReferenceChoice) => `${choice.type}\u0000${choice.folder}\u0000${choice.environment}`
 
 /**
  * Project Properties › References, editable in place (no modal): the bindings summary, Add reference and Remove above the list,
@@ -73,6 +75,19 @@ export default function SsisReferences({ documentId, model, state: gridState }: 
     can: action => latest.current.canEdit && (action === 'addReference' || latest.current.selected !== undefined),
     run: action => { if (action === 'addReference') service.openAddReference(documentId); else if (action === 'removeReference') service.askRemoveReference(documentId) }
   }), [service, documentId])
+  // Closing the Add panel or the Remove question unmounts what had focus: it goes back to the toolbar, and to Add reference once
+  // a write that disabled it has ended, so the keyboard never lands on the page's body.
+  const barRef = useRef<HTMLDivElement>(null), addRef = useRef<HTMLButtonElement>(null)
+  // The Remove question shows only while its reference is in the model (a refresh may drop it).
+  const open = editor.adding || model.references.some(reference => reference.id === editor.removing)
+  const wasOpen = useRef(open)
+  useEffect(() => {
+    const active = window.document.activeElement
+    const lost = !active || active === window.document.body || !active.isConnected
+    if (wasOpen.current && !open && lost) (canEdit ? addRef.current : barRef.current)?.focus()
+    else if (canEdit && active === barRef.current) addRef.current?.focus()
+    wasOpen.current = open
+  }, [open, canEdit])
   return <div className="ssis-references">
     {editor.writing && <div className="ssis-notice" role="status"><Icon name="loading" /><span className="ssis-notice-text">{editor.writing.text}…</span></div>}
     {editor.notice?.tone === 'success' && <div className="ssis-notice" role="status"><Icon name="check" /><span className="ssis-notice-text">{editor.notice.text}</span>
@@ -80,12 +95,13 @@ export default function SsisReferences({ documentId, model, state: gridState }: 
     {editor.notice?.tone === 'error' && <InlineError message={editor.notice.text} code={editor.notice.code} context={`Changing the references of ${model.name}`}
       actions={[{ label: 'Dismiss', run: () => service.dismissReferenceNotice(documentId) }]} />}
     {model.bindings.length > 0 && <p className="ssis-references-summary">
-      <span>{referencesText.bound(model.bindings.length)}</span>
-      {missing.length ? <span className="ssis-references-missing">{referencesText.unsupplied(missing.length)} {missing.map(binding => <code key={bindingName(binding)} className="ssis-chip warning" title={bindingName(binding)}>{displayText(binding.variable)}</code>)}</span>
+      <span>{referencesText.bound(model.bindings.length, model.truncated)}</span>
+      {model.truncated ? <span>{referencesText.partial}</span>
+        : missing.length ? <span className="ssis-references-missing">{referencesText.unsupplied(missing.length)} {missing.map(binding => <code key={bindingName(binding)} className="ssis-chip warning" title={bindingName(binding)}>{displayText(binding.variable)}</code>)}</span>
         : <span>{referencesText.allSupplied}</span>}
     </p>}
-    <div className="ssis-references-bar" role="toolbar" aria-label="References">
-      <button type="button" disabled={!canEdit} onClick={() => service.openAddReference(documentId)}><Icon name="add" />{referencesText.add}</button>
+    <div className="ssis-references-bar" role="toolbar" aria-label="References" tabIndex={-1} ref={barRef}>
+      <button type="button" ref={addRef} disabled={!canEdit} onClick={() => service.openAddReference(documentId)}><Icon name="add" />{referencesText.add}</button>
       <button type="button" disabled={!canEdit || selected === undefined} onClick={() => service.askRemoveReference(documentId)}><Icon name="trash" />{referencesText.remove}</button>
       {readOnly && <span className="ssis-properties-note">{readOnly}</span>}
     </div>
@@ -109,17 +125,21 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
   const filterRef = useRef<HTMLInputElement>(null)
   useEffect(() => { filterRef.current?.focus(); filterRef.current?.closest('.ssis-references')?.scrollIntoView?.({ block: 'nearest' }) }, [])
   const choice = editor.choice
-  const optionId = (item: ReferenceChoice) => `${documentId}-ref-${item.type}-${encodeURIComponent(item.folder)}-${encodeURIComponent(item.environment)}`
+  // Ids by position: names may hold any character, and two folder/environment pairs can spell the same text.
+  const ids = useMemo(() => new Map(groups.flatMap((group, at) => group.items.map((item, index) => [choiceKey(item.choice), `${documentId}-ref-${at}-${index}`] as const))), [groups, documentId])
+  const optionId = (item: ReferenceChoice) => ids.get(choiceKey(item))
+  const taken = !!choice && alreadyReferenced(model, choice)
   const move = (step: number) => {
     if (!items.length) return
     const index = items.findIndex(item => sameChoice(item.choice, choice))
     const next = items[index < 0 ? (step > 0 ? 0 : items.length - 1) : Math.max(0, Math.min(items.length - 1, index + step))]
     service.chooseReference(documentId, next.choice)
-    window.document.getElementById(optionId(next.choice))?.scrollIntoView?.({ block: 'nearest' })
+    const id = optionId(next.choice)
+    if (id) window.document.getElementById(id)?.scrollIntoView?.({ block: 'nearest' })
   }
   const keys = (event: KeyboardEvent) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); move(event.key === 'ArrowDown' ? 1 : -1) }
-    else if (event.key === 'Enter' && choice) { event.preventDefault(); void service.confirmAddReference(documentId) }
+    else if (event.key === 'Enter' && choice && !taken) { event.preventDefault(); void service.confirmAddReference(documentId) }
     else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); service.closeReferencePanels(documentId) }
   }
   const supplied = choice ? suppliedBy(model, choice.folder, choice.environment) : []
@@ -135,15 +155,17 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
           onChange={event => service.setReferenceFilter(documentId, event.target.value.slice(0, 256))} onKeyDown={keys} />
         <div id={listId} role="listbox" aria-label="Environments" className="ssis-references-options">
           {groups.length === 0 && <div className="ssis-references-empty">{referencesText.noMatch}</div>}
-          {groups.map(group => <div key={group.id} role="group" aria-label={group.label} className={`ssis-references-group level-${group.level}`}>
-            <div className="ssis-references-heading" aria-hidden="true">{displayText(group.label)}</div>
+          {groups.map(group => group.items.length === 0
+            ? <div key={group.id} className="ssis-references-heading" aria-hidden="true">{displayText(group.label)}</div>
+            : <div key={group.id} role="group" aria-label={group.label} className={`ssis-references-group level-${group.level}`}>
+            <div className="ssis-references-heading" aria-hidden="true" title={displayText(group.label)}>{displayText(group.label)}</div>
             {group.items.map(item => {
               const on = sameChoice(item.choice, choice)
               return <div key={item.choice.environment} id={optionId(item.choice)} role="option" aria-selected={on} aria-disabled={item.taken || undefined}
                 className="ssis-references-option" onMouseDown={event => event.preventDefault()}
                 onClick={() => { if (!item.taken) service.chooseReference(documentId, item.choice) }}
                 onDoubleClick={() => { if (!item.taken) { service.chooseReference(documentId, item.choice); void service.confirmAddReference(documentId) } }}>
-                <Icon name="symbol-variable" /><bdi>{displayText(item.choice.environment)}</bdi>
+                <Icon name="symbol-variable" /><bdi className="ssis-references-name" title={displayText(item.choice.environment)}>{displayText(item.choice.environment)}</bdi>
                 <span className="ssis-references-meta">{item.taken ? referencesText.taken : `${formatCount(item.variables)} ${item.variables === 1 ? 'variable' : 'variables'}`}</span>
               </div>
             })}
@@ -153,16 +175,17 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
     </div>
     <div className="ssis-references-field">
       <span className="ssis-references-label">Reference</span>
-      <div>{choice ? <><code>{displayText(referenceName(choice))}</code> {choice.type === 'R' ? referencesText.relative(displayText(choice.environment)) : referencesText.absolute}</> : <span className="ssis-properties-note">—</span>}</div>
+      <div className="ssis-references-value">{choice ? <><bdi className="ssis-references-path">{displayText(referenceName(choice))}</bdi><span className="ssis-properties-note">{choice.type === 'R' ? referencesText.relative(displayText(choice.environment)) : referencesText.absolute}</span></> : <span className="ssis-properties-note">—</span>}</div>
     </div>
     <div className="ssis-references-field">
       <span className="ssis-references-label">Effect</span>
-      <div role="status">{choice ? <>{referencesText.supplies(supplied.length)} {supplied.map(binding => displayText(bindingName(binding))).join(', ')}{covers.length ? ` ${referencesText.covers(covers.length)}` : ''}</>
-        : <span className="ssis-properties-note">{referencesText.pick}</span>}</div>
+      <div className="ssis-references-effect">{taken ? referencesText.chosenTaken : choice ? <>{referencesText.supplies(supplied.length)} {supplied.map(binding => displayText(bindingName(binding))).join(', ')}{covers.length ? ` ${referencesText.covers(covers.length)}` : ''}</>
+        : <span className="ssis-properties-note">{referencesText.pick}</span>}
+        {choice && model.truncated && <div className="ssis-properties-note">{referencesText.partial}</div>}</div>
     </div>
     <div className="ssis-references-actions">
       <button type="button" onClick={() => service.closeReferencePanels(documentId)}>Cancel</button>
-      <button type="button" className="primary" disabled={!choice || !service.canEditReferences(documentId)} onClick={() => void service.confirmAddReference(documentId)}>Add reference</button>
+      <button type="button" className="primary" disabled={!choice || taken || !service.canEditReferences(documentId)} onClick={() => void service.confirmAddReference(documentId)}>Add reference</button>
     </div>
   </div>
 }
@@ -182,9 +205,10 @@ function RemoveQuestion({ documentId, model, referenceId }: { readonly documentI
       <p><strong>{referencesText.removeQuestion(displayText(referenceName(reference)))}</strong></p>
       {lost.length ? <><p>{referencesText.removeLoses(lost.length)}</p><ul>{lost.map(binding => <li key={bindingName(binding)}><bdi>{displayText(bindingName(binding))}</bdi> (variable <code>{displayText(binding.variable)}</code>)</li>)}</ul><p>{referencesText.removeKeeps}</p></>
         : <p>{referencesText.removeSafe}</p>}
+      {model.truncated && <p>{referencesText.partial}</p>}
       <p>{referencesText.jobSteps}</p>
     </div>
     <button type="button" ref={cancelRef} onClick={() => service.closeReferencePanels(documentId)}>Cancel</button>
-    <button type="button" className="danger" onClick={() => void service.confirmRemoveReference(documentId)}>Remove reference</button>
+    <button type="button" className="danger" disabled={!service.canEditReferences(documentId)} onClick={() => void service.confirmRemoveReference(documentId)}>Remove reference</button>
   </div>
 }

@@ -4,7 +4,7 @@ import { displayText, refKey, type ObjectRef } from '../../../shared/explorer/re
 import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
 import { catalogDatabase, isSsisDocumentKind, ssisDocumentName, ssisDocumentSpecs, ssisLimits, type SsisDocumentKind } from '../../../shared/ssis/catalog.ts'
 import type { SsisAction, SsisEnvironmentModel, SsisExecuteResult, SsisFolderModel, SsisPackageModel, SsisProjectModel } from '../../../shared/ssis/schema.ts'
-import { alreadyReferenced, referenceName, type ReferenceChoice } from './references'
+import { alreadyReferenced, referenceName, referenceTree, sameChoice, type ReferenceChoice } from './references'
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
@@ -198,7 +198,14 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
   openAddReference(id: string): void { if (this.canEditReferences(id)) this.editReferences(id, editor => ({ ...editor, adding: true, removing: undefined, filter: '', choice: undefined, notice: undefined })) }
   /** Cancel, Escape: closes the Add panel and the Remove question. */
   closeReferencePanels(id: string): void { this.editReferences(id, editor => ({ ...editor, adding: false, removing: undefined, choice: undefined, filter: '' })) }
-  setReferenceFilter(id: string, filter: string): void { this.editReferences(id, editor => ({ ...editor, filter })) }
+  /** A filter that hides the chosen environment drops the choice, so Add never adds what the list no longer shows. */
+  setReferenceFilter(id: string, filter: string): void {
+    const model = this.get(id)?.model
+    this.editReferences(id, editor => {
+      const shown = model?.view === 'project' && editor.choice && referenceTree(model, filter).some(group => group.items.some(item => sameChoice(item.choice, editor.choice)))
+      return { ...editor, filter, choice: shown ? editor.choice : undefined }
+    })
+  }
   chooseReference(id: string, choice: ReferenceChoice | undefined): void { this.editReferences(id, editor => ({ ...editor, choice })) }
   selectReference(id: string, referenceId: number | undefined): void { if (this.get(id)?.references.selected !== referenceId) this.editReferences(id, editor => ({ ...editor, selected: referenceId })) }
   dismissReferenceNotice(id: string): void { this.editReferences(id, editor => ({ ...editor, notice: undefined })) }
@@ -243,8 +250,13 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
       ...editor, writing: undefined,
       notice: done ? { tone: 'success', text: `${text}: done.` } : { tone: 'error', text: failed?.message ?? 'The SSIS Catalog sent no answer.', ...failed?.code ? { code: failed.code } : {} }
     }))
-    // Done or not, the list shows what the catalog holds now.
-    this.refresh(id)
+    // Done or not, the list shows what the catalog holds now: a read that started during the write may have missed it, so it gives
+    // way to a new one.
+    const now = this.get(id)
+    if (!now || now.gone || !this.live(now.connectionId)) return
+    const prior = now.loading ? this.requests.get(id) : undefined
+    if (prior) this.cancel([prior])
+    void this.describe(id)
   }
 
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }

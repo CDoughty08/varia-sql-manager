@@ -105,12 +105,15 @@ internal static partial class SsisSql
             ("SELECT TOP (@take) f.name, e.name, (SELECT COUNT_BIG(*) FROM [catalog].[environment_variables] AS v WHERE v.environment_id = e.environment_id) "
                 + "FROM [catalog].[environments] AS e JOIN [catalog].[folders] AS f ON f.folder_id = e.folder_id ORDER BY f.name, e.name;", true),
             // The project's and its packages' parameters bound to an environment variable, and which environments hold a variable of
-            // those names: what each reference supplies, and what removing one leaves unsupplied.
+            // those names: what each reference supplies, and what removing one leaves unsupplied. The referenced environments come
+            // first, so a cut list (the project's answer is then truncated) still has what the summary and Remove need.
             ("SELECT TOP (@take) op.object_type, op.object_name, op.parameter_name, op.referenced_variable_name FROM [catalog].[object_parameters] AS op "
                 + "WHERE op.project_id = @project_id AND op.value_type = 'R' AND op.referenced_variable_name IS NOT NULL ORDER BY op.object_type, op.object_name, op.parameter_name;", true),
             ("SELECT TOP (@take) f.name, e.name, v.name FROM [catalog].[environment_variables] AS v JOIN [catalog].[environments] AS e ON e.environment_id = v.environment_id "
                 + "JOIN [catalog].[folders] AS f ON f.folder_id = e.folder_id WHERE v.name IN (SELECT op.referenced_variable_name FROM [catalog].[object_parameters] AS op "
-                + "WHERE op.project_id = @project_id AND op.value_type = 'R') ORDER BY f.name, e.name, v.name;", true)
+                + "WHERE op.project_id = @project_id AND op.value_type = 'R') ORDER BY CASE WHEN EXISTS (SELECT 1 FROM [catalog].[environment_references] AS r "
+                + "WHERE r.project_id = @project_id AND r.environment_name = e.name AND ((r.reference_type = 'R' AND f.folder_id = (SELECT p.folder_id FROM [catalog].[projects] AS p "
+                + "WHERE p.project_id = @project_id)) OR (r.reference_type = 'A' AND r.environment_folder_name = f.name))) THEN 0 ELSE 1 END, f.name, e.name, v.name;", true)
         ],
         "package" =>
         [
@@ -202,7 +205,7 @@ internal static partial class SsisSql
 
     /// <summary>The names the profile looks up, the roles it checks, a LIKE filter's wildcard and escape, and how a list
     /// parameter is read (an xml parameter's /i nodes as int or bigint, D-ssis 4.6): the only string literals SSIS statements may hold.</summary>
-    private static readonly HashSet<string> Literals = ["'R'", "N'%'", "N'\\'","N'catalog'", "N'customized_logging_levels'", "N'worker_agents'", "N'event_messages'", "N'event_message_guid'", "N'executions'",
+    private static readonly HashSet<string> Literals = ["'R'", "'A'", "N'%'", "N'\\'","N'catalog'", "N'customized_logging_levels'", "N'worker_agents'", "N'event_messages'", "N'event_message_guid'", "N'executions'",
         "N'executed_count'", "N'get_operation_log_size'", "N'check_schema_version'", "N'sysadmin'", "N'ssis_admin'", "N'ssis_logreader'", "'.'", "'/i'", "'int'", "'bigint'"];
     /// <summary>Metadata functions ignore the isolation level, so behind uncommitted DDL they wait out LOCK_TIMEOUT and fail with
     /// 1222, and HAS_PERMS_BY_NAME answers 0 (D-ssis 1.6; <see cref="CatalogSql.Builtins"/>).</summary>

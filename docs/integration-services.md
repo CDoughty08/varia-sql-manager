@@ -1,10 +1,11 @@
 # Integration Services (SSIS Catalog)
 
 Object Explorer shows the SSIS Catalog (`SSISDB`) read-only: its folders, projects, packages and environments. Properties
-on any of them (and Enter or a double-click on a package or environment, as in SSMS) opens its properties as a read-only
-document tab, which `ssis.describe` reads. Varia changes it in two ways so far: Create Catalog (Integration Services
-Catalogs › Create Catalog…, S9a), which creates `SSISDB` as SSMS 22 does, and Stop Operation (`ssis.execute`), which the
-backend runs and the Operations view (S3) offers.
+on any of them (and Enter or a double-click on a package or environment, as in SSMS) opens its properties as a document
+tab, which `ssis.describe` reads. Varia changes it in three ways so far: Create Catalog (Integration Services
+Catalogs › Create Catalog…, S9a), which creates `SSISDB` as SSMS 22 does; Stop Operation (`ssis.execute`), which the
+backend runs and the Operations view (S3) offers; and Project Properties' References section (Project references, below),
+which adds and removes a project's environment references.
 
 ## The Integration Services document
 
@@ -64,7 +65,10 @@ count, the bound parameters it supplies and its validation status.
 
 Each change runs through `ssis.execute` (Add Reference and Remove Reference, below), then the project is read again; the
 outcome stays above the list until you dismiss it. On a box server SSISDB refuses SQL Server logins, so with one the
-section is read-only and says why. The list's menu and the toolbar are the ways in; there are no keys for them yet.
+section is read-only and says why. The toolbar, the list's menu and the palette (Integration Services: Add Reference, Remove
+Reference) are the ways in; there are no keys for them yet.
+
+## What the SSIS work builds on
 
 This page records what is known about the catalog that the SSIS work builds on, how it was found out, and the test
 fixtures that stand in for a catalog where there is none; its last part, generated from `src/shared/ssis/catalog.ts`,
@@ -408,7 +412,7 @@ as in SSMS. None of them changes the catalog; Project Properties' References sec
 | `packageProperties` | `ssis.packageProperties` | Properties | Package | Package Properties | Yes | `ssisVerbPackageProperties` |
 | `environmentProperties` | `ssis.environmentProperties` | Properties | Environment | Environment Properties | Yes | `ssisVerbEnvironmentProperties` |
 
-A properties document is a read-only document tab named as SSMS names the dialog ("Folder Properties - Finance"), with one
+A properties document is a document tab named as SSMS names the dialog ("Folder Properties - Finance"), read-only but for Project Properties' References, with one
 section per page. Opening an object that has a tab shows that tab and reads it again, and Refresh (F5 in the document,
 `ssis.refreshProperties`) reads it again while the last model stays on screen. A sensitive value always shows as `********`.
 Each list (packages, parameters, references, variables) is a results grid: cell and row selection, Copy and Copy with
@@ -459,7 +463,8 @@ folder for a relative one. Their preflight reads, in one statement, the project,
 whether the project holds the reference already (the same type and environment, and folder for an absolute one; for Remove, the
 reference id): a missing project, environment or reference answers `NOT_FOUND`, a reference the project holds `ALREADY_REFERENCED`.
 The catalog's own refusals map the same way when the catalog changes between the preflight and the call (27204 `ALREADY_REFERENCED`;
-27182 and 27114 `NOT_FOUND`; 27109 and 27194, no MODIFY on the project, `PERMISSION_DENIED`). Neither changes a parameter's binding:
+27182, 27114 and 27109 (the project gone, or no MODIFY on it) `NOT_FOUND`; 27194 `PERMISSION_DENIED`). The project's answer reads the
+referenced environments' variables first, so a truncated answer still says what each reference supplies. Neither changes a parameter's binding:
 SSISDB keeps a parameter bound to its variable name whatever references the project holds, and a run fails when the reference it
 uses has no variable of that name.
 
