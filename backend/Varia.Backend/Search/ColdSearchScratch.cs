@@ -141,10 +141,13 @@ internal sealed class ColdSearchSlot : IDisposable
     public Span<byte> BufferB => Scratch.AsSpan(ColdSearchPool.BufferABytes, ColdSearchPool.BufferBBytes);
 
     /// <summary>Returns a disjoint unframe destination in <see cref="Scratch"/> for a <c>codec == 1</c> block whose decrypted payload ends at <paramref name="plainLen"/> (exact 4 MiB == <see cref="IndexUnitCodec.MaxBlockBytes"/> whenever <paramref name="plainLen"/> &lt;= 4 MiB).</summary>
-    public Span<byte> UnframeDestFor(int plainLen)
+    public Span<byte> UnframeDestFor(int plainLen) => UnframeDestFor(plainLen, out _);
+
+    /// <summary>Returns a disjoint unframe destination in <see cref="Scratch"/> along with its starting offset.</summary>
+    public Span<byte> UnframeDestFor(int plainLen, out int destStart)
     {
-        var start = plainLen <= ColdSearchPool.HalfScratchBytes ? ColdSearchPool.HalfScratchBytes : plainLen;
-        return Scratch.AsSpan(start, Scratch.Length - start);
+        destStart = plainLen <= ColdSearchPool.HalfScratchBytes ? ColdSearchPool.HalfScratchBytes : plainLen;
+        return Scratch.AsSpan(destStart, Scratch.Length - destStart);
     }
 
     /// <summary>Half of <see cref="BufferB"/> in UTF-16 chars (>= 1,048,560 chars), enough for max 1,000,000-char definition + 2 boundary chars.</summary>

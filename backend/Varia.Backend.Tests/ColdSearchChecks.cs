@@ -118,14 +118,21 @@ internal static class ColdSearchChecks
             && (!dotNetRxKelvin || (wildKelvin.MayMatchUtf8(kelvinUtf8) && wildKelvin.MatchesString("chec\u212A_item"))),
             "T-5: plain wildcard pre-filter uses regex case-partner table for UTF-8 and MatchesString (s/ſ, k/K)");
 
-        // Regex pre-filter edge cases: char-class subtraction, octal/backref escapes, inline comments before quantifiers, unclosed groups, \c] control escapes.
+        // Regex pre-filter edge cases: char-class subtraction, octal/backref escapes, inline comments before quantifiers, unclosed groups, \c] control escapes, \c\(?x).
         check(!DefsFilter("[a-z-[b]]foo", rx: true).Active
             && !DefsFilter(@"\061foo", rx: true).Active
             && !DefsFilter("(foo)(?#c)?", rx: true).Active
             && !DefsFilter("(foo", rx: true).Active
             && !DefsFilter(@"[\c]]foo", rx: true).Active
-            && !DefsFilter(@"((?'a'[\c])])foo)?", rx: true).Active,
-            "T-5: regex pre-filter safely bypasses char-class subtraction, octal escapes, (?#...) comments, unclosed groups, and \\c] control escapes");
+            && !DefsFilter(@"((?'a'[\c])])foo)?", rx: true).Active
+            && !DefsFilter(@"\c\(?x)foo bar", rx: true).Active,
+            "T-5: regex pre-filter safely bypasses char-class subtraction, octal escapes, (?#...) comments, unclosed groups, \\c] control escapes, and \\c\\(?x)");
+
+        // Corrupt packed dates return false cleanly (never throwing IndexFileRefused).
+        check(!InSlotStubNames.TryUnpackDate((3L << 62) | 123L, out _)
+            && !InSlotStubNames.TryUnpackDate(DateTime.MaxValue.Ticks + 1, out _)
+            && InSlotStubNames.TryUnpackDate(IndexFileUnit.Pack(DateTime.UtcNow), out _),
+            "T-5: TryUnpackDate rejects invalid ticks/kind without throwing");
 
         // ColdSearchPool Scratch fits IndexStore.MostSealedBlock in BufferA and exact IndexUnitCodec.MaxBlockBytes (4 MiB) for codec==1 unframing within 8 MiB total.
         var slotPool = new ColdSearchPool();

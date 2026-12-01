@@ -82,6 +82,15 @@ internal sealed class InSlotStubNames : IStubNamesView
     internal static string DecodeText(byte form, ReadOnlySpan<byte> bytes) =>
         form == 0 ? Encoding.UTF8.GetString(bytes) : new string(MemoryMarshal.Cast<byte, char>(bytes));
 
+    internal static bool TryUnpackDate(long value, out DateTime result)
+    {
+        var ticks = value & ((1L << 62) - 1);
+        var kind = (int)(value >>> 62);
+        if (ticks > DateTime.MaxValue.Ticks || kind > (int)DateTimeKind.Local) { result = default; return false; }
+        result = new DateTime(ticks, (DateTimeKind)kind);
+        return true;
+    }
+
     /// <summary>Parses a complete in-slot Names stream stored at <paramref name="rawBuffer"/>[<paramref name="rawOffset"/>..<paramref name="rawOffset"/>+<paramref name="rawLength"/>].</summary>
     public static InSlotStubNames? Parse(byte[] rawBuffer, int rawOffset, int rawLength, IndexUnitSummary summary)
     {
@@ -99,7 +108,7 @@ internal sealed class InSlotStubNames : IStubNamesView
             if (!Need(5)) return false;
             var form = ReadByte();
             var len = ReadInt32();
-            if (form > 1 || len < 0 || !Need(len)) return false;
+            if (form > 1 || len < 0 || (form == 1 && (len & 1) != 0) || !Need(len)) return false;
             value = DecodeText(form, Slice(pos, len));
             pos += len;
             return true;
@@ -109,7 +118,7 @@ internal sealed class InSlotStubNames : IStubNamesView
             if (!Need(5)) return false;
             var form = ReadByte();
             var len = ReadInt32();
-            if (form > 1 || len < 0 || !Need(len)) return false;
+            if (form > 1 || len < 0 || (form == 1 && (len & 1) != 0) || !Need(len)) return false;
             pos += len;
             return true;
         }
@@ -187,8 +196,8 @@ internal sealed class InSlotStubNames : IStubNamesView
         {
             var at = ReadInt32();
             var packed = ReadInt64();
-            if (at < 0 || at >= totalEntries) return null;
-            dates![at] = IndexFileUnit.Unpack(packed);
+            if (at < 0 || at >= totalEntries || !TryUnpackDate(packed, out var dt)) return null;
+            dates![at] = dt;
         }
 
         Dictionary<int, BigQueryShardsDto>? shards = null;
@@ -221,7 +230,7 @@ internal sealed class InSlotStubNames : IStubNamesView
             pos++; // use
             var form = ReadByte();
             var len = ReadInt32();
-            if (form > 1 || len < 0 || !Need(len)) return null;
+            if (form > 1 || len < 0 || (form == 1 && (len & 1) != 0) || !Need(len)) return null;
             textForm[i] = form;
             textOff[i] = pos;
             textLen[i] = len;
@@ -433,7 +442,7 @@ internal sealed class StubNamesStreamer
             if (!TryConsumeBytes(block, ref pos, 5, out var hdr)) return false;
             pendingTextForm = hdr[0];
             pendingTextLen = BinaryPrimitives.ReadInt32LittleEndian(hdr[1..]);
-            if (pendingTextForm > 1 || pendingTextLen < 0 || (keep && pendingTextLen > MaxSingleTextBytes)) { corrupt = true; return false; }
+            if (pendingTextForm > 1 || pendingTextLen < 0 || (pendingTextForm == 1 && (pendingTextLen & 1) != 0) || (keep && pendingTextLen > MaxSingleTextBytes)) { corrupt = true; return false; }
             skipBytes = pendingTextLen;
             textHeaderRead = true;
         }
@@ -644,16 +653,16 @@ internal sealed class StubNamesStreamer
                         if (!TryConsumeBytes(block, ref pos, 12, out var d)) goto needMore;
                         var at = BinaryPrimitives.ReadInt32LittleEndian(d);
                         var packed = BinaryPrimitives.ReadInt64LittleEndian(d[4..]);
-                        if (at < 0 || at >= totalEntries) return false;
-                        if (wantedEntries.Contains(at))
+                        if (at < 0 || at >= totalEntries || !InSlotStubNames.TryUnpackDate(packed, out var dt)) return false;
+                        if (at < namesCount && wantedEntries.Contains(at))
                         {
                             var e = entries[at];
-                            e.OverflowDate = IndexFileUnit.Unpack(packed);
+                            e.OverflowDate = dt;
                             entries[at] = e;
                         }
                         else if (captureChildDates && at >= namesCount && pass == 0)
                         {
-                            (childDates ??= [])[at] = IndexFileUnit.Unpack(packed);
+                            (childDates ??= [])[at] = dt;
                         }
                         itemIndex++;
                     }
@@ -723,7 +732,7 @@ internal sealed class StubNamesStreamer
                     if (!TryConsumeBytes(block, ref pos, 6, out var th)) goto needMore;
                     pendingTextForm = th[1];
                     pendingTextLen = BinaryPrimitives.ReadInt32LittleEndian(th[2..]);
-                    if (pendingTextForm > 1 || pendingTextLen < 0) return false;
+                    if (pendingTextForm > 1 || pendingTextLen < 0 || (pendingTextForm == 1 && (pendingTextLen & 1) != 0)) return false;
                     pendingTextKeep = wantedTexts.Contains(itemIndex) && !texts.ContainsKey(itemIndex);
                     if (pendingTextKeep && pendingTextLen > MaxSingleTextBytes) return false;
                     skipBytes = pendingTextLen;

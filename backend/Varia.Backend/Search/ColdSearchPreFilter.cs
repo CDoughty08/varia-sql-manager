@@ -406,7 +406,13 @@ internal sealed class ColdSearchPreFilter
     {
         for (var i = 0; i + 2 < pattern.Length; i++)
         {
-            if (pattern[i] == '\\') { i++; continue; }
+            if (pattern[i] == '\\')
+            {
+                // \cX consumes a third character (e.g. \c\(?x) starts an inline option right after \c\); bypass conservatively.
+                if (i + 1 < pattern.Length && pattern[i + 1] == 'c') return true;
+                i++;
+                continue;
+            }
             if (pattern[i] == '(' && pattern[i + 1] == '?')
             {
                 var off = false;
@@ -468,6 +474,7 @@ internal sealed class ColdSearchPreFilter
                         while (pos < pattern.Length && pattern[pos] is 'i' or 'm' or 'n' or 's' or 'x' or '-')
                         {
                             if (pattern[pos] == '-') off = true;
+                            else if (!off && pattern[pos] == 'x') return false;
                             else if (pattern[pos] == 'i') scopedCs = off;
                             pos++;
                         }

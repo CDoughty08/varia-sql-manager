@@ -654,8 +654,9 @@ internal sealed class ColdSearchSession
                     if ((lease.Hot & IndexLedgerTier.Names) != 0 && lease.Table.Count > 0)
                     {
                         namesLease = lease;
-                        // If Names reloaded hot between slices, drop any stale stub Names streaming state immediately.
+                        // If Names reloaded hot between slices, drop any stale stub Names streaming/pending child state immediately.
                         u.NamesStreamer = null;
+                        u.PendingChild = null;
                     }
                     else lease.Dispose();
                 }
@@ -1061,6 +1062,7 @@ internal sealed class ColdSearchSession
         IndexTierLease? namesLease, ref InSlotStubNames? sliceStubNames, ref long sliceBytes, Func<bool> budgetLeft,
         List<ObjectSearchHit> batchHits, ref int totalAdded, CancellationToken token)
     {
+        if (namesLease is not null) u.PendingChild = null;
         if (u.PendingChild is { } pending)
         {
             if (!budgetLeft()) return false;
@@ -1225,7 +1227,7 @@ internal sealed class ColdSearchSession
             var form = raw[pos++];
             var len = BinaryPrimitives.ReadInt32LittleEndian(raw[pos..]);
             pos += 4;
-            if (form > 1 || len < 0 || len > raw.Length - pos) return false;
+            if (form > 1 || len < 0 || (form == 1 && (len & 1) != 0) || len > raw.Length - pos) return false;
             strForms[i] = form;
             strOffsets[i] = pos;
             strLengths[i] = len;
@@ -1249,6 +1251,8 @@ internal sealed class ColdSearchSession
         BytesDecrypted += plainLen;
         if (!TryUnframeInSlot(slot, plainLen, out var rawOffset, out var rawLen, out var inPlace))
             return BlockOutcome.Damaged;
+        if (sliceStubNames is not null && rawOffset + rawLen > sliceStubNames.RawOffset)
+            sliceStubNames = null;
 
         var raw = slot.Scratch.AsSpan(rawOffset, rawLen);
         if (!TryParseChildNamesHeader(raw, u.Summary!.Objects, out var first, out var n, out var m, out var strOffsets, out var strLengths, out var strForms, out var localMayMatch))
@@ -1354,6 +1358,7 @@ internal sealed class ColdSearchSession
         }
 
         // Streaming needed-entries path (zero RawCopy / zero MemoryStream across slices!):
+        sliceStubNames = null;
         var raw = slot.Scratch.AsSpan(rawOffset, rawLen);
         var neededParents = new HashSet<int>();
         var lastOwner = -1;
@@ -1419,7 +1424,9 @@ internal sealed class ColdSearchSession
         var unitDb = u.Kind is IndexUnitKind.Server or IndexUnitKind.Agent ? null : u.Unit.Database;
         // Pick a scratch slice that NEVER aliases raw (nor InSlotStubNames at InSlotNamesChildOffset).
         var nameScratch = stubNames is InSlotStubNames
-            ? ColdSearchSlot.TailNameScratch(slot.Scratch.AsSpan(0, InSlotNamesTempBytes))
+            ? rawInFirstHalf
+                ? ColdSearchSlot.TailNameScratch(slot.Scratch.AsSpan(ColdSearchPool.BufferABytes, InSlotNamesChildOffset - ColdSearchPool.BufferABytes))
+                : ColdSearchSlot.TailNameScratch(slot.Scratch.AsSpan(0, InSlotNamesTempBytes))
             : ColdSearchSlot.TailNameScratch(rawInFirstHalf ? slot.BufferB : slot.BufferA);
         var childDates = namesLease is not null
             ? namesLease.Table.Dates
@@ -1594,6 +1601,8 @@ internal sealed class ColdSearchSession
         BytesDecrypted += plainLen;
         if (!TryUnframeInSlot(slot, plainLen, out var rawOffset, out var rawLen, out var inPlace))
             return BlockOutcome.Damaged;
+        if (sliceStubNames is not null && rawOffset + rawLen > sliceStubNames.RawOffset)
+            sliceStubNames = null;
 
         // Ensure raw block sits at the start of Scratch (BufferA region) so BufferB is free for per-text work.
         int blockStart;
@@ -1650,7 +1659,7 @@ internal sealed class ColdSearchSession
                     if (pos > raw.Length - 5) return BlockOutcome.Damaged;
                     var textForm = raw[pos++];
                     var textBytes = BinaryPrimitives.ReadInt32LittleEndian(raw[pos..]); pos += 4;
-                    if (textForm > 1 || textBytes < 0 || (long)raw.Length - pos < 6L + textBytes) return BlockOutcome.Damaged;
+                    if (textForm > 1 || textBytes < 0 || (textForm == 1 && (textBytes & 1) != 0) || (long)raw.Length - pos < 6L + textBytes) return BlockOutcome.Damaged;
                     var childName = DecodeTextBytes(textForm, raw.Slice(pos, textBytes));
                     pos += textBytes;
                     var childShape = BinaryPrimitives.ReadUInt16LittleEndian(raw[pos..]); pos += 2;
@@ -2218,15 +2227,33 @@ internal sealed class ColdSearchSession
 
     private static bool TryUnframeInSlot(ColdSearchSlot slot, int plainLen, out int rawOffset, out int rawLen, out bool inPlace)
     {
-        var destStart = plainLen <= ColdSearchPool.HalfScratchBytes ? ColdSearchPool.HalfScratchBytes : plainLen;
-        var dest = slot.Scratch.AsSpan(destStart, slot.Scratch.Length - destStart);
-        if (!IndexUnitCodec.TryUnframeInto(slot.Scratch.AsSpan(0, plainLen), dest, out rawLen, out inPlace))
+        var dest = slot.UnframeDestFor(plainLen, out var destStart);
+        var payload = slot.Scratch.AsSpan(0, plainLen);
+        if (IndexUnitCodec.TryUnframeInto(payload, dest, out rawLen, out inPlace))
         {
-            rawOffset = 0;
-            return false;
+            rawOffset = inPlace ? 5 : destStart;
+            return true;
         }
-        rawOffset = inPlace ? 5 : destStart;
-        return true;
+        // Handle the theoretical 4-byte edge where a codec==1 block has plainLen in [4 MiB+1..4 MiB+4] and rawLen > Scratch.Length - plainLen.
+        if (plainLen > ColdSearchPool.HalfScratchBytes && plainLen >= 9 && payload[0] == 1)
+        {
+            var raw = BinaryPrimitives.ReadUInt32LittleEndian(payload[1..]);
+            if (raw is > 0 and <= IndexUnitCodec.MaxBlockBytes && raw > (uint)dest.Length)
+            {
+                var temp = new byte[raw];
+                if (IndexUnitCodec.TryUnframeInto(payload, temp, out rawLen, out _))
+                {
+                    Buffer.BlockCopy(temp, 0, slot.Scratch, 0, rawLen);
+                    rawOffset = 0;
+                    inPlace = true;
+                    return true;
+                }
+            }
+        }
+        rawOffset = 0;
+        rawLen = 0;
+        inPlace = false;
+        return false;
     }
 
     /// <summary>Reads only the compact disk shape table from the prefix of Names block 0 (for freshly-built units whose hot Names table uses ObjectShapes.Snapshot).</summary>
@@ -2282,7 +2309,7 @@ internal sealed class ColdSearchSession
             if (p > buf.Length - 5) return false;
             var form = buf[p++];
             var len = BinaryPrimitives.ReadInt32LittleEndian(buf[p..]); p += 4;
-            if (form > 1 || len < 0 || len > buf.Length - p) return false;
+            if (form > 1 || len < 0 || (form == 1 && (len & 1) != 0) || len > buf.Length - p) return false;
             p += len;
             return true;
         }
@@ -2292,7 +2319,7 @@ internal sealed class ColdSearchSession
             if (p > buf.Length - 5) return false;
             var form = buf[p++];
             var len = BinaryPrimitives.ReadInt32LittleEndian(buf[p..]); p += 4;
-            if (form > 1 || len < 0 || len > buf.Length - p) return false;
+            if (form > 1 || len < 0 || (form == 1 && (len & 1) != 0) || len > buf.Length - p) return false;
             value = DecodeTextBytes(form, buf.Slice(p, len));
             p += len;
             return true;
