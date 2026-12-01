@@ -486,6 +486,8 @@ function PreviewPane({ controller, live }: { readonly controller: BigQueryInspec
   const preview = view.preview
   const key = preview?.status === 'ready' ? preview.key : undefined
   const tab = useServiceSelector(results, all => key === undefined ? undefined : all[key])
+  // The full schema comes from tables.get, which needs only bigquery.tables.get: offered when reading rows failed.
+  const columns = view.value && hasColumnsTab(view.value) ? (view.value.schema?.length || view.value.columns?.length) : undefined
 
   return <>
     <div className="bq-props-fill-toolbar">
@@ -507,11 +509,19 @@ function PreviewPane({ controller, live }: { readonly controller: BigQueryInspec
       : preview.status === 'error'
         ? <div className="bq-props-center">
           <InlineError message={preview.message} context={`Preview Rows - ${view.project}.${view.dataset}.${view.name}`}
-            actions={live ? [{ label: 'Retry', run: () => controller.reloadPreview() }] : []} />
+            actions={[
+              ...live ? [{ label: 'Retry', run: () => controller.reloadPreview() }] : [],
+              ...columns !== undefined ? [{ label: 'Show Columns', run: () => controller.selectTab('columns') }] : []
+            ]} />
+          {columns !== undefined && <p className="bq-props-muted">{`The table's ${formatCount(columns)} ${plural(columns, 'column')} are listed on the Columns tab, from its metadata.`}</p>}
         </div>
         : !tab?.sets.length
           ? <div className="bq-props-center"><p className="bq-props-muted">Preview rows are no longer available.</p></div>
           : <div className="peek-rows" data-bq-preview-rows="">
+            {preview.failure !== undefined && <div className="bq-props-notice" role="status">
+              <Icon name="warning" />
+              <span>{`Preview Rows stopped early: ${preview.failure}`}</span>
+            </div>}
             <ResultsStack tabId={preview.key} tab={tab} />
             {preview.rowsRead === 0 && <p className="bq-props-empty-note">This table has no rows.</p>}
           </div>}

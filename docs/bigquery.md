@@ -708,7 +708,9 @@ Results and tab close behave as for a query. It reads at most 1,000 rows through
 rows past them are counted, not read; when the result budget or the computer's low memory stops it early, Messages says
 which. Views, materialized views and external tables have no stored rows to list, so the menu
 does not offer it (Script As › SELECT queries them, billed). A table with row access policies answers `ROW_ACCESS`, since
-`tabledata.list` cannot apply them. Execute on the tab runs its text as a normal, billed query.
+`tabledata.list` cannot apply them. A refusal names the table and the permission refused: `bigquery.tables.get` when the
+table's metadata cannot be read, `bigquery.tables.getData` when its schema can but its rows cannot (`PERMISSION_DENIED`).
+Execute on the tab runs its text as a normal, billed query.
 
 ### Script As
 
@@ -772,7 +774,10 @@ Sections appear in canonical order, omitting tabs that do not apply to the objec
 - **Labels** (`flow`, when labels are present on tables or datasets): Key-value label chips with per-label copy and **Copy all**.
 - **Preview Rows** (`fill`, native tables, snapshots and clones only): Lazy-loaded only when the tab is selected (never on
   open and never while arrowing past tabs), using the free `tabledata.list` preview path in `ResultsStack` with zero billed
-  queries.
+  queries. A read that keeps no rows (a refused `bigquery.tables.getData`, row access policies, a timeout) shows its error
+  with Retry instead of an empty grid, and, since `tables.get` needs only `bigquery.tables.get`, **Show Columns** opens the
+  full schema on the Columns tab; a read that stopped after keeping rows shows them under a notice saying why it stopped.
+  When the object's metadata cannot be read at all, every tab, Definition included, shows that refusal at once.
 
 Alongside the formatted `groups` and Search Objects' flattened `columns` (`columnsCut`, up to 1,000 path rows),
 `bigquery.properties` returns bounded structured fields from the single free metadata call (`src/shared/bigquery/objects.ts`,

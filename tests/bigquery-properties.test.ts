@@ -16,7 +16,7 @@ import {
   formatBigQueryType, hasStorageOrLayout, partitionColumnName, schemaRowsToLocalTable, shortPartitionLabel,
   storageRatioSegments
 } from '../src/renderer/src/explorer/bigquery-properties-format'
-import { BigQueryPropertiesService } from '../src/renderer/src/explorer/BigQueryPropertiesService'
+import { BigQueryPropertiesService, bigQueryPreviewOutcome } from '../src/renderer/src/explorer/BigQueryPropertiesService'
 import BigQueryPropertiesTab from '../src/renderer/src/explorer/BigQueryPropertiesTab'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import { deferred } from './fixtures/documents'
@@ -240,6 +240,42 @@ describe('BigQuery Properties pure formatters & schema tree', () => {
   })
 })
 
+/** A Preview Rows answer: `status`, its one set's stored rows (none when `rows` is undefined) and its error. */
+const previewAnswer = (status: QueryResult['status'], rows: number | undefined, error?: { readonly code: string; readonly message: string }): QueryResult => ({
+  resultSets: rows === undefined ? [] : [{
+    resultId: 1, index: 0, batchNumber: 1, iteration: 1, kind: 'rows', generation: 1,
+    columns: Array.from({ length: 60 }, (_, at) => ({ name: `c${at}`, dataType: 'STRING', nullable: true, wire: 'text' as const })),
+    rowsRead: rows, rowsAvailable: rows, rowsStored: rows, bytesStored: rows * 16, truncatedCells: 0, state: 'complete', incomplete: status !== 'completed'
+  }],
+  discardedResultSets: 0, recordsAffected: 0, elapsedMs: 10, status, completedBatches: status === 'completed' ? 1 : 0, totalBatches: 1, database: 'sales', messagesTruncated: false,
+  messages: error ? [{ kind: 'error', text: error.message }] : [],
+  ...(error ? { error: { ...error, batchNumber: 1, iteration: 1 } } : {}),
+  budget: { usedBytes: 0, globalBytes: 1024 * 1024, queryBytes: 1024 * 1024, generation: 1, seq: 1 },
+  completedAt: '2026-04-01T00:00:00.0000000'
+}) as QueryResult
+const deniedPreview = { code: 'PERMISSION_DENIED', message: 'Preview Rows cannot read varia-alpha.sales.orders. The account lacks the bigquery.tables.getData permission in project varia-alpha.' }
+
+describe('BigQuery Preview Rows outcome', () => {
+  it('shows a refused or timed-out read with no rows as its own error, never an empty incomplete grid', () => {
+    // The backend opens the set from tables.get's schema before tabledata.list is refused: an empty, incomplete set beside the error.
+    expect(bigQueryPreviewOutcome({ ok: true, value: previewAnswer('failed', 0, deniedPreview) }, 'k', 'unavailable'))
+      .toEqual({ state: { status: 'error', message: deniedPreview.message, code: 'PERMISSION_DENIED' }, keep: false })
+    expect(bigQueryPreviewOutcome({ ok: true, value: previewAnswer('timedOut', 0, { code: 'TIMEOUT', message: 'Timed out.' }) }, 'k', 'unavailable').state)
+      .toEqual({ status: 'error', message: 'Timed out.', code: 'TIMEOUT' })
+    expect(bigQueryPreviewOutcome({ ok: true, value: previewAnswer('failed', undefined, { code: 'NOT_FOUND', message: 'Gone.' }) }, 'k', 'unavailable').state)
+      .toEqual({ status: 'error', message: 'Gone.', code: 'NOT_FOUND' })
+    expect(bigQueryPreviewOutcome({ ok: false, error: 'Backend lost.', code: 'BACKEND_LOST' }, 'k', 'unavailable'))
+      .toEqual({ state: { status: 'error', message: 'Backend lost.', code: 'BACKEND_LOST' }, keep: false })
+  })
+
+  it('keeps rows a failed read already stored, saying why it stopped, and keeps a completed read as it is', () => {
+    expect(bigQueryPreviewOutcome({ ok: true, value: previewAnswer('failed', 40, deniedPreview) }, 'k', 'unavailable'))
+      .toEqual({ state: { status: 'ready', key: 'k', rowsRead: 40, failure: deniedPreview.message }, keep: true })
+    expect(bigQueryPreviewOutcome({ ok: true, value: previewAnswer('completed', 0) }, 'k', 'unavailable'))
+      .toEqual({ state: { status: 'ready', key: 'k', rowsRead: 0 }, keep: true })
+  })
+})
+
 describe('BigQueryPropertiesService', () => {
   it('opens for tables, views, routines and datasets, live, deduplicates open tabs, and preserves promoted tab', async () => {
     const { service, api, documents, replies } = setupService()
@@ -382,6 +418,20 @@ describe('BigQueryPropertiesService', () => {
     expect(results.release).toHaveBeenCalledWith(previewKey)
   })
 
+  it('shows a refused Preview Rows read as its error with its code and releases the empty result', async () => {
+    const { service, replies, executeReplies, results } = setupService()
+    const id = service.open(node('bqTable'))!
+    replies[0].resolve({ ok: true, value: richTableProps })
+    await new Promise(resolve => setImmediate(resolve))
+    service.selectTab(id, 'preview')
+    executeReplies[0].resolve({ ok: true, value: previewAnswer('failed', 0, deniedPreview) })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(service.view(id)?.preview).toEqual({ status: 'error', message: deniedPreview.message, code: 'PERMISSION_DENIED' })
+    expect(results.release).toHaveBeenCalled()
+    // The metadata, and so the full schema, stays: the Columns tab is still there.
+    expect(service.view(id)?.value?.schema).toHaveLength(richTableProps.schema!.length)
+  })
+
   it('blocks loadDdl while metadata is loading, cancels in-flight DDL/preview, handles finish failure, and cleans up on disconnect', async () => {
     const { service, api, replies, scriptReplies, executeReplies, connections, results } = setupService({ withBilledGate: true, withPreview: true })
     const id = service.open(node('bqTable'))!
@@ -448,7 +498,7 @@ describe('BigQueryPropertiesService', () => {
 })
 
 describe('BigQueryPropertiesTab UI', () => {
-  function setupUi(kind: BigQueryPropertyKind, props: BigQueryProperties) {
+  function setupUi(kind: BigQueryPropertyKind, props: BigQueryProperties, execute: () => Promise<ApiResult<QueryResult>> = async () => ({ ok: false as const, error: 'not called' })) {
     const fixture = workbenchFixture({ platform: 'win32', activeElement: () => document.activeElement })
     const writeClipboardText = vi.fn(async () => ({ ok: true as const, value: undefined }))
     ;(window as unknown as { varia?: unknown }).varia = { writeClipboardText }
@@ -458,7 +508,7 @@ describe('BigQueryPropertiesTab UI', () => {
         bigQueryProperties: vi.fn(async () => ({ ok: true as const, value: props })),
         scriptObjects: vi.fn(async () => ({ ok: true as const, value: { database: 'commerce', commands: 1, elapsedMs: 5, warnings: [], text: 'CREATE TABLE `analytics_prod.commerce.orders` (order_id INT64);' } })),
         cancelScripting: vi.fn(async () => ({ ok: true as const, value: { cancelled: 0 } })),
-        execute: vi.fn(async () => ({ ok: false as const, error: 'not called' })),
+        execute: vi.fn(execute),
         cancel: vi.fn(async () => ({ ok: true as const, value: { cancelled: true } }))
       },
       documents: fixture.documents,
@@ -573,6 +623,26 @@ describe('BigQueryPropertiesTab UI', () => {
       expect(el.querySelector('[data-bq-definition-editor]')).not.toBeNull()
       expect(el.textContent).toContain('Copy')
       expect(el.textContent).toContain('Open in New Query')
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('says why Preview Rows could not read a table and offers its full Columns list from metadata', async () => {
+    const { wb, bigQueryProperties, docId, cleanup } = setupUi('bqTable', richTableProps, async () => ({ ok: true, value: previewAnswer('failed', 0, deniedPreview) }))
+    try {
+      await new Promise(resolve => setImmediate(resolve))
+      const el = mount(createElement(WorkbenchProvider, { workbench: wb, children: createElement(BigQueryPropertiesTab, { documentId: docId }) }))
+      await act(async () => { bigQueryProperties.selectTab(docId, 'preview'); await new Promise(resolve => setImmediate(resolve)) })
+      expect(el.textContent).toContain(deniedPreview.message)
+      expect(el.textContent).not.toContain('This result is incomplete')
+      expect(el.querySelector('[data-bq-preview-rows]')).toBeNull()
+      expect(el.textContent).toContain("The table's 6 columns are listed on the Columns tab, from its metadata.")
+      const showColumns = [...el.querySelectorAll('button')].find(btn => btn.textContent === 'Show Columns')!
+      expect(showColumns).toBeDefined()
+      act(() => { showColumns.click() })
+      expect(bigQueryProperties.view(docId)?.activeTab).toBe('columns')
+      expect(el.textContent).toContain('6 columns')
     } finally {
       cleanup()
     }

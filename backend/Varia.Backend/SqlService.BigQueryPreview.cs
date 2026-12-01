@@ -68,6 +68,8 @@ internal sealed partial class SqlService
         var status = "completed";
         QueryFailure? failure = null;
         var name = args.Project + "." + args.Dataset + "." + args.Table;
+        // tables.get needs bigquery.tables.get; tabledata.list needs bigquery.tables.getData: a refusal names the one refused.
+        var permission = "bigquery.tables.get";
         try
         {
             using var table = await bigQuery.MetadataAsync(connection, BqMethod.TablesGet, t =>
@@ -89,6 +91,7 @@ internal sealed partial class SqlService
             {
                 sets.Add(set);
                 events.Opened(set);
+                permission = "bigquery.tables.getData";
                 await PreviewRowsAsync(connection, args, plan, set, budget, events, warn, token);
                 set.Complete();
                 events.Closed(set);
@@ -107,7 +110,7 @@ internal sealed partial class SqlService
             }
             else
             {
-                var mapped = PreviewFailure(error, args.Project);
+                var mapped = PreviewFailure(error, args.Project, permission, name);
                 status = "failed";
                 messages.Add(mapped.Message, MessageKind.Error);
                 failure = new(mapped.Code, mapped.Message, 1, 1);
@@ -212,14 +215,18 @@ internal sealed partial class SqlService
             : null;
     }
 
-    /// <summary>A preview's failure: ROW_ACCESS when row access policies refused tabledata.list, else the usual mapping.</summary>
-    internal static RequestException PreviewFailure(Exception error, string project)
+    /// <summary>A preview's failure: ROW_ACCESS when row access policies refused tabledata.list, else the usual mapping for the
+    /// call that failed (<paramref name="permission"/>: tables.get's or tabledata.list's), a refusal or a missing table naming
+    /// <paramref name="name"/>, so the pane says what happened rather than that the result is incomplete.</summary>
+    internal static RequestException PreviewFailure(Exception error, string project, string permission, string name)
     {
         if (error is RequestException own) return own;
-        var mapped = BigQueryErrors.Map(error, project, "bigquery.tables.getData") as RequestException ?? new RequestException("BACKEND_ERROR", "Preview Rows failed.");
         for (var current = error; current is not null; current = current.InnerException)
             if (current is Google.GoogleApiException api && (api.Error?.Message ?? api.Message).Contains("row access polic", StringComparison.OrdinalIgnoreCase))
                 return new RequestException("ROW_ACCESS", "This table has row access policies, which Preview Rows cannot apply. Use Script As › SELECT to query it (billed).");
-        return mapped;
+        var mapped = BigQueryErrors.Map(error, project, permission) as RequestException ?? new RequestException("BACKEND_ERROR", "Preview Rows failed.");
+        return mapped.Code is "PERMISSION_DENIED" or "NOT_FOUND"
+            ? new RequestException(mapped.Code, "Preview Rows cannot read " + name + ". " + mapped.Message)
+            : mapped;
     }
 }

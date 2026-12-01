@@ -772,4 +772,73 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       fixture.dispose()
     }
   })
+
+  it('says why BigQuery Peek cannot read a table: a refused Preview Rows read, and a Definition whose metadata is refused, fail at once with the access error', async () => {
+    const fixture = workbenchFixture({ platform: 'win32', activeElement: () => document.activeElement })
+    const denied = 'Preview Rows cannot read varia-alpha.sales.orders. The account lacks the bigquery.tables.getData permission in project varia-alpha.'
+    const refused = 'The account lacks the bigquery.tables.get permission in project varia-alpha. Google says: Access Denied: Table varia-alpha:sales.secret.'
+    const tableProps: BigQueryProperties = {
+      name: 'orders', type: 'table', elapsedMs: 8, fullName: 'varia-alpha.sales.orders', location: 'US',
+      schema: Array.from({ length: 52 }, (_, at) => ({ name: `c${at}`, type: 'STRING', mode: 'NULLABLE' })), groups: []
+    }
+    const results = { begin: vi.fn(), finish: vi.fn(() => Promise.resolve()), release: vi.fn() }
+    const api = {
+      explorerPeek: vi.fn(() => Promise.resolve(ok({ facts: {}, elapsedMs: 1 }))),
+      explorerCancel: vi.fn(async () => ok({ cancelled: 0 })),
+      scriptObjects: vi.fn(async () => ok({ warnings: [] })),
+      cancelScripting: vi.fn(async () => ok({ cancelled: 0 })),
+      writeClipboardText: vi.fn(async () => ok(undefined)),
+      // tables.get gave the schema; tabledata.list was refused, so the answer is an empty, incomplete set beside the error.
+      execute: vi.fn(async () => ok({
+        status: 'failed', resultSets: [{ rowsRead: 0, rowsStored: 0, incomplete: true }],
+        error: { code: 'PERMISSION_DENIED', message: denied, batchNumber: 1, iteration: 1 }, messages: [{ kind: 'error', text: denied }]
+      })),
+      cancel: vi.fn(async () => ok({ cancelled: true })),
+      bigQueryProperties: vi.fn(async (params: { name: string }) => params.name === 'secret'
+        ? { ok: false as const, error: refused, code: 'PERMISSION_DENIED' }
+        : ok(tableProps))
+    }
+    const connectionList = [{ id: connectionId, server: 'varia-alpha', displayName: 'Analytics', providerId: 'bigquery' as const }]
+    const connectionsStore = { getSnapshot: () => connectionList, get: (id: string) => id === connectionId ? connectionList[0] : undefined, subscribe: () => () => {} }
+    const peek = new PeekService({
+      api: api as never, connections: connectionsStore,
+      scriptingOptions: { getSnapshot: () => ({ options: {} as ScriptingOptions }), subscribe: () => () => {} },
+      results, billedGate: vi.fn(async () => ({ run: true as const })),
+      timers: { setTimeout: () => 1, clearTimeout: () => {} }, newId: () => 'bq-id'
+    })
+    const bigQueryProperties = new BigQueryPropertiesService({ api: api as never, documents: fixture.documents, connections: connectionsStore, results })
+    const peekTabs = new PeekTabService({ peek, documents: fixture.documents, targetIdOf: () => 'target-bq', connections: connectionsStore, bigQueryProperties })
+    const wb = Object.assign(fixture, { peek, peekTabs, bigQueryProperties, connections: connectionsStore, menus: { registerTarget: () => ({ dispose: () => {} }) } }) as unknown as Workbench
+    const tableNode = (name: string, kind: 'bqTable' | 'bqView' = 'bqTable'): ExplorerMenuNode => ({
+      id: 30, connectionId, kind, provider: 'bigquery', label: name, lost: false,
+      ref: { type: 'object', object: { kind, project: 'varia-alpha', dataset: 'sales', name } }
+    })
+    try {
+      peek.peek(tableNode('orders'), 'keyboard')
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+      mount(createElement(WorkbenchProvider, { workbench: wb, children: createElement(PeekCard) }))
+      await act(async () => { peek.selectTab('preview'); await Promise.resolve(); await Promise.resolve() })
+      const card = () => document.body.querySelector<HTMLElement>('[data-peek-card]')!
+      expect(peek.getSnapshot().open?.bigQuery?.preview).toEqual({ status: 'error', message: denied, code: 'PERMISSION_DENIED' })
+      expect(results.release).toHaveBeenCalled()
+      expect(card().textContent).toContain(denied)
+      expect(card().textContent).toContain("The table's 52 columns are listed on the Columns tab, from its metadata.")
+      expect(card().querySelector('[data-bq-preview-rows]')).toBeNull()
+      act(() => { [...card().querySelectorAll('button')].find(button => button.textContent === 'Show Columns')!.click() })
+      expect(peek.getSnapshot().open?.tab).toBe('columns')
+
+      // A view (or table) the account cannot read at all: its Definition tab shows tables.get's refusal, not a spinner.
+      for (const kind of ['bqView', 'bqTable'] as const) {
+        await act(async () => { peek.peek(tableNode('secret', kind), 'keyboard'); peek.selectTab('definition'); await Promise.resolve(); await Promise.resolve() })
+        expect(peek.getSnapshot().open).toMatchObject({ tab: 'definition', bigQuery: { loading: false, error: refused } })
+        expect(card().textContent).toContain(refused)
+        expect(card().textContent).not.toContain('Loading object metadata')
+      }
+    } finally {
+      peekTabs.dispose()
+      bigQueryProperties.dispose()
+      peek.dispose()
+      fixture.dispose()
+    }
+  })
 })
