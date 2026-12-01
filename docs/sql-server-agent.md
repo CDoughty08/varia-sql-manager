@@ -188,8 +188,17 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   system's ANSI code page) up to one step's 100,000 characters, and returns only its text, never its path
   (`openAgentStepScript`, the page names only the step type); the text replaces the command, with CRLF line endings if the file has any (LF otherwise), as one edit Undo takes back, and a
   refused file (too long, holding NUL bytes, a folder) says why under the command; SSIS on one scroll, with
-  the package picked inline from SSISDB's folders, projects and packages (or SQL Server and file system sources), its
-  parameters, environment, 32-bit runtime and logging; Analysis Services Command and Query with the Server they run on. On success and On failure choose next step, quit with success, quit
+  the package in one Package field (a combobox, `SsisPackagePicker`) that holds its `\SSISDB\Folder\Project\Package` path,
+  its parameters, environment, 32-bit runtime and logging. The field searches every package in SSISDB, read once per tab in one
+  bounded `ssis.describe` read (the `packages` view, up to 5,000; past that a note says the list is cut and a pasted path is taken
+  as written): every word typed (split on spaces and backslashes) must appear in the folder, project or package name, so a word
+  that names a folder or project keeps all its packages. Results list packages with their folder › project, name prefixes first,
+  then name matches, then the shorter path; Tree shows only the matching branches, opened, and ←/→ fold them. Matches are
+  marked. An empty field lists the packages picked on the server this session (Recent), then every folder, closed, opened to
+  the current package; Browse or Alt+↓ shows the folders while typing. Click or Enter writes the package into the field; Esc
+  or leaving the field keeps the current one. Pasting a full path and pressing Enter uses that package when SSISDB lists it
+  (when SSISDB could not be read, as written). A package that is not an entry point is tagged and can still be picked, and the
+  field says when the current package is not in SSISDB; Analysis Services Command and Query with the Server they run on. On success and On failure choose next step, quit with success, quit
   with failure or go to a named step (on the last step, Go to the next step makes Agent fail the job, "JobManager tried to run a
   non-existent step", even when the step succeeds, though msdb accepts it: so Add step gives a step added last Quit reporting success, the
   new step it follows goes to the next step if it still quits reporting success, a step read from the job keeps its action, and the list shows

@@ -336,6 +336,7 @@ change to a role's members; a sysadmin's are not evaluated.
 | `project` | `ssisProject` | Its row (deployment, version LSN, validation), its packages, its parameters (object type 20) and its environment references |
 | `package` | `ssisPackage` | Its row (format, version, entry point, validation) and its parameters (object type 30) |
 | `environment` | `ssisEnvironment` | Its row and its variables; a sensitive variable's value is never read |
+| `packages` | `ssisCatalog` | Every package the login may read, as folder, project, name and entry point, in path order (the Agent SSIS step's package picker) |
 
 | Feature | Found when the catalog has |
 | --- | --- |
@@ -709,6 +710,7 @@ Environment reference types: `R` Relative, `A` Absolute. Parameter value types: 
 | `description` | 1,024 | Characters in a description |
 | `value` | 4,000 | Characters of a parameter, variable or catalog property value; a longer one ends in "…" |
 | `rows` | 2,048 | Rows one describe list holds (packages, parameters, references, variables, properties); more set `truncated` |
+| `packageIndexRows` | 5,000 | Packages the `packages` view lists across the whole catalog (the Agent SSIS step's picker); more set `truncated` |
 | `describeBytes` | 4,000,000 | Estimated bytes of one describe answer; rows past it set `truncated` |
 | `revision` | 64 | Characters in a revision (a SHA-256 in hex) |
 | `messageChars` | 2,048 | Characters in an error message |

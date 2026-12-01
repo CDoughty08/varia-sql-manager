@@ -229,6 +229,8 @@ internal sealed class SsisService : IDisposable
     {
         object? basis = model switch
         {
+            // The packages view backs no write, so nothing compares its revision.
+            SsisPackagesModel => null,
             SsisCatalogModel { Truncated: true } or SsisProjectModel { Truncated: true } or SsisPackageModel { Truncated: true } or SsisEnvironmentModel { Truncated: true } => null,
             SsisCatalogModel catalog => new object?[] { catalog.View, catalog.Name, catalog.Properties?.Select(item => new[] { item.Name, item.Value }).ToList() },
             SsisFolderModel folder => new object?[] { folder.View, folder.Id, folder.Name, folder.Description },
@@ -565,7 +567,7 @@ internal sealed class SsisService : IDisposable
         Parameter("@folder", SqlDbType.NVarChar, catalog.Limit("name"), view switch { "folder" => target.Name, _ => target.SsisFolder }),
         Parameter("@project", SqlDbType.NVarChar, catalog.Limit("name"), view switch { "project" => target.Name, _ => target.SsisProject }),
         Parameter("@name", SqlDbType.NVarChar, catalog.Limit("packageName"), view is "package" or "environment" ? target.Name : null),
-        Parameter("@take", SqlDbType.Int, 0, catalog.Limit("rows") + 1),
+        Parameter("@take", SqlDbType.Int, 0, catalog.Limit(view == "packages" ? "packageIndexRows" : "rows") + 1),
         Parameter("@chars", SqlDbType.Int, 0, catalog.Limit("value")),
         Parameter("@admin", SqlDbType.Bit, 0, profile.Roles.Admin)
     ];
@@ -646,6 +648,15 @@ internal sealed class SsisService : IDisposable
                     variables.Add(new(reader.GetString(0), reader.GetString(1), Text(reader, 2), reader.GetBoolean(3), value));
                 }
                 model = new SsisEnvironmentModel("environment", id, folder, name, description, createdBy, created, variables, budget.Truncated);
+                break;
+            }
+            case "packages":
+            {
+                var packages = new List<SsisPackageIndexRowDto>();
+                var take = catalog.Limit("packageIndexRows");
+                while (await reader.ReadAsync(token) && budget.Take(packages.Count, take, reader.GetString(0).Length + reader.GetString(1).Length + reader.GetString(2).Length))
+                    packages.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetBoolean(3)));
+                model = new SsisPackagesModel("packages", packages, budget.Truncated);
                 break;
             }
             default: throw new InvalidOperationException("Unknown SSIS view " + view + ".");

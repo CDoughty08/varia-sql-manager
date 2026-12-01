@@ -45,12 +45,14 @@ describe('SSIS catalogue', () => {
     expect(json).not.toMatch(/32bit|32-bit/i)
   })
   it('describes each view\'s own SSIS kind, and probes each feature through a catalog object', () => {
-    expect(describeViews).toEqual(['catalog', 'folder', 'project', 'package', 'environment'])
+    expect(describeViews).toEqual(['catalog', 'folder', 'project', 'package', 'environment', 'packages'])
     for (const view of describeViews) {
       expect(nodeKinds, view).toContain(describeTargets[view])
       expect(kindScope(describeTargets[view]).startsWith('ssis'), view).toBe(true)
     }
-    expect(unique(Object.values(describeTargets))).toBe(true)
+    // Each object view describes its own kind; the packages view lists the whole catalog's packages.
+    expect(unique(describeViews.filter(view => view !== 'packages').map(view => describeTargets[view]))).toBe(true)
+    expect(describeTargets.packages).toBe('ssisCatalog')
     expect(Object.keys(ssisFeatureSources)).toEqual([...ssisFeatures])
     for (const source of Object.values(ssisFeatureSources)) expect(source).toMatch(/^catalog\.[a-z_]+(\.[a-z_]+)?$/)
     expect(catalogDatabase).toBe('SSISDB')

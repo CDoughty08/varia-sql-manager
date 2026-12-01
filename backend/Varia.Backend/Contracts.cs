@@ -1217,6 +1217,9 @@ internal sealed record SsisProjectModel(string View, long Id, string Folder, str
 internal sealed record SsisPackageModel(string View, long Id, string Folder, string Project, string Name, string? Description, int FormatVersion, string Version, string? VersionComments,
     bool EntryPoint, string ValidationStatus, string? Validated, List<SsisParameterDto> Parameters, bool Truncated);
 internal sealed record SsisVariableDto(string Name, string Type, string? Description, bool Sensitive, string? Value);
+internal sealed record SsisPackageIndexRowDto(string Folder, string Project, string Name, bool EntryPoint);
+/// <summary>The packages view: every package the login may read, in path order. It has no revision.</summary>
+internal sealed record SsisPackagesModel(string View, List<SsisPackageIndexRowDto> Packages, bool Truncated);
 internal sealed record SsisEnvironmentModel(string View, long Id, string Folder, string Name, string? Description, string CreatedBy, string Created, List<SsisVariableDto> Variables, bool Truncated);
 /// <summary>ssis.execute's action (src/shared/ssis/schema.ts SsisAction): the verb and its own members, null for other verbs'.
 /// SsisActionService.Validate refuses a member its verb does not take.

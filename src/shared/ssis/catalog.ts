@@ -160,11 +160,12 @@ export const describeViews = [
   'folder',
   'project',
   'package',
-  'environment'
+  'environment',
+  'packages'
 ] as const
 export type SsisDescribeView = typeof describeViews[number]
 export const describeTargets: { readonly [V in SsisDescribeView]: NodeKind } = {
-  catalog: 'ssisCatalog', folder: 'ssisFolder', project: 'ssisProject', package: 'ssisPackage', environment: 'ssisEnvironment'
+  catalog: 'ssisCatalog', folder: 'ssisFolder', project: 'ssisProject', package: 'ssisPackage', environment: 'ssisEnvironment', packages: 'ssisCatalog'
 }
 
 /** `validation_status` of a project, package or reference: the catalog writes 'N' when it deploys one (the fake catalog's
@@ -452,6 +453,8 @@ export const ssisLimits = {
   value: 4_000,
   /** Rows one describe list holds (packages, parameters, references, variables, properties); more set `truncated`. */
   rows: 2_048,
+  /** Packages the packages view (the Agent SSIS step's picker) lists across the whole catalog; more set `truncated`. */
+  packageIndexRows: 5_000,
   /** A describe answer's estimated size; rows past it set `truncated`, well inside the 16 MiB response limit. */
   describeBytes: 4_000_000,
   revision: 64,

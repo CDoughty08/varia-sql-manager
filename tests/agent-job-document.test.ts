@@ -700,10 +700,34 @@ describe("the job document's Steps page", () => {
     await second
     replies[0]!(project('P1'))
     await first
-    // Each reply fills its own entry, whichever comes back last; browsing opens a project without dropping another's describe.
+    // Each reply fills its own entry, whichever comes back last.
     expect(Object.keys(jobDocuments.get(id)?.ssis?.projectModels ?? {}).sort()).toEqual(['F\\P1', 'F\\P2'])
-    void jobDocuments.loadSsisPackage(id, 'F', 'P1', undefined, true)
-    expect(jobDocuments.get(id)?.ssis).toMatchObject({ open: 'F\\P1', projectModels: { 'F\\P2': expect.anything() } })
+  })
+  it('reads every SSISDB package once for the step picker, and keeps recent packages per server for the session', async () => {
+    const fixture = opened(stepped()), { jobDocuments } = fixture
+    const packages = [{ folder: 'F', project: 'P', name: 'K.dtsx', entryPoint: true }]
+    const describeSsis = vi.fn(async () => ({ ok: true, value: { elapsedMs: 1, model: { view: 'packages', packages, truncated: false } } }))
+    Object.assign(fixture.api, { describeSsis })
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    await Promise.all([jobDocuments.loadSsisIndex(id), jobDocuments.loadSsisIndex(id)])
+    await jobDocuments.loadSsisIndex(id)
+    expect(describeSsis).toHaveBeenCalledTimes(1)
+    expect(describeSsis.mock.calls[0]).toMatchObject([{ view: 'packages', target: { kind: 'ssisCatalog', name: 'SSISDB' } }])
+    expect(jobDocuments.get(id)?.ssis?.index).toEqual({ packages, truncated: false })
+    expect(jobDocuments.ssisRecent(id)).toEqual([])
+    jobDocuments.rememberSsisPackage(id, packages[0]!)
+    jobDocuments.rememberSsisPackage(id, { ...packages[0]! })
+    expect(jobDocuments.ssisRecent(id)).toEqual(packages)
+  })
+  it('shows why the SSIS step picker could not read SSISDB', async () => {
+    const fixture = opened(stepped()), { jobDocuments } = fixture
+    Object.assign(fixture.api, { describeSsis: vi.fn(async () => ({ ok: true, value: { elapsedMs: 1, error: { code: 'NO_DB_ACCESS', message: 'No access to SSISDB.' } } })) })
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    await jobDocuments.loadSsisIndex(id)
+    expect(jobDocuments.get(id)?.ssis).toMatchObject({ error: 'No access to SSISDB.' })
+    expect(jobDocuments.get(id)?.ssis?.index).toBeUndefined()
   })
 })
 

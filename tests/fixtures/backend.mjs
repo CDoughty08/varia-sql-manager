@@ -2500,6 +2500,16 @@ const ssisModels = {
     view: 'package', id: 11, folder: target.ssisFolder, project: target.ssisProject, name: target.name, formatVersion: 8, version: '1.0.7', versionComments: 'Adds the ledger step',
     entryPoint: target.name !== 'Child.dtsx', validationStatus: 'N', parameters: [ssisParameter('Rows', { dataType: 'Int64', designDefault: '9000000000' })], truncated: false
   }),
+  // Every package across the catalog (the Agent SSIS step's picker): the explorer's Finance › Loads and a few more folders to search.
+  packages: () => ({
+    view: 'packages', truncated: false,
+    packages: [
+      ['Finance', 'ETL', 'Helpers_Lookup.dtsx', false], ['Finance', 'ETL', 'LoadStaging.dtsx'], ['Finance', 'ETL', 'LoadStagingHR.dtsx'], ['Finance', 'ETL', 'LoadStagingSales.dtsx'],
+      ['Finance', 'Loads', 'Child.dtsx', false], ['Finance', 'Loads', 'Daily.dtsx'], ['Finance', 'Reporting', 'ExportMonthEnd.dtsx'], ['Finance', 'Reporting', 'RefreshCubes.dtsx'],
+      ['HR', 'Payroll', 'ExportPayrollFile.dtsx'], ['HR', 'Payroll', 'LoadStagingPayroll.dtsx'], ['Operations', 'Logistics', 'SalesShipments.dtsx'],
+      ['Sales', 'CRMSync', 'PullAccounts.dtsx'], ['Sales', 'CRMSync', 'PushLeads.dtsx'], ['Sales', 'Forecast', 'LoadTargets.dtsx']
+    ].map(([folder, project, name, entryPoint = true]) => ({ folder, project, name, entryPoint }))
+  }),
   environment: target => ({
     view: 'environment', id: 5, folder: target.ssisFolder, name: target.name, description: 'Test servers', createdBy: 'CONTOSO\\etl', created: ssisTime,
     variables: [{ name: 'Port', type: 'Int32', sensitive: false, value: '1433' }, { name: 'Secret', type: 'String', sensitive: true, description: 'Never read' }], truncated: false
@@ -2523,7 +2533,7 @@ async function ssisDescribe(id, { view, target }) {
   if (await controlled(join('ssis', 'fail'))) return respond(id, { elapsedMs: 1, error: { code: 'TIMEOUT', message: 'The SSIS Catalog did not answer in time.', retryable: true } })
   if (await controlled(join('ssis', 'missing'))) return respond(id, { elapsedMs: 1, error: { code: 'NOT_FOUND', message: `The ${view} ${target.name} no longer exists in the SSIS Catalog.`, retryable: false } })
   const model = ssisModels[view](target)
-  return respond(id, { model: view === 'project' && await controlled(join('ssis', 'many')) ? ssisMany(model) : model, revision: 'a'.repeat(64), elapsedMs: 1 })
+  return respond(id, { model: view === 'project' && await controlled(join('ssis', 'many')) ? ssisMany(model) : model, ...view === 'packages' ? {} : { revision: 'a'.repeat(64) }, elapsedMs: 1 })
 }
 
 /** ssis.execution: one failed execution's run page (its overview, messages newest first filtered by the requested message types and
