@@ -707,8 +707,13 @@ internal sealed partial class ObjectSearchService
                             merged.PendingPass2 = true;
                             merged.IsPass1 = pp2.IsPass1;
                             merged.SaveWhenHeld = pp2.SaveWhenHeld;
+                            merged.BuiltOn = pp2.BuiltOn;
+                            merged.BuiltOnVersion = pp2.BuiltOnVersion;
+                            merged.ForceSave = pp2.ForceSave;
+                            merged.ClearsDroppedAt = pp2.ClearsDroppedAt;
                             merged.BuiltByNumber = pp2.BuiltByNumber;
                             merged.AppliedNumber = Math.Max(pp2.AppliedNumber, maxFetch);
+                            merged.QueueBytes = Math.Max(merged.Bytes, pp2.QueueBytes);
                             Store.SetCopyBuiltBy(merged, merged.BuiltByNumber);
                             Store.RaiseCopyApplied(merged, merged.AppliedNumber);
                             // Carry forward any earlier moved details already recorded on pp2 so chained merges never lose them.
@@ -722,14 +727,30 @@ internal sealed partial class ObjectSearchService
                             {
                                 if (!state.Closed && ReferenceEquals(state.Index.Get(key), pp2))
                                 {
-                                    // Also record on pp2 under gate so a concurrent Hold that already pinned pp2 sees the moved details.
-                                    foreach (var s in snapshot)
-                                        pp2.RecordMovedDetail(s.Kind, s.Name, s.Detail, s.IsHydrate, s.HydrateConnectionIds);
-                                    state.Index.Put(merged);
-                                    placed = true;
-                                    mergedPendingPass2 = true;
+                                    // Lock order: state.Gate -> pendingPass2Gate -> coordinator.gate (BigQuery.cs:50).
+                                    // Verify pp2 is still pendingPass2 (not already dequeued by FlushPendingPass2) and swap pendingPass2Map atomically.
+                                    lock (pendingPass2Gate)
+                                    {
+                                        if (pp2.PendingPass2)
+                                        {
+                                            // Also record on pp2 under gate so a concurrent Hold that already pinned pp2 sees the moved details.
+                                            foreach (var s in snapshot)
+                                                pp2.RecordMovedDetail(s.Kind, s.Name, s.Detail, s.IsHydrate, s.HydrateConnectionIds);
+                                            state.Index.Put(merged);
+                                            if (pendingPass2Map.TryGetValue((state, key), out var node) && ReferenceEquals(node.Value.Read, pp2))
+                                            {
+                                                var newBytes = merged.QueueBytes;
+                                                var delta = newBytes - node.Value.Bytes;
+                                                node.Value = node.Value with { Read = merged, Bytes = newBytes };
+                                                if (delta > 0) coordinator.AddPendingPass2(delta);
+                                                else if (delta < 0) coordinator.RemovePendingPass2(-delta);
+                                            }
+                                            placed = true;
+                                            mergedPendingPass2 = true;
+                                        }
+                                    }
                                 }
-                                else state.Index.Abandon(merged);
+                                if (!placed) state.Index.Abandon(merged);
                             }
                             if (placed) Store.RaiseAppliedInMemory(scope, IndexUnitKind.Dataset, project, dataset, maxFetch);
                         }
@@ -741,10 +762,16 @@ internal sealed partial class ObjectSearchService
                             {
                                 if (!state.Closed && ReferenceEquals(state.Index.Get(key), pp2))
                                 {
-                                    foreach (var s in snapshot)
-                                        pp2.RecordMovedDetail(s.Kind, s.Name, s.Detail, s.IsHydrate, s.HydrateConnectionIds);
-                                    stillLive = true;
-                                    mergedPendingPass2 = true;
+                                    lock (pendingPass2Gate)
+                                    {
+                                        if (pp2.PendingPass2)
+                                        {
+                                            foreach (var s in snapshot)
+                                                pp2.RecordMovedDetail(s.Kind, s.Name, s.Detail, s.IsHydrate, s.HydrateConnectionIds);
+                                            stillLive = true;
+                                            mergedPendingPass2 = true;
+                                        }
+                                    }
                                 }
                             }
                             if (stillLive && maxFetch > 0) Store.RaiseAppliedInMemory(scope, IndexUnitKind.Dataset, project, dataset, maxFetch);
@@ -1419,7 +1446,7 @@ internal sealed partial class ObjectSearchService
                         continue;
                     }
                     // Kept hydrate detail on a ChildrenLeftOut cut read: stays if object still exists with matching creation time
-                    // (or if missing only because listingSeq <= detailFetch); exits on drop/recreate (emitting evicted) or newer digest match.
+                    // (or if missing only because listingSeq <= detailFetch); exits on drop/recreate (emitting evicted) or newer digest mismatch.
                     if (leasedTable is not null)
                     {
                         var foundAt = FindTopLevelEntry(leasedTable, item.Name, item.Kind == "bqRoutine");
@@ -1622,14 +1649,7 @@ internal sealed partial class ObjectSearchService
         var key = project + "\u0001" + dataset;
         var conns = ConnectionsOfScope(scope.SeedHex);
         if (conns.Count == 0) return;
-        var primaryState = conns[0];
         var definitions = !slower.DefinitionsLeftOut;
-        var discovered = false;
-        lock (primaryState.Gate)
-        {
-            if (primaryState.Closed) return;
-            discovered = primaryState.DiscoveredProjects.Contains(project, StringComparer.Ordinal);
-        }
 
         // Pin slower on any connection still holding it so it cannot be evicted while we read/merge it.
         var pinnedConns = new List<(State State, DatabaseIndex Unit)>();
@@ -1645,6 +1665,13 @@ internal sealed partial class ObjectSearchService
             }
             // Abort if no connection still holds slower (already replaced or closed).
             if (pinnedConns.Count == 0) return;
+            var primaryState = pinnedConns[0].State;
+            bool discovered;
+            lock (primaryState.Gate)
+            {
+                if (primaryState.Closed) return;
+                discovered = primaryState.DiscoveredProjects.Contains(project, StringComparer.Ordinal);
+            }
             using var slowerLease = slower.Lease();
             if (!slower.FullyHot
                 || (slowerLease.Hot & (IndexLedgerTier.Names | IndexLedgerTier.Children)) != (IndexLedgerTier.Names | IndexLedgerTier.Children)
@@ -1672,8 +1699,8 @@ internal sealed partial class ObjectSearchService
                 var slotApplied = Store.GetSlotApplied(scope, IndexUnitKind.Dataset, project, dataset);
                 var lastMark = Store.GetSlotLastMark(scope, IndexUnitKind.Dataset, project, dataset);
                 var slowerNumber = slower.StaleSeen != long.MaxValue ? slower.StaleSeen : slower.BuiltByNumber;
-                // Never overwrite a newer listing or a DDL mark with a slower/older read.
-                if ((slowerNumber > 0 && slotListing > slowerNumber) || (lastMark > 0 && slowerNumber <= lastMark))
+                // Never overwrite a newer listing or a DDL mark with a slower/older read (including pre-configure number-0 reads).
+                if (slotListing > slowerNumber || (lastMark > 0 && slowerNumber <= lastMark))
                     return;
                 currentSaved = Store.Saves ? Store.Find(scope, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background) : null;
                 DatabaseIndex? currentCopy = null;

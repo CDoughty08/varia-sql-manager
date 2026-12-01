@@ -198,9 +198,10 @@ internal sealed partial class ObjectSearchService
                 unchangedLoad = pre;
                 preload.ConsumedUnit = true;
             }
-            else if (EvictionEnabled && preload is null)
+            else if (EvictionEnabled && (preload is null || preload.LoadedUnit is null || preload.Unit?.Generation != unit.Generation))
             {
                 // Run admission.ReserveAsync + Store.Load strictly outside coordinator/total/SqlConnection (no hold-and-wait).
+                ReleasePreload(state, preload);
                 return new(null, NeedLoad: new(unit, Unchanged: true));
             }
             else
@@ -245,7 +246,7 @@ internal sealed partial class ObjectSearchService
         DatabaseIndex? kept = null;
         long listingCharged = 0;
         long savedListingCharged = 0;
-        void ReleaseListingCharge()
+        void ReleaseListingCharge(bool releasePreloadListing = false)
         {
             if (listingCharged > 0)
             {
@@ -258,6 +259,12 @@ internal sealed partial class ObjectSearchService
                 budget.Release(savedListingCharged);
                 lease?.ReleaseBytes(savedListingCharged);
                 savedListingCharged = 0;
+            }
+            if (releasePreloadListing && preload is { ListingCharged: > 0 })
+            {
+                budget.Release(preload.ListingCharged);
+                preload.ListingCharged = 0;
+                preload.ListingBytes = null;
             }
         }
         // Abandons any unheld merged read, leftover adopted/reader charges, and lease charges so a fallback whole read on the
@@ -298,8 +305,11 @@ internal sealed partial class ObjectSearchService
                     var ok = lease is not null ? lease.TryChargeBudget(savedRawLen, 0, allowOutgrow: true) : budget.TryTake(savedRawLen, 0);
                     if (!ok)
                     {
-                        if (EvictionEnabled && preload is null)
+                        if (EvictionEnabled && (preload is null || preload.ListingBytes is null || preload.Unit?.Generation != unit.Generation))
+                        {
+                            ReleasePreload(state, preload);
                             return new(null, NeedLoad: new(unit, Unchanged: false, ListingEstimate: savedRawLen));
+                        }
                         Interlocked.Increment(ref rebuildWholeFallbacks);
                         RecordNeed(state, database, savedRawLen);
                         RebuildFallbackForChecks?.Invoke(database, "listing-room");
@@ -342,8 +352,10 @@ internal sealed partial class ObjectSearchService
                 load = preUnit;
                 preload.ConsumedUnit = true;
             }
-            else if (EvictionEnabled && preload?.LoadedUnit is null)
+            else if (EvictionEnabled && (preload is null || preload.LoadedUnit is null || preload.Unit?.Generation != unit.Generation))
             {
+                if (preload?.Unit is not null && preload.Unit.Generation != unit.Generation)
+                    ReleasePreload(state, preload);
                 return new(null, NeedLoad: new(unit, Unchanged: false));
             }
             else
@@ -391,7 +403,7 @@ internal sealed partial class ObjectSearchService
                 return new(new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."), NeededBytes: need);
             }
             // Current listing rows and saved listing view are no longer needed once Seed has copied kept entries and ids.
-            ReleaseListingCharge();
+            ReleaseListingCharge(releasePreloadListing: true);
             await using var command = connection.CreateCommand();
             command.CommandTimeout = 0;
             var ids = Ids(plan.Reread);

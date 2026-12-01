@@ -1208,6 +1208,22 @@ internal sealed partial class ObjectSearchService : IDisposable
         }
     }
 
+    private void ReleasePreload(State state, ReloadPreload? preload)
+    {
+        if (preload is null) return;
+        if (preload.LoadedUnit is { Value: { } unconsumed } && !preload.ConsumedUnit)
+            state.Index.Abandon(unconsumed);
+        preload.LoadedUnit = null;
+        preload.ConsumedUnit = false;
+        if (preload.ListingCharged > 0)
+        {
+            budget.Release(preload.ListingCharged);
+            preload.ListingCharged = 0;
+        }
+        preload.ListingBytes = null;
+        preload.Unit = null;
+    }
+
     private async Task<(ObjectIndexSkip? Skip, long Need)> ReadOnceAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, bool children,
         CancellationToken token, bool readAlone = false, long carryNeed = 0, bool forceSave = false, bool saveWhenHeld = true, IndexLeftOutCause memoryOnlyCause = IndexLeftOutCause.None, bool skipReload = false)
     {
@@ -1223,6 +1239,8 @@ internal sealed partial class ObjectSearchService : IDisposable
 
                 // Phase 2 outside coordinator/total/SqlConnection/listing charges: reserve via admission and load from store (no hold-and-wait).
                 preload ??= new ReloadPreload();
+                if (preload.Unit is not null && preload.Unit.Generation != needLoad.Unit.Generation)
+                    ReleasePreload(state, preload);
                 preload.Unit = needLoad.Unit;
                 if (needLoad.ListingEstimate > 0)
                 {
@@ -1230,6 +1248,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                         TimeSpan.FromSeconds(5), token).ConfigureAwait(false);
                     if (listRes is null)
                     {
+                        ReleasePreload(state, preload);
                         Interlocked.Increment(ref rebuildWholeFallbacks);
                         RecordNeed(state, database, needLoad.ListingEstimate);
                         RebuildFallbackForChecks?.Invoke(database, "listing-room");
@@ -1240,6 +1259,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                     var listLoad = Store.LoadListing(needLoad.Unit, token);
                     if (listLoad.Value is not { Length: > 0 } bytes)
                     {
+                        ReleasePreload(state, preload);
                         Count(ref reloadRefused, database, "refused:" + listLoad.Problem);
                         effectiveSkipReload = true;
                         continue;
@@ -1249,6 +1269,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                     if (delta > 0 && !budget.TryTake(delta, Limits.Shares.HeldBack))
                     {
                         if (fromRes > 0) listRes.Return(fromRes);
+                        ReleasePreload(state, preload);
                         Interlocked.Increment(ref rebuildWholeFallbacks);
                         RecordNeed(state, database, bytes.Length);
                         RebuildFallbackForChecks?.Invoke(database, "listing-room");
@@ -1262,6 +1283,13 @@ internal sealed partial class ObjectSearchService : IDisposable
                     continue;
                 }
 
+                // Abandon any stale unconsumed preloaded unit BEFORE calling ReserveAsync so it never blocks admission for the new generation.
+                if (preload.LoadedUnit is { Value: { } staleUnconsumed } && !preload.ConsumedUnit)
+                {
+                    state.Index.Abandon(staleUnconsumed);
+                    preload.LoadedUnit = null;
+                    preload.ConsumedUnit = false;
+                }
                 var unitEstimate = Math.Max(needLoad.Unit.Summary.MemoryBytes, needLoad.Unit.Summary.NamesBytes)
                     + (needLoad.Unit.Summary.Definitions ? Math.Max(needLoad.Unit.FileBytes / 2, 4096) : 0)
                     + (needLoad.Unchanged ? Math.Max(0, needLoad.Unit.Summary.RawBytes[(int)IndexSection.Listing]) : 0);
@@ -1271,6 +1299,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                     : IndexReservation.Empty;
                 if (unitRes is null)
                 {
+                    ReleasePreload(state, preload);
                     if (!needLoad.Unchanged)
                     {
                         Interlocked.Increment(ref rebuildWholeFallbacks);
@@ -1296,6 +1325,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                 }
                 if (loaded.Value is null)
                 {
+                    ReleasePreload(state, preload);
                     if (loaded.Problem == IndexFileProblem.Budget && !needLoad.Unchanged)
                     {
                         Interlocked.Increment(ref rebuildWholeFallbacks);
@@ -1306,24 +1336,17 @@ internal sealed partial class ObjectSearchService : IDisposable
                     effectiveSkipReload = true;
                     continue;
                 }
-                if (preload.LoadedUnit is { Value: { } prevUnconsumed } && !preload.ConsumedUnit)
-                    state.Index.Abandon(prevUnconsumed);
                 preload.LoadedUnit = loaded;
                 preload.ConsumedUnit = false;
             }
+            ReleasePreload(state, preload);
             var (finalSkip, finalNeed, _) = await ReadOnceInnerAsync(connectionId, state, database, render, definitions, perDatabase, children,
                 token, readAlone, carryNeed, forceSave, saveWhenHeld, memoryOnlyCause, skipReload: true, preload: null).ConfigureAwait(false);
             return (finalSkip, finalNeed);
         }
         finally
         {
-            if (preload is not null)
-            {
-                if (preload.LoadedUnit is { Value: { } unconsumed } && !preload.ConsumedUnit)
-                    state.Index.Abandon(unconsumed);
-                if (preload.ListingCharged > 0)
-                    budget.Release(preload.ListingCharged);
-            }
+            ReleasePreload(state, preload);
         }
     }
 
@@ -1383,15 +1406,25 @@ internal sealed partial class ObjectSearchService : IDisposable
             // Nothing held yet (the connection's first build, or a database it could not read before): what was saved of it stands
             // in only once its fingerprint says it still may, or once what changed has been read again.
             // A read again without children (WithFallbackAsync) follows a reload that already answered for the database.
-            if (!skipReload && held is null && children && await ReloadAsync(connection, state, database, render, definitions, perDatabase, children, readToken, token, lease, preload) is { } reloaded)
+            if (!skipReload && held is null && children)
             {
-                if (reloaded.NeedLoad is { } needLoad) return (null, 0, needLoad);
-                if (!reloaded.Reopen) return (reloaded.Skip, reloaded.NeededBytes, null);
-                // The login's permissions changed and its pools were cleared (by this build or check, or now): the whole read signs
-                // in again, with the token as it is now.
-                await connection.DisposeAsync();
-                connection = host.Connection(connectionId, perDatabase ? database : null);
-                await host.OpenAsync(connection, readToken);
+                if (await ReloadAsync(connection, state, database, render, definitions, perDatabase, children, readToken, token, lease, preload) is { } reloaded)
+                {
+                    if (reloaded.NeedLoad is { } needLoad) return (null, 0, needLoad);
+                    if (!reloaded.Reopen) return (reloaded.Skip, reloaded.NeededBytes, null);
+                    // Falling through to whole read after permissions change: release any unconsumed preload before opening whole read.
+                    ReleasePreload(state, preload);
+                    // The login's permissions changed and its pools were cleared (by this build or check, or now): the whole read signs
+                    // in again, with the token as it is now.
+                    await connection.DisposeAsync();
+                    connection = host.Connection(connectionId, perDatabase ? database : null);
+                    await host.OpenAsync(connection, readToken);
+                }
+                else
+                {
+                    // ReloadAsync returned null (falling through to whole read): release any unconsumed preload so the whole read has full room.
+                    ReleasePreload(state, preload);
+                }
             }
             // The fingerprint is taken before the batch, and again after it (HoldVerifiedAsync), only where a file would keep it; one
             // that fails leaves the read as it was, with nothing to compare next time.

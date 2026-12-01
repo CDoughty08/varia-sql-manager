@@ -1180,7 +1180,7 @@ internal static class IndexRebuildsChecks
 
             var writingEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var allowWriteContinue = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            search.Store.Committing = _ =>
+            search.Store.Saving = _ =>
             {
                 writingEntered.TrySetResult();
                 allowWriteContinue.Task.Wait(TimeSpan.FromSeconds(5));
@@ -1192,20 +1192,72 @@ internal static class IndexRebuildsChecks
                 using var turn = await search.Store.AcquireUnitTurnAsync(scope, IndexUnitKind.Dataset, Billing, "r2mark", CancellationToken.None);
                 var saveTask = search.Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built, turn, CancellationToken.None);
                 await writingEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                // Trigger MarkStale while SaveUnderTurnAsync is actively in-flight on the writer thread.
+                // Trigger MarkStale while SaveUnderTurnAsync is paused before Encode so stop.Token cancels Encode -> OutcomeForCanceled.
                 search.Store.MarkStale(scope, Billing, "r2mark");
                 allowWriteContinue.TrySetResult();
                 inflightOutcome = await saveTask.WaitAsync(TimeSpan.FromSeconds(5));
             }
             finally
             {
-                search.Store.Committing = null;
+                search.Store.Saving = null;
                 allowWriteContinue.TrySetResult();
                 idx.Abandon(built);
             }
             await search.Store.Idle();
             check(inflightOutcome == ApplySaveOutcome.Marked,
-                $"T-3b R2: in-flight MarkStale cancelling SaveUnderTurnAsync returns Marked, not FencedByClear (outcome={inflightOutcome})");
+                $"T-3b R2: in-flight MarkStale cancelling SaveUnderTurnAsync before Encode returns Marked via OutcomeForCanceled (outcome={inflightOutcome})");
+
+            // Also verify DamagedFile + fast DbOpened replacement still classifies the unwinding E1 save as FencedByDamage (not FencedByClear).
+            await Build(search, source, id, scope: new BigQueryIndexScope(Billing, "r2mark"));
+            await search.Store.Idle();
+            var baseCopy2 = idx.Get(key)!;
+            var baseVer2 = search.Store.GetSlotVersion(scope, IndexUnitKind.Dataset, Billing, "r2mark");
+            var fetchNum2 = search.Store.NextFetchNumber();
+            var built2 = new BigQueryReader(search.Limits, search.Pool, null).Read(Billing, "r2mark",
+                [new("bqTable", "bqTables", null, "t1", 1_700_000_000_000, null,
+                    Detail: new BigQueryDetail(null, null, null, [new BigQueryColumn("id", false, "INT64", false, null)],
+                        Description: "damage-race write", Created: 1_700_000_000_000, DetailFetch: fetchNum2))],
+                children: true, definitions: true)!;
+            built2.Sync = baseCopy2.Sync;
+            built2.StaleSeen = baseCopy2.StaleSeen;
+            built2.BuiltOnVersion = baseVer2;
+            built2.BuiltByNumber = baseCopy2.BuiltByNumber;
+            built2.AppliedNumber = fetchNum2;
+            built2.SaveWhenHeld = false;
+            built2.RefreshStub();
+
+            var savingDmg = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseDmg = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reopenedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            search.Store.Opened = () => reopenedTcs.TrySetResult();
+            search.Store.Saving = _ =>
+            {
+                savingDmg.TrySetResult();
+                releaseDmg.Task.Wait(TimeSpan.FromSeconds(5));
+            };
+            ApplySaveOutcome dmgOutcome;
+            try
+            {
+                using var turn2 = await search.Store.AcquireUnitTurnAsync(scope, IndexUnitKind.Dataset, Billing, "r2mark", CancellationToken.None);
+                var dmgSaveTask = search.Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built2, turn2, CancellationToken.None);
+                await savingDmg.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                // Trigger DamagedFile AND wait for replacement DbOpened (which resets lastEpochCause = None) BEFORE releasing the E1 writer thread!
+                search.Store.Db.Db!.Damaged?.Invoke();
+                await reopenedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                releaseDmg.TrySetResult();
+                dmgOutcome = await dmgSaveTask.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                search.Store.Saving = null;
+                search.Store.Opened = null;
+                releaseDmg.TrySetResult();
+                idx.Abandon(built2);
+            }
+            await search.Store.Idle();
+            check(dmgOutcome == ApplySaveOutcome.FencedByDamage,
+                $"T-3b R3: DamagedFile + fast DbOpened still classifies unwinding E1 SaveUnderTurnAsync as FencedByDamage (outcome={dmgOutcome})");
+
             search.Forget(id);
             await search.Store.Idle();
             check(search.Budget.Used == 0 && search.Pool.Stats.Texts == 0,
@@ -1410,9 +1462,14 @@ internal static class IndexRebuildsChecks
             check(listingAfterColdApply == origListing,
                 $"T-3b R2 (14d): cold-part Apply preserves slot.Listing without forging a new counter (orig={origListing}, after={listingAfterColdApply})");
 
-            // Chained pendingPass2 merges preserve earlier movedDetails (t1 then t2 both present on final merged pp2).
+            // Chained pendingPass2 merges preserve earlier movedDetails AND atomically update pendingPass2Map so Flush saves merged to disk!
             var pp2 = idx.Get(key)!;
             pp2.PendingPass2 = true;
+            pp2.SaveWhenHeld = true;
+            pp2.StaleSeen = search.Store.StaleSeq;
+            pp2.BuiltOn = null;
+            pp2.BuiltOnVersion = search.Store.GetSlotVersion(scope, IndexUnitKind.Dataset, Billing, "r2misc");
+            search.TrackPendingPass2ForTests(id, scope, pp2, pp2.Bytes);
             search.TableRead(id, Billing, "r2misc", "t1", MakeTable("t1", 1_700_000_000_000, "pp2_col_1"));
             await search.FlushPendingApplyAsync();
             search.TableRead(id, Billing, "r2misc", "t2", MakeTable("t2", 1_700_000_000_000, "pp2_col_2"));
@@ -1421,7 +1478,16 @@ internal static class IndexRebuildsChecks
             var movedNames = finalPp2.SnapshotMovedDetails().Select(m => m.Name).ToHashSet(StringComparer.Ordinal);
             check(movedNames.Contains("t1") && movedNames.Contains("t2"),
                 $"T-3b R2 (14d): chained pendingPass2 Apply merges carry forward earlier movedDetails (moved={string.Join(',', movedNames)})");
-            finalPp2.PendingPass2 = false;
+            var flushed = await search.FlushPendingPass2ForTestsAsync();
+            await search.Store.Idle();
+            var savedAfterFlush = search.Store.Find(scope, IndexUnitKind.Dataset, Billing, "r2misc");
+            var loadedAfterFlush = search.Store.Load(savedAfterFlush!, idx, search.Limits, search.Pool);
+            var diskColsAfterFlush = loadedAfterFlush.Value is { } diskPp2
+                ? Enumerable.Range(0, diskPp2.Table.Count).Where(i => diskPp2.Table.Parent(i) >= 0).Select(i => diskPp2.Table.Name(i)).ToHashSet(StringComparer.Ordinal)
+                : new HashSet<string>(StringComparer.Ordinal);
+            if (loadedAfterFlush.Value is not null) idx.Abandon(loadedAfterFlush.Value);
+            check(flushed && !finalPp2.PendingPass2 && diskColsAfterFlush.Contains("pp2_col_1") && diskColsAfterFlush.Contains("pp2_col_2"),
+                $"T-3b R3 (14d): pendingPass2 flush saves merged copy to disk with both t1 & t2 details and clears PendingPass2 (flushed={flushed}, pending={finalPp2.PendingPass2}, cols={string.Join(',', diskColsAfterFlush)})");
 
             // Non-hydrate WaitMark wakes automatically when a newer listing commits (without requiring any hydrate).
             search.ApplyDelay = TimeSpan.FromMinutes(1);

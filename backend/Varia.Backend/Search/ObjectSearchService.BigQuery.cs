@@ -34,6 +34,9 @@ internal sealed partial class ObjectSearchService
     /// <summary>Number of BigQuery pass-1 datasets currently awaiting pass 2 without a save yet.</summary>
     internal int PendingPass2Count { get { lock (pendingPass2Gate) return pendingPass2Map.Count; } }
 
+    /// <summary>Test seam: flushes up to <see cref="MaxPendingPass2"/> oldest <c>pendingPass2</c> datasets immediately.</summary>
+    internal Task<bool> FlushPendingPass2ForTestsAsync() => FlushPendingPass2Async(CancellationToken.None);
+
     /// <summary>Test seam: invokes <see cref="TrackPendingPass2Locked"/> and <see cref="DispatchPendingPass2Flushes"/> for a connection's held read.</summary>
     internal void TrackPendingPass2ForTests(string connectionId, IndexStoreScope scope, DatabaseIndex read, long bytes)
     {

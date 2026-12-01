@@ -91,6 +91,8 @@ internal sealed partial class IndexStore : IDisposable
     private sealed record Open(string Folder, IndexStoreMode Mode, IndexStoreKeys? Keys, byte[] Key, long LimitBytes, long Epoch)
     {
         public bool Saves => Keys is not null;
+        /// <summary>Cause that closed this epoch (recorded on the closing <see cref="Open"/> in <see cref="EndEpochLocked"/>; never mutated by later epochs).</summary>
+        public IndexEpochCause EndCause { get; set; }
     }
 
     /// <summary>Tracks one queued save (or batch) in <see cref="QueuedWriteBytes"/> and invokes its completion callback
@@ -704,6 +706,7 @@ internal sealed partial class IndexStore : IDisposable
     /// row (its name stands only under the key it was made under).</summary>
     private List<SaveTracker> EndEpochLocked(IndexEpochCause cause = IndexEpochCause.Configure)
     {
+        if (open is not null) open.EndCause = cause;
         lastEpochCause = cause;
         var fenceOutcome = cause == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.FencedByClear;
         var complete = new List<SaveTracker>();
@@ -829,7 +832,7 @@ internal sealed partial class IndexStore : IDisposable
             if (epochDb is not null && !ReferenceEquals(epochDb, db))
             {
                 ended = EndEpochLocked(IndexEpochCause.Configure);
-                open = at = at with { Epoch = epochs };
+                open = at = at with { Epoch = epochs, EndCause = IndexEpochCause.None };
                 (files, bytes) = (0, 0);
             }
             epochDb = db;
@@ -875,7 +878,7 @@ internal sealed partial class IndexStore : IDisposable
                             goneNotices.Add(new IndexDiskGoneNotice(value.Scope, key.Kind, key.Database, key.Dataset, maxGen, IndexLeftOutCause.Damage));
                 }
                 ended = EndEpochLocked(IndexEpochCause.Damage);
-                open = at = current with { Epoch = epochs };
+                open = at = current with { Epoch = epochs, EndCause = IndexEpochCause.None };
                 (files, bytes) = (0, 0);
                 Interlocked.Increment(ref damaged);
             }
@@ -1472,15 +1475,32 @@ internal sealed partial class IndexStore : IDisposable
             && work is SaveWork replacingSave && !replacingSave.Announced && !replacingSave.NotifySaved)
             work = replacingSave with { NotifySaved = true };
         SaveTracker? replaced = null;
-        if (queued) replaced = Unqueue(name, earlier!, work is MarkWork ? ApplySaveOutcome.Marked : ApplySaveOutcome.VersionMoved);
+        if (queued)
+        {
+            // When SaveUnderTurnAsync queues an ExternalTurn save and a normal SaveWork already sat in pending[name],
+            // defer the normal save into deferredTurnSaves (preserving its holder/tracker for ReleaseUnitTurn) instead of dropping it.
+            if (work is SaveWork { ExternalTurn: not null, Scope: { } etScope, Read: { } etRead }
+                && earlier is SaveWork { ExternalTurn: null } displaced)
+            {
+                if ((displaced.Read ?? (object?)displaced.Set) is { } dHolder) queuedSaves.Remove(dHolder);
+                var etKey = CoordKeyOf(etScope, displaced.Kind, etRead.Database, etRead.Dataset);
+                if (!deferredTurnSaves.TryGetValue(etKey, out var dList))
+                    deferredTurnSaves[etKey] = dList = [];
+                dList.Add(displaced);
+            }
+            else
+            {
+                replaced = Unqueue(name, earlier!, work is MarkWork ? ApplySaveOutcome.Marked : ApplySaveOutcome.VersionMoved);
+            }
+        }
         else order.Enqueue(name);
         if (work is DeleteWork or MarkWork or DamageWork) deletions.Enqueue(name);
         if (work is DeleteWork) uses.Remove(name);
         pending[name] = work;
         if (work is SaveWork save && (save.Read ?? (object?)save.Set) is { } holder) queuedSaves[holder] = name;
         // The unit being written is no longer the one to keep: stop it, and this entry takes its place
-        // (except DamageWork and Announced, which let an in-flight write finish cleanly).
-        if (currentName == name && work is not DamageWork && work is not SaveWork { Announced: true })
+        // (except DamageWork, Announced, and ExternalTurn saves, which let an in-flight write finish cleanly).
+        if (currentName == name && work is not DamageWork && work is not SaveWork { Announced: true } && work is not SaveWork { ExternalTurn: not null })
             try { currentStop?.Cancel(); } catch (ObjectDisposedException) { }
         Wake();
         return replaced;
@@ -1671,8 +1691,9 @@ internal sealed partial class IndexStore : IDisposable
     {
         lock (gate)
         {
-            if (disposed || at is null || open?.Epoch != at.Epoch)
-                return lastEpochCause == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.FencedByClear;
+            if (disposed) return ApplySaveOutcome.FencedByClear;
+            if (at is null || open?.Epoch != at.Epoch)
+                return (at?.EndCause ?? lastEpochCause) == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.FencedByClear;
             if (sw is { Read: { } read, Scope: { } scope } && Stale(scope, read))
                 return ApplySaveOutcome.Marked;
             if (pending.TryGetValue(sw.Name, out var next))
@@ -1840,15 +1861,16 @@ internal sealed partial class IndexStore : IDisposable
     // ---- Writing ----
 
     /// <summary>A batch the disk limit refused; <see cref="Needed"/> is what the unit had reached with it (a lower bound of its size).</summary>
-    private sealed class Refusal(long needed, bool tooLarge, bool refusedInTx = false) : Exception
+    private sealed class Refusal(long needed, bool tooLarge, bool refusedInTx = false, bool staleSkip = false) : Exception
     {
         public long Needed { get; } = needed;
         public bool TooLarge { get; } = tooLarge;
         public bool RefusedInTx { get; } = refusedInTx;
+        public bool StaleSkip { get; } = staleSkip;
     }
 
     private readonly record struct AdmitContext(SaveWork Work, Slot Slot, long Number, bool InsertOnly, long? Expected);
-    private readonly record struct AdmitOutcome(bool Admitted, bool RefusedInTx, bool TooLarge);
+    private readonly record struct AdmitOutcome(bool Admitted, bool RefusedInTx, bool TooLarge, bool StaleSkip = false);
     private readonly record struct SweepRow(string Name, byte[] UnitId, long? Generation, long StoredBytes, long LastBytes, long Listing, long Applied, long LastMark, long DroppedAt);
 
     /// <summary>The database file's size on disk (<c>index-&lt;n&gt;.db</c> alone: the <c>-wal</c> file is outside the limit, and
@@ -1959,8 +1981,8 @@ internal sealed partial class IndexStore : IDisposable
             if (TryTake()) return admitted;
             if (DrainDeferred(at, db, token) && TryTake()) return admitted;
             if (pass >= MaxSweepPasses) break;
-            var (refusedInTx, tooLarge, madeRoom) = SweepPass(at, db, spacePass: true, more, totalUnitSoFar, incoming, countSweep: true, token);
-            if (refusedInTx) return new(Admitted: false, RefusedInTx: true, TooLarge: tooLarge);
+            var (refusedInTx, tooLarge, madeRoom, staleSkip) = SweepPass(at, db, spacePass: true, more, totalUnitSoFar, incoming, countSweep: true, token);
+            if (refusedInTx) return new(Admitted: false, RefusedInTx: true, TooLarge: tooLarge, StaleSkip: staleSkip);
             if (!madeRoom)
             {
                 if (TryTake()) return admitted;
@@ -2033,7 +2055,7 @@ internal sealed partial class IndexStore : IDisposable
     /// For every unit the sweep would expire or push out, it try-takes the unit's write turn and pins its slot until the transaction ends,
     /// updating slots only after commit. When <paramref name="spacePass"/> cannot make room, it refuses the incoming save in the same transaction.
     /// </summary>
-    private (bool RefusedInTx, bool TooLarge, bool MadeRoom) SweepPass(Open at, IndexDb db, bool spacePass, long more, long totalUnitSoFar = 0, AdmitContext? incoming = null,
+    private (bool RefusedInTx, bool TooLarge, bool MadeRoom, bool StaleSkip) SweepPass(Open at, IndexDb db, bool spacePass, long more, long totalUnitSoFar = 0, AdmitContext? incoming = null,
         bool countSweep = true, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
@@ -2292,6 +2314,9 @@ internal sealed partial class IndexStore : IDisposable
                 });
             }).GetAwaiter().GetResult();
             committed = true;
+            if (refusedInTx && incomingHintWrote && !incomingStaleSkip
+                && incoming is { Work: { Kind: IndexUnitKind.Dataset, Read: { } dr } incWork })
+                incomingDroppedAt = ClearDroppedAtOnPass(incWork.Scope, incWork.Kind, dr.Database, dr.Dataset, dr, persistIfOpen: false);
         }
         finally
         {
@@ -2449,7 +2474,7 @@ internal sealed partial class IndexStore : IDisposable
         }
         if (countSweep) Interlocked.Increment(ref sweeps);
         UpdateSpace(at, db, postPages, postFreelist, measureFile: true);
-        return (refusedInTx, incomingTooLarge, actuallyExpired.Count > 0 || actuallyPushed.Count > 0);
+        return (refusedInTx, incomingTooLarge, actuallyExpired.Count > 0 || actuallyPushed.Count > 0, incomingStaleSkip);
     }
 
     /// <summary>
@@ -2504,7 +2529,7 @@ internal sealed partial class IndexStore : IDisposable
         {
             if (batch.Count == 0) return;
             var outcome = store.Admit(at, db, batchBytes, Bytes, incoming, token);
-            if (!outcome.Admitted) throw new Refusal(Bytes + batchBytes, outcome.TooLarge, outcome.RefusedInTx);
+            if (!outcome.Admitted) throw new Refusal(Bytes + batchBytes, outcome.TooLarge, outcome.RefusedInTx, outcome.StaleSkip);
             var rows = batch.ToArray();
             var size = batchBytes;
             batch.Clear();
@@ -2841,7 +2866,7 @@ internal sealed partial class IndexStore : IDisposable
             {
                 if (refusal.RefusedInTx)
                 {
-                    Interlocked.Increment(ref refused);
+                    if (!refusal.StaleSkip) Interlocked.Increment(ref refused);
                     work.Outcome?.TrySetResult(ApplySaveOutcome.RefusedDisk);
                 }
                 else Refuse(at, db, work, slot, number, insertOnly, tooLarge: refusal.TooLarge, namesTooLarge: false, lastBytes: refusal.Needed);
@@ -2864,7 +2889,7 @@ internal sealed partial class IndexStore : IDisposable
             Settle(at, sink.Bytes, new Pending(work.UnitId, generation, sink.Bytes));
             if (admitted.RefusedInTx)
             {
-                Interlocked.Increment(ref refused);
+                if (!admitted.StaleSkip) Interlocked.Increment(ref refused);
                 work.Outcome?.TrySetResult(ApplySaveOutcome.RefusedDisk);
             }
             else Refuse(at, db, work, slot, number, insertOnly, tooLarge: admitted.TooLarge, namesTooLarge: false, lastBytes: stored);
@@ -2962,9 +2987,14 @@ internal sealed partial class IndexStore : IDisposable
             inFlightBytes = Math.Max(0, inFlightBytes - stored);
             swaps++;
             swapping = false;
+            if (disposed)
+            {
+                work.Outcome?.TrySetResult(ApplySaveOutcome.FencedByClear);
+                return;
+            }
             if (open?.Epoch != at.Epoch)
             {
-                work.Outcome?.TrySetResult(lastEpochCause == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.FencedByClear);
+                work.Outcome?.TrySetResult(at.EndCause == IndexEpochCause.Damage ? ApplySaveOutcome.FencedByDamage : ApplySaveOutcome.FencedByClear);
                 return;
             }
             if (slot.HasBlocks && expected is { } old) Defer(new Pending(work.UnitId, old, slot.StoredBytes));
@@ -4330,7 +4360,7 @@ internal sealed partial class IndexStore : IDisposable
             ended = EndEpochLocked(IndexEpochCause.Clear);
             later.Clear();
             laterOverflow = false;
-            open = at = open with { Epoch = epochs };
+            open = at = open with { Epoch = epochs, EndCause = IndexEpochCause.None };
             (files, bytes) = (0, 0);
             mine = ++configs;
             quietOpen = mine;

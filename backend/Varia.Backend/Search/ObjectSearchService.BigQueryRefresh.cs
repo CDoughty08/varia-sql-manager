@@ -548,6 +548,8 @@ internal sealed partial class ObjectSearchService
                                 .Read(project, dataset, entries, children: true, definitions: definitions);
                             if (built is null)
                             {
+                                Interlocked.Increment(ref rebuildWholeFallbacks);
+                                RebuildFallbackForChecks?.Invoke(key, "sweep-room");
                                 RaiseSweepDropped();
                                 return false;
                             }

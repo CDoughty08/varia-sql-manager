@@ -155,7 +155,7 @@ internal sealed partial class ObjectSearchService
             current = state.Index.Get(unitKey);
             if (outcome == PartLoadOutcome.Adopted && current is not null && !current.FullyHot)
             {
-                outcome = await LoadPartAsync(connectionId, unitKey, wantData,
+                outcome = await LoadPartAsync(connectionId, unitKey, wantAll,
                     IndexDbPool.Background, IndexAdmissionPriority.Background,
                     reserveTimeout: TimeSpan.FromSeconds(5), token: token, allowDeletedReload: false,
                     onRoomDenied: () => roomDenied = true).ConfigureAwait(false);
