@@ -134,10 +134,10 @@ describe('what this keeps', () => {
   it('keeps each job for rows per job over its rate, or the log\'s size over every job\'s rate where that is less', () => {
     const [busy, nightly, quiet] = history.jobs
     // Nightly writes 4 a day: 100 rows per job last 25 days, but the log's 1,000 rows at every job's 100 a day last 10.
-    expect(keptFor(nightly!, history, { maxRows: 1000, maxRowsPerJob: 100 })).toEqual({ text: "about 10 days (the log's size)", server: true })
+    expect(keptFor(nightly!, history, { maxRows: 1000, maxRowsPerJob: 100 })).toEqual({ text: "about 10 days (log size)", server: true })
     expect(keptFor(nightly!, history, { maxRows: 5000, maxRowsPerJob: 100 })).toEqual({ text: 'about 4 weeks', server: false })
     expect(keptFor(busy!, history, { maxRows: 1000, maxRowsPerJob: 100 })).toEqual({ text: 'about 1 day', server: false })
-    expect(keptFor(busy!, history, { maxRows: 1000, maxRowsPerJob: 1000 })).toEqual({ text: 'about 10 days (the log\'s size)', server: true })
+    expect(keptFor(busy!, history, { maxRows: 1000, maxRowsPerJob: 1000 })).toEqual({ text: 'about 10 days (log size)', server: true })
     expect(keptFor(quiet!, history, { maxRows: 1000, maxRowsPerJob: 100 })).toEqual({ text: '—', server: false })
     expect(keptFor(busy!, history, { maxRows: -1 })).toEqual({ text: 'everything (no limit)', server: false })
   })

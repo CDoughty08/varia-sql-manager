@@ -1,11 +1,13 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import {
   agentPropertiesText, agentPurgeUnitLabels, agentPurgeUnits, draftPurge, keptFor, purgeCutoff, purgeRowsEstimate, rateText, retentionLimits, serverClock, serverTimeDiffers,
   type AgentPropertiesDraft, type AgentPropertiesModel, type AgentPurgeUnit
 } from '../../../../shared/actions/agent-properties.ts'
 import { agentLimits } from '../../../../shared/agent/catalog.ts'
 import { displayText } from '../../../../shared/explorer/refs.ts'
+import type { LocalTableData } from '../../../../shared/results/local-table.ts'
 import { useWorkbench } from '../../core/WorkbenchContext'
+import { LocalGrid } from '../../grid/LocalGrid'
 import Icon from '../../Icon'
 import FactGrid from '../../kit/FactGrid'
 import PropertyField from '../../kit/PropertyField'
@@ -62,26 +64,33 @@ export function AgentGeneralPage({ open, editable }: PageProps) {
   </div>
 }
 
-/** "What this keeps": each job's rate over the last days and how long its history lasts under the limits now, and under the draft's when it
- *  differs. Sysadmin only (other logins cannot read sysjobhistory); the note says why it is missing otherwise. */
-function RetentionTable({ model, draft }: { readonly model: AgentPropertiesModel; readonly draft: AgentPropertiesDraft }) {
+/** "What this keeps" as a local table: each job's rate over the last days and how long its history lasts under the limits now, and under
+ *  the draft's when they differ. A row the log's size decides (now, or after OK) is toned warning; its text says so too. */
+export function retentionTable(model: AgentPropertiesModel, draft: AgentPropertiesDraft): LocalTableData | undefined {
   const history = model.history
-  if (!history) return model.historyNote ? <p className="field-note">{model.historyNote}</p> : null
-  if (!history.jobs.length) return <p className="field-note">No job has history on this server yet.</p>
+  if (!history?.jobs.length) return undefined
   const { now, after } = retentionLimits(model, draft)
   const kept = history.jobs.map(job => ({ job, now: keptFor(job, history, now), after: after && keptFor(job, history, after) }))
-  const tighter = kept.some(row => (row.after ?? row.now).server)
+  return {
+    columns: [{ name: 'Job' }, { name: 'Rows written' }, { name: 'Kept now' }, ...after ? [{ name: 'Kept after OK' }] : []],
+    rows: kept.map(row => [displayText(row.job.name), rateText(row.job.recent), row.now.text, ...row.after ? [row.after.text] : []]),
+    tones: kept.map(row => (row.after ?? row.now).server ? 'warning' : null)
+  }
+}
+
+/** "What this keeps" (retentionTable). Sysadmin only (other logins cannot read sysjobhistory); the note says why it is missing otherwise. */
+function RetentionTable({ model, draft }: { readonly model: AgentPropertiesModel; readonly draft: AgentPropertiesDraft }) {
+  const { now, after } = retentionLimits(model, draft)
+  // Memoized on what the rows read, so typing a limit that changes nothing keeps the grid's selection and widths.
+  const table = useMemo(() => retentionTable(model, draft), [model, now.maxRows, now.maxRowsPerJob, after?.maxRows, after?.maxRowsPerJob])
+  const history = model.history
+  if (!history) return model.historyNote ? <p className="field-note">{model.historyNote}</p> : null
+  if (!table) return <p className="field-note">No job has history on this server yet.</p>
+  const tighter = table.tones!.includes('warning')
   const limit = after?.maxRows ?? now.maxRows
   return <section className="agent-props-section agent-retention" aria-labelledby="agent-retention-caption">
     <h3 className="agent-eyebrow" id="agent-retention-caption">What this keeps <span className="field-note">(rates from the last {agentLimits.retentionDays} days)</span></h3>
-    <table className="agent-table agent-retention-table" aria-labelledby="agent-retention-caption">
-      <thead><tr><th scope="col">Job</th><th scope="col" className="num">Rows written</th><th scope="col" className="num">Kept now</th>{after && <th scope="col" className="num">Kept after OK</th>}</tr></thead>
-      <tbody>{kept.map(row => <tr key={row.job.name}>
-        <td title={displayText(row.job.name)}>{displayText(row.job.name)}</td><td className="num">{rateText(row.job.recent)}</td>
-        <td className={row.now.server ? 'num agent-retention-server' : 'num'} data-tone={row.now.server ? 'warning' : undefined}>{row.now.text}</td>
-        {after && <td className={row.after?.server ? 'num agent-retention-server' : 'num'} data-tone={row.after?.server ? 'warning' : row.now.server && !row.after?.server ? 'success' : undefined}>{row.after?.text}</td>}
-      </tr>)}</tbody>
-    </table>
+    <LocalGrid table={table} label="What this keeps" preset="page" fit suggestedName="Job history retention" toneLabel={tone => tone === 'warning' ? 'limited by the log size' : undefined} />
     {history.jobsTruncated && <p className="field-note">Only the {count(history.jobs.length)} jobs with the most history are listed.</p>}
     {tighter && limit !== -1 && <ul className="object-dialog-warnings" aria-label="Notes"><li><Icon name="warning" /><span>{agentPropertiesText.serverTighter(limit)}</span></li></ul>}
   </section>

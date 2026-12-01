@@ -1,13 +1,15 @@
 // The SQL Server Agent alert document (AG-7, docs/sql-server-agent.md › Alerts): one screen of When / Then / Options, the alert's history
 // in the header, the counter's current values beside a performance condition, and operator chips with an inline new operator.
 // AlertOperatorDocumentService keeps every state; this only draws it.
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   alertComparators, alertKindLabels, alertKindsOffered, agentAlertText, blankInstanceRefused, changedAgentAlertFields, notifyEmail, notifyNetSend, notifyPager,
   type AgentAlertDocumentModel, type AgentAlertDraft, type AgentAlertField, type AgentAlertKind, type AgentAlertProblem, type AgentComparator
 } from '../../../shared/actions/agent-alert.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
+import type { LocalTableData } from '../../../shared/results/local-table.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import { resizeScript, setScriptOpen } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
@@ -120,16 +122,14 @@ function CounterValues({ state, draft, service }: Pick<Props, 'state' | 'draft' 
   const key = `${draft.object}|${draft.counter}`
   const reading = state.counters?.key === key ? state.counters : undefined
   const values = reading?.result?.values ?? []
+  const table = useMemo<LocalTableData | undefined>(() => reading?.result?.values && { columns: [{ name: 'Instance' }, { name: 'Value', kind: 'number' }], rows: reading.result.values.map(value => [value.instance || '(none)', value.value.toLocaleString('en-US')]) }, [reading?.result?.values])
   return <div className="agent-alert-counter-values" aria-live="polite">
     <button type="button" disabled={!draft.object.trim() || !draft.counter.trim() || reading?.loading || !service.live(state.id)} onClick={() => void service.readCounter(state.id, draft.object, draft.counter)}>
       <Icon name="refresh" />{reading?.loading ? 'Reading…' : 'Current values'}
     </button>
     {reading?.result?.error && <p className="property-field-error" role="alert"><Icon name="error" />{reading.result.error.message}</p>}
     {reading?.result && !reading.result.error && (values.length === 0 ? <p className="field-note">No instance of this counter on the server.</p>
-      : <table className="agent-table" aria-label="Current values">
-        <thead><tr><th scope="col">Instance</th><th scope="col" className="num">Value</th></tr></thead>
-        <tbody>{values.map(value => <tr key={value.instance} data-selected={value.instance === draft.instance || undefined}><td>{value.instance || '(none)'}</td><td className="num">{value.value.toLocaleString()}</td></tr>)}</tbody>
-      </table>)}
+      : <LocalGrid table={table!} label="Current values" preset="card" />)}
     {reading?.result?.truncated && <p className="field-note">Only the first {agentLimits.counterInstances} instances are shown.</p>}
     {reading?.result?.readAt && <p className="field-note">Read at <span className="agent-mono">{reading.result.readAt.replace('T', ' ')}</span> on the server.</p>}
   </div>

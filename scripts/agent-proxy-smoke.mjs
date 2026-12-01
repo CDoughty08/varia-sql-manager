@@ -8,7 +8,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem, explorerRow, expandExplorerPath } from './fixtures/explorer-tree.mjs'
-import { connectDialogWindow, documentFrame, documentTab, documentVerb, inspectorTab, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { connectDialogWindow, documentFrame, documentTab, documentVerb, inspectorTab, localGrid, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -80,7 +80,7 @@ try {
   const existing = documentFrame(page, 'FileShareWriter')
   await expect(existing.getByLabel('Description', { exact: true })).toHaveValue('Writes extracts to the file share.')
   await inspectorTab(existing, 'References').click()
-  await expect(existing.getByRole('table', { name: 'Job steps that run as this proxy', exact: true })).toContainText('Copy extracts')
+  await expect(localGrid(existing, 'Job steps that run as this proxy')).toContainText('Copy extracts')
   await inspectorTab(existing, 'Proxy & Subsystems').click()
   await existing.getByLabel('Description', { exact: true }).fill('Writes the nightly extracts.')
   await inspectorTab(existing, 'Principals').click()

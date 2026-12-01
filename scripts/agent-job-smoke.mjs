@@ -14,7 +14,7 @@ import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
 import {
   chooseJamMoreAction, closeDocumentButton, connectDialogWindow, documentFrame, documentState, documentTab, documentVerb, editorSurface, gridPart, inspectorPanel, inspectorTab, inspectorTabs,
-  liveGrid, part, quickInputRows, statusBar, stepCardFlowGeometry, submitConnect, toolbarButton, unsavedMark
+  liveGrid, localGrid, part, quickInputRows, statusBar, stepCardFlowGeometry, submitConnect, toolbarButton, unsavedMark
 } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
@@ -382,7 +382,7 @@ try {
   const archive = documentFrame(page, 'Copy of Archive')
   await expect(archive.getByRole('status').filter({ hasText: 'Replaced 1 match.' })).toBeVisible()
   await archive.getByRole('button', { name: 'Compare with source', exact: true }).click()
-  await expect(archive.getByRole('table', { name: 'Compare with source', exact: true })).toContainText('Copy of Archive')
+  await expect(localGrid(archive, 'Compare with source')).toContainText('Copy of Archive')
   await page.screenshot({ path: 'artifacts/agent-job-create-like-dark.png' })
   await documentVerb(archive, 'Copy of Archive', 'Create').click()
   await expect(documentTab(page, 'Job Properties - Copy of Archive')).toHaveAttribute('aria-selected', 'true')

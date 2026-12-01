@@ -3,6 +3,7 @@
 // that is not on screen (a masked value's secret) can leave through Copy or Save. Copy and Save text is written by the
 // TypeScript twin of ResultTextWriter (text-writer.ts) over a page built here, so it matches a results grid's byte for byte.
 import type { ColumnView, PageView } from '../ipc/wire/pages.ts'
+import type { LiveTone } from '../live/catalog.ts'
 import { copyText, exportText, jsonKeyBytes, NO_COLUMN_NAME, type TextColumn, type TextFormat, type TextPart, type TextWriter } from './text-writer.ts'
 
 /** How a column's values read: numbers right-align, sort by value and are numbers in JSON; the rest is text. */
@@ -10,7 +11,9 @@ export type LocalColumnKind = 'text' | 'number'
 export interface LocalColumn { readonly name: string; readonly kind?: LocalColumnKind }
 /** A cell's display text, or null for NULL. */
 export type LocalCell = string | null
-export interface LocalTableData { readonly columns: readonly LocalColumn[]; readonly rows: readonly (readonly LocalCell[])[] }
+/** `tones`, by row, colour a row as a live table's tone column does (an attention row, a failed step): drawn only, never
+ *  copied, saved, sorted or filtered on; the row's text still says what the tone means. */
+export interface LocalTableData { readonly columns: readonly LocalColumn[]; readonly rows: readonly (readonly LocalCell[])[]; readonly tones?: readonly (LiveTone | null)[] }
 
 /** The bounds of one local table: past them the first rows are kept and the table says it is truncated. */
 // `textChars` counts UTF-16 code units of cell text; `saveBytes` bounds a save's file, which UTF-8, quoting and JSON's
@@ -76,7 +79,8 @@ export function boundTable(data: LocalTableData): LocalTableData & { readonly tr
     chars += rowChars
     rows.push(row)
   }
-  return { columns, rows, truncatedRows: data.rows.length - rows.length, droppedColumns: Math.max(0, data.columns.length - columns.length), cutCells, cut }
+  const tones = data.tones ? rows.map((_, index) => data.tones![index] ?? null) : undefined
+  return { columns, rows, ...tones ? { tones } : {}, truncatedRows: data.rows.length - rows.length, droppedColumns: Math.max(0, data.columns.length - columns.length), cutCells, cut }
 }
 
 const encoder = new TextEncoder()

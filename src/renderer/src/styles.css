@@ -3890,7 +3890,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-service-facts dd { margin: 0; overflow-wrap: anywhere; }
 .agent-history-input { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .agent-history-input > input { flex: 0 1 140px; min-width: 0; height: 28px; }
-.agent-retention td.agent-retention-server { font-style: italic; }
 .agent-purge-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .agent-purge-count { width: 64px; height: 28px; }
 .agent-purge-row select { height: 28px; }
@@ -3942,7 +3941,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-alert-condition > select.property-input { flex: 0 0 auto; }
 .agent-alert-wmi { margin: 0; padding: var(--varia-space-2); white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); border: 1px solid var(--varia-widget-border); border-radius: var(--varia-radius-sm); }
 .agent-alert-counter-values { display: flex; flex-direction: column; gap: var(--varia-space-1); margin-top: var(--varia-space-2); }
-.agent-alert-counter-values .agent-table { width: auto; }
+.agent-alert-counter-values > .local-grid { max-width: 640px; }
 .agent-alert-chips, .agent-alert-chip-list { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
 .agent-alert-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-0) var(--varia-space-0) var(--varia-space-0) var(--varia-space-2); border: 1px solid var(--varia-widget-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); }
 .agent-alert-chip[data-new] { border-style: dashed; }
@@ -5309,10 +5308,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-operators-side-actions > button { justify-content: flex-start; min-height: var(--varia-control); padding: 0 var(--varia-space-2); border-color: var(--varia-button-border); }
 .agent-operators-side-actions > button.danger { color: var(--varia-errorForeground); }
 .agent-operators-jobs-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.agent-operators-jobs-scroll { flex: 1; min-height: 0; overflow: auto; }
-.agent-operators-jobs-pane .agent-operators-jobs { margin-top: 0; }
+.agent-operators-jobs-pane .agent-operators-jobs { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-top: 0; }
 .agent-operators-jobs-pane .agent-operators-jobs > .field-note { padding: var(--varia-space-4); margin: 0; }
-.agent-operators-jobs-scroll .agent-table button { min-height: 20px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); border-color: var(--varia-button-border); }
+.agent-operators-jobs-pane .agent-operators-foot { display: flex; align-items: center; gap: var(--varia-space-3); }
+.agent-operators-jobs-pane .agent-operators-foot > button { flex: none; min-height: var(--varia-control); padding: 0 var(--varia-space-2); border-color: var(--varia-button-border); }
 
 /* Alert & Operator documents. */
 .agent-alert-chip { min-height: var(--varia-control); padding: var(--varia-space-0) var(--varia-space-1) var(--varia-space-0) var(--varia-space-2); background: var(--varia-panel-background); border-color: var(--varia-input-border); }
@@ -5356,9 +5355,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-properties .agent-purge-count.ui-field { width: 64px; height: var(--ui-control-height); }
 .agent-properties .agent-purge-row select.ui-field { height: var(--ui-control-height); min-width: 92px; }
 .agent-properties .agent-purge-row > button { min-height: var(--varia-control); padding: 0 var(--varia-space-2); border-color: var(--varia-button-border); }
-.agent-retention td.agent-retention-server { font-style: normal; }
-.agent-retention-table td[data-tone="warning"] { color: var(--varia-warningForeground); }
-.agent-retention-table td[data-tone="success"] { color: var(--varia-successForeground); }
 .agent-properties .ratio-bar { margin: 0; }
 .agent-start-steps { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 

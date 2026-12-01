@@ -1,13 +1,15 @@
 // The SQL Server Agent proxy document (AG-8b, docs/agent-ui-rethink.md › rx-proxy): one screen with Proxy (name, the credential, picked or
 // created in place with its password, description, enabled), Subsystems, Principals and References. ProxyDocumentService keeps every state;
 // this only draws it. The password fields are uncontrolled and remount empty whenever the service empties the secret slot.
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   agentProxyText, changedAgentProxyFields, credentialText, initialAgentProxyDraft, proxyPrincipalKindLabel, subsystemLabel,
   type AgentProxyDocumentModel, type AgentProxyDraft, type AgentProxyField, type AgentProxyProblem, type ProxyPrincipal
 } from '../../../shared/actions/agent-proxy.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
+import type { LocalTableData } from '../../../shared/results/local-table.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import { resizeScript, selectSection, setScriptOpen } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
@@ -162,14 +164,15 @@ function PrincipalsSection(props: SectionProps) {
 }
 
 function ReferencesSection({ model }: Pick<SectionProps, 'model'>) {
-  if (!model.proxy) return <p className="field-note">{agentProxyText.referencesNew}</p>
   const references = model.references ?? []
+  const table = useMemo<LocalTableData>(() => ({
+    columns: [{ name: 'Job' }, { name: 'Step' }, { name: 'Subsystem' }],
+    rows: references.map(reference => [reference.job, `${reference.stepId} ${reference.step}`, subsystemLabel(reference.subsystem)])
+  }), [model.references])
+  if (!model.proxy) return <p className="field-note">{agentProxyText.referencesNew}</p>
   if (references.length === 0) return <p className="field-note">{agentProxyText.referencesNone}</p>
   return <div className="agent-proxy-references">
-    <table className="agent-table" aria-label="Job steps that run as this proxy">
-      <thead><tr><th scope="col">Job</th><th scope="col">Step</th><th scope="col">Subsystem</th></tr></thead>
-      <tbody>{references.map(reference => <tr key={`${reference.job}:${reference.stepId}`}><td>{reference.job}</td><td>{`${reference.stepId} ${reference.step}`}</td><td>{subsystemLabel(reference.subsystem)}</td></tr>)}</tbody>
-    </table>
+    <LocalGrid table={table} label="Job steps that run as this proxy" preset="page" fit suggestedName={`${model.proxy.name} references`} />
     {model.referencesTruncated && <p className="field-note">{agentProxyText.referencesTruncated(references.length)}</p>}
   </div>
 }

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
 import { notifyEmail, type AgentAlertDocumentModel } from '../src/shared/actions/agent-alert'
 import type { AgentOperatorDocumentModel, AgentOperatorsModel } from '../src/shared/actions/agent-operator'
-import { initialAgentPropertiesDraft, type AgentPropertiesModel } from '../src/shared/actions/agent-properties'
+import { initialAgentPropertiesDraft, type AgentPropertiesDraft, type AgentPropertiesModel } from '../src/shared/actions/agent-properties'
 import type { AgentProxyDocumentModel, CredentialDocumentModel } from '../src/shared/actions/agent-proxy'
 import AlertDocument from '../src/renderer/src/agent/AlertDocument'
 import CredentialDocument from '../src/renderer/src/agent/CredentialDocument'
@@ -15,7 +15,7 @@ import ProxyDocument from '../src/renderer/src/agent/ProxyDocument'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { OpenObjectDialog } from '../src/renderer/src/dialogs/ObjectDialogService'
-import { AgentGeneralPage, AgentHistoryPage } from '../src/renderer/src/dialogs/pages/AgentPropertiesPages'
+import { AgentGeneralPage, AgentHistoryPage, retentionTable } from '../src/renderer/src/dialogs/pages/AgentPropertiesPages'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -141,7 +141,9 @@ describe('AP-5 inspector and properties rendering', () => {
     expect(tabs[0].querySelector('.inspector-tab-dot')).not.toBeNull()
 
     await act(async () => { tabs[1].click() })
-    expect(host.querySelector('[aria-label="Jobs that notify operators"]')?.textContent).toContain('Nightly load')
+    // A local grid (its cells are drawn by GridView, which happy-dom does not lay out), with Open job for the selected row.
+    expect(host.querySelector('section[aria-label="Jobs that notify operators"] .local-grid')).not.toBeNull()
+    expect(host.querySelector('.agent-operators-foot button')?.textContent).toBe('Open job')
   })
 
   it('renders AlertDocument in one ObjectInspectorFrame flow tab with FactGrid and OperatorDocument in 3 tabs', async () => {
@@ -250,7 +252,10 @@ describe('AP-5 inspector and properties rendering', () => {
       id: 1, dialog: 'agentProperties', phase: 'ready', target: { kind: 'agent' }, server: 'server-a', connectionId: 'a',
       model: propModel, draft: { ...initialAgentPropertiesDraft(propModel), maxRows: '5000' }
     } as unknown as OpenObjectDialog
-    const fakeWb = { dialogs: { updateDraft: () => {} } } as unknown as Workbench
+    // A whole workbench, as the retention table's local grid needs the grid's services.
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const fakeWb = { ...fixture, platform: 'win32', dialogs: { updateDraft: () => {} } } as unknown as Workbench
 
     const genHost = await mount(fakeWb, createElement(AgentGeneralPage, { open, editable: true }))
     expect(genHost.querySelectorAll('[role="switch"]')).toHaveLength(2)
@@ -258,7 +263,12 @@ describe('AP-5 inspector and properties rendering', () => {
 
     const histHost = await mount(fakeWb, createElement(AgentHistoryPage, { open, editable: true }))
     expect(histHost.querySelector('.ratio-bar-total')?.textContent).toBe('984 / 1,000 rows (98.4%)')
-    expect(histHost.querySelector('.agent-retention-table td[data-tone="warning"]')).not.toBeNull()
-    expect(histHost.querySelector('.agent-retention-table td[data-tone="success"]')).not.toBeNull()
+    // What this keeps is a local grid; the draft's limit adds Kept after OK, and a row the log's size decides is toned warning.
+    expect(histHost.querySelector('.agent-retention .local-grid')).not.toBeNull()
+    const retention = retentionTable(propModel, open.draft as AgentPropertiesDraft)!
+    expect(retention.columns.map(column => column.name)).toEqual(['Job', 'Rows written', 'Kept now', 'Kept after OK'])
+    expect(retention.rows[1]?.[2]).toContain("(log size)")
+    expect(retention.tones).toEqual([null, null])
+    expect(retentionTable(propModel, initialAgentPropertiesDraft(propModel))!.tones).toEqual([null, 'warning'])
   })
 })

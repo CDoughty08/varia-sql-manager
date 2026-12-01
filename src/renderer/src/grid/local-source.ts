@@ -42,10 +42,12 @@ export function sortOrder(table: LocalTableData, keys: readonly LocalSortKey[]):
   })
 }
 
-/** The descriptor a grid reads a local table's columns from: text columns of a complete result no backend holds. */
+/** The descriptor a grid reads a local table's columns from: text columns of a complete result no backend holds, and a
+ *  table with `tones` a hidden tone column last, as a live table has (GridView draws it as the row's look). */
 export function localDescriptor(table: LocalTableData, truncatedCells = 0): ResultDescriptor {
   const rows = table.rows.length
   const columns: ResultColumn[] = table.columns.map(column => ({ name: column.name, dataType: column.kind === 'number' ? 'decimal' : 'nvarchar', wire: 'text', nullable: true }))
+  if (table.tones && columns.length) columns.push({ name: 'tone', dataType: 'nvarchar', wire: 'text', nullable: true, role: 'tone' })
   return { generation: 0, resultId: 0, index: 0, batchNumber: 0, iteration: 0, kind: 'rows', columns, rowsRead: rows, rowsStored: rows, rowsAvailable: rows, bytesStored: 0, truncatedCells, state: 'complete', incomplete: false }
 }
 
@@ -91,8 +93,10 @@ export class LocalSource implements GridSource {
   }
   /** Rows [first, first + count) of columns [colStart, colEnd), cut at `maxCellChars` (flagged as a capped cell is). */
   private window(first: number, count: number, o: WindowShape): RowWindow {
-    const columns = this.table.columns.length
-    const colStart = clamp(o.colStart ?? 0, 0, columns), colEnd = clamp(o.colEnd ?? columns, colStart, columns)
+    const columns = this.table.columns.length, tones = this.table.tones && columns ? this.table.tones : undefined
+    // A toned table serves its tone as one more column, past the table's own (localDescriptor's hidden tone column).
+    const served = columns + (tones ? 1 : 0)
+    const colStart = clamp(o.colStart ?? 0, 0, served), colEnd = clamp(o.colEnd ?? served, colStart, served)
     const maxCellChars = Math.min(o.maxCellChars ?? wire.worker.displayCharacters, wire.cell.document), display = !!o.display
     const from = clamp(Math.floor(first), 0, this.snapshot.rowsAvailable), rows = clamp(Math.floor(count), 0, this.snapshot.rowsAvailable - from)
     const key = `${from}:${rows}:${colStart}:${colEnd}:${maxCellChars}:${display ? 1 : 0}`
@@ -102,7 +106,9 @@ export class LocalSource implements GridSource {
     for (let r = 0; r < rows; r++) {
       const at = this.rowOf(from + r), cells = this.table.rows[at]
       for (let column = colStart; column < colEnd; column++) {
-        const index = r * width + column - colStart, value = cells[column] ?? null
+        const index = r * width + column - colStart
+        if (column === columns) { const tone = tones![at] ?? null; text[index] = tone ?? ''; flags[index] = tone === null ? FLAG_NULL : 0; continue }
+        const value = cells[column] ?? null
         if (value === null) { text[index] = ''; flags[index] = FLAG_NULL; continue }
         const cut = value.length > maxCellChars, shown = cut ? value.slice(0, maxCellChars) : value
         text[index] = display ? displayText(shown) : shown

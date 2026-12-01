@@ -268,5 +268,5 @@ export function keptFor(job: AgentRetentionJob, history: AgentHistoryFacts, limi
   if (job.recent <= 0) return { text: '—', server: false }
   const perDay = job.recent / agentLimits.retentionDays, allPerDay = Math.max(history.recent, job.recent) / agentLimits.retentionDays
   const own = (limits.maxRowsPerJob ?? limits.maxRows) / perDay, shared = limits.maxRows / allPerDay
-  return shared < own ? { text: `${spanText(shared)} (the log's size)`, server: true } : { text: spanText(own), server: false }
+  return shared < own ? { text: `${spanText(shared)} (log size)`, server: true } : { text: spanText(own), server: false }
 }

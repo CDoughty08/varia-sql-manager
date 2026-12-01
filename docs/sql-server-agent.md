@@ -409,7 +409,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   edits kept. The Script drawer shows the same calls with literal values. **Operators and Notifications…** (the Alerts and Operators folders'
   menus or the palette) opens a two-tab inspector (**Alerts Matrix** and **Jobs Notifying Operators**, read-only past the notifications it reads at once): one row per alert, one column per operator, each pill cell cycling none, E-mail, E-mail and Pager,
   Pager; Save sends one `agentAlert` save per changed alert, in turn, and says how many saved if one is refused. Its resizable side pane opens
-  the selected operator, sends a test e-mail or deletes and reassigns it (not while the grid is read-only, when it cannot count what notifies the operator), and the **Jobs Notifying Operators** tab lists the jobs that notify operators. **Add recommended alerts…**
+  the selected operator, sends a test e-mail or deletes and reassigns it (not while the grid is read-only, when it cannot count what notifies the operator), and the **Jobs Notifying Operators** tab lists the jobs that notify operators in a grid (double-click, Enter or **Open job** opens the selected job). **Add recommended alerts…**
   creates any of severity 17 and 19 to 25 and errors 823 to 825 the server has no alert for (any name), each with an operator if
   one is picked. **Send test e-mail** runs `sp_notify_operator` through Agent's own Database Mail profile, refused before anything
   is sent when Agent has none, the operator is disabled or Database Mail XPs is off; the Agent mail check (Database Mail XPs, a profile, Agent using it) shows on the operator document
@@ -499,10 +499,10 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   and "Auto restart SQL Server Agent if it stops unexpectedly", and the error log, read-only for now; Advanced, Alert System,
   Job System and Connection come later. History shows a **Current log usage** meter above SSMS's "Limit size of job history log" switch, "Maximum job history log size"
   (2 to `historyMaxRows`, or no limit) and "Maximum job history rows per job" (1 to the log's size). Below them, **What this
-  keeps** lists the jobs with the most history, each with right-aligned rates written over the last `retentionDays` days and how long
-  its history lasts under the limits now, and under the ones being typed when they differ: rows per job over the job's rate,
-  or the log's size over every job's rate where that is less, which a note points out, since Agent then removes the oldest
-  rows of any job. Reading every job's history needs sysadmin; below it the table says why it is missing.
+  keeps** (a results-style grid that sorts, resizes, copies and saves) lists the jobs with the most history, each with the rows
+  written over the last `retentionDays` days and how long its history lasts under the limits now, and under the ones being typed
+  when they differ: rows per job over the job's rate, or the log's size over every job's rate where that is less, which a note
+  points out and the row's warning tone marks, since Agent then removes the oldest rows of any job. Reading every job's history needs sysadmin; below it the table says why it is missing.
   OK sends only what changed, through `sp_set_sqlagent_properties` with NULL for the rest, which msdb leaves as it is (the two
   sizes go together, since msdb checks one against the other; sizes left as they were are never sent). **Delete old history now** is not a setting: older than a
   number of days, weeks or months (up to `purgeCount`), with the cut-off and about how many rows it deletes. Delete history…

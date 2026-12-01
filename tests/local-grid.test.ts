@@ -180,6 +180,28 @@ describe('local tables', () => {
     expect(dropped.cutCells).toBe(0)
     expect(dropped.cut.size).toBe(0)
   })
+
+  it('draw row tones as a hidden tone column that follows its rows and never reaches Copy or Save', async () => {
+    const toned: LocalTableData = { columns: [{ name: 'Job' }, { name: 'Kept', kind: 'number' }], rows: [['Backup', '1'], ['Nightly', '10'], ['Purge', null]], tones: [null, 'warning', null] }
+    const descriptor = localDescriptor(toned)
+    // The tone column is last and hidden, as a live table's is (toneColumnOf, visibleColumnCount).
+    expect(descriptor.columns.map(column => column.role)).toEqual([undefined, undefined, 'tone'])
+    expect(localDescriptor(table).columns.some(column => column.role === 'tone')).toBe(false)
+    // Sorted descending by Kept, the warning row moves with its tone; a window past the table's columns serves the tone.
+    const source = new LocalSource(toned, sortOrder(toned, [{ column: 1, descending: true }]))
+    const window = source.peekWindow(0, 3, { colStart: 0, colEnd: 3 })
+    expect(window.colEnd).toBe(3)
+    expect([0, 1, 2].map(row => window.text[row * 3 + 2])).toEqual(['warning', '', ''])
+    expect([0, 1, 2].map(row => window.flags[row * 3 + 2])).toEqual([0, FLAG_NULL, FLAG_NULL])
+    // Copy and Save write only the table's own columns.
+    const copied = await localCopyText(toned, [{ rows: [[0, 2]], columns: [[0, 1]] }], { headers: true, crlf: false })
+    expect(copied.text).toBe('Job\tKept\nBackup\t1\nNightly\t10\nPurge\tNULL')
+    expect(new TextDecoder().decode((await localExportBytes(toned, { format: 'csv', headers: true, nullText: 'NULL' })).data)).not.toContain('warning')
+    // Bounds keep the tones of the rows kept.
+    const bounded = boundTable({ ...toned, rows: [...toned.rows, ...Array.from({ length: localTableLimits.rows }, () => ['x', '0'])], tones: [...toned.tones!] })
+    expect(bounded.tones).toHaveLength(localTableLimits.rows)
+    expect(bounded.tones!.slice(0, 4)).toEqual([null, 'warning', null, null])
+  })
 })
 
 describe('local saves in main', () => {

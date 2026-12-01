@@ -3115,6 +3115,7 @@ GO
     // SQL Server Agent's capability read: a sysadmin on Windows with Agent XPs on, in no Agent role (sysadmin is dbo in msdb).
     case 'agent.historyMessage': return respond(id, agentHistoryMessage(params))
     case 'agent.errorLogs': return respond(id, { logs: agentErrorLogs.map((log, archive) => ({ archive, date: log.date, bytes: log.rows.length * 120 })), archives: true, elapsedMs: 1 })
+    case 'agent.counterValues': return respond(id, { values: ['_Total', 'master', 'msdb', 'tempdb', 'Sales'].map((instance, index) => ({ instance, value: [48213, 1204, 3310, 9875, 33824][index] })), truncated: false, readAt: '2026-11-26T14:30:00', elapsedMs: 1 })
     case 'agent.profile': return respond(id, { profile: { platform: 'windows', engineEdition: 3, msdbAccess: true, sysadmin: true, userRole: false, readerRole: false, operatorRole: false, purgeHistory: true, serverServices: true, sessions: true, alterAnyCredential: true, clustered: false, agentXps: true, databaseMailXps: false, databaseMail: true }, elapsedMs: 1 })
     case 'ssis.execute': return respond(id, ssisExecute(params))
     case 'query.execute': {

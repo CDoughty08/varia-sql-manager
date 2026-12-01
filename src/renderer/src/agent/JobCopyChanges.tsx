@@ -2,7 +2,7 @@
 // differs from the source in one place. Replace across the copy with its preview, the job's name, owner and Enable when saved, each step's
 // key fields (with Edit command and Set it now on Steps), and each source schedule's Share, Copy or Leave out; then what else is copied
 // and what is not. Compare with source is drawn by CopyCompare. JobDocumentService keeps every state; this only draws it.
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
 import { agentJobText, type AgentJobDocumentModel, type AgentJobDraft, type AgentJobProblem } from '../../../shared/actions/agent-job.ts'
 import { jobScheduleText } from '../../../shared/actions/agent-schedule.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
@@ -13,6 +13,8 @@ import { createSeveralText } from '../../../shared/agent/create-several.ts'
 import { scheduleWhen } from '../../../shared/agent/schedule.ts'
 import { parseSsisCommand, ssisPackagePath } from '../../../shared/agent/ssis-step.ts'
 import { stepTypeShort, type AgentStepDraft } from '../../../shared/agent/steps.ts'
+import type { LocalTableData } from '../../../shared/results/local-table.ts'
+import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import PropertyField, { fieldAria } from '../kit/PropertyField'
 import Segmented from '../kit/Segmented'
@@ -200,11 +202,15 @@ export default function JobCopyChanges(props: Props) {
 
 /** Compare with source: every field the copy differs in, beside the source's value. */
 export function CopyCompare({ state, service }: Pick<Props, 'state' | 'service'>) {
-  const rows = service.compareRows(state.id)
+  const rows = service.compareRows(state.id), source = state.source!.base.name
+  // The rows are rebuilt on each render: the table is kept while what they say is the same, so the grid keeps its selection.
+  const key = JSON.stringify([source, rows])
+  const table = useMemo<LocalTableData>(() => ({
+    columns: [{ name: 'Where' }, { name: 'Field' }, { name: `Source (${source})` }, { name: 'This job' }],
+    rows: rows.map(row => [row.group, row.field, row.source, row.copy])
+  }), [key])
   return <div role="group" className="agent-copy-compare" aria-label={createFromText.compare}>
-    {rows.length === 0 ? <p className="field-note">{createFromText.compareNone}</p> : <table className="agent-table" aria-label={createFromText.compare}>
-      <thead><tr><th scope="col">Where</th><th scope="col">Field</th><th scope="col">Source ({state.source!.base.name})</th><th scope="col">This job</th></tr></thead>
-      <tbody>{rows.map((row, index) => <tr key={`${row.group}:${row.field}:${index}`}><td>{row.group}</td><th scope="row">{row.field}</th><td>{row.source}</td><td>{row.copy}</td></tr>)}</tbody>
-    </table>}
+    {rows.length === 0 ? <p className="field-note">{createFromText.compareNone}</p>
+      : <LocalGrid table={table} label={createFromText.compare} preset="page" fit suggestedName={`${source} compared`} />}
   </div>
 }

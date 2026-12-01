@@ -1,11 +1,13 @@
 // SQL Server Agent's Operators and notifications grid (AG-7, docs/sql-server-agent.md › Operators and notifications): alerts down, operators
 // across, each cell how the operator hears about the alert; the selected operator beside it with Open, Send test e-mail and Delete (with
 // Reassign to); the jobs that notify operators, read-only; and Add recommended alerts. Save sends one change per changed alert.
-import { useEffect, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import { agentAlertText, notifyEmail, notifyNetSend, notifyPager, type AgentRecommendedSave } from '../../../shared/actions/agent-alert.ts'
 import { agentOperatorText, cellText, operatorUses, withCell, type AgentJobNotifyRow, type AgentNotifyMatrix, type AgentOperatorRecord, type AgentOperatorsModel } from '../../../shared/actions/agent-operator.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
+import type { LocalTableData } from '../../../shared/results/local-table.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { LocalGrid } from '../grid/LocalGrid'
 import SubDialog from '../dialogs/SubDialog'
 import Icon from '../Icon'
 import { resizeScript, setScriptOpen } from '../kit/document-frame'
@@ -174,20 +176,22 @@ function AddRecommended({ state, model, service, onClose }: { readonly state: St
 function JobsTable({ state, jobs }: { readonly state: State; readonly jobs: readonly AgentJobNotifyRow[] }) {
   const { jobDocuments, documents, commands } = useWorkbench()
   const connectionId = documents.get(state.id)?.connectionId
+  const table = useMemo<LocalTableData>(() => ({ columns: [{ name: 'Job' }, { name: 'E-mail' }, { name: 'Page' }], rows: jobs.map(job => [job.name, job.email || '—', job.page || '—']) }), [jobs])
+  const [active, setActive] = useState<number>()
+  const chosen = active === undefined ? undefined : jobs[active]
+  const open = (job: AgentJobNotifyRow | undefined) => {
+    if (!job || !connectionId) return false
+    reported(commands, () => jobDocuments.openJob(connectionId, job.name), 'The job could not be opened.')
+    return true
+  }
   return <div className="agent-operators-jobs-pane">
-    <div className="agent-operators-jobs-scroll">
-      <section className="agent-operators-jobs" aria-label="Jobs that notify operators">
-        {jobs.length === 0 ? <p className="field-note">No jobs currently notify an operator on completion.</p>
-          : <table className="agent-table borderless">
-            <thead><tr><th scope="col">Job</th><th scope="col">E-mail</th><th scope="col">Page</th><th scope="col"><span className="visually-hidden">Open</span></th></tr></thead>
-            <tbody>{jobs.map(job => <tr key={job.id}><th scope="row">{job.name}</th><td>{job.email || '—'}</td><td>{job.page || '—'}</td>
-              <td><button type="button" aria-label={`Open ${job.name}`} disabled={!connectionId} onClick={() => { if (connectionId) reported(commands, () => jobDocuments.openJob(connectionId, job.name), 'The job could not be opened.') }}>Open job</button></td>
-            </tr>)}</tbody>
-          </table>}
-      </section>
-    </div>
+    <section className="agent-operators-jobs" aria-label="Jobs that notify operators">
+      {jobs.length === 0 ? <p className="field-note">No jobs currently notify an operator on completion.</p>
+        : <LocalGrid table={table} label="Jobs that notify operators" preset="page" suggestedName="Jobs that notify operators" onActiveRow={setActive} onActivateRow={row => open(jobs[row])} />}
+    </section>
     <div className="agent-operators-foot">
-      <p className="field-note">A job's notifications are changed in its own document.</p>
+      {jobs.length > 0 && <button type="button" disabled={!chosen || !connectionId} onClick={() => open(chosen)}><Icon name="go-to-file" />{chosen ? `Open ${chosen.name}` : 'Open job'}</button>}
+      <p className="field-note">Double-click a job (or press Enter) to open it. A job's notifications are changed in its own document.</p>
     </div>
   </div>
 }

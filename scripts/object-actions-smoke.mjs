@@ -2199,9 +2199,12 @@ try {
   await expect(agentRestart).toBeChecked()
   await agentRestart.uncheck()
   await agentPropertiesDialog().getByRole('button', { name: 'History', exact: true }).click()
-  const retention = agentPropertiesDialog().getByRole('table', { name: /^What this keeps/ })
-  await expect(retention.getByRole('row')).toHaveCount(3)
-  await expect(retention.getByRole('row', { name: /Nightly/ })).toContainText('4 a day')
+  // A local grid (Copy, sort, resize); the row the log's size decides is toned warning.
+  const retention = localGrid(agentPropertiesDialog(), 'What this keeps')
+  await expect(gridCell(retention, 1, 0)).toHaveText('Nightly')
+  await expect(gridCell(retention, 1, 1)).toHaveText('4 a day')
+  await expect(gridCell(retention, 2, 0)).toHaveCount(0)
+  await expect(retention.locator(`${gridPart.row}${gridPart.toneWarning}`)).toHaveCount(1)
   // Enter in Older than asks, as Delete history… does, instead of pressing OK.
   await agentPropertiesDialog().getByRole('textbox', { name: 'Older than', exact: true }).press('Enter')
   await expect(agentPropertiesDialog()).toHaveCount(1)

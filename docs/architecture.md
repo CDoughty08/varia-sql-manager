@@ -391,7 +391,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     `ResultHandle`); `LocalSource` (`grid/local-source.ts`) serves the table from memory, and a sort is a new source the
     grid swaps in. A new table object is a new grid, unless its owner keeps the view state (`state`) and the columns are the
     same: then it is swapped into the same view (a live chart's table re-sampled each tick), so a drag or resize under way goes on. `boundTable` (`src/shared/results/local-table.ts`) holds a table to `localTableLimits`. The table is
-    built from the text shown, so a masked value copies and saves masked. Its menu and keys are Query Output's, as a grid
+    built from the text shown, so a masked value copies and saves masked. A table's optional `tones` colour its rows through
+    the hidden tone column a live table has (drawn only: never copied, saved, sorted or filtered; `toneLabel` says it aloud). Its menu and keys are Query Output's, as a grid
     with its own source (view `live`, `LiveOutput`); a `card` has no Save, and a `fit` page (a list in a scrolling column) is
     sized to its rows as a card is but keeps Save. A kept view state's selection is held to a new table's rows and columns. Its strip says what the bounds left out (rows
     past the first, columns past the first, cells cut). A copy formats a page at a time, stops past the clipboard's bound,
@@ -399,7 +400,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     chosen (`localSaveBytes`), is formatted in main a page at a time, and never recreates a deleted folder (docs/ipc.md). `LocalGrid` disposes the view it
     mounts (GridShell leaves that to its owner). Loading, error and Retry stay the surface's own notes; an empty table says
     so in the surface's words (`empty`) over the header. `tests/local-grid.test.ts` and results-smoke's local grid step hold this.
-    A read-only list of rows a user may want to copy is a `LocalGrid`. These stay as they are: editable grids (Table
+    A read-only list of rows a user may want to copy is a `LocalGrid`; `tests/grid-lint.test.ts` lists, with why, each
+    renderer file that still draws a `<table>` or `role="grid"` of its own, so a new one fails until it moves or is listed. These stay as they are: editable grids (Table
     Designer, New Database, Restore, object dialog pages, Shortcut Mapping, Extended properties), trees (Object Explorer,
     the plan outline, View Dependencies, server files), listboxes whose rows are actions (Search Objects hits, pickers,
     Peek Dependencies), Messages (a log), fact lists (`<dl>`: Peek Properties, plan properties), the column profile's
