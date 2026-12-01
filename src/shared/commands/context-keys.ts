@@ -78,6 +78,7 @@ export const contextKeys = {
   },
   activeDocumentIsText: { type: 'boolean', scope: 'state', description: 'The active document has text in the editor: a query or a value opened from the results, not a table designer, Database Properties, SSIS properties or an Activity Monitor.' },
   activeDocumentIsDesigner: { type: 'boolean', scope: 'state', description: 'The active document is a table designer.' },
+  activeDocumentIsSsisCatalog: { type: 'boolean', scope: 'state', description: 'The active document is Catalog Properties (SSISDB › Properties).' },
   activeDocumentIsSsis: { type: 'boolean', scope: 'state', description: 'The active document is the properties of an SSIS Catalog folder, project, package or environment.' },
   activeDocumentIsSsisOperations: { type: 'boolean', scope: 'state', description: "The active document is Integration Services: the catalog's operations, a package's runs or a run's page." },
   ssisPlace: { type: 'enum', scope: 'state', values: ['list', 'package', 'execution', ''], description: 'What the active Integration Services document shows: list, package or execution (empty outside it).' },

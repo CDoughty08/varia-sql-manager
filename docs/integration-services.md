@@ -2,9 +2,29 @@
 
 Object Explorer shows the SSIS Catalog (`SSISDB`) read-only: its folders, projects, packages and environments. Properties
 on any of them (and Enter or a double-click on a package or environment, as in SSMS) opens its properties as a read-only
-document tab, which `ssis.describe` reads. Varia changes it in two ways so far: Create Catalog (Integration Services
-Catalogs › Create Catalog…, S9a), which creates `SSISDB` as SSMS 22 does, and Stop Operation (`ssis.execute`), which the
-backend runs and the Operations view (S3) offers.
+document tab, which `ssis.describe` reads. Varia changes it in three ways so far: Create Catalog (Integration Services
+Catalogs › Create Catalog…, S9a), which creates `SSISDB` as SSMS 22 does; Stop Operation (`ssis.execute`), which the
+backend runs and the Operations view (S3) offers; and the catalog's own properties, below.
+
+## Catalog Properties
+
+SSISDB › Properties opens Catalog Properties as a document tab, one per connection, as SSMS's Catalog Properties dialog:
+- **General** (read-only): the encryption algorithm and the server operation encryption level, which the catalog changes only
+  in single-user mode, plus the schema version and build.
+- **Operation Log**: Clean logs periodically, Retention period (days) (1 to 3,650) and the server-wide default logging level.
+- **Project Versions**: Periodically remove old versions and Maximum number of versions per project (1 to 9,999).
+- **Execution** (SQL Server 2017 and later): the default execution mode, Server or Scale Out.
+
+The logging level list includes the catalog's customized logging levels. Choosing one sets the level to Custom with it, as
+SSMS does. Values out of range are marked before Apply, and the Script drawer shows the `catalog.configure_catalog` calls
+Apply makes. Apply sends only the changed properties, one call each; each call is a Configure catalog operation in the catalog.
+If another session changed the properties since they were read, Apply changes nothing and offers Discard and Refresh.
+If the catalog refuses a property, the properties before it keep their new values and the rest are skipped.
+
+The properties are read-only for a login that is not ssis_admin or sysadmin (the catalog shows such a login no properties)
+and for a SQL Server login on a box server, which `configure_catalog` refuses as every catalog write does. The SSIS Server
+Maintenance Job in SQL Server Agent does the cleanup these settings control. The values each property takes are listed
+under Configure Catalog in the reference below.
 
 ## The Integration Services document
 
@@ -56,7 +76,7 @@ Everything is in `tests/fixtures/ssisdb/`:
 | --- | --- | --- |
 | `manifest.json` | The catalog's shape per SQL Server band: every `catalog` view's columns, every `catalog` procedure's and function's parameters, the `internal` tables' identities, indexes and foreign keys, the procedures that refuse SQL Server authentication, SSISDB's SSIS-to-SQL type map, the catalog's error texts, and, for the record only, where it was read, the database settings and the catalog properties | Rewritten by the .NET checks with `VARIA_TEST_SQL_SCRATCH=1 VARIA_TEST_SSIS=1 VARIA_UPDATE_SSIS_MANIFEST=1` (from `SSISDB` when it exists, otherwise from the catalog backup); never by hand |
 | `schema.sql` | The fake catalog's tables, one per catalog view, with the view's columns, types and nullability, identities where the view reads its internal table's identity, and that table's indexes | Generated from the newest manifest entry: `npx vitest run tests/ssisdb-fixtures.test.ts -u` |
-| `procedures.sql` | The fake's procedures: stubs of `create_execution`, `set_execution_parameter_value`, `start_execution` and `stop_operation` with the real signatures, refusals and error numbers, and the fake's own `varia_fake_seed`, `varia_fake_run` and `varia_fake_finish` | By hand; the checks below keep it honest |
+| `procedures.sql` | The fake's procedures: stubs of `configure_catalog`, `create_execution`, `set_execution_parameter_value`, `start_execution` and `stop_operation` with the real signatures, refusals and error numbers (`configure_catalog` raises 27101 for every refused value, the only one of its numbers the manifest records), and the fake's own `varia_fake_seed`, `varia_fake_run` and `varia_fake_finish` | By hand; the checks below keep it honest |
 | `probe.sql` | The read-only probe for a person to run against a real catalog (`sqlcmd -S <server> -E -C -v CatalogDatabase=SSISDB -i tests/fixtures/ssisdb/probe.sql`). It changes nothing, and unlike Varia's own SQL it uses metadata built-ins | By hand |
 
 The fake catalog is a marked scratch database, `VariaScratch_…_ssis`, that the .NET checks create from `schema.sql` and
@@ -367,6 +387,7 @@ change to a role's members; a sysadmin's are not evaluated.
 | `NOT_STARTED` | No |
 | `NOT_RUNNING` | Yes |
 | `CANCELLED` | Yes |
+| `CONFLICT` | No |
 | `CATALOG_EXISTS` | No |
 | `CLR_REQUIRED` | No |
 | `CONFIGURATION_PENDING` | No |
@@ -415,6 +436,7 @@ Windows authentication answers `WINDOWS_AUTH_REQUIRED` before it connects. Nothi
 | Verb | Title | Runs in | Steps | Calls | Takes a revision | On a box server |
 | --- | --- | --- | --- | --- | --- | --- |
 | `stopOperation` | Stop Operation | The catalog's database | Stop the operation | `catalog.stop_operation` | No | Windows authentication only |
+| `configureCatalog` | Configure Catalog | The catalog's database | Set Clean logs periodically; Set Retention period (days); Set Server-wide default logging level; Set Customized logging level; Set Periodically remove old versions; Set Maximum number of versions per project; Set Server-wide default execution mode | `catalog.configure_catalog` | Yes | Windows authentication only |
 | `createCatalog` | Create Catalog | `master` | Enable CLR integration; Restore the catalog database; Create the master key; Register the Integration Services assembly and startup procedure; Create the maintenance job | — | No | Any authentication |
 
 Stop Operation's preflight reads the operation from `catalog.operations`: one this login cannot see, or that no longer exists,
@@ -427,6 +449,32 @@ the catalog's own refusal if that second look fails. A lost connection before th
 its outcome is unknown. The catalog records its stop operation as Running before its own transaction, and a cancelled statement
 never reaches its error path, so Stop during `catalog.stop_operation` (waiting on a lock) rolls the stop back but may leave that
 Stop operation Running until SQL Server restarts and the catalog's startup procedure ends it; the `CANCELLED` reply says so.
+
+#### Configure Catalog
+
+Catalog Properties (SSISDB › Properties) reads the catalog describe and sends only the properties that changed. Configure Catalog's
+preflight reads `catalog.catalog_properties` again and compares them with the describe's revision: when another session changed one
+since, it answers `CONFLICT` and changes nothing. Then it calls `catalog.configure_catalog` once per property, in the catalogue's order
+(each call is its own Configure catalog operation, type 1000); the first refusal skips the rest, and those before it keep their new
+values. Only ssis_admin and sysadmin may run it (27140, `PERMISSION_DENIED`). A customized logging level is set through
+`SERVER_CUSTOMIZED_LOGGING_LEVEL` alone, which also sets `SERVER_LOGGING_LEVEL` to 100. Values are held to these editors in zod and C#:
+
+| Property | Shown as | Section | Edited as |
+| --- | --- | --- | --- |
+| `ENCRYPTION_ALGORITHM` | Encryption algorithm name | General | Read-only (single-user mode only) |
+| `SERVER_OPERATION_ENCRYPTION_LEVEL` | Operation encryption level | General | Read-only (single-user mode only) |
+| `SCHEMA_VERSION` | Schema version | General | Read-only |
+| `SCHEMA_BUILD` | Schema build | General | Read-only |
+| `OPERATION_CLEANUP_ENABLED` | Clean logs periodically | Operation Log | `TRUE` or `FALSE` |
+| `RETENTION_WINDOW` | Retention period (days) | Operation Log | Whole number, 1 to 3,650 |
+| `SERVER_LOGGING_LEVEL` | Server-wide default logging level | Operation Log | 0, 1, 2, 3, 4, 100 |
+| `SERVER_CUSTOMIZED_LOGGING_LEVEL` | In the logging level's list | Operation Log | A customized logging level's name |
+| `VERSION_CLEANUP_ENABLED` | Periodically remove old versions | Project Versions | `TRUE` or `FALSE` |
+| `MAX_PROJECT_VERSIONS` | Maximum number of versions per project | Project Versions | Whole number, 1 to 9,999 |
+| `DEFAULT_EXECUTION_MODE` | Server-wide default execution mode | Execution | 0 (Server), 1 (Scale Out) |
+
+A property a catalog has that this list does not name shows read-only under General; one it lacks (`DEFAULT_EXECUTION_MODE`
+before SQL Server 2017) shows no row.
 
 #### Create Catalog
 

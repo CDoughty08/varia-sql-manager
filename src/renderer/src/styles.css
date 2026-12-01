@@ -3214,10 +3214,18 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
    hovered or holds focus. The sections column is the container the sheet's layout follows. */
 .document-sections { container: document-sections / inline-size; }
 .properties-fields { display: flex; flex-direction: column; gap: var(--varia-space-1); }
+/* Catalog Properties: a number with its unit beside it, and what the last Apply did, one line per property. */
+.ssis-catalog-fields > .field-note { display: flex; align-items: center; gap: var(--varia-space-1); }
+.ssis-catalog-number { display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; }
+.ssis-catalog-number > input { width: 120px; }
+.ssis-catalog-number > input:where(:not(.ui-field)) { height: 28px; }
+.ssis-catalog-steps { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.ssis-catalog-steps > li { display: flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); }
+.ssis-catalog-steps > li[data-status="failed"] { color: var(--varia-errorForeground); }
 .property-field { display: grid; grid-template-columns: minmax(160px, 30%) minmax(0, 360px); align-items: center; column-gap: var(--varia-space-3); padding: var(--varia-space-0) 0; }
 .property-field-label { display: flex; align-items: baseline; gap: var(--varia-space-1); min-width: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; }
 .property-field[data-changed] .property-field-label { font-weight: 600; }
-.property-field-changed { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; }
+.property-field-changed { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; white-space: nowrap; }
 .property-field-control { display: flex; align-items: center; min-width: 0; }
 .property-field-note, .property-field-error { grid-column: 2 / -1; margin: var(--varia-space-0) 0 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); overflow-wrap: anywhere; }
 /* A sections column too narrow for a label beside its control stacks each label over its control. */

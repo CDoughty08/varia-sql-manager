@@ -1,0 +1,279 @@
+import type { ActionStep } from '../../../shared/actions/schema.ts'
+import type { ErrorDetails, VariaApi } from '../../../shared/contracts'
+import { displayText, type ObjectRef } from '../../../shared/explorer/refs.ts'
+import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
+import type { ScriptDestination } from '../../../shared/scripting/catalog.ts'
+import { catalogDatabase, catalogPropertySections, ssisLimits } from '../../../shared/ssis/catalog.ts'
+import {
+  catalogChangeSummary, catalogDraftProblems, catalogPropertiesScript, catalogPropertiesTabName, catalogPropertyChanges, catalogReadOnlyReason, chooseLoggingLevel, initialCatalogDraft,
+  type CatalogDraft, type CatalogPropertyChange
+} from '../../../shared/ssis/catalog-properties.ts'
+import type { SsisCatalogModel } from '../../../shared/ssis/schema.ts'
+import { onUnexpectedError } from '../core/errors'
+import { SnapshotStore } from '../core/store'
+import type { Disposable, ExternalStore } from '../core/types'
+import { initialFrameState, type FrameState } from '../kit/document-frame'
+import type { ExplorerMenuNode } from '../menus/targets'
+import { deliverScript, type DeliverScriptDeps } from '../scripting/deliver'
+import type { LiveConnection } from '../services/connections'
+import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
+import type { CustomDocumentProvider, DocumentService } from '../services/documents'
+
+/** A read's or Apply's failure, as a value: the backend's SSIS error, or main's (BACKEND_LOST, CANCELLED, …). */
+export interface CatalogPropertiesError { readonly code: string; readonly message: string; readonly retryable: boolean; readonly details?: ErrorDetails }
+export type CatalogPropertiesPhase = 'loading' | 'loadFailed' | 'ready' | 'applying'
+
+/**
+ * One Catalog Properties document. `model` and `revision` are the last good read (kept while Refresh reads, and after a failure);
+ * `draft` is what the fields show; `steps` are the last Apply's, shown with `notice` or `error`.
+ */
+export interface CatalogPropertiesState {
+  readonly id: string
+  readonly target: ObjectRef
+  readonly connectionId: string
+  readonly server: string
+  readonly serverLabel: string
+  readonly phase: CatalogPropertiesPhase
+  readonly model?: SsisCatalogModel
+  readonly revision?: string
+  readonly draft?: CatalogDraft
+  readonly error?: CatalogPropertiesError
+  readonly notice?: string
+  readonly steps?: readonly ActionStep[]
+  readonly disconnected: boolean
+  /** Moves with each edit, so the close prompt can tell a document changed since it last asked. */
+  readonly edits: number
+  readonly frame: FrameState
+  readonly scriptNotice?: string
+}
+export interface CatalogPropertiesSnapshot { readonly documents: Readonly<Record<string, CatalogPropertiesState>> }
+
+export interface CatalogPropertiesServiceOptions extends CustomDocumentTargetOptions {
+  readonly api: Pick<VariaApi, 'describeSsis' | 'executeSsis' | 'cancelSsis'> & DeliverScriptDeps['api']
+  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'setDirty' | 'activate' | 'getSnapshot' | 'subscribe' | 'update'> & DeliverScriptDeps['documents']
+  readonly files: DeliverScriptDeps['files']
+  readonly connections: ExternalStore<readonly LiveConnection[]>
+  readonly focus?: (id: string) => void
+  readonly focusEditor?: () => void
+  readonly newId?: () => string
+}
+
+const retryableCodes: ReadonlySet<ErrorCode> = new Set(['BACKEND_LOST', 'BACKEND_UNAVAILABLE', 'BACKEND_CRASH', 'CONNECTION_LOST', 'SESSION_LOST', 'TIMEOUT', 'BUSY', 'TOO_MANY_REQUESTS', 'DUPLICATE_REQUEST'])
+export const catalogPropertiesMessages = {
+  applying: 'The catalog\'s properties are being changed. Wait for Apply to finish before closing it.',
+  noProperties: 'The SSIS Catalog sent no properties.'
+} as const
+
+/**
+ * Catalog Properties (SSISDB › Properties): one document per connection, read with ssis.describe's catalog view, edited in a draft,
+ * and applied with ssis.execute's configureCatalog (one catalog.configure_catalog per changed property) carrying the describe's
+ * revision, so properties another session changed since are not overwritten (CONFLICT). After Apply it reads the catalog again.
+ * File › Save (Ctrl+S) applies too. Failures are values in the snapshot; nothing throws into React.
+ */
+export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSnapshot> implements Disposable, CustomDocumentProvider {
+  readonly kind = 'ssisCatalogProperties' as const
+  readonly inSaveAll = false
+  private readonly newId: () => string
+  private readonly registration: Disposable
+  private readonly unsubscribe: (() => void)[]
+  private readonly requests = new Map<string, string>()
+  private readonly targetBindings: CustomDocumentTargets
+  private disposed = false
+
+  constructor(private readonly options: CatalogPropertiesServiceOptions) {
+    super({ documents: {} })
+    this.targetBindings = new CustomDocumentTargets(options)
+    this.newId = options.newId ?? (() => crypto.randomUUID())
+    this.registration = options.documents.registerProvider(this)
+    const guard = (action: () => void) => () => { try { action() } catch (failure) { onUnexpectedError(failure) } }
+    this.unsubscribe = [options.connections.subscribe(guard(() => this.connectionsChanged())), options.documents.subscribe(guard(() => this.connectionsChanged()))]
+  }
+
+  get(id: string | undefined): CatalogPropertiesState | undefined { return id === undefined ? undefined : this.getSnapshot().documents[id] }
+
+  /** Properties on the SSISDB node: its tab opens at once, reading; one already open on the connection is shown (and read again
+   *  when it has no changes). */
+  open(node: ExplorerMenuNode): string {
+    if (this.disposed) throw new Error('Catalog Properties is not available.')
+    const target = node.ref.type === 'object' ? node.ref.object : undefined
+    if (node.kind !== 'ssisCatalog' || target?.kind !== 'ssisCatalog' || !target.name) throw new Error('Select SSISDB under Integration Services Catalogs in Object Explorer.')
+    const connection = this.live(node.connectionId)
+    if (!connection) throw new Error('Connect to the server first.')
+    const existing = Object.values(this.getSnapshot().documents).find(state => state.connectionId === node.connectionId)
+    if (existing) {
+      this.options.documents.activate(existing.id)
+      if (!this.changed(existing.id)) this.refresh(existing.id)
+      return existing.id
+    }
+    const document = this.options.documents.openCustom(this.kind, catalogPropertiesTabName(displayText(target.name)), connection.id, catalogDatabase)
+    this.targetBindings.bind(document.id, connection.id)
+    this.put({
+      id: document.id, target, connectionId: connection.id, server: connection.server, serverLabel: connection.displayName || connection.server, phase: 'loading',
+      disconnected: false, edits: 0, frame: initialFrameState(catalogPropertySections)
+    })
+    void this.describe(document.id)
+    return document.id
+  }
+
+  /** Why the document cannot change the properties (shown in its banner), if it cannot. */
+  readOnly(id: string): string | undefined {
+    const state = this.get(id)
+    return state?.model ? catalogReadOnlyReason(state.model, state.serverLabel) : undefined
+  }
+  changes(id: string): readonly CatalogPropertyChange[] {
+    const state = this.get(id)
+    return state?.model && state.draft ? catalogPropertyChanges(state.model, state.draft) : []
+  }
+  problems(id: string): Readonly<Record<string, string>> { const draft = this.get(id)?.draft; return draft ? catalogDraftProblems(draft) : {} }
+  changed(id: string): boolean { return this.changes(id).length > 0 || Object.keys(this.problems(id)).length > 0 }
+  /** Whether the fields take edits: read, not applying, connected, and the login may change the properties. */
+  canEdit(id: string): boolean {
+    const state = this.get(id)
+    return !!state?.model && state.phase === 'ready' && !state.disconnected && !this.readOnly(id)
+  }
+  canApply(id: string | undefined): boolean {
+    const state = this.get(id)
+    return !!state && this.canEdit(state.id) && !!state.revision && this.changes(state.id).length > 0 && Object.keys(this.problems(state.id)).length === 0
+  }
+  canDiscard(id: string | undefined): boolean { const state = this.get(id); return !!state && state.phase !== 'applying' && this.changed(state.id) }
+  canRefresh(id: string | undefined): boolean {
+    const state = this.get(id)
+    return !!state && state.phase !== 'loading' && state.phase !== 'applying' && !this.changed(state.id) && !this.disposed && !!this.live(state.connectionId)
+      && this.targetBindings.matchesConnection(state.id, state.connectionId) && this.options.documents.get(state.id)?.connectionId === state.connectionId
+  }
+
+  /** One field's new value (an integer as typed; Apply sends its canonical spelling). */
+  setValue(id: string, name: string, value: string): void { this.edit(id, draft => ({ ...draft, [name]: value })) }
+  /** The logging level list: a level, or a customized level (`custom:<name>`). */
+  setLoggingLevel(id: string, choice: string): void { this.edit(id, draft => chooseLoggingLevel(draft, choice)) }
+  private edit(id: string, change: (draft: CatalogDraft) => CatalogDraft): void {
+    const state = this.get(id)
+    if (!state?.draft || !this.canEdit(id)) return
+    this.patch(id, { draft: change(state.draft), edits: state.edits + 1, notice: undefined, steps: undefined, ...state.error?.code === 'CONFLICT' ? {} : { error: undefined } })
+    this.options.documents.setDirty(id, this.changed(id))
+  }
+  discard(id: string): void {
+    const state = this.get(id)
+    if (!state?.model || !this.canDiscard(id)) return
+    this.patch(id, { draft: initialCatalogDraft(state.model), edits: state.edits + 1, notice: undefined, steps: undefined, error: undefined })
+    this.options.documents.setDirty(id, false)
+  }
+  refresh(id: string): void { if (this.canRefresh(id)) void this.describe(id) }
+  setFrame(id: string, frame: FrameState): void { if (this.get(id)?.frame !== frame) this.patch(id, { frame }) }
+
+  /** Apply: the changed properties in one ssis.execute, then a fresh read. A refusal keeps the draft. */
+  async apply(id: string): Promise<boolean> {
+    const state = this.get(id)
+    if (!state || !this.canApply(id)) return false
+    const changes = this.changes(id), requestId = this.newId()
+    this.requests.set(id, requestId)
+    this.patch(id, { phase: 'applying', error: undefined, notice: undefined, steps: undefined })
+    let result: Awaited<ReturnType<VariaApi['executeSsis']>>
+    try { result = await this.options.api.executeSsis({ connectionId: state.connectionId, requestId, action: { verb: 'configureCatalog', properties: changes }, revision: state.revision }) }
+    catch (failure) { result = { ok: false, error: failure instanceof Error ? failure.message : 'The request failed.' } }
+    if (this.disposed || this.requests.get(id) !== requestId) return false
+    this.requests.delete(id)
+    // The backend's steps follow the request's order: each says which property and value it set.
+    const steps = (result.ok ? result.value.steps : []).map((step, index) => changes[index] ? { ...step, title: catalogChangeSummary(changes[index]) } : step)
+    const error = result.ok ? result.value.error : this.mainError(result)
+    const done = steps.filter(step => step.status === 'done').length
+    this.patch(id, { phase: 'ready', steps, ...error ? { error } : { notice: done === 1 ? 'Applied 1 change to the catalog.' : `Applied ${done} changes to the catalog.` } })
+    // Whatever went through is the catalog's now: read it again, keeping the draft's other changes only when nothing was applied.
+    if (done > 0) {
+      this.options.documents.setDirty(id, false)
+      await this.describe(id, true)
+    }
+    return !error
+  }
+
+  async deliver(id: string, destination: ScriptDestination): Promise<void> {
+    const state = this.get(id)
+    if (!state) return
+    const text = catalogPropertiesScript(this.changes(id))
+    if (!text) return
+    try {
+      const notice = await deliverScript({ destination, text, database: catalogDatabase, connectionId: state.connectionId, fileName: 'Catalog Properties.sql' }, { ...this.options, focusEditor: this.options.focusEditor })
+      this.patch(id, { scriptNotice: notice })
+    } catch (failure) { this.patch(id, { scriptNotice: failure instanceof Error ? failure.message : 'The script could not be delivered.' }) }
+  }
+
+  private async describe(id: string, afterApply = false): Promise<void> {
+    const state = this.get(id)
+    if (!state) return
+    const requestId = this.newId()
+    this.requests.set(id, requestId)
+    this.patch(id, { phase: 'loading', ...afterApply ? {} : { error: undefined, notice: undefined, steps: undefined } })
+    let result: Awaited<ReturnType<VariaApi['describeSsis']>>
+    try { result = await this.options.api.describeSsis({ connectionId: state.connectionId, requestId, view: 'catalog', target: state.target }) }
+    catch (failure) { result = { ok: false, error: failure instanceof Error ? failure.message : 'The request failed.' } }
+    if (this.disposed || this.requests.get(id) !== requestId) return
+    this.requests.delete(id)
+    const current = this.get(id)
+    if (!current) return
+    const model = result.ok ? result.value.model : undefined
+    if (model?.view === 'catalog') {
+      const keep = current.model && current.draft && !afterApply && this.changed(id)
+      this.patch(id, { phase: 'ready', model, revision: result.ok ? result.value.revision : undefined, draft: keep ? current.draft : initialCatalogDraft(model), ...afterApply ? {} : { error: undefined } })
+      if (!keep) this.options.documents.setDirty(id, false)
+      return
+    }
+    const error: CatalogPropertiesError = result.ok ? result.value.error ?? { code: 'BACKEND_ERROR', message: catalogPropertiesMessages.noProperties, retryable: true } : this.mainError(result)
+    this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', ...afterApply && current.error ? {} : { error } })
+  }
+  private mainError(result: { readonly error: string; readonly code?: ErrorCode; readonly details?: ErrorDetails }): CatalogPropertiesError {
+    return { code: result.code ?? 'BACKEND_ERROR', message: result.error, retryable: result.code !== undefined && retryableCodes.has(result.code), ...result.details ? { details: result.details } : {} }
+  }
+
+  // --- CustomDocumentProvider -------------------------------------------------------------------------------------------
+  save(id: string): Promise<boolean> { return this.apply(id) }
+  canClose(id: string): string | undefined { return this.get(id)?.phase === 'applying' ? catalogPropertiesMessages.applying : undefined }
+  revision(id: string): number { return this.get(id)?.edits ?? 0 }
+  focus(id: string): void { this.options.focus?.(id) }
+  follows(): boolean { return false }
+  canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
+  coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
+  closed(id: string): void {
+    const requestId = this.requests.get(id)
+    this.requests.delete(id)
+    if (requestId) this.cancel([requestId])
+    this.targetBindings.forget(id)
+    const { [id]: _closed, ...rest } = this.getSnapshot().documents
+    this.publish({ documents: rest })
+  }
+
+  /** A disconnect keeps the model and draft; the document reads again once its own connection is back. */
+  private connectionsChanged(): void {
+    for (const state of Object.values(this.getSnapshot().documents)) {
+      const disconnected = !this.live(state.connectionId) || !this.targetBindings.matchesConnection(state.id, state.connectionId) || this.options.documents.get(state.id)?.connectionId !== state.connectionId
+      if (state.disconnected !== disconnected) this.patch(state.id, { disconnected })
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.targetBindings.clear()
+    this.cancel([...this.requests.values()])
+    this.requests.clear()
+    this.registration.dispose()
+    this.unsubscribe.forEach(unsubscribe => unsubscribe())
+    this.clearListeners()
+  }
+
+  private live(connectionId: string): LiveConnection | undefined {
+    return this.options.connections.getSnapshot().find(connection => connection.id === connectionId && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected'))
+  }
+  private patch(id: string, patch: Partial<CatalogPropertiesState>): void {
+    const state = this.get(id)
+    if (!state || this.disposed) return
+    const next = { ...state, ...patch } as CatalogPropertiesState & Record<string, unknown>
+    for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
+    this.put(next)
+  }
+  private put(state: CatalogPropertiesState): void { this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } }) }
+  private cancel(ids: readonly string[]): void {
+    for (let start = 0; start < ids.length; start += ssisLimits.cancelIds) {
+      try { void this.options.api.cancelSsis(ids.slice(start, start + ssisLimits.cancelIds)).then(result => { if (!result.ok) onUnexpectedError(new Error(result.error)) }, onUnexpectedError) } catch (failure) { onUnexpectedError(failure) }
+    }
+  }
+}

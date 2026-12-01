@@ -51,6 +51,7 @@ internal static class SsisActionLiveChecks
             }
             await StopsAsync(check, service, info, db, Exec, sql, close);
             await LockedAsync(check, service, info, db, Exec, sql, close);
+            await SsisConfigureLiveChecks.RunAsync(check, service, info, db, (text, session) => Exec(text, session));
             await LoginsAsync(check, service, live, json, scratch, db, sqlAuth, Exec);
             await MissingAsync(check, service, info, db);
             var left = await Exec("SELECT COUNT(*) FROM sys.dm_exec_sessions AS s WHERE s.program_name LIKE N'% - Integration Services Actions' AND s.database_id = DB_ID(" + Literal(db) + ");");

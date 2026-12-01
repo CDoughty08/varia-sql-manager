@@ -1205,7 +1205,8 @@ internal sealed record SsisRolesDto(bool Sysadmin, bool Admin, bool SsisAdmin, b
 internal sealed record SsisProfileDto(int Band, bool Cloud, string HostPlatform, string Auth, bool Rcsi, Dictionary<string, bool> Features, SsisRolesDto Roles);
 internal sealed record SsisPropertyDto(string Name, string Value);
 /// <summary>Times are datetimeoffset in ISO 8601 with their offset (never converted to datetime).</summary>
-internal sealed record SsisCatalogModel(string View, string Name, SsisProfileDto Profile, long Folders, List<SsisPropertyDto>? Properties, bool Truncated);
+/// <summary>CustomizedLevels: catalog.customized_logging_levels' names, read with the properties (an admin's, on a catalog that has them).</summary>
+internal sealed record SsisCatalogModel(string View, string Name, SsisProfileDto Profile, long Folders, List<SsisPropertyDto>? Properties, bool Truncated, List<string>? CustomizedLevels = null);
 internal sealed record SsisFolderModel(string View, long Id, string Name, string? Description, string CreatedBy, string Created, long Projects, long Environments);
 /// <summary>A sensitive parameter never carries a value.</summary>
 internal sealed record SsisParameterDto(string Name, string DataType, bool Required, bool Sensitive, string? Description, string? DesignDefault, string? Value, string ValueType, bool ValueSet,
@@ -1221,12 +1222,12 @@ internal sealed record SsisEnvironmentModel(string View, long Id, string Folder,
 /// <summary>ssis.execute's action (src/shared/ssis/schema.ts SsisAction): the verb and its own members, null for other verbs'.
 /// SsisActionService.Validate refuses a member its verb does not take.
 /// Create Catalog's Password is the catalog's encryption password: the request is sensitive, and the record never prints it.</summary>
-internal sealed record SsisActionDto(string Verb, long? OperationId = null, string? Password = null, bool? EnableClr = null, bool? StartupProcedure = null)
+internal sealed record SsisActionDto(string Verb, long? OperationId = null, string? Password = null, bool? EnableClr = null, bool? StartupProcedure = null, List<SsisPropertyDto>? Properties = null)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
         builder.Append("Verb = ").Append(Verb).Append(", OperationId = ").Append(OperationId).Append(", Password = ").Append(Password is null ? "null" : "<redacted>")
-            .Append(", EnableClr = ").Append(EnableClr).Append(", StartupProcedure = ").Append(StartupProcedure);
+            .Append(", EnableClr = ").Append(EnableClr).Append(", StartupProcedure = ").Append(StartupProcedure).Append(", Properties = ").Append(Properties is null ? "null" : Properties.Count + " properties");
         return true;
     }
 }

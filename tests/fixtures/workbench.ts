@@ -78,6 +78,7 @@ import { actionsContribution } from '../../src/renderer/src/contributions/action
 import { designerContribution } from '../../src/renderer/src/contributions/designer'
 import { TableDesignerService } from '../../src/renderer/src/designer/TableDesignerService'
 import { SsisPropertiesService } from '../../src/renderer/src/ssis/SsisPropertiesService'
+import { CatalogPropertiesService } from '../../src/renderer/src/ssis/CatalogPropertiesService'
 import { SsisPlacesService } from '../../src/renderer/src/ssis/SsisPlacesService'
 import { ssisContribution } from '../../src/renderer/src/contributions/ssis'
 import { DatabasePropertiesService } from '../../src/renderer/src/properties/DatabasePropertiesService'
@@ -462,6 +463,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const ssisCatalog = new CreateCatalogService({ api, connections, explorer, longRuns })
   const designers = new TableDesignerService({ api, documents, files, connections, explorer, targetIdOf })
   const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf })
+  const ssisCatalogProperties = new CatalogPropertiesService({ api, documents, files, connections, targetIdOf, focusEditor })
   const properties = new DatabasePropertiesService({ api, documents, files, connections, explorer, targetIdOf, focusEditor, close: id => { void files.close(id) }, ...(options.timers ? { timers: options.timers } : {}) })
   const tableProperties = new TablePropertiesService({ api, documents, files, connections, targetIdOf, scriptingOptions, results, focusEditor, ...(options.timers ? { timers: options.timers } : {}) })
   const newDatabase = new NewDatabaseService({ api, documents, files, connections, explorer, longRuns, focusEditor, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
@@ -618,6 +620,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     longRuns,
     designers,
     ssisProperties,
+    ssisCatalogProperties,
     ssisPlaces,
     properties,
     tableProperties,
@@ -735,6 +738,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     longRuns.dispose()
     designers.dispose()
     ssisProperties.dispose()
+    ssisCatalogProperties.dispose()
     activity.dispose()
     properties.dispose()
     tableProperties.dispose()
@@ -800,6 +804,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     longRuns,
     designers,
     ssisProperties,
+    ssisCatalogProperties,
     ssisPlaces,
     properties,
     tableProperties,

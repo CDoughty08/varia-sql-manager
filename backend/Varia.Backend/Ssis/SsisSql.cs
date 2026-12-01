@@ -35,11 +35,21 @@ internal static partial class SsisSql
     public static readonly string OperationPreflight = "SET LOCK_TIMEOUT " + SsisCatalog.Current.Limit("preflightLockTimeoutMs") + ";\n"
         + "SELECT o.operation_type, o.status FROM [catalog].[operations] AS o WHERE o.operation_id = @operation_id;";
 
+    /// <summary>Configure Catalog's preflight: the catalog's properties as the catalog describe reads them (one character past the
+    /// value bound), so the action compares the describe's revision with what it is about to change.</summary>
+    public static readonly string CatalogPropertiesPreflight = "SET LOCK_TIMEOUT " + SsisCatalog.Current.Limit("preflightLockTimeoutMs") + ";\n"
+        + "SELECT TOP (@take) cp.property_name, LEFT(cp.property_value, @chars + 1) FROM [catalog].[catalog_properties] AS cp ORDER BY cp.property_name;";
+
+    private static (string Text, bool List)[] CustomizedLevels(SsisRender render) => render.Features.CustomizedLoggingLevels
+        ? [("IF @admin = 1 SELECT TOP (@take) l.name FROM [catalog].[customized_logging_levels] AS l ORDER BY l.name;", true)]
+        : [];
+
     /// <summary>The write templates by verb, one statement per step: values are parameters, and each calls only its verb's
     /// catalog procedures (<see cref="LintWrite"/>).</summary>
     public static IReadOnlyList<string> WriteTemplates(string verb) => verb switch
     {
         "stopOperation" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[stop_operation] @operation_id = @operation_id;"],
+        "configureCatalog" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[configure_catalog] @property_name = @property_name, @property_value = @property_value;"],
         _ => throw new InvalidOperationException("Unknown SSIS verb " + verb + ".")
     };
 
@@ -69,7 +79,9 @@ internal static partial class SsisSql
         [
             ("SELECT COUNT_BIG(*) FROM [catalog].[folders] AS f;", false),
             // One character past the bound, so the reader can tell a cut value from one exactly 4,000 characters long.
-            ("IF @admin = 1 SELECT TOP (@take) cp.property_name, LEFT(cp.property_value, @chars + 1) FROM [catalog].[catalog_properties] AS cp ORDER BY cp.property_name;", true)
+            ("IF @admin = 1 SELECT TOP (@take) cp.property_name, LEFT(cp.property_value, @chars + 1) FROM [catalog].[catalog_properties] AS cp ORDER BY cp.property_name;", true),
+            // The server-wide logging level's choices, on a catalog that has customized logging levels.
+            .. CustomizedLevels(render)
         ],
         "folder" =>
         [
@@ -251,6 +263,7 @@ internal static partial class SsisSql
         yield return ("profile", ProfilePrologue + Profile, false);
         yield return ("catalogState", CatalogState, false);
         yield return ("operationPreflight", OperationPreflight, false);
+        yield return ("catalogPropertiesPreflight", CatalogPropertiesPreflight, true);
         foreach (var prologue in new[] { ReadPrologue(false), ReadPrologue(true) }) yield return ("readPrologue", prologue, false);
         foreach (var view in views)
             for (var band = 13; band <= ExplorerCatalog.MaxBand; band++)

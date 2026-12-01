@@ -66,7 +66,7 @@ internal sealed class SsisActionService : IDisposable
         {
             case "stopOperation":
                 if (action.OperationId is not (>= 1 and <= MaxSafeInteger)) throw Invalid("operationId.");
-                if (action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null) throw Invalid("Stop Operation takes only an operationId.");
+                if (action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null || action.Properties is not null) throw Invalid("Stop Operation takes only an operationId.");
                 break;
             case "createCatalog":
                 // The password's length and characters only: SQL Server's own policy decides the rest, and nothing echoes it. A lone
@@ -75,6 +75,12 @@ internal sealed class SsisActionService : IDisposable
                     throw Invalid("password.");
                 if (action.EnableClr is null || action.StartupProcedure is null) throw Invalid("Create Catalog needs enableClr and startupProcedure.");
                 if (action.OperationId is not null) throw Invalid("Create Catalog takes no operationId.");
+                if (action.Properties is not null) throw Invalid("Create Catalog takes no properties.");
+                break;
+            case "configureCatalog":
+                ValidateProperties(action);
+                // Configure Catalog changes what Catalog Properties showed, so it always compares the describe's revision first.
+                if (args.Revision is null) throw Invalid("Configure Catalog needs the catalog describe's revision.");
                 break;
             default:
                 throw Invalid("verb.");
@@ -82,6 +88,21 @@ internal sealed class SsisActionService : IDisposable
         if (args.Revision is { } revision && (!spec.Revision || revision.Length != catalog.Limit("revision") || !revision.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')))
             throw Invalid(spec.Revision ? "revision." : spec.Title + " takes no revision.");
         return spec;
+    }
+
+    /// <summary>Configure Catalog's members: only properties, at least one, each a writable catalogue property named once, its value
+    /// held to the property's editor (SsisCatalogProperty.Accepts).</summary>
+    private void ValidateProperties(SsisActionDto action)
+    {
+        if (action.OperationId is not null || action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null) throw Invalid("Configure Catalog takes only properties.");
+        var writable = catalog.CatalogProperties.Count(property => property.Writable);
+        if (action.Properties is not { Count: > 0 } properties || properties.Count > writable) throw Invalid("properties.");
+        if (properties.Select(item => item?.Name).Distinct(StringComparer.Ordinal).Count() != properties.Count) throw Invalid("each property may be named once.");
+        foreach (var item in properties)
+        {
+            if (item?.Name is not { } name || catalog.CatalogProperty(name) is not { Writable: true } property) throw Invalid("property " + (item?.Name is { Length: <= 64 } shown ? shown : "") + " cannot be set.");
+            if (item.Value is null || !property.Accepts(item.Value, catalog.LoggingLevels)) throw Invalid("the value of " + property.Name + ".");
+        }
     }
 
     public async Task<SsisExecuteResult> ExecuteAsync(SsisExecuteArgs args, CancellationToken token)
@@ -224,6 +245,7 @@ internal sealed class SsisActionService : IDisposable
                         {
                             "stopOperation" => await StopOperationAsync(connection, args.Action.OperationId!.Value, spec, token),
                             "createCatalog" => await CreateCatalogAsync(connection, args.ConnectionId, args.Action, spec, progress, token),
+                            "configureCatalog" => await ConfigureCatalogAsync(connection, args.Action.Properties!, args.Revision!, spec, token),
                             _ => throw new InvalidOperationException("Unknown SSIS verb.")
                         };
                     }
@@ -250,6 +272,7 @@ internal sealed class SsisActionService : IDisposable
     {
         "stopOperation" => "stop " + Subject(action.OperationId!.Value).ToLowerInvariant(),
         "createCatalog" => "create the SSIS Catalog",
+        "configureCatalog" => "change the SSIS Catalog's properties",
         _ => action.Verb
     };
 
@@ -375,6 +398,63 @@ internal sealed class SsisActionService : IDisposable
             }
         }
         return new(steps, 0, failure);
+    }
+
+    // --- Configure Catalog --------------------------------------------------------------------------------------------------
+
+    /// <summary>What the catalog properties are now, in this connection, or null when there are more than one describe holds (no
+    /// revision covers them).</summary>
+    private async Task<List<SsisPropertyDto>?> CatalogPropertiesAsync(SqlConnection connection, CancellationToken token)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = SsisSql.CatalogPropertiesPreflight;
+        command.CommandTimeout = 0;
+        var rows = catalog.Limit("rows");
+        command.Parameters.Add(new SqlParameter("@take", SqlDbType.Int) { Value = rows + 1 });
+        command.Parameters.Add(new SqlParameter("@chars", SqlDbType.Int) { Value = catalog.Limit("value") });
+        await using var reader = await command.ExecuteReaderAsync(token);
+        var properties = new List<SsisPropertyDto>();
+        while (await reader.ReadAsync(token))
+        {
+            if (properties.Count == rows) return null;
+            properties.Add(new(reader.GetString(0), reader.IsDBNull(1) ? "" : SsisService.Bounded(reader.GetString(1))));
+        }
+        return properties;
+    }
+
+    /// <summary>The CONFLICT answer when the properties changed since the document read them.</summary>
+    internal const string CatalogConflict = "The catalog's properties changed since they were read (another session or SSMS changed them). Refresh, then make your changes again.";
+
+    /// <summary>catalog.configure_catalog once per property, in the request's order: the preflight first compares the revision the
+    /// document read with the properties now, so nothing another session changed is overwritten. Each call is its own Configure
+    /// catalog operation in the catalog; the first refusal skips the rest, and those before it stay done.</summary>
+    private async Task<SsisExecuteResult> ConfigureCatalogAsync(SqlConnection connection, List<SsisPropertyDto> properties, string revision, SsisActionSpec spec, CancellationToken token)
+    {
+        using (var preflight = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            preflight.CancelAfter(Options.PreflightBudget);
+            List<SsisPropertyDto>? now;
+            try { now = await CatalogPropertiesAsync(connection, preflight.Token); }
+            catch (Exception error) when (error is OperationCanceledException or SqlException && preflight.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                return new([], 0, Error("TIMEOUT", "Reading the catalog's properties took longer than " + (int)Options.PreflightBudget.TotalSeconds + " seconds. Try again."));
+            }
+            if (now is null || !string.Equals(SsisService.CatalogRevision(now), revision, StringComparison.Ordinal)) return new([], 0, Error("CONFLICT", CatalogConflict));
+        }
+        if (Options.BeforeWrite is { } hook) await hook(token);
+        var template = SsisSql.WriteTemplates(spec.Verb)[0];
+        var writable = catalog.CatalogProperties.Where(property => property.Writable).Select(property => property.Name).ToList();
+        var plan = properties.Select(item => (spec.Steps[writable.IndexOf(item.Name)], (Func<Task>)(async () =>
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = template;
+            command.CommandTimeout = 0;
+            command.Parameters.Add(new SqlParameter("@property_name", SqlDbType.NVarChar, 255) { Value = item.Name });
+            command.Parameters.Add(new SqlParameter("@property_value", SqlDbType.NVarChar, 255) { Value = item.Value });
+            await command.ExecuteNonQueryAsync(token);
+        }))).ToList();
+        return await RunStepsAsync(connection, plan, _ => Task.FromResult<SsisError?>(null), "change the SSIS Catalog's properties",
+            " Properties set before it keep their new values.", token);
     }
 
     // --- Create Catalog -----------------------------------------------------------------------------------------------------

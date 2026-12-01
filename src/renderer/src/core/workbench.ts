@@ -117,6 +117,7 @@ import { notificationsContribution } from '../contributions/notifications'
 import { TableDesignerService } from '../designer/TableDesignerService'
 import { ssisFocuser } from '../ssis/focus'
 import { SsisPropertiesService } from '../ssis/SsisPropertiesService'
+import { CatalogPropertiesService } from '../ssis/CatalogPropertiesService'
 import { ssisContribution } from '../contributions/ssis'
 import { DatabasePropertiesService } from '../properties/DatabasePropertiesService'
 import { TablePropertiesService } from '../properties/TablePropertiesService'
@@ -299,6 +300,8 @@ export interface Workbench extends Disposable {
   readonly designers: TableDesignerService
   /** The SSIS Catalog's properties documents (Folder, Project, Package and Environment Properties). */
   readonly ssisProperties: SsisPropertiesService
+  /** Catalog Properties (SSISDB › Properties): the catalog's properties, their drafts and Apply. */
+  readonly ssisCatalogProperties: CatalogPropertiesService
   /** Database Properties documents: their drafts, Apply, Script previews and frames. */
   readonly properties: DatabasePropertiesService
   /** Table Properties documents: their drafts, Apply in one transaction, Script previews and frames. */
@@ -578,6 +581,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     focusHeld, frame
   })
   const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf, focus: id => ssisFocus.focus(id) })
+  const ssisCatalogProperties = new CatalogPropertiesService({
+    api, documents, files, connections, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()),
+    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-ssis-catalog="${CSS.escape(id)}"] .document-nav-item[tabindex="0"], [data-ssis-catalog="${CSS.escape(id)}"] .document-actions button:not(:disabled)`)?.focus())
+  })
   const properties = new DatabasePropertiesService({
     api, documents, files, connections, explorer, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()), close: id => { void files.close(id) },
     // The current section's item in the list: one tab stop, from which the keys move through the sections.
@@ -926,6 +933,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     dependencies,
     designers,
     ssisProperties,
+    ssisCatalogProperties,
     properties,
     tableProperties,
     newDatabase,
@@ -1030,6 +1038,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       designers.dispose()
       ssisFocus.dispose()
       ssisProperties.dispose()
+      ssisCatalogProperties.dispose()
       properties.dispose()
       newDatabase.dispose()
       restore.dispose()

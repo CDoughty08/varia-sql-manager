@@ -16,7 +16,7 @@ import { explorerNodeOf, type ExplorerMenuNode } from '../menus/targets'
  * only connected one. A package's Executions and Last Execution open it at the package's runs or its newest run. The document's own
  * commands (Open, Back, Forward, Refresh, …) act on the document whose menu or header runs them (`tabId`), else the active one.
  */
-export function ssisContribution({ commands, explorer, ssisProperties, operations, documents, connections, settings }: Pick<Workbench, 'commands' | 'explorer' | 'ssisProperties' | 'operations' | 'documents' | 'connections' | 'settings'>): Disposable {
+export function ssisContribution({ commands, explorer, ssisProperties, ssisCatalogProperties, operations, documents, connections, settings }: Pick<Workbench, 'commands' | 'explorer' | 'ssisProperties' | 'ssisCatalogProperties' | 'operations' | 'documents' | 'connections' | 'settings'>): Disposable {
   const nodeOf = (args?: CommandArgs): ExplorerMenuNode | undefined => args?.target ? explorerNodeOf(args) : explorer.menuNode(explorer.getSnapshot().selected)
   const connectionFor = (args?: CommandArgs): string | undefined => {
     const node = explorerNodeOf(args)
@@ -74,6 +74,27 @@ export function ssisContribution({ commands, explorer, ssisProperties, operation
           // The document's focus waits a frame for it to mount (the workbench's provider focus), after a menu returns focus to the tree.
           documents.focusActive()
         }
+      })
+    }),
+    // SSISDB › Properties (Catalog Properties), on the node its menu was opened for, else the selected one, on a live server.
+    commands.register('ssis.catalogProperties', {
+      when: args => { const node = nodeOf(args); return !!node && !node.lost && node.kind === 'ssisCatalog' && connections.isLiveSqlServer(node.connectionId) },
+      run: args => {
+        const node = nodeOf(args)
+        if (!node || node.lost || node.kind !== 'ssisCatalog' || !connections.isLiveSqlServer(node.connectionId)) return
+        ssisCatalogProperties.open(node)
+        documents.focusActive()
+      }
+    }),
+    ...([
+      ['ssisCatalogProperties.apply', (id: string) => ssisCatalogProperties.canApply(id), (id: string) => ssisCatalogProperties.apply(id)],
+      ['ssisCatalogProperties.discard', (id: string) => ssisCatalogProperties.canDiscard(id), (id: string) => ssisCatalogProperties.discard(id)],
+      ['ssisCatalogProperties.refresh', (id: string) => ssisCatalogProperties.canRefresh(id), (id: string) => ssisCatalogProperties.refresh(id)]
+    ] as const).map(([command, can, act]) => {
+      const catalogDocument = (args?: CommandArgs) => { const id = args?.tabId ?? documents.getSnapshot().activeId; return id && ssisCatalogProperties.get(id) ? id : undefined }
+      return commands.register(command, {
+        when: args => { const id = catalogDocument(args); return !!id && can(id) },
+        run: async args => { const id = catalogDocument(args); if (id && can(id)) await act(id) }
       })
     }),
     commands.register('ssis.refreshProperties', {
