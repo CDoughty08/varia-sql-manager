@@ -214,6 +214,12 @@ if (args is [IndexCacheCoreChecks.Argument])
     Console.WriteLine("Passed " + passed + " index cache core checks.");
     return;
 }
+if (args is [IndexStubLookupChecks.Argument])
+{
+    await IndexStubLookupChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index stub lookup checks.");
+    return;
+}
 if (args is [IndexAccountingAdmissionChecks.Argument])
 {
     await IndexAccountingAdmissionChecks.RunAsync(Check);
@@ -686,6 +692,7 @@ if (liveGroup is null)
         ("IndexAccountingAdmission", () => IndexAccountingAdmissionChecks.RunAsync(Check)),
         ("IndexCacheCore", () => IndexCacheCoreChecks.RunAsync(Check)),
         ("IndexChanged", () => IndexChangedChecks.RunAsync(Check)),
+        ("IndexStubLookup", () => IndexStubLookupChecks.RunAsync(Check)),
         ("IndexDb", () => IndexDbChecks.RunAsync(Check)),
         ("BigQueryReload", () => BigQueryReloadChecks.RunAsync(Check)),
         ("Freshness", () => FreshnessChecks.RunAsync(Check)),
