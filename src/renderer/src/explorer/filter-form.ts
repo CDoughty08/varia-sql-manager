@@ -22,7 +22,7 @@ export function filterDraft(filter?: ExplorerFilter): FilterDraft {
     if (!value) return { op: property === 'created' ? 'equals' : 'contains', value: '', value2: '' }
     return { op: value.op, value: value.value, value2: 'value2' in value ? value.value2 ?? '' : '' }
   }
-  return { name: row('name'), schema: row('schema'), owner: row('owner'), created: row('created') }
+  return { name: row('name'), schema: row('schema'), owner: row('owner'), created: row('created'), category: row('category') }
 }
 
 /**

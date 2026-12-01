@@ -122,6 +122,11 @@ internal static partial class AgentSql
     public static readonly IReadOnlyList<AgentStatement> JobStepProxies = [.. ProxySubsystems.Select(StepProxies)];
     /// <summary>The job categories the Category picker offers.</summary>
     public static readonly AgentStatement JobCategories = new("jobCategories", "EXEC msdb.dbo.sp_help_category @class = N'JOB';", ["name"], [], "listRows");
+    /// <summary>The job categories with how many jobs the login may see in each (sysjobs_view filters by role; msdb grants SQLAgentUserRole SELECT on
+    /// both), for Object Explorer's Filter by category and the Change Category picker.</summary>
+    public static readonly AgentStatement JobCategoryCounts = new("jobCategoryCounts",
+        "SELECT c.name, (SELECT COUNT(*) FROM msdb.dbo.sysjobs_view AS j WHERE j.category_id = c.category_id) AS jobs\n"
+        + "FROM msdb.dbo.syscategories AS c WHERE c.category_class = 1 ORDER BY c.name;", ["name", "jobs"], [], "listRows");
     /// <summary>The operators Notifications offers, with their addresses and pager duty (msdb grants SQLAgentUserRole EXECUTE).</summary>
     public static readonly AgentStatement Operators = new("operators", "EXEC msdb.dbo.sp_help_operator;",
         ["name", "enabled", "email_address", "pager_address", "netsend_address", "weekday_pager_start_time", "weekday_pager_end_time", "saturday_pager_start_time", "saturday_pager_end_time",
@@ -143,7 +148,7 @@ internal static partial class AgentSql
     // Built on first use: the history statements live in another part of this class, whose field initialisers run in file order.
     private static IReadOnlyList<AgentStatement>? all;
     public static IReadOnlyList<AgentStatement> All => all ??= [State, Jobs, Job, Activity, History, Subsystems, Properties, ErrorLogs, ErrorLog, ServiceState, JobSteps, AgentProperties, JobActivity, WatchedJob, Activities, ServerClock, LastRunHistory,
-        HistoryAll, HistoryAllSince, HistorySince, HistoryMessage, JobDocument, JobDocumentSteps, JobCategories, Operators, Alerts, AgentMail, MailProfiles, JobDocumentFacts, OwnerLogins,
+        HistoryAll, HistoryAllSince, HistorySince, HistoryMessage, JobDocument, JobDocumentSteps, JobCategories, JobCategoryCounts, Operators, Alerts, AgentMail, MailProfiles, JobDocumentFacts, OwnerLogins,
         AlertDocument, AlertRows, OperatorRows, OperatorDocument, Notifications, AlertNotifications, OperatorNotifications, JobNotifications, AlertJobs, AlertDatabases, Counters, CounterValues, MessageText,
         JobStepDatabases, ..JobStepProxies, JobSchedules, Schedules, ScheduleVersions, ScheduleLinks, JobsInSchedule, JobDurations, IdleCondition,
         ErrorLogMi, OverviewJobs, OverviewOwners, OverviewHistory, OverviewAlerts, OverviewService];

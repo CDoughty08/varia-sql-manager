@@ -7,6 +7,7 @@ import { scriptCommandEntries, scriptUnavailableHint } from '../scripting/catalo
 import { operationsCommandEntries } from '../ssis/operations.ts'
 import { executionCommandEntries } from '../ssis/execution.ts'
 import { jobActivityCommandEntries } from '../agent/jobs.ts'
+import { jobCategoryCommandEntries } from '../agent/categories.ts'
 import { agentJobCommandEntries } from '../actions/agent-job.ts'
 import { agentAlertCommandEntries } from '../actions/agent-alert.ts'
 import { agentOperatorCommandEntries } from '../actions/agent-operator.ts'
@@ -447,7 +448,7 @@ export const commandCatalog = {
     title: 'Remove Filter', category: 'Object Explorer', icon: 'clear-all', keywords: ['filter', 'clear'], precondition: 'hasConnection', unavailableHint: 'This folder has no filter.',
     // 'l', not 'v': the menu's mnemonics are checked across every placement at once, and Activity Monitor's 't' leaves
     // Environment… only its 'v' (tests/command-catalog.test.ts).
-    menus: [{ menu: 'explorer.context', group: '3_filter', order: 2, mnemonic: 'l', when: 'explorerFolderFiltered' }]
+    menus: [{ menu: 'explorer.context', group: '3_filter', order: 3, mnemonic: 'l', when: 'explorerFolderFiltered' }]
   },
   // SSMS: right-click Integration Services Catalogs › Create Catalog… (S9a). The dialog says why a server cannot have one.
   'explorer.createCatalog': {
@@ -561,6 +562,8 @@ export const commandCatalog = {
   ...executionCommandEntries(),
   // SQL Server Agent's Job Activity Monitor (AG-3): the monitor and its verbs, generated from src/shared/agent/jobs.ts.
   ...jobActivityCommandEntries(),
+  // Job categories: Change Category… and Object Explorer's Filter by category, from src/shared/agent/categories.ts.
+  ...jobCategoryCommandEntries(),
   // The SQL Server Agent job document (AG-6a): Open Job, New Job and the document's verbs, from src/shared/actions/agent-job.ts.
   ...agentJobCommandEntries(),
   // The alert and operator documents and the Operators and notifications grid (AG-7): from src/shared/actions/agent-alert.ts and agent-operator.ts.

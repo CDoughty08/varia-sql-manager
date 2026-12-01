@@ -5,9 +5,9 @@ namespace Varia.Backend.Explorer;
 
 /// <summary>Which filter operators a request uses, per property: the only part of a filter that reaches SQL text (the
 /// values are parameters).</summary>
-internal readonly record struct FilterShape(string? Name = null, string? Schema = null, string? Owner = null, string? Created = null)
+internal readonly record struct FilterShape(string? Name = null, string? Schema = null, string? Owner = null, string? Created = null, string? Category = null)
 {
-    public static FilterShape From(ExplorerFilterDto? filter) => new(filter?.Name?.Op, filter?.Schema?.Op, filter?.Owner?.Op, filter?.Created?.Op);
+    public static FilterShape From(ExplorerFilterDto? filter) => new(filter?.Name?.Op, filter?.Schema?.Op, filter?.Owner?.Op, filter?.Created?.Op, filter?.Category?.Op);
 }
 
 /// <summary>Everything a statement's text depends on: the version band, the probe flags, the filter shape, and for child
@@ -19,7 +19,7 @@ internal readonly record struct SqlRender(int Band, bool VectorDimensions = fals
 }
 
 /// <summary>The catalog columns a folder's filter properties apply to.</summary>
-internal sealed record FilterColumns(string? Name = null, string? Schema = null, string? Owner = null, string? Created = null);
+internal sealed record FilterColumns(string? Name = null, string? Schema = null, string? Owner = null, string? Created = null, string? Category = null);
 
 /// <summary>Fixed SQL text shared by every Object Explorer statement, and the offline lint that every rendered statement
 /// passes (ExplorerChecks renders each query for every band, flag and filter shape).</summary>
@@ -31,13 +31,13 @@ internal static partial class CatalogSql
     /// <summary>@ssis_folder and @ssis_project carry the owner's SSIS folder and project, @ssis_catalog the SSIS Catalog's
     /// database (SSISDB); @kb is the bigint keyset key; @offset is where a page of Peek's module text starts.</summary>
     public const string Declarations = "@object_schema sysname, @object_name sysname, @k1 sysname, @k2 sysname, @kn int, @take int, @first bit, "
-        + "@fname nvarchar(400), @fschema nvarchar(400), @fowner nvarchar(400), @d1 date, @d2 date, @ssis_folder nvarchar(128), @ssis_project nvarchar(128), @kb bigint, @ssis_catalog sysname, @offset int";
+        + "@fname nvarchar(400), @fschema nvarchar(400), @fowner nvarchar(400), @d1 date, @d2 date, @ssis_folder nvarchar(128), @ssis_project nvarchar(128), @kb bigint, @ssis_catalog sysname, @offset int, @fcategory nvarchar(400)";
     /// <summary>Runs @stmt in another database without a connection (or pool) per database: the name reaches T-SQL only
     /// through QUOTENAME.</summary>
     public const string ModuleCall = "DECLARE @module nvarchar(300) = QUOTENAME(@db) + N'.sys.sp_executesql';\n"
         + "EXEC @module @stmt, @decl, @object_schema = @object_schema, @object_name = @object_name, @k1 = @k1, @k2 = @k2, @kn = @kn, @take = @take, "
         + "@first = @first, @fname = @fname, @fschema = @fschema, @fowner = @fowner, @d1 = @d1, @d2 = @d2, @ssis_folder = @ssis_folder, @ssis_project = @ssis_project, @kb = @kb, "
-        + "@ssis_catalog = @ssis_catalog, @offset = @offset;";
+        + "@ssis_catalog = @ssis_catalog, @offset = @offset, @fcategory = @fcategory;";
 
     /// <summary>The filter fragments, each "AND (…)", for the properties the shape uses.</summary>
     public static string Filters(FilterShape shape, FilterColumns columns)
@@ -53,6 +53,7 @@ internal static partial class CatalogSql
         Add(shape.Schema, columns.Schema, (column, op) => Text(column, op, "@fschema"));
         Add(shape.Owner, columns.Owner, (column, op) => Text(column, op, "@fowner"));
         Add(shape.Created, columns.Created, Date);
+        Add(shape.Category, columns.Category, (column, op) => Text(column, op, "@fcategory"));
         return text.ToString();
     }
 

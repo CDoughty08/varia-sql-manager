@@ -969,6 +969,19 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     const facts = menu.agent ?? this.agentFacts(connectionId)
     return { ...menu, agent: { ...facts, ...(sample?.state !== undefined ? { state: sample.state } : {}), ...(sample?.startup !== undefined ? { startup: sample.startup } : {}), ...(!facts.clustered && sample?.clustered ? { clustered: true } : {}) } }
   }
+  /**
+   * The SQL Server Agent jobs a menu's node stands for (Change Category…): a job row itself, or every job a Jobs folder lists, each with
+   * the identity and category its listing read. Undefined while the folder has not listed them all (not loaded, still paging, stopped).
+   */
+  listedJobs(nodeId: number | undefined): readonly { readonly id: string; readonly name: string; readonly category?: string }[] | undefined {
+    const node = nodeId === undefined ? undefined : this.nodes.get(rowOwner(nodeId))
+    if (!node || !this.attached(node)) return undefined
+    const job = (row: TreeNode) => row.ref.type === 'object' && row.ref.object.name !== undefined && row.jobId
+      ? [{ id: row.jobId.toLowerCase(), name: row.ref.object.name, ...row.jobCategory !== undefined ? { category: row.jobCategory } : {} }] : []
+    if (node.kind === 'agentJob') return job(node)
+    if (node.kind !== 'folder' || node.folder !== 'agentJobs' || node.load !== 'loaded' || node.cursor !== undefined || !node.children) return undefined
+    return node.children.flatMap(child => child.kind === 'agentJob' ? job(child) : [])
+  }
   /** A row's node (a synthetic row's owner) as a context menu's target, with its id; undefined for a removed node. */
   menuNode(rowId: number | undefined): ExplorerMenuNode | undefined {
     const node = rowId === undefined ? undefined : this.nodes.get(rowOwner(rowId))
@@ -1927,6 +1940,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (node.status !== wire.status) { node.status = wire.status; changed = true }
     if (!!node.connectDenied !== !!wire.connectDenied) { node.connectDenied = wire.connectDenied || undefined; changed = true }
     if (node.jobId !== wire.jobId) { node.jobId = wire.jobId; changed = true }
+    if (node.jobCategory !== wire.jobCategory) { node.jobCategory = wire.jobCategory; changed = true }
     if (node.created !== wire.created) { node.created = wire.created; changed = true }
     if (node.kind === 'bqProject' && node.ref.type === 'object' && node.ref.object.name) {
       const role = this.bigQueryProjectRoleOf(node.connectionId, node.ref.object.name)
@@ -2063,6 +2077,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     node.status = wire.status
     if (wire.connectDenied) node.connectDenied = true
     node.jobId = wire.jobId
+    node.jobCategory = wire.jobCategory
     node.created = wire.created
     if (node.kind === 'bqProject' && ref.type === 'object' && ref.object.name) {
       node.bigQueryProjectRole = this.bigQueryProjectRoleOf(parent.connectionId, ref.object.name)

@@ -3242,6 +3242,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .property-field-note { color: var(--varia-descriptionForeground); }
 .property-field-error { color: var(--varia-errorForeground); }
 .property-field-note > .codicon, .property-field-error > .codicon { font-size: var(--varia-size-sm); }
+/* Inset, as the inspector's: a field's note sits just below its control, and the global ring (2px out, 2px offset) would cover it. */
+.property-field-control > :is(input, select, textarea):focus-visible, .property-field-control > .property-input-action > .property-input:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
+@media (forced-colors: active) {
+  .property-field-control > :is(input, select, textarea):focus-visible, .property-field-control > .property-input-action > .property-input:focus-visible { outline-color: Highlight; }
+}
 .property-input { width: min(100%, 360px); min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .property-input[data-changed] { font-weight: 600; }
 /* Every property control greys the same way, the words beside a switch with it. */
@@ -3491,6 +3496,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .activity-tool { display: inline-flex; flex: none; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .activity-tool.icon-only { justify-content: center; width: var(--varia-control); padding: 0; }
 .activity-tool[data-filtered] { color: var(--varia-list-activeSelectionForeground); }
+.agent-category-tool[aria-pressed="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); }
+.agent-category-tool-label { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-filter-box { display: inline-flex; flex: 1 1 10em; min-width: 10em; max-width: 20em; margin-left: auto; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); }
 .activity-filter-box input { flex: 1 1 0; width: 0; min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .activity-pane-grid { display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -5111,6 +5118,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-bulk-form .agent-bulk-form-body { padding: var(--varia-space-2) var(--varia-space-3); gap: var(--varia-space-2); }
 .agent-bulk-form .property-field { grid-template-columns: 160px minmax(0, 1fr); }
 .agent-bulk-owner-input { max-width: 360px; }
+.agent-bulk-category-select { max-width: 360px; }
+.agent-bulk-category-preview { border-collapse: collapse; max-width: 760px; font-size: var(--varia-size-sm); }
+.agent-bulk-category-preview th { text-align: left; font-weight: 600; padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); color: var(--varia-descriptionForeground); }
+.agent-bulk-category-preview td { padding: 2px var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); white-space: nowrap; }
+.agent-bulk-category-preview tr[data-category-same] td { color: var(--varia-descriptionForeground); }
 .agent-bulk-schedules .agent-schedule-list { padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
 .agent-bulk-schedules .agent-schedule-preview { padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
 .agent-overview { max-width: 980px; gap: var(--varia-space-3); }

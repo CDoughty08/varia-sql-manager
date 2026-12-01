@@ -93,7 +93,8 @@
   "describes": [
     {"action":"rename","describe":"renameDatabase","kinds":["database"]},
     {"action":"disable","describe":"loginFacts","kinds":["login"]},
-    {"action":"properties","describe":"agentOperators","kinds":["agent"]}
+    {"action":"properties","describe":"agentOperators","kinds":["agent"]},
+    {"action":"properties","describe":"agentJobCategories","kinds":["agent"]}
   ],
   "dialogs": [
     {"action":"delete","dialog":"deleteObject","pages":["general"]},

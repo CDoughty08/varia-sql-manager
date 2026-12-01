@@ -133,16 +133,18 @@ export function viewCount(series: AgentJobViewSpec['series'], counts: readonly (
 
 export type AgentBulkVerb = 'startJob' | 'stopJob' | 'enable' | 'disable'
 export const agentBulkVerbs: readonly AgentBulkVerb[] = ['startJob', 'stopJob', 'enable', 'disable']
-/** The bulk verbs that ask for a value first (AG-3b, src/shared/agent/bulk.ts): a login for Change owner, a shared schedule for Attach schedule. */
-export type AgentBulkFormVerb = 'changeOwner' | 'attachSchedule'
-export const agentBulkFormVerbs: readonly AgentBulkFormVerb[] = ['changeOwner', 'attachSchedule']
+/** The bulk verbs that ask for a value first (AG-3b, src/shared/agent/bulk.ts): a login for Change owner, a shared schedule for Attach schedule,
+ *  a job category for Change category (src/shared/agent/categories.ts). */
+export type AgentBulkFormVerb = 'changeOwner' | 'attachSchedule' | 'changeCategory'
+export const agentBulkFormVerbs: readonly AgentBulkFormVerb[] = ['changeOwner', 'attachSchedule', 'changeCategory']
 export const agentBulkTitles: { readonly [V in AgentBulkVerb | AgentBulkFormVerb]: { readonly button: string; readonly dialog: string; readonly line: string } } = {
   startJob: { button: 'Start', dialog: 'Start Jobs', line: 'Start' },
   stopJob: { button: 'Stop', dialog: 'Stop Jobs', line: 'Stop' },
   enable: { button: 'Enable', dialog: 'Enable Jobs', line: 'Enable' },
   disable: { button: 'Disable', dialog: 'Disable Jobs', line: 'Disable' },
   changeOwner: { button: 'Change owner…', dialog: 'Change Job Owner', line: 'Change owner' },
-  attachSchedule: { button: 'Attach schedule…', dialog: 'Attach Schedule', line: 'Attach schedule' }
+  attachSchedule: { button: 'Attach schedule…', dialog: 'Attach Schedule', line: 'Attach schedule' },
+  changeCategory: { button: 'Change category…', dialog: 'Change Job Category', line: 'Change category' }
 }
 /** Why a bulk verb is not offered for a selection, or undefined when it is. */
 export function bulkUnavailable(selected: number): string | undefined {
@@ -264,9 +266,10 @@ export const jobActivityTabName = (server: string): string => `${jobActivityTitl
 
 export type JobActivityCommandId = 'agent.jobActivity' | 'agent.refreshJobs' | 'agent.startJobs' | 'agent.stopJobs' | 'agent.enableJobs' | 'agent.disableJobs' | 'agent.scriptJob'
   | 'agent.changeJobOwner' | 'agent.attachJobSchedule'
-/** Each bulk verb's command. */
-export const agentBulkCommands: { readonly [V in AgentBulkVerb | AgentBulkFormVerb]: JobActivityCommandId } = {
-  startJob: 'agent.startJobs', stopJob: 'agent.stopJobs', enable: 'agent.enableJobs', disable: 'agent.disableJobs', changeOwner: 'agent.changeJobOwner', attachSchedule: 'agent.attachJobSchedule'
+/** Each bulk verb's command (Change category's is src/shared/agent/categories.ts'). */
+export const agentBulkCommands: { readonly [V in AgentBulkVerb | AgentBulkFormVerb]: JobActivityCommandId | 'agent.changeJobCategory' } = {
+  startJob: 'agent.startJobs', stopJob: 'agent.stopJobs', enable: 'agent.enableJobs', disable: 'agent.disableJobs', changeOwner: 'agent.changeJobOwner', attachSchedule: 'agent.attachJobSchedule',
+  changeCategory: 'agent.changeJobCategory'
 }
 /** A command catalogue entry, in the shape of `CommandDescriptor`. */
 export interface JobActivityCommandEntry {

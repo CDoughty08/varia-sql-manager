@@ -260,6 +260,8 @@ internal sealed partial class ActionService : IDisposable
         if (args.Dialog is not null && designer.Describes.Contains(args.Dialog)) return DatabaseTarget(args.Target);
         // The Operators and notifications grid (AG-7) reads the SQL Server Agent node, whose own Properties is SQL Server Agent Properties.
         if (args.Dialog == "agentOperators") return AgentRoot(args.Target) ? Target(args.Target, "agentProperties") : throw Invalid("target.");
+        // Filter by category and Change Category… read the job categories of the SQL Server Agent node.
+        if (args.Dialog == JobCategoriesDescribe) return AgentRoot(args.Target) ? Target(args.Target, "agentProperties") : throw Invalid("target.");
         if (args.Dialog is not null && catalog.Describes.TryGetValue(args.Dialog, out var kinds))
         {
             if (args.Target is null || !kinds.Contains(args.Target.Kind)) throw Invalid("target.");
@@ -511,6 +513,7 @@ internal sealed partial class ActionService : IDisposable
                 "agentAlert" => DescribeAgentAlertDocumentAsync(connection, profile, target, job),
                 "agentOperator" => DescribeAgentOperatorDocumentAsync(connection, profile, target, job),
                 "agentOperators" => DescribeAgentOperatorsAsync(connection, profile, job),
+                JobCategoriesDescribe => DescribeAgentJobCategoriesAsync(connection, profile, job),
                 "agentSchedules" => DescribeAgentSchedulesAsync(connection, profile, args.Schedule, job),
                 _ => DescribeJobAsync(connection, args.ConnectionId, profile.Explorer(explorer).ServerEngine, target, action, band, job)
             }) with { ElapsedMs = watch.ElapsedMilliseconds },
@@ -566,7 +569,7 @@ internal sealed partial class ActionService : IDisposable
         if (AgentServiceActions.Contains(args.Action)) return ExecuteAgentServiceAsync(args, token);
         if (args.Action == DeleteJobHistoryAction) return ExecuteAgentHistoryAsync(args, token);
         if (args.Action == RecycleErrorLogAction) return ExecuteRecycleErrorLogAsync(args, token);
-        if (args.Action == ChangeJobOwnerAction) return ExecuteChangeJobOwnerAsync(args, target, token);
+        if (args.Action is ChangeJobOwnerAction or ChangeJobCategoryAction) return ExecuteChangeJobOwnerAsync(args, target, token);
         if (args.Action is "agentAlert" or "agentOperator" or AddRecommendedAlertsAction or NotifyOperatorAction || target.Kind is "agentAlert" or "agentOperator") return ExecuteAgentObjectRequestAsync(args, target, token);
         // Managed Instance refuses sp_set_sqlagent_properties (41905): refused before any connection opens, as the dialog opens read-only there.
         if (args.Action == "agentProperties" && AgentPropertiesRefusal(args) is { } agentRefused) return Task.FromResult(new ActionExecuteResult([], [], 0, agentRefused));

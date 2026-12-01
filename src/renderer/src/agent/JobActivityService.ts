@@ -9,6 +9,7 @@ import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import type { ActionExecuteResult } from '../../../shared/actions/schema'
 import type { AgentSchedulesModel } from '../../../shared/actions/agent-schedule'
 import { agentBulkText, attachPlan, ownerPlan, ownerUnavailable, type BulkJobPlan } from '../../../shared/agent/bulk'
+import { categoryPlan, categoryUnavailable, jobCategoriesDescribe, jobCategoryText, type AgentJobCategory } from '../../../shared/agent/categories'
 import { agentLimits } from '../../../shared/agent/catalog'
 import {
   agentAvailability, agentBanner, agentBulkTitles, agentJobFilterLimits, agentJobTextColumns, agentJobsProbe, agentJobsSource, agentServiceProbe, bulkUnavailable, jobActivityTabName,
@@ -45,6 +46,8 @@ export interface SelectedJob {
   readonly lastRun: string
   /** Its owner as the grid shows it ('' where msdb hides the login); Change owner skips a job that already has the one chosen. */
   readonly owner?: string
+  /** Its category as the grid (or Object Explorer's listing) shows it; Change category skips a job already in the one chosen. */
+  readonly category?: string
 }
 export type BulkLineState = 'waiting' | 'running' | 'done' | 'failed' | 'skipped'
 export interface BulkLine { readonly id: string; readonly name: string; readonly state: BulkLineState; readonly message?: string }
@@ -55,7 +58,9 @@ export type BulkRunVerb = AgentBulkVerb | AgentBulkFormVerb
 interface BulkFormBase { readonly key: string; readonly jobs: readonly SelectedJob[]; readonly state: 'loading' | 'ready' | 'failed'; readonly error?: string }
 export interface OwnerForm extends BulkFormBase { readonly verb: 'changeOwner'; readonly owner: string; readonly sysadmin?: boolean; readonly owners?: readonly string[] }
 export interface ScheduleForm extends BulkFormBase { readonly verb: 'attachSchedule'; readonly search: string; readonly picked?: number; readonly model?: AgentSchedulesModel }
-export type BulkForm = OwnerForm | ScheduleForm
+/** Change category's form: the categories its read found (each with the jobs the login sees in it) and the one chosen. */
+export interface CategoryForm extends BulkFormBase { readonly verb: 'changeCategory'; readonly category: string; readonly categories?: readonly AgentJobCategory[] }
+export type BulkForm = OwnerForm | ScheduleForm | CategoryForm
 
 export interface JobActivityState {
   readonly id: string
@@ -106,7 +111,7 @@ export const jobActivityText = {
   denied: "This login cannot read SQL Server Agent's jobs: msdb grants them to sysadmin and to members of SQLAgentUserRole, SQLAgentReaderRole and SQLAgentOperatorRole.",
   failed: 'Job Activity Monitor stopped reading the jobs.',
   bulkDone: (verb: BulkRunVerb, done: number, total: number) => `${agentBulkTitles[verb].line}: ${done} of ${total} ${total === 1 ? 'job' : 'jobs'} done.`,
-  lineDone: { startJob: 'Start requested', stopJob: 'Stop requested', enable: 'Enabled', disable: 'Disabled', changeOwner: 'Owner changed', attachSchedule: 'Attached' } satisfies { readonly [V in BulkRunVerb]: string },
+  lineDone: { startJob: 'Start requested', stopJob: 'Stop requested', enable: 'Enabled', disable: 'Disabled', changeOwner: 'Owner changed', attachSchedule: 'Attached', changeCategory: 'Category changed' } satisfies { readonly [V in BulkRunVerb]: string },
   skipped: 'Not sent: Stop',
   lost: 'The connection closed; the outcome is unknown.'
 } as const
@@ -430,7 +435,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
         const window = await table.handle.getWindow(rows[at], end - at + 1, { colStart: 0, colEnd: readColumns, display: false })
         for (let row = 0; row < window.count; row++) {
           const cell = (column: string) => window.text[row * readColumns + columnIndex[column]] ?? ''
-          if (cell('jobId')) selected.push({ id: cell('jobId').toLowerCase(), name: cell('name'), status: cell('status'), lastRun: cell('lastRun'), owner: cell('owner') })
+          if (cell('jobId')) selected.push({ id: cell('jobId').toLowerCase(), name: cell('name'), status: cell('status'), lastRun: cell('lastRun'), owner: cell('owner'), category: cell('category') })
         }
         at = end + 1
       }
@@ -526,11 +531,11 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     } else if (!this.canBulk(id)) return undefined
     const connectionId = state.connectionId
     const key = this.newId(), jobs = [...given ?? state.selected]
-    this.patch(id, { form: verb === 'changeOwner' ? { verb, key, jobs, state: 'loading', owner: '' } : { verb, key, jobs, state: 'loading', search: '' } })
+    this.patch(id, { form: verb === 'changeOwner' ? { verb, key, jobs, state: 'loading', owner: '' } : verb === 'changeCategory' ? { verb, key, jobs, state: 'loading', category: '' } : { verb, key, jobs, state: 'loading', search: '' } })
     const requestId = this.newId()
     let failure: string | undefined, value: Awaited<ReturnType<VariaApi['describeObject']>> | undefined
     try {
-      value = await this.options.api.describeObject({ connectionId, requestId, dialog: verb === 'changeOwner' ? 'agentJob' : 'agentSchedules', target: { kind: 'agent' } })
+      value = await this.options.api.describeObject({ connectionId, requestId, dialog: verb === 'changeOwner' ? 'agentJob' : verb === 'changeCategory' ? jobCategoriesDescribe : 'agentSchedules', target: { kind: 'agent' } })
     } catch (thrown) { failure = thrown instanceof Error ? thrown.message : String(thrown) }
     const form = this.get(id)?.form
     if (form?.key !== key) return
@@ -541,6 +546,9 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     if (form.verb === 'changeOwner') {
       const model = read.agentJobDocument
       this.patch(id, { form: model ? { ...form, state: 'ready', sysadmin: model.sysadmin, ...model.owners ? { owners: model.owners } : {} } : { ...form, state: 'failed', error: agentBulkText.readFailed } })
+    } else if (form.verb === 'changeCategory') {
+      const model = read.agentJobCategories
+      this.patch(id, { form: model ? { ...form, state: 'ready', categories: model.categories } : { ...form, state: 'failed', error: agentBulkText.readFailed } })
     } else {
       const model = read.agentSchedules
       this.patch(id, { form: model ? { ...form, state: 'ready', model } : { ...form, state: 'failed', error: agentBulkText.readFailed } })
@@ -549,6 +557,10 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   setFormOwner(id: string, owner: string): void {
     const form = this.get(id)?.form
     if (form?.verb === 'changeOwner' && form.owner !== owner) this.patch(id, { form: { ...form, owner } })
+  }
+  setFormCategory(id: string, category: string): void {
+    const form = this.get(id)?.form
+    if (form?.verb === 'changeCategory' && form.category !== category) this.patch(id, { form: { ...form, category } })
   }
   setFormSearch(id: string, search: string): void {
     const form = this.get(id)?.form
@@ -569,12 +581,13 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   /** Why the form's Change or Attach is not offered now, or undefined when it is. */
   formUnavailable(id: string): string | undefined {
     const state = this.get(id), form = state?.form
-    if (!state || !form) return 'Open Change owner or Attach schedule first.'
+    if (!state || !form) return 'Open Change owner, Attach schedule or Change category first.'
     if (!this.live(id)) return 'Connect to the server first.'
     if (state.bulk?.running) return 'A bulk action is running in this monitor.'
     if (form.state === 'loading') return 'Reading…'
     if (form.state === 'failed') return form.error ?? agentBulkText.readFailed
     if (form.verb === 'changeOwner') return ownerUnavailable(form)
+    if (form.verb === 'changeCategory') return categoryUnavailable(form.jobs, form.category)
     const record = form.picked === undefined ? undefined : form.model?.schedules.find(item => item.id === form.picked)
     if (!record) return agentBulkText.scheduleNone
     if (record.version === undefined || !record.modified) return agentBulkText.scheduleUnguarded
@@ -598,6 +611,13 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       await this.runLines(id, form.verb, connectionId, form.jobs, job => run(ownerPlan(job, owner), jobOwner => this.options.api.executeObjectAction({
         action: 'changeJobOwner', connectionId, requestId: this.newId(), target: { kind: 'agentJob', name: job.name }, agentIdentity: { jobId: job.id }, jobOwner
       }), agentBulkText.ownerDone(owner)))
+      return
+    }
+    if (form.verb === 'changeCategory') {
+      const category = form.category
+      await this.runLines(id, form.verb, connectionId, form.jobs, job => run(categoryPlan(job, category), jobCategory => this.options.api.executeObjectAction({
+        action: 'changeJobCategory', connectionId, requestId: this.newId(), target: { kind: 'agentJob', name: job.name }, agentIdentity: { jobId: job.id }, jobCategory
+      }), jobCategoryText.done(category)))
       return
     }
     const record = form.model!.schedules.find(item => item.id === form.picked)!

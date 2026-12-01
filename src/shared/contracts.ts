@@ -770,6 +770,8 @@ export interface ExplorerNode {
   readonly created?: string
   /** The immutable msdb identifier of a SQL Server Agent job. */
   readonly jobId?: string
+  /** A SQL Server Agent job's category, as msdb names it (Change Category… shows it as the current one). */
+  readonly jobCategory?: string
   readonly database?: DatabaseRuntime
   readonly connectDenied?: boolean
 }

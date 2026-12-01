@@ -129,6 +129,7 @@ import { LogViewerService } from '../agent/LogViewerService'
 import { AgentJobStatusService } from '../agent/AgentJobStatusService'
 import { JobDocumentService } from '../agent/JobDocumentService'
 import { stepMenuProviders } from '../agent/step-menus'
+import { JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../agent/job-categories'
 import { AlertOperatorDocumentService, alertSpec, operatorSpec, operatorsSpec, type AlertDocumentService, type OperatorDocumentService, type OperatorsDocumentService } from '../agent/AlertOperatorDocumentService'
 import { agentContribution } from '../contributions/agent'
 import { AgentOverviewService, focusAgentOverview } from '../agent/AgentOverviewService'
@@ -798,7 +799,19 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     } : undefined
   } })
   // Menus label items with keys and the dispatcher routes keys to the menus; neither looks the other up before both exist.
-  const menus = new MenuService({ platform, commands, context, keybindings: { lookup: id => keybindings.lookup(id) }, theme, recentFiles, dynamic: stepMenuProviders(jobDocuments), settings: () => settings.getSnapshot().values, focus, modalOpen,
+  // Job categories (Filter by category ›, Change Category…): read as a Jobs folder is selected, so its menu lists them when it opens.
+  const jobCategories = new JobCategoriesService({ api })
+  let categoriesFor: number | undefined
+  const followCategories = explorer.subscribe(() => {
+    const selected = explorer.getSnapshot().selected
+    if (selected === categoriesFor) return
+    categoriesFor = selected
+    const node = explorer.menuNode(selected)
+    if (node && !node.lost && node.kind === 'folder' && node.folder === 'agentJobs' && connections.isLiveSqlServer(node.connectionId)) void jobCategories.ensure(node.connectionId)
+  })
+  // A closed connection's categories are not kept.
+  const forgetCategories = connections.subscribe(() => jobCategories.forgetClosed(id => !!connections.get(id)))
+  const menus = new MenuService({ platform, commands, context, keybindings: { lookup: id => keybindings.lookup(id) }, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus, modalOpen,
     findWidgetFocused: () => !!windows.activeElement()?.closest('.monaco-editor .find-widget'),
     menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, editorCaret: () => editorCaret(documents, monaco),
     modalContains: element => openModal()?.contains(element) ?? false, style: api.menuStyle, api })
@@ -1106,6 +1119,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ssisContribution(workbench),
     activityContribution(workbench),
     agentContribution(workbench),
+    jobCategoryContribution({ commands, explorer, jobActivity, quickInput, categories: jobCategories }),
+    { dispose: followCategories }, { dispose: forgetCategories },
     bigQueryJobsContribution(workbench),
     agentObjectsContribution(workbench),
     agentProxyContribution(workbench),

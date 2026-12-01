@@ -1,19 +1,20 @@
-// Job Activity Monitor's Change owner and Attach schedule forms (AG-3b, docs/sql-server-agent.md): below the bulk bar, for the jobs
+// Job Activity Monitor's Change owner, Attach schedule and Change category forms (AG-3b, docs/sql-server-agent.md): below the bulk bar, for the jobs
 // selected when the form opened. Change owner takes a login (the logins New Job's describe lists, for a sysadmin); Attach schedule picks
 // a shared schedule as the job document's Schedules section does (search by name or by when, then its sentence, owner, next runs and
-// jobs). Change or Attach closes the form and sends one request per job, each with its own result line. JobActivityService keeps every
+// jobs); Change category picks a job category and lists every job with its current and new category before anything is sent. Change or Attach closes the form and sends one request per job, each with its own result line. JobActivityService keeps every
 // state; this only draws it.
 import { useId, type KeyboardEvent, type ReactNode } from 'react'
 import { agentBulkText } from '../../../shared/agent/bulk'
 import { agentLimits } from '../../../shared/agent/catalog'
 import { agentBulkTitles } from '../../../shared/agent/jobs'
+import { categoryChanges, jobCategoryText } from '../../../shared/agent/categories'
 import { momentOfText } from '../../../shared/actions/agent-schedule'
 import { formatRun, freq, nextRuns, noRunsReason, scheduleMatches, scheduleSentence, scheduleWhen } from '../../../shared/agent/schedule'
 import Icon from '../Icon'
 import InlineError from '../kit/InlineError'
 import PropertyField, { fieldAria } from '../kit/PropertyField'
 import { pickRows } from './JobSchedules'
-import type { JobActivityService, OwnerForm, ScheduleForm } from './JobActivityService'
+import type { BulkForm, CategoryForm, JobActivityService } from './JobActivityService'
 
 /** The jobs a form is for, by name: the first few, then how many more. */
 function jobNames(jobs: readonly { readonly name: string }[]): string {
@@ -24,7 +25,7 @@ function jobNames(jobs: readonly { readonly name: string }[]): string {
 interface FrameProps {
   readonly id: string
   readonly service: JobActivityService
-  readonly form: OwnerForm | ScheduleForm
+  readonly form: BulkForm
   readonly title: string
   readonly submit: string
   readonly children: ReactNode
@@ -56,7 +57,7 @@ function FormFrame({ id, service, form, title, submit, children }: FrameProps) {
   </section>
 }
 
-function OwnerFields({ id, service, form }: { readonly id: string; readonly service: JobActivityService; readonly form: OwnerForm }) {
+function OwnerFields({ id, service, form }: { readonly id: string; readonly service: JobActivityService; readonly form: Extract<BulkForm, { verb: 'changeOwner' }> }) {
   const inputId = useId()
   const denied = form.sysadmin === false
   const note = denied ? agentBulkText.ownerSysadmin : agentBulkText.ownerHint
@@ -69,7 +70,7 @@ function OwnerFields({ id, service, form }: { readonly id: string; readonly serv
   </PropertyField>
 }
 
-function ScheduleFields({ id, service, form }: { readonly id: string; readonly service: JobActivityService; readonly form: ScheduleForm }) {
+function ScheduleFields({ id, service, form }: { readonly id: string; readonly service: JobActivityService; readonly form: Extract<BulkForm, { verb: 'attachSchedule' }> }) {
   const searchId = useId()
   const model = form.model
   if (!model) return null
@@ -114,9 +115,43 @@ function ScheduleFields({ id, service, form }: { readonly id: string; readonly s
   </PropertyField>
 }
 
+/** Change category's picker and its confirmation: every job with its current category, an arrow and the new one, or why it is skipped. */
+function CategoryFields({ id, service, form }: { readonly id: string; readonly service: JobActivityService; readonly form: CategoryForm }) {
+  const selectId = useId()
+  const categories = form.categories ?? []
+  const chosen = form.category
+  return <>
+    <PropertyField id={selectId} label="New category" note={jobCategoryText.hint}>
+      <select id={selectId} className="property-input agent-bulk-category-select" autoFocus value={chosen} {...fieldAria(selectId, { note: jobCategoryText.hint })}
+        onChange={event => service.setFormCategory(id, event.target.value)}>
+        <option value="" disabled>{jobCategoryText.empty}</option>
+        {categories.map(category => <option key={category.name} value={category.name}>{`${category.name} (${category.jobs} ${category.jobs === 1 ? 'job' : 'jobs'})`}</option>)}
+      </select>
+    </PropertyField>
+    <table className="agent-table agent-bulk-category-preview" aria-label="Jobs to change">
+      <thead><tr><th scope="col">Job</th><th scope="col">Current category</th><th scope="col"><span className="visually-hidden">Change</span></th><th scope="col">New category</th></tr></thead>
+      <tbody>{form.jobs.map(job => {
+        const same = !!chosen && job.category === chosen
+        return <tr key={job.id} data-category-same={same || undefined}>
+          <td>{job.name}</td>
+          <td>{job.category ?? jobCategoryText.unknown}</td>
+          <td aria-hidden="true">{chosen && !same ? <Icon name="arrow-right" /> : null}</td>
+          <td>{!chosen ? '' : same ? jobCategoryText.skipped : chosen}</td>
+        </tr>
+      })}</tbody>
+    </table>
+  </>
+}
+
 /** The open form of a Job Activity Monitor document, if any. */
-export default function JobBulkForm({ id, service, form }: { readonly id: string; readonly service: JobActivityService; readonly form: OwnerForm | ScheduleForm | undefined }) {
+export default function JobBulkForm({ id, service, form }: { readonly id: string; readonly service: JobActivityService; readonly form: BulkForm | undefined }) {
   if (!form) return null
+  if (form.verb === 'changeCategory') {
+    const changes = categoryChanges(form.jobs, form.category)
+    return <FormFrame id={id} service={service} form={form} title={jobCategoryText.title(form.jobs.length)} submit={changes ? jobCategoryText.apply(changes) : agentBulkTitles.changeCategory.line}>
+      <CategoryFields id={id} service={service} form={form} />
+    </FormFrame>
+  }
   if (form.verb === 'changeOwner') {
     return <FormFrame id={id} service={service} form={form} title={agentBulkText.ownerTitle(form.jobs.length)} submit="Change owner">
       <OwnerFields id={id} service={service} form={form} />

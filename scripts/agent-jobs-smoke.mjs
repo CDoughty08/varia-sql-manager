@@ -11,8 +11,8 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { chooseJamMoreAction, connectDialogWindow, documentFrame, documentTab, gridPart, gridTones, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
+import { chooseJamMoreAction, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, gridPart, gridTones, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -235,6 +235,63 @@ try {
   await frame().getByRole('region', { name: 'Change Job Owner', exact: true }).getByRole('button', { name: 'Close', exact: true }).click()
   await expect(ownerResults).toHaveCount(0)
   console.log('Change owner passed: the form reads the logins and sends one request per selected job; Escape closes it.')
+
+  step = 'job categories'
+  // Change category on two jobs: the form lists each job's current → new category before anything is sent, then one
+  // changeJobCategory per job; Category ▾ opens the Category column's funnel.
+  await jobCell('Nightly').click()
+  await page.keyboard.press('Shift+ArrowDown')
+  await expect(bulkBar()).toContainText('2 jobs selected')
+  await chooseJamMoreAction(page, frame(), 'Change category…')
+  const categoryForm = frame().getByRole('region', { name: 'Change the category of 2 jobs', exact: true })
+  await expect(categoryForm.getByRole('button', { name: 'Change category', exact: true })).toBeDisabled()
+  await categoryForm.getByLabel('New category', { exact: true }).selectOption('ETL')
+  // The focused picker's ring stays inside its control, clear of the note below it.
+  await categoryForm.getByLabel('New category', { exact: true }).focus()
+  const ring = await fieldRingAndNote(categoryForm.getByLabel('New category', { exact: true }))
+  expect(ring.ringBottom, 'the focus ring ends above the note').toBeLessThanOrEqual(ring.noteTop)
+  const categoryPreview = categoryForm.getByRole('table', { name: 'Jobs to change', exact: true })
+  await expect(categoryPreview.getByRole('row')).toHaveText([/^Job\s*Current category/, /^NightlyDatabase Maintenance\s*ETL$/, /^BackupDatabase Maintenance\s*ETL$/])
+  expect((await calls('actions.execute')).filter(call => call.action === 'changeJobCategory')).toEqual([])
+  await categoryForm.getByRole('button', { name: 'Change 2 jobs', exact: true }).click()
+  const categoryResults = frame().getByRole('log', { name: 'Change Job Category results', exact: true })
+  await expect(categoryResults.getByRole('listitem').filter({ hasText: 'Category set to ETL' })).toHaveCount(2)
+  expect((await calls('actions.execute')).filter(call => call.action === 'changeJobCategory').map(call => ({ name: call.target.name, jobId: call.agentIdentity.jobId, category: call.jobCategory }))).toEqual([
+    { name: 'Nightly', jobId: 'a1b2c3d4-0000-4000-8000-000000000001', category: 'ETL' }, { name: 'Backup', jobId: 'a1b2c3d4-0000-4000-8000-000000000002', category: 'ETL' }
+  ])
+  await frame().getByRole('region', { name: 'Change Job Category', exact: true }).getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(categoryResults).toHaveCount(0)
+  await frame().getByRole('button', { name: 'Category', exact: true }).click()
+  const categoryFunnel = page.getByRole('dialog', { name: 'Filter Category', exact: true })
+  await expect(categoryFunnel).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(categoryFunnel).toHaveCount(0)
+  // Object Explorer: Filter by category › (macOS: Filter by Category…) lists the categories with their job counts and filters the Jobs folder.
+  const jobsPath = ['server-a', 'SQL Server Agent', 'Jobs']
+  await expandExplorerPath(page, ...jobsPath)
+  if (process.platform === 'darwin') {
+    await chooseExplorerMenuItem(page, jobsPath, 'Filter by Category…')
+    await page.keyboard.type('ETL')
+    await page.keyboard.press('Enter')
+  } else {
+    await chooseExplorerMenuItem(page, jobsPath, ['Filter by category', 'ETL (2)'], 'menuitemradio')
+  }
+  await expect.poll(async () => (await calls('explorer.children')).some(call => call.filter?.category?.op === 'equals' && call.filter.category.value === 'ETL')).toBe(true)
+  await expect(async () => { await expect(await revealExplorerRow(page, ...jobsPath, 'Nightly')).toBeVisible() }).toPass({ timeout: 15000 })
+  await expect(explorerTree(page).getByRole('treeitem', { name: /^Purge(,|$)/ })).toHaveCount(0)
+  // Change Category… on a job in the tree opens the monitor's form for it.
+  await chooseExplorerMenuItem(page, [...jobsPath, 'Backup'], 'Change Category…')
+  const oneJob = frame().getByRole('region', { name: 'Change the category of 1 job', exact: true })
+  await expect(oneJob.getByRole('table', { name: 'Jobs to change', exact: true })).toContainText('Backup')
+  await oneJob.getByLabel('New category', { exact: true }).press('Escape')
+  await expect(oneJob).toHaveCount(0)
+  await expandExplorerPath(page, ...jobsPath)
+  await chooseExplorerMenuItem(page, jobsPath, 'Remove Filter')
+  await expect(async () => { await expect(await revealExplorerRow(page, ...jobsPath, 'Purge')).toBeVisible() }).toPass({ timeout: 15000 })
+  const folderRow = await revealExplorerRow(page, ...jobsPath)
+  await folderRow.click()
+  await page.keyboard.press('ArrowLeft')
+  console.log('Job categories passed: Change category previews current → new and sends one request per job; the Jobs folder filters by a category from its menu.')
 
   step = 'attach schedule'
   // All three jobs: Attach schedule picks a shared schedule (search, then its preview) and attaches it with one guarded save per job;
