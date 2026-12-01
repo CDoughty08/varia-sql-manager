@@ -4380,7 +4380,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-fill-grid { position: relative; display: flex; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); }
 /* The run's summary: the strip beside the tasks. A long task list (Show all) scrolls here, beside the grid, never around it. */
 .ssis-run-layout { display: flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-sm); }
-.ssis-run-summary { display: grid; grid-template-columns: minmax(340px, 40%) minmax(0, 1fr); align-items: start; gap: var(--varia-space-2); max-height: 45%; overflow-y: auto; }
+.ssis-run-summary { display: grid; grid-template-columns: minmax(340px, 40%) minmax(0, 1fr); align-items: start; gap: var(--varia-space-2); max-height: 38%; overflow-y: auto; }
 .ssis-run-summary[data-layout="stacked"] { grid-template-columns: minmax(0, 1fr); }
 @container (max-width: 1100px) { .ssis-run-summary[data-layout="auto"] { grid-template-columns: minmax(0, 1fr); } }
 /* A section folds to its head: the chevron and name, then one line saying what it holds. */
