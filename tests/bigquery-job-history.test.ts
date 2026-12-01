@@ -74,6 +74,11 @@ describe('Job History rules', () => {
     expect(moveCustomRange({ from: now - 100 * day, to: now - 99 * day }, 'to', now, now)).toEqual({ from: now - 14 * day, to: now })
     expect(moveCustomRange({ from: now - 3 * day, to: now }, 'from', now - 2 * day, now)).toEqual({ from: now - 2 * day, to: now })
     expect(moveCustomRange({ from: now - day, to: now }, 'from', Number.NaN, now)).toBeUndefined()
+    // A start before the retention starts at its edge; an edge moved past the other keeps the range's length.
+    expect(moveCustomRange({ from: now - day, to: now }, 'from', now - 179 * day, now)).toEqual({ from: now - 179 * day, to: now - 165 * day })
+    expect(moveCustomRange({ from: now - day, to: now }, 'from', now - 400 * day, now)).toEqual({ from: now - 180 * day, to: now - 166 * day })
+    expect(moveCustomRange({ from: now - 10 * day, to: now - 8 * day }, 'from', now - 5 * day, now)).toEqual({ from: now - 5 * day, to: now - 3 * day })
+    expect(moveCustomRange({ from: now - 10 * day, to: now - 8 * day }, 'to', now - 12 * day, now)).toEqual({ from: now - 14 * day, to: now - 12 * day })
     expect(liveArgsSchemas['bigquery.jobs'].safeParse({ scope: 'mine', from: now - 15 * day, to: now }).success).toBe(false)
     expect(jobHistoryRanges.map(range => range.hours)).toEqual([1, 24, 168, 336])
     expect(liveArgsSchemas['bigquery.jobs'].safeParse({ scope: 'mine', hours: 720 }).success).toBe(false)

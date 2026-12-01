@@ -824,8 +824,10 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   `projection=full`, cut into day slices (newest first) of which up to 4 are read at once once the first page has landed;
   each job's SQL is cut to a one-line, 200-character preview as its page is read. The view holds the range's jobs
   unfiltered, at most 35,000 (the newest; the status line then says the range holds more and to choose a shorter one, and
-  older slices are not read), about 30 MB with the backend's copy and the table. A refresh reads at most 10 MiB of answers
-  within its time budget (0.8 of the interval, at most 10 s; a quarter of it on a new range's first sample, so its first
+  older slices are not read, nor the rest of a refresh that reaches jobs older than those kept; a narrower range that leaves
+  out every dropped job is whole again); the table stays within the live budget at real rows' width. A new sort is written from
+  the jobs held, without listing. A refresh starts no page once 10 MiB of answers have landed (the up to 4 pages in flight
+  then finish, each within what was left), and stays within its time budget (0.8 of the interval, at most 10 s; a quarter of it on a new range's first sample, so its first
   rows show soon), writes what it holds, and while the range is still loading asks for the next sample at once; the status
   line says "loading, back to <time> (N% of the range)" with a meter. Each page's token is kept as it lands, so a refresh
   the budget stops goes on from its page; it stops between pages at three quarters of the budget. Once the range is

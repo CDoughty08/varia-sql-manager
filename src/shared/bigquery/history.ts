@@ -159,7 +159,13 @@ export function customRange(from: number, to: number, now: number): { from: numb
  *  start chosen months back keeps a 14-day window rather than being refused. Undefined when no range fits. */
 export function moveCustomRange(range: { readonly from: number; readonly to: number }, edge: 'from' | 'to', at: number, now: number): { from: number; to: number } | undefined {
   if (!Number.isFinite(at)) return undefined
-  return edge === 'from' ? customRange(at, Math.min(range.to, at + rangeMs), now) : customRange(Math.max(range.from, at - rangeMs), at, now)
+  // A start before the retention starts at its edge; an edge moved past the other keeps the range's length.
+  const span = Math.min(rangeMs, Math.max(1, range.to - range.from))
+  if (edge === 'from') {
+    const start = Math.max(at, now - retentionMs)
+    return customRange(start, range.to > start ? Math.min(range.to, start + rangeMs) : start + span, now)
+  }
+  return customRange(range.from < at ? Math.max(range.from, at - rangeMs) : at - span, at, now)
 }
 
 /** What the probe's status says (the counts and how far the range has loaded), as the document holds it. */

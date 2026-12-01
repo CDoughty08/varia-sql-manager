@@ -40,6 +40,7 @@ internal static class BigQueryJobHistoryChecks
         await CapAndStallAsync(check, key);
         await RangeAsync(check, key);
         await FiltersAsync(check, key);
+        await SinceBoundAsync(check, key);
         await FailuresAsync(check, key);
         await DetailsAsync(check, key);
         await CancelAsync(check, key);
@@ -644,7 +645,7 @@ internal static class BigQueryJobHistoryChecks
         public int InFlight, MostAtOnce;
         public static long CreatedOf(JsonNode job) => long.Parse(job["statistics"]!["creationTime"]!.ToString(), System.Globalization.CultureInfo.InvariantCulture);
 
-        public Busy(long now, int count, long everyMs)
+        public Busy(long now, int count, long everyMs, bool wide = false)
         {
             var template = JsonNode.Parse(Timed("jobs-list", now))!["jobs"]![1]!;
             for (var n = 0; n < count; n++)
@@ -654,7 +655,13 @@ internal static class BigQueryJobHistoryChecks
                 job["jobReference"]!["jobId"] = "busy_" + n;
                 job["statistics"]!["creationTime"] = (now - 1000 - n * everyMs).ToString(System.Globalization.CultureInfo.InvariantCulture);
                 job["statistics"]!.AsObject().Remove("numChildJobs");
-                if (n % 10 == 0) job["status"]!["errorResult"] = new JsonObject { ["reason"] = "invalidQuery", ["message"] = "Syntax error" };
+                if (n % 10 == 0) job["status"]!["errorResult"] = new JsonObject { ["reason"] = "invalidQuery", ["message"] = wide ? "Syntax error: " + new string('e', 280) : "Syntax error" };
+                if (wide)
+                {
+                    // As wide as real rows get: a 200-character preview of longer SQL, a destination and the error above.
+                    job["configuration"]!["query"]!["query"] = $"SELECT region_{n}, SUM(amount) AS total FROM `varia-alpha.sales.orders` WHERE day >= '2026-11-01' GROUP BY 1 " + new string('x', 400);
+                    job["configuration"]!["query"]!["destinationTable"] = new JsonObject { ["projectId"] = "varia-alpha", ["datasetId"] = "_0123456789abcdef0123456789abcdef", ["tableId"] = "anon" + new string('a', 40) };
+                }
                 Jobs.Add(job);
             }
         }
@@ -719,7 +726,7 @@ internal static class BigQueryJobHistoryChecks
         // Past the safety bound: the newest jobs stay and the status says more.
         using var huge = new Harness();
         await huge.ConnectAsync(key);
-        var flood = new Busy(huge.Now, BigQueryJobHistory.MaxJobs + 500, 2_000L);
+        var flood = new Busy(huge.Now, BigQueryJobHistory.MaxJobs + 500, 2_000L, wide: true);
         huge.Fake.On("GET", Jobs, flood.Answer);
         using var flooded = huge.Sampler(new("mine", Hours: 336));
         LiveSampleBatch last;
@@ -728,7 +735,52 @@ internal static class BigQueryJobHistoryChecks
         while (Status(last, "loading") is 1 && ++count < 120);
                 check(last.Errors.Count == 0 && Status(last, "held") is BigQueryJobHistory.MaxJobs && Status(last, "more") is 1 && flooded.HeldJob("busy_0") is not null
             && flooded.HeldJob("busy_" + (BigQueryJobHistory.MaxJobs + 499)) is null,
-            $"past {BigQueryJobHistory.MaxJobs:N0} jobs the newest stay and the status says more ({count} samples, {last.Errors.FirstOrDefault()?.Code})");
+            $"past {BigQueryJobHistory.MaxJobs:N0} jobs the newest stay and the status says more, within the live budget at real rows' width ({count} samples, {last.Errors.FirstOrDefault()?.Code})");
+
+        // Too many rows for the table to hold for a re-sort: the sampler writes them again from the jobs it holds, at once.
+        var oldestFirst = Due() with { Sort = [new LiveSortArgs("created", false)] };
+        var listedBefore = huge.Listings().Count;
+        var resorted = flooded.Resort([oldestFirst]);
+        check(resorted.Errors.Count == 0 && resorted.Samples is [{ Resorted: true, Tables: [var sorted] }] && sorted.Descriptor.RowsStored == BigQueryJobHistory.MaxJobs
+            && huge.Listings().Count == listedBefore,
+            $"a new sort of {BigQueryJobHistory.MaxJobs:N0} jobs is written at once from the jobs held, without listing ({resorted.Samples.Count} samples, {resorted.Errors.FirstOrDefault()?.Code})");
+
+        // Narrowed to the last hour, which the dropped jobs are all older than: the status no longer says the range holds more.
+        flooded.Apply(new BigQueryJobHistoryArgs("mine", Hours: 1));
+        // The range follows the clock, which has moved on from the fake's jobs: count the hour on either side of the sample.
+        var since = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 3_600_000L;
+        var hour = await SampleAsync(flooded);
+        var until = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 3_600_000L;
+        var inHour = flood.Jobs.Count(job => Busy.CreatedOf(job) >= since);
+        check(hour.Errors.Count == 0 && Status(hour, "more") is 0 && Convert.ToInt32(Status(hour, "held"), System.Globalization.CultureInfo.InvariantCulture) is var held
+            && held <= inHour && held >= flood.Jobs.Count(job => Busy.CreatedOf(job) >= until),
+            $"narrowed past the jobs the safety bound dropped, the range is whole again ({Status(hour, "held")} held, {inHour} in the hour, more {Status(hour, "more")})");
+    }
+
+    /// <summary>A refresh that finds more new jobs than the view keeps stops once it reaches jobs older than those it keeps, rather
+    /// than read the rest of its window only to drop them.</summary>
+    static async Task SinceBoundAsync(Action<bool, string> check, JsonObject key)
+    {
+        using var harness = new Harness();
+        await harness.ConnectAsync(key);
+        // One job a second: the newest 40,000 appear only after the range has loaded the older 1,000.
+        var busy = new Busy(harness.Now, 41_000, 1_000L);
+        var later = busy.Jobs.Take(40_000).ToList();
+        busy.Jobs.RemoveRange(0, 40_000);
+        harness.Fake.On("GET", Jobs, busy.Answer);
+        using var sampler = harness.Sampler(new("mine", Hours: 336));
+        LiveSampleBatch batch;
+        var count = 0;
+        do batch = await SampleAsync(sampler);
+        while (Status(batch, "loading") is 1 && ++count < 20);
+        busy.Jobs.InsertRange(0, later);
+        var asked = harness.Listings().Count;
+        count = 0;
+        do batch = await SampleAsync(sampler);
+        while (Status(batch, "loading") is 1 && ++count < 120);
+        var pages = harness.Listings().Skip(asked).Count(query => !query.Contains("stateFilter=", StringComparison.Ordinal) && Bound(query, "maxCreationTime") is null);
+        check(batch.Errors.Count == 0 && Status(batch, "held") is BigQueryJobHistory.MaxJobs && Status(batch, "more") is 1 && Status(batch, "loading") is 0 && pages <= 37,
+            $"a refresh past the safety bound stops at the jobs it would drop: {pages} pages for 40,000 new jobs, {Status(batch, "held")} held");
     }
 
     /// <summary>Filters apply at once: new args stop the sample under way, which writes under them without waiting out its budget

@@ -151,8 +151,10 @@ function StatusLine({ state }: { readonly state: JobHistoryState }) {
   if (!status) return null
   const meter = status.loading && status.progress < 100
   return <div className="bq-jobs-status">
-    {meter && <span className="bq-jobs-meter" role="progressbar" aria-label="Range loaded" aria-valuemin={0} aria-valuemax={100} aria-valuenow={status.progress}><i style={{ width: `${status.progress}%` }} /></span>}
-    <p role="status">{jobHistoryStatusParts(status, gridTime).join(' · ')}</p>
+    {meter && <span className="bq-jobs-meter" role="progressbar" aria-label="Range loaded" aria-valuemin={0} aria-valuemax={100} aria-valuenow={status.progress}
+      aria-valuetext={`${status.progress}% of the range`}><i style={{ width: `${status.progress}%` }} /></span>}
+    {/* Quiet while the range loads (its counts change every sample, which the meter reports); heard once it is whole. */}
+    <p role="status" aria-live={meter ? 'off' : undefined}>{jobHistoryStatusParts(status, gridTime).join(' · ')}</p>
   </div>
 }
 

@@ -317,8 +317,8 @@ internal static partial class BigQueryRealProjectChecks
             skipped.Add(text);
             Note("skipped " + text);
         }
-        var store = CheckStores.Unprobed();
-        using var service = new SqlService(store, bigQuery: BigQueryEnvironment.FromEnvironment());
+        ResultStore store;
+        using var service = new SqlService(store = CheckStores.Unprobed(), bigQuery: BigQueryEnvironment.FromEnvironment());
         async Task<(string Code, object? Result, string Message)> Call(string method, JsonNode parameters)
         {
             using var document = JsonDocument.Parse(parameters.ToJsonString());

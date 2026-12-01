@@ -113,6 +113,9 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         /// <summary>The range holds more jobs than the view keeps: the oldest were dropped, the newest of them created at Cutoff.</summary>
         public bool More { get; set; }
         public long? Cutoff { get; set; }
+        /// <summary>The most jobs a page may ask for in this view: half a page size whose answer passed what was left of the bytes,
+        /// so the samples after do not grow back into it.</summary>
+        public int PageCeiling { get; set; } = BigQueryJobHistory.PageJobs;
         public long Newest { get; set; } = -1;
         public SortedSet<string> Unreachable { get; } = new(StringComparer.Ordinal);
         public bool AllUsersDenied { get; set; }
@@ -219,7 +222,7 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
                 {
                     loading = !await RefreshAsync(connection, view, item.BudgetMs, budget.Token);
                     stalls = 0;
-                    pageSize = Math.Min(BigQueryJobHistory.PageJobs, pageSize * 2);
+                    pageSize = Math.Min(view.PageCeiling, pageSize * 2);
                 }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested && stop.IsCancellationRequested)
                 {
@@ -400,6 +403,8 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
     {
         if (min <= state.RangeMin) return;
         state.RangeMin = min;
+        // Every job the safety bound dropped is now outside the range: what is left is whole.
+        if (state.Cutoff is { } cutoff && cutoff < min) (state.More, state.Cutoff) = (false, null);
         foreach (var old in state.Held.Values.Where(job => job.Created is { } created && created < min).Select(job => job.Id).ToList()) Drop(state, old);
         state.Slices.RemoveAll(slice => slice.Max is { } end && end < min && !slice.Taken);
         foreach (var slice in state.Slices) if (slice.Min < min && !slice.Taken && slice.Token is null) slice.Min = min;
@@ -479,6 +484,9 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
     {
         var size = pageSize;
         var landed = false;
+        // A slice's listing, and the refresh's, end once they reach jobs older than the view keeps (the safety bound) or older than
+        // the range (a slice or refresh that began before the range narrowed goes on from its page with its old window).
+        var bounded = slice is not null || ReferenceEquals(listing, state.Since);
         while (true)
         {
             token.ThrowIfCancellationRequested();
@@ -490,8 +498,14 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
             catch (BigQueryOverLimit)
             {
                 if (early) Interlocked.Decrement(ref stuck);
-                // Kept for the samples after (doubling back as they finish), so each does not download the large page again.
-                if (size > 1 && left() >= BigQueryJobHistory.JobBytes) { size = pageSize = Math.Max(1, size / 4); continue; }
+                // A page larger than a whole job's answer could be: kept for the samples after (doubling back as they finish, up to half
+                // this size), so each does not download the large page again. One that only passed what was left of the bytes is not.
+                if (size > 1 && left() >= BigQueryJobHistory.JobBytes)
+                {
+                    lock (state) state.PageCeiling = Math.Max(1, Math.Min(state.PageCeiling, size / 2));
+                    size = pageSize = Math.Max(1, size / 4);
+                    continue;
+                }
                 return false;
             }
             if (early) Interlocked.Decrement(ref stuck);
@@ -502,18 +516,24 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
             {
                 state.Landed = true;
                 foreach (var place in page.Unreachable) state.Reporting.Add(place);
+                var oldest = long.MaxValue;
                 foreach (var job in page.Items)
                 {
                     if (job.Parent is not null) continue;
                     // Every top-level job of the newest window moves the watermark.
                     if ((slice is null || ReferenceEquals(slice, state.Slices[0])) && job.Created is { } created && created > state.Candidate) state.Candidate = created;
-                    if (slice is not null && job.Created is { } at) slice.Reached = Math.Min(slice.Reached, at);
+                    if (job.Created is { } at)
+                    {
+                        oldest = Math.Min(oldest, at);
+                        if (slice is not null) slice.Reached = Math.Min(slice.Reached, at);
+                        if (bounded && at < state.RangeMin) continue;
+                    }
                     Merge(state, job);
                 }
                 Trim(state);
-                if (page.Next is not null && slice is not null && state.Cutoff is { } cutoff && slice.Reached <= cutoff)
+                if (page.Next is not null && bounded && (oldest < state.RangeMin || state.Cutoff is { } cutoff && oldest <= cutoff))
                 {
-                    // What this slice would read next is older than the jobs the view keeps.
+                    // What this listing would read next is older than the jobs the view keeps.
                     save(null);
                     return true;
                 }
@@ -885,7 +905,23 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
     /// <summary>A job the view holds, for the checks.</summary>
     internal HistoryJob? HeldJob(string id) => view.Held.GetValueOrDefault(id);
 
-    public LiveSampleBatch Resort(IReadOnlyList<LiveDue> probes) => tables.Resort(probes);
+    /// <summary>A new sort: the table's held rows when they fit its hold allowance; otherwise (a range of thousands of jobs) the rows
+    /// are written again from the jobs the view holds, without listing, rather than wait for the next sample.</summary>
+    public LiveSampleBatch Resort(IReadOnlyList<LiveDue> probes)
+    {
+        var batch = tables.Resort(probes);
+        if (batch.Samples.Count > 0 || !view.Landed && view.Held.Count == 0) return batch;
+        var samples = new List<LiveSample>();
+        var errors = new List<LiveProbeError>(batch.Errors);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        foreach (var item in probes.Where(item => item.Probe.Spec.Id == Probe))
+        {
+            var write = tables.Snapshot(item.Probe.Spec, 0).Write(Rows(view, now), new(item.Sort, item.Filter, null, item.Tracks.GetValueOrDefault(0)));
+            if (write.Sample is { } table) samples.Add(new LiveSample(Probe, 0, item.EffectiveIntervalMs, Tables: [table], Resorted: true));
+            if (write.Budget) errors.Add(LiveErrors.Create(Probe, "BUDGET", LiveErrors.BudgetMessage) with { Tables = [0] });
+        }
+        return new LiveSampleBatch(samples, errors);
+    }
     public uint[] Keep() => tables.Keep(tables.Limits.Kept);
     public void Release() => tables.Release();
     public void Dispose() { }
