@@ -131,6 +131,7 @@ internal static class EditorLookup
     public static LanguageLookupResult Answer(BigQueryLookup lookup, LanguageLookupArgs args)
     {
         Validate(args);
+        using var _ = lookup.LeaseScope();
         var left = EditorLookupLimits.TotalItems;
         var bytesLeft = EditorLookupLimits.TotalBytes - 64;
         var reserveForLater = 0;
@@ -150,6 +151,7 @@ internal static class EditorLookup
         Validate(args);
         if (lookup is null)
             return new("none", [.. args.Requests.Select(request => new LanguageLookupAnswer("absent", [.. request.Path], [], false))]);
+        using var _ = lookup.LeaseScope();
         var left = EditorLookupLimits.TotalItems;
         var bytesLeft = EditorLookupLimits.TotalBytes - 64;
         var reserveForLater = 0;
@@ -233,12 +235,12 @@ internal static class EditorLookup
             }
             default:
             {
-                var db = lookup.Database(path[0]);
                 var summary = path[1] == "*"
                     ? lookup.ObjectSummary(path[0], "*", path[2]) ?? lookup.ObjectSummary(path[0], null, path[2])
                     : lookup.ObjectSummary(path[0], path[1], path[2]);
                 if (summary is null)
                 {
+                    var db = lookup.Database(path[0]);
                     var earlyPath = new List<string> { db.Database, path[1] };
                     bytesLeft = Math.Max(0, bytesLeft - AnswerOverheadBytes(earlyPath, db.Skip?.Code));
                     return new(State(db.State), earlyPath, [], false, Skip: db.Skip?.Code);
@@ -416,10 +418,10 @@ internal static class EditorLookup
             var (items, truncated) = Take(hits.Select(hit =>
             {
                 var entry = hit.Entry;
-                var facts = BigQueryLookup.Facts(entry);
+                var facts = lookup.FactsOf(entry);
                 var ds = lookup.Dataset(hit.Project, hit.Dataset);
                 return new LanguageLookupItem(entry.Name, entry.Kind, entry.Subtype, Detail: facts?.Signature,
-                    Description: details ? BigQueryLookup.Description(entry) : null, Shards: BigQueryLookup.Shards(entry),
+                    Description: details ? lookup.DescriptionOf(entry) : null, Shards: lookup.ShardsOf(entry),
                     Tier: hit.Tier, NamesOnly: hit.NamesOnly ? true : null,
                     Partial: !IsDetailed(lookup, ds, entry, facts) || facts?.ColumnsCut == true ? true : null,
                     Rows: SafeCount(facts?.Rows), Bytes: SafeCount(facts?.Bytes),
@@ -456,17 +458,17 @@ internal static class EditorLookup
             }
             case 2:
             {
-                var dataset = lookup.Dataset(path[0], path[1]);
+                var details = request.Details == true;
+                var dataset = lookup.LeaseDataset(lookup.Dataset(path[0], path[1]), details ? IndexLedgerTier.Names | IndexLedgerTier.Children : IndexLedgerTier.Names);
                 var resolved = dataset.State == LookupState.Absent && lookup.Project(path[0]) is null ? [.. path] : new List<string> { dataset.Project, dataset.Dataset };
                 IEnumerable<LookupObject> objects;
                 if (exact) objects = lookup.Object(dataset, prefix) is { } one ? [one] : [];
                 else objects = lookup.Objects(dataset).Where(entry => Keeps(entry.Name)).OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).ThenBy(entry => entry.Name, StringComparer.Ordinal);
-                var details = request.Details == true;
                 var (items, truncated) = Take(objects.Select(entry =>
                 {
-                    var facts = BigQueryLookup.Facts(entry);
+                    var facts = lookup.FactsOf(entry);
                     return new LanguageLookupItem(entry.Name, entry.Kind, entry.Subtype, Detail: facts?.Signature,
-                        Description: details ? BigQueryLookup.Description(entry) : null, Shards: BigQueryLookup.Shards(entry),
+                        Description: details ? lookup.DescriptionOf(entry) : null, Shards: lookup.ShardsOf(entry),
                         Partial: !IsDetailed(lookup, dataset, entry, facts) || facts?.ColumnsCut == true ? true : null,
                         Rows: SafeCount(facts?.Rows), Bytes: SafeCount(facts?.Bytes),
                         Partitioning: facts?.Partitioning, Clustering: facts?.Clustering);
@@ -475,7 +477,7 @@ internal static class EditorLookup
             }
             default:
             {
-                var dataset = lookup.Dataset(path[0], path[1]);
+                var dataset = lookup.LeaseDataset(lookup.Dataset(path[0], path[1]), IndexLedgerTier.Names | IndexLedgerTier.Children);
                 var owner = lookup.Object(dataset, path[2]);
                 if (owner is not { } entry)
                 {
@@ -485,10 +487,10 @@ internal static class EditorLookup
                     var missingState = lookup.IsHydratedOnly(dataset.Project, dataset.Dataset) ? LookupState.Absent : dataset.State;
                     return new(State(missingState), earlyPath, [], false, Skip: dataset.Skip?.Code);
                 }
-                var facts = BigQueryLookup.Facts(entry);
+                var facts = lookup.FactsOf(entry);
                 var detailed = IsDetailed(lookup, dataset, entry, facts);
                 var shown = new LanguageLookupObject(entry.Name, entry.Kind, entry.Subtype, detailed, SafeCount(facts?.Rows), SafeCount(facts?.Bytes), facts?.Partitioning, facts?.Clustering,
-                    facts?.Signature, BigQueryLookup.Shards(entry), facts?.ColumnsCut == true ? true : null, entry.Table.Modified(entry.At), BigQueryLookup.Description(entry));
+                    facts?.Signature, lookup.ShardsOf(entry), facts?.ColumnsCut == true ? true : null, entry.Table.Modified(entry.At), lookup.DescriptionOf(entry));
                 var details = request.Details == true;
                 var columns = lookup.Columns(entry).Where(column => Keeps(column.Name));
                 var resolvedPath = new List<string> { dataset.Project, dataset.Dataset, entry.Name };
@@ -500,7 +502,7 @@ internal static class EditorLookup
                     return new(State(dataset.State), resolvedPath, [], true, null, dataset.Skip?.Code);
                 }
                 var (items, truncated) = Take(columns.Select(column => new LanguageLookupItem(column.Name, "bqColumn", column.Entry.Subtype, column.Type?.TypeName,
-                    column.Type is { } type ? (type.Flags & TypedFlags.Nullable) != 0 : null, Description: details ? BigQueryLookup.Description(column) : null)),
+                    column.Type is { } type ? (type.Flags & TypedFlags.Nullable) != 0 : null, Description: details ? lookup.DescriptionOf(column) : null)),
                     ref left, ref bytesLeft, baseOverhead + ObjectBytes(shown));
                 return new(State(dataset.State), resolvedPath, items, truncated, shown, dataset.Skip?.Code);
             }
@@ -509,7 +511,8 @@ internal static class EditorLookup
 
     // Columns the budget left out make the object's details incomplete, whatever its facts say.
     // A model has no columns for the second pass to read: outside a project read by name only, it is as detailed as it gets.
-    // Columns left out take a table's detail; a routine's signature and a model's facts have no children and stay.
+    // Columns left out (or evicted) take a table's detail; a routine's signature and a model's facts have no children and stay.
     private static bool IsDetailed(BigQueryLookup lookup, BigQueryLookupDataset dataset, LookupObject entry, BigQueryObjectFacts? facts) =>
-        (facts?.Detailed == true || entry.Kind == "bqModel" && !lookup.NamesOnly(dataset.Project)) && (entry.Kind is "bqRoutine" or "bqModel" || dataset.Held?.ChildrenLeftOut != true);
+        (facts?.Detailed == true || entry.Kind == "bqModel" && !lookup.NamesOnly(dataset.Project))
+            && (entry.Kind is "bqRoutine" or "bqModel" || dataset.Held?.ChildrenLeftOut != true && !entry.Table.ChildrenCold && dataset.Held?.StubOnly != true);
 }

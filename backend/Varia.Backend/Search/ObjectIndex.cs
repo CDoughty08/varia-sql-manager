@@ -1653,7 +1653,7 @@ internal static class IndexSearch
         BigQueryFacts? Facts = null, int SourceIndex = -1);
 
     public static ObjectSearchResult Run(ConnectionIndex index, SearchQuery query, SearchMatcher matcher, ObjectIndexLimits limits, ObjectIndexStatus status, CancellationToken token,
-        IndexLedger? ledger = null)
+        IndexLedger? ledger = null, Action<DatabaseIndex, IndexTierLease>? onLease = null)
     {
         var watch = Stopwatch.StartNew();
         // The candidates, worst first: past the cap a better hit takes the worst one's place, so approximate or definition hits
@@ -1667,79 +1667,104 @@ internal static class IndexSearch
         // Long definitions are packed: each is unpacked into this search's own buffers as it is read.
         var scratch = new PackedText.Scratch();
         var databases = index.Databases.OrderBy(value => value.Database, StringComparer.OrdinalIgnoreCase).ThenBy(value => value.Dataset ?? "", StringComparer.OrdinalIgnoreCase).ToList();
+        var wanted = IndexLedgerTier.Names | IndexLedgerTier.Children | (query.Definitions ? IndexLedgerTier.Definitions : IndexLedgerTier.None);
         var sources = new List<(string? Database, ObjectTable Table, BigQueryFacts? Facts, IndexUnitKind Kind, DatabaseIndex? Unit, ResourceSet? Resource)>();
-        if (query.Database is null && index.Server is { } server) sources.Add((null, server.Table, null, IndexUnitKind.Server, server, null));
-        if (query.Database is null && index.Agent is { } agent) sources.Add((null, agent.Table, null, IndexUnitKind.Agent, agent, null));
-        // A BigQuery search narrowed to a project or dataset keeps only its reads (a dataset's leaves out the project's own entry).
-        sources.AddRange(databases.Where(value => (query.Database is null || string.Equals(value.Database, query.Database, StringComparison.Ordinal))
-                && (query.Project is null || string.Equals(value.Database, query.Project, StringComparison.Ordinal))
-                && (query.Dataset is null || string.Equals(value.Dataset, query.Dataset, StringComparison.Ordinal)))
-            .Select(value => ((string?)value.Database, value.Table, value.Facts, value.Dataset is null ? IndexUnitKind.Database : IndexUnitKind.Dataset, (DatabaseIndex?)value, (ResourceSet?)null)));
-        if (index.Resource is { } resource)
-            sources.Add((query.Database ?? databases.FirstOrDefault(value => value.Database == "master")?.Database ?? databases.FirstOrDefault()?.Database ?? "master", resource.Table, null, IndexUnitKind.Resource, null, resource));
-        for (var sourceIndex = 0; sourceIndex < sources.Count; sourceIndex++)
+        var leases = new List<IndexTierLease>();
+        try
         {
-            var (name, table, facts, _, unit, _) = sources[sourceIndex];
-            if (unit is not null)
+            void AddUnit(string? database, IndexUnitKind kind, DatabaseIndex unit)
             {
-                var touched = IndexLedgerTier.Names
-                    | (query.Names && table.Count > table.NamesCount ? IndexLedgerTier.Children : IndexLedgerTier.None)
-                    | (query.Definitions && unit.Modules > 0 ? IndexLedgerTier.Definitions : IndexLedgerTier.None);
-                unit.Recency.Touch(touched, ledger?.NextTick() ?? IndexClock.Next());
+                var lease = unit.Lease(wanted);
+                if (lease.Hot == IndexLedgerTier.None || lease.Table.Count == 0)
+                {
+                    try { onLease?.Invoke(unit, lease); }
+                    finally { lease.Dispose(); }
+                    return;
+                }
+                leases.Add(lease);
+                onLease?.Invoke(unit, lease);
+                sources.Add((database, lease.Table, lease.Facts, kind, unit, null));
             }
-            // Which of the table's shapes the search's kinds keep, worked out once per table rather than once per object.
-            var kept = query.Kinds is null ? null : table.Shapes.Select(query.Keeps).ToArray();
-            for (var at = 0; at < table.Count; at++)
+            if (query.Database is null && index.Server is { } server) AddUnit(null, IndexUnitKind.Server, server);
+            if (query.Database is null && index.Agent is { } agent) AddUnit(null, IndexUnitKind.Agent, agent);
+            // A BigQuery search narrowed to a project or dataset keeps only its reads (a dataset's leaves out the project's own entry).
+            foreach (var value in databases)
             {
-                // The budget and Stop are checked by objects scanned, not hits found: a search with few hits still reads every
-                // definition, and a superseded search must not keep scanning on the thread pool. Unpacking is the slow part of a
-                // definition search, so a run of long packed definitions is checked sooner than every 64 objects.
-                if ((++scanned & 63) == 0 || scratch.Unpacked >= CheckChars)
+                if ((query.Database is null || string.Equals(value.Database, query.Database, StringComparison.Ordinal))
+                    && (query.Project is null || string.Equals(value.Database, query.Project, StringComparison.Ordinal))
+                    && (query.Dataset is null || string.Equals(value.Dataset, query.Dataset, StringComparison.Ordinal)))
+                    AddUnit(value.Database, value.Dataset is null ? IndexUnitKind.Database : IndexUnitKind.Dataset, value);
+            }
+            if (index.Resource is { } resource)
+                sources.Add((query.Database ?? databases.FirstOrDefault(value => value.Database == "master")?.Database ?? databases.FirstOrDefault()?.Database ?? "master", resource.Table, null, IndexUnitKind.Resource, null, resource));
+            for (var sourceIndex = 0; sourceIndex < sources.Count; sourceIndex++)
+            {
+                var (name, table, facts, _, unit, _) = sources[sourceIndex];
+                if (unit is not null)
                 {
-                    scratch.Unpacked = 0;
-                    token.ThrowIfCancellationRequested();
-                    if (watch.Elapsed > limits.SearchBudget) { partial = true; goto done; }
+                    var touched = IndexLedgerTier.Names
+                        | ((query.Names || query.Definitions) && !table.ChildrenCold && table.Count > table.NamesCount ? IndexLedgerTier.Children : IndexLedgerTier.None)
+                        | (query.Definitions && !table.DefinitionsCold && unit.Modules > 0 ? IndexLedgerTier.Definitions : IndexLedgerTier.None);
+                    unit.Recency.Touch(touched, ledger?.NextTick() ?? IndexClock.Next());
                 }
-                if (kept is not null && !kept[table.ShapeOf(at)]) continue;
-                if (!Match(name, table, at, query, matcher, fuzzy, dotted, scratch, out var candidate)) continue;
-                candidate = candidate with { Facts = facts ?? candidate.Facts, SourceIndex = sourceIndex };
-                total++;
-                var key = (candidate.Rank, candidate.Score, table.System(at));
-                if (found.Count < limits.Candidates) found.Enqueue(candidate, key);
-                else
+                // Which of the table's shapes the search's kinds keep, worked out once per table rather than once per object.
+                var kept = query.Kinds is null ? null : table.Shapes.Select(query.Keeps).ToArray();
+                for (var at = 0; at < table.Count; at++)
                 {
-                    partial = true;
-                    if (found.TryPeek(out _, out var worst) && key.CompareTo(worst) < 0) found.DequeueEnqueue(candidate, key);
+                    // The budget and Stop are checked by objects scanned, not hits found: a search with few hits still reads every
+                    // definition, and a superseded search must not keep scanning on the thread pool. Unpacking is the slow part of a
+                    // definition search, so a run of long packed definitions is checked sooner than every 64 objects.
+                    if ((++scanned & 63) == 0 || scratch.Unpacked >= CheckChars)
+                    {
+                        scratch.Unpacked = 0;
+                        token.ThrowIfCancellationRequested();
+                        if (watch.Elapsed > limits.SearchBudget) { partial = true; goto done; }
+                    }
+                    if (kept is not null && !kept[table.ShapeOf(at)]) continue;
+                    if (!Match(name, table, at, query, matcher, fuzzy, dotted, scratch, out var candidate)) continue;
+                    candidate = candidate with { Facts = facts ?? candidate.Facts, SourceIndex = sourceIndex };
+                    total++;
+                    var key = (candidate.Rank, candidate.Score, table.System(at));
+                    if (found.Count < limits.Candidates) found.Enqueue(candidate, key);
+                    else
+                    {
+                        partial = true;
+                        if (found.TryPeek(out _, out var worst) && key.CompareTo(worst) < 0) found.DequeueEnqueue(candidate, key);
+                    }
                 }
             }
+        done:
+            var best = found.UnorderedItems.Select(value => (Candidate: value.Element, Label: value.Element.Table.Label(value.Element.At)))
+                .OrderBy(value => value.Candidate.Rank).ThenBy(value => value.Candidate.Score).ThenBy(value => value.Candidate.Table.System(value.Candidate.At))
+                .ThenBy(value => value.Candidate.Database ?? "", StringComparer.OrdinalIgnoreCase)
+                .ThenBy(value => value.Label, StringComparer.OrdinalIgnoreCase).ThenBy(value => value.Label, StringComparer.Ordinal)
+                .Take(query.Limit);
+            // Counting a hit's definition matches can read its whole definition up to MatchesCounted times, so the budget and Stop
+            // bound this work too: past the budget the hits left are built only from what the scan found. Only a search the budget
+            // actually left out makes the result partial: a hit with nothing left to search is as complete late as early.
+            var hits = new List<ObjectSearchHit>(Math.Min(query.Limit, found.Count));
+            var late = watch.Elapsed > limits.SearchBudget;
+            var stopped = false;
+            var sink = index.Sink;
+            HashSet<int>? usedSources = null;
+            foreach (var (candidate, label) in best)
+            {
+                token.ThrowIfCancellationRequested();
+                late = late || watch.Elapsed > limits.SearchBudget;
+                hits.Add(Build(candidate, label, query, matcher, limits, watch, token, scratch, ref late, ref stopped));
+                if (sink is not null && candidate.SourceIndex >= 0 && (usedSources ??= []).Add(candidate.SourceIndex))
+                {
+                    var (_, _, _, kind, unit, res) = sources[candidate.SourceIndex];
+                    if (res is not null) sink.UsedResource(res.Key);
+                    else if (unit is not null) sink.Used(kind, unit.Database, unit.Dataset);
+                }
+            }
+            return new(hits, total, partial || stopped, watch.ElapsedMilliseconds, status);
         }
-    done:
-        var best = found.UnorderedItems.Select(value => (Candidate: value.Element, Label: value.Element.Table.Label(value.Element.At)))
-            .OrderBy(value => value.Candidate.Rank).ThenBy(value => value.Candidate.Score).ThenBy(value => value.Candidate.Table.System(value.Candidate.At))
-            .ThenBy(value => value.Candidate.Database ?? "", StringComparer.OrdinalIgnoreCase)
-            .ThenBy(value => value.Label, StringComparer.OrdinalIgnoreCase).ThenBy(value => value.Label, StringComparer.Ordinal)
-            .Take(query.Limit);
-        // Counting a hit's definition matches can read its whole definition up to MatchesCounted times, so the budget and Stop
-        // bound this work too: past the budget the hits left are built only from what the scan found. Only a search the budget
-        // actually left out makes the result partial: a hit with nothing left to search is as complete late as early.
-        var hits = new List<ObjectSearchHit>(Math.Min(query.Limit, found.Count));
-        var late = watch.Elapsed > limits.SearchBudget;
-        var stopped = false;
-        var sink = index.Sink;
-        HashSet<int>? usedSources = null;
-        foreach (var (candidate, label) in best)
+        finally
         {
-            token.ThrowIfCancellationRequested();
-            late = late || watch.Elapsed > limits.SearchBudget;
-            hits.Add(Build(candidate, label, query, matcher, limits, watch, token, scratch, ref late, ref stopped));
-            if (sink is not null && candidate.SourceIndex >= 0 && (usedSources ??= []).Add(candidate.SourceIndex))
-            {
-                var (_, _, _, kind, unit, res) = sources[candidate.SourceIndex];
-                if (res is not null) sink.UsedResource(res.Key);
-                else if (unit is not null) sink.Used(kind, unit.Database, unit.Dataset);
-            }
+            foreach (var lease in leases) lease.Dispose();
         }
-        return new(hits, total, partial || stopped, watch.ElapsedMilliseconds, status);
     }
 
     /// <summary>The rank of a hit only its definition matched.</summary>
@@ -1811,8 +1836,8 @@ internal static class IndexSearch
         var (table, at) = (hit.Table, hit.At);
         DefinitionMatch? definition = null;
         var (first, size) = (hit.DefinitionAt, hit.DefinitionLength);
-        var stored = table.StoredDefinition(at);
-        var text = query.Definitions && stored is not null && !(first < 0 && late) ? DefinitionText.Read(stored, scratch) : default;
+        var stored = query.Definitions ? table.StoredDefinition(at) : null;
+        var text = stored is not null && !(first < 0 && late) ? DefinitionText.Read(stored, scratch) : default;
         var input = matcher.Prepare(text);
         if (query.Definitions && stored is not null && first < 0 && late) stopped = true;
         else if (query.Definitions && stored is not null && (first >= 0 || matcher.FindPrepared(input, 0, out first, out size)))

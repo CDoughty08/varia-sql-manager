@@ -44,6 +44,7 @@ internal sealed class BigQueryLookup
     private readonly string? phase;
     private readonly IndexLedger? ledger;
     private readonly IndexReservation? reservation;
+    private readonly LookupLeaseTracker leases = new();
 
     internal BigQueryLookup(string billing, IReadOnlyList<string> extras, IEnumerable<DatabaseIndex> held, IEnumerable<string>? namesOnly, IEnumerable<ObjectIndexSkip> skips,
         bool building, bool built, IndexBudget budget, Action? arraysBuilt = null, IEnumerable<string>? partialProjects = null,
@@ -154,12 +155,27 @@ internal sealed class BigQueryLookup
     /// <summary>Whether a discovered project was recently queried in this connection.</summary>
     public bool IsRecent(string project) => recent.Contains(project);
 
+    /// <summary>Holds leases on every dataset read within this scope and disposes them when the scope ends.</summary>
+    internal LookupLeaseTracker.Scope LeaseScope() => leases.Enter();
+
+    /// <summary>Pins <paramref name="tiers"/> of <paramref name="dataset"/> in the active lease scope and updates its state if a cold tier is seen.</summary>
+    internal BigQueryLookupDataset LeaseDataset(BigQueryLookupDataset dataset, IndexLedgerTier tiers)
+    {
+        if (dataset.Held is not { } read || !leases.Active) return dataset;
+        var lease = leases.LeaseScoped(read, tiers);
+        if (dataset.State == LookupState.Ready && ((lease.Hot & IndexLedgerTier.Names) == 0 || read.StubOnly || lease.Table.ChildrenCold))
+            return dataset with { State = LookupState.Partial };
+        return dataset;
+    }
+
+    private static bool ReadHasObject(DatabaseIndex read) => read.Stub.Objects > 0;
+
     /// <summary>Whether a non-billing project is waiting for Wave 3 details while a full build is still running.</summary>
     public bool Wave3Pending(string project)
     {
         if (!building || phase is not ("projects" or "names" or "details") || string.Equals(project, billing, StringComparison.Ordinal) || namesOnly.Contains(project)) return false;
         if (reads.TryGetValue(project, out var datasets))
-            return datasets.Values.Any(read => !read.Detailed && read.Table.Count > 1);
+            return datasets.Values.Any(read => !read.Detailed && ReadHasObject(read));
         return !projectsWithListingSkip.Contains(project);
     }
 
@@ -173,7 +189,7 @@ internal sealed class BigQueryLookup
         {
             if (!reads.TryGetValue(project, out var datasets)) continue;
             foreach (var read in datasets.Values)
-                if (read.Facts is { Objects: > 0 } || read.Table.Count > 1) return true;
+                if (ReadHasObject(read)) return true;
         }
         return false;
     }
@@ -233,8 +249,10 @@ internal sealed class BigQueryLookup
                 : null);
         if (read is not null)
         {
+            var table = leases.TryGetScoped(read, out var leased) ? leased.Table : read.Table;
+            var cold = read.StubOnly || (leased is not null && (leased.Hot & IndexLedgerTier.Names) == 0) || table.ChildrenCold;
             MarkUsed(read);
-            return new(known, name, read.ChildrenLeftOut || namesOnly.Contains(known) || hydratedOnlyDatasets.Contains((known, name)) || own is not null ? LookupState.Partial : LookupState.Ready, read, own);
+            return new(known, name, cold || read.ChildrenLeftOut || namesOnly.Contains(known) || hydratedOnlyDatasets.Contains((known, name)) || own is not null ? LookupState.Partial : LookupState.Ready, read, own);
         }
         var skip = own ?? projectListingSkips.GetValueOrDefault(known) ?? skips.LastOrDefault(item => item.Project == known && item.Database == "");
         if (skip is not null) return new(known, own?.Database ?? name, LookupState.Skipped, null, skip);
@@ -289,8 +307,12 @@ internal sealed class BigQueryLookup
 
         bool ScanDataset(int tierRank, int remaining, string project, string dsName, DatabaseIndex read, int pIdx, bool alreadyTruncated)
         {
+            using var lease = read.Lease(IndexLedgerTier.Names);
+            var table = lease.Table;
+            var facts = lease.Facts;
+            if ((lease.Hot & IndexLedgerTier.Names) == 0 || table.Count == 0)
+                return alreadyTruncated || ReadHasObject(read);
             Touch(read, IndexLedgerTier.Names);
-            var table = read.Table;
             var tierLabel = ProjectTier(project);
             var isRecent = recent.Contains(project);
             var isNamesOnly = namesOnly.Contains(project);
@@ -326,7 +348,7 @@ internal sealed class BigQueryLookup
                 }
             }
 
-            if (read.Facts is { Objects: > 0 } facts)
+            if (facts is { Objects: > 0 })
             {
                 // The facts are a slot per Names entry: the objects are the ones with facts.
                 foreach (var at in facts.Entries())
@@ -337,7 +359,7 @@ internal sealed class BigQueryLookup
             }
             else
             {
-                for (var at = 0; at < table.Count; at++)
+                for (var at = 0; at < table.NamesCount; at++)
                 {
                     if (table.Parent(at) >= 0 || table.Kind(at) == "bqDataset") continue;
                     if (++scanned > JumpLookupLimits.MaxScanObjects) { dsTruncated = true; return dsTruncated; }
@@ -423,7 +445,6 @@ internal sealed class BigQueryLookup
 
     private bool TierHasAnyObject(int tierRank, Dictionary<string, DatabaseIndex>? billingRead, string? resolvedDefault)
     {
-        static bool ReadHasObject(DatabaseIndex read) => read.Facts is { Objects: > 0 } || read.Table.Count > 1;
         switch (tierRank)
         {
             case 0:
@@ -477,16 +498,19 @@ internal sealed class BigQueryLookup
 
     private void Touch(DatabaseIndex? read, IndexLedgerTier tiers)
     {
-        if (read is not null) read.Recency.Touch(tiers, ledger?.NextTick() ?? IndexClock.Next());
+        if (read is not null && tiers != IndexLedgerTier.None) read.Recency.Touch(tiers, ledger?.NextTick() ?? IndexClock.Next());
     }
 
     /// <summary>A dataset's objects (tables, views, materialized views, external tables, routines and models), in entry order.</summary>
     public IEnumerable<LookupObject> Objects(BigQueryLookupDataset dataset)
     {
         if (dataset.Held is not { } read) yield break;
+        var lease = leases.Lease(read, IndexLedgerTier.Names, out var owned);
+        using var _ = owned;
+        var table = lease.Table;
+        if ((lease.Hot & IndexLedgerTier.Names) == 0 || table.Count == 0) yield break;
         Touch(read, IndexLedgerTier.Names);
-        var table = read.Table;
-        for (var at = 0; at < table.Count; at++)
+        for (var at = 0; at < table.NamesCount; at++)
             if (table.Parent(at) < 0 && table.Kind(at) != "bqDataset") yield return new(dataset.Project, table, at, read);
     }
 
@@ -496,14 +520,17 @@ internal sealed class BigQueryLookup
     public LookupObject? Object(BigQueryLookupDataset dataset, string name)
     {
         if (dataset.Held is not { } read) return null;
+        var lease = leases.Lease(read, IndexLedgerTier.Names, out var owned);
+        using var _ = owned;
+        var table = lease.Table;
+        if ((lease.Hot & IndexLedgerTier.Names) == 0 || table.Count == 0) return null;
         Touch(read, IndexLedgerTier.Names);
-        var table = read.Table;
-        var named = (read.Lookup(budget, arraysBuilt, keepFree, reservation) is { } lookup ? lookup.Named(name) : TableLookup.ScanNamed(table, name)).Where(at => table.Kind(at) != "bqDataset").ToList();
+        var named = (read.Lookup(budget, arraysBuilt, keepFree, reservation, over: table) is { } lookup ? lookup.Named(name) : TableLookup.ScanNamed(table, name)).Where(at => table.Kind(at) != "bqDataset").ToList();
         var exact = named.Where(at => table.Name(at) == name).ToList();
         var at = exact.Count > 0 ? exact[0] : named.Count == 1 ? named[0] : -1;
         if (at >= 0) return new(dataset.Project, table, at, read);
         // Fast exit: only datasets with shard groups can match a wildcard (*) or an 8-digit shard suffix.
-        var shardGroups = read.Facts?.ShardGroups;
+        var shardGroups = lease.Facts?.ShardGroups;
         if (shardGroups is null || shardGroups.Count == 0) return null;
         var isWildcard = name.EndsWith('*');
         if (!isWildcard && !HasEightDigitSuffix(name)) return null;
@@ -534,7 +561,7 @@ internal sealed class BigQueryLookup
         if (wholes > 0) return wholes == 1 ? new(dataset.Project, table, whole, read) : null;
         if (begins != 1) return null;
         // One group begins with stem: verify no plain table also begins with stem, without materializing all objects.
-        for (var i = 0; i < table.Count; i++)
+        for (var i = 0; i < table.NamesCount; i++)
         {
             if (table.Parent(i) >= 0) continue;
             var kind = table.Kind(i);
@@ -598,27 +625,97 @@ internal sealed class BigQueryLookup
     /// <summary>A table's columns and nested fields by path (address, address.city), depth first in schema order, with their types.</summary>
     public IReadOnlyList<LookupColumn> Columns(LookupObject owner)
     {
-        Touch(owner.Source, IndexLedgerTier.Names | IndexLedgerTier.Children);
-        var table = owner.Table;
-        var children = owner.Source?.Lookup(budget, arraysBuilt, keepFree, reservation) is { } lookup ? lookup.Children(owner.At) : TableLookup.ScanChildren(table, owner.At);
-        return [.. children.Where(at => table.Kind(at) == "bqColumn")
-            .Select(at => new LookupColumn(owner with { At = at }, table.Name(at), table.Typed(at)?.Ordinal ?? 0, table.Typed(at)))
+        if (owner.Source is { } source)
+        {
+            var lease = leases.Lease(source, IndexLedgerTier.Names | IndexLedgerTier.Children, out var owned);
+            using var _ = owned;
+            var table = lease.Table;
+            if ((lease.Hot & IndexLedgerTier.Names) == 0 || (uint)owner.At >= (uint)table.Count) return [];
+            Touch(source, IndexLedgerTier.Names | (!table.ChildrenCold ? IndexLedgerTier.Children : IndexLedgerTier.None));
+            if (table.ChildrenCold) return [];
+            var children = source.Lookup(budget, arraysBuilt, keepFree, reservation, over: table) is { } lookup ? lookup.Children(owner.At) : TableLookup.ScanChildren(table, owner.At);
+            return [.. children.Where(at => table.Kind(at) == "bqColumn")
+                .Select(at => new LookupColumn(owner with { Table = table, At = at }, table.Name(at), table.Typed(at)?.Ordinal ?? 0, table.Typed(at)))
+                .OrderBy(column => column.Ordinal).ThenBy(column => column.Entry.At)];
+        }
+        var fallback = owner.Table;
+        if ((uint)owner.At >= (uint)fallback.Count || fallback.ChildrenCold) return [];
+        return [.. TableLookup.ScanChildren(fallback, owner.At).Where(at => fallback.Kind(at) == "bqColumn")
+            .Select(at => new LookupColumn(owner with { At = at }, fallback.Name(at), fallback.Typed(at)?.Ordinal ?? 0, fallback.Typed(at)))
             .OrderBy(column => column.Ordinal).ThenBy(column => column.Entry.At)];
     }
 
+    internal BigQueryObjectFacts? FactsOf(LookupObject entry)
+    {
+        if (entry.Source is not { } source) return null;
+        var lease = leases.Lease(source, IndexLedgerTier.Names, out var owned);
+        using var _ = owned;
+        if ((lease.Hot & IndexLedgerTier.Names) == 0) return null;
+        Touch(source, IndexLedgerTier.Names);
+        return lease.Facts?.Of(entry.At);
+    }
+
+    internal BigQueryShardsDto? ShardsOf(LookupObject entry)
+    {
+        if (entry.Source is not { } source) return null;
+        var lease = leases.Lease(source, IndexLedgerTier.Names, out var owned);
+        using var _ = owned;
+        if ((lease.Hot & IndexLedgerTier.Names) == 0) return null;
+        return lease.Facts?.Shards(entry.At) is { First.Length: 8, Last.Length: 8 } shards ? shards : null;
+    }
+
+    internal string? DescriptionOf(LookupColumn column)
+    {
+        if (column.Entry.Source is not { } source) return null;
+        var lease = leases.Lease(source, IndexLedgerTier.Names | IndexLedgerTier.Children, out var owned);
+        using var _ = owned;
+        if ((lease.Hot & IndexLedgerTier.Names) == 0) return null;
+        if (!lease.Table.ChildrenCold) Touch(source, IndexLedgerTier.Children);
+        return lease.Facts?.Description(column.Entry.At);
+    }
+
+    internal string? DescriptionOf(LookupObject entry)
+    {
+        if (entry.Source is not { } source) return null;
+        var lease = leases.Lease(source, IndexLedgerTier.Names | IndexLedgerTier.Children, out var owned);
+        using var _ = owned;
+        if ((lease.Hot & IndexLedgerTier.Names) == 0) return null;
+        if (!lease.Table.ChildrenCold) Touch(source, IndexLedgerTier.Children);
+        return lease.Facts?.Description(entry.At);
+    }
+
     /// <summary>An object's facts beside its entry (whether pass 2 read it, rows, size, layout, a routine's signature), or null.</summary>
-    public static BigQueryObjectFacts? Facts(LookupObject entry) => entry.Source?.Facts?.Of(entry.At);
+    public static BigQueryObjectFacts? Facts(LookupObject entry)
+    {
+        if (entry.Source is not { } source) return null;
+        using var lease = source.Lease(IndexLedgerTier.Names);
+        return lease.Facts?.Of(entry.At);
+    }
 
     /// <summary>A sharded group's prefix, count and date range, for its newest shard's entry; null otherwise.</summary>
-    public static BigQueryShardsDto? Shards(LookupObject entry) =>
+    public static BigQueryShardsDto? Shards(LookupObject entry)
+    {
+        if (entry.Source is not { } source) return null;
+        using var lease = source.Lease(IndexLedgerTier.Names);
         // A shard suffix is eight digits; one the regex took from another script (two UTF-16 units a digit) is left out, not sent.
-        entry.Source?.Facts?.Shards(entry.At) is { First.Length: 8, Last.Length: 8 } shards ? shards : null;
+        return lease.Facts?.Shards(entry.At) is { First.Length: 8, Last.Length: 8 } shards ? shards : null;
+    }
 
     /// <summary>A column's description, or null.</summary>
-    public static string? Description(LookupColumn column) => column.Entry.Source?.Facts?.Description(column.Entry.At);
+    public static string? Description(LookupColumn column)
+    {
+        if (column.Entry.Source is not { } source) return null;
+        using var lease = source.Lease(IndexLedgerTier.Names | IndexLedgerTier.Children);
+        return lease.Facts?.Description(column.Entry.At);
+    }
 
     /// <summary>A table's description (held with its columns, in the Children tier), or null.</summary>
-    public static string? Description(LookupObject entry) => entry.Source?.Facts?.Description(entry.At);
+    public static string? Description(LookupObject entry)
+    {
+        if (entry.Source is not { } source) return null;
+        using var lease = source.Lease(IndexLedgerTier.Names | IndexLedgerTier.Children);
+        return lease.Facts?.Description(entry.At);
+    }
 
     /// <summary>The name as given when <paramref name="names"/> holds it, else the one name that differs from it only in case.</summary>
     private static string? Resolve(IEnumerable<string> names, string name)

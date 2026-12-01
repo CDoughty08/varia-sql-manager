@@ -47,7 +47,7 @@ static class OfflineSuites
         ["SqlLanguageDiagnostics"] = 4.2, ["BigQueryExecution.Core"] = 4.0, ["ActivityAction"] = 4.0, ["Agent"] = 3.9,
         ["BigQueryIndex"] = 3.9, ["TypedForm"] = 3.7, ["Login"] = 3.0, ["Entra"] = 2.5,
         ["ResultSearch"] = 2.3, ["Peek"] = 2.2, ["TransposedText"] = 2.1, ["Action"] = 1.7, ["Diff"] = 1.6, ["Scripting"] = 1.6,
-        ["SqlCompletion"] = 1.0, ["MultiQueryBigQuery"] = 1.0, ["Unlock"] = 0.7, ["LoginAction"] = 0.7, ["OperationProgress"] = 0.5, ["ActivitySource"] = 0.4,
+        ["SqlCompletion"] = 1.0, ["MultiQueryBigQuery"] = 1.0, ["IndexStubLookup"] = 0.8, ["Unlock"] = 0.7, ["LoginAction"] = 0.7, ["OperationProgress"] = 0.5, ["ActivitySource"] = 0.4,
     };
 
     // Six lanes. The lanes mostly wait, so more lanes than CI's 3 to 4 vCPUs still help: locally, 1 lane took 65 s, 4 took
