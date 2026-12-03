@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // The Schedules document's grid (AG-10): the SQLAgentOperatorRole answer arrives after the schedules, and the grid's Enabled box on
 // another login's schedule follows it at once, not only after the next selection or filter.
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import JobSchedules from '../src/renderer/src/agent/JobSchedules'
@@ -259,7 +259,7 @@ describe('The Schedules grid', () => {
     await act(async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) })
     const cell = () => host.querySelectorAll('table.agent-table tbody tr td')[4]
     expect(cell().textContent).toBe('Shared: 2 jobs')
-    expect(cell().getAttribute('title')).toBe('Select it to list the jobs you can see.')
+    expect(cell().getAttribute('title')).toBe('Which jobs use it could not be read.')
     expect(fixture.schedules.jobsRead(id, 1)).toBe('failed')
     // A per-schedule read listing more jobs than the Jobs count (one attached since) counts what it lists.
     expect(scheduleJobNames({ ...model, schedules: [record(1, 'One', 'sa')] }, { 1: { state: 'ready', jobs: [jobX, { ...jobX, id: 'y', name: 'Y' }] } }).get(1)).toEqual(['X', 'Y'])
@@ -302,13 +302,60 @@ describe('The Schedules grid', () => {
     expect(host.querySelector('[aria-label="Also used by"]')?.textContent).toContain('2 jobs')
     fixture.jobDocuments.updateSchedule(id, 's:1', { ...fixture.jobDocuments.get(id)!.draft!.schedules[0].fields, activeStartTime: 40000 })
     await draw()
-    expect(banner()?.querySelector('[role="alert"]')?.textContent).toBe('Also used by 2 other jobs. Saving changes when they run too.')
+    expect(banner()?.querySelector('[role="alert"]')?.textContent).toBe('Also used by 2 other jobs.')
     expect(banner()?.querySelector('p')?.textContent).toBe('Also used by 2 other jobs. Saving changes when they run too: Backup, Report.')
     expect(host.querySelector('[aria-label="Also used by"]')).toBeNull()
+    // The row counts as the banner does (the shared read's two other jobs, though the job read said none).
+    expect(host.querySelector('.agent-schedule-item')?.textContent).toContain('shared with 2 jobs')
+    // A rename alone says the other jobs take the new name, not that their runs change.
+    const timed = fixture.jobDocuments.get(id)!.draft!.schedules[0].fields
+    fixture.jobDocuments.updateSchedule(id, 's:1', { ...timed, activeStartTime: 23000, name: 'Nightly 03:00' })
+    await draw()
+    expect(banner()?.querySelector('p')?.textContent).toBe('Also used by 2 other jobs. Renaming it renames it for those jobs too: Backup, Report.')
     const copy = [...banner()!.querySelectorAll('button')].find(button => button.textContent === 'Copy for this job only')!
     await act(async () => { copy.click() })
     await draw()
     expect(banner()).toBeNull()
+    // The copy keeps the name the user gave it.
+    expect(fixture.jobDocuments.get(id)!.draft!.schedules.at(-1)!.fields.name).toBe('Nightly 03:00')
+  })
+
+  it('words the Schedules banner for unseen and unread jobs, joins one name with "and", and opens a named job', async () => {
+    const own = { id: '0000000a-0000-4000-8000-000000000000', name: 'Mine', enabled: true, owner: 'sa', version: 2 }
+    const below: AgentSchedulesModel = { ...model, schedules: [{ ...record(1, 'Nightly 02:00', 'sa'), jobCount: 2 }], jobs: [own] }
+    const opened: string[] = []
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    let jobsRead: () => Promise<unknown> = async () => ({ ok: false, code: 'SQL_ERROR', error: 'Refused.' })
+    fixture.api.describeObject.mockImplementation(async params => (params.schedule !== undefined ? jobsRead() : { ok: true, value: { agentSchedules: below, elapsedMs: 1 } }) as never)
+    fixture.api.agentProfile.mockResolvedValue({ ok: true, value: { elapsedMs: 1, profile } } as never)
+    const id = fixture.schedules.open('c1')
+    const openJob = vi.spyOn(fixture.schedules, 'openJob').mockImplementation((_id, name) => { opened.push(name) })
+    cleanups.push(() => openJob.mockRestore())
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SchedulesDocument, { documentId: id }) })) })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    const settle = async () => { await act(async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }) }
+    await settle()
+    const text = () => host.querySelector('[role="group"][aria-label="Shared schedule"] p')?.textContent
+    // The read failed: both jobs are counted as ones Varia could not list.
+    await act(async () => { fixture.schedules.select(id, '1') })
+    await settle()
+    await act(async () => { fixture.schedules.update(id, { ...fixture.schedules.draft(id)!.fields, activeStartTime: 33000 }) })
+    expect(text()).toBe('Shared by 2 jobs. Saving changes when all of them run: 2 jobs Varia could not list.')
+    // Read again lists Mine: one name, " and ", and the other as one the login cannot see; a rename alone says so.
+    jobsRead = async () => ({ ok: true, value: { agentSchedules: { ...below, schedules: [], scheduleJobs: [own] }, elapsedMs: 1 } })
+    await act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent === 'Read again')!.click() })
+    await settle()
+    expect(text()).toBe('Shared by 2 jobs. Saving changes when all of them run: Mine and one job you cannot see.')
+    await act(async () => { fixture.schedules.update(id, { ...fixture.schedules.draft(id)!.fields, activeStartTime: 23000, name: 'Nightly 03:00' }) })
+    expect(text()).toBe('Shared by 2 jobs. Renaming it renames it for all of them: Mine and one job you cannot see.')
+    await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Shared schedule"] button')].find(button => button.textContent === 'Mine')!.click() })
+    expect(opened).toEqual(['Mine'])
   })
 
   it('preserves forced-colors Highlight/HighlightText and forced-colors: none selection vs disabled tokens on .agent-schedules-grid rows', () => {

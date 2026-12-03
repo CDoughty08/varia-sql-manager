@@ -110,6 +110,11 @@ function scheduleValues(record: AgentScheduleFields, fields: AgentScheduleFields
     ...!sameTiming(record, fields) ? { timing: timingOf(fields) } : {}
   }
 }
+/** Whether the fields change when the schedule runs (its Enabled or timing), not only its name. */
+export function scheduleRunsEdited(record: AgentScheduleFields, fields: AgentScheduleFields): boolean {
+  const values = scheduleValues(record, fields)
+  return values.enabled !== undefined || values.timing !== undefined
+}
 /** Whether the fields change the schedule as read (its name, Enabled or timing), as the save would send them. */
 export function scheduleEdited(record: AgentScheduleFields, fields: AgentScheduleFields): boolean {
   return Object.keys(scheduleValues(record, fields)).length > 0
@@ -155,6 +160,8 @@ export const jobScheduleText = {
   copy: 'Copy for this job only',
   sharedEdited: (count: number) => `Also used by ${count === 1 ? 'one other job' : `${count} other jobs`}.`,
   sharedEditedRuns: (count: number) => `Saving changes when ${count === 1 ? 'it runs' : 'they run'} too:`,
+  sharedEditedRenamed: (count: number) => `Renaming it renames it for ${count === 1 ? 'that job' : 'those jobs'} too:`,
+  sharedEditedUnlisted: (count: number) => `${count === 1 ? 'one job' : `${count} jobs`} Varia could not list`,
   sharedEditedUnseen: (count: number) => `${count === 1 ? 'one job' : `${count} jobs`} you cannot see`,
   copyName: (name: string) => `${name} (copy)`.slice(0, agentLimits.nameChars),
   removed: 'removed from this job',

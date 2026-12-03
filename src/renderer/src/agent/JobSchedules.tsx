@@ -3,7 +3,7 @@
 // schedule edited in place, a shared schedule's preview with Attach, or a removed one's detach or delete choice with Undo. Nothing reaches
 // the server until the job is saved. JobDocumentService keeps every state; this only draws it.
 import { useEffect } from 'react'
-import { jobScheduleProblems, jobScheduleText, momentOfText, ownsSchedule, scheduleEdited, scheduleFieldsOf, type AgentScheduleJob, type AgentScheduleRecord, type AgentSchedulesModel, type JobScheduleEntry } from '../../../shared/actions/agent-schedule.ts'
+import { jobScheduleProblems, jobScheduleText, momentOfText, ownsSchedule, scheduleEdited, scheduleFieldsOf, scheduleRunsEdited, type AgentScheduleJob, type AgentScheduleRecord, type AgentSchedulesModel, type JobScheduleEntry } from '../../../shared/actions/agent-schedule.ts'
 import type { AgentJobDocumentModel, AgentJobDraft } from '../../../shared/actions/agent-job.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
 import {
@@ -77,8 +77,9 @@ function freeSlot(state: JobDocumentState, model: AgentJobDocumentModel, entry: 
   return freeSlotText(freeSlotCheck(entry.fields, now, mine, others, 5, savedAnchor(state, model, entry)))
 }
 
-function EntryRow({ entry, selected, record, invalid, onSelect }: { readonly entry: JobScheduleEntry; readonly selected: boolean; readonly record?: AgentScheduleRecord; readonly invalid: boolean; readonly onSelect: () => void }) {
-  const shared = record ? record.jobCount - (entry.attached ? 0 : 1) : 0
+function EntryRow({ entry, selected, record, others, invalid, onSelect }: { readonly entry: JobScheduleEntry; readonly selected: boolean; readonly record?: AgentScheduleRecord; readonly others: number; readonly invalid: boolean; readonly onSelect: () => void }) {
+  // The job read's count or the shared read's list, whichever is larger, as the editor's banner counts them.
+  const shared = Math.max(record ? record.jobCount - (entry.attached ? 0 : 1) : 0, others)
   const tag = entry.remove ? jobScheduleText.removed : entry.id === undefined ? 'new' : entry.attached ? 'attached on save' : undefined
   return <li>
     <button type="button" className="agent-schedule-item" aria-current={selected || undefined} data-removed={entry.remove ? true : undefined} data-invalid={invalid || undefined} onClick={onSelect}>
@@ -157,12 +158,16 @@ function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly
   const otherCount = Math.max(sharedCount, others?.length ?? 0)
   const sharedEdited = !!record && otherCount > 0 && !readOnly && scheduleEdited(record, entry.fields)
   const jobsFailed = !!record && (state.scheduleJobs?.[record.id]?.state === 'failed' || (!!state.shared?.model?.links && !state.shared.model.jobs))
-  const unseen = sharedEdited && others !== undefined ? otherCount - others.length : 0
+  const unseen = sharedEdited && others !== undefined ? Math.max(0, otherCount - others.length) : 0
+  // Sysadmin's read lists every job, so one it does not name is one Varia could not list, not one the login cannot see.
+  const unseenText = !unseen ? '' : state.shared?.model?.links ? jobScheduleText.sharedEditedUnlisted(unseen) : jobScheduleText.sharedEditedUnseen(unseen)
+  const listing = !!others?.length || unseen > 0
+  const lead = record && scheduleRunsEdited(record, entry.fields) ? jobScheduleText.sharedEditedRuns(otherCount) : jobScheduleText.sharedEditedRenamed(otherCount)
   const banner = sharedEdited ? <div className="agent-schedule-shared-banner" role="group" aria-label="Shared schedule">
     <Icon name="warning" />
-    <span className="visually-hidden" role="alert">{`${jobScheduleText.sharedEdited(otherCount)} ${jobScheduleText.sharedEditedRuns(otherCount).replace(/:$/, '.')}`}</span>
+    <span className="visually-hidden" role="alert">{jobScheduleText.sharedEdited(otherCount)}</span>
     <div>
-      <p><strong>{jobScheduleText.sharedEdited(otherCount)}</strong> {others?.length || unseen ? jobScheduleText.sharedEditedRuns(otherCount) : jobScheduleText.sharedEditedRuns(otherCount).replace(/:$/, '.')} {(others ?? []).map((job, index) => <span key={job.id}>{index ? ', ' : ''}<strong>{job.name}</strong></span>)}{unseen > 0 && <span>{(others?.length ?? 0) > 1 ? ', and ' : others?.length ? ' and ' : ''}{jobScheduleText.sharedEditedUnseen(unseen)}</span>}{others?.length || unseen ? '.' : ''}</p>
+      <p><strong aria-hidden="true">{jobScheduleText.sharedEdited(otherCount)}</strong> {listing ? lead : lead.replace(/:$/, '.')} {(others ?? []).map((job, index) => <span key={job.id}>{index ? ', ' : ''}<strong>{job.name}</strong></span>)}{unseenText && <span>{(others?.length ?? 0) > 1 ? ', and ' : others?.length ? ' and ' : ''}{unseenText}</span>}{listing ? '.' : ''}</p>
       {jobsFailed && <p className="field-note">{jobScheduleText.jobsReadFailed}</p>}
       <button type="button" disabled={!editable || !detachable} onClick={() => service.copySchedule(state.id, entry.key)}><Icon name="copy" />{jobScheduleText.copy}</button>
     </div>
@@ -170,7 +175,7 @@ function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly
   const aside = record && !sharedEdited && (otherCount > 0 || readOnly) ? <section aria-label="Also used by">
     <h4>Also used by <span className="field-note">{otherCount} {otherCount === 1 ? 'job' : 'jobs'}</span></h4>
     {others?.length ? <ul className="agent-schedule-jobs">{others.map(job => <li key={job.id}><Icon name="agent-job" />{job.name}{job.enabled ? '' : <span className="field-note"> · job disabled</span>}</li>)}</ul>
-      : otherCount > 0 && <p className="field-note">{state.scheduleJobs?.[record.id]?.state === 'failed' ? jobScheduleText.jobsReadFailed : jobScheduleText.onlyYourJobs}</p>}
+      : otherCount > 0 && <p className="field-note">{jobsFailed ? jobScheduleText.jobsReadFailed : jobScheduleText.onlyYourJobs}</p>}
     {readOnly ? <p className="field-note"><Icon name="lock" />{readOnly}</p> : otherCount > 0 && <p className="field-note">{jobScheduleText.shared(otherCount)}</p>}
     <button type="button" disabled={!editable || !detachable} onClick={() => service.copySchedule(state.id, entry.key)}><Icon name="copy" />{jobScheduleText.copy}</button>
   </section> : undefined
@@ -230,7 +235,7 @@ export default function JobSchedules(props: Props) {
       </div>
       <div className="agent-job-schedules-scroll">
         {draft.schedules.length ? <ul aria-labelledby={`${searchId}-on`}>
-          {draft.schedules.map(item => <EntryRow key={item.key} entry={item} selected={item.key === selected} record={service.scheduleRecord(state.id, item)} invalid={entryErrors.has(item.key)} onSelect={() => service.selectSchedule(state.id, item.key)} />)}
+          {draft.schedules.map(item => <EntryRow key={item.key} entry={item} selected={item.key === selected} record={service.scheduleRecord(state.id, item)} others={item.id !== undefined ? otherJobs(state, model, item.id)?.length ?? 0 : 0} invalid={entryErrors.has(item.key)} onSelect={() => service.selectSchedule(state.id, item.key)} />)}
         </ul> : <p className="field-note">{jobScheduleText.noneYet}</p>}
         {state.error?.field === 'schedules' && <p className="property-field-error" role="alert"><Icon name="error" />{state.error.message}</p>}
         {listProblems.map(item => <p key={item.problem.message} className="property-field-error" role="alert"><Icon name="error" />{item.problem.message}</p>)}

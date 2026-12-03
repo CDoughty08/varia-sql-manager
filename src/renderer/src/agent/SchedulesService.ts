@@ -101,6 +101,8 @@ export const schedulesText = {
   openFailed: 'The job could not be opened.',
   shared: (count: number) => `Shared by ${count} jobs.`,
   sharedRuns: 'Saving changes when all of them run:',
+  sharedRenamed: 'Renaming it renames it for all of them:',
+  usedByFailed: 'Which jobs use it could not be read.',
   sharedUnseen: (count: number) => `${count === 1 ? 'one job' : `${count} jobs`} you cannot see`,
   sharedUnread: (count: number, failed: boolean) => `${count === 1 ? 'one job' : `${count} jobs`} ${failed ? 'Varia could not list' : 'still being read'}`,
   jobCount: (count: number) => `${count} ${count === 1 ? 'job' : 'jobs'}`,
@@ -366,6 +368,11 @@ ${scheduleId}`, pending = this.jobReads.get(key)
       : Math.max(0, record.jobCount + (draft?.jobs ?? []).reduce((sum, job) => sum + (job.attach ? 1 : -1), 0))
     return total > 1 ? total : 0
   }
+  /** Whether the selected draft changes when its schedule runs (Enabled or timing), not only its name. */
+  sharedEditChangesRuns(id: string): boolean {
+    const save = this.pendingSave(id)
+    return !!save && save.op === 'update' && (save.enabled !== undefined || save.timing !== undefined)
+  }
   /** Whether a schedule's jobs are listed: sysadmin's links with the jobs read (failed when the jobs could not be read), else its own
    *  read's state (undefined before it starts). */
   jobsRead(id: string, scheduleId: number): ScheduleJobsRead['state'] | undefined {
@@ -483,7 +490,8 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     if (!state || !key || key === newScheduleKey || !draft || !record || state.busy) return
     if (state.drafts[newScheduleKey]) { this.newSchedule(id); return }
     const { [key]: _edited, ...rest } = state.drafts
-    const kept = draft.jobs.length ? { ...rest, [key]: { ...draft, fields: scheduleFieldsOf(draft.base ?? record) } } : rest
+    // The kept job changes go on the schedule as read now, so its editor shows its current settings (someone's rename since included).
+    const kept = draft.jobs.length ? { ...rest, [key]: { ...draft, base: record, fields: scheduleFieldsOf(record) } } : rest
     this.patch(id, { drafts: kept })
     this.newSchedule(id, draft.fields)
     // A name the user changed is theirs to keep; an unchanged one gets "(copy)", as Duplicate names it.
