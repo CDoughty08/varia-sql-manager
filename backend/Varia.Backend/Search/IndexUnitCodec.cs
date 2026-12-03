@@ -829,6 +829,38 @@ internal static class IndexUnitCodec
         return room.AsSpan(0, 5 + raw.Length);
     }
 
+    /// <summary>Zero-allocation unframing for cold scans: validates the block framing identically to <see cref="Unframe"/>.
+    /// When codec == 0 (stored), sets <paramref name="inPlace"/> true (raw bytes are at <c>payload.Slice(5, rawLength)</c>);
+    /// when codec == 1 (zstd), decompresses into <paramref name="dest"/>[0..<paramref name="rawLength"/>] and sets <paramref name="inPlace"/> false.</summary>
+    internal static bool TryUnframeInto(ReadOnlySpan<byte> payload, Span<byte> dest, out int rawLength, out bool inPlace)
+    {
+        rawLength = 0;
+        inPlace = false;
+        if (payload.Length < 5) return false;
+        var raw = BinaryPrimitives.ReadUInt32LittleEndian(payload[1..]);
+        if (raw is 0 or > MaxBlockBytes) return false;
+        switch (payload[0])
+        {
+            case 0:
+                if (payload.Length != 5 + raw) return false;
+                rawLength = (int)raw;
+                inPlace = true;
+                return true;
+            case 1:
+                if (payload.Length < 9) return false;
+                var frame = BinaryPrimitives.ReadUInt32LittleEndian(payload[5..]);
+                if (frame is 0 || frame > payload.Length - 9) return false;
+                var padding = IndexFileContainer.Padding(raw, frame);
+                if (payload.Length != 9 + frame + padding || payload[(9 + (int)frame)..].IndexOfAnyExcept((byte)0) >= 0) return false;
+                if (dest.Length < raw) return false;
+                if (!ZstandardDecoder.TryDecompress(payload.Slice(9, (int)frame), dest[..(int)raw], out var written) || written != raw) return false;
+                rawLength = (int)raw;
+                return true;
+            default:
+                return false;
+        }
+    }
+
     /// <summary>A block's raw bytes from its payload, everything about the framing checked: the codec, the sizes, the padding
     /// (zeros, and exactly what the ratio asks), and that the frame unpacks to exactly the raw bytes it states.</summary>
     private static ReadOnlyMemory<byte> Unframe(ReadOnlyMemory<byte> payload, ref byte[] room)

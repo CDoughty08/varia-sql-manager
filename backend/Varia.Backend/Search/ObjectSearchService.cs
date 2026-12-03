@@ -48,6 +48,8 @@ internal sealed partial class ObjectSearchService : IDisposable
     public const int MaxLimit = 1000;
     public const int DefaultLimit = 200;
     public const int MaxSkipped = 256;
+    /// <summary>The longest surface name (<c>tab:&lt;id&gt;</c>, <c>quick</c>, or <c>explorer</c>), matching objectSearchLimits.surfaceChars.</summary>
+    public const int MaxSurface = 48;
     /// <summary>The least time between two explorer.index.progress EVENTs of one build.</summary>
     public static readonly TimeSpan ProgressEvery = TimeSpan.FromMilliseconds(250);
     /// <summary>How often a BigQuery build checks whether its principal's throttling changed, to say so when no read finishes.</summary>
@@ -115,6 +117,10 @@ internal sealed partial class ObjectSearchService : IDisposable
         public BigQueryBulkStatus? Bulk;
         /// <summary>BigQuery datasets DDL changed since their last read, by project and dataset (under Gate): the next build re-reads them whole.</summary>
         public readonly Dictionary<(string Project, string Dataset), long> Stale = [];
+        /// <summary>Store-level mark sequence for entries in <see cref="Stale"/> that came solely from an asynchronous
+        /// <see cref="OnUnitMarked"/> notice (absent for local marks, cleared on removal). Lets an in-flight read whose
+        /// <c>storeSeen</c> is already past the remote mark recognize that it covers the mark.</summary>
+        public readonly Dictionary<(string Project, string Dataset), long> RemoteStaleSeq = [];
         /// <summary>Numbers each stale mark (under Gate), so a build clears only the marks it saw before it read the dataset.</summary>
         public long StaleMarks;
         /// <summary>BigQuery projects whose DDL could have touched any dataset (a script whose statements could not all be read, DDL
@@ -151,6 +157,12 @@ internal sealed partial class ObjectSearchService : IDisposable
     private readonly IndexLedger ledger;
     private readonly IndexNamesCapTracker namesCap;
     private readonly IndexBuildCoordinator coordinator;
+    private readonly ColdSearchManager coldSearches = new();
+
+    /// <summary>Live cold search coordinator (for tests and memory reporting).</summary>
+    internal ColdSearchManager ColdSearches => coldSearches;
+    /// <summary>Test/bench seam: bypasses the UTF-8 pre-filter so equivalence checks compare pre-filtered vs full scans.</summary>
+    internal bool BypassColdPreFilterForTests { get; set; }
 
     public ObjectSearchService(IObjectSearchHost host, ObjectIndexLimits? limits = null)
     {
@@ -229,6 +241,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// hot units once when saving is on, and raises <see cref="IndexInvalidated"/> for every connection that had an index.</summary>
     private void OnStoreCleared()
     {
+        coldSearches.CloseAll();
         ClearPendingDetailsOnStoreClear();
         var invalidated = new List<string>();
         var droppedAny = false;
@@ -387,11 +400,23 @@ internal sealed partial class ObjectSearchService : IDisposable
                             state.Index.Evict(read, IndexLedgerTier.Listing);
                         }
                     }
-                    if (!projectMarked && !state.Stale.ContainsKey((read.Database, dataset)))
+                    if (!projectMarked)
                     {
-                        state.Stale[(read.Database, dataset)] = ++state.StaleMarks;
-                        state.Relist.Remove((read.Database, dataset));
-                        state.Due.Remove(read.Key);
+                        var pair = (read.Database, dataset);
+                        if (!state.Stale.ContainsKey(pair))
+                        {
+                            state.Stale[pair] = ++state.StaleMarks;
+                            state.RemoteStaleSeq[pair] = notice.Mark;
+                            state.Relist.Remove(pair);
+                            state.Due.Remove(read.Key);
+                        }
+                        else if (state.RemoteStaleSeq.TryGetValue(pair, out var prevRemote) && notice.Mark > prevRemote)
+                        {
+                            state.Stale[pair] = ++state.StaleMarks;
+                            state.RemoteStaleSeq[pair] = notice.Mark;
+                            state.Relist.Remove(pair);
+                            state.Due.Remove(read.Key);
+                        }
                     }
                     (told ??= []).Add((connectionId, read.Database, dataset, notice.Mark));
                 }
@@ -399,6 +424,25 @@ internal sealed partial class ObjectSearchService : IDisposable
         }
         if (told is null || CopyMarked is not { } hook) return;
         foreach (var (connectionId, project, dataset, mark) in told) hook(connectionId, project, dataset, mark);
+    }
+
+    /// <summary>Removes a BigQuery dataset's stale mark and any tracked remote mark sequence (under <c>state.Gate</c>).</summary>
+    private static void RemoveStaleLocked(State state, (string Project, string Dataset) key)
+    {
+        state.Stale.Remove(key);
+        state.RemoteStaleSeq.Remove(key);
+    }
+
+    /// <summary>Whether a BigQuery dataset received a stale mark not covered by a read that began at (<paramref name="seen"/>,
+    /// <paramref name="storeSeen"/>) (under <c>state.Gate</c>). An asynchronous <see cref="OnUnitMarked"/> notice from a store
+    /// mark strictly older than <paramref name="storeSeen"/> is already covered by this read.</summary>
+    private static bool MarkedAfterReadLocked(State state, string project, string dataset, long seen, long storeSeen)
+    {
+        var key = (project, dataset);
+        if (!state.Stale.TryGetValue(key, out var mark) || mark == seen) return false;
+        if (storeSeen != long.MaxValue && state.RemoteStaleSeq.TryGetValue(key, out var remoteMark) && remoteMark < storeSeen)
+            return false;
+        return true;
     }
 
     private void EnsureReofferTimer()
@@ -729,13 +773,16 @@ internal sealed partial class ObjectSearchService : IDisposable
     }
 
     /// <summary>explorer.search; <paramref name="bigQuery"/> for a BigQuery handle, whose search narrows by Project and Dataset (never
-    /// Database) and whose connection SqlService has already checked.</summary>
+    /// Database) and whose connection SqlService has already checked. Only a <c>tab:</c> surface starts a live on-disk cold scan.</summary>
     public ObjectSearchResult Search(ObjectSearchArgs args, CancellationToken token, bool bigQuery = false)
     {
         var query = Validate(args);
         if (bigQuery ? args.Database is not null : args.Project is not null || args.Dataset is not null) throw Invalid(bigQuery ? "database." : "project.");
         token.ThrowIfCancellationRequested();
         if (!bigQuery) host.Profile(args.ConnectionId);
+        var isTabSurface = args.Surface is not null && args.Surface.StartsWith("tab:", StringComparison.Ordinal);
+        // A new search on the same tab releases any earlier live cold scan on that tab immediately.
+        if (isTabSurface) coldSearches.CloseSurface(args.ConnectionId, args.Surface!);
         if (!states.TryGetValue(args.ConnectionId, out var state)) return new([], 0, false, 0, new("none", 0, 0, 0, 0, 0, [], true, Provider: bigQuery ? Providers.BigQuery : null, Projects: bigQuery ? 0 : null));
         // A unit the search reads that was checked longer ago than its threshold is due: the status names a new mark, and the
         // renderer asks one check for it, while this search answers from what is held.
@@ -745,11 +792,38 @@ internal sealed partial class ObjectSearchService : IDisposable
         if (matcher is null) return new([], 0, false, 0, status, problem);
         try
         {
-            var result = IndexSearch.Run(state.Index, query, matcher, Limits, status, token, ledger);
+            var report = new HotSearchReport();
+            var result = IndexSearch.Run(state.Index, query, matcher, Limits, status, token, ledger, report: report, stampPatchKeys: isTabSurface);
+            ObjectSearchColdState? cold = null;
+            if (isTabSurface && state.Index.Sink is { } sink && Store.Saves)
+            {
+                cold = coldSearches.Start(args.ConnectionId, args.Surface!, args.RequestId, query, matcher, report, Store, sink.Scope, Limits, BypassColdPreFilterForTests);
+            }
+            if (cold is not null)
+                result = result with { Cold = cold, OnDisk = null };
             Finish(build: false, result.ElapsedMs);
             return result;
         }
         catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { return new([], 0, true, 0, status, "The regular expression took too long on one definition."); }
+    }
+
+    /// <summary>explorer.search.more: fetches the next bounded batch of on-disk hits and patches for a live Search Objects cold scan.</summary>
+    public async Task<ObjectSearchMoreResult> SearchMoreAsync(ObjectSearchMoreArgs args, CancellationToken token, bool bigQuery = false)
+    {
+        if (!Guid.TryParse(args.ConnectionId, out _)) throw Invalid("connectionId.");
+        if (!Guid.TryParse(args.SearchId, out _)) throw Invalid("searchId.");
+        token.ThrowIfCancellationRequested();
+        if (!bigQuery) host.Profile(args.ConnectionId);
+        return await coldSearches.MoreAsync(args.ConnectionId, args.SearchId, token).ConfigureAwait(false);
+    }
+
+    /// <summary>explorer.search.close: cancels any in-flight slice and releases a live cold scan on the control lane.</summary>
+    public ObjectSearchCloseResult SearchClose(ObjectSearchCloseArgs args, bool bigQuery = false)
+    {
+        if (!Guid.TryParse(args.ConnectionId, out _)) throw Invalid("connectionId.");
+        if (!Guid.TryParse(args.SearchId, out _)) throw Invalid("searchId.");
+        // Always release the search even if the connection just disconnected.
+        return coldSearches.Close(args.ConnectionId, args.SearchId);
     }
 
     /// <summary>A connection's index, made if it has none (the checks hold reads in it).</summary>
@@ -966,6 +1040,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// <summary>Stops a disconnected connection's build and drops its index.</summary>
     public void Forget(string connectionId)
     {
+        coldSearches.CloseConnection(connectionId);
         running.Forget(connectionId);
         if (!states.TryRemove(connectionId, out var state)) return;
         CancellationTokenSource? singleUnitShutdown;
@@ -983,6 +1058,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     public void Dispose()
     {
         Volatile.Write(ref disposedService, 1);
+        coldSearches.Dispose();
         DisposePendingDetails();
         Timer? timer;
         lock (reofferTimerGate) { timer = reofferTimer; reofferTimer = null; }
@@ -1020,6 +1096,12 @@ internal sealed partial class ObjectSearchService : IDisposable
         if (args.Database is { } database && !ExplorerRefs.Ident(database)) throw Invalid("database.");
         if (args.Project is { } project && !Varia.Backend.BigQuery.BqNames.IsProject(project)) throw Invalid("project.");
         if (args.Dataset is { } dataset && (!Varia.Backend.BigQuery.BqNames.IsDataset(dataset) || args.Project is null)) throw Invalid("dataset.");
+        if (args.Surface is { } surface)
+        {
+            var validSurface = surface.Length is >= 1 and <= MaxSurface && !surface.Contains('\0')
+                && (surface is "quick" or "explorer" || (surface.StartsWith("tab:", StringComparison.Ordinal) && surface.Length > 4));
+            if (!validSurface) throw Invalid("surface.");
+        }
         HashSet<string>? kinds = null;
         if (args.Kinds is { } list)
         {

@@ -183,6 +183,9 @@ internal static class IndexDbChecks
             check(plans.Count == 3 && plans[0].Contains("USING COVERING INDEX units_scope", StringComparison.Ordinal)
                 && plans.Skip(1).All(plan => plan.StartsWith("SEARCH u USING INDEX units_scope (scope_hmac=? AND (names_bytes,generation)>(?,?))", StringComparison.Ordinal) && !plan.Contains("TEMP B-TREE", StringComparison.Ordinal)),
                 "each partial-index query's plan searches units_scope (the size query reads only it, the batches need no sort): " + string.Join(" | ", plans));
+            var scopeChildPlan = await db.ReadAsync(IndexDbPool.Interactive, slice => Plan(slice.Command("EXPLAIN QUERY PLAN " + IndexDbSql.SelectScopeChildNames)));
+            check(scopeChildPlan.Contains("USING INDEX unit_child_names_scope", StringComparison.Ordinal) && !scopeChildPlan.Contains("TEMP B-TREE", StringComparison.Ordinal),
+                "SelectScopeChildNames walks unit_child_names_scope in index order without a temp B-tree: " + scopeChildPlan);
             // The check would catch a query that passes the condition as a parameter: SQLite then can't use the partial index.
             var parameterized = await db.ReadAsync(IndexDbPool.Interactive, slice =>
             {

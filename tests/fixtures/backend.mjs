@@ -3188,6 +3188,8 @@ GO
       return respond(id, { status: indexStatus(params.definitions !== false), elapsedMs: 2 })
     }
     case 'explorer.search': return respond(id, searchFixture(params))
+    case 'explorer.search.more': return respond(id, { hits: [], patches: [], totalAdded: 0, partial: false, done: true, elapsedMs: 0, unitsDone: 0, unitsTotal: 0 })
+    case 'explorer.search.close': return respond(id, { closed: false })
     case 'ssis.describe': return ssisDescribe(id, params)
     case 'ssis.execution': return ssisExecution(id, params)
     case 'ssis.packageRuns': return ssisPackageRunsOf(id, params)

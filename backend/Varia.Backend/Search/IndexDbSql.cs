@@ -241,6 +241,13 @@ internal static partial class IndexDbSql
     public const string SelectParts = "SELECT block_no, CASE WHEN octet_length(block) <= @most THEN block END, octet_length(block) FROM parts WHERE unit = @unit AND generation = @generation AND section = @section AND block_no >= @from ORDER BY block_no LIMIT @count";
     /// <summary>Children range 1's blocks from a block number on.</summary>
     public const string SelectChildNames = "SELECT block_no, CASE WHEN octet_length(block) <= @most THEN block END, octet_length(block) FROM unit_child_names WHERE unit = @unit AND generation = @generation AND block_no >= @from ORDER BY block_no LIMIT @count";
+    /// <summary>Children range 1's blocks across a whole scope in <c>unit_child_names_scope</c> order, keyset-paged by (unit, generation, block_no).</summary>
+    public const string SelectScopeChildNames = """
+        SELECT CASE WHEN octet_length(unit) <= @mostId THEN unit END, generation, block_no, CASE WHEN octet_length(block) <= @most THEN block END, octet_length(block), octet_length(unit)
+        FROM unit_child_names INDEXED BY unit_child_names_scope
+        WHERE scope_hmac = @scope AND (unit, generation, block_no) > (@unit, @generation, @blockNo)
+        ORDER BY unit, generation, block_no LIMIT @count
+        """;
 
     // ---- Writing a generation ----
     public const string InsertNamesBlock = "INSERT INTO unit_names (unit, generation, block) VALUES (@unit, @generation, @block)";

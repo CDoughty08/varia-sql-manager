@@ -287,7 +287,9 @@ noted where it matters.
 | `explorer.children` | invoke; `explorerCancel` | unary | explorer | 45 s, budget 40 s |
 | `explorer.index` | invoke; `explorerCancel` | unary with droppable `explorer.index.progress` EVENTs (relayed to the requesting window, ≤ 4/s) | explorer | none; 120 s budget per database, 30 s per BigQuery metadata call ([Search Objects](object-search.md)) |
 | `explorer.indexStatus` | invoke | unary | explorer | 5 s; reads the index's counters only (what a stopped build kept) |
-| `explorer.search` | invoke; `explorerCancel` | unary | explorer | 15 s; stops at 5 s and answers `partial` |
+| `explorer.search` | invoke; `explorerCancel` | unary | explorer | 15 s; stops at 5 s and answers `partial`. Optional `surface` (`tab:<id>`, `quick`, or `explorer`, ≤ 48 chars): only `tab:` opens a live cold scan (`cold`) when relevant tiers are on disk; `quick` and `explorer` never scan disk and return `onDisk` (`definitions`, `columns`, or `objects`) when relevant parts are on disk |
+| `explorer.search.more` | invoke (excluded from `cancellableRequests`) | unary | explorer (`BothMethods`) | 15 s; streams the next bounded batch of cold hits, in-place hot-row `patches`, and progress for a live `searchId` (answers an empty non-done batch if waiting on a scan slot reaches the call budget; idle timer runs only between calls) |
+| `explorer.search.close` | invoke (excluded from `cancellableRequests`) | unary | control (`BothMethods`) | 10 s; cancels a live cold search's token immediately and releases it (`{ closed }`); called by Search Objects tabs on close (including popouts), Stop, new search, server switch, `invalidated`, and disconnect |
 | `explorer.peek` | invoke; `explorerCancel` | unary | explorer (Peek's slot per connection) | 30 s, budget 15 s from when it has the slot |
 | `explorer.peekDependencies` | as `explorer.peek` | unary | as `explorer.peek` | as `explorer.peek` |
 | `explorer.dependencies` | as `explorer.peek` | unary: one level, one direction, ≤ `dependencyLimits.perLevel` objects | as `explorer.peek` | as `explorer.peek` |

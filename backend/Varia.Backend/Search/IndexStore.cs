@@ -4769,7 +4769,7 @@ internal sealed partial class IndexStore : IDisposable
 
     /// <summary>A generation's blocks as the codec asks for them, a few at a time through reader slices, each opened (its tag or
     /// hash checked) as it is handed over.</summary>
-    private sealed class BlockSource(IndexDb db, SavedUnit unit, IndexStoreKeys.Generation seal, CancellationToken token, byte[]? inline = null, IndexDbPool readerPool = IndexDbPool.Interactive, Action<int>? opening = null) : IIndexBlockSource
+    private sealed class BlockSource(IndexDb db, SavedUnit unit, IndexStoreKeys.Generation seal, CancellationToken token, byte[]? inline = null, IndexDbPool readerPool = IndexDbPool.Interactive, Action<int>? blockOpening = null) : IIndexBlockSource
     {
         private const int Run = 4;
         private readonly Dictionary<(IndexSection, int), byte[]> cache = [];
@@ -4790,7 +4790,7 @@ internal sealed partial class IndexStore : IDisposable
                     return null;
                 }
             }
-            opening?.Invoke(sealedBlock.Length);
+            blockOpening?.Invoke(sealedBlock.Length);
             if (seal.OpenBlock(section, number, sealedBlock) is not { } plain)
             {
                 Damaged = true;
@@ -4937,7 +4937,7 @@ internal sealed partial class IndexStore : IDisposable
     {
         if (unit.Kind == IndexUnitKind.Resource || Current() is not var (at, db) || at.Epoch != unit.Epoch) return new(null, IndexFileProblem.Io);
         if (CurrentGeneration(db, unit.Identity, readerPool) != unit.Generation) return new(null, IndexFileProblem.Io);
-        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unit.Identity, unit.Generation, unit.Salt), token, readerPool: readerPool, opening: BlockOpening);
+        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unit.Identity, unit.Generation, unit.Salt), token, readerPool: readerPool, blockOpening: BlockOpening);
         try
         {
             token.ThrowIfCancellationRequested();
@@ -4969,7 +4969,7 @@ internal sealed partial class IndexStore : IDisposable
         if (Current() is not var (at, db)) return new(null, IndexFileProblem.Io);
         var (scopeId, unitId) = Ids(at, key);
         if (Row(at, db, scopeId, unitId) is not { Kind: IndexUnitKind.Resource } unit) return new(null, IndexFileProblem.Io);
-        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unitId, unit.Generation, unit.Salt), token, opening: BlockOpening);
+        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unitId, unit.Generation, unit.Salt), token, blockOpening: BlockOpening);
         try
         {
             var loaded = IndexUnitCodec.Decode(unit.Summary, source, new IndexFileUnit.PlainAccount(mostBytes), true, new IndexFileUnit.Segments<object?>(), token);
@@ -5198,6 +5198,43 @@ internal sealed partial class IndexStore : IDisposable
         try { lifetime.Cancel(); } catch (ObjectDisposedException) { }
         if (at is { Mode: IndexStoreMode.Disabled } && RealFolder(at.Folder)) SweepOff(at.Folder);
         if (thread is not null && thread != Thread.CurrentThread) thread.Join(TimeSpan.FromMilliseconds(500));
+    }
+
+    /// <summary>Snapshot of the active store for a cold scan slice (null when saving is off or no DB is open).</summary>
+    internal sealed record ColdScanSnapshot(long Epoch, IndexDb Db, IndexStoreKeys Keys, byte[] ScopeId);
+
+    /// <summary>Captures the active store and derived scope id for a cold scan; returns null when the store is not open.</summary>
+    internal ColdScanSnapshot? OpenColdScan(IndexStoreScope scope)
+    {
+        if (Current() is not var (at, db) || at.Keys is not { } keys) return null;
+        var scopeId = IndexStoreNames.ScopeId(keys.Names, scope);
+        return new(at.Epoch, db, keys, scopeId);
+    }
+
+    /// <summary>Computes the 32-byte unit HMAC id for a cold scan unit under <paramref name="keys"/> and <paramref name="scopeId"/>.</summary>
+    internal static byte[] ColdUnitId(IndexStoreKeys keys, byte[] scopeId, IndexUnitKind kind, string database, string? dataset) =>
+        IndexStoreNames.UnitId(keys.Names, scopeId, kind, database, dataset);
+
+    /// <summary>Opens a unit's sealed header from its row bytes during a cold scan, returning the summary (null on corruption).</summary>
+    internal static IndexUnitSummary? OpenColdSummary(IndexStoreKeys.Generation seal, ReadOnlySpan<byte> sealedHeader) =>
+        seal.OpenHeader(sealedHeader) is { } payload && ReadHeaderPayload(payload) is var (summary, _) ? summary : null;
+
+    /// <summary>Records that a cold scan met a block failing authentication or size bounds: turns that generation into a hint row.</summary>
+    internal void ReportColdDamage(long epoch, byte[] scopeId, byte[] unitId, long generation)
+    {
+        lock (gate)
+        {
+            if (open is { Saves: true } at && at.Epoch == epoch)
+                Queue(at, NameOf(unitId), new DamageWork(at.Epoch, NameOf(unitId), unitId, scopeId, generation));
+        }
+    }
+
+    /// <summary>Records unit use when a cold scan finds hits in a unit.</summary>
+    internal void RecordColdUse(long epoch, byte[] unitId)
+    {
+        Open? active;
+        lock (gate) active = open is { Saves: true } at && at.Epoch == epoch ? at : null;
+        if (active is not null) Used(active, NameOf(unitId), unitId);
     }
 
     /// <summary>Saving off: every store file, its sidecars and the damaged copy go, under the lock (not taken: nothing is deleted).</summary>

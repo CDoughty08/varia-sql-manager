@@ -3341,7 +3341,7 @@ internal static class IndexStoreChecks
                 world.Connection.Dispose();
             }
             Exec(folder, "INSERT INTO unit_use (unit, used_at) VALUES (@unit, 1)", ("@unit", Enumerable.Repeat((byte)7, IndexStore.IdBytes).ToArray()));
-            var reopened = new IndexStore { Clock = () => t0.AddDays(31), MaxSlots = 4 };
+            using var reopened = new IndexStore { Clock = () => t0.AddDays(31), MaxSlots = 4 };
             var pendingAtFirstDelete = -1L;
             reopened.Deleting = () => Interlocked.CompareExchange(ref pendingAtFirstDelete, reopened.Admission.PendingDelete, -1L);
             reopened.Configure(Args(folder));
@@ -3350,7 +3350,6 @@ internal static class IndexStoreChecks
                 && folder.Scalar("SELECT COUNT(*) FROM units") == 0 && folder.Scalar("SELECT COUNT(*) FROM unit_use") == 0 && folder.Blocks == 0
                 && reopened.SlotCount <= reopened.MaxSlots && reopened.Admission == (0, 0),
                 $"the open's 30-day removal counts its blocks pending once ({pendingAtFirstDelete} of {storedTotal}), removes the rows with their use rows and orphan use rows, and leaves its slots trimmable ({reopened.SlotCount})");
-            reopened.Dispose();
         }
 
         // A 30-day removal the disk refuses never costs the open its orphan pass, which has already run.

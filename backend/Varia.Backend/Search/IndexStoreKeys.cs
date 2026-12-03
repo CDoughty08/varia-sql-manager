@@ -84,6 +84,56 @@ internal sealed class IndexStoreKeys
         /// <summary>The payload, or null when the block fails authentication (or its clear hash): a damaged or moved block.</summary>
         public byte[]? OpenBlock(IndexSection section, long number, ReadOnlySpan<byte> sealedBlock) => Open(blockKey, (uint)section, number, sealedBlock);
 
+        /// <summary>Reusable opener for a cold scan over one generation's blocks: authenticates and decrypts in place into the
+        /// caller's scratch buffer without allocating per block.</summary>
+        public BlockOpener CreateBlockOpener() => new(this, blockKey, storeId.Length + unitId.Length + 8 + 4 + 8 + 4);
+
+        internal sealed class BlockOpener : IDisposable
+        {
+            private readonly Generation owner;
+            private readonly int adLength;
+            private readonly AesGcm? gcm;
+
+            public BlockOpener(Generation owner, byte[]? blockKey, int adLength)
+            {
+                this.owner = owner;
+                this.adLength = adLength;
+                gcm = blockKey is not null ? new AesGcm(blockKey, TagBytes) : null;
+            }
+
+            /// <summary>Authenticates and decrypts <paramref name="buffer"/>[0..<paramref name="sealedLength"/>] in place.
+            /// Returns true with <paramref name="plainLength"/> when valid; false on authentication or hash failure.</summary>
+            public bool TryOpenInPlace(IndexSection section, long number, Span<byte> buffer, int sealedLength, out int plainLength)
+            {
+                plainLength = 0;
+                var overhead = owner.Overhead;
+                if (sealedLength < overhead || sealedLength > buffer.Length) return false;
+                var length = sealedLength - overhead;
+                Span<byte> ad = adLength <= 128 ? stackalloc byte[adLength] : new byte[adLength];
+                owner.WriteAssociated((uint)section, number, length, ad);
+                if (gcm is null)
+                {
+                    Span<byte> hash = stackalloc byte[HashBytes];
+                    Hash(ad, buffer[..length], hash);
+                    if (!CryptographicOperations.FixedTimeEquals(hash, buffer.Slice(length, HashBytes))) return false;
+                    plainLength = length;
+                    return true;
+                }
+                Span<byte> nonce = stackalloc byte[NonceBytes];
+                Nonce((uint)section, number, nonce);
+                try
+                {
+                    var cipher = buffer[..length];
+                    gcm.Decrypt(nonce, cipher, buffer.Slice(length, TagBytes), cipher, ad);
+                    plainLength = length;
+                    return true;
+                }
+                catch (AuthenticationTagMismatchException) { return false; }
+            }
+
+            public void Dispose() => gcm?.Dispose();
+        }
+
         private byte[] Seal(byte[]? key, uint section, long number, ReadOnlySpan<byte> payload)
         {
             var result = new byte[payload.Length + keys.Overhead];
@@ -137,14 +187,19 @@ internal sealed class IndexStoreKeys
         private byte[] Associated(uint section, long number, int length)
         {
             var ad = new byte[storeId.Length + unitId.Length + 8 + 4 + 8 + 4];
-            var at = 0;
-            storeId.CopyTo(ad, at); at += storeId.Length;
-            unitId.CopyTo(ad, at); at += unitId.Length;
-            BinaryPrimitives.WriteInt64BigEndian(ad.AsSpan(at), generation); at += 8;
-            BinaryPrimitives.WriteUInt32BigEndian(ad.AsSpan(at), section); at += 4;
-            BinaryPrimitives.WriteInt64BigEndian(ad.AsSpan(at), number); at += 8;
-            BinaryPrimitives.WriteInt32BigEndian(ad.AsSpan(at), length);
+            WriteAssociated(section, number, length, ad);
             return ad;
+        }
+
+        private void WriteAssociated(uint section, long number, int length, Span<byte> ad)
+        {
+            var at = 0;
+            storeId.CopyTo(ad[at..]); at += storeId.Length;
+            unitId.CopyTo(ad[at..]); at += unitId.Length;
+            BinaryPrimitives.WriteInt64BigEndian(ad[at..], generation); at += 8;
+            BinaryPrimitives.WriteUInt32BigEndian(ad[at..], section); at += 4;
+            BinaryPrimitives.WriteInt64BigEndian(ad[at..], number); at += 8;
+            BinaryPrimitives.WriteInt32BigEndian(ad[at..], length);
         }
 
         private static void Hash(ReadOnlySpan<byte> ad, ReadOnlySpan<byte> payload, Span<byte> into)
