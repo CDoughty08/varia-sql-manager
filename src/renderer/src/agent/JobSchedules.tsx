@@ -182,7 +182,7 @@ function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly
   const aside = record && !sharedEdited && (otherCount > 0 || readOnly) ? <section aria-label="Also used by">
     <h4>Also used by <span className="field-note">{otherCount} {otherCount === 1 ? 'job' : 'jobs'}</span></h4>
     {others?.length ? <ul className="agent-schedule-jobs">{others.map(job => <li key={job.id}><Icon name="agent-job" />{job.name}{job.enabled ? '' : <span className="field-note"> · job disabled</span>}</li>)}</ul>
-      : otherCount > 0 && <p className="field-note">{jobsFailed || state.shared?.model?.links ? jobScheduleText.jobsReadFailed : jobScheduleText.onlyYourJobs}</p>}
+      : otherCount > 0 && <p className="field-note">{jobsFailed || state.shared?.model?.links ? jobScheduleText.jobsReadFailed : jobsReading ? jobScheduleText.jobsReading : jobScheduleText.onlyYourJobs}</p>}
     {readOnly ? <p className="field-note"><Icon name="lock" />{readOnly}</p> : otherCount > 0 && <p className="field-note">{jobScheduleText.shared(otherCount)}</p>}
     <button type="button" disabled={!editable || !detachable} onClick={() => service.copySchedule(state.id, entry.key)}><Icon name="copy" />{jobScheduleText.copy}</button>
   </section> : undefined

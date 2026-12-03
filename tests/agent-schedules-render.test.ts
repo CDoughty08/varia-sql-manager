@@ -388,14 +388,17 @@ describe('The Schedules grid', () => {
     }
     cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
     fixture.jobDocuments.selectSchedule(id, 's:1')
-    fixture.jobDocuments.updateSchedule(id, 's:1', { ...fixture.jobDocuments.get(id)!.draft!.schedules[0].fields, activeStartTime: 40000 })
     await draw()
-    // Before any shared read starts, nothing claims one is under way.
+    // Before any shared read starts, nothing claims one is under way; while it runs, the card says so rather than listing only yours.
     expect(host.textContent).not.toContain('Reading which jobs use it')
     fixture.jobDocuments.ensureShared(id)
     await settle()
     await draw()
-    expect(host.textContent).toContain('Reading which jobs use it')
+    expect(host.querySelector('[aria-label="Also used by"]')?.textContent).toContain('Reading which jobs use it')
+    expect(host.textContent).not.toContain('Only your own jobs are listed')
+    fixture.jobDocuments.updateSchedule(id, 's:1', { ...fixture.jobDocuments.get(id)!.draft!.schedules[0].fields, activeStartTime: 40000 })
+    await draw()
+    expect(host.querySelector('[role="group"][aria-label="Shared schedule"]')?.textContent).toContain('Reading which jobs use it')
     answerShared!()
     await settle()
     await draw()
