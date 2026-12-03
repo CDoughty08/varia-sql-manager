@@ -21,8 +21,11 @@ interface Props {
   readonly className?: string
 }
 
-/** Digits typed into the focused part, kept while the value is still the one they made (`base`); '' draws the part cleared. */
-interface Typing { readonly part: TimePart; readonly digits: string; readonly base: number }
+/**
+ * Digits typed into the focused part, kept while the value is still the one they made (`base`); '' draws the part cleared.
+ * `before` is the value before the first of them, which erasing them all puts back.
+ */
+interface Typing { readonly part: TimePart; readonly digits: string; readonly base: number; readonly before: number }
 
 /**
  * A time of day as typed parts, Windows style: each part is a spin button that takes digits (3 then 0 is 30, then the caret moves
@@ -61,11 +64,13 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
     const part = parts[index]!
     if (event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) { event.preventDefault(); toggle(index); return }
     if (event.ctrlKey || event.metaKey || event.altKey) return
-    const digits = current?.part === part ? current.digits : undefined
+    const digits = current?.part === part ? current.digits : undefined, before = current?.part === part ? current.before : value
     if (/^\d$/.test(event.key)) {
       event.preventDefault()
+      // AM/PM takes A, P and the arrows, not digits.
+      if (part === 'meridiem') return
       const typed = typeDigit(value, part, digits ?? '', event.key, clock)
-      change(typed.value, typed.advance ? undefined : { part, digits: typed.digits, base: typed.value })
+      change(typed.value, typed.advance ? undefined : { part, digits: typed.digits, base: typed.value, before })
       if (typed.advance && index < parts.length - 1) focusPart(index + 1)
       return
     }
@@ -79,11 +84,15 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
       case 'ArrowRight': case ':': case '.': case ' ': event.preventDefault(); setTyping(undefined); focusPart(index + 1); return
       case 'Backspace': case 'Delete': {
         event.preventDefault()
-        const erased = eraseDigit(value, part, digits, clock)
-        change(erased.value, erased.digits === undefined ? undefined : { part, digits: erased.digits, base: erased.value })
+        const erased = eraseDigit(value, part, digits, before, clock)
+        change(erased.value, erased.digits === undefined ? undefined : { part, digits: erased.digits, base: erased.value, before: erased.digits ? before : erased.value })
         return
       }
-      case 'Escape': if (current) { event.preventDefault(); event.stopPropagation(); setTyping(undefined) } return
+      // Escape closes the picker first (putting its time back), then drops digits being typed; only then is it the dialog's.
+      case 'Escape':
+        if (picker) { event.preventDefault(); event.stopPropagation(); close(false, false) }
+        else if (current) { event.preventDefault(); event.stopPropagation(); setTyping(undefined) }
+        return
     }
     // Any other character would edit the text: the parts take only the keys above.
     if (event.key.length === 1) event.preventDefault()
@@ -156,6 +165,8 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
   // the field and the picker, or the window losing the focus, closes it keeping the time.
   const [place, setPlace] = useState<{ readonly top: number; readonly left: number }>()
   const open = !!picker
+  const refocus = useRef(() => {})
+  refocus.current = () => focusPart(Math.min(picker?.column ?? active, parts.length - 1))
   useLayoutEffect(() => {
     if (!open) { setPlace(undefined); return }
     const field = root.current, card = popover.current
@@ -169,8 +180,16 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
       setPlace(now => now && now.top === top && now.left === left ? now : { top, left })
     }
     placeCard()
-    const press = (event: PointerEvent) => { const path = event.composedPath(); if (!path.includes(field) && !path.includes(card)) setPicker(undefined) }
-    const blur = () => setPicker(undefined)
+    // Closing takes the focused column away: the focus goes back to the field's part unless the press gave it to something else
+    // (checked once the press is over), so a dialog behind keeps its keys. Leaving the window puts it there for the return.
+    const back = () => { const active = doc.activeElement; if (!active || active === doc.body) refocus.current() }
+    const press = (event: PointerEvent) => {
+      const path = event.composedPath()
+      if (path.includes(field) || path.includes(card)) return
+      setPicker(undefined)
+      doc.addEventListener('pointerup', back, { once: true, capture: true })
+    }
+    const blur = () => { setPicker(undefined); refocus.current() }
     doc.addEventListener('pointerdown', press, true)
     doc.addEventListener('scroll', placeCard, true)
     view.addEventListener('resize', placeCard)

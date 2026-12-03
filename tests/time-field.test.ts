@@ -12,6 +12,8 @@ import TimeField from '../src/renderer/src/kit/TimeField'
 import {
   edgePart, eraseDigit, parseTimeText, partText, pickerColumns, pickerStep, stepPart, timeParts, timeWords, typeDigit, typeMeridiem, withPart, type TimeClock, type TimePart
 } from '../src/renderer/src/kit/time-field'
+import { compare, selectorParts, specificity } from './fixtures/css-cascade'
+import { stylesheetRules } from './fixtures/css-rules'
 import { formatDate, freq, noEndDate, parseDate, subday, type AgentScheduleFields } from '../src/shared/agent/schedule'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -63,16 +65,17 @@ describe('time-field typing', () => {
     expect(stepPart(at(11), 'hours', 1, '12')).toBe(at(12))
     expect(stepPart(at(0), 'hours', -1, '12')).toBe(at(23))
     expect(stepPart(at(9, 15), 'meridiem', 1, '12')).toBe(at(21, 15))
-    expect(edgePart(at(15, 20), 'hours', false, '12')).toBe(at(12, 20))
-    expect(edgePart(at(3, 20), 'hours', true, '12')).toBe(at(11, 20))
+    // Home and End go to the hour's range, 1 and 12, as its spin button says; AM/PM stays.
+    expect(edgePart(at(15, 20), 'hours', false, '12')).toBe(at(13, 20))
+    expect(edgePart(at(3, 20), 'hours', true, '12')).toBe(at(0, 20))
     expect(edgePart(at(3, 20), 'minutes', true, '12')).toBe(at(3, 59))
   })
 
-  it('clears a part with Backspace and drops the last digit typed', () => {
-    expect(eraseDigit(at(2, 30), 'minutes', undefined, '12')).toEqual({ value: at(2, 30), digits: '' })
-    expect(eraseDigit(at(2, 35), 'minutes', '35', '12')).toEqual({ value: at(2, 3), digits: '3' })
-    expect(eraseDigit(at(2, 3), 'minutes', '3', '12')).toEqual({ value: at(2, 3), digits: '' })
-    expect(eraseDigit(at(14), 'meridiem', undefined, '12')).toEqual({ value: at(14), digits: undefined })
+  it('clears a part with Backspace, and erasing the digits typed puts back the value from before them', () => {
+    expect(eraseDigit(at(2, 30), 'minutes', undefined, at(2, 30), '12')).toEqual({ value: at(2, 30), digits: '' })
+    expect(eraseDigit(at(2, 35), 'minutes', '35', at(2, 45), '12')).toEqual({ value: at(2, 3), digits: '3' })
+    expect(eraseDigit(at(2, 3), 'minutes', '3', at(2, 45), '12')).toEqual({ value: at(2, 45), digits: '' })
+    expect(eraseDigit(at(14), 'meridiem', undefined, at(14), '12')).toEqual({ value: at(14), digits: undefined })
   })
 
   it('takes A and P for AM and PM on a 12-hour clock only', () => {
@@ -209,6 +212,38 @@ describe('The schedule editor\'s time field', () => {
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Hours')
   })
 
+  it('puts back the value from before a digit when Backspace erases it, and ignores digits on AM/PM', async () => {
+    const seen: number[] = []
+    const host = await mount(createElement(Editor, { seen }))
+    const minutes = part(host, 'At', 'Minutes')
+    await act(async () => { minutes.focus() })
+    await key(minutes, '3')
+    expect(seen.at(-1)).toBe(300)
+    await key(minutes, 'Backspace')
+    expect(minutes.value).toBe('--')
+    expect(seen.at(-1)).toBe(0)
+    await act(async () => { minutes.blur() })
+    expect(minutes.value).toBe('00')
+    const meridiem = part(host, 'At', 'AM or PM')
+    await act(async () => { meridiem.focus() })
+    await key(meridiem, '5')
+    expect(meridiem.value).toBe('AM')
+    expect(meridiem.hasAttribute('data-typing')).toBe(false)
+  })
+
+  it('draws the focused part as a selected cell: its focus rules outrank the part’s own', () => {
+    const rules = stylesheetRules()
+    const rank = (wanted: (selector: string) => boolean, at = '') => {
+      const index = rules.findIndex(rule => rule.at.join(' ') === at && selectorParts(rule.selector).some(wanted) && rule.declarations.some(declaration => declaration.property === 'background'))
+      const selector = selectorParts(rules[index]!.selector).find(wanted)!
+      return { index, specificity: specificity(selector) }
+    }
+    const base = rank(selector => selector.includes('time-field-part') && !selector.includes(':focus') && !selector.includes('meridiem') && !selector.includes('typing'))
+    const focus = rank(selector => selector.includes('time-field-part') && selector.endsWith(':focus'))
+    const forced = rank(selector => selector.includes('time-field-part') && selector.endsWith(':focus'), '@media (forced-colors: active)')
+    for (const rule of [focus, forced]) expect(compare(rule.specificity, base.specificity) > 0 || (compare(rule.specificity, base.specificity) === 0 && rule.index > base.index)).toBe(true)
+  })
+
   it('keeps only one part in the tab order and blocks other characters', async () => {
     const host = await mount(createElement(Editor, { seen: [] }))
     const parts = [...host.querySelectorAll<HTMLInputElement>('[role="group"][aria-label="At"] [role="spinbutton"]')]
@@ -300,6 +335,27 @@ describe('The time picker', () => {
     backdrop.append(dialog)
     await act(async () => { dialog.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
     expect(picker()!.parentElement).toBe(backdrop)
+  })
+
+  it('closes on Escape from a part of the field, putting its time back, without the dialog behind taking it', async () => {
+    const reached: string[] = []
+    const host = await mount(createElement('form', { onKeyDown: (event: { key: string }) => reached.push(event.key) }, createElement(Field, { seen: [] })))
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await key(document.activeElement!, 'ArrowDown')
+    const hours = part(host, 'When', 'Hours')
+    await act(async () => { hours.focus() })
+    await key(hours, 'Escape')
+    expect(picker()).toBeNull()
+    expect(shown(host, 'When')).toBe('09 15 00 AM')
+    expect(reached).toEqual([])
+  })
+
+  it('gives the focus back to the field when the window loses it with the picker open', async () => {
+    const host = await mount(createElement(Field, { seen: [] }))
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { window.dispatchEvent(new Event('blur')) })
+    expect(picker()).toBeNull()
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Hours')
   })
 
   it('keeps its keys from a dialog behind it, so Enter sets the time without pressing the dialog’s OK', async () => {

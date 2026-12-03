@@ -148,9 +148,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .time-field > input.time-field-part[type="text"][data-part] { width: 2.2ch; height: var(--varia-line-sm); min-width: 0; padding: 0; line-height: var(--varia-line-sm); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font: inherit; text-align: center; caret-color: transparent; cursor: default; }
 .time-field > input.time-field-part[type="text"][data-part="meridiem"] { width: 2.8ch; margin-inline-start: var(--varia-space-1); }
 .time-field-part::selection { background: transparent; }
-.time-field-part:focus-visible, .time-field-part:focus { outline: none; background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
-.time-field-part[data-typing] { box-shadow: inset 0 calc(-1 * var(--varia-space-0)) 0 var(--varia-focusBorder); }
-.time-field-part:disabled { background: transparent; }
+/* The focus rules carry the part's own selector, which they must outrank. */
+.time-field > input.time-field-part[type="text"][data-part]:focus { outline: none; background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
+.time-field > input.time-field-part[type="text"][data-part][data-typing] { box-shadow: inset 0 calc(-1 * var(--varia-space-0)) 0 var(--varia-focusBorder); }
 .time-field-separator { color: var(--varia-descriptionForeground); }
 .time-field-pick { align-self: stretch; display: inline-flex; align-items: center; justify-content: center; margin-inline-start: var(--varia-space-1); padding: 0 var(--varia-space-1); border: 0; border-inline-start: 1px solid var(--varia-input-border); border-radius: 0; border-start-end-radius: var(--varia-radius-sm); border-end-end-radius: var(--varia-radius-sm); color: var(--varia-icon-foreground); }
 .time-field-pick[aria-expanded="true"] { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
@@ -168,10 +168,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .time-picker-footer { display: flex; justify-content: flex-end; gap: var(--varia-space-1); padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-menu-separatorBackground); }
 .time-picker-footer > button:not(.primary) { border-color: var(--varia-button-border); }
 @media (forced-colors: active) {
-  .time-field-part:focus { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .time-field > input.time-field-part[type="text"][data-part]:focus { background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .time-picker-option[aria-selected="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .time-picker-list:focus-visible { outline: 1px solid CanvasText; outline-offset: -1px; }
-  .time-field-part[data-typing] { text-decoration: underline; }
+  .time-field > input.time-field-part[type="text"][data-part][data-typing] { text-decoration: underline; }
 }
 @media (forced-colors: active) {
   .ui-field:focus-visible, .ui-button:focus-visible { outline-color: Highlight; }

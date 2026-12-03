@@ -60,9 +60,8 @@ export function stepPart(value: number, part: TimePart, delta: number, clock: Ti
   return withPart(value, 'meridiem', h < 12 ? 1 : 0, clock)
 }
 
-/** Home and End: the part's first and last value. */
-export const edgePart = (value: number, part: TimePart, end: boolean, clock: TimeClock): number =>
-  part === 'hours' && clock === '12' ? withPart(value, part, end ? 11 : 12, clock) : withPart(value, part, partRange(part, clock)[end ? 1 : 0], clock)
+/** Home and End: the part's lowest and highest number, as its spin button's range says (a 12-hour hour is 1 to 12). */
+export const edgePart = (value: number, part: TimePart, end: boolean, clock: TimeClock): number => withPart(value, part, partRange(part, clock)[end ? 1 : 0], clock)
 
 /** What one digit typed into a part does: the new value, the digits still building the part, and whether to move on. */
 export interface TypedDigit { readonly value: number; readonly digits: string; readonly advance: boolean }
@@ -86,12 +85,16 @@ export function typeDigit(value: number, part: TimePart, digits: string, digit: 
   return { value: withPart(value, part, n, clock), digits: complete ? '' : next, advance: complete }
 }
 
-/** Backspace or Delete: drops the last digit typed into the part; with none typed, clears it to type again ('' draws as --). */
-export function eraseDigit(value: number, part: TimePart, digits: string | undefined, clock: TimeClock): { readonly value: number; readonly digits: string | undefined } {
+/**
+ * Backspace or Delete. With digits typed into the part, drops the last one, and the part goes back to the value it had before
+ * them (`before`) once none is left; with none typed, clears the part to type again ('' draws as --) and keeps its value.
+ */
+export function eraseDigit(value: number, part: TimePart, digits: string | undefined, before: number, clock: TimeClock): { readonly value: number; readonly digits: string | undefined } {
   if (part === 'meridiem') return { value, digits }
   if (!digits) return { value, digits: '' }
   const next = digits.slice(0, -1), n = Number(next)
-  if (next === '' || (part === 'hours' && clock === '12' && n === 0)) return { value, digits: next }
+  if (next === '') return { value: before, digits: '' }
+  if (part === 'hours' && clock === '12' && n === 0) return { value, digits: next }
   return { value: withPart(value, part, n, clock), digits: next }
 }
 
