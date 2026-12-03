@@ -208,8 +208,20 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   system's ANSI code page) up to one step's 100,000 characters, and returns only its text, never its path
   (`openAgentStepScript`, the page names only the step type); the text replaces the command, with CRLF line endings if the file has any (LF otherwise), as one edit Undo takes back, and a
   refused file (too long, holding NUL bytes, a folder) says why under the command; SSIS on one scroll, with
-  the package picked inline from SSISDB's folders, projects and packages (or SQL Server and file system sources), its
-  parameters, environment, 32-bit runtime and logging; Analysis Services Command and Query with the Server they run on. On success and On failure choose next step, quit with success, quit
+  the package in one Package field (a combobox, `SsisPackagePicker`) that holds its `\SSISDB\Folder\Project\Package` path,
+  its parameters, environment, 32-bit runtime and logging. The field searches every package in SSISDB, read once per tab in one
+  bounded `ssis.describe` read (the `packages` view: the first 5,000 by folder, project and name; past that a note says the list is
+  cut and a pasted path is taken as written); the list's Refresh button reads it again. Every word typed (split on spaces and
+  backslashes) must appear in the folder, project or package name, so a word that names a folder or project keeps all its
+  packages. Results list packages with their folder › project, ranked by how much of the query is in the package name (a prefix
+  counts most), then the shorter path; Tree shows only the matching branches, opened. The list draws at most 300 rows and says
+  how many more there are. Matches are marked, and a cut name shows its full path on hover. An empty field lists the packages
+  picked on the server this session (Recent), then every folder, closed but opened to the current package; Browse or Alt+↓
+  shows the folders while typing. A search's first package is ready for Enter; ↑/↓ move, and ←/→ fold the folder or project
+  the keys moved to (until then they move the caret). Click or Enter writes the package into the field; Enter on an unedited or empty
+  field, Esc or leaving the field keeps the current one. Enter on a full path uses the listed package it names (names compared
+  without case), or else takes the path as written, unless the keys moved to a row. A package that is not an entry point is tagged and can still be
+  picked, and the field says when the current package is not in SSISDB; Analysis Services Command and Query with the Server they run on. On success and On failure choose next step, quit with success, quit
   with failure or go to a named step (on the last step, Go to the next step makes Agent fail the job, "JobManager tried to run a
   non-existent step", even when the step succeeds, though msdb accepts it: so Add step gives a step added last Quit reporting success, the
   new step it follows goes to the next step if it still quits reporting success, a step read from the job keeps its action, and the list shows
