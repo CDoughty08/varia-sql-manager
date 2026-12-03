@@ -34,9 +34,10 @@ interface Typing { readonly part: TimePart; readonly digits: string; readonly ba
  */
 export default function TimeField({ value: given, onChange, label, id, seconds = true, clock = timeFieldClock, disabled, className }: Props) {
   const shape: TimeShape = { clock, seconds }
-  // A field without seconds holds whole minutes: seconds the stored time had would make every value it sends come back
-  // different (the parent keeping whole minutes), and lose the digits being typed and the time Cancel puts back.
-  const value = seconds ? given : given - given % 60
+  // A field without seconds shows and sends whole minutes; the time it was given, seconds and all, is what it sends back when an
+  // edit returns to that minute (Escape, Cancel, erasing the digits typed), so undoing an edit changes nothing.
+  const minute = (time: number) => seconds ? time : time - time % 60
+  const value = minute(given)
   const parts = timeParts(shape)
   const [active, setActive] = useState(0)
   const [typing, setTyping] = useState<Typing>()
@@ -55,12 +56,15 @@ export default function TimeField({ value: given, onChange, label, id, seconds =
     input?.focus({ preventScroll: true })
     input?.select()
   }
-  // The last value the field itself sent: a value that differs came from outside (a reload, a preset).
-  const sent = useRef(value)
+  // The last value the field itself sent: a value that differs came from outside (a reload, a preset), and is the exact time
+  // an edit back to its minute sends.
+  const sent = useRef(given)
+  const exact = useRef(given)
   const change = (next: number, keep?: Typing) => {
     setTyping(keep && { ...keep, base: next })
-    sent.current = next
-    if (next !== value) onChange(next)
+    const send = next === minute(exact.current) ? exact.current : next
+    sent.current = send
+    if (send !== given) onChange(send)
   }
 
   const keyDown = (event: KeyboardEvent<HTMLInputElement>, index: number) => {
@@ -129,16 +133,15 @@ export default function TimeField({ value: given, onChange, label, id, seconds =
     const layer = field?.closest<HTMLElement>('.modal-backdrop') ?? field?.ownerDocument.body
     if (!layer) return
     setTyping(undefined)
-    sent.current = value
-    setPicker({ saved: value, column: Math.min(index, columns.length - 1), layer })
+    setPicker({ saved: given, column: Math.min(index, columns.length - 1), layer })
   }
   // A time set from outside while the picker is open is the one Cancel puts back, so Escape never undoes it.
   useEffect(() => {
-    if (value !== sent.current) { sent.current = value; setPicker(state => state && state.saved !== value ? { ...state, saved: value } : state) }
-  }, [value])
+    if (given !== sent.current) { sent.current = exact.current = given; setPicker(state => state && state.saved !== given ? { ...state, saved: given } : state) }
+  }, [given])
   function close(keep: boolean, refocus: boolean) {
     if (!picker) return
-    if (!keep && value !== picker.saved) onChange(picker.saved)
+    if (!keep && given !== picker.saved) { sent.current = picker.saved; onChange(picker.saved) }
     setPicker(undefined)
     if (refocus) focusPart(Math.min(picker.column, parts.length - 1))
   }

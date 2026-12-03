@@ -434,7 +434,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   with E-mail, Pager and Net send toggles, an "Add an operator" pick and an inline New operator created in the same save) and
   **Options** (the delay between responses, the error text in e-mail, pager or net send, an additional message) and **Activity** timestamps. The header shows
   the history: when it last fired and how often. A WMI alert's When is read-only; its Then and Options can change. The **operator document** uses three inspector tabs: **General** (name, enabled,
-  e-mail, pager and net send addresses, Send test e-mail, and **Activity** timestamps), **Pager duty** (the days and each day kind's hours, as [time fields](#time-fields) without seconds, saved in whole minutes) and **Notifications** (the
+  e-mail, pager and net send addresses, Send test e-mail, and **Activity** timestamps), **Pager duty** (the days and each day kind's hours, as [time fields](#time-fields) without seconds: an edited time is saved in whole minutes, and undoing an edit keeps the stored time as it was) and **Notifications** (the
   alerts that notify it, each a method toggle, and the jobs that notify it, read-only). Save sends only what changed as one batch
   in one transaction (`AgentSql.ObjectBatch`): an existing object's opens with its identity guard (name and id; 50010 `NOT_FOUND`
   when the object was replaced), every call checks its return code, and a refusal names the call that failed with the document's
@@ -600,7 +600,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   clock (msdb's values and Varia's sentences stay 24-hour). Each part is a spin button with one tab stop for the field. Digits
   build a part (3 then 0 is 30) and the caret moves on once a part is complete or no further digit fits (a 7 in the minutes, a 2
   in the hours); Up/Down step (minutes and seconds wrap without carrying, hours run through the day so 11 AM steps to 12 PM),
-  Home/End go to a part's ends (1 and 12 for the hour), Left/Right, `:` and Space move between parts, Backspace drops the last
+  Home/End go to a part's ends (1 and 12 for the hour), Left/Right, `:`, `.` and Space move between parts, Backspace drops the last
   digit typed (the part goes back to its value before them) or clears the part to type again (a screen reader hears it as blank), Escape undoes the digits being typed, A and P set AM and PM, and a pasted time (14:30, 2:30 PM, 2:30:05 pm) fills the field. The clock button or Alt+Down opens
   a picker of Hour, Min, Sec and AM/PM columns: a click or Up/Down sets the time at once (each column wraps on itself, so in the
   picker 11 steps down to 12 on the same AM or PM; Home/End go to 1 and 12 as in the field), Left/Right change column, Set or Enter (also from a part of the field)

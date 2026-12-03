@@ -95,16 +95,13 @@ function GeneralSection({ state, model, draft, editable, problems, changed, serv
   </div>
 }
 
-/** A pager duty time from the field: whole minutes, as the field shows them, so no seconds it hides are saved. */
-export const dutyTime = (seconds: number) => timeOf(seconds - seconds % 60)
-
 function DutySection({ state, draft, editable, problems, changed, service }: Props) {
   const update = (patch: Partial<AgentOperatorDraft>) => service.updateDraft(state.id, current => ({ ...current, ...patch }))
   const hoursRow = (label: string, key: 'weekday' | 'saturday' | 'sunday') => {
     const value: AgentDutyHours = draft[key]
     return <tr key={key}><th scope="row">{label}</th>
-      <td><TimeField label={`${label} start`} seconds={false} value={secondsOf(value.start)} disabled={!editable} onChange={seconds => update({ [key]: { ...value, start: dutyTime(seconds) } })} /></td>
-      <td><TimeField label={`${label} end`} seconds={false} value={secondsOf(value.end)} disabled={!editable} onChange={seconds => update({ [key]: { ...value, end: dutyTime(seconds) } })} /></td>
+      <td><TimeField label={`${label} start`} seconds={false} value={secondsOf(value.start)} disabled={!editable} onChange={seconds => update({ [key]: { ...value, start: timeOf(seconds) } })} /></td>
+      <td><TimeField label={`${label} end`} seconds={false} value={secondsOf(value.end)} disabled={!editable} onChange={seconds => update({ [key]: { ...value, end: timeOf(seconds) } })} /></td>
     </tr>
   }
   const duty = { description: 'When a page may be sent: the days, and the hours on weekdays, Saturday and Sunday.', ...fieldText('duty', problems) }

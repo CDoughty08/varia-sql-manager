@@ -14,8 +14,7 @@ import {
 } from '../src/renderer/src/kit/time-field'
 import { compare, selectorParts, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
-import { formatDate, freq, noEndDate, parseDate, secondsOf, subday, type AgentScheduleFields } from '../src/shared/agent/schedule'
-import { dutyTime } from '../src/renderer/src/agent/OperatorDocument'
+import { formatDate, freq, noEndDate, parseDate, secondsOf, subday, timeOf, type AgentScheduleFields } from '../src/shared/agent/schedule'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
@@ -454,26 +453,38 @@ describe('The time picker', () => {
     expect(document.activeElement).toBe(seconds)
   })
 
-  it('types and cancels on a field without seconds over a stored time that has them (pager duty, whole minutes)', async () => {
+  it('sends whole minutes from a field without seconds, and puts back a stored time that has seconds exactly (pager duty)', async () => {
     const saved: number[] = []
     function Duty() {
       const [stored, setStored] = useState(235959)
-      return createElement(TimeField, { label: 'End', seconds: false, value: secondsOf(stored), onChange: next => { const time = dutyTime(next); saved.push(time); setStored(time) } })
+      return createElement(TimeField, { label: 'End', seconds: false, value: secondsOf(stored), onChange: next => { const time = timeOf(next); saved.push(time); setStored(time) } })
     }
     const host = await mount(createElement(Duty))
+    const button = host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!
+    const cancel = () => [...picker()!.querySelectorAll('button')].find(item => item.textContent === 'Cancel')!.click()
+    // Cancel straight from the stored 23:59:59 puts it back as it was, seconds and all, so the document has no change to save.
+    await act(async () => { button.click() })
+    await act(async () => { option('Hours', '10').click() })
+    expect(saved.at(-1)).toBe(225900)
+    await act(async () => { cancel() })
+    expect(saved.at(-1)).toBe(235959)
+    // Opening and cancelling with no change sends nothing.
+    const count = saved.length
+    await act(async () => { button.click() })
+    await act(async () => { cancel() })
+    expect(saved.length).toBe(count)
+    // Escape after a digit puts it back exactly too.
     const minutes = host.querySelector<HTMLInputElement>('[aria-label="Minutes"]')!
     await act(async () => { minutes.focus() })
     await key(minutes, '3')
+    expect(saved.at(-1)).toBe(230300)
+    await key(minutes, 'Escape')
+    expect(saved.at(-1)).toBe(235959)
+    // 3 then 0 is 30, not a fresh 0, though the stored time had seconds the field does not show; the edit is whole minutes.
+    await key(minutes, '3')
     await key(minutes, '0')
-    // 3 then 0 is 30, not a fresh 0, though the stored 23:59:59 had seconds the field does not show.
     expect(saved.at(-1)).toBe(233000)
     expect(document.activeElement?.getAttribute('aria-label')).toBe('AM or PM')
-    // Cancel puts back the time the picker opened on, though the parent stores whole minutes.
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
-    await act(async () => { option('Hours', '10').click() })
-    expect(saved.at(-1)).toBe(223000)
-    await act(async () => { [...picker()!.querySelectorAll('button')].find(item => item.textContent === 'Cancel')!.click() })
-    expect(saved.at(-1)).toBe(233000)
   })
 
   it('gives the focus back to the field when the window loses it with the picker open', async () => {
