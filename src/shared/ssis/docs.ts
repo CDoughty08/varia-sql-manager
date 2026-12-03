@@ -1,7 +1,7 @@
 // Renders the generated part of docs/integration-services.md from the catalogue: everything after `generatedMarker`.
 // tests/ssis-catalog.test.ts keeps the file in sync and leaves the hand-written part above the marker as it is.
 import {
-  catalogDatabase, catalogFingerprints, catalogProbeFinalCodes, catalogProbeRetryMs,describeTargets, describeViews, executableResults, loggingLevels, messageSourceTypes, messageTypeOrder, messageTypes, problemMessageTypes, runCountTypes, succeededStatus, operationStatuses, operationTypes, openStatuses,
+  catalogDatabase, catalogFingerprints, catalogProbeFinalCodes, catalogProbeRetryMs, catalogPropertySections, catalogPropertySpecs, describeTargets, describeViews, executableResults, loggingLevels, messageSourceTypes, messageTypeOrder, messageTypes, problemMessageTypes, runCountTypes, succeededStatus, operationStatuses, operationTypes, openStatuses,
   parameterObjectTypes, permissionTypes, referenceTypes, securableTypes, ssisErrorCodes, ssisErrorRetryable, ssisFeatureSources, ssisFeatures, ssisLimits, systemParameters,
   valueTypes, finalStatuses, ssisActions, ssisActionVerbs, ssisCommandEntries, ssisDocumentKinds, ssisDocumentSpecs, ssisVerbContextKey, ssisVerbs, ssisVerbSpecs, stoppableOperationTypes, operationKinds, operationKindSpecs, groupedOperationTypes, validationStatuses, createCatalog, type CodeLabel, type SsisActionSpec
 } from './catalog.ts'
@@ -28,7 +28,7 @@ const limitNotes: Readonly<Record<keyof typeof ssisLimits, string>> = {
   packageName: 'UTF-16 code units in a package name (`catalog.packages.name` is nvarchar(260))',
   description: 'Characters in a description',
   value: 'Characters of a parameter, variable or catalog property value; a longer one ends in "…"',
-  rows: 'Rows one describe list holds (packages, parameters, references, variables, properties); more set `truncated`',
+  rows: 'Rows one describe list holds (packages, parameters, references, variables, properties, and a project\'s environments, bindings and binding variables); more set `truncated`',
   describeBytes: 'Estimated bytes of one describe answer; rows past it set `truncated`',
   revision: 'Characters in a revision (a SHA-256 in hex)',
   messageChars: 'Characters in an error message',
@@ -63,14 +63,14 @@ const limitNotes: Readonly<Record<keyof typeof ssisLimits, string>> = {
   executionMessageChars: 'Characters of one message, execution path, task name or parameter value an execution read keeps; a longer one ends in "…"',
   executionTasks: 'Executables one execution read holds for the task timeline; more set `tasksTruncated`',
   executionParameters: 'Parameter values one execution read holds',
-  executionRuns: 'Runs in the run strip (this one and those before it), and the succeeded runs the usual durations come from',
+  executionRuns: 'Runs in a run page\'s run history (this one and those before it), and the succeeded runs the usual durations come from',
   packageRuns: 'Runs the package step lists (`ssis.packageRuns`); more set `truncated`'
 }
 
 const viewNotes: Readonly<Record<typeof describeViews[number], string>> = {
   catalog: 'The connection\'s profile (band, engine, host platform, authentication, RCSI, features, roles), the folders the login may read, and `catalog_properties` for ssis_admin and sysadmin',
   folder: 'Id, name, description, creator, created time, and its project and environment counts',
-  project: 'Its row (deployment, version LSN, validation), its packages, its parameters (object type 20) and its environment references',
+  project: 'Its row (deployment, version LSN, validation), its packages, its parameters (object type 20), its environment references, every environment the login may read (for Add reference), the parameters of the project and its packages bound to an environment variable, and which environments hold a variable of those names',
   package: 'Its row (format, version, entry point, validation) and its parameters (object type 30)',
   environment: 'Its row and its variables; a sensitive variable\'s value is never read'
 }
@@ -152,14 +152,14 @@ export function renderSsisDocs(): string {
     '',
     'Each verb is one command (the palette shows it under Integration Services), on Object Explorer\'s menu for the kinds that offer it,',
     'and enabled by its context key, which the selected node sets. A verb marked as the default action runs on Enter and a double-click,',
-    'as in SSMS. None of them changes the catalog yet. docs/commands.md lists the commands with their keys and menus.',
+    'as in SSMS. None of them changes the catalog; Project Properties\' References section does (below). docs/commands.md lists the commands with their keys and menus.',
     '',
     table(['Verb', 'Command', 'Menu item', 'Offered on', 'Opens', 'Default action', 'Context key'], ssisVerbs.map(verb => {
       const spec = ssisVerbSpecs[verb]
       return [code(verb), code(spec.command), spec.menuTitle, spec.kinds.map(kind => kindSpecs[kind].title).join(', '), spec.document ? ssisDocumentSpecs[spec.document].title : '—', spec.defaultAction ? 'Yes' : 'No', code(ssisVerbContextKey(verb))]
     })),
     '',
-    'A properties document is a read-only document tab named as SSMS names the dialog ("Folder Properties - Finance"), with one',
+    'A properties document is a document tab named as SSMS names the dialog ("Folder Properties - Finance"), read-only but for Project Properties\' References, with one',
     'section per page. Opening an object that has a tab shows that tab and reads it again, and Refresh (F5 in the document,',
     `${code('ssis.refreshProperties')}) reads it again while the last model stays on screen. A sensitive value always shows as ${code('********')}.`,
     'Each list (packages, parameters, references, variables) is a results grid: cell and row selection, Copy and Copy with',
@@ -199,6 +199,38 @@ export function renderSsisDocs(): string {
     'its outcome is unknown. The catalog records its stop operation as Running before its own transaction, and a cancelled statement',
     'never reaches its error path, so Stop during `catalog.stop_operation` (waiting on a lock) rolls the stop back but may leave that',
     'Stop operation Running until SQL Server restarts and the catalog\'s startup procedure ends it; the `CANCELLED` reply says so.',
+    '',
+    '#### Configure Catalog',
+    '',
+    'Catalog Properties (SSISDB › Properties) reads the catalog describe and sends only the properties that changed. Configure Catalog\'s',
+    'preflight reads `catalog.catalog_properties` again and compares them with the describe\'s revision: when another session changed one',
+    'since, it answers `CONFLICT` and changes nothing. Then it calls `catalog.configure_catalog` once per property, in the catalogue\'s order',
+    '(each call is its own Configure catalog operation, type 1000); the first refusal skips the rest, and those before it keep their new',
+    'values. Only ssis_admin and sysadmin may run it (27140, `PERMISSION_DENIED`). A customized logging level is set through',
+    '`SERVER_CUSTOMIZED_LOGGING_LEVEL` alone, which also sets `SERVER_LOGGING_LEVEL` to 100. Values are held to these editors in zod and C#:',
+    '',
+    table(['Property', 'Shown as', 'Section', 'Edited as'], catalogPropertySpecs.map(spec => [code(spec.name), spec.hidden ? 'In the logging level\'s list' : spec.label,
+      catalogPropertySections.find(section => section.id === spec.section)!.title,
+      !spec.writable ? `Read-only${spec.locked ? ' (single-user mode only)' : ''}`
+        : spec.editor.kind === 'integer' ? `Whole number, ${spec.editor.min} to ${spec.editor.max.toLocaleString('en-US')}`
+        : spec.editor.kind === 'boolean' ? '`TRUE` or `FALSE`'
+        : spec.editor.kind === 'choice' ? spec.editor.choices.map(choice => `${choice.code} (${choice.label})`).join(', ')
+        : spec.editor.kind === 'loggingLevel' ? loggingLevels.map(level => String(level.code)).join(', ')
+        : 'A customized logging level\'s name'])),
+    '',
+    'A property a catalog has that this list does not name shows read-only under General; one it lacks (`DEFAULT_EXECUTION_MODE`',
+    'before SQL Server 2017) shows no row.',
+    '',
+    'Add Reference and Remove Reference come from Project Properties\' References section. A relative reference (`R`) passes no environment',
+    'folder, so the catalog looks in the project\'s own folder; an absolute one (`A`) names it, and the request must name the project\'s',
+    'folder for a relative one. Their preflight reads, in one statement, the project, whether the environment exists in that folder, and',
+    'whether the project holds the reference already (the same type and environment, and folder for an absolute one; for Remove, the',
+    'reference id): a missing project, environment or reference answers `NOT_FOUND`, a reference the project holds `ALREADY_REFERENCED`.',
+    'The catalog\'s own refusals map the same way when the catalog changes between the preflight and the call (27204 `ALREADY_REFERENCED`;',
+    '27182, 27114 and 27109 (the project gone, or no MODIFY on it) `NOT_FOUND`; 27194 `PERMISSION_DENIED`). The project\'s answer reads the',
+    'referenced environments\' variables first, so a truncated answer still says what each reference supplies. Neither changes a parameter\'s binding:',
+    'SSISDB keeps a parameter bound to its variable name whatever references the project holds, and a run fails when the reference it',
+    'uses has no variable of that name.',
     '',
     '#### Create Catalog',
     '',
@@ -308,7 +340,8 @@ export function renderSsisDocs(): string {
     `- the newest messages of the chosen types, and of one task when \`source\` names it (\`message_source_name\`), from \`catalog.event_messages\`, newest first: at most ${ssisLimits.executionMessages.toLocaleString('en-US')}, and fewer past the answer\'s size estimate, which set \`truncated\`;`,
     `- the task timeline: each of \`catalog.executables\`, its \`catalog.executable_statistics\` rows summed (a task in a loop runs more than once), in the order they started, at most ${ssisLimits.executionTasks.toLocaleString('en-US')};`,
     `- the parameter values the run used (\`catalog.execution_parameter_values\`, at most ${ssisLimits.executionParameters.toLocaleString('en-US')}); a sensitive one\'s value is never read;`,
-    `- this run and the package\'s ${ssisLimits.executionRuns - 1} runs before it (the run strip), and the package\'s next run (Newer run);`,
+    `- this run and the package\'s ${ssisLimits.executionRuns - 1} runs before it (the run history), each with its caller and its error and warning message counts (one pass over`,
+    '  its `catalog.operation_messages`), and the package\'s next run (Newer run);',
     `- each task\'s usual duration: the median of its successful runs in the package\'s last ${ssisLimits.executionRuns} succeeded runs (status ${succeededStatus}) before this one.`,
     '',
     `A message, path, task name or parameter value keeps ${ssisLimits.executionMessageChars.toLocaleString('en-US')} characters (read one past, so a longer one ends in "…"). The type filter is one`,

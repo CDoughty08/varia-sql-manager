@@ -67,6 +67,14 @@ async function selectOperation(id) {
     await expect.poll(activeId, { timeout: 1000 }).toBe(id)
   }).toPass({ timeout: 20000 })
 }
+/** Whether nothing paints over a run history card near its bottom edge. The card lets the pointer through, so it is hit-tested
+ * alone for this probe. */
+const cardOnTop = card => card.evaluate(element => {
+  element.style.pointerEvents = 'auto'
+  const box = element.getBoundingClientRect(), top = element.contains(document.elementFromPoint(box.left + box.width / 2, box.bottom - 6))
+  element.style.pointerEvents = ''
+  return top
+})
 async function size(width, height) { await app.evaluate(({ BrowserWindow }, dimensions) => { BrowserWindow.getAllWindows()[0].setContentSize(...dimensions) }, [width, height]) }
 /** Whether the header shows the server's crumb whole: its text is not cut. */
 const serverCrumbWhole = () => crumbs().first().evaluate(item => { const text = item.firstElementChild; return !!text && text.clientWidth > 0 && text.scrollWidth <= text.clientWidth })
@@ -262,7 +270,9 @@ try {
   const pane = execution.getByRole('region', { name: 'Message', exact: true })
   await expect(pane.getByLabel('Message text', { exact: true })).toHaveText("Violation of PRIMARY KEY constraint 'PK_Fact'. Cannot insert duplicate key.")
   await expect(pane).toContainText('Error')
-  // No grid scrolls inside another vertical scroll: nothing between the grid and the document region scrolls.
+  // At this size the run page fits: nothing between the grid and the document region scrolls, and the summary (the run
+  // history over the tasks) takes the height it needs instead of scrolling on its own.
+  expect(await execution.getByRole('region', { name: 'Tasks', exact: true }).evaluate(region => { const parent = region.parentElement; return getComputedStyle(parent).overflowY !== 'auto' && parent.scrollHeight <= parent.clientHeight })).toBe(true)
   expect(await messages.evaluate(grid => {
     const scrolling = []
     for (let element = grid.parentElement; element && element.getAttribute('role') !== 'region'; element = element.parentElement) {
@@ -285,8 +295,55 @@ try {
   expect((await calls('ssis.execution')).length).toBe(readsBefore)
   await runView.getByRole('tab', { name: /^Messages/ }).click()
   await expect(messages).toHaveAttribute('aria-label', /^Messages, 4 rows, 7 columns$/)
+  // This run against the package's runs before it: a bar per run, this one marked; hovering a bar shows its card.
+  const runHistory = execution.getByRole('region', { name: 'This run against the last 2 runs', exact: true })
+  const runBars = runHistory.getByRole('group', { name: 'This run against the last 2 runs of Daily.dtsx', exact: true }).getByRole('button')
+  await expect(runBars).toHaveCount(2)
+  await expect(runBars.nth(1)).toHaveAttribute('aria-current', 'true')
+  // This run is named in words over its bar, inside the plot, and the bar's accessible name stays its run's description.
+  const thisRun = runBars.nth(1).getByText('This run', { exact: true })
+  await expect(thisRun).toBeVisible()
+  await expect(runBars.nth(1)).toHaveAccessibleName(/^Execution 103 \(this run\): Failed/)
+  const [labelBox, barBox, plotBox] = await Promise.all([thisRun.boundingBox(), runBars.nth(1).boundingBox(), runHistory.getByRole('group', { name: /runs of Daily\.dtsx$/ }).boundingBox()])
+  expect(labelBox.y + labelBox.height).toBeLessThanOrEqual(barBox.y + 1)
+  expect(labelBox.x + labelBox.width).toBeLessThanOrEqual(plotBox.x + plotBox.width + 1)
+  // Two runs leave the plot's right end empty: the median's label stays there, clear of the bars.
+  const medianLabel = runHistory.getByText(/^median /)
+  expect((await medianLabel.boundingBox()).x).toBeGreaterThan(barBox.x + barBox.width)
+  await runBars.nth(0).hover()
+  await expect(runHistory.getByRole('tooltip')).toContainText('Execution 102')
+  await expect(runHistory).toContainText('Failed after 00:00:06, +100% against the median 00:00:03')
+  // The tasks sit under the chart, each the document's width; each section folds to one line and stays folded for every run page (a setting).
+  const tasksRegion = execution.getByRole('region', { name: 'Tasks', exact: true })
+  const tasksToggle = tasksRegion.getByRole('button', { name: 'Tasks', exact: true })
+  await tasksToggle.click()
+  await expect(tasksToggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(tasksRegion.getByRole('table', { name: 'Tasks', exact: true })).toHaveCount(0)
+  await expect(tasksRegion).toContainText('Failed at Load facts · 1 did not run · 3 tasks')
+  await tasksToggle.click()
+  await expect(tasksRegion.getByRole('table', { name: 'Tasks', exact: true })).toBeVisible()
+  const [chartBox, tasksBox] = await Promise.all([runHistory.boundingBox(), tasksRegion.boundingBox()])
+  expect(tasksBox.y).toBeGreaterThanOrEqual(chartBox.y + chartBox.height)
+  expect(Math.abs(tasksBox.width - chartBox.width)).toBeLessThan(2)
+  // In a short window the page scrolls; with the chart at the top of the view there is no room over it, so the card sits
+  // under the chart instead of being cut off.
+  // With Tasks folded the card reaches over the messages grid, and draws over it.
+  await size(1600, 620)
+  await tasksToggle.click()
+  await runHistory.evaluate(region => region.scrollIntoView({ block: 'start' }))
+  await runHistory.getByRole('button', { name: /^Execution 102/ }).hover()
+  const runCard = runHistory.getByRole('tooltip')
+  await expect(runCard).toHaveAttribute('data-place', 'below')
+  expect(await cardOnTop(runCard)).toBe(true)
+  // Scrolling the page closes a hover's card, which was placed for the old position.
+  await page.mouse.wheel(0, 60)
+  await expect(runCard).toHaveCount(0)
+  await page.mouse.move(0, 0)
+  await tasksToggle.click()
+  await runHistory.evaluate(region => region.scrollIntoView({ block: 'end' }))
+  await size(1600, 1000)
   await page.screenshot({ path: 'artifacts/ssis-execution-dark.png' })
-  console.log('Run page passed: Open drills down to the run, the event chips and a task filter its messages, the selected message shows whole, Details swaps in place, and no grid scrolls inside a scroll.')
+  console.log('Run page passed: Open drills down to the run, the event chips and a task filter its messages, the selected message shows whole, Details swaps in place, the page scrolls as one only when the messages would be cramped, and a card under the chart draws over the grid.')
 
   step = 'history'
   // Back returns to the list as it was, Forward to the run without reading it again; the mouse's back button steps too.
@@ -312,6 +369,60 @@ try {
   await expect(runs).toHaveAttribute('aria-label', /^Runs, 4 rows, /)
   await runs.locator(gridPart.cell).filter({ hasText: /^48214$/ }).dblclick()
   await expect(documentFrame(page, 'Execution 48214')).toBeVisible()
+  await expect(history()).toContainText('4 of 4')
+  // The package's run history: its tiles, a bar per run (the Runs control's choice), and a bar opens its run in place of the step ahead.
+  await history().getByRole('button', { name: 'Back', exact: true }).click()
+  const packageHistory = daily.getByRole('region', { name: 'Run history', exact: true })
+  await expect(packageHistory.getByRole('group', { name: 'Success rate: 50%, 2 of 4 finished', exact: true })).toBeVisible()
+  await expect(packageHistory.getByRole('group', { name: 'Failed: 2, last 2026-11-15', exact: true })).toBeVisible()
+  const runsShown = packageHistory.getByRole('radiogroup', { name: 'Runs', exact: true })
+  await expect(runsShown.getByRole('radio', { name: '50', exact: true })).toHaveAttribute('aria-checked', 'true')
+  await runsShown.getByRole('radio', { name: 'All 4', exact: true }).click()
+  await expect(runsShown.getByRole('radio', { name: 'All 4', exact: true })).toHaveAttribute('aria-checked', 'true')
+  const packageBars = packageHistory.getByRole('group', { name: 'The last 4 runs of Daily.dtsx', exact: true }).getByRole('button')
+  await expect(packageBars).toHaveCount(4)
+  // A hovered bar keeps its outcome's colour (the buttons' hover background does not replace it).
+  const resting = await packageBars.nth(1).evaluate(bar => getComputedStyle(bar).backgroundColor)
+  await packageBars.nth(1).hover()
+  await expect.poll(() => packageBars.nth(1).evaluate(bar => getComputedStyle(bar).backgroundColor)).toBe(resting)
+  await page.mouse.move(0, 0)
+  // In a short document the page scrolls as one and the grid keeps a usable height instead of being cut off.
+  await size(1600, 560)
+  await expect.poll(async () => (await localGrid(page, 'Runs').boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(230)
+  // Scrolled with the chart at the top, a card goes under the chart and draws over the grid, not under it.
+  await packageBars.first().evaluate(bar => bar.scrollIntoView({ block: 'start' }))
+  await packageBars.nth(1).hover()
+  const underCard = packageHistory.getByRole('tooltip')
+  await expect(underCard).toHaveAttribute('data-place', 'below')
+  expect(await cardOnTop(underCard)).toBe(true)
+  await page.mouse.move(0, 0)
+  await size(1600, 1000)
+  // One tab stop: the arrow keys move along the bars and Enter opens the one reached. The focused bar shows the focus ring
+  // even when it is the grid's selected run, whose own outline would otherwise hide it, and is described by its card.
+  await packageBars.nth(3).focus()
+  await expect(packageBars.nth(3)).toHaveAttribute('data-selected', '')
+  await page.keyboard.press('ArrowLeft')
+  await expect(packageBars.nth(2)).toBeFocused()
+  await expect(packageBars.nth(2)).toHaveAttribute('tabindex', '0')
+  await expect(packageBars.nth(3)).toHaveAttribute('tabindex', '-1')
+  await page.keyboard.press('End')
+  await expect(packageBars.nth(3)).toBeFocused()
+  expect(await packageBars.nth(3).evaluate(bar => getComputedStyle(bar).outlineWidth)).toBe('2px')
+  await page.keyboard.press('Home')
+  await expect(packageBars.nth(0)).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await expect(packageBars.nth(1)).toBeFocused()
+  await page.keyboard.press('ArrowLeft')
+  await expect(packageBars.nth(0)).toBeFocused()
+  const packageCard = packageHistory.getByRole('tooltip')
+  await expect(packageCard).toContainText('Execution 102')
+  await expect(packageBars.nth(0)).toHaveAttribute('aria-describedby', await packageCard.getAttribute('id'))
+  // The card stays inside the document: it never starts above its top.
+  const [cardBox, pageBox] = await Promise.all([packageCard.boundingBox(), daily.boundingBox()])
+  expect(cardBox.y).toBeGreaterThanOrEqual(pageBox.y)
+  await page.screenshot({ path: 'artifacts/ssis-package-dark.png' })
+  await page.keyboard.press('Enter')
+  await expect(documentFrame(page, 'Execution 102')).toBeVisible()
   await expect(history()).toContainText('4 of 4')
   console.log('History passed: Back, Forward and the mouse button step without reading again, and the package crumb lists its runs.')
 

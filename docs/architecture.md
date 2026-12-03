@@ -603,8 +603,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   dormant ones and follows Reconnect; badges and summaries read `LiveService.peek` and never subscribe. Charts draw only
   through `ChartView` (`live/ChartView.ts`): a canvas from the probe's ring, at most one draw a frame and none off screen
   or hidden, at most two vertices a pixel column, colours only from the theme (`charts.*` and `chartSurfaces` in
-  `src/shared/theme/charts.ts`) or system colours under forced colours. Object Explorer status chips are `background`
-  views (`ExplorerStatusService`, isolated by exact target, handle and generation, owned by the pane, sampling in
+  `src/shared/theme/charts.ts`) or system colours under forced colours. The SSIS run history (`ssis/RunHistory.tsx`) is
+  not a live view and stays plain DOM: it draws a page's one read, polls nothing, and each bar is a focusable button that
+  opens its run. Object Explorer status chips are `background` views (`ExplorerStatusService`, isolated by exact target, handle and generation, owned by the pane, sampling in
   master): at most 8 a window, in slots no other view wants, given up to views the user opens when slots run out or the
   backend refuses them `BUSY`; they never reload the tree.
 

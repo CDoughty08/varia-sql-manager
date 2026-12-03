@@ -38,7 +38,7 @@ import {
   routineArgumentsToLocalTable, schemaRowsToLocalTable, storageRatioSegments, supportsPreviewTab,
   type BigQueryPropertiesTabId
 } from './bigquery-properties-format'
-import type { BigQueryPropertiesView } from './BigQueryPropertiesService'
+import { bigQueryPreviewReadFailure, type BigQueryPropertiesView } from './BigQueryPropertiesService'
 import { selectionContextOf } from './ExplorerService'
 import { editorIdAttribute, peekEditorAttribute, peekEditorContextKey } from './peek-editor'
 
@@ -242,12 +242,16 @@ function DefinitionPane({ controller, connection, live, inEditorPane, beforeOpen
   const metadataPending = !view.value && view.loading
   const metadataFailed = !view.value && !!view.error
   const isRoutine = view.kind === 'bqRoutine'
+  // Until the metadata says otherwise, a view's, materialized view's or routine's definition is expected free from it.
+  const freeKind = isRoutine || view.kind === 'bqView' || view.kind === 'bqMaterializedView'
   const sourceLabel = freeSql !== undefined
     ? (isRoutine ? 'Free · routines.get' : 'Free · tables.get')
     : metadataPending
       ? 'Loading metadata…'
-      : (isRoutine ? 'On-demand · INFORMATION_SCHEMA.ROUTINES' : 'On-demand · INFORMATION_SCHEMA.TABLES')
-  const titleLabel = freeSql !== undefined ? 'GoogleSQL Definition' : 'GoogleSQL DDL'
+      : metadataFailed
+        ? 'Metadata unavailable'
+        : (isRoutine ? 'On-demand · INFORMATION_SCHEMA.ROUTINES' : 'On-demand · INFORMATION_SCHEMA.TABLES')
+  const titleLabel = freeSql !== undefined || (!view.value && freeKind) ? 'GoogleSQL Definition' : 'GoogleSQL DDL'
   const emptyDetail = isRoutine
     ? "This routine has no stored body in routines.get. BigQuery bills INFORMATION_SCHEMA.ROUTINES to read a routine's CREATE statement (typically at the 10 MiB minimum). Varia runs a free dry-run estimate first and applies your cost prompts before running."
     : "BigQuery bills INFORMATION_SCHEMA.TABLES to read a table's CREATE statement (typically at the 10 MiB minimum). Varia runs a free dry-run estimate first and applies your cost prompts before running."
@@ -289,9 +293,9 @@ function DefinitionPane({ controller, connection, live, inEditorPane, beforeOpen
           <p className="bq-props-loading-row"><Icon name="loading" spin /><span>Loading object metadata…</span></p>
         </div>
         : metadataFailed
+          // The inspector's banner already shows the error with Retry: the pane says only what it means here.
           ? <div className="bq-props-center">
-            <InlineError message={view.error!} context={`Properties - ${view.project}.${view.dataset}.${view.name}`}
-              actions={live ? [{ label: 'Retry', run: () => controller.refresh() }] : []} />
+            <p className="bq-props-muted" data-bq-definition-unavailable="">{`The ${isRoutine ? 'routine' : 'object'}'s definition cannot be shown because its metadata could not be read.`}</p>
           </div>
           : ddl?.status === 'loading'
             ? <div className="bq-props-center" role="status">
@@ -486,6 +490,12 @@ function PreviewPane({ controller, live }: { readonly controller: BigQueryInspec
   const preview = view.preview
   const key = preview?.status === 'ready' ? preview.key : undefined
   const tab = useServiceSelector(results, all => key === undefined ? undefined : all[key])
+  // The full schema comes from tables.get, which needs only bigquery.tables.get: offered when reading rows failed.
+  const showColumns = !!view.value && hasColumnsTab(view.value) && bigQueryPreviewReadFailure(preview)
+  // Counted only from a whole schema: the flattened column list includes nested paths and stops at 1,000.
+  const counted = showColumns && view.value?.schema?.length && !view.value.schemaTruncated ? view.value.schema.length : undefined
+  const columnsNote = !showColumns ? undefined : counted === undefined ? "The table's columns are listed on the Columns tab, from its metadata."
+    : `The table's ${formatCount(counted)} ${plural(counted, 'column')} are listed on the Columns tab, from its metadata.`
 
   return <>
     <div className="bq-props-fill-toolbar">
@@ -506,13 +516,20 @@ function PreviewPane({ controller, live }: { readonly controller: BigQueryInspec
       </div>
       : preview.status === 'error'
         ? <div className="bq-props-center">
-          <InlineError message={preview.message} context={`Preview Rows - ${view.project}.${view.dataset}.${view.name}`}
-            actions={live ? [{ label: 'Retry', run: () => controller.reloadPreview() }] : []} />
+          <InlineError message={preview.message} context={`Preview Rows - ${view.project}.${view.dataset}.${view.name}`} {...columnsNote ? { note: columnsNote } : {}}
+            actions={[
+              ...live ? [{ label: 'Retry', run: () => controller.reloadPreview() }] : [],
+              ...showColumns ? [{ label: 'Show Columns', run: () => controller.selectTab('columns') }] : []
+            ]} />
         </div>
         : !tab?.sets.length
           ? <div className="bq-props-center"><p className="bq-props-muted">Preview rows are no longer available.</p></div>
           : <div className="peek-rows" data-bq-preview-rows="">
-            <ResultsStack tabId={preview.key} tab={tab} />
+            {preview.failure !== undefined && <div className="bq-props-notice" role="status">
+              <Icon name="warning" />
+              <span>{preview.failure}</span>
+            </div>}
+            <ResultsStack tabId={preview.key} tab={tab} incompleteNoted={preview.failure !== undefined} />
             {preview.rowsRead === 0 && <p className="bq-props-empty-note">This table has no rows.</p>}
           </div>}
   </>

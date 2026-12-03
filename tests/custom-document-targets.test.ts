@@ -84,7 +84,7 @@ describe('custom document exact target binding', () => {
     connections.add(connectionInfo('old'), connectionOptions)
     connections.add({ ...connectionInfo('other'), server: 'old.example' }, connectionOptions)
     const pending = deferred<ApiResult<SsisDescribeResult>>()
-    const api = { describeSsis: vi.fn(async () => pending.promise), cancelSsis: vi.fn(async () => ({ ok: true as const, value: { cancelled: 0 } })) }
+    const api = { describeSsis: vi.fn(async () => pending.promise), cancelSsis: vi.fn(async () => ({ ok: true as const, value: { cancelled: 0 } })), executeSsis: vi.fn() }
     const properties = new SsisPropertiesService({ documents, connections, api, targetIdOf: id => targetIds[id] })
     try {
       const id = properties.open({ id: 1, connectionId: 'old', kind: 'ssisFolder', label: 'Finance', lost: false, ref: { type: 'object', object: { kind: 'ssisFolder', name: 'Finance' } } })

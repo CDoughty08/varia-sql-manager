@@ -4,8 +4,10 @@ using JobsList = Google.Apis.Bigquery.v2.JobsResource.ListRequest;
 namespace Varia.Backend.BigQuery;
 
 /// <summary>One jobs.list request of Job History: allUsers, the creation window (epoch ms), the BigQuery states it asks for (done,
-/// pending, running), a parent script's id, and the projection (minimal when only ids are needed).</summary>
-internal sealed record HistoryListing(bool AllUsers, long? MinCreated = null, long? MaxCreated = null, string[]? States = null, string? ParentJobId = null, bool Minimal = false);
+/// pending, running), a parent script's id, and the projection: minimal when only ids are needed, else full under a partial
+/// response that leaves out the query text when Light (the open jobs' listing, which follows jobs already held).</summary>
+internal sealed record HistoryListing(bool AllUsers, long? MinCreated = null, long? MaxCreated = null, string[]? States = null, string? ParentJobId = null, bool Minimal = false,
+    bool Light = false);
 
 /// <summary>
 /// Job History's REST calls (docs/bigquery.md, Job History): jobs.list pages read from their JSON under a byte limit, jobs.get for
@@ -28,6 +30,7 @@ internal sealed partial class BigQueryService
             request.PageToken = pageToken;
             request.ParentJobId = listing.ParentJobId;
             request.Projection = listing.Minimal ? JobsList.ProjectionEnum.Minimal : JobsList.ProjectionEnum.Full;
+            if (!listing.Minimal) request.Fields = listing.Light ? BigQueryJobHistory.ListLight : BigQueryJobHistory.ListFull;
             if (listing.States is { Length: > 0 } states)
                 request.StateFilterList = new Google.Apis.Util.Repeatable<JobsList.StateFilterEnum>(states.Select(state => state switch
                 {
@@ -40,13 +43,15 @@ internal sealed partial class BigQueryService
         }, token, throttled);
 
     /// <summary>jobs.get read from its JSON (a job's whole query text is up to 1 MB): the job, or null when BigQuery answered
-    /// something that names no job.</summary>
-    internal Task<(HistoryJob? Job, BigQueryJobDetail? Detail, long Bytes)> ReadHistoryJobAsync(BigQueryConnection connection, string jobId, string? location, int limit, bool detail, CancellationToken token, Action<Exception>? throttled = null) =>
+    /// something that names no job. Job History's own reads (not <paramref name="detail"/>) ask only for what a row shows, and
+    /// without the query text when <paramref name="light"/> (a held job whose SQL is already read).</summary>
+    internal Task<(HistoryJob? Job, BigQueryJobDetail? Detail, long Bytes)> ReadHistoryJobAsync(BigQueryConnection connection, string jobId, string? location, int limit, bool detail, CancellationToken token, Action<Exception>? throttled = null, bool light = false) =>
         MetadataAsync(connection, BqMethod.JobsGet, async t =>
         {
             var service = connection.Client.Service;
             var request = service.Jobs.Get(connection.Options.Project, jobId);
             request.Location = location;
+            if (!detail) request.Fields = light ? BigQueryJobHistory.GetLight : BigQueryJobHistory.GetFull;
             using var page = await SendRawAsync(service, request, t, limit);
             return (BigQueryJobHistory.Job(page.Root), detail ? BigQueryJobHistory.Detail(page.Root, connection.Options.Project) : null, page.Bytes);
         }, token, throttled);

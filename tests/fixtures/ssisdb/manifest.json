@@ -876,6 +876,7 @@
         "27103": "Cannot find the execution instance '%I64d' because it does not exist or you do not have sufficient permissions.",
         "27104": "Cannot find the folder '%ls' because it does not exist or you do not have sufficient permissions.",
         "27109": "Cannot find the project '%ls' because it does not exist or you do not have sufficient permissions.",
+        "27114": "Cannot find the reference '%I64d' because it does not exist or you do not have sufficient permissions.",
         "27121": "The project is currently running or has completed. An instance of execution can only be started once.",
         "27123": "The operation cannot be started by an account that uses SQL Server Authentication. Start the operation with an account that uses Integrated Authentication.",
         "27124": "Integration Services server cannot stop the operation. The specified operation with ID '%I64d' is not valid or is not running.",
@@ -887,8 +888,10 @@
         "27147": "The data type of the input value is not compatible with the data type of the '%ls'.",
         "27176": "The parameter '%ls' does not exist or you do not have sufficient permissions.",
         "27178": "Unable to execute the project named '%ls'. You do not have sufficient permissions.",
+        "27182": "The environment '%s' does not exist or you have not been granted the appropriate permissions to access it.",
         "27188": "Only members of the ssis_admin or sysadmin server roles can create, delete, or rename a catalog folder.",
         "27195": "The operation failed because the execution timed out.",
+        "27204": "Failed to create environment reference. This project already has an reference to the specified environment.",
         "27224": "The parameter value cannot be changed after the execution has been started."
       }
     }

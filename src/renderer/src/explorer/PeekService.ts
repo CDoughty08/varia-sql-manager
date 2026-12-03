@@ -18,7 +18,7 @@ import {
   hasDefinitionTab, isBigQueryPropertiesTabId, isBigQueryTabAvailable, supportsPreviewTab,
   type BigQueryPropertiesTabId
 } from './bigquery-properties-format'
-import { bigQueryObjectIdentity, type BigQueryDdlState, type BigQueryPreviewState, type BigQueryPropertiesView } from './BigQueryPropertiesService'
+import { bigQueryObjectIdentity, bigQueryPreviewOutcome, type BigQueryDdlState, type BigQueryPreviewState, type BigQueryPropertiesView } from './BigQueryPropertiesService'
 import { peekObjectName } from './peek-format'
 
 /** Every Object Explorer kind the floating Peek Card describes: SQL Server peek kinds + BigQuery properties kinds. */
@@ -918,15 +918,9 @@ export class PeekView extends SnapshotStore<PeekSnapshot> {
       this.safeReleaseResults(run.key)
       return
     }
-    if (summary?.resultSets.length) {
-      updatePreview({ status: 'ready', key: run.key, rowsRead: summary.resultSets[0].rowsRead })
-      return
-    }
-    this.releaseBigQueryPreview()
-    const message = !response.ok
-      ? response.error
-      : summary?.error?.message ?? summary?.messages.find(entry => entry.kind === 'error')?.text ?? bigQueryPreviewUnavailableMessage
-    updatePreview({ status: 'error', message })
+    const outcome = bigQueryPreviewOutcome(response, run.key, bigQueryPreviewUnavailableMessage)
+    if (!outcome.keep) this.releaseBigQueryPreview()
+    updatePreview(outcome.state)
   }
 
   private stopBigQuery(): void {

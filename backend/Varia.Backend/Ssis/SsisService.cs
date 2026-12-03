@@ -230,7 +230,9 @@ internal sealed class SsisService : IDisposable
         object? basis = model switch
         {
             SsisCatalogModel { Truncated: true } or SsisProjectModel { Truncated: true } or SsisPackageModel { Truncated: true } or SsisEnvironmentModel { Truncated: true } => null,
-            SsisCatalogModel catalog => new object?[] { catalog.View, catalog.Name, catalog.Properties?.Select(item => new[] { item.Name, item.Value }).ToList() },
+            // Only the properties: Configure Catalog's preflight reads them again without the rest of the model (the name and the
+            // customized levels are not what it changes).
+            SsisCatalogModel catalog => CatalogBasis(catalog.Properties),
             SsisFolderModel folder => new object?[] { folder.View, folder.Id, folder.Name, folder.Description },
             SsisProjectModel project => new object?[] { project.View, project.Id, project.Folder, project.Name, project.Description, project.VersionLsn, project.Deployed, Parameters(project.Parameters),
                 project.References.Select(item => new object?[] { item.Id, item.Type, item.Folder, item.Environment }).ToList() },
@@ -244,6 +246,11 @@ internal sealed class SsisService : IDisposable
         static List<object?[]> Parameters(List<SsisParameterDto> parameters) =>
             [.. parameters.Select(item => new object?[] { item.Name, item.DataType, item.Required, item.Sensitive, item.DesignDefault, item.Value, item.ValueType, item.ValueSet, item.Variable })];
     }
+
+    private static object?[] CatalogBasis(IEnumerable<SsisPropertyDto>? properties) => ["catalog", properties?.Select(item => new[] { item.Name, item.Value }).ToList()];
+    /// <summary>The catalog describe's revision of these properties, as Configure Catalog's preflight reads them.</summary>
+    internal static string CatalogRevision(IEnumerable<SsisPropertyDto> properties) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(CatalogBasis(properties), RevisionJson))));
 
     private static RequestException Busy() => new("BUSY", "Other Integration Services requests are running on this server. Retry after they finish.");
 
@@ -378,7 +385,8 @@ internal sealed class SsisService : IDisposable
         }
         await reader.NextResultAsync(token);
         var runs = new List<SsisPackageRunDto>();
-        while (await reader.ReadAsync(token)) runs.Add(new(reader.GetInt64(0), reader.GetInt32(1), null, Time(reader, 2), Time(reader, 3)));
+        // Each run's caller and error and warning counts, as the package step reads them, for the run history's cards.
+        while (await reader.ReadAsync(token)) runs.Add(new(reader.GetInt64(0), reader.GetInt32(1), null, Time(reader, 2), Time(reader, 3), Text(reader, 4), reader.GetInt64(5), reader.GetInt64(6)));
         await reader.NextResultAsync(token);
         long? newer = await reader.ReadAsync(token) ? reader.GetInt64(0) : null;
         await reader.NextResultAsync(token);
@@ -598,7 +606,16 @@ internal sealed class SsisService : IDisposable
                         properties.Add(new(reader.GetString(0), value));
                     }
                 }
-                model = new SsisCatalogModel("catalog", target.Name!, profile.View(), folders, properties, budget.Truncated);
+                // Truncated covers the properties only: it voids the revision, and a long list of customized levels must not stop Apply
+                // (a level cut from the list is just not offered).
+                var truncated = budget.Truncated;
+                List<string>? levels = null;
+                if (!truncated && profile.Roles.Admin && profile.Features.CustomizedLoggingLevels && await reader.NextResultAsync(token))
+                {
+                    levels = [];
+                    while (await reader.ReadAsync(token) && budget.Take(levels.Count, rows, reader.GetString(0).Length)) levels.Add(reader.GetString(0));
+                }
+                model = new SsisCatalogModel("catalog", target.Name!, profile.View(), folders, properties, truncated, levels);
                 break;
             }
             case "folder":
@@ -620,7 +637,21 @@ internal sealed class SsisService : IDisposable
                 var references = new List<SsisReferenceDto>();
                 while (await reader.ReadAsync(token) && budget.Take(references.Count, rows, Length(reader, 2) + reader.GetString(3).Length))
                     references.Add(new(reader.GetInt64(0), Code(reader, 1), Text(reader, 2), reader.GetString(3), Code(reader, 4)));
-                model = new SsisProjectModel("project", id, folder, name, description, format, deployedBy, deployed, created, lsn, status, validated, packages, parameters, references, budget.Truncated);
+                await reader.NextResultAsync(token);
+                var environments = new List<SsisEnvironmentChoiceDto>();
+                while (await reader.ReadAsync(token) && budget.Take(environments.Count, rows, reader.GetString(0).Length + reader.GetString(1).Length))
+                    environments.Add(new(reader.GetString(0), reader.GetString(1), reader.GetInt64(2)));
+                await reader.NextResultAsync(token);
+                var bindings = new List<SsisBindingDto>();
+                // A project parameter's object is the project itself (object type 20): only a package's is named.
+                while (await reader.ReadAsync(token) && budget.Take(bindings.Count, rows, reader.GetString(1).Length + reader.GetString(2).Length + reader.GetString(3).Length))
+                    bindings.Add(new(Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture) == 20 ? null : reader.GetString(1), reader.GetString(2), reader.GetString(3)));
+                await reader.NextResultAsync(token);
+                var holders = new List<SsisBindingVariableDto>();
+                while (await reader.ReadAsync(token) && budget.Take(holders.Count, rows, reader.GetString(0).Length + reader.GetString(1).Length + reader.GetString(2).Length))
+                    holders.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+                model = new SsisProjectModel("project", id, folder, name, description, format, deployedBy, deployed, created, lsn, status, validated, packages, parameters, references,
+                    environments, bindings, holders, budget.Truncated);
                 break;
             }
             case "package":
