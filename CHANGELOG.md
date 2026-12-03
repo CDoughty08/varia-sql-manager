@@ -35,6 +35,10 @@
 
 - **A bigger, richer run history for SSIS packages:** A package's runs now open on a Run history chart: each run's duration as a bar coloured by outcome on a labelled scale, with the median and the middle half of the succeeded runs marked, hover cards with each run's start, duration against the median, errors, warnings and caller, and tiles for success rate, failures, median, P90, trend and streak. Choose 20, 50, 100 or all runs; click a bar, or reach it with the arrow keys and press Enter, to open that run. A run's page compares it with the package's 29 runs before it (was 15), labels this run's bar, and says how it compares with the median; its run history sits over the task timeline at the document's whole width, so long task names and long task lists have room, each folds to one line, and the failure callout names the first three tasks that did not run and counts the rest ([Integration Services](docs/integration-services.md#run-history)).
 
+### Fixes
+
+- **Live status no longer goes quiet with many views open:** A window now runs up to 64 live views (was 16) and a server up to 32 (was 8). A server's views read in turn, 8 at once, instead of refusing the ninth, and a hidden, paused view lends its slot to Object Explorer's chips. Nothing stops without a word: Object Explorer's footer says **Live status slowed to 6 s** or **Live status waiting**, a waiting job's chips stay faded as of their last read, and a live pill says **Waiting for a live slot** or why it slowed ([Object Explorer](docs/object-explorer.md#live-status), [Live data](docs/live.md)).
+
 ## [0.10.0] - 2026-11-29
 
 Google BigQuery beside SQL Server, SQL Server Agent in full, queries across several servers and engines, built\-in IntelliSense with Microsoft Entra ID, search indexes that survive a restart, queries in their own windows, and redesigned Peek, Properties and comparisons\.

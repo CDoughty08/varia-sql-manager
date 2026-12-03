@@ -33,6 +33,8 @@ export interface RowStatus {
   readonly enabled?: boolean
   /** When the read that found `enabled` was sampled (epoch ms): a job listed later keeps its listing's state. */
   readonly enabledAt?: number
+  /** The view that reads these chips waits for a live slot: they are its last read's, as of `since` (epoch ms), drawn faded. */
+  readonly waiting?: { readonly since?: number }
 }
 export interface ServerStatus {
   /** The server row's chips (running Agent jobs, availability group health); undefined while none are known. */
