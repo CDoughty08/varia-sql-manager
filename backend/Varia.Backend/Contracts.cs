@@ -573,7 +573,7 @@ internal sealed record ObjectIndexSkip(string Database, string Code, string Mess
 /// databases (BigQuery: datasets) they belong to (the server's own and the system objects are in none); each absent when zero.
 /// KeyReset is IndexStoreStatus's, for the index line. OnDiskUnits counts stub-only units searched on disk (past the names cap);
 /// LeftOutUnits counts units with non-memory left-out parts (distinct from memory-cut LeftOut definitions) with LeftOutCauses
-/// naming the distinct causes ("memory", "diskSpace", "diskLimit", "damage", "namesBound"); StoreState carries a store-level
+/// naming the distinct causes ("diskSpace", "diskLimit", "damage", "namesBound"); StoreState carries a store-level
 /// problem ("heldElsewhere", "damaged", "unavailable"). Each absent when zero/none.</summary>
 internal sealed record ObjectIndexStatus(string State, int Databases, int Indexed, int Objects, int Modules, int Cut, List<ObjectIndexSkip> Skipped, bool Definitions, string? BuiltAt = null,
     string? Provider = null, string? Phase = null, List<string>? NamesOnly = null, BigQueryBulkStatus? Bulk = null, int? Projects = null, long? StaleMark = null, bool? Stopped = null,
