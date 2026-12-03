@@ -4182,6 +4182,22 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-schedules-attach { display: flex; align-items: center; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
 .agent-schedules-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-left: 2px solid var(--varia-errorForeground); }
 .agent-schedules-confirm p { flex-basis: 100%; margin: 0; }
+/* A shared schedule once edited: the jobs the change moves, with the way out (Save as new schedule, or Copy for this job only). */
+.agent-schedule-shared-banner { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-sm); }
+.agent-schedule-shared-banner > [data-icon] { flex: none; margin-top: 2px; color: var(--varia-warningForeground); }
+.agent-schedule-shared-banner > div { display: flex; flex-direction: column; align-items: flex-start; gap: var(--varia-space-2); min-width: 0; }
+.agent-schedule-shared-banner p { margin: 0; overflow-wrap: anywhere; }
+.agent-schedules-link.inline { margin-left: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; }
+.agent-schedule-shared { display: inline-flex; align-items: center; height: 16px; margin-right: var(--varia-space-1); padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); vertical-align: middle; }
+.agent-schedule-shared-note { color: var(--varia-warningForeground); }
+.agent-schedule-usedby { display: inline-flex; align-items: center; max-width: 100%; vertical-align: bottom; }
+.agent-schedule-usedby > .agent-schedule-shared, .agent-schedule-usedby > .agent-schedule-tag { flex: none; white-space: pre; }
+.agent-schedule-usedby-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-schedule-item[aria-current] .agent-schedule-shared-note { color: inherit; }
+@media (forced-colors: active) {
+  .agent-schedule-shared-banner, .agent-schedule-shared { border: 1px solid CanvasText; }
+  .agent-schedules-link.inline { color: LinkText; }
+}
 .agent-schedules-empty { padding: var(--varia-space-3); }
 /* The proxy and Credential documents (AG-8b): the credential picker with its New credential button, the inline new credential, the subsystem
    checks in two columns, principal chips with the add field, and Used by's proxies with their steps beneath. */
