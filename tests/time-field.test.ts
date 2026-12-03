@@ -215,6 +215,8 @@ describe('The schedule editor\'s time field', () => {
     await key(minutes, 'Backspace')
     await key(minutes, 'Backspace')
     expect(minutes.value).toBe('--')
+    // A screen reader hears the part as blank, not the value it still holds.
+    expect([minutes.getAttribute('aria-valuetext'), minutes.hasAttribute('aria-valuenow')]).toEqual(['blank', false])
     // A cleared part steps from its first value going up.
     await key(minutes, 'ArrowUp')
     expect(minutes.value).toBe('00')
@@ -288,12 +290,13 @@ describe('The schedule editor\'s time field', () => {
   it('focuses the nearest part on a press on its padding or separators, so the focus never goes to nothing', async () => {
     const host = await mount(createElement(Editor, { seen: [] }))
     const field = host.querySelector<HTMLElement>('[role="group"][aria-label="At"]')!
-    const separator = field.querySelector('.time-field-separator')!
-    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    // Parts laid out 20 pixels apart; a press at x 45 is nearest the minutes, centred at 50.
+    field.querySelectorAll<HTMLInputElement>('input').forEach((input, index) => Object.defineProperty(input, 'getBoundingClientRect', { value: () => ({ left: 20 * index + 5, right: 20 * index + 15 }) }))
+    const separator = field.querySelectorAll('.time-field-separator')[1]!
+    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 45 })
     await act(async () => { separator.dispatchEvent(press) })
     expect(press.defaultPrevented).toBe(true)
-    expect(field.contains(document.activeElement)).toBe(true)
-    expect(document.activeElement?.getAttribute('role')).toBe('spinbutton')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Seconds')
     // A press on a part itself is the browser's to handle.
     const minutes = field.querySelector<HTMLInputElement>('[aria-label="Minutes"]')!
     const onPart = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
@@ -405,6 +408,38 @@ describe('The time picker', () => {
     expect(picker()).toBeNull()
     expect(shown(host, 'When')).toBe('09 15 00 AM')
     expect(reached).toEqual([])
+  })
+
+  it('gives nothing back after a press that ends in pointercancel, and later presses go back to the column last used', async () => {
+    const host = await mount(createElement(Field, { seen: [] }))
+    const elsewhere = [...host.querySelectorAll('button')].find(item => item.textContent === 'Elsewhere')!
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { elsewhere.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })) })
+    await act(async () => { (document.activeElement as HTMLElement).blur(); document.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true })) })
+    // A later press that leaves the focus on the body is not the old press's to answer.
+    await act(async () => { document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })) })
+    expect(document.activeElement).toBe(document.body)
+    // Open on the hours, move to the minutes column, press outside: the minutes take the focus once the press is over.
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await key(document.activeElement!, 'ArrowRight')
+    await act(async () => { elsewhere.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })) })
+    await act(async () => { (document.activeElement as HTMLElement).blur(); document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })) })
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Minutes')
+  })
+
+  it('keeps the time on Enter in a part while the picker is open, without the dialog behind taking it', async () => {
+    const reached: string[] = []
+    const seen: number[] = []
+    const host = await mount(createElement('form', { onKeyDown: (event: { key: string }) => reached.push(event.key) }, createElement(Field, { seen })))
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await key(document.activeElement!, 'ArrowDown')
+    const hours = host.querySelector<HTMLInputElement>('[aria-label="Hours"]')!
+    await act(async () => { hours.focus() })
+    expect(picker()).not.toBeNull()
+    await key(hours, 'Enter')
+    expect(picker()).toBeNull()
+    expect(seen.at(-1)).toBe(at(10, 15))
+    expect(reached).not.toContain('Enter')
   })
 
   it('gives the focus back to the field when the window loses it with the picker open', async () => {

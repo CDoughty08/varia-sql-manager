@@ -5,11 +5,15 @@ import SubDialog from '../dialogs/SubDialog'
 import { useForcedColors } from '../live/LiveChart'
 import { lastBackupOf, sourceSets, timelineCoverage, timelinePointAllowed } from './model'
 import type { SectionProps } from './fields'
+import DraftInput from '../kit/DraftInput'
 import TimeField from '../kit/TimeField'
 import { coverage, followPoint, position, stepPoint, timeMs, timelineWindow, timeText } from './timeline'
 
-/** A day on the timeline's zone-free clock: the Time field edits the point's time within its day. */
+/** A day on the timeline's zone-free clock: the Time field edits the point's time within its day (a point before 1970 too). */
 const dayMs = 86_400_000
+const dayTime = (point: number) => (point % dayMs + dayMs) % dayMs
+/** The earliest year a STOPAT datetime takes; an earlier one is a year still being typed. */
+const firstYear = 1753
 const fieldId = (documentId: string, key: string) => `restore-${documentId}-${key}`
 
 /** The track's drawing, in CSS pixels: never stretched, so a mark keeps its size and shape at any dialog width. */
@@ -107,10 +111,10 @@ export default function BackupTimeline({ state, draft, facts, service }: Pick<Se
       <label className="checkbox-label"><input type="radio" name={id('mode')} checked={!specific} onChange={() => setSpecific(false)} />{skippedCopyOnly ? `Latest supported recovery point (${lastBackup!.replace('T', ' ')}; skips later copy-only log)` : `Last backup taken${lastBackup ? ` (${lastBackup.replace('T', ' ')})` : ''}`}</label>
       <label className="checkbox-label"><input type="radio" name={id('mode')} checked={specific} onChange={() => setSpecific(true)} />Specific date and time</label>
     </fieldset>
-    <div className="property-row"><label htmlFor={id('date')}>Date:</label><input id={id('date')} type="date" value={text.slice(0, 10)} disabled={!specific}
-      onChange={event => { const ms = timeMs(`${event.target.value}T${text.slice(11)}`); if (ms !== undefined) move(ms) }} /></div>
-    <div className="property-row"><label htmlFor={id('time')}>Time:</label><TimeField id={id('time')} label="Time" value={Math.floor(point % dayMs / 1000)} disabled={!specific}
-      onChange={seconds => move(point - point % dayMs + seconds * 1000)} /></div>
+    <div className="property-row"><label htmlFor={id('date')}>Date:</label><DraftInput id={id('date')} type="date" value={point} disabled={!specific}
+      format={ms => timeText(ms).slice(0, 10)} parse={date => Number(date.slice(0, 4)) >= firstYear ? timeMs(`${date}T${text.slice(11)}`) : undefined} onCommit={move} /></div>
+    <div className="property-row"><label htmlFor={id('time')}>Time:</label><TimeField id={id('time')} label="Time" value={Math.floor(dayTime(point) / 1000)} disabled={!specific}
+      onChange={seconds => move(point - dayTime(point) + seconds * 1000)} /></div>
     <div className="property-row"><label htmlFor={id('interval')}>Timeline Interval:</label>
       <select id={id('interval')} value={interval} onChange={event => chooseInterval(event.target.value as TimelineInterval)}>
         {timelineIntervals.map(value => <option key={value} value={value}>{timelineIntervalSpecs[value].label}</option>)}

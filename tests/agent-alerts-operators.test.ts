@@ -16,7 +16,8 @@ import { commandDescriptor } from '../src/shared/commands/catalog'
 import type { ApiResult } from '../src/shared/contracts'
 import { agentObjectText } from '../src/renderer/src/agent/AlertOperatorDocumentService'
 import { alertsNote, deleteBlocked, gridStep, nextMethods } from '../src/renderer/src/agent/OperatorsDocument'
-import { testBlocked } from '../src/renderer/src/agent/OperatorDocument'
+import { dutyTime, testBlocked } from '../src/renderer/src/agent/OperatorDocument'
+import { secondsOf } from '../src/shared/agent/schedule'
 import { deleteObjectDefinition } from '../src/renderer/src/dialogs/definitions'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -204,6 +205,9 @@ describe("the operator document's and grid's shared rules", () => {
     expect(testBlocked(operatorModel({ mail: { ...mail, xps: false } }), draft, 0)).toBe(agentOperatorText.testMailOff)
     expect(testBlocked(model, { ...draft, email: 'other@example.test' }, 1)).toContain('Save the operator first')
     expect(testBlocked(operatorModel({ operator: undefined }), draft, 0)).toContain('Save the operator first')
+    // Pager duty times are whole minutes, as their fields show them: seconds a stored time had are not saved again.
+    expect(dutyTime(secondsOf(83000))).toBe(83000)
+    expect(dutyTime(secondsOf(233059))).toBe(233000)
   })
   it('needs no release gate for any command (AG-9), and Properties on an alert or operator a document', () => {
     for (const [id, entry] of Object.entries({ ...agentAlertCommandEntries(), ...agentOperatorCommandEntries() })) expect(entry.precondition, id).not.toContain('agentEnabled')

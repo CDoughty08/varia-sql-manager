@@ -343,6 +343,9 @@ describe('the Backup Timeline', () => {
     const at = timeMs('2026-10-29T21:05:43')!
     expect(timeText(at)).toBe('2026-10-29T21:05:43')
     expect([timeMs('2026-02-30T00:00:00'), timeMs('2026-10-29 21:05:43')]).toEqual([undefined, undefined])
+    // A year Date.UTC would read as 19xx (one still being typed, 0002) is refused, not moved to 1902.
+    expect(timeMs('0002-10-29T00:00:00')).toBeUndefined()
+    expect(timeText(timeMs('1902-10-29T00:00:00')!)).toBe('1902-10-29T00:00:00')
     const span = timelineWindow(history, 'hour')
     expect([timeText(span.from), timeText(span.to)]).toEqual(['2026-10-29T20:05:46', '2026-10-29T21:05:46'])
     expect(timeText(stepPoint('ArrowRight', false, at, span)!)).toBe('2026-10-29T21:06:43')

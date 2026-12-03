@@ -88,6 +88,10 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
         change(erased.value, erased.digits === undefined ? undefined : { part, digits: erased.digits, base: erased.value, before: erased.digits ? before : erased.value })
         return
       }
+      // With the picker open, Enter in a part keeps its time, as Set does, rather than pressing a dialog's OK.
+      case 'Enter':
+        if (picker) { event.preventDefault(); event.stopPropagation(); close(true, true) }
+        return
       // Escape closes the picker first (putting its time back), then undoes digits being typed (the part's value before them,
       // as erasing them does); only then is it the dialog's.
       case 'Escape':
@@ -166,8 +170,11 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
   // the field and the picker, or the window losing the focus, closes it keeping the time.
   const [place, setPlace] = useState<{ readonly top: number; readonly left: number }>()
   const open = !!picker
+  // The column last used, kept after the picker closes: the focus goes back to its part.
+  const column = useRef(0)
+  if (picker) column.current = picker.column
   const refocus = useRef(() => {})
-  refocus.current = () => focusPart(Math.min(picker?.column ?? active, parts.length - 1))
+  refocus.current = () => focusPart(Math.min(column.current, parts.length - 1))
   useLayoutEffect(() => {
     if (!open) { setPlace(undefined); return }
     const field = root.current, card = popover.current
@@ -180,12 +187,19 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
     placeCard()
     // Closing takes the focused column away: the focus goes back to the field's part unless the press gave it to something else
     // (checked once the press is over), so a dialog behind keeps its keys. Leaving the window puts it there for the return.
-    const back = () => { const active = doc.activeElement; if (!active || active === doc.body) refocus.current() }
+    // A press that ends in pointercancel (a drag the browser took over) gives nothing back, and leaves no listener behind.
+    const back = (event: Event) => {
+      doc.removeEventListener('pointerup', back, true)
+      doc.removeEventListener('pointercancel', back, true)
+      const active = doc.activeElement
+      if (event.type === 'pointerup' && (!active || active === doc.body)) refocus.current()
+    }
     const press = (event: PointerEvent) => {
       const path = event.composedPath()
       if (path.includes(field) || path.includes(card)) return
       setPicker(undefined)
-      doc.addEventListener('pointerup', back, { once: true, capture: true })
+      doc.addEventListener('pointerup', back, true)
+      doc.addEventListener('pointercancel', back, true)
     }
     const blur = () => { setPicker(undefined); refocus.current() }
     doc.addEventListener('pointerdown', press, true)
@@ -231,7 +245,7 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
         {index > 0 && part !== 'meridiem' && <span className="time-field-separator" aria-hidden="true">:</span>}
         <input ref={element => { inputs.current[index] = element }} id={index === 0 ? id : undefined} className="time-field-part" data-part={part} type="text" role="spinbutton"
           inputMode={part === 'meridiem' ? 'text' : 'numeric'} aria-label={partNames[part]} aria-valuemin={low} aria-valuemax={high}
-          aria-valuenow={partNumber(value, part, clock)} aria-valuetext={partText(value, part, clock)} value={text} size={2} maxLength={2}
+          aria-valuenow={typed === '' ? undefined : partNumber(value, part, clock)} aria-valuetext={typed === '' ? 'blank' : partText(value, part, clock)} value={text} size={2} maxLength={2}
           tabIndex={index === active ? 0 : -1} disabled={disabled} spellCheck={false} autoComplete="off" data-typing={typed !== undefined || undefined}
           onChange={() => {}} onKeyDown={event => keyDown(event, index)} onPaste={paste}
           onFocus={event => { setActive(index); if (current && current.part !== part) setTyping(undefined); event.currentTarget.select() }} onMouseUp={event => event.currentTarget.select()} />
