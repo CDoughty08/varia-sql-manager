@@ -4,16 +4,17 @@ import { agentAlertText, notifyEmail, notifyPager } from '../../../shared/action
 import type { AgentDutyHours } from '../../../shared/actions/agent-job.ts'
 import { agentOperatorText, changedAgentOperatorFields, type AgentOperatorDocumentModel, type AgentOperatorDraft, type AgentOperatorField, type AgentOperatorProblem } from '../../../shared/actions/agent-operator.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
+import { secondsOf, timeOf } from '../../../shared/agent/schedule.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { resizeScript, selectSection, setScriptOpen } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
-import DraftInput from '../kit/DraftInput'
 import FactGrid from '../kit/FactGrid'
 import InlineError from '../kit/InlineError'
 import ObjectInspectorFrame, { type InspectorTab } from '../kit/ObjectInspectorFrame'
 import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/PropertyField'
 import Skeleton from '../kit/Skeleton'
+import TimeField from '../kit/TimeField'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import { operatorSections, type AgentObjectState, type OperatorDocumentService } from './AlertOperatorDocumentService'
@@ -36,11 +37,6 @@ function fieldText(field: AgentOperatorField, problems: readonly AgentOperatorPr
   const warnings = own.filter(problem => problem.severity === 'warning').map(problem => problem.message)
   return { ...error ? { error } : {}, ...warnings.length ? { note: warnings.join(' ') } : {} }
 }
-/** hhmmss as msdb keeps it, and the HH:MM a time input shows. */
-export const timeText = (value: number) => `${String(Math.floor(value / 10000)).padStart(2, '0')}:${String(Math.floor(value / 100) % 100).padStart(2, '0')}`
-export const timeValue = (text: string) => { const [hours, minutes] = text.split(':').map(Number); return Number.isFinite(hours) && Number.isFinite(minutes) ? hours! * 10000 + minutes! * 100 : 0 }
-/** hh:mm as hhmm00 once both parts are typed; undefined while a part is cleared, so the field keeps what was typed. */
-export const dutyTime = (text: string) => /^\d{2}:\d{2}/.test(text) ? timeValue(text) : undefined
 const days = [{ bit: 2, label: 'Monday' }, { bit: 4, label: 'Tuesday' }, { bit: 8, label: 'Wednesday' }, { bit: 16, label: 'Thursday' }, { bit: 32, label: 'Friday' }, { bit: 64, label: 'Saturday' }, { bit: 1, label: 'Sunday' }] as const
 
 /** Why Send test e-mail is unavailable, or undefined when it can run. */
@@ -104,8 +100,8 @@ function DutySection({ state, draft, editable, problems, changed, service }: Pro
   const hoursRow = (label: string, key: 'weekday' | 'saturday' | 'sunday') => {
     const value: AgentDutyHours = draft[key]
     return <tr key={key}><th scope="row">{label}</th>
-      <td><DraftInput type="time" className="property-input" aria-label={`${label} start`} value={value.start} format={timeText} parse={dutyTime} disabled={!editable} onCommit={time => update({ [key]: { ...value, start: time } })} /></td>
-      <td><DraftInput type="time" className="property-input" aria-label={`${label} end`} value={value.end} format={timeText} parse={dutyTime} disabled={!editable} onCommit={time => update({ [key]: { ...value, end: time } })} /></td>
+      <td><TimeField label={`${label} start`} seconds={false} value={secondsOf(value.start)} disabled={!editable} onChange={seconds => update({ [key]: { ...value, start: timeOf(seconds) } })} /></td>
+      <td><TimeField label={`${label} end`} seconds={false} value={secondsOf(value.end)} disabled={!editable} onChange={seconds => update({ [key]: { ...value, end: timeOf(seconds) } })} /></td>
     </tr>
   }
   const duty = { description: 'When a page may be sent: the days, and the hours on weekdays, Saturday and Sunday.', ...fieldText('duty', problems) }

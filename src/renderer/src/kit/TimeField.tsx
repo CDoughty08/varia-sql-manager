@@ -1,0 +1,228 @@
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type FocusEvent, type KeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
+import Icon from '../Icon'
+import {
+  edgePart, eraseDigit, partNames, partNumber, partRange, partText, pickerColumns, pickerStep, parseTimeText, stepPart, timeFieldClock, timeParts,
+  timeWords, typeDigit, typeMeridiem, type TimeClock, type TimePart, type TimeShape
+} from './time-field'
+
+interface Props {
+  /** The time of day, in seconds since midnight. */
+  readonly value: number
+  readonly onChange: (value: number) => void
+  /** The field's name (the group's accessible name). */
+  readonly label: string
+  /** Put on the hours part, so a `<label htmlFor>` elsewhere focuses the field. */
+  readonly id?: string
+  /** Whether it shows seconds (default true). */
+  readonly seconds?: boolean
+  readonly clock?: TimeClock
+  readonly disabled?: boolean
+  readonly className?: string
+}
+
+/** Digits typed into the focused part, kept while the value is still the one they made (`base`); '' draws the part cleared. */
+interface Typing { readonly part: TimePart; readonly digits: string; readonly base: number }
+
+/**
+ * A time of day as typed parts, Windows style: each part is a spin button that takes digits (3 then 0 is 30, then the caret moves
+ * on), Up/Down, Home/End, Backspace, A/P and a pasted time, and the clock button (or Alt+Down) opens a picker of hour, minute,
+ * second and AM/PM columns. Each part is a real input, so the workbench's keys treat it as text entry (contextkeys.ts).
+ */
+export default function TimeField({ value, onChange, label, id, seconds = true, clock = timeFieldClock, disabled, className }: Props) {
+  const shape: TimeShape = { clock, seconds }
+  const parts = timeParts(shape)
+  const [active, setActive] = useState(0)
+  const [typing, setTyping] = useState<Typing>()
+  const [picker, setPicker] = useState<{ readonly saved: number; readonly column: number; readonly layer: HTMLElement }>()
+  const inputs = useRef<(HTMLInputElement | null)[]>([])
+  const root = useRef<HTMLSpanElement>(null)
+  const popover = useRef<HTMLDivElement>(null)
+  const current = typing && typing.base === value ? typing : undefined
+
+  useEffect(() => { if (disabled) { setPicker(undefined); setTyping(undefined) } }, [disabled])
+
+  const focusPart = (index: number) => {
+    const at = Math.max(0, Math.min(parts.length - 1, index))
+    setActive(at)
+    const input = inputs.current[at]
+    input?.focus({ preventScroll: true })
+    input?.select()
+  }
+  const change = (next: number, keep?: Typing) => {
+    setTyping(keep && { ...keep, base: next })
+    if (next !== value) onChange(next)
+  }
+
+  const keyDown = (event: KeyboardEvent<HTMLInputElement>, index: number) => {
+    const part = parts[index]!
+    if (event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) { event.preventDefault(); toggle(index); return }
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    const digits = current?.part === part ? current.digits : undefined
+    if (/^\d$/.test(event.key)) {
+      event.preventDefault()
+      const typed = typeDigit(value, part, digits ?? '', event.key, clock)
+      change(typed.value, typed.advance ? undefined : { part, digits: typed.digits, base: typed.value })
+      if (typed.advance && index < parts.length - 1) focusPart(index + 1)
+      return
+    }
+    const meridiem = event.key.length === 1 ? typeMeridiem(value, event.key, clock) : undefined
+    if (meridiem !== undefined) { event.preventDefault(); change(meridiem); return }
+    switch (event.key) {
+      // A cleared part starts again from its first value going up and its last going down, as a native time input does.
+      case 'ArrowUp': case 'ArrowDown': event.preventDefault(); change(digits === '' ? edgePart(value, part, event.key === 'ArrowDown', clock) : stepPart(value, part, event.key === 'ArrowUp' ? 1 : -1, clock)); return
+      case 'Home': case 'End': event.preventDefault(); change(edgePart(value, part, event.key === 'End', clock)); return
+      case 'ArrowLeft': event.preventDefault(); setTyping(undefined); focusPart(index - 1); return
+      case 'ArrowRight': case ':': case '.': case ' ': event.preventDefault(); setTyping(undefined); focusPart(index + 1); return
+      case 'Backspace': case 'Delete': {
+        event.preventDefault()
+        const erased = eraseDigit(value, part, digits, clock)
+        change(erased.value, erased.digits === undefined ? undefined : { part, digits: erased.digits, base: erased.value })
+        return
+      }
+      case 'Escape': if (current) { event.preventDefault(); event.stopPropagation(); setTyping(undefined) } return
+    }
+    // Any other character would edit the text: the parts take only the keys above.
+    if (event.key.length === 1) event.preventDefault()
+  }
+  const paste = (event: ClipboardEvent<HTMLInputElement>) => {
+    event.preventDefault()
+    const pasted = parseTimeText(event.clipboardData.getData('text/plain'))
+    if (pasted !== undefined) change(shape.seconds ? pasted : pasted - pasted % 60 + value % 60)
+  }
+  const leave = (event: FocusEvent) => {
+    const to = event.relatedTarget as Node | null
+    if (to && (root.current?.contains(to) || popover.current?.contains(to))) return
+    setTyping(undefined)
+    if (picker) setPicker(undefined)
+  }
+
+  // The picker: Set or Enter keeps the time it shows, Cancel or Escape puts back the time it opened on, a press elsewhere keeps it.
+  const columns = pickerColumns(value, shape)
+  function toggle(index = active) {
+    if (disabled) return
+    if (picker) { close(true, true); return }
+    // Drawn in the modal dialog's layer when there is one, else the document's body: a document pane's container query
+    // (container-type) would otherwise hold a fixed popover to the pane. React still bubbles its events to the field.
+    const field = root.current
+    const layer = field?.closest<HTMLElement>('.modal-backdrop') ?? field?.ownerDocument.body
+    if (!layer) return
+    setTyping(undefined)
+    setPicker({ saved: value, column: Math.min(index, columns.length - 1), layer })
+  }
+  function close(keep: boolean, refocus: boolean) {
+    if (!picker) return
+    if (!keep && value !== picker.saved) onChange(picker.saved)
+    setPicker(undefined)
+    if (refocus) focusPart(Math.min(picker.column, parts.length - 1))
+  }
+  const focusColumn = (column: number) => {
+    const at = Math.max(0, Math.min(columns.length - 1, column))
+    setPicker(state => state && { ...state, column: at })
+    popover.current?.querySelector<HTMLElement>(`[data-column="${at}"]`)?.focus({ preventScroll: true })
+  }
+  const columnKey = (event: KeyboardEvent<HTMLDivElement>, column: number) => {
+    const step = ({ ArrowUp: 'up', ArrowDown: 'down', Home: 'home', End: 'end' } as const)[event.key as 'ArrowUp']
+    if (event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) { event.preventDefault(); close(true, true); return }
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    if (step) { event.preventDefault(); const next = pickerStep(columns[column]!, step); if (next !== undefined) change(next); return }
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); focusColumn(column + (event.key === 'ArrowLeft' ? -1 : 1)) }
+  }
+  const popoverKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(false, true) }
+    else if (event.key === 'Tab') {
+      // Tab stays in the picker (its column and buttons), as in a dialog: Set, Cancel or Escape leave it.
+      event.preventDefault()
+      event.stopPropagation()
+      const stops = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="listbox"][tabindex="0"], button')]
+      const at = stops.indexOf(event.currentTarget.ownerDocument.activeElement as HTMLElement)
+      stops[(at + (event.shiftKey ? -1 : 1) + stops.length) % stops.length]?.focus({ preventScroll: true })
+    }
+    else if (event.key === 'Enter' && !(event.target as Element).closest('button')) { event.preventDefault(); close(true, true) }
+  }
+
+  // Placed under the field (over it when there is no room below), and kept there as the page scrolls or resizes; a press outside
+  // the field and the picker, or the window losing the focus, closes it keeping the time.
+  const [place, setPlace] = useState<{ readonly top: number; readonly left: number }>()
+  const open = !!picker
+  useLayoutEffect(() => {
+    if (!open) { setPlace(undefined); return }
+    const field = root.current, card = popover.current
+    if (!field || !card) return
+    const doc = field.ownerDocument, view = doc.defaultView ?? window
+    const placeCard = () => {
+      const box = field.getBoundingClientRect(), inset = 8, gap = 4, width = card.offsetWidth, height = card.offsetHeight
+      const below = view.innerHeight - box.bottom - gap - inset, above = box.top - gap - inset
+      const top = height > below && above > below ? Math.max(inset, box.top - gap - height) : box.bottom + gap
+      const left = Math.max(inset, Math.min(box.left, view.innerWidth - width - inset))
+      setPlace(now => now && now.top === top && now.left === left ? now : { top, left })
+    }
+    placeCard()
+    const press = (event: PointerEvent) => { const path = event.composedPath(); if (!path.includes(field) && !path.includes(card)) setPicker(undefined) }
+    const blur = () => setPicker(undefined)
+    doc.addEventListener('pointerdown', press, true)
+    doc.addEventListener('scroll', placeCard, true)
+    view.addEventListener('resize', placeCard)
+    view.addEventListener('blur', blur)
+    return () => { doc.removeEventListener('pointerdown', press, true); doc.removeEventListener('scroll', placeCard, true); view.removeEventListener('resize', placeCard); view.removeEventListener('blur', blur) }
+  }, [open])
+  // Focus goes to the column of the part the field was on once the picker is drawn.
+  const opened = useRef(false)
+  useLayoutEffect(() => {
+    if (!picker || !place) { if (!picker) opened.current = false; return }
+    if (!opened.current) { opened.current = true; focusColumn(picker.column) }
+  }, [picker, place])
+  // Each column keeps its selected option in the middle.
+  useLayoutEffect(() => {
+    if (!place) return
+    popover.current?.querySelectorAll<HTMLElement>('[role="listbox"]').forEach(list => {
+      const option = list.querySelector<HTMLElement>('[aria-selected="true"]')
+      if (option) list.scrollTop = option.offsetTop - (list.clientHeight - option.offsetHeight) / 2
+    })
+  }, [place, value])
+
+  const ids = useId()
+  return <span ref={root} className={`time-field${className ? ` ${className}` : ''}`} role="group" aria-label={label} aria-description={timeWords(value, shape)}
+    data-disabled={disabled || undefined} onBlur={leave}>
+    {parts.map((part, index) => {
+      const [low, high] = partRange(part, clock)
+      const typed = current?.part === part ? current.digits : undefined
+      const text = typed === undefined ? partText(value, part, clock) : typed === '' ? '--' : typed.padStart(2, '0')
+      return <Fragment key={part}>
+        {index > 0 && part !== 'meridiem' && <span className="time-field-separator" aria-hidden="true">:</span>}
+        <input ref={element => { inputs.current[index] = element }} id={index === 0 ? id : undefined} className="time-field-part" data-part={part} type="text" role="spinbutton"
+          inputMode={part === 'meridiem' ? 'text' : 'numeric'} aria-label={partNames[part]} aria-valuemin={low} aria-valuemax={high}
+          aria-valuenow={partNumber(value, part, clock)} aria-valuetext={partText(value, part, clock)} value={text} size={2} maxLength={2}
+          tabIndex={index === active ? 0 : -1} disabled={disabled} spellCheck={false} autoComplete="off" data-typing={typed !== undefined || undefined}
+          onChange={() => {}} onKeyDown={event => keyDown(event, index)} onPaste={paste}
+          onFocus={event => { setActive(index); event.currentTarget.select() }} onMouseUp={event => event.currentTarget.select()} />
+      </Fragment>
+    })}
+    <button type="button" className="time-field-pick" tabIndex={-1} aria-label="Choose a time" aria-haspopup="dialog" aria-expanded={open}
+      aria-controls={open ? `${ids}picker` : undefined} disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={() => toggle()}>
+      <Icon name="watch" />
+    </button>
+    {picker && createPortal(<div ref={popover} id={`${ids}picker`} className="time-picker" role="dialog" aria-label="Choose a time" onKeyDown={popoverKey}
+      style={place ? { top: `${place.top}px`, left: `${place.left}px` } : { visibility: 'hidden' }}>
+      <div className="time-picker-columns">
+        {columns.map((column, index) => {
+          const selected = column.options.findIndex(option => option.selected)
+          return <div key={column.part} className="time-picker-column">
+            <span className="time-picker-heading" aria-hidden="true">{column.heading}</span>
+            <div className="time-picker-list" role="listbox" aria-label={partNames[column.part]} tabIndex={index === picker.column ? 0 : -1} data-column={index}
+              aria-activedescendant={selected >= 0 ? `${ids}${column.part}-${selected}` : undefined} onKeyDown={event => columnKey(event, index)}
+              onFocus={() => setPicker(state => state && state.column !== index ? { ...state, column: index } : state)}>
+              {column.options.map((option, place) => <div key={option.text} id={`${ids}${column.part}-${place}`} className="time-picker-option" role="option"
+                aria-selected={option.selected} onMouseDown={event => event.preventDefault()}
+                onClick={() => { change(option.value); focusColumn(index) }}>{option.text}</div>)}
+            </div>
+          </div>
+        })}
+      </div>
+      <div className="time-picker-footer">
+        <button type="button" onClick={() => close(false, true)}>Cancel</button>
+        <button type="button" className="primary" onClick={() => close(true, true)}>Set</button>
+      </div>
+    </div>, picker.layer)}
+  </span>
+}

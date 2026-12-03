@@ -5,8 +5,11 @@ import SubDialog from '../dialogs/SubDialog'
 import { useForcedColors } from '../live/LiveChart'
 import { lastBackupOf, sourceSets, timelineCoverage, timelinePointAllowed } from './model'
 import type { SectionProps } from './fields'
+import TimeField from '../kit/TimeField'
 import { coverage, followPoint, position, stepPoint, timeMs, timelineWindow, timeText } from './timeline'
 
+/** A day on the timeline's zone-free clock: the Time field edits the point's time within its day. */
+const dayMs = 86_400_000
 const fieldId = (documentId: string, key: string) => `restore-${documentId}-${key}`
 
 /** The track's drawing, in CSS pixels: never stretched, so a mark keeps its size and shape at any dialog width. */
@@ -106,8 +109,8 @@ export default function BackupTimeline({ state, draft, facts, service }: Pick<Se
     </fieldset>
     <div className="property-row"><label htmlFor={id('date')}>Date:</label><input id={id('date')} type="date" value={text.slice(0, 10)} disabled={!specific}
       onChange={event => { const ms = timeMs(`${event.target.value}T${text.slice(11)}`); if (ms !== undefined) move(ms) }} /></div>
-    <div className="property-row"><label htmlFor={id('time')}>Time:</label><input id={id('time')} type="time" step={1} value={text.slice(11)} disabled={!specific}
-      onChange={event => { const value = event.target.value.length === 5 ? `${event.target.value}:00` : event.target.value; const ms = timeMs(`${text.slice(0, 10)}T${value}`); if (ms !== undefined) move(ms) }} /></div>
+    <div className="property-row"><label htmlFor={id('time')}>Time:</label><TimeField id={id('time')} label="Time" value={Math.floor(point % dayMs / 1000)} disabled={!specific}
+      onChange={seconds => move(point - point % dayMs + seconds * 1000)} /></div>
     <div className="property-row"><label htmlFor={id('interval')}>Timeline Interval:</label>
       <select id={id('interval')} value={interval} onChange={event => chooseInterval(event.target.value as TimelineInterval)}>
         {timelineIntervals.map(value => <option key={value} value={value}>{timelineIntervalSpecs[value].label}</option>)}

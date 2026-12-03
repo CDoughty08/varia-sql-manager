@@ -1,0 +1,297 @@
+// @vitest-environment happy-dom
+// TimeField: the Agent schedule editor's time parts take typed digits (3 then 0 in the minutes is 30, not 00, the bug a native
+// time input had when the editor wrote its value back on every keystroke), step, clear, paste and AM/PM, and its picker sets,
+// cancels and closes. DraftInput keeps the schedule's native date inputs' own typing state the same way.
+import { act, createElement, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it } from 'vitest'
+import ScheduleEditor from '../src/renderer/src/agent/ScheduleEditor'
+import { draftChange, draftText, type FieldDraft } from '../src/renderer/src/kit/draft-field'
+import TimeField from '../src/renderer/src/kit/TimeField'
+import {
+  edgePart, eraseDigit, parseTimeText, partText, pickerColumns, pickerStep, stepPart, timeParts, timeWords, typeDigit, typeMeridiem, withPart, type TimeClock, type TimePart
+} from '../src/renderer/src/kit/time-field'
+import { formatDate, freq, noEndDate, parseDate, subday, type AgentScheduleFields } from '../src/shared/agent/schedule'
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+const cleanups: (() => void)[] = []
+afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
+
+const at = (h: number, m = 0, s = 0) => h * 3600 + m * 60 + s
+/** Types digits into a part the way TimeField does, moving on when a part completes. */
+function typeAll(value: number, keys: string, clock: TimeClock, parts: readonly TimePart[] = ['hours', 'minutes', 'seconds']) {
+  let index = 0, digits = ''
+  for (const key of keys) {
+    const typed = typeDigit(value, parts[index]!, digits, key, clock)
+    value = typed.value
+    digits = typed.digits
+    if (typed.advance) index = Math.min(parts.length - 1, index + 1)
+  }
+  return { value, index }
+}
+
+describe('time-field typing', () => {
+  it('builds a part from its digits, so 3 then 0 in the minutes is 30 and the caret moves on', () => {
+    const first = typeDigit(at(2), 'minutes', '', '3', '12')
+    expect(first).toEqual({ value: at(2, 3), digits: '3', advance: false })
+    expect(typeDigit(first.value, 'minutes', first.digits, '0', '12')).toEqual({ value: at(2, 30), digits: '', advance: true })
+    expect(typeAll(at(0), '0230', '12')).toEqual({ value: at(2, 30), index: 2 })
+    expect(typeAll(at(0), '023005', '24')).toEqual({ value: at(2, 30, 5), index: 2 })
+  })
+
+  it('moves on at once when no second digit could fit, and starts a part again past its highest', () => {
+    expect(typeDigit(at(0), 'minutes', '', '7', '12')).toEqual({ value: at(0, 7), digits: '', advance: true })
+    expect(typeDigit(at(0), 'hours', '', '2', '12')).toMatchObject({ advance: true })
+    expect(typeDigit(at(0), 'hours', '', '2', '24')).toMatchObject({ digits: '2', advance: false })
+    expect(typeDigit(at(0), 'hours', '1', '3', '12')).toMatchObject({ value: at(3), advance: true })
+    expect(typeDigit(at(0), 'hours', '2', '5', '24')).toMatchObject({ value: at(5), advance: true })
+  })
+
+  it('keeps a 12-hour hour\'s AM or PM, waits on a 0, and reads 00 and 12 as 12', () => {
+    expect(typeDigit(at(14), 'hours', '', '3', '12')).toMatchObject({ value: at(15), advance: true })
+    expect(typeDigit(at(14), 'hours', '', '0', '12')).toEqual({ value: at(14), digits: '0', advance: false })
+    expect(typeDigit(at(14), 'hours', '0', '0', '12')).toMatchObject({ value: at(12) })
+    expect(typeDigit(at(3), 'hours', '1', '2', '12')).toMatchObject({ value: at(0) })
+    expect(typeDigit(at(15), 'hours', '1', '2', '12')).toMatchObject({ value: at(12) })
+    expect(typeDigit(at(3), 'meridiem', '', '5', '12')).toEqual({ value: at(3), digits: '', advance: false })
+  })
+
+  it('steps parts with Up and Down, wrapping minutes and seconds without carrying and hours through the day', () => {
+    expect(stepPart(at(2, 59), 'minutes', 1, '12')).toBe(at(2, 0))
+    expect(stepPart(at(2, 0, 0), 'seconds', -1, '12')).toBe(at(2, 0, 59))
+    expect(stepPart(at(11), 'hours', 1, '12')).toBe(at(12))
+    expect(stepPart(at(0), 'hours', -1, '12')).toBe(at(23))
+    expect(stepPart(at(9, 15), 'meridiem', 1, '12')).toBe(at(21, 15))
+    expect(edgePart(at(15, 20), 'hours', false, '12')).toBe(at(12, 20))
+    expect(edgePart(at(3, 20), 'hours', true, '12')).toBe(at(11, 20))
+    expect(edgePart(at(3, 20), 'minutes', true, '12')).toBe(at(3, 59))
+  })
+
+  it('clears a part with Backspace and drops the last digit typed', () => {
+    expect(eraseDigit(at(2, 30), 'minutes', undefined, '12')).toEqual({ value: at(2, 30), digits: '' })
+    expect(eraseDigit(at(2, 35), 'minutes', '35', '12')).toEqual({ value: at(2, 3), digits: '3' })
+    expect(eraseDigit(at(2, 3), 'minutes', '3', '12')).toEqual({ value: at(2, 3), digits: '' })
+    expect(eraseDigit(at(14), 'meridiem', undefined, '12')).toEqual({ value: at(14), digits: undefined })
+  })
+
+  it('takes A and P for AM and PM on a 12-hour clock only', () => {
+    expect(typeMeridiem(at(9), 'p', '12')).toBe(at(21))
+    expect(typeMeridiem(at(21), 'A', '12')).toBe(at(9))
+    expect(typeMeridiem(at(9), 'p', '24')).toBeUndefined()
+    expect(typeMeridiem(at(9), 'x', '12')).toBeUndefined()
+  })
+
+  it('reads a pasted time in either clock, and refuses what is no time of day', () => {
+    expect(parseTimeText('14:30')).toBe(at(14, 30))
+    expect(parseTimeText(' 2:30 PM ')).toBe(at(14, 30))
+    expect(parseTimeText('2:30:05 pm')).toBe(at(14, 30, 5))
+    expect(parseTimeText('12:00 a.m.')).toBe(at(0))
+    expect(parseTimeText('2 PM')).toBe(at(14))
+    for (const text of ['24:00', '13:00 PM', '0:30 AM', '2:60', '2', 'noon', '']) expect(parseTimeText(text), text).toBeUndefined()
+  })
+
+  it('draws parts, words and picker columns as the clock has them', () => {
+    expect(timeParts({ clock: '12', seconds: true })).toEqual(['hours', 'minutes', 'seconds', 'meridiem'])
+    expect(timeParts({ clock: '24', seconds: false })).toEqual(['hours', 'minutes'])
+    expect(partText(at(0, 5), 'hours', '12')).toBe('12')
+    expect(partText(at(14), 'meridiem', '12')).toBe('PM')
+    expect(timeWords(at(14, 30), { clock: '12', seconds: true })).toBe('2:30:00 PM')
+    expect(timeWords(at(14, 30), { clock: '24', seconds: false })).toBe('14:30')
+    const columns = pickerColumns(at(23, 5), { clock: '12', seconds: false })
+    expect(columns.map(column => column.part)).toEqual(['hours', 'minutes', 'meridiem'])
+    expect(columns[0]!.options.map(option => option.text).slice(0, 3)).toEqual(['12', '01', '02'])
+    expect(columns[0]!.options.find(option => option.selected)?.text).toBe('11')
+    // Down from 11 PM wraps to 12 PM in the hour column; AM/PM stays.
+    expect(pickerStep(columns[0]!, 'down')).toBe(at(12, 5))
+    expect(pickerStep(columns[1]!, 'end')).toBe(at(23, 59))
+    expect(withPart(at(23, 5), 'meridiem', 0, '12')).toBe(at(11, 5))
+  })
+})
+
+describe('draft-field', () => {
+  it('draws the element\'s own text while it stands for the value, so a native date input keeps its typing state', () => {
+    let value = 20260101, draft: FieldDraft<number> | undefined
+    // Typing a year digit by digit: the in-between years are refused, and the element's text is kept, not written over.
+    for (const text of ['0002-01-01', '0020-01-01', '0202-01-01', '2027-01-01']) {
+      const next = draftChange(text, value, parseDate)
+      draft = next.draft
+      if (next.commit !== undefined) value = next.commit
+      expect(draftText(draft, value, formatDate)).toBe(text)
+    }
+    expect(value).toBe(20270101)
+    expect(draftText(draft, 20280101, formatDate)).toBe('2028-01-01')
+  })
+})
+
+const fields: AgentScheduleFields = {
+  name: 'Nightly', enabled: true, freqType: freq.daily, freqInterval: 1, freqSubdayType: subday.once, freqSubdayInterval: 0, freqRelativeInterval: 0,
+  freqRecurrenceFactor: 0, activeStartDate: 20260101, activeEndDate: noEndDate, activeStartTime: 0, activeEndTime: 235959
+}
+
+async function mount(element: ReturnType<typeof createElement>) {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  await act(async () => { root.render(element) })
+  cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+  return host
+}
+const key = async (target: Element, keyName: string, init: KeyboardEventInit = {}) => {
+  await act(async () => { target.dispatchEvent(new KeyboardEvent('keydown', { key: keyName, bubbles: true, cancelable: true, ...init })) })
+}
+const typeKeys = async (doc: Document, keys: string) => { for (const keyName of keys) await key(doc.activeElement!, keyName) }
+const part = (host: Element, field: string, name: string) => host.querySelector<HTMLInputElement>(`[role="group"][aria-label="${field}"] [role="spinbutton"][aria-label="${name}"]`)!
+const shown = (host: Element, field: string) => [...host.querySelectorAll<HTMLInputElement>(`[role="group"][aria-label="${field}"] [role="spinbutton"]`)].map(input => input.value).join(' ')
+
+function Editor({ seen }: { readonly seen: number[] }) {
+  const [current, setCurrent] = useState(fields)
+  return createElement(ScheduleEditor, {
+    idPrefix: 't', fields: current, problems: [], now: { date: 20261122, time: 143000 },
+    onChange: next => { seen.push(next.activeStartTime); setCurrent(next) }
+  })
+}
+
+describe('The schedule editor\'s time field', () => {
+  it('takes 0 2 3 0 typed into the hours as 02:30, then P for PM, and saves msdb\'s hhmmss', async () => {
+    const seen: number[] = []
+    const host = await mount(createElement(Editor, { seen }))
+    expect(shown(host, 'At')).toBe('12 00 00 AM')
+    await act(async () => { part(host, 'At', 'Hours').focus() })
+    await typeKeys(document, '0230')
+    expect(shown(host, 'At')).toBe('02 30 00 AM')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Seconds')
+    await key(document.activeElement!, 'p')
+    expect(shown(host, 'At')).toBe('02 30 00 PM')
+    expect(seen.at(-1)).toBe(143000)
+    // In between, 3 in the minutes made 02:03 and the 0 then made 02:30: never 02:00.
+    expect(seen).toEqual([20000, 20300, 23000, 143000])
+    expect(part(host, 'At', 'Minutes').getAttribute('aria-valuenow')).toBe('30')
+    expect(host.querySelector('[role="group"][aria-label="At"]')?.getAttribute('aria-description')).toBe('2:30:00 PM')
+  })
+
+  it('shows digits still building a part, clears one with Backspace, and steps with the arrows', async () => {
+    const host = await mount(createElement(Editor, { seen: [] }))
+    const minutes = part(host, 'At', 'Minutes')
+    await act(async () => { minutes.focus() })
+    await key(minutes, '4')
+    expect(minutes.value).toBe('04')
+    expect(minutes.hasAttribute('data-typing')).toBe(true)
+    await key(minutes, 'Backspace')
+    await key(minutes, 'Backspace')
+    expect(minutes.value).toBe('--')
+    // A cleared part steps from its first value going up.
+    await key(minutes, 'ArrowUp')
+    expect(minutes.value).toBe('00')
+    await key(minutes, 'ArrowDown')
+    expect(minutes.value).toBe('59')
+    await key(minutes, 'ArrowDown')
+    expect(minutes.value).toBe('58')
+    await key(minutes, 'ArrowLeft')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Hours')
+  })
+
+  it('keeps only one part in the tab order and blocks other characters', async () => {
+    const host = await mount(createElement(Editor, { seen: [] }))
+    const parts = [...host.querySelectorAll<HTMLInputElement>('[role="group"][aria-label="At"] [role="spinbutton"]')]
+    expect(parts.map(input => input.tabIndex)).toEqual([0, -1, -1, -1])
+    const event = new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true })
+    await act(async () => { parts[1]!.focus(); parts[1]!.dispatchEvent(event) })
+    expect(event.defaultPrevented).toBe(true)
+    expect(parts.map(input => input.tabIndex)).toEqual([-1, 0, -1, -1])
+  })
+})
+
+function Field({ seen, initial = at(9, 15) }: { readonly seen: number[]; readonly initial?: number }) {
+  const [value, setValue] = useState(initial)
+  return createElement('div', null, createElement(TimeField, { label: 'When', value, onChange: next => { seen.push(next); setValue(next) } }), createElement('button', { type: 'button' }, 'Elsewhere'))
+}
+const picker = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="Choose a time"]')
+const option = (list: string, text: string) => [...picker()!.querySelectorAll<HTMLElement>(`[role="listbox"][aria-label="${list}"] [role="option"]`)].find(item => item.textContent === text)!
+
+describe('The time picker', () => {
+  it('opens from the clock button on the hour column, sets a clicked time at once, and Set keeps it', async () => {
+    const seen: number[] = []
+    const host = await mount(createElement(Field, { seen }))
+    const button = host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!
+    await act(async () => { button.click() })
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    expect(picker()).not.toBeNull()
+    expect(picker()!.hasAttribute('aria-modal')).toBe(false)
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Hours')
+    expect(option('Hours', '09').getAttribute('aria-selected')).toBe('true')
+    await act(async () => { option('AM or PM', 'PM').click() })
+    await act(async () => { option('Minutes', '45').click() })
+    expect(shown(host, 'When')).toBe('09 45 00 PM')
+    await act(async () => { [...picker()!.querySelectorAll('button')].find(item => item.textContent === 'Set')!.click() })
+    expect(picker()).toBeNull()
+    expect(seen.at(-1)).toBe(at(21, 45))
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Minutes')
+  })
+
+  it('walks the columns with the arrow keys, and Escape puts the time it opened on back', async () => {
+    const seen: number[] = []
+    const host = await mount(createElement(Field, { seen }))
+    await act(async () => { part(host, 'When', 'Hours').focus() })
+    await key(document.activeElement!, 'ArrowDown', { altKey: true })
+    expect(picker()).not.toBeNull()
+    await key(document.activeElement!, 'ArrowDown')
+    expect(shown(host, 'When')).toBe('10 15 00 AM')
+    await key(document.activeElement!, 'ArrowRight')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Minutes')
+    await key(document.activeElement!, 'End')
+    expect(shown(host, 'When')).toBe('10 59 00 AM')
+    await key(document.activeElement!, 'Escape')
+    expect(picker()).toBeNull()
+    expect(shown(host, 'When')).toBe('09 15 00 AM')
+    expect(seen.at(-1)).toBe(at(9, 15))
+  })
+
+  it('closes keeping the time on a press outside, and Enter keeps it too', async () => {
+    const seen: number[] = []
+    const host = await mount(createElement(Field, { seen }))
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await key(document.activeElement!, 'ArrowUp')
+    await act(async () => { [...host.querySelectorAll('button')].find(item => item.textContent === 'Elsewhere')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })) })
+    expect(picker()).toBeNull()
+    expect(shown(host, 'When')).toBe('08 15 00 AM')
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await key(document.activeElement!, 'ArrowUp')
+    await key(document.activeElement!, 'Enter')
+    expect(picker()).toBeNull()
+    expect(seen.at(-1)).toBe(at(7, 15))
+  })
+
+  it('draws in the body, or in a modal dialog layer, and keeps Tab inside', async () => {
+    const host = await mount(createElement(Field, { seen: [] }))
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    // Out of the field's pane, whose container query would hold a fixed popover to it.
+    expect(picker()!.parentElement).toBe(document.body)
+    await key(document.activeElement!, 'Tab')
+    expect(document.activeElement?.textContent).toBe('Cancel')
+    await key(document.activeElement!, 'Tab')
+    expect(document.activeElement?.textContent).toBe('Set')
+    await key(document.activeElement!, 'Tab')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Hours')
+    await key(document.activeElement!, 'Escape')
+    const backdrop = document.createElement('div')
+    backdrop.className = 'modal-backdrop'
+    document.body.append(backdrop)
+    cleanups.push(() => backdrop.remove())
+    const dialog = await mount(createElement(Field, { seen: [] }))
+    backdrop.append(dialog)
+    await act(async () => { dialog.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    expect(picker()!.parentElement).toBe(backdrop)
+  })
+
+  it('takes a pasted time and ignores text that is no time', async () => {
+    const seen: number[] = []
+    const host = await mount(createElement(Field, { seen }))
+    const hours = part(host, 'When', 'Hours')
+    const paste = (text: string) => { const event = new Event('paste', { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown }; event.clipboardData = { getData: () => text }; hours.dispatchEvent(event) }
+    await act(async () => { paste('4:05:06 pm') })
+    expect(shown(host, 'When')).toBe('04 05 06 PM')
+    await act(async () => { paste('soon') })
+    expect(shown(host, 'When')).toBe('04 05 06 PM')
+    expect(seen).toEqual([at(16, 5, 6)])
+  })
+})

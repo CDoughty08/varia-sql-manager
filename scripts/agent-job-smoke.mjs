@@ -196,17 +196,34 @@ try {
   // New schedule puts the caret in its Name, not in the filter, once the first read draws it.
   await expect(created.getByLabel('Name', { exact: true })).toBeFocused()
   await created.getByLabel('Name', { exact: true }).fill('Ad hoc')
-  // Typing into the time field builds each segment digit by digit (3 then 0 is 30, not 00) and moves on by itself.
-  const at = created.getByLabel('At', { exact: true })
-  await at.focus()
+  // The time field's parts take typed digits (3 then 0 in the minutes is 30, not 00) and move on by themselves; its picker sets
+  // AM/PM by click, and Set keeps the time.
+  const at = created.getByRole('group', { name: 'At', exact: true })
+  const atPart = name => at.getByRole('spinbutton', { name, exact: true })
+  await atPart('Hours').focus()
   await page.keyboard.type('0230')
-  await expect(at).toHaveValue('02:30:00')
+  await expect(atPart('Hours')).toHaveValue('02')
+  await expect(atPart('Minutes')).toHaveValue('30')
+  await expect(atPart('Seconds')).toBeFocused()
+  await at.getByRole('button', { name: 'Choose a time', exact: true }).click()
+  const timePicker = page.getByRole('dialog', { name: 'Choose a time', exact: true })
+  await expect(timePicker.getByRole('listbox', { name: 'Seconds', exact: true })).toBeFocused()
+  await timePicker.getByRole('listbox', { name: 'AM or PM', exact: true }).getByRole('option', { name: 'PM', exact: true }).click()
+  await expect(atPart('AM or PM')).toHaveValue('PM')
+  await page.screenshot({ path: 'artifacts/agent-schedule-time-picker-dark.png' })
+  await page.evaluate(() => window.varia.setThemePreference({ mode: 'light' }))
+  await page.screenshot({ path: 'artifacts/agent-schedule-time-picker-light.png' })
+  await page.evaluate(() => window.varia.setThemePreference({ mode: 'dark' }))
+  await timePicker.getByRole('button', { name: 'Set', exact: true }).click()
+  await expect(timePicker).toHaveCount(0)
+  // Focus goes back to the part of the column last used.
+  await expect(atPart('AM or PM')).toBeFocused()
   await created.getByRole('button', { name: 'Create', exact: true }).click()
   await expect(page.getByRole('status').filter({ hasText: 'Created Ad hoc.' })).toBeVisible()
-  expect((await scheduleSaves()).at(-1)).toMatchObject({ agentSchedule: { op: 'create', name: 'Ad hoc', enabled: true, timing: { activeStartTime: 23000 } } })
+  expect((await scheduleSaves()).at(-1)).toMatchObject({ agentSchedule: { op: 'create', name: 'Ad hoc', enabled: true, timing: { activeStartTime: 143000 } } })
   await expect(page.getByRole('region', { name: 'Schedule Ad hoc', exact: true })).toBeVisible()
   await documentTab(page, 'Job Properties - Nightly').click()
-  console.log('Schedules document passed: Enabled saves at once, a rename saves under its guard, and New › Schedule… creates one with a typed time.')
+  console.log('Schedules document passed: Enabled saves at once, a rename saves under its guard, and New › Schedule… creates one with a typed and picked time.')
 
   step = 'start at step'
   // Start once at step lists the steps and sends the chosen one; the header shows the run.
