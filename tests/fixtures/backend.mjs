@@ -31,7 +31,8 @@
 //   wide-session-ids    session IDs start at 10000, exercising five-digit SQL session badges
 //   ssis/missing        ssis.describe answers NOT_FOUND, as for an object deleted elsewhere
 //   ssis/fail           ssis.describe answers a retryable TIMEOUT
-//   ssis/many           ssis.describe gives the project as many packages, parameters and references as one read returns
+//   ssis/many           ssis.describe gives the project as many packages, parameters and references as one read returns, and the
+//                       packages view its 5,000-package cap as a truncated list
 //   silent-<generation> that generation stops answering PING, as a hung backend would
 //   ignore-eof          stdin EOF does not end the process, as with a backend too wedged to read it; only a kill does
 //   ignore-eof-<generation>  the same for that generation only
@@ -2535,6 +2536,17 @@ const ssisModels = {
     view: 'package', id: 11, folder: target.ssisFolder, project: target.ssisProject, name: target.name, formatVersion: 8, version: '1.0.7', versionComments: 'Adds the ledger step',
     entryPoint: target.name !== 'Child.dtsx', validationStatus: 'N', parameters: [ssisParameter('Rows', { dataType: 'Int64', designDefault: '9000000000' })], truncated: false
   }),
+  // Every package across the catalog (the Agent SSIS step's picker): the explorer's Finance › Loads and a few more folders to search.
+  packages: () => ({
+    view: 'packages', truncated: false,
+    packages: [
+      ['Finance', 'ETL', 'Helpers_Lookup.dtsx', false], ['Finance', 'ETL', 'LoadStaging.dtsx'], ['Finance', 'ETL', 'LoadStagingHR.dtsx'], ['Finance', 'ETL', 'LoadStagingSales.dtsx'],
+      ['Finance', 'Loads', 'Child.dtsx', false], ['Finance', 'Loads', 'Daily.dtsx'], ['Finance', 'Reporting', 'ExportMonthEnd.dtsx'], ['Finance', 'Reporting', 'RefreshCubes.dtsx'],
+      ['HR', 'Payroll', 'ExportPayrollFile.dtsx'], ['HR', 'Payroll', 'LoadStagingPayroll.dtsx'],
+      ['Operations', 'Logistics', 'ReconcileCarrierInvoicesAgainstWarehouseShipmentManifestsEveryNight.dtsx'], ['Operations', 'Logistics', 'SalesShipments.dtsx'],
+      ['Sales', 'CRMSync', 'PullAccounts.dtsx'], ['Sales', 'CRMSync', 'PushLeads.dtsx'], ['Sales', 'Forecast', 'LoadTargets.dtsx']
+    ].map(([folder, project, name, entryPoint = true]) => ({ folder, project, name, entryPoint }))
+  }),
   environment: target => ({
     view: 'environment', id: 5, folder: target.ssisFolder, name: target.name, description: 'Test servers', createdBy: 'CONTOSO\\etl', created: ssisTime,
     variables: [{ name: 'Port', type: 'Int32', sensitive: false, value: '1433' }, { name: 'Secret', type: 'String', sensitive: true, description: 'Never read' }], truncated: false
@@ -2547,6 +2559,11 @@ const ssisMany = (model, rows = 2048) => ({
   parameters: Array.from({ length: rows }, (_, index) => ssisParameter(`Parameter ${index + 1}`, { valueSet: true, ...index % 5 === 0 ? { sensitive: true } : { value: `Value ${index + 1} `.padEnd(200, 'v') } })),
   references: Array.from({ length: rows }, (_, index) => ({ id: index + 1, type: index % 2 ? 'A' : 'R', ...index % 2 ? { folder: 'Shared' } : {}, environment: `Environment ${index + 1}`, validationStatus: 'N' }))
 })
+/** The packages view at its cap (ssisLimits.packageIndexRows): 5,000 packages over 50 folders of 10 projects, as a truncated answer. */
+const ssisManyPackages = (rows = 5000) => ({
+  view: 'packages', truncated: true,
+  packages: Array.from({ length: rows }, (_, index) => ({ folder: `Folder ${String(Math.floor(index / 100) + 1).padStart(2, '0')}`, project: `Project ${Math.floor(index / 10) % 10 + 1}`, name: `Package ${index + 1}.dtsx`, entryPoint: index % 7 !== 0 }))
+})
 async function ssisDescribe(id, { view, target }) {
   while (await controlled(join('hold', 'ssis.describe'))) {
     if (cancelled.delete(id)) {
@@ -2558,7 +2575,8 @@ async function ssisDescribe(id, { view, target }) {
   if (await controlled(join('ssis', 'fail'))) return respond(id, { elapsedMs: 1, error: { code: 'TIMEOUT', message: 'The SSIS Catalog did not answer in time.', retryable: true } })
   if (await controlled(join('ssis', 'missing'))) return respond(id, { elapsedMs: 1, error: { code: 'NOT_FOUND', message: `The ${view} ${target.name} no longer exists in the SSIS Catalog.`, retryable: false } })
   const model = ssisModels[view](target)
-  return respond(id, { model: view === 'project' && await controlled(join('ssis', 'many')) ? ssisMany(model) : model, revision: 'a'.repeat(64), elapsedMs: 1 })
+  const many = (view === 'project' || view === 'packages') && await controlled(join('ssis', 'many'))
+  return respond(id, { model: !many ? model : view === 'project' ? ssisMany(model) : ssisManyPackages(), ...view === 'packages' ? {} : { revision: 'a'.repeat(64) }, elapsedMs: 1 })
 }
 
 /** ssis.execution: one failed execution's run page (its overview, messages newest first filtered by the requested message types and

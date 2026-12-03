@@ -291,9 +291,93 @@ try {
   expect(new Set(geo.map(row => row.okX)).size).toBe(1)
   expect(new Set(geo.map(row => row.badX)).size).toBe(1)
   expect(geo.every(row => row.okHeight > 0 && row.okHeight <= 20 && row.badHeight > 0 && row.badHeight <= 20)).toBe(true)
+  console.log('Step card geometry passed: TSQL, SSIS, and PS cards align ✓ and ✗ columns at identical X-offsets.')
+
+  step = 'SSIS package picker'
+  // The SSIS step's Package field searches the whole catalog (one packages read); Enter or a click writes the package into the field.
+  await job('Nightly').getByRole('button', { name: 'Add step', exact: true }).click()
+  const ssisStep = job('Nightly').getByRole('group', { name: /^Step 4: / })
+  await ssisStep.getByRole('radio', { name: 'SSIS package', exact: true }).click()
+  const packageField = ssisStep.getByRole('combobox', { name: 'Package', exact: true })
+  const packageList = ssisStep.getByRole('listbox', { name: 'Packages in SSISDB', exact: true })
+  await packageField.click()
+  await expect(packageList.getByRole('option')).toHaveText([/^Finance/, /^HR/, /^Operations/, /^Sales/])
+  expect((await calls('ssis.describe')).filter(call => call.view === 'packages')).toEqual([expect.objectContaining({ target: { kind: 'ssisCatalog', name: 'SSISDB' } })])
+  await packageField.fill('fin sales')
+  await expect(packageList.getByRole('option')).toHaveText([/^LoadStagingSales\.dtsx\s*Finance › ETL/])
+  await packageField.fill('load')
+  await expect(packageList.getByRole('option')).toHaveCount(7)
+  await page.screenshot({ path: resolve('artifacts', 'agent-ssis-picker-list.png') })
+  await packageField.fill('fin sales')
+  await packageField.press('Enter')
+  await expect(packageField).toHaveValue('\\SSISDB\\Finance\\ETL\\LoadStagingSales.dtsx')
+  await expect(packageList).toBeHidden()
+  await expect(ssisStep.getByText('In SSISDB', { exact: true })).toBeVisible()
+  await page.screenshot({ path: resolve('artifacts', 'agent-ssis-picker-picked.png') })
+  // Every value control ends at one right edge, the Parameters table's, and the Package field clears the Server box.
+  const box = async locator => { const found = await locator.boundingBox(); if (!found) throw new Error('No box for ' + locator); return found }
+  const right = async locator => { const found = await box(locator); return Math.round(found.x + found.width) }
+  const packageBox = await box(packageField.locator('..'))
+  const serverBox = await box(ssisStep.getByRole('textbox', { name: 'Server', exact: true }))
+  const edges = {
+    name: await right(ssisStep.getByRole('textbox', { name: 'Step name', exact: true })),
+    type: await right(ssisStep.getByRole('radiogroup', { name: 'Type', exact: true })),
+    runAs: await right(ssisStep.getByRole('combobox', { name: 'Run as', exact: true })),
+    package: Math.round(packageBox.x + packageBox.width),
+    server: Math.round(serverBox.x + serverBox.width),
+    environment: await right(ssisStep.getByRole('combobox', { name: 'Environment', exact: true })),
+    parameters: await right(ssisStep.getByRole('table', { name: 'Parameters', exact: true }))
+  }
+  expect(Math.max(...Object.values(edges)) - Math.min(...Object.values(edges)), JSON.stringify(edges)).toBeLessThanOrEqual(1)
+  expect(serverBox.y - (packageBox.y + packageBox.height)).toBeGreaterThanOrEqual(4)
+  // Tree shows only the matching branches, opened; Esc keeps the package the field had.
+  await packageField.fill('staging')
+  await ssisStep.getByRole('radio', { name: 'Tree', exact: true }).click()
+  await expect(packageList.getByRole('option')).toHaveText([/^Finance$/, /^ETL$/, /^LoadStaging\.dtsx/, /^LoadStagingHR\.dtsx/, /^LoadStagingSales\.dtsx/, /^HR$/, /^Payroll$/, /^LoadStagingPayroll\.dtsx/])
+  // The first package is ready for Enter; Left folds only a folder or project the keys moved to (until then it moves the caret).
+  await expect(packageList.getByRole('option', { selected: true })).toHaveText(/^LoadStaging\.dtsx/)
+  await packageField.press('ArrowLeft')
+  await expect(packageList.getByRole('option')).toHaveCount(8)
+  await packageField.press('ArrowUp')
+  await packageField.press('ArrowLeft')
+  await expect(packageList.getByRole('option')).toHaveText([/^Finance$/, /^ETL$/, /^HR$/, /^Payroll$/, /^LoadStagingPayroll\.dtsx/])
+  await page.screenshot({ path: resolve('artifacts', 'agent-ssis-picker-tree.png') })
+  await packageField.press('Escape')
+  await expect(packageField).toHaveValue('\\SSISDB\\Finance\\ETL\\LoadStagingSales.dtsx')
+  // Enter in Tree picks the one match rather than folding its folder.
+  await packageField.fill('payroll export')
+  await expect(packageList.getByRole('option')).toHaveText([/^HR$/, /^Payroll$/, /^ExportPayrollFile\.dtsx/])
+  await packageField.press('Enter')
+  await expect(packageField).toHaveValue('\\SSISDB\\HR\\Payroll\\ExportPayrollFile.dtsx')
+  // A click picks too, and the project's environments and the package's parameters follow.
+  await packageField.fill('daily')
+  await packageList.getByRole('option', { name: 'Daily.dtsx, Finance › Loads', exact: true }).click()
+  await expect(packageField).toHaveValue('\\SSISDB\\Finance\\Loads\\Daily.dtsx')
+  await expect(ssisStep.getByRole('combobox', { name: 'Environment', exact: true }).getByRole('option', { name: 'Test', exact: true })).toBeAttached()
+  await expect(ssisStep.getByRole('table', { name: 'Parameters', exact: true })).toContainText('Rows')
+  // An empty field lists this session's recent packages first.
+  await packageField.fill('')
+  await expect(packageList.getByRole('option').nth(0)).toHaveAccessibleName('Daily.dtsx, Finance › Loads')
+  await expect(packageList.getByRole('option').nth(1)).toHaveAccessibleName('ExportPayrollFile.dtsx, HR › Payroll')
+  await expect(packageList.getByRole('group', { name: 'Recent', exact: true }).getByRole('option')).toHaveCount(3)
+  await expect(packageList.getByRole('group', { name: 'All folders', exact: true })).toBeVisible()
+  await page.screenshot({ path: resolve('artifacts', 'agent-ssis-picker-recent.png') })
+  await packageField.press('Escape')
+  await expect(packageField).toHaveValue('\\SSISDB\\Finance\\Loads\\Daily.dtsx')
+  // Enter on the unedited field keeps the package.
+  await packageField.click()
+  await packageField.press('Enter')
+  await expect(packageList).toBeHidden()
+  await expect(packageField).toHaveValue('\\SSISDB\\Finance\\Loads\\Daily.dtsx')
+  // A full path SSISDB does not list is taken as written, even with the pointer over a near match, and flagged.
+  await packageField.fill('\\SSISDB\\Fin\\ETL\\LoadStaging.dtsx')
+  await packageList.getByRole('option').first().hover()
+  await packageField.press('Enter')
+  await expect(packageField).toHaveValue('\\SSISDB\\Fin\\ETL\\LoadStaging.dtsx')
+  await expect(ssisStep.getByText('Not in SSISDB', { exact: true })).toBeVisible()
+  console.log('SSIS package picker passed: one catalog read, word search, Enter and click write the field, the tree, Esc and Recent.')
   await verb('Nightly', 'Reload').click()
   await expect(verb('Nightly', 'Save')).toBeVisible()
-  console.log('Step card geometry passed: TSQL, SSIS, and PS cards align ✓ and ✗ columns at identical X-offsets.')
 
   step = 'new job'
   // New Job from the palette: Copy an existing job fills General and Notifications; Create adds the job.
