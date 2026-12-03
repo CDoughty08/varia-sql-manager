@@ -1029,6 +1029,20 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     string? IObjectSearchHost.HomeDatabase(string connectionId) =>
         connections.TryGetValue(connectionId, out var connectionString) ? DatabaseOf(connectionId, connectionString) : null;
 
+    IReadOnlyList<string> IObjectSearchHost.PriorityDatabases(string connectionId)
+    {
+        var active = language.ActiveDatabases(connectionId);
+        var home = ((IObjectSearchHost)this).HomeDatabase(connectionId);
+        if (string.IsNullOrEmpty(home)) return active;
+        if (active.Count == 0) return [home];
+        var result = new List<string>(active.Count + 1);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var db in active)
+            if (seen.Add(db)) result.Add(db);
+        if (seen.Add(home)) result.Add(home);
+        return result;
+    }
+
     /// <summary>Help › Clear Entra ID Token Cache.</summary>
     private object ClearEntra(EntraCacheArgs _)
     {

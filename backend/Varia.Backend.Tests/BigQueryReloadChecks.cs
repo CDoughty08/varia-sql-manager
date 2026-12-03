@@ -808,15 +808,36 @@ internal static class BigQueryReloadChecks
             billingBytes = Unit(first, Billing, "sales")!.Header.MemoryBytes;
             hugeBytes = Unit(first, "proj-b", "huge")!.Header.MemoryBytes;
         }
-        var limit = billingBytes * 4;
+        var limit = Math.Max(billingBytes * 8, 16_384L);
         check(hugeBytes > limit && folder.Units.Length == 3, "the budget check's world: one discovered dataset larger than the whole limit");
         source.Reset();
-        using var second = Session(folder, limits: new ObjectIndexLimits { MemoryBytes = limit, NamesReserveBytes = limit / ObjectIndexLimits.NamesReserveShare });
-        var id = Guid.NewGuid().ToString();
-        var result = await Build(second, source, id);
-        await second.Store.Idle();
-        check(second.SavedLoads is { Loaded: 1, Budget: 2, Refused: 0 } && Hits(second, id, "orders") == 1 && result.Status.State == "ready",
-            "a load past the memory limit stays on disk, counted; once one discovered dataset does not fit, no other is tried");
-        check(Unit(second, "proj-b", "huge") is not null && folder.Units.Length == 3, "what does not fit keeps its file");
+        // T-4 tiered startup reload (EvictionEnabled = true): loads Names for the fitting prefix (billing first) and holds
+        // past-cap datasets as lightweight stubs without discarding them or hitting a discovered-dataset reload cliff.
+        using (var second = Session(folder, limits: new ObjectIndexLimits { MemoryBytes = limit, NamesReserveBytes = limit / ObjectIndexLimits.NamesReserveShare }))
+        {
+            var id = Guid.NewGuid().ToString();
+            var result = await Build(second, source, id);
+            await second.Store.Idle();
+            var salesUnit = second.IndexOf(id)?.Get(Billing + "\u0001sales");
+            var hugeUnit = second.IndexOf(id)?.Get("proj-b\u0001huge");
+            check(second.SavedLoads is { Loaded: 3, Stubs: >= 1, Budget: 0, Refused: 0, Unchanged: 3 }
+                && salesUnit is not null && salesUnit.IsHot(IndexLedgerTier.Names)
+                && hugeUnit is { StubOnly: true }
+                && source.TableCalls == 0 && Hits(second, id, "orders") == 1 && result.Status.State == "ready",
+                $"tiered startup loads Names for the fitting prefix and holds past-cap datasets as stubs with zero tables.get ({second.SavedLoads}, tables={source.TableCalls})");
+            check(Unit(second, "proj-b", "huge") is not null && folder.Units.Length == 3, "what does not fit keeps its file");
+        }
+        // Legacy fallback when EvictionEnabled = false: whole-unit load stops discovered datasets after the first non-fitting one.
+        source.Reset();
+        using (var legacy = Session(folder, limits: new ObjectIndexLimits { MemoryBytes = limit, NamesReserveBytes = limit / ObjectIndexLimits.NamesReserveShare }))
+        {
+            legacy.EvictionEnabled = false;
+            var id = Guid.NewGuid().ToString();
+            var result = await Build(legacy, source, id);
+            await legacy.Store.Idle();
+            check(legacy.SavedLoads is { Loaded: 1, Budget: 2, Refused: 0 } && Hits(legacy, id, "orders") == 1 && result.Status.State == "ready",
+                "with eviction disabled, a whole-unit load past the memory limit stays on disk and stops discovered loads");
+            check(Unit(legacy, "proj-b", "huge") is not null && folder.Units.Length == 3, "what does not fit keeps its file (legacy fallback)");
+        }
     }
 }

@@ -47,32 +47,64 @@ internal sealed class IndexStub
     {
         var table = unit.Table;
         var facts = unit.Facts;
+        var summary = unit.SavedSummary;
         Key = unit.Key;
         Database = unit.Database;
         Dataset = unit.Dataset;
-        Provider = unit.Dataset is not null || facts is not null ? IndexProvider.BigQuery : IndexProvider.SqlServer;
+        Provider = unit.Dataset is not null || facts is not null || summary is { Provider: IndexProvider.BigQuery } ? IndexProvider.BigQuery : IndexProvider.SqlServer;
         Sync = unit.Sync;
         ReadAt = unit.ReadAt;
         StaleSeen = unit.StaleSeen;
         ListingSequence = unit.Number;
         CaseSensitive = unit.CaseSensitive;
         DottedI = unit.DottedI;
-        KindMask = IndexTiers.KindMask(table, Provider);
-        NamesEntries = table.NamesCount;
-        ChildEntries = table.Count - table.NamesCount;
-        ForeignKeys = table.Details?.ForeignKeyCount ?? 0;
-        Objects = facts?.Objects ?? Math.Max(0, table.NamesCount - (Provider == IndexProvider.BigQuery ? 1 : 0));
-        HasDefinitions = unit.Modules > 0 && !unit.DefinitionsLeftOut;
-        HasDetailChildren = ChildEntries > 0 || table.Details is not null;
+        if (summary is not null)
+        {
+            KindMask = summary.KindMask;
+            NamesEntries = summary.NamesEntries;
+            ChildEntries = summary.ChildEntries;
+            ForeignKeys = summary.ForeignKeys;
+            Objects = facts?.Objects ?? Math.Max(0, summary.NamesEntries - (Provider == IndexProvider.BigQuery ? 1 : 0));
+            HasDefinitions = (summary.Flags & IndexUnitSummary.Flag.HasDefinitions) != 0 && !unit.DefinitionsLeftOut;
+            HasDetailChildren = (summary.Flags & IndexUnitSummary.Flag.HasChildren) != 0 || summary.Blocks[(int)IndexSection.Children] > 0;
+        }
+        else
+        {
+            KindMask = IndexTiers.KindMask(table, Provider);
+            NamesEntries = table.NamesCount;
+            ChildEntries = table.Count - table.NamesCount;
+            ForeignKeys = table.Details?.ForeignKeyCount ?? 0;
+            Objects = facts?.Objects ?? Math.Max(0, table.NamesCount - (Provider == IndexProvider.BigQuery ? 1 : 0));
+            HasDefinitions = unit.Modules > 0 && !unit.DefinitionsLeftOut;
+            HasDetailChildren = ChildEntries > 0 || table.Details is not null;
+        }
         DefinitionsLeftOut = unit.DefinitionsLeftOut;
         ChildrenLeftOut = unit.ChildrenLeftOut;
         NeededBytes = unit.NeededBytes;
         lastBytes = unit.LastBytes;
         if (Provider == IndexProvider.BigQuery)
         {
-            ListingDigest = BigQuerySync.From(unit.Sync.Span)?.Listing;
-            (AllWhole, RoomGatedWhole, var memory) = Wholeness(table, facts, unit.ChildrenLeftOut, unit.FailedPart);
-            if (memory) leftOutCause = (int)IndexLeftOutCause.Memory;
+            var bqSync = BigQuerySync.From(unit.Sync.Span);
+            ListingDigest = bqSync?.Listing;
+            if (facts is not null)
+            {
+                (AllWhole, RoomGatedWhole, var memory) = Wholeness(table, facts, unit.ChildrenLeftOut, unit.FailedPart);
+                if (memory) leftOutCause = (int)IndexLeftOutCause.Memory;
+            }
+            else if (summary is not null)
+            {
+                if ((summary.Flags & IndexUnitSummary.Flag.WholenessKnown) != 0)
+                {
+                    AllWhole = (summary.Flags & IndexUnitSummary.Flag.AllWhole) != 0;
+                    RoomGatedWhole = (summary.Flags & IndexUnitSummary.Flag.RoomGatedWhole) != 0;
+                }
+                else
+                {
+                    AllWhole = bqSync is { Whole: true } && !unit.FailedPart && unit.LeftOut == 0 && !unit.ChildrenLeftOut;
+                    RoomGatedWhole = !unit.FailedPart && bqSync is { Pending: 0, Failed: 0 } && (unit.ChildrenLeftOut || unit.LeftOut > 0 || bqSync.Value.LeftOut > 0);
+                }
+                if (unit.ChildrenLeftOut || unit.LeftOut > 0 || bqSync is { LeftOut: > 0 }) leftOutCause = (int)IndexLeftOutCause.Memory;
+            }
         }
         else if (SqlSync.From(unit.Sync.Span) is { } sync)
             ListingDigest = Convert.ToHexString(sync.Digest);
