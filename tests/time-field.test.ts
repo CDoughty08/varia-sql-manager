@@ -485,6 +485,12 @@ describe('The time picker', () => {
     await key(minutes, '0')
     expect(saved.at(-1)).toBe(233000)
     expect(document.activeElement?.getAttribute('aria-label')).toBe('AM or PM')
+    // Once the focus leaves, the edit is over: setting 23:59 again later is an edit like any other, in whole minutes.
+    await act(async () => { (document.activeElement as HTMLElement).blur() })
+    await act(async () => { minutes.focus() })
+    await key(minutes, '5')
+    await key(minutes, '9')
+    expect(saved.at(-1)).toBe(235900)
   })
 
   it('gives the focus back to the field when the window loses it with the picker open', async () => {

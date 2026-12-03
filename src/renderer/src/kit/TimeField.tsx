@@ -56,9 +56,10 @@ export default function TimeField({ value: given, onChange, label, id, seconds =
     input?.focus({ preventScroll: true })
     input?.select()
   }
-  // The last value the field itself sent: a value that differs came from outside (a reload, a preset), and is the exact time
-  // an edit back to its minute sends.
+  // The last value the field itself sent: a value that differs came from outside (a reload, a preset).
   const sent = useRef(given)
+  // The time given when this edit began (from outside, or when the focus last left the field): what an edit back to its minute
+  // sends, so it puts back hidden seconds only within the edit that hid them.
   const exact = useRef(given)
   const change = (next: number, keep?: Typing) => {
     setTyping(keep && { ...keep, base: next })
@@ -119,6 +120,9 @@ export default function TimeField({ value: given, onChange, label, id, seconds =
     if (to && (root.current?.contains(to) || popover.current?.contains(to))) return
     setTyping(undefined)
     if (picker) setPicker(undefined)
+    // Leaving ends the edit: the time held now is the one later edits start from (and is in step, should the parent have
+    // refused a value sent).
+    sent.current = exact.current = given
   }
 
   // The picker: Set or Enter keeps the time it shows, Cancel or Escape puts back the time it opened on, a press elsewhere keeps it.
