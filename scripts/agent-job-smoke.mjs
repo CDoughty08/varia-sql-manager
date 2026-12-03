@@ -196,12 +196,17 @@ try {
   // New schedule puts the caret in its Name, not in the filter, once the first read draws it.
   await expect(created.getByLabel('Name', { exact: true })).toBeFocused()
   await created.getByLabel('Name', { exact: true }).fill('Ad hoc')
+  // Typing into the time field builds each segment digit by digit (3 then 0 is 30, not 00) and moves on by itself.
+  const at = created.getByLabel('At', { exact: true })
+  await at.focus()
+  await page.keyboard.type('0230')
+  await expect(at).toHaveValue('02:30:00')
   await created.getByRole('button', { name: 'Create', exact: true }).click()
   await expect(page.getByRole('status').filter({ hasText: 'Created Ad hoc.' })).toBeVisible()
-  expect((await scheduleSaves()).at(-1)).toMatchObject({ agentSchedule: { op: 'create', name: 'Ad hoc', enabled: true } })
+  expect((await scheduleSaves()).at(-1)).toMatchObject({ agentSchedule: { op: 'create', name: 'Ad hoc', enabled: true, timing: { activeStartTime: 23000 } } })
   await expect(page.getByRole('region', { name: 'Schedule Ad hoc', exact: true })).toBeVisible()
   await documentTab(page, 'Job Properties - Nightly').click()
-  console.log('Schedules document passed: Enabled saves at once, a rename saves under its guard, and New › Schedule… creates one.')
+  console.log('Schedules document passed: Enabled saves at once, a rename saves under its guard, and New › Schedule… creates one with a typed time.')
 
   step = 'start at step'
   // Start once at step lists the steps and sends the chosen one; the header shows the run.
