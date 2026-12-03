@@ -57,6 +57,10 @@ internal sealed partial class ObjectSearchService
     /// <summary>Check hook: fired when a part load attaches or adopts tiers (before/beside <c>explorer.index.changed</c>).</summary>
     internal Action<string, DatabaseIndex, IndexLedgerTier>? PartAttached { get; set; }
 
+    /// <summary>Check hook: awaited inside <see cref="LoadPartAsync"/> before reading from disk, so offline tests can
+    /// deterministically pause an in-flight cold load to verify coalescing, caps, cancellation, and timeout-to-loading.</summary>
+    internal Func<string, string, IndexLedgerTier, CancellationToken, Task>? BeforePartLoadForChecks { get; set; }
+
     /// <summary>Captures a BigQuery connection's <see cref="IBigQueryIndexSource"/> for single-unit deleted-cold-part reads.</summary>
     internal void CaptureBigQuerySource(string connectionId, IBigQueryIndexSource source)
     {
@@ -72,6 +76,7 @@ internal sealed partial class ObjectSearchService
         state.BigQuerySource = null;
         state.DeletedColdReadAt.Clear();
         state.SingleUnitReadsInFlight.Clear();
+        state.ActiveColdLoad = null;
         var shutdown = state.SingleUnitShutdown;
         state.SingleUnitShutdown = null;
         return shutdown;
@@ -156,7 +161,8 @@ internal sealed partial class ObjectSearchService
     /// </summary>
     internal async Task<PartLoadOutcome> LoadPartAsync(string connectionId, string unitKey, IndexLedgerTier tiers,
         IndexDbPool readerPool = IndexDbPool.Interactive, IndexAdmissionPriority priority = IndexAdmissionPriority.Interactive,
-        TimeSpan? reserveTimeout = null, CancellationToken token = default)
+        TimeSpan? reserveTimeout = null, CancellationToken token = default, IndexReservation? preReserved = null,
+        long? keepFreeOverride = null, Action<IndexAdmissionTicket>? onTicket = null, Action? onDeferredFallback = null)
     {
         if (tiers == IndexLedgerTier.None || !states.TryGetValue(connectionId, out var state)) return PartLoadOutcome.NotFound;
 
@@ -191,21 +197,28 @@ internal sealed partial class ObjectSearchService
             return PartLoadOutcome.Attached;
         }
 
+        if (BeforePartLoadForChecks is { } beforeLoad)
+            await beforeLoad(connectionId, unitKey, tiers, token).ConfigureAwait(false);
+
         // Listing is loaded directly when requested alone; Names/Children/Definitions go through the charged unit load path.
         var storeGivenUp = StoreGivenUpForChecks?.Invoke() ?? Store.Db.Terminal;
+        // Check for BigQuery DDL mark before checking DiskCopy.Gone (OnUnitMarked may have already flipped DiskCopy = Gone),
+        // only while saving is active (NoKeyStore/Disabled/Unavailable answers Partial without touching the unit).
+        if (!storeGivenUp && sink is not null && Store.Saves && kind == IndexUnitKind.Dataset && Store.MarkedSince(sink.Scope, unit))
+        {
+            HandleMarkedUnit(state, unit);
+            return PartLoadOutcome.Marked;
+        }
         if (diskCopy == IndexDiskCopy.Gone || storeGivenUp)
+        {
+            if (preReserved is not null) { onDeferredFallback?.Invoke(); return PartLoadOutcome.Partial; }
             return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, sink?.Scope, storeGivenUp, token).ConfigureAwait(false);
+        }
         // When saving is off/unavailable/paused (and the unit is not Gone and store is not terminal), answer Partial without marking DiskCopy=Gone.
         if (sink is null || !Store.Saves)
             return PartLoadOutcome.Partial;
 
         var scope = sink.Scope;
-        // Check for BigQuery DDL mark before touching disk.
-        if (kind == IndexUnitKind.Dataset && Store.MarkedSince(scope, unit))
-        {
-            HandleMarkedUnit(state, unit);
-            return PartLoadOutcome.Marked;
-        }
 
         var epochBefore = Store.CurrentEpoch;
         if (epochBefore <= 0)
@@ -228,6 +241,11 @@ internal sealed partial class ObjectSearchService
                 return PartLoadOutcome.Partial;
             // Row is gone or became a hint row (pushed out, expired, damaged): deleted-cold-part rule.
             unit.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+            if (preReserved is not null)
+            {
+                onDeferredFallback?.Invoke();
+                return PartLoadOutcome.Partial;
+            }
             return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
         }
 
@@ -245,20 +263,35 @@ internal sealed partial class ObjectSearchService
             // ChildrenLeftOut/Detailed flags and IndexStub before CompleteAdoption evicts any unrequested lower tiers.
             var needChildren = adoptingNewer ? saved.Summary.Children : ((tiers | unit.HotTiers) & IndexLedgerTier.Children) != 0;
             var estimate = EstimateLoadBytes(saved, stub, tiers | (needChildren ? IndexLedgerTier.Children : IndexLedgerTier.None), adoptingNewer);
-            var keepFree = priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack;
+            var keepFree = keepFreeOverride ?? (priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack);
 
             // Reserve room through the single admission queue BEFORE acquiring any gate or loading blocks (no hold and wait).
-            IndexReservation? reservation = estimate > 0
-                ? await admission.ReserveAsync(estimate, keepFree, priority, reserveTimeout ?? TimeSpan.FromSeconds(5), token).ConfigureAwait(false)
-                : IndexReservation.Empty;
-            if (reservation is null)
+            // When a caller already reserved for a multi-unit batch, consume from preReserved directly without re-entering the queue.
+            IndexReservation? ownedReservation = null;
+            IndexReservation reservation;
+            if (preReserved is not null)
             {
-                if (adoptingNewer)
+                reservation = preReserved;
+            }
+            else if (estimate > 0)
+            {
+                var ticket = admission.Enqueue(estimate, keepFree, priority, reserveTimeout ?? PartLoadReserveTimeout, token);
+                onTicket?.Invoke(ticket);
+                ownedReservation = await ticket.Task.ConfigureAwait(false);
+                if (ownedReservation is null)
                 {
-                    // Plan: "If the swap does not fit, it drops to its stub and is adopted when room frees."
-                    state.Index.Evict(unit, IndexLedgerTier.Names);
+                    if (adoptingNewer)
+                    {
+                        // Plan: "If the swap does not fit, it drops to its stub and is adopted when room frees."
+                        state.Index.Evict(unit, IndexLedgerTier.Names);
+                    }
+                    return PartLoadOutcome.Partial;
                 }
-                return PartLoadOutcome.Partial;
+                reservation = ownedReservation;
+            }
+            else
+            {
+                reservation = IndexReservation.Empty;
             }
 
             IndexLoad<DatabaseIndex> loaded;
@@ -269,8 +302,8 @@ internal sealed partial class ObjectSearchService
             }
             finally
             {
-                // Release any unconsumed reservation bytes before returning, adopting a newer generation, or retrying from the server.
-                reservation.Dispose();
+                // Release any unconsumed reservation bytes we own before returning, adopting a newer generation, or retrying from the server.
+                ownedReservation?.Dispose();
             }
 
             // Epoch fenced during load: drop and answer partial without marking anything.
@@ -291,6 +324,11 @@ internal sealed partial class ObjectSearchService
                 {
                     unit.MarkDiskGone(IndexLeftOutCause.Damage);
                     unit.Stub.Raise(IndexLeftOutCause.Damage);
+                    if (preReserved is not null)
+                    {
+                        onDeferredFallback?.Invoke();
+                        return PartLoadOutcome.Partial;
+                    }
                     return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
                 }
                 // Missing block / I/O: re-check if slot moved to a newer generation or was marked before treating as deleted cold part.
@@ -300,6 +338,12 @@ internal sealed partial class ObjectSearchService
                     return PartLoadOutcome.Marked;
                 }
                 if (Store.CurrentEpoch != epochBefore || !Store.Saves) return PartLoadOutcome.Partial;
+                if (preReserved is not null)
+                {
+                    // Defer AdoptNewerGenerationAsync / TryReadDeletedColdPartAsync until the caller disposes batchReservation (no hold-and-wait).
+                    onDeferredFallback?.Invoke();
+                    return PartLoadOutcome.Partial;
+                }
                 var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);
                 if (retry is not null && retry.Generation != saved.Generation)
                     return await AdoptNewerGenerationAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, retry, tiers, epochBefore, readerPool, priority, reserveTimeout, token).ConfigureAwait(false);

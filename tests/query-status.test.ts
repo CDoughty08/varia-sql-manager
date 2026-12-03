@@ -441,6 +441,8 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
 
     expect(classifyQuerySourceHealth({ state: 'ready', path: ['p', 'd', 't'], items: [], truncated: false, object: { name: 't', kind: 'bqTable', detailed: true } }, false)).toBe('indexed')
     expect(classifyQuerySourceHealth({ state: 'partial', path: ['p', 'd', 't'], items: [], truncated: false, object: { name: 't', kind: 'bqTable', detailed: false } }, true)).toBe('namesOnly')
+    expect(classifyQuerySourceHealth({ state: 'loading', path: ['p', 'd', 't'], items: [], truncated: false }, false)).toBe('loading')
+    expect(classifyQuerySourceHealth({ state: 'loading', path: ['p', 'd', 't'], items: [], truncated: false, object: { name: 't', kind: 'bqTable', detailed: false } }, true)).toBe('loading')
     expect(classifyQuerySourceHealth({ state: 'building', path: ['p', 'd', 't'], items: [], truncated: false }, false)).toBe('building')
     expect(classifyQuerySourceHealth({ state: 'absent', path: ['p', 'd', 't'], items: [], truncated: false }, false)).toBe('notIndexed')
   })

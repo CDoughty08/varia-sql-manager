@@ -799,11 +799,11 @@ internal sealed record LanguageParseArgs(string Text);
 /// [project, dataset] objects, [project, dataset, object] the object's facts and its columns with nested fields by path. Prefix
 /// keeps the names that start with it (case ignored); Exact keeps the one name it resolves to; Details adds columns' descriptions.
 /// </summary>
-internal sealed record LanguageLookupArgs(string ConnectionId, List<LanguageLookupPath> Requests);
+internal sealed record LanguageLookupArgs(string ConnectionId, List<LanguageLookupPath> Requests, bool? Wait = null, string? RequestId = null);
 internal sealed record LanguageLookupPath(List<string> Path, string? Prefix = null, bool? Exact = null, int? Limit = null, bool? Details = null, string? Mode = null, string? Dataset = null);
 /// <summary>Index is none (never built), building or ready; one answer per request, in order.</summary>
 internal sealed record LanguageLookupResult(string Index, List<LanguageLookupAnswer> Answers);
-/// <summary>State is ready, partial, building, skipped or absent. Path is the request's as the index names it (case resolved) as far
+/// <summary>State is ready, partial, loading, building, skipped or absent. Path is the request's as the index names it (case resolved) as far
 /// as it resolved. Object is the object a path to one names, when the index holds it. Truncated: more names matched than came back.</summary>
 internal sealed record LanguageLookupAnswer(string State, List<string> Path, List<LanguageLookupItem> Items, bool Truncated, LanguageLookupObject? Object = null, string? Skip = null);
 /// <summary>A name below the path: its kind and subtype as Object Explorer names them, a column's type and nullability, a routine's

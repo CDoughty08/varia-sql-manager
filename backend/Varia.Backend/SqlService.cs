@@ -307,7 +307,13 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             activeDatabase: LanguageActiveDatabase,
             refreshIndex: RefreshLanguageIndexAsync,
             waitForLookup: search.WaitForLookupAsync,
-            reserveLookup: search.ReserveSqlLookupAsync)]);
+            reserveLookup: search.ReserveSqlLookupAsync,
+            prepareLookup: search.PrepareSqlLanguageLookupAsync,
+            queueBackgroundLoad: search.QueueColdUnitsNonBlocking,
+            attachSequence: id => IndexChanges.Sequence(id),
+            hoverWaitBudget: () => search.HoverWaitBudget,
+            completionWaitBudget: () => search.CompletionWaitBudget,
+            clampWaitBudget: search.ClampWaitBudget)]);
         Open = async (connection, token) =>
         {
             CommandTracker.ThrowIfRejected(connection);
@@ -537,6 +543,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "live.subscribe" or "activity.details" => RequestLane.Live,
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,
+        // Editor lookups, completion and hover run slotless under the search service's own waiter caps so cold-part waits never consume metadata slots.
+        "language.lookup" or "language.complete" or "language.hover" => RequestLane.Lookup,
         "system.health" or "connections.disconnect" or "bigquery.account" or "bigquery.projects" or "bigquery.endIdleSessions" or "bigquery.cancelJobs" or "bigquery.jobs.cancel" or "query.cancel" or "query.session.close" or "query.session.state" or "results.close" or "results.rowBytes" or "results.viewClose" or "results.distinctClose" or "results.rowIds" or "results.setMemoryLimit" or "results.visibility" or "entra.cache.clear" or "explorer.indexStore.configure" or "explorer.indexStore.clear" or "explorer.index.setMemoryLimit"
             or "live.update" or "language.status" or "language.refresh" or "language.close" => RequestLane.Control,
         SynthesizeMethod when hooks => RequestLane.Metadata,
@@ -626,8 +634,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "bigquery.indexEstimate" => await bigQuery.IndexEstimateAsync(Read<BigQueryIndexEstimateArgs>(parameters, json), Token(context)),
         "language.status" => GetLanguageStatus(parameters, json),
         "language.complete" => await language.CompleteAsync(Read<LanguageRequest>(parameters, json), Token(context)),
-        "language.hover" => (object?)await language.HoverAsync(Read<LanguageRequest>(parameters, json), Token(context)) ?? null!,
-        "language.diagnostics" => await language.DiagnosticsAsync(Read<LanguageRefreshRequest>(parameters, json), Token(context)),
+        "language.hover" => (object?)await language.HoverAsync(Read<LanguageRequest>(parameters, json), Token(context), context?.Remaining) ?? null!,
+        "language.diagnostics" => await language.DiagnosticsAsync(Read<LanguageDiagnosticsRequest>(parameters, json), Token(context)),
         "language.refresh" => await language.RefreshAsync(Read<LanguageRefreshRequest>(parameters, json), Token(context)),
         "language.close" => await language.CloseAsync(Read<LanguageCloseArgs>(parameters, json).DocumentId, Token(context)),
         "language.definition" => (object?)await definitions.ResolveAsync(Read<LanguageRequest>(parameters, json), Token(context)) ?? null!,
@@ -707,26 +715,26 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "agent.errorLogs" => await actions.ErrorLogsAsync(Read<AgentErrorLogsArgs>(parameters, json), Token(context)),
         "agent.counterValues" => await actions.CounterValuesAsync(Read<AgentCounterValuesArgs>(parameters, json), Token(context)),
         "language.parse" => await StepParser.ParseAsync(Read<LanguageParseArgs>(parameters, json), Token(context)),
-        "language.lookup" => await LookupIndexAsync(Read<LanguageLookupArgs>(parameters, json), Token(context)),
+        "language.lookup" => await LookupIndexAsync(Read<LanguageLookupArgs>(parameters, json), context),
         "language.hydrate" => await HydrateIndexAsync(Read<LanguageHydrateArgs>(parameters, json), Token(context)),
         SynthesizeMethod when hooks => Synthesize(Read<SynthesizeArgs>(parameters, json), Token(context)),
         _ => throw new RequestException("METHOD_NOT_FOUND", "Unsupported backend method.")
     };
 
     /// <summary>language.lookup: the editor's completion, hover and lazy schema preview drawer read the connection's Search Objects index
-    /// in process, from one snapshot (both BigQuery and SQL Server). Reserves lookup-array bytes up front before taking any gate.</summary>
-    private async Task<LanguageLookupResult> LookupIndexAsync(LanguageLookupArgs args, CancellationToken token)
+    /// in process, from one snapshot (both BigQuery and SQL Server), warming cold tiers when requested and taking a fresh snapshot once attached.</summary>
+    private async Task<LanguageLookupResult> LookupIndexAsync(LanguageLookupArgs args, RequestContext? context)
     {
         EditorLookup.Validate(args);
+        var maxWait = search.ClampWaitBudget(search.HoverWaitBudget, context?.Remaining);
+        var token = Token(context);
         if (bigQuery.Owns(args.ConnectionId))
         {
             var billing = ((IBigQueryIndexSource)bigQuery).BillingProject(args.ConnectionId);
-            using var reservation = await search.ReserveBigQueryLookupAsync(args.ConnectionId, EditorLookup.TouchedBigQueryDatasets(args), token: token);
-            return EditorLookup.Answer(search.LookupBigQuery(args.ConnectionId, billing, reservation), args);
+            return await search.LookupBigQueryAsync(args, billing, maxWait, token);
         }
         _ = Profile(args.ConnectionId);
-        using var sqlReservation = await search.ReserveSqlLookupAsync(args.ConnectionId, EditorLookup.TouchedSqlDatabases(args), token: token);
-        return EditorLookup.Answer(search.Lookup(args.ConnectionId, sqlReservation), args);
+        return await search.LookupSqlAsync(args, maxWait, token);
     }
 
     /// <summary>language.hydrate: free on-demand tables.get / routines.get schema hydration for referenced BigQuery objects.</summary>

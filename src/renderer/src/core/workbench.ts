@@ -716,8 +716,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       return true
     }
   })
-  // explorer.index.changed: evictions un-record hydrate targets; an invalidated index clears the lookup caches and rebuilds.
-  const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, search: objectSearch })
+  // explorer.index.changed: evictions un-record hydrate targets; attaches clear lookup caches & re-run cold SQL diagnostics; invalidations clear and rebuild.
+  const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, sqlDiagnostics, search: objectSearch })
   const bigQueryProperties = new BigQueryPropertiesService({
     api, documents, connections, results, scriptingOptions,
     billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal),

@@ -688,7 +688,7 @@ internal static class IndexAccountingAdmissionChecks
         var langCtx = new LanguageContext("sqlserver", connId, "AppDb");
         const string sql = "SELECT o.OrderId FROM dbo.Orders o";
 
-        var diag = await language.DiagnosticsAsync(new LanguageRefreshRequest(docId, 1, sql, langCtx), CancellationToken.None);
+        var diag = await language.DiagnosticsAsync(new LanguageDiagnosticsRequest(docId, 1, sql, langCtx), CancellationToken.None);
         check(diag is not null && reservedCalls == 0 && !unit.HasLookup && unit.LookupBuilds == 0,
             $"T-3a-1: DiagnosticsAsync never reserves and falls back to scan when budget full (reservedCalls={reservedCalls}, builds={unit.LookupBuilds})");
 

@@ -121,6 +121,12 @@ internal sealed class IndexAdmissionTicket
     {
         if (waiter is not null) queue.DemoteToBackground(waiter);
     }
+
+    /// <summary>Promotes a background or demoted reservation back to interactive priority.</summary>
+    public void PromoteToInteractive()
+    {
+        if (waiter is not null) queue.PromoteToInteractive(waiter);
+    }
 }
 
 /// <summary>
@@ -310,6 +316,42 @@ internal sealed class IndexAdmissionQueue
                     }
                     head = null;
                     waiting.Add(waiter);
+                    PromoteNextLocked(now, ref toComplete, ref toWakeAsHead);
+                    if (held > 0) DistributeBytesLocked(held, ref toComplete, ref toWakeAsHead);
+                }
+            }
+        }
+        Signal(toComplete, toWakeAsHead, demotedSignal);
+    }
+
+    /// <summary>Promotes <paramref name="waiter"/> from background to interactive priority (e.g. when an interactive waiter
+    /// coalesces onto an in-flight background or demoted cold-part load). If a non-starved background waiter currently holds the
+    /// head slot, yields the head slot so the interactive waiter runs ahead of background work.</summary>
+    internal void PromoteToInteractive(Waiter waiter)
+    {
+        List<Waiter>? toComplete = null;
+        List<Waiter>? toWakeAsHead = null;
+        TaskCompletionSource? demotedSignal = null;
+        lock (gate)
+        {
+            if (waiter.Done || waiter.Priority == IndexAdmissionPriority.Interactive) return;
+            waiter.Priority = IndexAdmissionPriority.Interactive;
+            if (!ReferenceEquals(head, waiter) && head is { } currentHead)
+            {
+                var now = clock();
+                if (!IsPrioritized(currentHead, now) && CompareOrder(waiter, currentHead, now) < 0)
+                {
+                    var held = currentHead.Held;
+                    currentHead.Held = 0;
+                    currentHead.HeadEpoch++;
+                    currentHead.BecameHead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    if (currentHead.ReleaseSignal is { } oldSig)
+                    {
+                        currentHead.ReleaseSignal = null;
+                        demotedSignal = oldSig;
+                    }
+                    head = null;
+                    waiting.Add(currentHead);
                     PromoteNextLocked(now, ref toComplete, ref toWakeAsHead);
                     if (held > 0) DistributeBytesLocked(held, ref toComplete, ref toWakeAsHead);
                 }

@@ -27,6 +27,7 @@ const api: VariaApi = {
   languageRefresh: params => request('language.refresh', params),
   languageClose: documentId => request('language.close', { documentId }),
   languageDefinition: params => request('language.definition', params),
+  languageCancel: requestIds => ipcRenderer.invoke('varia:language-cancel', { requestIds }),
   parsePlan: xml => request('plans.parse', { xml }),
   estimatePlan: params => request('plans.estimate', params),
   platform: process.platform,
