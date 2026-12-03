@@ -44,6 +44,12 @@ if (args is [ColdSearchBench.Argument, ..])
     await ColdSearchBench.RunAsync(args);
     return;
 }
+// Rebuilds with cold parts fallback measurements at 512 MiB (docs/index-tiering-plan.md, T-3b), run by hand: measures only, no checks.
+if (args is [IndexRebuildBench.Argument, ..])
+{
+    await IndexRebuildBench.RunAsync(args);
+    return;
+}
 // What one large database read whole charges (docs/index-tiering-plan.md, D4), run by hand: measures only, no checks.
 if (args is [IndexAllowanceBench.Argument, var allowanceServer, var allowanceDatabase])
 {
@@ -218,6 +224,12 @@ if (args is [IndexCacheCoreChecks.Argument])
 {
     await IndexCacheCoreChecks.RunAsync(Check);
     Console.WriteLine("Passed " + passed + " index cache core checks.");
+    return;
+}
+if (args is [IndexRebuildsChecks.Argument])
+{
+    await IndexRebuildsChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index rebuilds checks.");
     return;
 }
 if (args is [IndexStubLookupChecks.Argument])
@@ -772,7 +784,8 @@ if (liveGroup is null)
         ("Discard", () => DiscardChecks.RunAsync(Check)),
         ("MultiQuerySql", () => MultiQuerySqlChecks.RunAsync(Check)),
         ("MultiQueryBigQuery", () => MultiQueryBigQueryChecks.RunAsync(Check)),
-        ("ResultCombiner", () => ResultCombinerChecks.RunAsync(Check))
+        ("ResultCombiner", () => ResultCombinerChecks.RunAsync(Check)),
+        ("IndexRebuilds", () => IndexRebuildsChecks.RunAsync(Check))
     ];
     var suiteNames = offlineSuites.Select(suite => suite.Name).ToArray();
     Check(suiteNames.Distinct().Count() == suiteNames.Length && OfflineSuites.Alone.All(suiteNames.Contains) && OfflineSuites.Weights.Keys.All(suiteNames.Contains)

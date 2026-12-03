@@ -12,7 +12,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { chooseJamMoreAction, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, gridPart, gridTones, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { chooseJamMoreAction, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, gridPart, gridTones, explorerLiveStatus, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, statusBar, statusChips, submitConnect, toolbarButton, waitingChips } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
@@ -424,6 +424,43 @@ try {
   await expect(documentTab(page, tabName)).toHaveAttribute('aria-selected', 'true')
   await expect.poll(async () => (await rows()).length).toBe(3)
   console.log('Close passed: closing ends the view, and the Job Activity Monitor node opens it again.')
+
+  step = 'live slot'
+  // The Jobs folder's chips need no Job Activity Monitor: with it closed, the folder's own view still reads the jobs. When views
+  // the user opens fill the window's live slots, that view gives its slot up but says so: the footer reads "Live status
+  // waiting", the chips stay faded as of their last read, and all comes back once a slot frees (docs/object-explorer.md).
+  await page.getByRole('button', { name: `Close ${tabName}`, exact: true }).click()
+  await expect.poll(async () => (await views()).length).toBe(0)
+  // Agent runs Nightly (held until stopped), so its row has a Running chip to watch.
+  await writeFile(resolve(control, 'activity-agent-job'), '')
+  await expandExplorerPath(page, 'server-a', 'SQL Server Agent', 'Jobs')
+  await expect.poll(async () => (await views()).length).toBe(1)
+  const nightly = await revealExplorerRow(page, 'server-a', 'SQL Server Agent', 'Jobs', 'Nightly')
+  await expect(nightly).toHaveAttribute('aria-label', /Running/, { timeout: 15000 })
+  await expect(statusChips(nightly)).not.toHaveCount(0)
+  await expect(explorerLiveStatus(page)).toHaveCount(0)
+  const connectionId = await page.evaluate(() => Object.keys(window.__variaLive.agentJobs())[0])
+  const open = await page.evaluate(() => window.__variaLive.snapshot().handles.length)
+  const fill = []
+  for (let i = open; i < 64 + 1; i++) fill.push(await page.evaluate(id => window.__variaLive.subscribeSynthetic({ connectionId: id, tickMs: 1000 }), connectionId))
+  await expect.poll(async () => (await views())[0]?.status).toBe('dormant')
+  await expect(explorerLiveStatus(page)).toContainText('Live status waiting')
+  await expect(explorerLiveStatus(page)).toHaveAttribute('title', /already runs as many live views as it allows/)
+  await expect(waitingChips(nightly)).toHaveCount(1)
+  await expect(nightly).toHaveAttribute('aria-label', /live status is waiting for a free slot\)$/)
+  await page.screenshot({ path: 'artifacts/agent-jobs-live-waiting.png' })
+  for (const id of fill) await page.evaluate(id => window.__variaLive.dispose(id), id)
+  await expect(explorerLiveStatus(page)).toHaveCount(0)
+  await expect(waitingChips(nightly)).toHaveCount(0)
+  await expect(statusChips(nightly)).not.toHaveCount(0)
+  await expect(nightly).not.toHaveAttribute('aria-label', /waiting for a free slot/)
+  console.log('Live slot passed: the Jobs folder shows chips without Job Activity Monitor, says when its view waits for a live slot, and recovers.')
+  // Job Activity Monitor again, from its node, for the last step.
+  const monitorNode = await revealExplorerRow(page, 'server-a', 'SQL Server Agent', 'Job Activity Monitor')
+  await monitorNode.click()
+  await page.keyboard.press('Enter')
+  await expect(documentTab(page, tabName)).toHaveAttribute('aria-selected', 'true')
+  await expect.poll(async () => (await rows()).length).toBe(3)
 
   step = 'short window'
   // In a short window a bulk form's buttons stay in view inside it: its body scrolls, not its footer. Last, so no step runs after the resize.

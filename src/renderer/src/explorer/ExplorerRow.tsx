@@ -182,10 +182,20 @@ export function liveJob(node: TreeNode, status: RowStatus): TreeNode {
   return effective === node.status ? node : { ...node, status: effective }
 }
 
-/** A row's live chips. Their words are in the row's accessible name, so the chips are hidden from screen readers. */
-function StatusChips({ chips }: { chips: readonly StatusChip[] }) {
-  return <span className="oe-chips" aria-hidden="true">
-    {chips.map(chip => <StatusPill key={chip.id} tone={chip.tone} label={displayText(chip.label)} {...chip.value !== undefined ? { value: displayText(chip.value) } : {}} size="small" title={chip.title.split('\n').map(displayText).join('\n')} {...chip.icon !== undefined ? { icon: chip.icon } : {}} />)}
+/** What a row says of chips whose view waits for a live slot: when they were read. */
+export function waitingNote(waiting: RowStatus['waiting']): string | undefined {
+  if (!waiting) return undefined
+  const time = waiting.since === undefined ? undefined : new Date(waiting.since).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  return time ? `as of ${time}; live status is waiting for a free slot` : 'live status is waiting for a free slot'
+}
+
+/** A row's live chips. Their words are in the row's accessible name, so the chips are hidden from screen readers. Chips
+ *  whose view waits for a live slot are its last read's: drawn faded, and their tooltips say as of when. */
+function StatusChips({ chips, waiting }: { chips: readonly StatusChip[]; waiting?: RowStatus['waiting'] }) {
+  const note = waitingNote(waiting)
+  const tail = note ? [note[0].toUpperCase() + note.slice(1) + '.'] : []
+  return <span className={`oe-chips${waiting ? ' waiting' : ''}`} aria-hidden="true" data-waiting={waiting ? '' : undefined}>
+    {chips.map(chip => <StatusPill key={chip.id} tone={chip.tone} label={displayText(chip.label)} {...chip.value !== undefined ? { value: displayText(chip.value) } : {}} size="small" title={[...chip.title.split('\n').map(displayText), ...tail].join('\n')} {...chip.icon !== undefined ? { icon: chip.icon } : {}} />)}
   </span>
 }
 /** The row's accessible name: the label and sublabel as shown, then its state (a static chip's words, as a server's chips say theirs). */
@@ -531,7 +541,8 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
   const agent = node.kind === 'agent', agentJob = node.kind === 'agentJob'
   const staticChips = live || root || node.kind !== 'login' ? undefined : listedChips(node)
   const chips = staticChips ?? (live || root || agent || agentJob ? status?.chips : undefined)
-  const serverWords = (root || agent || agentJob) && status?.words ? displayText(status.words) : undefined
+  const waitingWords = agentJob && status?.words ? waitingNote(status.waiting) : undefined
+  const serverWords = (root || agent || agentJob) && status?.words ? displayText(status.words) + (waitingWords ? ` (${waitingWords})` : '') : undefined
   const name = [rowName(node), serverWords, tag?.description].filter(Boolean).join(', ')
   const tooltip = [rowTooltip(node, note), serverWords, tag?.description].filter(Boolean).join('\n')
   // The tree shows the peek cursor over these while Peek on Hover's modifier is held (styles.css, data-peek-armed).
@@ -584,7 +595,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
     {agent && status?.sublabel && <span className="oe-sublabel">{displayText(status.sublabel)}</span>}
     {!node.lost && node.note && <span className="oe-sublabel">{displayText(node.note.label)}</span>}
     <RowEnd count={itemCount(node)} active={active} actions={starAction}>
-      {chips && chips.length > 0 && <StatusChips chips={chips} />}
+      {chips && chips.length > 0 && <StatusChips chips={chips} {...agentJob && status?.waiting ? { waiting: status.waiting } : {}} />}
     </RowEnd>
   </div>
 }

@@ -215,7 +215,7 @@ internal static class IndexCacheCoreChecks
     private static async Task ServiceEvictionAsync(Action<bool, string> check)
     {
         using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost());
-        check(!search.EvictionEnabled && search.AdmissionQueue.Evict is null, "T-3a-2: eviction is off by default (the internal flag)");
+        check(search.EvictionEnabled && search.AdmissionQueue.Evict is not null, "T-3b: eviction is on by default once T-3b and T-3c both land");
         var a = search.IndexForChecks("a");
         var b = search.IndexForChecks("b");
         var units = new List<DatabaseIndex>();
@@ -225,7 +225,8 @@ internal static class IndexCacheCoreChecks
             (i % 2 == 0 ? a : b).Put(unit);
             units.Add(unit);
         }
-        check(search.EvictBytes(1) == 0, "T-3a-2: with the flag off nothing is evicted");
+        search.EvictionEnabled = false;
+        check(search.AdmissionQueue.Evict is null && search.EvictBytes(1) == 0, "T-3a-2: with the flag off nothing is evicted");
         search.EvictionEnabled = true;
         check(search.AdmissionQueue.Evict is not null, "T-3a-2: the flag wires eviction into the admission queue's head");
         check(search.EvictBytes(1) == 0 && units.All(unit => unit.FullyHot), "T-3a-2: a part with no saved copy is never dropped");

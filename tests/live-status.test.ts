@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { LiveProbeSnapshot, LiveSnapshot } from '../src/renderer/src/live/LiveService'
-import { formatInterval, formatUpdated, liveIndicator } from '../src/renderer/src/live/status'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { formatInterval, formatUpdated, liveIndicator, pillStatus } from '../src/renderer/src/live/status'
+import { liveLabel, liveNote } from '../src/renderer/src/kit/format'
+import { LivePill } from '../src/renderer/src/kit/LivePill'
+import { explorerLiveHealth, explorerLiveWords } from '../src/renderer/src/explorer/explorer-live'
 
 const now = 1_800_000_000_000
 const probe = (patch: Partial<LiveProbeSnapshot> = {}): LiveProbeSnapshot => ({ state: 'fresh', intervalMs: 2000, effectiveIntervalMs: 2000, lastSampleAt: now - 1500, ...patch })
@@ -51,5 +56,48 @@ describe('live indicator', () => {
     expect(liveIndicator(snapshot({ status: 'ended', ended: { ended: 'sourceEnded', ticks: 1, elapsedMs: 1 } }), now).label).toBe('Finished')
     expect(liveIndicator(snapshot({ status: 'ended', error: { code: 'TOO_MANY_REQUESTS', message: 'Too many live views are open in this window. Close one and retry.' } }, { a: probe({ lastSampleAt: undefined }) }), now))
       .toEqual({ tone: 'ended', label: 'Stopped', detail: 'Too many live views are open in this window. Close one and retry.' })
+  })
+
+  it('says a view waits for a live slot, and why a shared server reads more slowly, in the pill and its tooltip', () => {
+    expect(liveIndicator(snapshot({ status: 'dormant', waiting: true }), now).label).toBe('Waiting for a live slot')
+    const waiting = pillStatus(snapshot({ status: 'dormant', waiting: true }))!
+    expect(liveLabel(waiting)).toBe('Waiting for a live slot')
+    expect(liveNote(waiting)).toBe('Every live slot is taken. This view starts by itself when another live view closes or stops.')
+    expect(liveLabel(pillStatus(snapshot({ status: 'dormant' }))!)).toBe('Stopped while hidden')
+    const shared = pillStatus(snapshot({ shared: 12 }, { a: probe({ effectiveIntervalMs: 5000 }) }))!
+    expect(shared).toMatchObject({ state: 'slowed', effectiveMs: 5000, shared: 12 })
+    expect(liveNote(shared)).toBe('Asked every 2 s; updating about every 5 s.\n12 live views share this server, so they read in turn. Pause or close live views you are not using to speed them up.')
+    // Slowed by the server alone, or live: no note.
+    expect(liveNote(pillStatus(snapshot({}, { a: probe({ effectiveIntervalMs: 5000 }) }))!)).toBeUndefined()
+    expect(liveNote(pillStatus(snapshot())!)).toBeUndefined()
+    expect(renderToStaticMarkup(createElement(LivePill, shared))).toContain('title="Asked every 2 s; updating about every 5 s.')
+    expect(renderToStaticMarkup(createElement(LivePill, pillStatus(snapshot())!))).not.toContain('title=')
+  })
+})
+
+describe("Object Explorer's live health (footer)", () => {
+  const view = (ownerKey: string, patch: Partial<LiveSnapshot> = {}, probes?: Record<string, LiveProbeSnapshot>, connectionId = 'c') => ({ ownerKey, connectionId, snapshot: snapshot(patch, probes) })
+  it("says nothing while Object Explorer's views keep up, and ignores other views", () => {
+    expect(explorerLiveHealth([view('explorer:status'), view('document:1', { status: 'dormant', waiting: true })])).toBeUndefined()
+    expect(explorerLiveHealth([view('activity:1', {}, { a: probe({ effectiveIntervalMs: 8000 }) })])).toBeUndefined()
+  })
+  it('says waiting over slowed, since its oldest newest sample, and slowed by the worst ratio, per connection', () => {
+    const slowed = view('explorer:agent.jobs', { shared: 12 }, { a: probe({ effectiveIntervalMs: 6000 }), b: probe({ intervalMs: 10_000, effectiveIntervalMs: 12_000 }) })
+    expect(explorerLiveHealth([slowed])).toEqual({ state: 'slowed', intervalMs: 2000, effectiveMs: 6000, shared: 12 })
+    const waiting = view('explorer:agent.tree', { status: 'dormant', waiting: true }, { a: probe({ lastSampleAt: now - 9000 }), b: probe({ lastSampleAt: now - 4000 }) })
+    expect(explorerLiveHealth([slowed, waiting])).toEqual({ state: 'waiting', since: now - 4000 })
+    expect(explorerLiveHealth([slowed, waiting], 'other')).toBeUndefined()
+    expect(explorerLiveHealth([view('explorer:x', { status: 'dormant', waiting: true }, {})])).toEqual({ state: 'waiting' })
+  })
+  it('words the footer, short when narrow, with a tooltip that says why and what helps', () => {
+    const slowed = explorerLiveWords({ state: 'slowed', intervalMs: 2000, effectiveMs: 6000, shared: 12 }, 'sql01', false)
+    expect(slowed.label).toBe('Live status slowed to 6 s')
+    expect(slowed.title).toBe('Live status in Object Explorer is updating about every 6 s instead of every 2 s: 12 live views share sql01, so they read in turn.\nPause or close live views you are not using to speed them up.')
+    expect(explorerLiveWords({ state: 'slowed', intervalMs: 2000, effectiveMs: 6000 }, undefined, true)).toMatchObject({ label: 'Slowed to 6 s', title: expect.stringContaining('The server is busy') })
+    const since = new Date(2026, 10, 30, 14, 2, 7).getTime()
+    const waiting = explorerLiveWords({ state: 'waiting', since }, 'sql01', true)
+    expect(waiting.label).toBe('Live status waiting')
+    expect(waiting.title).toContain('Faded chips show what was true at 14:02:07.')
+    expect(explorerLiveWords({ state: 'waiting' }, 'sql01', false).title).not.toContain('Faded')
   })
 })

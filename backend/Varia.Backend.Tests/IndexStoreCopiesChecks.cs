@@ -225,7 +225,7 @@ internal static class IndexStoreCopiesChecks
         check(fresh.DiskCopy == IndexDiskCopy.Saved && !search.Store.IsCopyMarked(fresh) && search.Store.Find(scopeA, IndexUnitKind.Dataset, "proj-a", "sales") is not null,
             "store-copies: a new read begun after the mark saves cleanly");
 
-        // Project-level mark notifies every held dataset of that project off-gate.
+        // D13: whole-project mark keeps stored rows and cold parts (does not drop/mark held dataset copies).
         var dsAnalytics = BigQueryUnit(search, "proj-a", "analytics", 2);
         dsAnalytics.StaleSeen = search.Store.StaleSeq;
         bq2.Put(dsAnalytics);
@@ -234,9 +234,9 @@ internal static class IndexStoreCopiesChecks
         search.Store.MarkStale(scopeA, "proj-a", null);
         await search.Store.Idle();
         lock (eventsGate) snapshot = [.. markEvents];
-        check(Volatile.Read(ref gateViolations) == 0 && search.Store.IsCopyMarked(fresh) && search.Store.IsCopyMarked(dsAnalytics)
-            && snapshot.Any(e => e.Conn == "bq2" && e.Dataset == "analytics"),
-            "store-copies: project-level DDL mark notifies all held datasets of the project off-gate");
+        check(Volatile.Read(ref gateViolations) == 0 && !search.Store.IsCopyMarked(fresh) && !search.Store.IsCopyMarked(dsAnalytics)
+            && search.Store.Find(scopeA, IndexUnitKind.Dataset, "proj-a", "analytics") is not null && snapshot.Count == 0,
+            "store-copies: whole-project DDL mark keeps stored rows and held copies intact (D13)");
     }
 
     // ---- 3 & 4. Announce once, Clear (D6), key reset, mode change, saving off ----

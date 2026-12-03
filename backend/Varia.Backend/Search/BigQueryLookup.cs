@@ -45,13 +45,15 @@ internal sealed class BigQueryLookup
     private readonly IndexLedger? ledger;
     private readonly IndexReservation? reservation;
     private readonly LookupLeaseTracker leases = new();
+    private readonly IReadOnlyDictionary<(string Project, string Dataset), IReadOnlyList<PendingBigQueryObject>>? pendingOverlay;
 
     internal BigQueryLookup(string billing, IReadOnlyList<string> extras, IEnumerable<DatabaseIndex> held, IEnumerable<string>? namesOnly, IEnumerable<ObjectIndexSkip> skips,
         bool building, bool built, IndexBudget budget, Action? arraysBuilt = null, IEnumerable<string>? partialProjects = null,
         IReadOnlyDictionary<string, ObjectIndexSkip>? projectListingSkips = null, IReadOnlyDictionary<(string Project, string Dataset), ObjectIndexSkip>? datasetSkips = null,
         long keepFree = 0, IEnumerable<string>? starredProjects = null, IEnumerable<string>? recentProjects = null, string? phase = null,
         IEnumerable<string>? externalHydratedProjects = null, IEnumerable<(string Project, string Dataset)>? hydratedOnlyDatasets = null,
-        IndexLedger? ledger = null, IndexReservation? reservation = null, Action<DatabaseIndex>? onUsed = null)
+        IndexLedger? ledger = null, IndexReservation? reservation = null, Action<DatabaseIndex>? onUsed = null,
+        IReadOnlyDictionary<(string Project, string Dataset), IReadOnlyList<PendingBigQueryObject>>? pendingOverlay = null)
     {
         this.billing = billing;
         this.phase = phase;
@@ -59,6 +61,7 @@ internal sealed class BigQueryLookup
         this.ledger = ledger;
         this.reservation = reservation;
         this.onUsed = onUsed;
+        this.pendingOverlay = pendingOverlay;
         var starredList = (starredProjects ?? []).Where(project => !string.IsNullOrEmpty(project) && project != billing).Distinct(StringComparer.Ordinal).ToList();
         this.starred = new HashSet<string>(starredList, StringComparer.Ordinal);
         this.externalHydrated = new HashSet<string>(externalHydratedProjects ?? [], StringComparer.Ordinal);
@@ -738,6 +741,92 @@ internal sealed class BigQueryLookup
         if (entry.Source is not { } source) return null;
         using var lease = source.Lease(IndexLedgerTier.Names | IndexLedgerTier.Children);
         return lease.Facts?.Description(entry.At);
+    }
+
+    /// <summary>Returns the subset of <paramref name="needed"/> tiers that are cold for <paramref name="read"/> using the
+    /// active scoped lease when one exists (so coldness checks, <c>IsLoading</c>, and <c>Object</c>/<c>OverlayFor</c> always
+    /// observe the exact same snapshot without TOCTOU races), falling back to live <see cref="ObjectSearchService.ColdTiers"/>.</summary>
+    internal IndexLedgerTier LeasedColdTiers(DatabaseIndex read, IndexLedgerTier needed)
+    {
+        if (leases.TryGetScoped(read, out var leased))
+        {
+            var stubOnly = (leased.Hot & IndexLedgerTier.Names) == 0;
+            var cold = IndexLedgerTier.None;
+            if ((needed & IndexLedgerTier.Names) != 0 && stubOnly)
+                cold |= IndexLedgerTier.Names;
+            if ((needed & IndexLedgerTier.Children) != 0 && !read.ChildrenLeftOut && (stubOnly || leased.Table.ChildrenCold))
+                cold |= IndexLedgerTier.Children;
+            if (cold != IndexLedgerTier.None && stubOnly)
+                cold |= IndexLedgerTier.Names;
+            return cold;
+        }
+        return ObjectSearchService.ColdTiers(read, needed);
+    }
+
+    /// <summary>Whether <paramref name="dataset"/> has any pending overlay entries in this snapshot.</summary>
+    internal bool HasPendingOverlay(string project, string dataset) =>
+        pendingOverlay is not null && pendingOverlay.TryGetValue((project, dataset), out var list) && list.Count > 0;
+
+    /// <summary>Dataset state ignoring <c>ChildrenCold</c> alone: used when <c>Names</c> is hot and a winning pending overlay
+    /// answers the target completely, while still preserving <see cref="LookupState.Partial"/> for cold Names, <c>ChildrenLeftOut</c>,
+    /// names-only projects, hydrated-only datasets, or skips.</summary>
+    internal LookupState DatasetStateWithoutChildrenCold(BigQueryLookupDataset dataset)
+    {
+        if (dataset.Held is not { } read || dataset.State != LookupState.Partial) return dataset.State;
+        bool namesCold;
+        if (leases.TryGetScoped(read, out var leased))
+            namesCold = (leased.Hot & IndexLedgerTier.Names) == 0;
+        else
+            (_, namesCold) = read.SnapshotTable();
+        return namesCold || read.ChildrenLeftOut || namesOnly.Contains(dataset.Project) || hydratedOnlyDatasets.Contains((dataset.Project, dataset.Dataset)) || dataset.Skip is not null
+            ? LookupState.Partial
+            : LookupState.Ready;
+    }
+
+    /// <summary>Returns the pending-detail overlay entry that wins over <paramref name="held"/> (or answers alone when
+    /// <paramref name="held"/> is null and the slot listing predates the detail fetch), or null if none applies.</summary>
+    internal PendingBigQueryObject? OverlayFor(string project, string dataset, string name, LookupObject? held, BigQueryObjectFacts? heldFacts)
+    {
+        if (pendingOverlay is null || !pendingOverlay.TryGetValue((project, dataset), out var list) || list.Count == 0) return null;
+        PendingBigQueryObject? exact = null;
+        PendingBigQueryObject? ci = null;
+        var ciCount = 0;
+        var heldKind = held?.Kind;
+        foreach (var item in list)
+        {
+            if (heldKind is not null && !string.Equals(item.Kind, heldKind, StringComparison.Ordinal)) continue;
+            if (string.Equals(item.Name, name, StringComparison.Ordinal)) { exact = item; break; }
+            if (string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase)) { ci = item; ciCount++; }
+        }
+        var match = exact ?? (ciCount == 1 ? ci : null);
+        if (match is null) return null;
+
+        if (held is { } heldObj)
+        {
+            // Cut unit (ChildrenLeftOut): held copy counts as having no details, so kept hydrate overlay answers when creation matches.
+            var cut = heldObj.Source?.ChildrenLeftOut == true;
+            var heldCreated = heldFacts?.Created ?? 0;
+            if (match.Created != 0 && heldCreated != 0 && match.Created != heldCreated)
+                return match.Created > heldCreated ? match : null;
+            if (cut) return match;
+            var heldDetailed = heldFacts?.Detailed == true;
+            var heldFetch = heldFacts?.DetailFetch ?? 0;
+            var heldUnconf = heldFacts?.Unconfirmed == true;
+            return ObjectSearchService.OverlayBeatsHeld(match.Detail.DetailFetch, match.Detail.Unconfirmed, heldFetch, heldDetailed, heldUnconf)
+                ? match : null;
+        }
+        // Unlisted object: overlay answers only while committed listing predates detailFetch.
+        return match.SlotListingAtSnapshot < match.Detail.DetailFetch ? match : null;
+    }
+
+    /// <summary>Returns overlay objects in <paramref name="dataset"/> that are not in <paramref name="existingNames"/> and whose
+    /// <c>detailFetch</c> postdates the dataset's committed listing sequence.</summary>
+    internal IEnumerable<PendingBigQueryObject> UnlistedOverlayObjects(string project, string dataset, IReadOnlySet<string> existingNames)
+    {
+        if (pendingOverlay is null || !pendingOverlay.TryGetValue((project, dataset), out var list) || list.Count == 0) yield break;
+        foreach (var item in list)
+            if (item.SlotListingAtSnapshot < item.Detail.DetailFetch && !existingNames.Contains(item.Name))
+                yield return item;
     }
 
     /// <summary>The name as given when <paramref name="names"/> holds it, else the one name that differs from it only in case.</summary>

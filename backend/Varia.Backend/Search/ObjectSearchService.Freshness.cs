@@ -165,7 +165,9 @@ internal sealed partial class ObjectSearchService
         if (!state.BigQuery) return state.SqlStale.ContainsKey(key);
         var cut = key.IndexOf('\u0001', StringComparison.Ordinal);
         if (cut <= 0) return false;
-        return cut == key.Length - 1 ? state.StaleProjects.ContainsKey(key[..cut]) : state.Stale.ContainsKey((key[..cut], key[(cut + 1)..]));
+        if (cut == key.Length - 1) return state.StaleProjects.ContainsKey(key[..cut]);
+        var pair = (key[..cut], key[(cut + 1)..]);
+        return state.Stale.ContainsKey(pair) || state.Relist.ContainsKey(pair);
     }
 
     /// <summary>Under Gate: a BigQuery DDL mark on a dataset, or (with no dataset) on a project whole, was made or tried now: the
@@ -227,6 +229,9 @@ internal sealed partial class ObjectSearchService
             foreach (var (markedProject, markedDataset) in state.Stale.Keys.Where(key => (project is null || key.Project == project) && (dataset is null || key.Dataset == dataset)
                 && !state.StaleProjects.ContainsKey(key.Project)).ToList())
                 if (Retry(markedProject + "\u0001" + markedDataset)) state.Stale[(markedProject, markedDataset)] = ++state.StaleMarks;
+            foreach (var (relistProject, relistDataset) in state.Relist.Keys.Where(key => (project is null || key.Project == project) && (dataset is null || key.Dataset == dataset)
+                && !state.StaleProjects.ContainsKey(key.Project) && !state.Stale.ContainsKey(key)).ToList())
+                if (Retry(relistProject + "\u0001" + relistDataset)) state.Relist[(relistProject, relistDataset)] = ++state.StaleMarks;
         }
         // The server's own objects (and Agent's, read with them) are a unit too, used by a search of every database.
         IEnumerable<DatabaseIndex> reads = state.Index.Databases;
@@ -241,8 +246,8 @@ internal sealed partial class ObjectSearchService
             var key = isServer ? ServerScope : read.Key;
             // A loaded read no listing has checked yet is the running (or a failed) full build's: the status already says so.
             if (state.BigQuery && state.Saved.ContainsKey(key)) continue;
-            // A BigQuery dataset DDL marked was asked again above, with its mark: it is never due by age as well.
-            if (state.BigQuery && (state.Stale.ContainsKey((read.Database, read.Dataset!)) || state.StaleProjects.ContainsKey(read.Database))) continue;
+            // A BigQuery dataset DDL marked or re-list marked was asked again above, with its mark: it is never due by age as well.
+            if (state.BigQuery && (state.Stale.ContainsKey((read.Database, read.Dataset!)) || state.Relist.ContainsKey((read.Database, read.Dataset!)) || state.StaleProjects.ContainsKey(read.Database))) continue;
             // Flagged units (too_large / names_too_large) are never checked by age; only DDL marks retry them.
             if (state.Index.Sink is { } flaggedSink && flaggedSink.IsFlagged(isServer ? IndexUnitKind.Server : state.BigQuery ? IndexUnitKind.Dataset : IndexUnitKind.Database, read.Database, read.Dataset))
             {
@@ -264,7 +269,8 @@ internal sealed partial class ObjectSearchService
                 {
                     floor = Limits.NamesReserveBytes;
                 }
-                if (coordinator.AvailableRoomForRetry(read.Bytes, floor) <= recordedNeed) continue;
+                var freeRoom = FreeRetryRoomBytes(floor, read);
+                if (freeRoom <= recordedNeed) continue;
             }
             if (!Retry(key)) continue;
             // Marked, or due, and its check has not passed within the threshold (it failed, or nothing asked it): a new number, so
@@ -288,10 +294,11 @@ internal sealed partial class ObjectSearchService
                 var p = needKey[..sep];
                 var d = needKey[(sep + 1)..];
                 if (project is not null && p != project || dataset is not null && d != dataset) continue;
-                if (state.Stale.ContainsKey((p, d)) || state.StaleProjects.ContainsKey(p)) continue;
+                if (state.Stale.ContainsKey((p, d)) || state.Relist.ContainsKey((p, d)) || state.StaleProjects.ContainsKey(p)) continue;
             }
             var unheldFloor = state.BigQuery ? BigQueryNamesFloor : 0;
-            if (coordinator.AvailableRoomForRetry(0, unheldFloor) <= needed) continue;
+            var freeUnheld = FreeRetryRoomBytes(unheldFloor);
+            if (freeUnheld <= needed) continue;
             if (!Retry(needKey)) continue;
             if (!state.BigQuery && state.SqlStale.ContainsKey(needKey)) state.SqlStale[needKey] = ++state.StaleMarks;
             else state.Due[needKey] = ++state.StaleMarks;
@@ -325,6 +332,8 @@ internal sealed partial class ObjectSearchService
         if (state.BigQuery)
         {
             var datasets = new HashSet<(string, string)>(state.Stale.Keys.Where(key => !state.StaleProjects.ContainsKey(key.Project)));
+            foreach (var key in state.Relist.Keys)
+                if (!state.StaleProjects.ContainsKey(key.Project)) datasets.Add(key);
             foreach (var key in state.Due.Keys)
                 if (key.IndexOf('\u0001', StringComparison.Ordinal) is var cut and > 0 && !state.StaleProjects.ContainsKey(key[..cut])) datasets.Add((key[..cut], key[(cut + 1)..]));
             stale = datasets.Count + state.StaleProjects.Count;
@@ -530,29 +539,88 @@ internal sealed partial class ObjectSearchService
         {
             if (held is not null && SqlSync.From(held.Sync.Span) is { } saved && saved.Definitions == definitions && saved.Children == !held.ChildrenLeftOut)
             {
-                string outcome;
-                // Strict global wait order: coordinator -> total (matches ReadOnceAsync; never holds total while waiting on coordinator).
-                using (var lease = readAlone
-                    ? await coordinator.EnterReadAloneAsync(held.Bytes, token)
-                    : await coordinator.EnterNormalAsync(held.Bytes, token))
+                string outcome = "whole";
+                for (var phase = 0; phase < 3; phase++)
                 {
-                    using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
-                    using var readTokenSource = CancellationTokenSource.CreateLinkedTokenSource(budgetSource.Token, lease.OutgrownToken);
-                    var readToken = readTokenSource.Token;
-                    var acquiredTotal = false;
-                    try
+                    // Strict global wait order: coordinator -> total (matches ReadOnceAsync; never holds total while waiting on coordinator).
+                    using (var lease = readAlone
+                        ? await coordinator.EnterReadAloneAsync(held.Bytes, token)
+                        : await coordinator.EnterNormalAsync(held.Bytes, token))
                     {
-                        await total.WaitAsync(readToken);
-                        acquiredTotal = true;
-                        budgetSource.CancelAfter(Limits.DatabaseBudget);
-                        await using var connection = host.Connection(connectionId, perDatabase ? database : null);
-                        await host.OpenAsync(connection, readToken);
-                        outcome = await RecheckAsync(connection, state, database, held, render, definitions, perDatabase, saved.Children, readToken, token, lease);
+                        using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
+                        using var readTokenSource = CancellationTokenSource.CreateLinkedTokenSource(budgetSource.Token, lease.OutgrownToken);
+                        var readToken = readTokenSource.Token;
+                        var acquiredTotal = false;
+                        try
+                        {
+                            await total.WaitAsync(readToken);
+                            acquiredTotal = true;
+                            budgetSource.CancelAfter(Limits.DatabaseBudget);
+                            await using var connection = host.Connection(connectionId, perDatabase ? database : null);
+                            await host.OpenAsync(connection, readToken);
+                            outcome = await RecheckAsync(connection, state, database, held, render, definitions, perDatabase, saved.Children, readToken, token, lease);
+                        }
+                        catch (BuildOutgrownException) { throw; }
+                        catch (Exception error) when (error is OperationCanceledException or SqlException && lease.Outgrown && !token.IsCancellationRequested) { throw new BuildOutgrownException(); }
+                        catch (Exception error) when (error is OperationCanceledException or SqlException or InvalidOperationException && !token.IsCancellationRequested) { outcome = "failed"; }
+                        finally { if (acquiredTotal) total.Release(); }
                     }
-                    catch (BuildOutgrownException) { throw; }
-                    catch (Exception error) when (error is OperationCanceledException or SqlException && lease.Outgrown && !token.IsCancellationRequested) { throw new BuildOutgrownException(); }
-                    catch (Exception error) when (error is OperationCanceledException or SqlException or InvalidOperationException && !token.IsCancellationRequested) { outcome = "failed"; }
-                    finally { if (acquiredTotal) total.Release(); }
+                    // Cold Listing or cold Names/Children/Definitions loads happen strictly OUTSIDE coordinator, total, SqlConnection, and listing charges (no hold-and-wait).
+                    if (outcome is not ("load-listing" or "load-parts")) break;
+                    long mergeNeed;
+                    lock (state.Gate) mergeNeed = state.RecordedNeed.GetValueOrDefault(database);
+                    if (mergeNeed > 0 && (mergeNeed > Limits.MemoryBytes / 2
+                        || FreeRetryRoomBytes(0, held) <= mergeNeed))
+                    {
+                        outcome = "whole";
+                        break;
+                    }
+                    if (outcome == "load-listing")
+                    {
+                        var roomDenied = false;
+                        var listOutcome = await LoadPartAsync(connectionId, database, IndexLedgerTier.Listing,
+                            IndexDbPool.Background, IndexAdmissionPriority.Background,
+                            reserveTimeout: TimeSpan.FromSeconds(5), token: token, allowDeletedReload: false,
+                            onRoomDenied: () => roomDenied = true).ConfigureAwait(false);
+                        if (listOutcome is PartLoadOutcome.Attached or PartLoadOutcome.Adopted)
+                        {
+                            var nextHeld = state.Index.GetAndPin(database);
+                            if (nextHeld is not null && !nextHeld.Extra.IsEmpty && SqlSync.From(nextHeld.Sync.Span) is { } nextSync && nextSync.Unchanged(saved))
+                            {
+                                state.Index.Unpin(held);
+                                held = nextHeld;
+                                continue;
+                            }
+                            if (nextHeld is not null) state.Index.Unpin(nextHeld);
+                        }
+                        if (roomDenied)
+                        {
+                            Interlocked.Increment(ref rebuildWholeFallbacks);
+                            var est = Math.Max(held.Stub.LastBytes, 4096);
+                            RecordNeed(state, database, est);
+                            RebuildFallbackForChecks?.Invoke(database, "listing-room");
+                        }
+                        outcome = "whole";
+                        break;
+                    }
+                    else // load-parts
+                    {
+                        var hot = await EnsureAllPartsHotForRebuildAsync(connectionId, state, database, needListing: true, token).ConfigureAwait(false);
+                        if (hot.Ready && hot.Unit is not null)
+                        {
+                            var nextHeld = state.Index.GetAndPin(database);
+                            if (nextHeld is not null && nextHeld.FullyHot && !nextHeld.Extra.IsEmpty
+                                && SqlSync.From(nextHeld.Sync.Span) is { } nextSync && nextSync.Unchanged(saved))
+                            {
+                                state.Index.Unpin(held);
+                                held = nextHeld;
+                                continue;
+                            }
+                            if (nextHeld is not null) state.Index.Unpin(nextHeld);
+                        }
+                        outcome = "whole";
+                        break;
+                    }
                 }
                 if (outcome == "kept") { Interlocked.Increment(ref checkKept); state.Index.Sink?.Used(held); }
                 else if (outcome == "reread") Interlocked.Increment(ref checkReread);
@@ -585,12 +653,22 @@ internal sealed partial class ObjectSearchService
     /// enough room above its cutoff floor to read whole again (matching <see cref="DueOnUseLocked"/> so due marks never loop).</summary>
     internal bool ShouldRecoverUnchanged(DatabaseIndex unit)
     {
+        var needed = Math.Max(unit.NeededBytes, unit.Stub.NeededBytes);
         if (unit.LeftOut > 0)
-            return unit.NeededBytes > 0
-                ? coordinator.AvailableRoomForRetry(unit.Bytes, Limits.NamesReserveBytes) > unit.NeededBytes
-                : budget.Free >= Limits.NamesReserveBytes + unit.Bytes;
-        if (unit.ChildrenLeftOut)
-            return unit.NeededBytes == 0 || coordinator.AvailableRoomForRetry(unit.Bytes, 0) > unit.NeededBytes;
+        {
+            if (needed > 0)
+            {
+                if (needed > Limits.MemoryBytes / 2) return false;
+                return FreeRetryRoomBytes(Limits.NamesReserveBytes, unit) > needed;
+            }
+            return budget.Free >= Limits.NamesReserveBytes + unit.Bytes;
+        }
+        if (unit.ChildrenLeftOut || unit.Stub.ChildrenLeftOut)
+        {
+            if (needed == 0) return true;
+            if (needed > Limits.MemoryBytes / 2) return false;
+            return FreeRetryRoomBytes(0, unit) > needed;
+        }
         return false;
     }
 
@@ -617,7 +695,7 @@ internal sealed partial class ObjectSearchService
         if (compared == "unchanged")
             // Definitions or children left out for memory come back once free room has grown past NeededBytes, matching DueOnUseLocked.
             return ShouldRecoverUnchanged(held) ? "whole" : "kept";
-        if (held.LeftOut > 0 || held.Extra.IsEmpty || SqlListing.View(held.Extra, held.Table.Count) is not { } listing) return "whole";
+        if (held.LeftOut > 0) return "whole";
         DatabaseReader? reader = null;
         DatabaseIndex? kept = null;
         long listingCharged = 0;
@@ -632,6 +710,11 @@ internal sealed partial class ObjectSearchService
         selective.CancelAfter(SelectiveBudget ?? Limits.DatabaseBudget / 3);
         try
         {
+            // Cold Listing is loaded outside coordinator/total/SqlConnection in CheckOneAsync (no hold-and-wait).
+            if (held.Extra.IsEmpty)
+                return held.DiskCopy == IndexDiskCopy.Saved && Store.Saves ? "load-listing" : "whole";
+            var entryCount = held.Table.Count > 0 ? held.Table.Count : held.Stub.Objects;
+            if (SqlListing.View(held.Extra, entryCount) is not { } listing) return "whole";
             var rows = await ListingAsync(connection, database, perDatabase, selective.Token, addBytes =>
             {
                 var ok = lease is not null ? lease.TryChargeBudget(addBytes, 0, allowOutgrow: true) : budget.TryTake(addBytes, 0);
@@ -639,8 +722,20 @@ internal sealed partial class ObjectSearchService
                 listingCharged += addBytes;
                 return true;
             });
-            if (rows is null) return "whole";
-            var plan = await WidenAsync(connection, database, render, perDatabase, SqlReloadPlan.Of(listing, rows), listing, held.Table, rows, selective.Token);
+            if (rows is null)
+            {
+                Interlocked.Increment(ref rebuildWholeFallbacks);
+                RecordNeed(state, database, listingCharged);
+                RebuildFallbackForChecks?.Invoke(database, "listing-room");
+                return "whole";
+            }
+            var basePlan = SqlReloadPlan.Of(listing, rows);
+            if (!basePlan.Worth(rows.Count)) return "whole";
+            // Cold Names/Children/Definitions are loaded outside coordinator/total/SqlConnection/listingCharged in CheckOneAsync.
+            if (!held.FullyHot)
+                return held.DiskCopy == IndexDiskCopy.Saved && Store.Saves ? "load-parts" : "whole";
+            EnsureNotPartialForRebuild(held, "RecheckAsync");
+            var plan = await WidenAsync(connection, database, render, perDatabase, basePlan, listing, held.Table, rows, selective.Token);
             if (AfterListing is { } listed) await listed(database);
             if (!plan.Worth(rows.Count)) return "whole";
             reader = new DatabaseReader(database, Limits, pool, held, lease) { Number = number, BuiltOnVersion = held.Version };

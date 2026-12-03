@@ -185,7 +185,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     index admission queue (taking a non-blocking budget check and falling back to `TableLookup` scans when refused).
     Foreground completion, hover and `language.lookup` run on the slotless `Lookup` lane (`language.diagnostics` and `language.hydrate` stay on `Metadata`). `LanguageServiceBroker` runs `TsqlLanguageService.PrepassAsync` outside `binding.Serial`, `document.Serial`, and `binding.Foreground` (parsing once with `TsqlScopeReader`, waiting for any initial build and warming cold tiers + `TableLookup.BytesFor` in one reservation without holding leases or blocking background diagnostics; registered in `binding.PrepassTokens`/`Prepass` and `document.Pending` so `CloseAsync`, `RefreshAsync`, `Reset`, `Suspend`, `ForgetConnectionAsync`, and `MaxDocuments` reclaim handle waiting pre-passes cleanly and map cancellations to `STALE` or `BUSY`, never `TIMEOUT`). Leases are acquired only inside `Serial` after the version check; gap-evicted tiers never load under lock (queueing a non-blocking single-flight load outside `Serial`/leases and answering incomplete or loading text). `ResourceCatalog` reserves resource definitions before `ResourceCatalog.gate` (retaining released sets for 10 min when saving is off, or reloading from `IndexStore` when saving is on). Search Objects lock order is strictly
     `State.Gate` → `ConnectionIndex.gate` → `DatabaseIndex.gate` → `ResourceCatalog.gate` → `StringPool.gate` →
-    `IndexAdmissionQueue.gate` (with `IndexStore.gate` → slot locks and `IndexLedger.gate` independent). Readers (`IndexSearch`, `IndexLookup`, `BigQueryLookup`, `EditorLookup`, `IndexStore` writes) take `IndexTierLease`s and always dispose them outside `IndexStore.gate`; eviction swaps tiers out in place under `DatabaseIndex.gate` (never through `Put`), and store mark/disk-gone/clear notices run off both `State.Gate` and `IndexStore.gate`. Foreground requests
+    `IndexAdmissionQueue.gate` (with `IndexStore.gate` → per-unit `UnitCoord.Lock`, `IndexLedger.gate`, and `pendingDetailsGate` independent leaves). Readers (`IndexSearch`, `IndexLookup`, `BigQueryLookup`, `EditorLookup`, `IndexStore` writes) take `IndexTierLease`s and always dispose them outside `IndexStore.gate`; eviction swaps tiers out in place under `DatabaseIndex.gate` (never through `Put`), off-request-path `Apply` runs under the per-unit write turn (`UnitCoord.Turn`) after reserving room, whole-project BigQuery DDL marks (D13) keep stored rows and cold parts while spreading into `State.Relist`, and store mark/disk-gone/clear/commit notices run off both `State.Gate` and `IndexStore.gate`. Foreground requests
     preempt a document's background diagnostics, which resume once they settle.
 - **Go To Definition** (`language.definition`, `DefinitionService`) runs in-process with ScriptDom and catalog views;
   docs/language-services.md has the user-facing rules.
@@ -603,8 +603,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   `src/shared/theme/charts.ts`) or system colours under forced colours. The SSIS run history (`ssis/RunHistory.tsx`) is
   not a live view and stays plain DOM: it draws a page's one read, polls nothing, and each bar is a focusable button that
   opens its run. Object Explorer status chips are `background` views (`ExplorerStatusService`, isolated by exact target, handle and generation, owned by the pane, sampling in
-  master): at most 8 a window, in slots no other view wants, given up to views the user opens when slots run out or the
-  backend refuses them `BUSY`; they never reload the tree.
+  master): at most 16 a window, in slots no other view wants (or lent by hidden, paused views), given up to views the user
+  opens when slots run out or the backend refuses them `BUSY`; they never reload the tree. A view that waits or reads
+  slower than asked says so (Object Explorer's footer, the live pill); none goes quiet without a word.
 
 ## SQL the backend runs
 

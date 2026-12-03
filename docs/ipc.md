@@ -2126,10 +2126,15 @@ applied at once; the next wake uses them. An unknown subscription is `NOT_FOUND`
 at the end takes back all but `kept`. Closing the port cancels live streams (reason 3) and takes back their results; a
 `sourceEnded` answer already on its way then has no reader, so main closes its `kept` with `results.close`.
 
-**Backend** (`Live/LiveService.cs`): a registry by subscription id, at most 32 in the backend and 8 per SQL Server (`BUSY`:
+**Backend** (`Live/LiveService.cs`): a registry by subscription id, at most 128 in the backend and 32 per SQL Server (`BUSY`:
 "Too many live views are open for this server. Close one and retry."); a duplicate id is `DUPLICATE_REQUEST`. The server is
-`SERVERPROPERTY('ServerName')` probed at connect (else the data source), so connections with other logins share its 8; a
-source reaching no server counts by connection id. Refusals come before the sampler is built, and a sampler acquires nothing
+`SERVERPROPERTY('ServerName')` probed at connect (else the data source), so connections with other logins share its 32; a
+source reaching no server counts by connection id. A server's subscriptions sample in turn (`Live/LiveTurns.cs`): 8 at once
+a server and 2 a connection (the live gates' share), the rest queued first come, first served, so waiting for a turn is never
+a failure. While a server has more subscriptions than turns, each returns its session to the pool after its turn. A tick
+that waited at least 250 ms for its turn, or sampled while its server had more subscriptions than turns, carries `shared`
+(how many subscriptions that server has) and reports as `effectiveIntervalMs` the interval it achieves (an EWMA of the
+time between its samples, rounded to a second) once that is at least 1.5 times the one in force, so the view says slowed. Refusals come before the sampler is built, and a sampler acquires nothing
 until it runs. Each subscription is one task with its own schedule running due probes through an `ILiveSampler`.
 `debug.synthetic` (`SyntheticSampler.cs`) runs no SQL and uses the same table writers; its probes cover metrics (a wave),
 a moving snapshot table, status, a two-table grid (view, facets, departed rows, tones; `errorEvery` fails one table), an
@@ -2257,11 +2262,13 @@ behaviour.
 - **Open.** `live.open(spec, owner)` subscribes with catalogue default intervals unless asked otherwise. `documentOwner(tabId)`
   is visible while its tab is shown in its editor group (the active document without groups) and the editor area
   shows, follows the tab's connection and closes with it. The SSIS tree's views
-  (`SsisTreeProbe`) belong to Object Explorer and hold ordinary slots. At most 16 views hold a slot per window (main's 16
-  port streams). A `background` view (`LiveSpec.background`: Object Explorer status via `ExplorerStatusService`) takes only a
-  free slot, at most 8: without one it waits (`dormant`, `waiting: true`, running nothing). A view opening when all 16 are
-  taken takes the newest running background view's slot, which stops and waits again; the new view subscribes once that
-  stream's end has arrived, so main never sees a 17th. A closing view hands its slot to the oldest waiting background view,
+  (`SsisTreeProbe`) belong to Object Explorer and hold ordinary slots. At most 64 views hold a slot per window (main's 64
+  port streams); a view that ended, or stopped while hidden, holds none. A `background` view (`LiveSpec.background`: Object
+  Explorer status via `ExplorerStatusService`, `AgentTreeLive`) takes only a free slot, at most 16: without one it first
+  takes the slot of a hidden, paused view (which stops as its stop delay would, and waits for a slot when shown again), else
+  it waits (`dormant`, `waiting: true`, running nothing). A view opening when all 64 are taken takes the newest running
+  background view's slot, which stops and waits again; the new view subscribes once that stream's end has arrived, so main
+  never sees a 65th. A dormant view shown again with every slot taken does the same, or waits (`waiting: true`). A closing view hands its slot to the oldest waiting background view,
   which subscribes after the closed stream ended (or stays dormant while hidden). With every slot held by other views, or
   unknown probes, the handle ends at once with `TOO_MANY_REQUESTS` or `INVALID_PARAMS` as a value. A view the backend
   refuses with `BUSY` before it opens takes the newest running background view's slot on the same server (`serverOf`: the
@@ -2381,7 +2388,7 @@ Every request naming a result (all but credit, cancel, close, live and liveUpdat
 or earlier-generation ids answers `{ closed: 0, usedBytes: 0 }`) must name the current generation and a result the renderer owns (from a
 query summary or event, at most 100,000 per generation), else `RESULT_UNAVAILABLE`; at most 64 requests may be
 outstanding. A `live` request needs the current, ready generation (`RESULT_UNAVAILABLE`) and a subscription id not
-already running on the port (`DUPLICATE_REQUEST`); at most 16 live streams per port (`TOO_MANY_REQUESTS`), counted
+already running on the port (`DUPLICATE_REQUEST`); at most 64 live streams per port (`TOO_MANY_REQUESTS`), counted
 apart from the 64. A `liveUpdate` counts among the 64 and must name a live stream of the port and generation
 (`NOT_FOUND`) with the same source (`INVALID_REQUEST`). `credit` grants a read stream more bytes or acknowledges a live event; `cancel` stops the read, operation or live stream
 with that rid.
@@ -2569,7 +2576,7 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
 | Backend concurrency | 288 requests in flight; 8 metadata slots; 1,000 query sessions; 16 concurrent `results.read`; Object Explorer statements 4 per connection and 8 in all, 1,024 registered loads; SSIS reads 2 per connection and 4 in all, 256 registered; SSIS writes 1 per connection and 2 in all, 64 registered | backend |
 | Credit | 64 KiB – 16 MiB per grant (worker 4 MiB); 16 MiB outstanding per stream, 64 MiB per port; one page of overdraft | main and backend |
 | Results port | 64 outstanding requests; 100 invalid messages close it; 10 opens a minute per page load | main |
-| Live subscriptions | 16 per results port, 32 per backend, 8 per SQL Server; 8 probes each, 4 snapshot and 4 append tables per probe, 8 tables a tick; one unacknowledged EVENT (64 KiB initial credit), ≤ 256 KiB (catalogue worst case 192 KiB); interval 1 s – 1 h; 64 series, 16 status values of 128 characters, 8 probe errors of 2,000; sort 4 columns, filter 400 characters on 8, track 64 keys of 512; resume 256; 64 kept results; snapshot revisions ≤ 10,000 rows, append segments 200,000 rows or 32 MiB (2 segments' worth kept, ≤ 8 results a table), ≤ 10,000 new append rows a tick; 64 MiB of tables per subscription, all live tables ≤ 25 % of the result budget; facets 7 columns × 100 values × 128 characters, ≤ 32 KiB of facet text a tick; live statements 2 per connection and 8 in the backend; statement budget 0.8 × interval within 500 ms – 10 s (5 s default); back-off up to 60 s (or the interval); LOCK_TIMEOUT 1 s; connection back to the pool when idle 30 s | zod, main and backend |
+| Live subscriptions | 64 per results port, 128 per backend, 32 per SQL Server (8 sampling at once, the rest in turn); 8 probes each, 4 snapshot and 4 append tables per probe, 8 tables a tick; one unacknowledged EVENT (64 KiB initial credit), ≤ 256 KiB (catalogue worst case 192 KiB); interval 1 s – 1 h; 64 series, 16 status values of 128 characters, 8 probe errors of 2,000; sort 4 columns, filter 400 characters on 8, track 64 keys of 512; resume 256; 64 kept results; snapshot revisions ≤ 10,000 rows, append segments 200,000 rows or 32 MiB (2 segments' worth kept, ≤ 8 results a table), ≤ 10,000 new append rows a tick; 64 MiB of tables per subscription, all live tables ≤ 25 % of the result budget; facets 7 columns × 100 values × 128 characters, ≤ 32 KiB of facet text a tick; live statements 2 per connection and 8 in the backend; statement budget 0.8 × interval within 500 ms – 10 s (5 s default); back-off up to 60 s (or the interval); LOCK_TIMEOUT 1 s; connection back to the pool when idle 30 s | zod, main and backend |
 | Results worker | 64 MiB / 512 cached pages (pending windows answer early past 64 MiB); windows of 4,096 rows, 262,144 cells, 4,000,000 characters | worker |
 | Results grid | tiles of 128 rows × 32 columns; 512 characters per displayed cell; one window cache of 256 windows / 16,777,216 UTF-16 units; at most 12 grids mounted, 2 a frame | renderer |
 | Timers | HELLO 20 s; PING every 5 s; unresponsive after 15 s; stop grace 2 s (130 s with a pending Create Catalog, which the backend waits up to 120 s for); backstop deadline + 5 s; progress ≤ 10/s; messages every 100 ms | main and backend |

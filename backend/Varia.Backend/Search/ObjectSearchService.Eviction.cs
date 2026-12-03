@@ -4,8 +4,8 @@ namespace Varia.Backend.Search;
 /// The cache core's eviction (docs/index-tiering-plan.md, Evicting and loading parts): strict least-recently-used order of
 /// (unit, tier) across connections through <see cref="IndexLedger"/>, leased tiers and parts with no saved copy skipped, wired into
 /// the admission queue's head (<see cref="IndexAdmissionQueue.Evict"/>), the names cap enforced by a background evictor after every
-/// gate is released, and a lowered limit evicting at once. Behind an internal flag (<see cref="EvictionEnabled"/>), off by default
-/// until the rebuild and editor-lookup lanes land (whichever of T-3b and T-3c lands second turns it on); this lane's checks turn it on.
+/// gate is released, and a lowered limit evicting at once. Enabled by default (<see cref="EvictionEnabled"/>) now that both the
+/// rebuild and editor-lookup lanes have landed.
 /// </summary>
 internal sealed partial class ObjectSearchService
 {
@@ -14,7 +14,7 @@ internal sealed partial class ObjectSearchService
     private int namesCapRunning;
     private int namesCapDirty;
 
-    /// <summary>The internal eviction flag: off by default. On, the admission queue's head evicts, the names cap is enforced in the
+    /// <summary>The internal eviction flag: on by default. When on, the admission queue's head evicts, the names cap is enforced in the
     /// background, and lowering the limit evicts down to it.</summary>
     internal bool EvictionEnabled
     {

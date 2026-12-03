@@ -279,6 +279,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-freshness-scope { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
 .explorer-freshness .stale-badge { flex-shrink: 0; }
 .explorer-servers { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
+/* Object Explorer's live views slowed (sharing their server) or waiting for a live slot: in the servers' place. */
+.explorer-live { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
+.explorer-live[data-state="slowed"] .live-dot { background: transparent; box-shadow: inset 0 0 0 2px var(--varia-live-indicator); }
 /* Alone on its line (no listing yet), the count may still ellipsize in a very narrow pane. */
 .explorer-servers:only-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .explorer-tree-frame { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -400,6 +403,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* In a narrow pane each chip would shrink to a letter or two: only the first (a database's state, a server's running
    jobs) shows; the row's name and tooltip still say them all. */
 @container (max-width: 30em) { .oe-chips > .status-pill:not(:first-child) { display: none; } }
+/* Chips whose view waits for a live slot are its last read's: faded and outlined, so a stale Running never reads as current. */
+.oe-chips.waiting > .status-pill { opacity: 0.55; background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
 .oe-actions { display: flex; gap: 2px; flex: none; }
 .oe-actions button { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; color: var(--varia-objectExplorer-actionForeground); }
 .oe-actions button.oe-star-button { background: transparent; border: none; border-radius: var(--varia-radius-sm); cursor: pointer; opacity: 0.72; }
