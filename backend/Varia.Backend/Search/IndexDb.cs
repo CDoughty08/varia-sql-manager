@@ -127,6 +127,8 @@ internal sealed record IndexDbOpenResult(IndexDb? Db, IndexDbOpenProblem Problem
 internal sealed class IndexDb : IDisposable
 {
     public const int ReadersPerPool = 2;
+    /// <summary>Pinned SQLite native memory outside the index budget: 1 writer (2 MiB cache) + 3 reader pools × 2 (1 MiB each) + ~1 MiB overhead (9 MiB).</summary>
+    public const long PinnedNativeMemoryBytes = (2L + 3 * ReadersPerPool + 1) * 1024 * 1024;
     public const int StoreIdBytes = 16;
     public const int CheckpointPages = 1000;
     /// <summary>How long an idle TRUNCATE that failed or a reader blocked waits before the next try, so the writer never spins on it.</summary>

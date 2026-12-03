@@ -363,7 +363,9 @@ export const resultMemoryDetailSchema = z.object({
 export const indexMemoryDetailSchema = z.object({
   connections: count, objects: count, texts: count, references: count, definitions: count, packedDefinitions: count, definitionTexts: count, packedTexts: count,
   packedBytes: count, packedTextBytes: count, cut: count, childrenLeftOut: count, recordBytes: count, nameBytes: count, definitionBytes: count, readingBytes: count,
-  lastBuildMs: count.optional(), lastSearchMs: count.optional()
+  lastBuildMs: count.optional(), lastSearchMs: count.optional(),
+  stubBytes: count.optional(), listingBytes: count.optional(), leasedEvictedBytes: count.optional(), scratchBytes: count.optional(),
+  pendingWriteBytes: count.optional(), sqliteNativeBytes: count.optional()
 }).strict() satisfies z.ZodType<IndexMemoryDetail>
 export const indexStoreStatusSchema = z.object({
   mode: z.enum(['encrypted', 'clearText', 'disabled', 'noKeyStore', 'unavailable', 'heldElsewhere', 'damaged', 'noEngine']), files: count, bytes: count, limitBytes: count, keyReset: z.literal(true).optional(),

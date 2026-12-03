@@ -377,16 +377,55 @@ internal static class SearchPackedChecks
             "the index detail counts each held table once and its distinct packed and string definitions add up to those held: " + detail);
         check(detail.PackedBytes == packed.Sum(text => text.Bytes) && detail.PackedTextBytes == packed.Sum(text => IndexMemory.StringBytes(text.Length))
             && detail.PackedTextBytes > 3 * detail.PackedBytes, "the packed definitions' bytes are their frames' charges, against the strings they replaced");
-        check(detail.RecordBytes == sales.Bytes + archive.Bytes + set.Bytes && detail.DefinitionBytes == held.Sum(text => StringPool.Cost(text))
-            && detail.RecordBytes + detail.NameBytes + detail.DefinitionBytes == budget.Used && detail.ReadingBytes == 0,
-            "records, names and definitions add up to the index budget's use");
+        var expectedStubs = Math.Min(sales.Bytes, IndexStub.Bytes) + Math.Min(archive.Bytes, IndexStub.Bytes);
+        check(detail.StubBytes == expectedStubs && detail.ListingBytes == 0 && detail.LeasedEvictedBytes == 0
+            && detail.RecordBytes + detail.StubBytes + detail.ListingBytes == sales.Bytes + archive.Bytes + set.Bytes
+            && detail.DefinitionBytes == held.Sum(text => StringPool.Cost(text))
+            && detail.RecordBytes + detail.StubBytes + detail.ListingBytes + detail.NameBytes + detail.DefinitionBytes + detail.LeasedEvictedBytes == budget.Used
+            && detail.ReadingBytes == 0,
+            "records, stubs, listings, names, definitions and leased evicted add up to the index budget's use");
         var reuse = new HashSet<object>(ReferenceEqualityComparer.Instance);
         var reused = IndexMemoryReport.Detail(budget, pool, [first, second, none], catalog.Held, 12, 3, reuse: reuse);
         var again = IndexMemoryReport.Detail(budget, pool, [first, second, none], catalog.Held, 12, 3, reuse: reuse);
         check(reused == detail && again == detail && reuse.Count == 0, "a walk with a reused set reports the same, walk after walk, and leaves the set holding no text");
-        var sent = IndexMemoryReport.Detail(budget, pool, [first, second], catalog.Held, used: budget.Used + 4096);
-        check(sent.ReadingBytes == 4096 && sent.RecordBytes + sent.NameBytes + sent.DefinitionBytes + sent.ReadingBytes == budget.Used + 4096,
-            "the parts add up to the budget's use the event carries, read before the walk, not to a later reading");
+        var sent = IndexMemoryReport.Detail(budget, pool, [first, second], catalog.Held, used: budget.Used + 4096, scratchBytes: 8L << 20, pendingWriteBytes: 12345, sqliteNativeBytes: IndexDb.PinnedNativeMemoryBytes);
+        check(sent.ReadingBytes == 4096
+            && sent.RecordBytes + sent.StubBytes + sent.ListingBytes + sent.NameBytes + sent.DefinitionBytes + sent.LeasedEvictedBytes + sent.ReadingBytes == budget.Used + 4096
+            && sent.ScratchBytes == (8L << 20) && sent.PendingWriteBytes == 12345 && sent.SqliteNativeBytes == IndexDb.PinnedNativeMemoryBytes,
+            "the budget parts add up to the budget's use without double-counting scratch, pending writes, or SQLite native memory");
+        // Hot listings split out of RecordBytes, and leased evicted tiers track via IndexBudget.LeasedEvictedBytes with zero leak.
+        var extraBytes = new byte[4096];
+        var listingBudget = new IndexBudget(1L << 30);
+        var listingPool = new StringPool(listingBudget);
+        var listingConn = new ConnectionIndex(listingBudget, pool: listingPool);
+        var listingProcs = Enumerable.Range(0, 12).Select(i => ($"usp_Tier_{i}", Module($"usp_Tier_{i}"))).ToArray();
+        var tieredRead = new DatabaseReader("Tiered", new ObjectIndexLimits(), listingPool).ReadAsync(Batch(listingProcs), true, CancellationToken.None, children: false).GetAwaiter().GetResult()!;
+        listingBudget.Force(extraBytes.Length);
+        var listingUnit = new DatabaseIndex("TieredListing", tieredRead.Table, tieredRead.Bytes + extraBytes.Length, tieredRead.Modules, tieredRead.Cut, pooled: true)
+        {
+            Extra = extraBytes, ListingCharge = extraBytes.Length
+        };
+        listingConn.Put(listingUnit);
+        var withListing = IndexMemoryReport.Detail(listingBudget, listingPool, [listingConn], []);
+        check(withListing.ListingBytes == extraBytes.Length && withListing.StubBytes == IndexStub.Bytes && withListing.RecordBytes > 0
+            && withListing.RecordBytes + withListing.StubBytes + withListing.ListingBytes + withListing.NameBytes + withListing.DefinitionBytes + withListing.LeasedEvictedBytes + withListing.ReadingBytes == listingBudget.Used,
+            "hot SQL Server listings split into ListingBytes without overlapping RecordBytes or StubBytes");
+        // Lease the listing tier, evict it while leased -> LeasedEvictedBytes tracks it until the lease disposes.
+        var listingLease = listingUnit.Lease(IndexLedgerTier.Listing);
+        var (evictedNow, didEvict) = listingUnit.Evict(IndexLedgerTier.Listing, listingPool, listingBudget, null, skipLeased: false, requireEvictable: false);
+        var whileLeased = IndexMemoryReport.Detail(listingBudget, listingPool, [listingConn], []);
+        check(didEvict && evictedNow == 0 && listingBudget.LeasedEvictedBytes == extraBytes.Length
+            && whileLeased.ListingBytes == 0 && whileLeased.LeasedEvictedBytes == extraBytes.Length
+            && whileLeased.RecordBytes + whileLeased.StubBytes + whileLeased.ListingBytes + whileLeased.NameBytes + whileLeased.DefinitionBytes + whileLeased.LeasedEvictedBytes + whileLeased.ReadingBytes == listingBudget.Used,
+            "an evicted tier held by an active lease shows in LeasedEvictedBytes without exceeding budgetUsed");
+        listingLease.Dispose();
+        var afterLease = IndexMemoryReport.Detail(listingBudget, listingPool, [listingConn], []);
+        check(listingBudget.LeasedEvictedBytes == 0 && afterLease.LeasedEvictedBytes == 0
+            && afterLease.RecordBytes + afterLease.StubBytes + afterLease.ListingBytes + afterLease.NameBytes + afterLease.DefinitionBytes + afterLease.LeasedEvictedBytes + afterLease.ReadingBytes == listingBudget.Used,
+            "disposing the last lease drops LeasedEvictedBytes back to zero with zero drift");
+        // Reclaim listingUnit (its pooled texts + Bytes) — listingBudget returns cleanly to 0.
+        listingConn.Dispose();
+        check(listingBudget.Used == 0 && listingPool.Count == 0, "disposing the listing test connection leaves zero budget/pool drift: " + listingBudget.Used);
         check(detail.Texts == pool.Count && detail.References == sales.Pooled.Length + archive.Pooled.Length + set.Table.Texts.Count(text => text is not null),
             "the pool's distinct texts and references are reported, a shared set's once");
         var late = Read("Late", ("usp_Late", Module("usp_Late")));
@@ -394,7 +433,7 @@ internal static class SearchPackedChecks
         var heldTexts = new HashSet<object>(tables.SelectMany(table => table.Texts).OfType<object>(), ReferenceEqualityComparer.Instance);
         var lateTexts = late.Table.Texts.OfType<object>().Where(text => !heldTexts.Contains(text)).Distinct(ReferenceEqualityComparer.Instance).Sum(text => StringPool.Cost(text));
         check(reading.ReadingBytes == late.Bytes + lateTexts && lateTexts > 0 && reading.NameBytes == detail.NameBytes && reading.DefinitionBytes == detail.DefinitionBytes
-            && reading.RecordBytes + reading.NameBytes + reading.DefinitionBytes + reading.ReadingBytes == budget.Used
+            && reading.RecordBytes + reading.StubBytes + reading.ListingBytes + reading.NameBytes + reading.DefinitionBytes + reading.LeasedEvictedBytes + reading.ReadingBytes == budget.Used
             && reading.LastBuildMs is null && reading.LastSearchMs is null, "a read not yet held shows as reading, its pooled texts with its records, not as names");
         first.Put(late);
         // A definition a read pooled for a row it then left out (a child whose parent the login cannot see) is still charged as a
@@ -415,7 +454,7 @@ internal static class SearchPackedChecks
         var orphaned = IndexMemoryReport.Detail(budget, pool, [first, second], catalog.Held);
         check(orphaned.DefinitionTexts == reading.DefinitionTexts + 2 && orphaned.PackedTexts == reading.PackedTexts + 2 && orphaned.Definitions == reading.Definitions + 2
             && orphaned.DefinitionBytes - reading.DefinitionBytes == StringPool.Cost(orphanText) + StringPool.Cost(late.Table.StoredDefinition(0)!)
-            && orphaned.RecordBytes + orphaned.NameBytes + orphaned.DefinitionBytes == budget.Used,
+            && orphaned.RecordBytes + orphaned.StubBytes + orphaned.ListingBytes + orphaned.NameBytes + orphaned.DefinitionBytes + orphaned.LeasedEvictedBytes == budget.Used,
             "a packed definition no row names is still counted as a definition, as the pool charges it, and a left-out row's name as a name");
         first.Dispose();
         second.Dispose();

@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Search Index Cache in the Product — UI Mock (Lane T-6)</title>
+<style>
+  :root {
+    font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  .theme-dark {
+    --page: #141518; --surface: #1b1d22; --panel: #22252c; --tile: #262932; --border: #313540; --sep: #2c303a;
+    --fg: #e2e5ec; --muted: #9aa2b2; --accent: #7c7cff; --accent-fg: #a5a5ff;
+    --warn: #e5b567; --err: #e06c75; --ok: #73c991;
+    --chart-blue: #4ea1ff; --chart-purple: #b084f5; --chart-yellow: #e5c07b; --chart-green: #73c991;
+    --chart-orange: #e08d57; --chart-teal: #56b6c2; --chart-red: #e06c75;
+    --badge-bg: #2e323d; --input-bg: #181a1f;
+  }
+  .theme-light {
+    --page: #eff1f5; --surface: #ffffff; --panel: #f6f7fa; --tile: #f4f5f8; --border: #d8dce6; --sep: #e5e8f0;
+    --fg: #1d2129; --muted: #5c6475; --accent: #5558e3; --accent-fg: #4447cc;
+    --warn: #a66a00; --err: #c93b44; --ok: #1f7a44;
+    --chart-blue: #2563eb; --chart-purple: #7c3aed; --chart-yellow: #b45309; --chart-green: #15803d;
+    --chart-orange: #c2410c; --chart-teal: #0e7490; --chart-red: #be123c;
+    --badge-bg: #e5e7ef; --input-bg: #ffffff;
+  }
+  body { margin: 0; padding: 20px; background: #101114; color: #e2e5ec; display: grid; gap: 28px; }
+  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; background: #1b1d22; border: 1px solid #313540; border-radius: 8px; }
+  .toolbar h1 { margin: 0; font-size: 14px; font-weight: 600; }
+  .toolbar span { color: #9aa2b2; font-size: 11px; }
+  .themes { display: grid; gap: 24px; grid-template-columns: repeat(auto-fit, minmax(540px, 1fr)); }
+  .theme-pane { background: var(--page); color: var(--fg); border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: grid; gap: 16px; align-content: start; }
+  .theme-badge { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .card-head { padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border); font-weight: 600; font-size: 12px; display: flex; justify-content: space-between; align-items: center; }
+  .card-head small { font-weight: 400; color: var(--muted); font-size: 11px; }
+  .section { padding: 10px 12px; display: grid; gap: 8px; }
+
+  /* Index line states */
+  .idx-row { padding: 7px 10px; border: 1px solid var(--sep); border-radius: 6px; background: var(--panel); display: grid; gap: 3px; }
+  .idx-tag { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  .idx-line { font-size: 11px; color: var(--fg); }
+  .idx-note { font-size: 11px; color: var(--muted); }
+  .link { color: var(--accent-fg); text-decoration: underline; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
+
+  /* Memory panel & Nerd metrics */
+  .mem-panel { padding: 12px; display: grid; gap: 10px; }
+  .mem-head { display: flex; justify-content: space-between; align-items: center; }
+  .mem-head h3 { margin: 0; font-size: 12px; font-weight: 600; }
+  .mem-head span { font-size: 11px; color: var(--muted); }
+  .mem-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 2px 8px; padding-top: 8px; border-top: 1px solid var(--sep); align-items: center; }
+  .ring { width: 14px; height: 14px; border-radius: 50%; border: 2.5px solid var(--chart-blue); box-sizing: border-box; }
+  .mem-row h4 { margin: 0; font-size: 12px; font-weight: 600; }
+  .mem-lvl, .mem-rem { font-size: 11px; color: var(--muted); text-align: right; }
+  .mem-use { grid-column: 2; font-size: 12px; }
+  .mem-rem { grid-column: 3; }
+  .mem-desc { grid-column: 2 / -1; margin: 2px 0; font-size: 11px; color: var(--muted); }
+  .mem-store { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 11px; color: var(--muted); }
+  .mem-store-label { color: var(--fg); }
+  .mem-store-disk { flex-basis: 100%; }
+  .mem-store.warn .mem-store-state { color: var(--warn); font-weight: 600; }
+  .mem-store-reset { flex-basis: 100%; color: var(--warn); }
+
+  .nerd { border-top: 1px solid var(--sep); padding-top: 10px; display: grid; gap: 10px; }
+  .nerd-title { display: flex; justify-content: space-between; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+  .nerd-title span { text-transform: none; letter-spacing: 0; font-weight: 400; }
+  .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .tile { padding: 7px 9px; background: var(--tile); border: 1px solid var(--border); border-radius: 6px; display: grid; gap: 1px; }
+  .tile-k, .tile-n { font-size: 11px; color: var(--muted); }
+  .tile-v { font-size: 16px; font-weight: 600; }
+  .tile-v.saved { color: var(--ok); }
+  .tile-v small { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 2px; }
+  .bar-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; font-size: 11px; color: var(--muted); }
+  .bar { grid-column: 1 / -1; display: flex; height: 8px; border-radius: 99px; overflow: hidden; background: var(--badge-bg); }
+  .p-records { background: var(--chart-yellow); }
+  .p-names { background: var(--chart-blue); }
+  .p-definitions { background: var(--chart-purple); }
+  .p-stubs { background: var(--chart-teal); }
+  .p-listings { background: var(--chart-green); }
+  .p-leased { background: var(--chart-orange); }
+  .p-reading { background: repeating-linear-gradient(-45deg, var(--muted) 0 3px, transparent 3px 6px); }
+  .legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 14px; font-size: 11px; }
+  .legend div { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+  .sw { width: 8px; height: 8px; border-radius: 2px; }
+  .counters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 14px; font-size: 11px; margin: 0; }
+  .counters div { display: flex; justify-content: space-between; gap: 6px; }
+  .counters dt { color: var(--muted); }
+  .counters dd { margin: 0; font-weight: 600; }
+
+  /* Options Search Objects settings */
+  .opt-group { display: grid; gap: 10px; }
+  .opt-item { display: grid; gap: 3px; padding-bottom: 10px; border-bottom: 1px solid var(--sep); }
+  .opt-item:last-child { padding-bottom: 0; border-bottom: 0; }
+  .opt-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .opt-label { font-weight: 600; font-size: 12px; }
+  .opt-ctl { padding: 2px 8px; border-radius: 4px; border: 1px solid var(--border); background: var(--input-bg); color: var(--fg); font-size: 11px; }
+  .opt-desc { font-size: 11px; color: var(--muted); }
+</style>
+</head>
+<body>
+  <header class="toolbar">
+    <h1>Lane T-6 — The disk as a use-driven cache in the product (Calm Pro Mock)</h1>
+    <span>Dark &amp; Light parity · Index line states · Memory panel + Nerd metrics · Options wording</span>
+  </header>
+
+  <main class="themes">
+    <section class="theme-pane theme-dark" id="dark-pane">
+      <div class="theme-badge">Dark Theme</div>
+
+      <article class="card">
+        <div class="card-head"><span>1. Index Line States (Search Objects Tab &amp; Band)</span><small>SQL Server &amp; BigQuery</small></div>
+        <div class="section">
+          <div class="idx-row">
+            <span class="idx-tag">Stub-only units searched on disk (names cap)</span>
+            <div class="idx-line">Index: 412,800 objects, 94,120 definitions in 148 databases · 36 databases searched on disk · saved 14 m ago · checked 2 m ago</div>
+          </div>
+          <div class="idx-row">
+            <span class="idx-tag">Left-out units (disk limit) + disk-limit suggestion</span>
+            <div class="idx-line">Index: 184,200 objects, 41,000 definitions in 64 databases · 3 databases have parts left out (disk space, larger than saved index disk limit) · saved 4 m ago</div>
+            <div class="idx-note">The saved index reached its disk limit, so some parts could not be saved or were left out. Raise Saved index disk limit in Tools › Options › SQL Server Object Explorer › Commands. <button type="button" class="link">Open Saved index disk limit</button></div>
+          </div>
+          <div class="idx-row">
+            <span class="idx-tag">Store held elsewhere / damaged / unavailable / key reset</span>
+            <div class="idx-line">Index: 52,400 objects, 8,210 definitions in 12 databases · read 6 m ago · saved index is in use elsewhere</div>
+            <div class="idx-line">Index: 52,400 objects, 8,210 definitions in 12 databases · 1 database has parts left out (saved index damaged) · read 6 m ago · saved index is damaged</div>
+            <div class="idx-line">Index: 52,400 objects, 8,210 definitions in 12 databases · read 6 m ago · saved index folder cannot hold it</div>
+            <div class="idx-line">Indexes: 140,200 objects on 3 servers · prod-bq: 2 datasets not verified · saved index is in use elsewhere · saved indexes were reset because their key could no longer be read</div>
+          </div>
+          <div class="idx-row">
+            <span class="idx-tag">BigQuery flagged unverified (too_large / names_too_large)</span>
+            <div class="idx-line">Index: 310,400 objects, 18,900 definitions in 420 datasets across 4 projects · 80 datasets searched on disk · 2 datasets have parts left out (larger than saved index disk limit, names too large) · read 12 m ago · 2 datasets not verified</div>
+          </div>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card-head"><span>2. Memory Panel &amp; Nerd Metrics</span><small>Immediate shrink reporting · 7 budget buckets + counters + SQLite ~9 MB</small></div>
+        <div class="mem-panel">
+          <div class="mem-head"><h3>Memory usage</h3><span>SQL backend</span></div>
+          <div class="mem-row">
+            <span class="ring"></span>
+            <h4>Search Indexer</h4>
+            <span class="mem-lvl">48% · Normal</span>
+            <span class="mem-use">246 MB / 512 MB</span>
+            <span class="mem-rem">266 MB left</span>
+            <p class="mem-desc">Shared across connections. Parts move to disk automatically; lowering Index memory limit frees memory at once.</p>
+            <div class="mem-store">
+              <span class="mem-store-label">Saved on disk</span>
+              <span>1,204 units · 1,180 MB / 2,048 MB</span>
+              <span class="mem-store-state">Encrypted</span>
+              <span class="mem-store-disk">Stored 1,180 MB · Pages in use 1,242 MB · File 1,268 MB</span>
+            </div>
+            <div class="mem-store warn">
+              <span class="mem-store-label">Saved on disk</span>
+              <span class="mem-store-state">Paused: another process is using it</span>
+            </div>
+            <div class="mem-store warn">
+              <span class="mem-store-label">Saved on disk</span>
+              <span class="mem-store-state">Off until restart: its file was damaged or could not be written</span>
+            </div>
+          </div>
+
+          <div class="nerd">
+            <div class="nerd-title">Search Indexer <span>2 connections · 412,800 objects</span></div>
+            <div class="tiles">
+              <div class="tile"><span class="tile-k">Packed</span><span class="tile-v">68<small>%</small></span><span class="tile-n">of definitions</span></div>
+              <div class="tile"><span class="tile-k">Ratio</span><span class="tile-v">6.84<small>×</small></span><span class="tile-n">zstd frames</span></div>
+              <div class="tile"><span class="tile-k">Saved</span><span class="tile-v saved">214<small>MB</small></span><span class="tile-n">85% of 251 MB</span></div>
+            </div>
+            <div class="bar-row">
+              <span>Budget used</span><span>246 MB</span>
+              <div class="bar">
+                <span class="p-records" style="width:19%"></span>
+                <span class="p-names" style="width:37%"></span>
+                <span class="p-definitions" style="width:25%"></span>
+                <span class="p-stubs" style="width:2%"></span>
+                <span class="p-listings" style="width:8%"></span>
+                <span class="p-leased" style="width:4%"></span>
+                <span class="p-reading" style="width:5%"></span>
+              </div>
+            </div>
+            <div class="legend">
+              <div><span class="sw p-records"></span><span>Records</span><span>46 MB</span></div>
+              <div><span class="sw p-names"></span><span>Names</span><span>91 MB</span></div>
+              <div><span class="sw p-definitions"></span><span>Definitions</span><span>61 MB</span></div>
+              <div><span class="sw p-stubs"></span><span>Stubs</span><span>4 MB</span></div>
+              <div><span class="sw p-listings"></span><span>Hot listings</span><span>20 MB</span></div>
+              <div><span class="sw p-leased"></span><span>Leased evicted</span><span>11 MB</span></div>
+              <div><span class="sw p-reading"></span><span>Being read</span><span>13 MB</span></div>
+            </div>
+            <dl class="counters">
+              <div><dt>Pooled texts</dt><dd>184,200</dd></div>
+              <div><dt>Refs per text</dt><dd>2.4</dd></div>
+              <div><dt>Defined objects</dt><dd>94,120</dd></div>
+              <div><dt>Cut or left out</dt><dd>0</dd></div>
+              <div><dt>Without children</dt><dd>0 databases</dd></div>
+              <div><dt>Stubs</dt><dd>4 MB</dd></div>
+              <div><dt>Hot listings</dt><dd>20 MB</dd></div>
+              <div><dt>Leased evicted</dt><dd>11 MB</dd></div>
+              <div><dt>Scan scratch</dt><dd>8 MB</dd></div>
+              <div><dt>Pending writes</dt><dd>18 MB</dd></div>
+              <div><dt>Being read</dt><dd>13 MB</dd></div>
+              <div><dt>SQLite (outside limit)</dt><dd>9 MB</dd></div>
+              <div><dt>Last build</dt><dd>2.14 s</dd></div>
+              <div><dt>Last search</dt><dd>19 ms</dd></div>
+            </dl>
+          </div>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card-head"><span>3. Tools › Options › SQL Server Object Explorer › Commands</span><small>Search Objects group</small></div>
+        <div class="section opt-group">
+          <div class="opt-item">
+            <div class="opt-top"><span class="opt-label">Index module definitions</span><span class="opt-ctl">On</span></div>
+            <div class="opt-desc">Also indexes the text of procedures, functions, views and triggers you may VIEW DEFINITION of (up to 1,000,000 characters each). When saving is on, definitions stay on disk and are searched there when evicted from memory. Applies to the next build.</div>
+          </div>
+          <div class="opt-item">
+            <div class="opt-top"><span class="opt-label">Index memory limit</span><span class="opt-ctl">512 MiB</span></div>
+            <div class="opt-desc">The most memory all Search Objects indexes share. With saving on, memory works as a hot cache while the rest stays on disk: object names stay hot up to half the limit, and columns, details, definitions and listings load on demand and evict least recently used. Lowering the limit evicts at once. With saving off or no key store, memory holds the whole index and BigQuery leaves room for SQL Server’s definitions.</div>
+          </div>
+          <div class="opt-item">
+            <div class="opt-top"><span class="opt-label">Save index between sessions</span><span class="opt-ctl">On</span></div>
+            <div class="opt-desc">Keeps every Search Objects index in an encrypted SQLite database in your Varia profile (keyed from the operating system’s key store) so the disk holds the complete index and restarts skip re-reading unchanged units. Turning this off deletes the store and rebuilds units that had parts on disk from the server under memory-only rules. Clear Saved Search Indexes deletes it at any time.</div>
+          </div>
+          <div class="opt-item">
+            <div class="opt-top"><span class="opt-label">Saved index disk limit</span><span class="opt-ctl">2048 MiB</span></div>
+            <div class="opt-desc">Bounds the SQLite pages in use by the saved index (its -wal file sits outside the limit and truncates when idle). When a save needs space, Varia removes unheld units unused for 30 days, then least recently used unheld units, then held units idle for 10 minutes. A save is refused (kept in memory, evictable, and prompting you to raise this limit) only when everything on disk was used in the last 10 minutes or one unit exceeds the limit.</div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <section class="theme-pane theme-light" id="light-pane">
+      <div class="theme-badge">Light Theme</div>
+    </section>
+  </main>
+
+  <script>
+    const dark = document.getElementById('dark-pane');
+    const light = document.getElementById('light-pane');
+    for (const card of dark.querySelectorAll('.card')) {
+      light.appendChild(card.cloneNode(true));
+    }
+  </script>
+</body>
+</html>

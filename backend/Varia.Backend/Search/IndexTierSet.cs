@@ -202,6 +202,7 @@ internal sealed class IndexTierHold
     private int leases;
     private bool detached;
     private bool released;
+    private bool leasedTracked;
     private StringPool? pool;
     private IndexBudget? budget;
 
@@ -241,7 +242,15 @@ internal sealed class IndexTierHold
         detached = true;
         Charge = Math.Max(0, charge);
         (pool, budget) = (owner, account);
-        if (leases > 0) return false;
+        if (leases > 0)
+        {
+            if (Charge > 0)
+            {
+                account.AddLeasedEvicted(Charge);
+                leasedTracked = true;
+            }
+            return false;
+        }
         released = true;
         return true;
     }
@@ -249,13 +258,19 @@ internal sealed class IndexTierHold
     /// <summary>A reader is done. Never under the store's gate: the last lease's release reaches <see cref="StringPool"/>'s.</summary>
     internal void Exit()
     {
-        bool release;
+        bool release, untrack;
         lock (gate)
         {
             if (leases > 0) leases--;
             release = detached && leases == 0 && !released;
-            if (release) released = true;
+            untrack = release && leasedTracked;
+            if (release)
+            {
+                released = true;
+                leasedTracked = false;
+            }
         }
+        if (untrack && Charge > 0 && budget is not null) budget.AddLeasedEvicted(-Charge);
         if (release) ReleaseNow();
     }
 

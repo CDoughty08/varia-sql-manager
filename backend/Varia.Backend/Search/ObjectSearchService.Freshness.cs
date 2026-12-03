@@ -307,8 +307,9 @@ internal sealed partial class ObjectSearchService
 
     /// <summary>Under Gate: what the status says of how fresh the index is (docs/object-search.md, Freshness): when the oldest held
     /// unit was read and whether it came from the saved index, when the one checked longest ago was last checked, how many units are
-    /// marked and not yet checked, and how many could not be verified (a SQL Server read with no fingerprint, a BigQuery dataset
-    /// loaded and not yet listed, or a unit flagged <c>too_large</c> / <c>names_too_large</c> on disk).</summary>
+    /// marked and not yet checked, and how many could not be verified (a SQL Server read with no fingerprint, or a unit flagged
+    /// <c>too_large</c> / <c>names_too_large</c> on disk on either SQL Server or BigQuery; loaded-unchecked BigQuery datasets use
+    /// <c>SavedAt</c>).</summary>
     private (string? ReadAt, bool? Saved, string? CheckedAt, int? Stale, int? Unverified) FreshnessLocked(State state, IReadOnlyCollection<DatabaseIndex> databases)
     {
         DatabaseIndex? oldest = null;
@@ -322,7 +323,14 @@ internal sealed partial class ObjectSearchService
             if (state.BigQuery != read.Dataset is not null) continue;
             if (oldest is null || read.ReadAt < oldest.ReadAt) oldest = read;
             var flagged = sink is not null && sink.IsFlagged(state.BigQuery ? IndexUnitKind.Dataset : IndexUnitKind.Database, read.Database, read.Dataset);
-            if (flagged || (state.BigQuery ? state.Saved.ContainsKey(read.Key) : fingerprints && read.Sync.IsEmpty)) unverified++;
+            // Loaded-unchecked BigQuery datasets are already reported via SavedAt ("saved … ago, not checked"); only flagged
+            // datasets (too_large / names_too_large) count in Unverified for BigQuery so the index line surfaces them cleanly.
+            if (flagged) unverified++;
+            else if (state.BigQuery)
+            {
+                if (!state.Saved.ContainsKey(read.Key) && state.Checked.TryGetValue(read.Key, out var ticks) && (checkedAt is null || ticks < checkedAt)) checkedAt = ticks;
+            }
+            else if (fingerprints && read.Sync.IsEmpty) unverified++;
             else if (state.Checked.TryGetValue(read.Key, out var ticks) && (checkedAt is null || ticks < checkedAt)) checkedAt = ticks;
         }
         // The server's own objects are marked too (ServerScope), but they are not a database: the line counts databases.

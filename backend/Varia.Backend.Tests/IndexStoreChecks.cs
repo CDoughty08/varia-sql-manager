@@ -3296,8 +3296,41 @@ internal static class IndexStoreChecks
         freshClock = freshClock.AddHours(2);
         var searchRes = freshSvc.Search(new(bqCid, Guid.NewGuid().ToString(), "events"), CancellationToken.None, bigQuery: true);
         check(freshSvc.Store.IsFlagged(bqFreshScope, IndexUnitKind.Dataset, "proj", "ds")
-            && bqStatus.Unverified == 1 && bqStatus.CheckedAt is null && freshSvc.DueOf(bqCid).Count == 0 && searchRes.Index.Unverified == 1,
-            $"flagged unit counts as unverified (unverified={bqStatus.Unverified}, checkedAt={bqStatus.CheckedAt}) and DueOnUseLocked skips it (due={freshSvc.DueOf(bqCid).Count})");
+            && bqStatus.Unverified == 1 && bqStatus.CheckedAt is null && freshSvc.DueOf(bqCid).Count == 0 && searchRes.Index.Unverified == 1
+            && bqStatus.LeftOutCauses is ["diskLimit"] && bqStatus.LeftOutUnits is null && bqStatus.StoreState is null
+            && freshSvc.Store.NativeMemoryBytes == IndexDb.PinnedNativeMemoryBytes,
+            $"flagged unit counts as unverified (unverified={bqStatus.Unverified}, checkedAt={bqStatus.CheckedAt}), reports diskLimit cause while hot, and reports SQLite native memory ({freshSvc.Store.NativeMemoryBytes})");
+        // Evicting a tier of the disk-refused unit raises LeftOutUnits = 1; a saved stub-only unit counts in OnDiskUnits.
+        bqFlagged.Evict(IndexLedgerTier.Names, freshSvc.Pool, freshSvc.Budget, null, skipLeased: false, requireEvictable: false);
+        var afterEvict = freshSvc.IndexStatus(new(bqCid), bigQuery: true).Status;
+        check(afterEvict.LeftOutUnits == 1 && afterEvict.LeftOutCauses is ["diskLimit"] && afterEvict.OnDiskUnits is null,
+            $"evicting a disk-refused unit reports LeftOutUnits=1 (got {afterEvict.LeftOutUnits}) and does not count it in OnDiskUnits ({afterEvict.OnDiskUnits})");
+        bqFlagged.MarkStored(1);
+        var asSavedStub = freshSvc.IndexStatus(new(bqCid), bigQuery: true).Status;
+        check(asSavedStub.OnDiskUnits == 1, $"a saved stub-only unit counts in OnDiskUnits (got {asSavedStub.OnDiskUnits})");
+        // A partial unit whose disk copy is swept/gone (even with Stub.LeftOutCause == None) counts in LeftOutUnits and folds both DiskSpace and Stub causes.
+        var sweptCid = Guid.NewGuid().ToString();
+        freshSvc.TrackBigQuery(sweptCid);
+        var sweptIdx = freshSvc.Held(sweptCid);
+        var sweptRaw = IndexFileChecks.Dataset(bqFreshWorld, IndexFileChecks.DatasetEntries());
+        var sweptUnit = new DatabaseIndex("proj", sweptRaw.Table, sweptRaw.Bytes, sweptRaw.Modules, sweptRaw.Cut) { Dataset = "swept_ds", Facts = sweptRaw.Facts };
+        sweptIdx.Put(sweptUnit);
+        sweptUnit.MarkStored(1);
+        sweptUnit.Evict(IndexLedgerTier.Names, freshSvc.Pool, freshSvc.Budget, null, skipLeased: false, requireEvictable: false);
+        sweptUnit.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+        var afterGone = freshSvc.IndexStatus(new(sweptCid), bigQuery: true).Status;
+        check(afterGone.LeftOutUnits == 1 && afterGone.LeftOutCauses is ["diskSpace"] && afterGone.OnDiskUnits is null,
+            $"a partial unit whose disk copy is gone reports LeftOutUnits=1 and diskSpace cause (units={afterGone.LeftOutUnits}, causes={string.Join(",", afterGone.LeftOutCauses ?? [])})");
+        sweptUnit.Stub.Raise(IndexLeftOutCause.Damage);
+        var afterBothCauses = freshSvc.IndexStatus(new(sweptCid), bigQuery: true).Status;
+        check(afterBothCauses.LeftOutUnits == 1 && afterBothCauses.LeftOutCauses is ["diskSpace", "damage"],
+            $"a partial unit with both DiskGone(DiskSpace) and Stub(Damage) surfaces both causes (causes={string.Join(",", afterBothCauses.LeftOutCauses ?? [])})");
+        // Turning the store unavailable sets StoreState = "unavailable" and NativeMemoryBytes = 0.
+        freshSvc.Store.FolderFails = true;
+        freshSvc.Store.Configure(new("encrypted", freshFolder.Path, 2048, Convert.ToBase64String(Key)));
+        var unavailableStatus = freshSvc.IndexStatus(new(bqCid), bigQuery: true).Status;
+        check(unavailableStatus.StoreState == "unavailable" && freshSvc.Store.NativeMemoryBytes == 0,
+            $"an unavailable store reports StoreState=unavailable (got {unavailableStatus.StoreState}) and NativeMemoryBytes=0 ({freshSvc.Store.NativeMemoryBytes})");
         bqFreshWorld.Connection.Dispose();
     }
 
