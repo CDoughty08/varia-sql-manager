@@ -37,6 +37,14 @@ function otherJobs(state: JobDocumentState, model: AgentJobDocumentModel, schedu
   return state.scheduleJobs?.[scheduleId]?.jobs?.filter(job => job.id.toLowerCase() !== self)
 }
 
+/** How many other jobs use an entry's schedule: sysadmin's links once its jobs were read (the newest, whole answer), else the larger of
+ *  the job read's count and the jobs the shared or the schedule's own read lists, so a newer attach is not missed. */
+function otherCountOf(state: JobDocumentState, model: AgentJobDocumentModel, entry: JobScheduleEntry, record: AgentScheduleRecord | undefined): number {
+  if (!record || entry.id === undefined) return 0
+  const shared = state.shared?.model, self = model.job?.jobId.toLowerCase()
+  if (shared?.links && shared.jobs) return shared.links.filter(link => link.scheduleId === entry.id && link.jobId.toLowerCase() !== self).length
+  return Math.max(record.jobCount - (entry.attached ? 0 : 1), otherJobs(state, model, entry.id)?.length ?? 0)
+}
 /** Each shared read's other jobs with their schedules and durations, by the job they leave out: built once per read, not per keystroke. */
 const scheduledJobs = new WeakMap<AgentSchedulesModel, Map<string, { readonly others: readonly ScheduledJob[]; readonly mine?: number }>>()
 function scheduledJobsOf(shared: AgentSchedulesModel, self: string): { readonly others: readonly ScheduledJob[]; readonly mine?: number } {
@@ -77,9 +85,7 @@ function freeSlot(state: JobDocumentState, model: AgentJobDocumentModel, entry: 
   return freeSlotText(freeSlotCheck(entry.fields, now, mine, others, 5, savedAnchor(state, model, entry)))
 }
 
-function EntryRow({ entry, selected, record, others, invalid, onSelect }: { readonly entry: JobScheduleEntry; readonly selected: boolean; readonly record?: AgentScheduleRecord; readonly others: number; readonly invalid: boolean; readonly onSelect: () => void }) {
-  // The job read's count or the shared read's list, whichever is larger, as the editor's banner counts them.
-  const shared = Math.max(record ? record.jobCount - (entry.attached ? 0 : 1) : 0, others)
+function EntryRow({ entry, selected, shared, invalid, onSelect }: { readonly entry: JobScheduleEntry; readonly selected: boolean; readonly shared: number; readonly invalid: boolean; readonly onSelect: () => void }) {
   const tag = entry.remove ? jobScheduleText.removed : entry.id === undefined ? 'new' : entry.attached ? 'attached on save' : undefined
   return <li>
     <button type="button" className="agent-schedule-item" aria-current={selected || undefined} data-removed={entry.remove ? true : undefined} data-invalid={invalid || undefined} onClick={onSelect}>
@@ -148,16 +154,16 @@ function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly
   const changeable = service.canChangeSchedule(state.id, record)
   const detachable = service.canDetachSchedule(state.id, entry)
   const others = record ? otherJobs(state, model, record.id) : undefined
-  const sharedCount = record ? record.jobCount - (entry.attached ? 0 : 1) : 0
   const problems = scheduleProblems(entry.fields, now, { platform: model.platform, idleDefined: state.shared?.model?.idleDefined })
   // Without a version even its owner or sysadmin cannot save it (the guard needs it): say that, not who owns it.
   const readOnly = !changeable ? record && (record.version === undefined || !record.modified) && model.sysadmin ? jobScheduleText.unread
     : record?.owner ? jobScheduleText.readOnly(record.owner) : jobScheduleText.unknownOwner : undefined
   // Once a shared schedule is changed, a banner names the other jobs the change moves and offers the copy, in place of the quiet card.
   // The count is the job's read and the names the shared read, which can be newer: the larger counts, so neither undercounts the other.
-  const otherCount = Math.max(sharedCount, others?.length ?? 0)
+  const otherCount = otherCountOf(state, model, entry, record)
   const sharedEdited = !!record && otherCount > 0 && !readOnly && scheduleEdited(record, entry.fields)
-  const jobsFailed = !!record && (state.scheduleJobs?.[record.id]?.state === 'failed' || (!!state.shared?.model?.links && !state.shared.model.jobs))
+  const jobsFailed = !!record && (state.scheduleJobs?.[record.id]?.state === 'failed' || (!!state.shared?.model?.links && !state.shared.model.jobs) || (others === undefined && state.shared?.state === 'failed'))
+  const jobsReading = others === undefined && !jobsFailed
   const unseen = sharedEdited && others !== undefined ? Math.max(0, otherCount - others.length) : 0
   // Sysadmin's read lists every job, so one it does not name is one Varia could not list, not one the login cannot see.
   const unseenText = !unseen ? '' : state.shared?.model?.links ? jobScheduleText.sharedEditedUnlisted(unseen) : jobScheduleText.sharedEditedUnseen(unseen)
@@ -168,7 +174,7 @@ function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly
     <span className="visually-hidden" role="alert">{`${jobScheduleText.sharedEdited(otherCount)} ${lead.replace(/:$/, '.')}`}</span>
     <div>
       <p><span aria-hidden="true"><strong>{jobScheduleText.sharedEdited(otherCount)}</strong> {listing ? lead : lead.replace(/:$/, '.')}</span> {(others ?? []).map((job, index) => <span key={job.id}>{index ? ', ' : ''}<strong>{job.name}</strong></span>)}{unseenText && <span>{(others?.length ?? 0) > 1 ? ', and ' : others?.length ? ' and ' : ''}{unseenText}</span>}{listing ? '.' : ''}</p>
-      {jobsFailed && <p className="field-note">{jobScheduleText.jobsReadFailed}</p>}
+      {jobsFailed ? <p className="field-note">{jobScheduleText.jobsReadFailed}</p> : jobsReading && <p className="field-note">{jobScheduleText.jobsReading}</p>}
       <button type="button" disabled={!editable || !detachable} onClick={() => service.copySchedule(state.id, entry.key)}><Icon name="copy" />{jobScheduleText.copy}</button>
     </div>
   </div> : undefined
@@ -235,7 +241,7 @@ export default function JobSchedules(props: Props) {
       </div>
       <div className="agent-job-schedules-scroll">
         {draft.schedules.length ? <ul aria-labelledby={`${searchId}-on`}>
-          {draft.schedules.map(item => <EntryRow key={item.key} entry={item} selected={item.key === selected} record={service.scheduleRecord(state.id, item)} others={item.id !== undefined ? otherJobs(state, model, item.id)?.length ?? 0 : 0} invalid={entryErrors.has(item.key)} onSelect={() => service.selectSchedule(state.id, item.key)} />)}
+          {draft.schedules.map(item => <EntryRow key={item.key} entry={item} selected={item.key === selected} shared={otherCountOf(state, model, item, service.scheduleRecord(state.id, item))} invalid={entryErrors.has(item.key)} onSelect={() => service.selectSchedule(state.id, item.key)} />)}
         </ul> : <p className="field-note">{jobScheduleText.noneYet}</p>}
         {state.error?.field === 'schedules' && <p className="property-field-error" role="alert"><Icon name="error" />{state.error.message}</p>}
         {listProblems.map(item => <p key={item.problem.message} className="property-field-error" role="alert"><Icon name="error" />{item.problem.message}</p>)}

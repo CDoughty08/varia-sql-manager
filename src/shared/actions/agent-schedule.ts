@@ -184,6 +184,7 @@ export const jobScheduleText = {
   pickedGone: (count: number) => count === 1 ? 'A shared schedule you attached was deleted since, so it is no longer attached.' : `${count} shared schedules you attached were deleted since, so they are no longer attached.`,
   onlyYourJobs: 'Only your own jobs are listed.',
   jobsReadFailed: 'Which jobs use it could not be read.',
+  jobsReading: 'Reading which jobs use it…',
   attachHint: 'Attaching adds it to this job when you save; nothing changes on the server until then.',
   noneYet: 'This job has no schedule, so it runs only when started.',
   listFailed: 'The shared schedules could not be read, so only New schedule is offered.'

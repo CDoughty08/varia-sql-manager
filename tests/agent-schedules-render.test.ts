@@ -261,8 +261,34 @@ describe('The Schedules grid', () => {
     expect(cell().textContent).toBe('Shared: 2 jobs')
     expect(cell().getAttribute('title')).toBe('Which jobs use it could not be read.')
     expect(fixture.schedules.jobsRead(id, 1)).toBe('failed')
-    // A per-schedule read listing more jobs than the Jobs count (one attached since) counts what it lists.
     expect(scheduleJobNames({ ...model, schedules: [record(1, 'One', 'sa')] }, { 1: { state: 'ready', jobs: [jobX, { ...jobX, id: 'y', name: 'Y' }] } }).get(1)).toEqual(['X', 'Y'])
+  })
+
+  it("draws a selected schedule's newer jobs read in the grid when it lists more than the Jobs count", async () => {
+    const jobX = { id: '0000000c-0000-4000-8000-000000000000', name: 'X', enabled: true, owner: 'sa', version: 1 }
+    const below: AgentSchedulesModel = { ...model, schedules: [{ ...record(1, 'One', 'sa'), jobCount: 1 }], jobs: [jobX] }
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockImplementation(async params => ({ ok: true, value: { agentSchedules: params.schedule !== undefined ? { ...below, schedules: [], scheduleJobs: [jobX, { ...jobX, id: '0000000d-0000-4000-8000-000000000000', name: 'Y' }] } : below, elapsedMs: 1 } as ActionDescribeResult }))
+    fixture.api.agentProfile.mockResolvedValue({ ok: true, value: { elapsedMs: 1, profile } } as never)
+    const id = fixture.schedules.open('c1')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SchedulesDocument, { documentId: id }) })) })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    const settle = async () => { await act(async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }) }
+    await settle()
+    const cell = () => host.querySelectorAll('table.agent-table tbody tr td')[4]
+    expect(cell().textContent).toBe('1 job')
+    await act(async () => { fixture.schedules.select(id, '1') })
+    await settle()
+    expect(cell().textContent).toBe('Shared: X, +1 (X, Y)')
+    // Detaching both jobs says so, rather than that none use it or that the read failed.
+    await act(async () => { fixture.schedules.toggleJob(id, jobX.id, false); fixture.schedules.toggleJob(id, '0000000d-0000-4000-8000-000000000000', false) })
+    expect(host.querySelector('[aria-label="Jobs using it"]')?.textContent).toContain('Every job that uses it is detached on save.')
   })
 
   it("warns in the job document once a shared schedule is edited, counting the newer read's jobs, and Copy for this job only clears it", async () => {

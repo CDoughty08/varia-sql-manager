@@ -13,7 +13,7 @@ import {
 import type { ActionError, ActionExecuteResult } from '../../../shared/actions/schema.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
 import type { TimelineSpan } from '../../../shared/agent/timeline.ts'
-import { defaultSchedule, scheduleMatches, scheduleProblems, scheduleSavable, type AgentMoment, type AgentScheduleFields, type ScheduleServer } from '../../../shared/agent/schedule.ts'
+import { defaultSchedule, msdbTrim, scheduleMatches, scheduleProblems, scheduleSavable, type AgentMoment, type AgentScheduleFields, type ScheduleServer } from '../../../shared/agent/schedule.ts'
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
@@ -497,7 +497,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     this.newSchedule(id, draft.fields)
     // A name the user changed is theirs to keep; an unchanged one gets "(copy)", as Duplicate names it.
     const created = this.get(id)?.drafts[newScheduleKey]
-    const renamed = draft.fields.name.trim() !== (draft.base ?? record).name
+    const renamed = msdbTrim(draft.fields.name) !== (draft.base ?? record).name
     this.patch(id, { notice: schedulesText.savedAsNew(record.name, draft.jobs.length > 0), ...created && renamed ? { drafts: { ...this.get(id)!.drafts, [newScheduleKey]: { ...created, fields: { ...created.fields, name: draft.fields.name } } } } : {} })
   }
   /** Drops the selected schedule's unsaved edits (the new one's draft goes). */

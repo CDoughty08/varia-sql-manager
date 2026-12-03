@@ -1306,7 +1306,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     // A copy's source schedule copied here takes the key Changes from source reads its Copy choice by (AG-6e).
     const sourced = entry.id !== undefined && !!this.get(id)?.source?.model.schedules?.some(item => item.id === entry.id) && !draft.schedules.some(item => item.key === copiedScheduleKey(entry.id!))
     // A name the user changed is theirs to keep; an unchanged one gets "(copy)".
-    const renamed = !!record && entry.fields.name.trim() !== record.name
+    const renamed = !!record && msdbTrim(entry.fields.name) !== record.name
     const copy: JobScheduleEntry = { key: sourced ? copiedScheduleKey(entry.id!) : `n:${this.newId()}`, fields: { ...entry.fields, name: renamed ? entry.fields.name : jobScheduleText.copyName(record?.name ?? entry.fields.name) } }
     const rest = entry.attached ? draft.schedules.filter(item => item !== entry) : draft.schedules.map(item => item === entry ? { key: item.key, id: item.id, fields: record ? scheduleFieldsOf(record) : item.fields, remove: 'detach' as const } : item)
     this.setSchedules(id, [...rest, copy], copy.key)
