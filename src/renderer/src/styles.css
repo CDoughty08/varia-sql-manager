@@ -2958,7 +2958,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .bq-jobs-children-title { margin: var(--varia-space-2) 0 var(--varia-space-1); font-size: var(--varia-size-sm); }
 .bq-jobs-children { margin: 0; padding-left: var(--varia-space-4); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .bq-jobs-child-sql { color: var(--varia-descriptionForeground); }
+.bq-jobs .ssis-filter-field input.bq-jobs-field-medium { width: 20ch; }
 .bq-jobs .ssis-filter-field input.bq-jobs-field-wide { width: 28ch; }
+/* Started from Varia: the filter labels' size, colour and baseline beside them. */
+.bq-jobs .ssis-filter-fields > .checkbox-label { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.bq-jobs .ssis-filter-fields > .checkbox-label input { width: 14px; height: 14px; }
 .bq-jobs .ssis-filter-field input[type="datetime-local"] { width: auto; }
 .bq-jobs-pinned { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
 .bq-jobs-pinned > button { padding: 0 var(--varia-space-1); border-color: transparent; background: transparent; }

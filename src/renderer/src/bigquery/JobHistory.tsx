@@ -37,9 +37,11 @@ const paneActions: readonly { readonly action: JobHistoryAction; readonly comman
 
 /** A filter field whose typing waits for Enter or leaving the field (each change lists or searches again); Escape puts back
  *  what applies. */
-function CommitField({ id, label, value, onCommit, type = 'text', placeholder, maxLength = 128, wide }: {
+function CommitField({ id, label, value, onCommit, type = 'text', placeholder, maxLength = 128, size }: {
   readonly id: string; readonly label: string; readonly value: string; readonly onCommit: (text: string) => void; readonly type?: 'text' | 'search' | 'datetime-local'
-  readonly placeholder?: string; readonly maxLength?: number; readonly wide?: boolean
+  readonly placeholder?: string; readonly maxLength?: number
+  /** Wider than the default 14 characters: medium fits a short list such as its placeholder, wide a search. */
+  readonly size?: 'medium' | 'wide'
 }) {
   const [draft, setDraft] = useState(value)
   useEffect(() => setDraft(value), [value])
@@ -49,7 +51,7 @@ function CommitField({ id, label, value, onCommit, type = 'text', placeholder, m
   }
   return <span className="ssis-filter-field">
     <label htmlFor={id}>{label}</label>
-    <input id={id} type={type} spellCheck={false} value={draft} maxLength={maxLength} placeholder={placeholder} className={wide ? 'bq-jobs-field-wide' : undefined}
+    <input id={id} type={type} spellCheck={false} value={draft} maxLength={maxLength} placeholder={placeholder} className={size ? `bq-jobs-field-${size}` : undefined}
       onChange={event => setDraft(event.target.value)} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
   </span>
 }
@@ -104,10 +106,10 @@ function Filters({ state, service }: { readonly state: JobHistoryState; readonly
           if (custom) service.update(id, current => ({ ...current, custom }))
         }} />
       </>}
-      <CommitField id={`${id}-jobs-statements`} label="Statements" value={filters.statements.join(', ')} placeholder="SELECT, MERGE" maxLength={2048}
+      <CommitField id={`${id}-jobs-statements`} label="Statements" value={filters.statements.join(', ')} placeholder="SELECT, MERGE" maxLength={2048} size="medium"
         onCommit={text => { const statements = parseStatements(text); service.update(id, current => ({ ...current, statements })) }} />
       <label className="checkbox-label"><input type="checkbox" checked={filters.varia} onChange={event => { const varia = event.target.checked; service.update(id, current => ({ ...current, varia })) }} />Started from Varia</label>
-      <CommitField id={`${id}-jobs-search`} label="Search" type="search" value={state.text} placeholder="Job ID, user, destination, SQL" wide onCommit={text => service.setText(id, text)} />
+      <CommitField id={`${id}-jobs-search`} label="Search" type="search" value={state.text} placeholder="Job ID, user, destination, SQL" size="wide" onCommit={text => service.setText(id, text)} />
       {filters.jobs?.length ? <span className="bq-jobs-pinned">{filters.jobs.length === 1 ? `Job ${filters.jobs[0].jobId}` : `${filters.jobs.length} jobs`}
         <button type="button" aria-label="Show every job" onClick={() => service.update(id, ({ jobs: _jobs, ...current }) => current)}><Icon name="close" /></button></span> : null}
       <button type="button" className="ssis-filter-clear" disabled={jobHistoryActiveFilters(filters) === 0} onClick={() => service.clearFilters(id)}><Icon name="clear-all" />Clear filters</button>
