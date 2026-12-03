@@ -835,7 +835,8 @@ default dataset, `maximumBytesBilled` (1 to 2^53 − 1) Tools › Options' cap, 
 sets none, and `prices: false` leaves the dollars out of the job's Messages line; `residence` and `windowCacheMiB` are described under
 [Remote results](#remote-results); SQL Server refuses all of these. A BigQuery query runs as one job
 whose rows are read into the same result store, and its summary adds `job` (`{ project, jobId, location?, statementType?,
-bytesProcessed?, bytesBilled?, cacheHit?, slotMs? }`); SQL Server's options are refused for it ([BigQuery's
+bytesProcessed?, bytesBilled?, cacheHit?, slotMs?, user?, createdAt?, startedAt?, endedAt?, priority?, useLegacySql?,
+maximumBytesBilled?, session?, labels?, destination?, childTables? }`); SQL Server's options are refused for it ([BigQuery's
 Execution](bigquery.md#execution)). `sessionId` is the query tab's UUID: its SQL session
 is one unpooled connection with connection recovery off, opened on first execution and kept until the tab closes, its
 server changes, or it is lost.

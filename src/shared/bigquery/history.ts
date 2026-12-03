@@ -106,6 +106,15 @@ export function consoleJobLink(project: string, jobId: string, location?: string
   return `https://console.cloud.google.com/bigquery?${query.toString()}`
 }
 
+/**
+ * A BigQuery table's (or anonymous temporary result table's) address in the BigQuery console, copied as text.
+ * `billingProject` is the console's active project parameter (`project`); `project`/`dataset`/`table` identify the table.
+ */
+export function consoleTableLink(billingProject: string, project: string, dataset: string, table: string): string {
+  const query = new URLSearchParams({ project: billingProject, p: project, d: dataset, t: table, page: 'table' })
+  return `https://console.cloud.google.com/bigquery?${query.toString()}`
+}
+
 /** The document's filters as it holds them, and the args they send. */
 export interface JobHistoryFilters {
   readonly scope: 'mine' | 'all'
