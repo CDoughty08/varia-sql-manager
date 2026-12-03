@@ -25,7 +25,7 @@ internal static class IndexUnitCodecBench
         Console.WriteLine($"{{\"objects\":{read.Table.Count},\"packed\":{packed.Length},\"packedUtf8\":{packed.Sum(text => (long)text.ByteLength)},\"packedFrames\":{packed.Sum(text => (long)text.FrameLength)}}}");
         foreach (var stored in new[] { false, true })
         {
-            IndexUnitCodec.TextBlocks = !stored;
+            IndexUnitCodec.TextBlocks.Value = !stored;
             try
             {
                 var mode = stored ? "stored frames (product)" : "text blocks (bench switch)";
@@ -58,7 +58,7 @@ internal static class IndexUnitCodecBench
                 Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
                     $"{{\"mode\":\"{mode}\",\"definitionBlocks\":{encoded.Summary!.Blocks[definitions]},\"definitionRaw\":{encoded.Summary.RawBytes[definitions]},\"definitionBytes\":{onDisk},\"unitBytes\":{total},\"encodeMs\":{Median(encodes):0},\"decodeMs\":{Median(decodes):0},\"definitionsPartMs\":{Median(parts):0}}}"));
             }
-            finally { IndexUnitCodec.TextBlocks = false; }
+            finally { IndexUnitCodec.TextBlocks.Value = false; }
         }
     }
 

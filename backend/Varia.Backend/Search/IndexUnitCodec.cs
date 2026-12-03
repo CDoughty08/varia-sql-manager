@@ -254,12 +254,14 @@ internal static class IndexUnitCodec
     private const int BlockMargin = 64 * 1024;
 
     /// <summary>The bench's comparison only: Definitions blocks hold each packed text's UTF-8 (form 1), each block one zstd frame,
-    /// instead of the product's stored frames (form 3). Off in the product, where a decoder refuses form 1.</summary>
-    internal static bool TextBlocks;
+    /// instead of the product's stored frames (form 3). Off in the product, where a decoder refuses form 1. Per async flow, so a
+    /// check that turns it on never changes another suite's saves running beside it.</summary>
+    internal static readonly AsyncLocal<bool> TextBlocks = new();
 
     /// <summary>Checks only: called between the account answering a text and the load holding it, as an allocation there
-    /// could fail; the decoder still hands that text to <c>held</c>, so a refused load gives back every reference it took.</summary>
-    internal static Action<int>? HoldHook;
+    /// could fail; the decoder still hands that text to <c>held</c>, so a refused load gives back every reference it took. Per async
+    /// flow, so the failure it injects never reaches another suite's loads.</summary>
+    internal static readonly AsyncLocal<Action<int>?> HoldHook = new();
 
     private static IndexFileRefused Corrupt() => IndexFileContainer.Refused(IndexFileProblem.Corrupt);
     private static IndexFileRefused Limits() => IndexFileContainer.Refused(IndexFileProblem.Limits);
@@ -725,7 +727,7 @@ internal static class IndexUnitCodec
             if (records == 0) return;
             headers.PatchInt32(0, records);
             headers.Bytes(bytes.Written);
-            sections.Block(IndexSection.Definitions, number++, headers.Written, compress: TextBlocks);
+            sections.Block(IndexSection.Definitions, number++, headers.Written, compress: TextBlocks.Value);
             headers.Clear();
             bytes.Clear();
             headers.Int32(0);
@@ -746,7 +748,7 @@ internal static class IndexUnitCodec
             var frameBytes = 0;
             if (value is PackedText packed)
             {
-                if (!TextBlocks)
+                if (!TextBlocks.Value)
                 {
                     form = 3;
                     utf8 = packed.ByteLength;
@@ -1322,7 +1324,7 @@ internal static class IndexUnitCodec
             try
             {
                 copy = account.Text(value, (TextUse)(use & compared));
-                HoldHook?.Invoke(held.Count);
+                HoldHook.Value?.Invoke(held.Count);
                 held.Add(copy);
                 added = true;
             }
@@ -1580,7 +1582,7 @@ internal static class IndexUnitCodec
                         }
                         else if (id != nextId++ || id >= total) throw Corrupt();
                         else if ((use & ~DefinitionUses) != 0 || use == 0 && (dataset || owners != 0 || form is not (1 or 3))) throw Corrupt();
-                        if (form > 3 || form == 1 && !TextBlocks || chars < 0 || chars > IndexFileLimits.TextChars
+                        if (form > 3 || form == 1 && !TextBlocks.Value || chars < 0 || chars > IndexFileLimits.TextChars
                             || form switch
                             {
                                 0 => bytes < chars || bytes > 3L * chars,

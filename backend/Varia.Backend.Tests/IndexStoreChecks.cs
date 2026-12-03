@@ -1465,10 +1465,10 @@ internal static class IndexStoreChecks
         // The leaked reference: a memory failure between the account answering a text and the load holding it still gives back
         // every reference the load took, and the failure is Limits, not damage (the row stays).
         var failing = new World();
-        IndexUnitCodec.HoldHook = count => { if (count == 3) throw new OutOfMemoryException(); };
+        IndexUnitCodec.HoldHook.Value = count => { if (count == 3) throw new OutOfMemoryException(); };
         IndexLoad<DatabaseIndex> failed;
         try { failed = store.Load(unit, failing.Connection, failing.Limits, failing.Pool); }
-        finally { IndexUnitCodec.HoldHook = null; }
+        finally { IndexUnitCodec.HoldHook.Value = null; }
         await store.Idle();
         check(failed.Value is null && failed.Problem == IndexFileProblem.Limits && failing.Empty && store.Find(Scope(), IndexUnitKind.Database, Database) is not null && store.Counts.Damaged == 0,
             "K18 leaked reference: a load that fails for memory part way gives back every reference it took, answers Limits and leaves the row");
@@ -1925,14 +1925,19 @@ internal static class IndexStoreChecks
     // The checks tune the store, file or host under check instead.
     private static void NoSharedSettings(Action<bool, string> check)
     {
-        var settable = typeof(IndexStore).Assembly.GetTypes()
-            .Where(type => type.Namespace == typeof(IndexStore).Namespace)
-            .SelectMany(type => type.GetProperties(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly))
-            .Where(property => property.SetMethod is not null)
+        const System.Reflection.BindingFlags statics = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        // Process-wide by design, and no check sets them: the counter every store's numbers come from, and the shape table.
+        string[] shared = ["IndexClock.now", "ObjectShapes.shapes"];
+        var types = typeof(IndexStore).Assembly.GetTypes().Where(type => type.Namespace == typeof(IndexStore).Namespace).ToArray();
+        var settable = types.SelectMany(type => type.GetProperties(statics)).Where(property => property.SetMethod is not null)
             .Select(property => property.DeclaringType!.Name + "." + property.Name)
+            .Concat(types.SelectMany(type => type.GetFields(statics))
+                .Where(field => !field.IsInitOnly && !field.IsLiteral && !field.Name.StartsWith('<') && !field.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), false))
+                .Select(field => field.DeclaringType!.Name + "." + field.Name))
+            .Except(shared)
             .Order(StringComparer.Ordinal)
             .ToArray();
-        check(settable.Length == 0, "the saved index has no settable process-wide setting a check could change under another suite's store: " + string.Join(", ", settable));
+        check(settable.Length == 0, "the saved index has no settable process-wide property or field a check could change under another suite's store: " + string.Join(", ", settable));
     }
 
     // ---- The slot table's bound ----

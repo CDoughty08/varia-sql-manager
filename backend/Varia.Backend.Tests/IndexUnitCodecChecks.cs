@@ -521,7 +521,7 @@ internal static class IndexUnitCodecChecks
             var unit = await read(original);
             original.Hold(unit, kind);
             var used = original.Budget.Used;
-            IndexUnitCodec.TextBlocks = true;
+            IndexUnitCodec.TextBlocks.Value = true;
             try
             {
                 var (summary, blocks) = Encode(unit, kind);
@@ -530,10 +530,10 @@ internal static class IndexUnitCodecChecks
                 if (back.Value is null || Dump(back.Value) != Dump(unit) || into.Budget.Used != used) failures.Add($"{name}: {back.Problem}, {into.Budget.Used} of {used}");
                 if (back.Value is not null) into.Connection.Abandon(back.Value);
                 var packed = summary.Blocks[(int)IndexSection.Definitions] > 0 && unit.Table.Texts.Any(text => text is PackedText);
-                IndexUnitCodec.TextBlocks = false;
+                IndexUnitCodec.TextBlocks.Value = false;
                 var refused = Decode(new World(), summary, blocks);
                 if (packed && refused.Problem != IndexFileProblem.Corrupt) failures.Add($"{name}: a decoder without the switch answers {refused.Problem}");
-                IndexUnitCodec.TextBlocks = true;
+                IndexUnitCodec.TextBlocks.Value = true;
                 for (var number = 0; number < summary.Blocks[(int)IndexSection.Definitions]; number++)
                     for (var round = 0; round < 12; round++)
                     {
@@ -551,7 +551,7 @@ internal static class IndexUnitCodecChecks
                         if (!world.Empty) failures.Add($"{name} fuzzed: left {world.Budget.Used} bytes");
                     }
             }
-            finally { IndexUnitCodec.TextBlocks = false; }
+            finally { IndexUnitCodec.TextBlocks.Value = false; }
             original.Connection.Dispose();
         }
         check(failures.Count == 0, "the bench's text-block form round-trips every unit charged as its read, a decoder without the switch refuses it, and fuzzed blocks are refused or sound"
@@ -783,10 +783,10 @@ internal static class IndexUnitCodecChecks
         foreach (var failAt in new[] { 0, 3, 40 })
         {
             var world = new World();
-            IndexUnitCodec.HoldHook = at => { if (at == failAt) throw new OutOfMemoryException("checks"); };
+            IndexUnitCodec.HoldHook.Value = at => { if (at == failAt) throw new OutOfMemoryException("checks"); };
             Decoded decoded;
             try { decoded = Decode(world, summary, blocks); }
-            finally { IndexUnitCodec.HoldHook = null; }
+            finally { IndexUnitCodec.HoldHook.Value = null; }
             check(decoded.Problem == IndexFileProblem.Limits && world.Empty,
                 $"K18 leaked reference: a decode that runs out of memory holding text {failAt} answers Limits and gives back every reference it took ({world.Pool.Count} texts, {world.Budget.Used} bytes left)");
         }
