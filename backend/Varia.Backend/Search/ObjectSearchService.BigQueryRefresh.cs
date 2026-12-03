@@ -128,7 +128,10 @@ internal sealed partial class ObjectSearchService
                 changed = true;
             }
             if (!changed) return false;
-            var built = new BigQueryReader(Limits, pool, held, Limits.BigQueryNamesFloorBytes, Limits.BigQueryDetailsFloor(discovered, held.Detailed)).Read(project, dataset, entries, true, definitions);
+            var detailsFloor = BigQueryDetailsFloor(discovered, held.Detailed);
+            var newDetailsFloor = BigQueryDetailsFloor(discovered, holds: false);
+            var heldDetailKeys = held.Detailed && newDetailsFloor > detailsFloor ? BigQueryEntries.HeldDetailKeys(held) : null;
+            var built = new BigQueryReader(Limits, pool, held, BigQueryNamesFloor, detailsFloor, newDetailsFloor: newDetailsFloor, heldDetailKeys: heldDetailKeys).Read(project, dataset, entries, true, definitions);
             if (built is null) return false;
             lock (state.Gate)
             {

@@ -1168,6 +1168,19 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     if (!entry?.status && !entry?.requestId) this.build(connectionId)
   }
 
+  /**
+   * explorer.index.changed (`invalidated`): the backend started the connection's index over (Clear Saved Search Indexes, a new
+   * key, a mode change), so a connection that had an index, or was building one, builds it again as on a first connect. One
+   * left unindexed (Options › Index objects when a server connects off, never built) stays so. Returns whether it rebuilds.
+   */
+  rebuildInvalidated(connectionId: string): boolean {
+    const entry = this.getSnapshot().indexes[connectionId]
+    if (this.disposed || !live(this.o.connections.get(connectionId))) return false
+    if (!entry?.requestId && (!entry?.status || entry.status.state === 'none')) return false
+    this.build(connectionId)
+    return true
+  }
+
   /** Re-runs the searches of a connection's tabs once its build ends, so they see the whole index; an All servers tab asks only
    *  that server again, so N builds ending cost N requests, not N per connected server. */
   private refresh(connectionId: string, deferredProjects?: ReadonlySet<string>): void {

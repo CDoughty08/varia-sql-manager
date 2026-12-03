@@ -144,6 +144,7 @@ export function backendApi(initial: BackendState = { status: 'starting', generat
   return {
     getBackendState: vi.fn<VariaApi['getBackendState']>(async () => { await Promise.resolve(); return { ok: true, value: current } }),
     onBackendState: vi.fn<VariaApi['onBackendState']>(callback => { listeners.add(callback); return () => { listeners.delete(callback) } }),
+    onIndexChanged: vi.fn<VariaApi['onIndexChanged']>(() => () => {}),
     restartBackend: vi.fn<VariaApi['restartBackend']>(async () => ({ ok: true, value: true })),
     push: (state: BackendState) => { current = state; listeners.forEach(listener => listener(state)) },
     listeners

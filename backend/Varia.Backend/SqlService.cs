@@ -298,6 +298,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // Registers the Entra provider with SqlClient before any connection string can name it.
         entra = EntraService.Shared;
         search = new ObjectSearchService(this);
+        // Without a publisher (the checks' services) there is no one to tell: every edge counts as sent.
+        IndexChanges = new IndexChangedNotifier(publish ?? (_ => true));
+        search.IndexChanges = IndexChanges;
         this.bigQuery.ObjectDetails = search;
         language = new LanguageServiceBroker([new TsqlLanguageService(
             indexLookup: search.Lookup,
@@ -355,7 +358,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             combiner: combiner,
             sqlValidator: readOnlyValidator,
             providerOf: LiveProvider);
-        if (publish is not null) memoryTimer = new Timer(_ => { ReportMemory(); ReportIndexMemory(wait: false); this.store.Rooms.Trim(Environment.TickCount64); }, null, 1000, 1000);
+        if (publish is not null) memoryTimer = new Timer(_ => { ReportMemory(); ReportIndexMemory(wait: false); IndexChanges.Tick(); this.store.Rooms.Trim(Environment.TickCount64); }, null, 1000, 1000);
     }
 
     /// <summary>The service as the backend process runs it. Test hooks, and the budget override VARIA_RESULT_BUDGET_BYTES,
@@ -383,6 +386,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     public ExplorerService Explorer => explorer;
     /// <summary>The object index (the checks set its limits and read its budget).</summary>
     internal ObjectSearchService Search => search;
+    /// <summary>The explorer.index.changed EVENT's sender (the index calls it; the memory timer retries what was refused).</summary>
+    internal IndexChangedNotifier IndexChanges { get; }
     /// <summary>Script As (the checks set its test options).</summary>
     public ScriptingService Scripting => scripting;
     /// <summary>Object actions (the checks reach its dry run and test options).</summary>
@@ -996,8 +1001,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         return new IndexMemoryLimitResult(search.Budget.Limit);
     }
 
-    /// <summary>explorer.indexStore.clear (Clear Saved Search Indexes): every file of the saved index is deleted; the indexes
-    /// held in memory stay, and their next builds save again.</summary>
+    /// <summary>explorer.indexStore.clear (Clear Saved Search Indexes): deletes the saved index files, drops cold/over-cap
+    /// units, re-announces fully hot units to the new file when saving is on, and emits <c>invalidated</c> so connected indexed
+    /// sources clear lookup caches and rebuild.</summary>
     private async Task<object> ClearIndexStoreAsync(IndexStoreClearArgs _)
     {
         // Not configured yet (main waits for its settings, or for a key store that has not answered): the backend does not know
@@ -1051,6 +1057,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             live.Forget(args.ConnectionId);
             var disconnected = await bigQuery.DisconnectAsync(args.ConnectionId, CancellationToken.None);
             search.Forget(args.ConnectionId);
+            IndexChanges.Forget(args.ConnectionId);
             ReportIndexMemory();
             return disconnected;
         }
@@ -1068,6 +1075,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         poolSessions.Forget(args.ConnectionId);
         explorer.Forget(args.ConnectionId);
         search.Forget(args.ConnectionId);
+        IndexChanges.Forget(args.ConnectionId);
         ReportIndexMemory();
         scripting.Forget(args.ConnectionId);
         actions.Forget(args.ConnectionId);
@@ -3836,6 +3844,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // First, so packing stops before the results it packs are released.
         packer?.Dispose();
         memoryTimer?.Dispose();
+        IndexChanges.Dispose();
         language.Dispose();
         explorer.Dispose();
         search.Dispose();

@@ -243,7 +243,9 @@ internal static class IndexAccountingAdmissionChecks
         check(builtLookup is not null && db.HasLookup && db.LookupBytesNeeded == 0 && db.LookupBytes == expectedLookup,
             "T-3a-1: lazy lookup builds once and charges exact LookupBytes");
         var c1 = db.TierCharges;
-        check(c1.Lookup == expectedLookup && c1.Children == childrenBase + expectedLookup && c1.Residual == 0
+        // T-3a-2 splits the arrays by tier: the name index is the Names tier's, the children and foreign-key index the Children tier's.
+        var namesLookup = TableLookup.NamesBytesFor(db.Table);
+        check(c1.Lookup == expectedLookup && c1.Names == names + namesLookup && c1.Children == childrenBase + expectedLookup - namesLookup && c1.Residual == 0
             && c1.BaseTotal == db.Bytes && c1.Total == db.Bytes + db.LookupBytes,
             "T-3a-1: TierCharges reconcile identically after lookup arrays are built");
 

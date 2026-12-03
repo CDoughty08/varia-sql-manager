@@ -186,9 +186,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     Foreground completion, hover and `language.lookup` wait for any initial build first and then reserve
     `TableLookup.BytesFor` up front through `IndexAdmissionQueue` before acquiring any index gate (moving waits outside
     `LanguageServiceBroker`'s `binding.Serial` and `document.Serial` via a broker pre-pass lands in T-3c), and
-    `ResourceCatalog` reserves resource definitions before `ResourceCatalog.gate`. Search Objects lock order is strictly
+    `ResourceCatalog` reserves resource definitions before `ResourceCatalog.gate` (retaining released sets for 10 min when saving is off, or reloading from `IndexStore` when saving is on). Search Objects lock order is strictly
     `State.Gate` → `ConnectionIndex.gate` → `DatabaseIndex.gate` → `ResourceCatalog.gate` → `StringPool.gate` →
-    `IndexAdmissionQueue.gate` (with `IndexStore.gate` → slot locks and `IndexLedger.gate` independent). Foreground requests
+    `IndexAdmissionQueue.gate` (with `IndexStore.gate` → slot locks and `IndexLedger.gate` independent). Readers (`IndexSearch`, `IndexLookup`, `BigQueryLookup`, `EditorLookup`, `IndexStore` writes) take `IndexTierLease`s and always dispose them outside `IndexStore.gate`; eviction swaps tiers out in place under `DatabaseIndex.gate` (never through `Put`), and store mark/disk-gone/clear notices run off both `State.Gate` and `IndexStore.gate`. Foreground requests
     preempt a document's background diagnostics, which resume once they settle.
 - **Go To Definition** (`language.definition`, `DefinitionService`) runs in-process with ScriptDom and catalog views;
   docs/language-services.md has the user-facing rules.
@@ -711,8 +711,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   configured the store is not lost until its next build. An announce (`IndexStoreSink.Announced`) also saves a read the
   store loaded, since the file it came from may be the one just replaced, so the new file gets back what the old one held;
   it changes nothing else: a read that failed part way or that its builder marks is still not saved, and the coordinator
-  still refuses a read begun before a drop or mark. A Clear announces nothing into the file it makes, nor into any file
-  opened between its end of the epoch and its own replacement. What a builder will later compare with its source goes in
+  still refuses a read begun before a drop or mark. A Clear bumps the epoch, replaces the store file, drops units that had cold parts or were past the names cap while keeping and re-announcing fully hot units (Listing excluded) once when saving is on, and then publishes `explorer.index.changed` (`invalidated`) via `IndexChangedNotifier` (main validates in `onGlobalEvent`, gates on backend generation, and forwards on `varia:index-changed`, outside the results port and memory keep-latest replay) so the renderer clears completion/jump caches and rebuilds each connected source that had an index. What a builder will later compare with its source goes in
   `DatabaseIndex.Sync` (BigQuery's `BigQuerySync`; SQL Server's `SqlSync`, its fingerprint, empty when none was taken), which a listing
   of saved units reads from the sealed header rows alone. A SQL Server read keeps its fingerprint only when `HoldVerifiedAsync`'s
   post-read check matches: `ObjectSearchSql.Verify` counts with the batch's own `FROM` and `WHERE` (shared helpers, held

@@ -117,7 +117,7 @@ internal sealed partial class ObjectSearchService
                 if (!Standing()) { Interlocked.Increment(ref savedStale); continue; }
             }
             SavedLoading?.Invoke(project, dataset);
-            var loaded = Store.Load(unit, state.Index, Limits, pool, discovered: discovered, childrenFallback: true, token: token);
+            var loaded = Store.Load(unit, state.Index, Limits, pool, discovered: discovered, childrenFallback: true, token: token, applyBigQueryFloors: BigQueryFloorsActive);
             if (loaded.Value is not { } read)
             {
                 switch (loaded.Problem)

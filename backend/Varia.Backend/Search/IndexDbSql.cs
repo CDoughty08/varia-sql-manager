@@ -228,6 +228,12 @@ internal static partial class IndexDbSql
             octet_length(u.header), octet_length(u.salt)
         FROM units AS u LEFT JOIN unit_use AS s ON s.unit = u.id WHERE u.id = @id
         """;
+    /// <summary>Lean probe for <see cref="IndexStore.PredictsDiskRoom"/>: reads only <c>generation</c>, <c>stored_bytes</c> and
+    /// <c>used_at</c> by primary key without touching <c>salt</c> or <c>header</c> blobs.</summary>
+    public const string SelectUnitUse = """
+        SELECT u.generation, u.stored_bytes, s.used_at
+        FROM units AS u LEFT JOIN unit_use AS s ON s.unit = u.id WHERE u.id = @id
+        """;
     /// <summary>A Names section of one block. Every blob a read loads is selected with its bytes (<c>octet_length()</c>, which reads no content and, unlike <c>length()</c>, counts a text value past a NUL),
     /// and only within its bound, so one longer than a legitimate seal is refused before it is loaded.</summary>
     public const string SelectNamesBlock = "SELECT CASE WHEN octet_length(block) <= @most THEN block END, octet_length(block) FROM unit_names WHERE unit = @unit AND generation = @generation";

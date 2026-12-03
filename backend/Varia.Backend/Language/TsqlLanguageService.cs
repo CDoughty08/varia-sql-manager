@@ -134,6 +134,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
                 if (reservation is not null)
                     lookup = (indexLookup(reserveConn) ?? lookup)?.WithReservation(reservation);
             }
+            using var _ = lookup?.LeaseScope();
             return TsqlCompletionService.Complete(parsed, lookup, operation.Token);
         }
         finally
@@ -170,6 +171,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
                 if (reservation is not null)
                     lookup = (indexLookup(reserveConn) ?? lookup)?.WithReservation(reservation);
             }
+            using var _ = lookup?.LeaseScope();
             return TsqlHoverService.Hover(parsed, lookup);
         }
         finally
@@ -197,6 +199,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
             var lookup = request.Context.ConnectionId is { } connectionId
                 ? indexLookup(connectionId)
                 : null;
+            using var _ = lookup?.LeaseScope();
             return TsqlDiagnosticService.Analyze(request, lookup, db, operation.Token);
         }
         finally { lock (gate) if (ReferenceEquals(document.Active, operation)) document.Active = null; document.Serial.Release(); }

@@ -511,7 +511,8 @@ describe('the saved index\'s inputs and what the renderer may see', () => {
     // Main sends the configuration itself, once, and hands the page only validated counts and the key store's state.
     expect(main.match(/explorer\.indexStore\.configure/g)).toHaveLength(1)
     expect(main).toContain("request: (params, generation) => backend.request('explorer.indexStore.configure', params, { generation }),")
-    expect(main).toContain("handle('varia:index-store-clear', async () => indexStoreClearedSchema.parse(await backend.request('explorer.indexStore.clear', {})))")
+    expect(main).toContain("handle('varia:index-store-clear', () => clearSavedIndexes({")
+    expect(main).toContain("clear: async () => indexStoreClearedSchema.parse(await backend.request('explorer.indexStore.clear', {}))")
     expect(main).toContain("handle('varia:index-store-storage', async () => secretStorageStateSchema.parse(await searchIndexKeys.storage()))")
     // The key store and the folder are named nowhere else in main: not in an event, a result or a window message.
     expect(main.match(/searchIndexKeys/g)).toHaveLength(3)

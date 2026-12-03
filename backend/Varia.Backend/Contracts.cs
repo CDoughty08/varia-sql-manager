@@ -159,6 +159,20 @@ internal sealed record IndexMemoryEvent(long UsedBytes, long GlobalBytes, long S
 {
     [JsonPropertyOrder(-1)] public string Type => "explorer.index.memory";
 }
+/// <summary>The global explorer.index.changed EVENT (docs/ipc.md, Global index events; <see cref="Search.IndexChangedNotifier"/>):
+/// Reason is "attached" (Databases or Datasets name the units whose tier attached), "evicted" (Targets names the hydrated
+/// targets that left memory) or "invalidated" (the index starts over). Sequence is the connection's attach sequence. Each list
+/// holds at most 64 names; Truncated says there were more.</summary>
+internal sealed record IndexChangedEvent(string ConnectionId, string Reason, long Sequence,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Databases = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<IndexChangedDataset>? Datasets = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<IndexChangedTarget>? Targets = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Truncated = null)
+{
+    [JsonPropertyOrder(-1)] public string Type => "explorer.index.changed";
+}
+internal sealed record IndexChangedDataset(string Project, string Dataset);
+internal sealed record IndexChangedTarget(string Project, string Dataset, string Name);
 /// <summary>What every connection's index holds. Objects and definitions count each held table once (a shared resource set once);
 /// Definitions and PackedDefinitions are objects, DefinitionTexts and PackedTexts the distinct texts behind them. PackedBytes is
 /// what the packed texts cost and PackedTextBytes what they would as strings. Texts and References are the pool's distinct texts

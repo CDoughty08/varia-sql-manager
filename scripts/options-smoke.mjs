@@ -729,14 +729,30 @@ try {
   await expect.poll(configured).toEqual(['noKeyStore', 'clearText', 'disabled'])
   expect((await calls('explorer.indexStore.configure')).at(-1)).not.toHaveProperty('key')
   await savedLine('Saved on diskOff in Options')
-  await textbox().focus()
-  await page.keyboard.press('F1')
-  await page.keyboard.type('Clear Saved Search Indexes')
-  await quickInput(page).getByRole('option', { name: /^Object Explorer: Clear Saved Search Indexes/ }).click()
+  // Clear asks first, in main's own message box: Cancel clears nothing and says nothing; Clear clears.
+  const clearDetail = 'Saved indexes are deleted. Indexes in memory are rebuilt from the server, as on a first connect; a large BigQuery project makes many calls.'
+  const answerClear = response => application.evaluate(({ dialog }, answer) => {
+    globalThis.clearPrompts ??= []
+    dialog.showMessageBox = async (_window, options) => { globalThis.clearPrompts.push({ title: options.title, detail: options.detail }); return { response: options.title === 'Clear Saved Search Indexes' ? answer : 1, checkboxChecked: false } }
+  }, response)
+  const clearFromPalette = async () => {
+    await textbox().focus()
+    await page.keyboard.press('F1')
+    await page.keyboard.type('Clear Saved Search Indexes')
+    await quickInput(page).getByRole('option', { name: /^Object Explorer: Clear Saved Search Indexes/ }).click()
+  }
+  await answerClear(1)
+  await clearFromPalette()
+  await expect.poll(() => application.evaluate(() => globalThis.clearPrompts)).toEqual([{ title: 'Clear Saved Search Indexes', detail: clearDetail }])
+  expect((await calls('explorer.indexStore.clear')).slice(clearedBefore)).toEqual([])
+  await answerClear(0)
+  await clearFromPalette()
   // An info toast, which the polite live region also reads out: the toast itself is the one to find.
   await expect(toasts(page).filter({ hasText: 'There were no saved search indexes to clear.' })).toBeVisible()
   expect((await calls('explorer.indexStore.clear')).slice(clearedBefore)).toEqual([{}])
-  console.log('Options checks: with no key store Options says the index is not saved and how to opt in, the three saving settings reach the backend at once, the Memory panel follows, and Clear Saved Search Indexes runs from the palette.')
+  expect(await application.evaluate(() => globalThis.clearPrompts.length)).toBe(2)
+  await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
+  console.log('Options checks: with no key store Options says the index is not saved and how to opt in, the three saving settings reach the backend at once, the Memory panel follows, and Clear Saved Search Indexes runs from the palette after its confirmation (Cancel clears nothing).')
 
   expect(failures).toEqual([])
   await close()
