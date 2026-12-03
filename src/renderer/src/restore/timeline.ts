@@ -9,8 +9,9 @@ export function timeMs(text: string): number | undefined {
   const match = pattern.exec(text)
   if (!match) return undefined
   const [year, month, day, hour, minute, second] = match.slice(1).map(Number)
-  const ms = Date.UTC(year, month - 1, day, hour, minute, second)
-  return new Date(ms).getUTCDate() === day ? ms : undefined
+  // Date.UTC reads years 0 to 99 as 1900 to 1999: a year is refused unless it comes back as typed.
+  const ms = Date.UTC(year, month - 1, day, hour, minute, second), at = new Date(ms)
+  return at.getUTCDate() === day && at.getUTCFullYear() === year ? ms : undefined
 }
 const two = (value: number) => String(value).padStart(2, '0')
 /** The inverse of timeMs, to the second. */

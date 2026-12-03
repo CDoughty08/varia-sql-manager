@@ -18,6 +18,8 @@ namespace Varia.Backend.Tests;
 internal static class IndexBuildLimitChecks
 {
     public const string Argument = "--index-build-limit-checks";
+    // A bound on a wait that ends as soon as its task does: generous, so a starved runner is slow rather than failing (docs/ci.md).
+    private static readonly TimeSpan Settle = TimeSpan.FromSeconds(60);
     public const string BenchArgument = "--index-batch-bench";
     private const long MiB = 1024L * 1024;
     private static readonly string KeyBase64 = Convert.ToBase64String([.. Enumerable.Range(0, 32).Select(i => (byte)(i * 7 + 19))]);
@@ -306,7 +308,7 @@ internal static class IndexBuildLimitChecks
         var waitedBeforeReader = !entered.IsCompleted;
         Volatile.Write(ref queued, 0);
         coord.NotifyWriteQueueChanged();
-        using var afterWait = await entered.WaitAsync(TimeSpan.FromSeconds(5));
+        using var afterWait = await entered.WaitAsync(Settle);
         check(waitedBeforeReader && afterWait is not null,
             $"EnterNormalAsync waits before opening reader when write queue exceeds WriteQueueCap (waited={waitedBeforeReader})");
     }
@@ -354,12 +356,12 @@ internal static class IndexBuildLimitChecks
             var scope = IndexStoreScope.SqlServer("SRV", "sid:1")!;
             store.Save(scope, IndexUnitKind.Database, read, onComplete: read.TakeReadAloneRelease(), readAlone: true);
 
-            await writeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await writeStarted.Task.WaitAsync(Settle);
             var queuedDuringReadAlone = store.QueuedWriteBytes;
             var stillHeldDuringWrite = coord.ReadAloneActive && !conn2Task.IsCompleted;
             releaseWrite.TrySetResult();
 
-            using var lease2 = await conn2Task.WaitAsync(TimeSpan.FromSeconds(5));
+            using var lease2 = await conn2Task.WaitAsync(Settle);
             await store.Idle();
             check(conn2Waiting && queuedDuringReadAlone == 0 && stillHeldDuringWrite && coord.ReadAloneActive,
                 $"single read-alone slot serializes across connections, avoids double-charging QueuedWriteBytes ({queuedDuringReadAlone}), and holds slot until write ends");
@@ -799,7 +801,7 @@ internal static class IndexBuildLimitChecks
                         }
                     };
                     store.SaveBatch(scope, [d1, d2, d3]);
-                    await paused.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    await paused.Task.WaitAsync(Settle);
                     var settledDuringBatch = store.Settled(savedB, scope, sinceBeforeBatch);
                     // Mark ds_a stale and also mark 4 unrelated datasets to force TrimSlotsLocked (> MaxSlots=2).
                     store.MarkStale(scope, "p3", "ds_a");
@@ -926,7 +928,7 @@ internal static class IndexBuildLimitChecks
                     QueueBytes = limits.Shares.WriteQueueCap + 4096
                 };
                 search.Store.Save(IndexStoreScope.SqlServer("SRV-R6", "sid:r6")!, IndexUnitKind.Database, bigRead);
-                await saveStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await saveStarted.Task.WaitAsync(Settle);
 
                 var activeAtOpen = -1;
                 var openCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -941,7 +943,7 @@ internal static class IndexBuildLimitChecks
                 await Task.Delay(30);
                 var waitedBeforeOpen = !openCalled.Task.IsCompleted;
                 releaseSave.TrySetResult();
-                await openCalled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await openCalled.Task.WaitAsync(Settle);
                 var uncheckedOutcome = await checkTask;
                 search.Store.Saving = null;
                 await search.Store.Idle();
@@ -976,7 +978,7 @@ internal static class IndexBuildLimitChecks
                 search.TrackPendingPass2ForTests(c1, scope1, r2, 8_000);
                 search.TrackPendingPass2ForTests(c2, scope2, r3, 4_000);
                 search.TrackPendingPass2ForTests(c2, scope2, r4, 4_000);
-                await paused.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await paused.Task.WaitAsync(Settle);
                 var remainingCount = search.PendingPass2Count;
                 var remainingBytes = search.BuildCoordinator.PendingPass2Bytes;
                 var queuedDuringFlush = search.Store.QueuedWriteBytes;
@@ -1036,7 +1038,7 @@ internal static class IndexBuildLimitChecks
                 var releaseS0 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 store.Saving = _ => { s0Started.TrySetResult(); releaseS0.Task.GetAwaiter().GetResult(); };
                 store.Save(scope, IndexUnitKind.Dataset, s0);
-                await s0Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await s0Started.Task.WaitAsync(Settle);
                 var callbackRan = false;
                 var queuedInsideCallback = -1L;
                 var noDeadlock = false;
@@ -1124,7 +1126,7 @@ internal static class IndexBuildLimitChecks
                 var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 store.Saving = _ => { paused.TrySetResult(); release.Task.GetAwaiter().GetResult(); };
                 store.Save(scope, IndexUnitKind.Dataset, blocker);
-                await paused.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await paused.Task.WaitAsync(Settle);
                 store.QueueDamageForTests(existingHeader);
                 var fresh = MakeBqDataset("p13", "ds_dmg", 3, store);
                 store.SaveBatch(scope, [fresh]);
@@ -1253,12 +1255,12 @@ internal static class IndexBuildLimitChecks
                 };
                 var n1 = search.ReadOnceForTestsAsync(cB, "DbN1", CancellationToken.None, readAlone: false);
                 var n2 = search.ReadOnceForTestsAsync(cC, "DbN2", CancellationToken.None, readAlone: false);
-                await twoOpened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await twoOpened.Task.WaitAsync(Settle);
 
                 // Now start CheckHeldDatabaseForTestsAsync(readAlone: true) -> acquires sole readAlone slot, waits on total.
                 var checkRA = search.CheckHeldDatabaseForTestsAsync(cA, "DbA", CancellationToken.None, readAlone: true);
                 var deadline = Stopwatch.StartNew();
-                while (!search.BuildCoordinator.ReadAloneActive && deadline.Elapsed < TimeSpan.FromSeconds(5))
+                while (!search.BuildCoordinator.ReadAloneActive && deadline.Elapsed < Settle)
                     await Task.Delay(5);
                 var checkHeldReadAlone = search.BuildCoordinator.ReadAloneActive;
                 // Concurrently start 2 ReadOnceAsync(readAlone: true) calls -> must wait on coordinator BEFORE total (no AB-BA deadlock).
@@ -1272,7 +1274,7 @@ internal static class IndexBuildLimitChecks
                     try { await t; }
                     catch (InvalidOperationException ex) when (ex.Message == "probe-stop") { }
                 }
-                await Task.WhenAll(IgnoreProbeStop(n1), IgnoreProbeStop(n2), IgnoreProbeStop(checkRA), IgnoreProbeStop(ra1), IgnoreProbeStop(ra2)).WaitAsync(TimeSpan.FromSeconds(5));
+                await Task.WhenAll(IgnoreProbeStop(n1), IgnoreProbeStop(n2), IgnoreProbeStop(checkRA), IgnoreProbeStop(ra1), IgnoreProbeStop(ra2)).WaitAsync(Settle);
                 check(checkHeldReadAlone && !search.BuildCoordinator.ReadAloneActive && search.BuildCoordinator.ActiveReaders == 0,
                     $"coordinator -> total wait order prevents AB-BA deadlock between CheckDatabaseAsync and ReadOnceAsync (readAloneAcquired={checkHeldReadAlone})");
             }
@@ -1291,10 +1293,10 @@ internal static class IndexBuildLimitChecks
                 var source = new AdmissionOutgrowBigQuerySource("pr22", ds1InDetail, releaseDs1);
                 var connId = Guid.NewGuid().ToString();
                 var buildTask = search.IndexBigQueryAsync(new ObjectIndexArgs(connId, Guid.NewGuid().ToString(), AllProjects: false), source, CancellationToken.None);
-                await ds1InDetail.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await ds1InDetail.Task.WaitAsync(Settle);
                 // Wait until both ds1 and ds2 have entered DetailAsync (2 active readers, ds2 parked inside admission.EnterAsync).
                 var wait = Stopwatch.StartNew();
-                while (search.BuildCoordinator.ActiveReaders < 2 && wait.Elapsed < TimeSpan.FromSeconds(5))
+                while (search.BuildCoordinator.ActiveReaders < 2 && wait.Elapsed < Settle)
                     await Task.Delay(5);
                 await Task.Delay(20);
                 // Have a third normal lease at 0 bytes push past NetBuildAllowance via bulk bytes so LargestReaderLocked()
@@ -1308,7 +1310,7 @@ internal static class IndexBuildLimitChecks
                     finally { if (bulkCharged) search.BuildCoordinator.ReleaseBulk(bulkFill); }
                 }
                 releaseDs1.TrySetResult();
-                var result = await buildTask.WaitAsync(TimeSpan.FromSeconds(10));
+                var result = await buildTask.WaitAsync(Settle);
                 check(result.Status.State == "ready" && search.BuildCoordinator.ReadAloneCount >= 1 && search.HeldOf(connId).Count == 2,
                     $"BigQuery DetailAsync outgrowing in admission.EnterAsync defers to read-alone instead of aborting build (state={result.Status.State}, readAlone={search.BuildCoordinator.ReadAloneCount}, held={search.HeldOf(connId).Count})");
             }
@@ -1625,7 +1627,7 @@ internal static class IndexBuildLimitChecks
                 throw FakeCancelledSqlException();
             };
             var readTask = search.ReadOnceForTestsAsync(connId, "OutgrownSqlDb", CancellationToken.None, readAlone: false);
-            await openEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await openEntered.Task.WaitAsync(Settle);
             using (var pusher = await search.BuildCoordinator.EnterNormalAsync(0, CancellationToken.None))
             {
                 var bulkFill = limits.Shares.NetBuildAllowance;
@@ -1635,7 +1637,7 @@ internal static class IndexBuildLimitChecks
                 finally { if (charged) search.BuildCoordinator.ReleaseBulk(bulkFill); }
             }
             var readThrewOutgrown = false;
-            try { _ = await readTask.WaitAsync(TimeSpan.FromSeconds(5)); }
+            try { _ = await readTask.WaitAsync(Settle); }
             catch (BuildOutgrownException) { readThrewOutgrown = true; }
 
             // 1b. CheckDatabaseAsync: same TDS attention SqlException while lease.Outgrown is true -> BuildOutgrownException (not "failed").
@@ -1651,7 +1653,7 @@ internal static class IndexBuildLimitChecks
                 throw FakeCancelledSqlException();
             };
             var checkTask = search.CheckHeldDatabaseForTestsAsync(connId, "OutgrownCheckDb", CancellationToken.None, readAlone: false);
-            await checkEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await checkEntered.Task.WaitAsync(Settle);
             using (var pusher = await search.BuildCoordinator.EnterNormalAsync(0, CancellationToken.None))
             {
                 var bulkFill = limits.Shares.NetBuildAllowance;
@@ -1661,7 +1663,7 @@ internal static class IndexBuildLimitChecks
                 finally { if (charged) search.BuildCoordinator.ReleaseBulk(bulkFill); }
             }
             var checkThrewOutgrown = false;
-            try { _ = await checkTask.WaitAsync(TimeSpan.FromSeconds(5)); }
+            try { _ = await checkTask.WaitAsync(Settle); }
             catch (BuildOutgrownException) { checkThrewOutgrown = true; }
 
             check(readThrewOutgrown && checkThrewOutgrown,

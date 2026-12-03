@@ -1411,6 +1411,8 @@ function restoreDocs(): string[] {
     'or differential backup it would restore) leaves OK disabled. Last backup taken shows the finish of the plan without a',
     'point, even while a point is set. SSMS also allows a point after the last log backup, restoring the tail-log backup',
     'it takes first; Varia refuses such a point (a known gap: restore to the last backup taken, or past it in T-SQL).',
+    'Date and Time set the point too: Date keeps a year typed digit by digit (one before 1753 waits for its next digit),',
+    'and Time is a 12-hour [time field](sql-server-agent.md#time-fields) with a picker.',
     '',
     '### Options and script',
     '',

@@ -509,6 +509,13 @@ internal static class IndexStubLookupChecks
         }
 
         int searchIters = 0, sqlLookupIters = 0, bqLookupIters = 0, evictIters = 0;
+        // The workers race for 700 ms, and each keeps going past it until all four have made a pass: on a starved runner one
+        // can be scheduled only after the window, and a check of the race needs every worker in it. A worker that fails stops
+        // them all at once, and a hard bound under the wait below stops them anyway, so none spins on after the check.
+        using var hardStop = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        bool Stop() => hardStop.IsCancellationRequested || Volatile.Read(ref errors) > 0
+            || (cts.IsCancellationRequested && Volatile.Read(ref searchIters) > 0 && Volatile.Read(ref sqlLookupIters) > 0
+                && Volatile.Read(ref bqLookupIters) > 0 && Volatile.Read(ref evictIters) > 0);
         var (nameMatcher, _) = SearchMatcher.Create("Orders", false, false, false, search.Limits.MatchTimeout);
         var (defMatcher, _) = SearchMatcher.Create("SELECT", false, false, false, search.Limits.MatchTimeout);
         var sqlSearchQuery = new SearchQuery("Orders", false, false, false, true, true, null, null, 50);
@@ -516,7 +523,7 @@ internal static class IndexStubLookupChecks
 
         var tSearch = Task.Run(() =>
         {
-            while (!cts.IsCancellationRequested)
+            while (!Stop())
             {
                 try
                 {
@@ -531,7 +538,7 @@ internal static class IndexStubLookupChecks
         var tSqlLookup = Task.Run(() =>
         {
             var rng = new Random(1);
-            while (!cts.IsCancellationRequested)
+            while (!Stop())
             {
                 try
                 {
@@ -563,7 +570,7 @@ internal static class IndexStubLookupChecks
         var tBqLookup = Task.Run(() =>
         {
             var rng = new Random(2);
-            while (!cts.IsCancellationRequested)
+            while (!Stop())
             {
                 try
                 {
@@ -594,7 +601,7 @@ internal static class IndexStubLookupChecks
         {
             var rng = new Random(3);
             var tiers = new[] { IndexLedgerTier.Children, IndexLedgerTier.Definitions, IndexLedgerTier.Names };
-            while (!cts.IsCancellationRequested)
+            while (!Stop())
             {
                 try
                 {
@@ -630,10 +637,11 @@ internal static class IndexStubLookupChecks
         });
 
         var all = Task.WhenAll(tSearch, tSqlLookup, tBqLookup, tEvict);
-        var done = await Task.WhenAny(all, Task.Delay(TimeSpan.FromSeconds(30))) == all;
+        var done = await Task.WhenAny(all, Task.Delay(TimeSpan.FromSeconds(90))) == all;
         check(done && errors == 0 && searchIters > 0 && sqlLookupIters > 0 && bqLookupIters > 0 && evictIters > 0,
             $"T-3a-2 concurrent eviction: zero exceptions across searches and lookups (done={done}, errors={errors}, first={firstError?.GetType().Name}:{firstError?.Message}, iters={searchIters}/{sqlLookupIters}/{bqLookupIters}/{evictIters})");
 
+        if (!done) return; // a worker is still inside a call: the drain below would race it.
         sqlConn.Dispose();
         bqConn.Dispose();
         check(search.Budget.Used == 0 && search.Pool.Stats.Texts == 0,

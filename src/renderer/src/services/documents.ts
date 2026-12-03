@@ -334,6 +334,23 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     if (this.disposed || !document || !document.multiMode) return
     this.replace(id, { multiTargets: targets.map(target => ({ ...target })) })
   }
+  /**
+   * Makes a single-server query a same-engine multi-server query on `targets` (TargetService.toMultiServer, which has ended
+   * its session): its connection, database and single-server-only options go, and it takes the targets' engine and language.
+   */
+  toMultiServer(id: string, targets: readonly MultiDocumentTarget[]): void {
+    const document = this.get(id), model = this.entries.get(id)?.model, provider = targets[0]?.provider
+    if (this.disposed || !document || !isQueryDocument(document) || document.multiMode || !provider) return
+    const switched = provider !== (document.provider ?? 'sqlserver')
+    if (switched && model) this.options.setLanguage?.(model, queryLanguages[provider])
+    this.replace(id, {
+      multiMode: 'same', multiTargets: targets.map(target => ({ ...target })), provider: provider === 'sqlserver' ? undefined : provider,
+      connectionId: undefined, targetId: undefined, attachWanted: undefined, database: '', lastServer: undefined, sessionNotice: undefined,
+      includeActualPlan: undefined, includeLivePlan: undefined, includeClientStatistics: undefined
+    })
+    const now = switched && this.get(id)
+    if (now && (model?.getValueLength() ?? 0) > 0) this.options.providerChanged?.(now)
+  }
   updateMultiTarget(id: string, match: number | ((target: MultiDocumentTarget, index: number) => boolean),
     patch: Partial<MultiDocumentTarget> | ((target: MultiDocumentTarget) => MultiDocumentTarget)): void {
     const document = this.get(id)

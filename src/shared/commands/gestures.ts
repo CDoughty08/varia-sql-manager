@@ -170,7 +170,12 @@ export const gestureCatalog = {
     title: 'Insert Server Name', description: 'Holding the modifier while dropping a server or database on a query\'s editor inserts its name at the caret instead of moving the query.',
     kind: 'modifier', scope: 'queryEditor', action: 'drag', target: 'a server or database', modifiers: ['ctrl'],
     // macOS: ⌥, its own copy modifier while dragging (Control-drag opens the context menu there).
-    choices: [['ctrl'], ['alt'], ['shift']], darwin: { modifiers: ['alt'], choices: [['alt'], ['shift'], ['meta']] }, keyboard: ['explorer.copyName']
+    choices: [['ctrl'], ['alt']], darwin: { modifiers: ['alt'], choices: [['alt'], ['meta']] }, keyboard: ['explorer.copyName']
+  },
+  'explorer.dropServersAdd': {
+    title: 'Add Servers to Query', description: 'Holding the modifier while dropping servers on the tab or editor of a single-server query keeps its server and adds them beside it, making a multi-server query, instead of moving the query or replacing its server.',
+    kind: 'modifier', scope: 'queryEditor', action: 'drag', target: 'one or more servers', modifiers: ['shift'],
+    choices: [['shift'], ['alt']], darwin: { modifiers: ['shift'], choices: [['shift'], ['meta']] }
   },
   'popout.returnToMain': {
     title: 'Move Back into Main Window', description: 'Docks a popout window\'s panel back into the main window.',

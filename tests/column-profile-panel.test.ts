@@ -30,7 +30,7 @@ import { peekLimits } from '../src/shared/explorer/peek'
 function panelServices(results: object, compared?: object) {
   const timers = manualTimers()
   const listeners = { settings: new Set<() => void>(), selection: new Set<() => void>() }
-  let settings = { values: { 'queryResults.grid.columnProfileSelectedOnly': false } }
+  let settings: { values: Record<string, unknown> } = { values: { 'queryResults.grid.columnProfileSelectedOnly': false } }
   let selection: GridSelection | undefined, revision = 0
   const setOnly = (on: boolean) => { settings = { values: { 'queryResults.grid.columnProfileSelectedOnly': on } }; for (const listener of listeners.settings) listener() }
   const selectColumn = vi.fn()
@@ -44,8 +44,11 @@ function panelServices(results: object, compared?: object) {
   // A comparison's details (CompareService), by its result's key; the fixtures' descriptors have no generation or id.
   const info = new Map(compared ? [['undefined:undefined', compared]] : [])
   const services = {
-    commands, profilePeek, gestures: gesturesFor('win32'), compare: { subscribe: () => () => {}, getSnapshot: () => ({ info }) },
-    settings: { subscribe: (listener: () => void) => { listeners.settings.add(listener); return () => listeners.settings.delete(listener) }, getSnapshot: () => settings }
+    commands, profilePeek, gestures: gesturesFor('win32'), menuTargets: { register: () => {} }, compare: { subscribe: () => () => {}, getSnapshot: () => ({ info }) },
+    settings: {
+      subscribe: (listener: () => void) => { listeners.settings.add(listener); return () => listeners.settings.delete(listener) }, getSnapshot: () => settings,
+      choose: vi.fn(async (key: string, value: unknown) => { settings = { values: { ...settings.values, [key]: value } }; for (const listener of listeners.settings) listener() })
+    }
   }
   return {
     services, selectColumn, commands,
@@ -148,6 +151,35 @@ function sortFixture() {
 const profileOf = (column: number, rows: number, nulls: number): ColumnProfile => ({ column, values: rows - nulls, nulls, distinct: rows - nulls, distinctExact: true, approximate: false })
 
 describe('column profile panel', () => {
+  it('shows a width from its sash at once, and saves it once the arrow keys pause', async () => {
+    vi.useFakeTimers()
+    try {
+      const { container, panel, unmount } = fixture(4)
+      const sash = () => container.querySelector<HTMLElement>('[role="separator"]')!
+      const press = (key: string) => act(() => { sash().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })) })
+      expect(sash().getAttribute('aria-label')).toBe('Resize column profile')
+      expect(sash().getAttribute('aria-valuenow')).toBe('300')
+      // Docked right, the left arrow widens it; a held key draws each step and writes the setting once.
+      press('ArrowLeft'); press('ArrowLeft'); press('ArrowLeft'); press('ArrowRight')
+      expect(sash().getAttribute('aria-valuenow')).toBe('332')
+      expect(panel.services.settings.choose).not.toHaveBeenCalled()
+      await act(async () => { vi.advanceTimersByTime(300) })
+      expect(panel.services.settings.choose).toHaveBeenCalledTimes(1)
+      expect(panel.services.settings.choose).toHaveBeenCalledWith('queryResults.grid.columnProfileWidth', 332)
+      expect(sash().getAttribute('aria-valuenow')).toBe('332')
+      // A width chosen elsewhere (Options) replaces it; a step back to the saved width before the save lets go of it too.
+      await act(async () => { await panel.services.settings.choose('queryResults.grid.columnProfileWidth', 400) })
+      expect(sash().getAttribute('aria-valuenow')).toBe('400')
+      press('ArrowLeft'); press('ArrowRight')
+      await act(async () => { vi.advanceTimersByTime(300) })
+      await act(async () => { await panel.services.settings.choose('queryResults.grid.columnProfileWidth', 500) })
+      expect(sash().getAttribute('aria-valuenow')).toBe('500')
+      // A change still waiting when the panel closes is saved then.
+      press('ArrowLeft')
+      unmount()
+      expect(panel.services.settings.choose).toHaveBeenLastCalledWith('queryResults.grid.columnProfileWidth', 516)
+    } finally { vi.useRealTimers() }
+  })
   it('asks 32 columns at a time and gives each card the rows its own request saw', async () => {
     const view = fixture()
     expect(view.asked.map(request => request.columns.length)).toEqual([32])

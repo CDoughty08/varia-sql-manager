@@ -121,6 +121,8 @@ describe('GestureService', () => {
       'popout.returnToMain': (event, platform) => !!(platform === 'darwin' ? event.metaKey : event.ctrlKey),
       // New with dragging a server onto a query: the modifier inserts its name instead (⌥, macOS's copy modifier).
       'explorer.dropServerName': (event, platform) => !!(platform === 'darwin' ? event.altKey : event.ctrlKey),
+      // New with dropping several servers on a query: Shift keeps a single-server query's server and adds them.
+      'explorer.dropServersAdd': event => !!event.shiftKey,
       'documentTabs.rows': event => !!event.ctrlKey,
       'documentTabs.scroll': () => true,
       'documentTabs.rename': () => true
@@ -138,12 +140,12 @@ describe('GestureService', () => {
     expect(service.isModifierKey('popout.returnToMain', 'Meta')).toBe(true)
     expect(service.isModifierKey('popout.returnToMain', 'Control')).toBe(false)
     expect(service.isModifierKey('explorer.peekHover', 'Meta')).toBe(true)
-    service.setModifiers(new Map([['explorer.dropServerName', ['shift']], ['explorer.peekHover', null]]))
-    expect(service.matches('explorer.dropServerName', { shiftKey: true })).toBe(true)
+    service.setModifiers(new Map([['explorer.dropServerName', ['meta']], ['explorer.peekHover', null]]))
+    expect(service.matches('explorer.dropServerName', { metaKey: true })).toBe(true)
     expect(service.matches('explorer.dropServerName', { altKey: true })).toBe(false)
-    expect(service.isModifierKey('explorer.dropServerName', 'Shift')).toBe(true)
+    expect(service.isModifierKey('explorer.dropServerName', 'Meta')).toBe(true)
     expect(service.matches('explorer.peekHover', { metaKey: true, ctrlKey: true, altKey: true, shiftKey: true })).toBe(false)
-    expect([service.label('explorer.peekHover'), service.label('explorer.dropServerName')]).toEqual(['Off', '⇧ Drag'])
+    expect([service.label('explorer.peekHover'), service.label('explorer.dropServerName')]).toEqual(['Off', '⌘ Drag'])
     // Locked gestures and modifier sets a gesture does not offer keep their defaults; only modifier gestures turn off.
     service.setModifiers(new Map([['grid.secondaryClick', []], ['explorer.peekHover', ['alt']], ['popout.returnToMain', null], ['grid.addToSelection', ['alt']]]))
     expect(service.matches('grid.secondaryClick', {})).toBe(false)

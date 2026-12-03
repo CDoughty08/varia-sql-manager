@@ -95,6 +95,8 @@ export interface PopoutWindow<W = unknown> {
   setAutoHideMenuBar(hide: boolean): void
   /** A dialog window stays above the main window and goes with it (BrowserWindow has both; test fakes may leave them out). */
   setParentWindow?(parent: W | null): void
+  /** Activates the window (BrowserWindow has it; test fakes may leave it out). */
+  focus?(): void
   on(event: 'closed' | 'focus' | 'restore' | 'show', listener: () => void): void
   on(event: 'close', listener: (event: { preventDefault(): void }) => void): void
   once(event: 'focus', listener: () => void): void
@@ -103,7 +105,7 @@ export interface PopoutWindow<W = unknown> {
     setWindowOpenHandler(handler: () => { action: 'deny' }): void
     on(event: 'will-navigate' | 'will-frame-navigate' | 'will-redirect', listener: (event: { preventDefault(): void }) => void): void
     on(event: 'input-event', listener: (event: unknown, input: { type: string }) => void): void
-    on(event: 'zoom-changed', listener: () => void): void
+    on(event: 'zoom-changed' | 'destroyed', listener: () => void): void
     setZoomLevel(level: number): void
     getZoomLevel(): number
     isDevToolsFocused?(): boolean
@@ -156,6 +158,8 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     now?(): number
     /** The main window, which a dialog window is kept above. */
     parent?(): W | undefined
+    /** When the main window last took focus, on `nextActivationSequence`'s clock: a closing dialog hands activation to the newer of it and a popout. */
+    parentFocusSeq?(): number
     /** While true (quit/session-end in progress before approval), hold OS close on popouts so they do not collapse into Main before session capture. */
     holdClose?(): boolean
   }) {}
@@ -245,8 +249,21 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     if (this.options.holdClose && kind !== 'dialog') {
       window.on('close', event => { if (this.options.holdClose?.()) event.preventDefault() })
     }
-    if (dialog) { const parent = this.options.parent?.(); if (parent && !parent.isDestroyed()) window.setParentWindow?.(parent) }
     const contents = window.webContents
+    if (dialog) {
+      const parent = this.options.parent?.()
+      if (parent && !parent.isDestroyed()) window.setParentWindow?.(parent)
+      // The OS picks the next window when the active one goes, and may pick another app's (Connect left Varia behind), so
+      // the Varia window the user was in takes activation first. The contents go before the native window on every close.
+      if (this.options.platform !== 'darwin') {
+        const handBack = () => {
+          if (window.isDestroyed() || !window.isFocused()) return
+          const target = this.handBackTarget(window)
+          if (target && !target.isFocused()) target.focus?.()
+        }
+        contents.on('destroyed', handBack)
+      }
+    }
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
     for (const event of ['will-navigate', 'will-frame-navigate', 'will-redirect'] as const) contents.on(event, navigation => navigation.preventDefault())
     contents.on('input-event', (_event, input) => activation.note(input.type))
@@ -266,6 +283,16 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
       this.quietUntil = this.now() + teardownMs
     })
     this.options.changed(this.windows.size)
+  }
+  /** The window a closing dialog hands activation to: the main window, or a newer-focused open popout or dialog it opened from. */
+  private handBackTarget(closing: W): W | undefined {
+    const parent = this.options.parent?.()
+    let best = parent && !parent.isDestroyed() ? parent : undefined, bestSeq = best ? this.options.parentFocusSeq?.() ?? 0 : -1
+    for (const item of this.windows.values()) {
+      if (item.window === closing || item.window.isDestroyed() || item.window.isMinimized() || item.window.isVisible?.() === false) continue
+      if (item.focusSeq > bestSeq) { best = item.window; bestSeq = item.focusSeq }
+    }
+    return best
   }
   /** The focused popout, if one is focused, with its own record of the user's input and focus sequence. */
   focused(): { window: W; activation: UserActivation; focusSeq: number } | undefined { return [...this.windows.values()].find(item => !item.window.isDestroyed() && item.window.isFocused()) }

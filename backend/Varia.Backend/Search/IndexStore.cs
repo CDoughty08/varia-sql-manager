@@ -224,11 +224,11 @@ internal sealed partial class IndexStore : IDisposable
     /// <summary>How many rows a deferred delete removes from each table per transaction.</summary>
     internal const int DeleteRows = 256;
     /// <summary>How often the use times are written (one batch of upserts).</summary>
-    internal static TimeSpan UseEvery { get; set; } = TimeSpan.FromSeconds(30);
+    internal static TimeSpan UseEvery { get; } = TimeSpan.FromSeconds(30);
     /// <summary>Unheld units unused for this long are removed outright (with their <c>unit_use</c> rows).</summary>
-    internal static TimeSpan UnusedAfter { get; set; } = TimeSpan.FromDays(IndexStoreLimits.UnusedDays);
+    internal static TimeSpan UnusedAfter { get; } = TimeSpan.FromDays(IndexStoreLimits.UnusedDays);
     /// <summary>Held units used within this window are never pushed out for disk space.</summary>
-    internal static TimeSpan HeldGrace { get; set; } = TimeSpan.FromMinutes(10);
+    internal static TimeSpan HeldGrace { get; } = TimeSpan.FromMinutes(10);
     /// <summary>How many sweep passes admission runs when page-in-use fragmentation requires another pass after deferred deletes finish.</summary>
     private const int MaxSweepPasses = 4;
     /// <summary>How many times a mark whose write failed (or a project mark whose read failed) is queued again before the store is
@@ -5268,7 +5268,7 @@ internal sealed partial class IndexStore : IDisposable
     }
 
     /// <summary>How long shutdown spends turning queued project marks into unit marks before the store closes.</summary>
-    internal static TimeSpan ShutdownMarksLimit { get; set; } = TimeSpan.FromMilliseconds(250);
+    internal static TimeSpan ShutdownMarksLimit { get; } = TimeSpan.FromMilliseconds(250);
 
     /// <summary>The old backend lets go of the store first (D18): the deletions, marks and damage hint rows queued are handed to the
     /// closing store as items it still commits within its second (a unit a later session must not load), then the store closes. A whole
