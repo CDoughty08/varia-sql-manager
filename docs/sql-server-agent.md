@@ -344,8 +344,9 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   time (the describe reads the server's clock; disabled, agent-start and idle schedules say why they have none) and, for
   sysadmin, a **free-slot check**: this schedule's next runs, each lasting the job's usual duration (the median of its last 10
   successful runs from `sp_help_jobhistory`, or a minute when it has none; a run is at least a second, so two starting together clash), against the runs of every other enabled job's
-  schedules lasting theirs. A schedule shared with other jobs names them and says a change moves them too, with **Copy for this
-  job only** (detach the shared one as read, add a copy that keeps the edits); one the login neither owns nor may change
+  schedules lasting theirs. A schedule shared with other jobs names them in an **Also used by** card and says a change moves them too, with **Copy for this
+  job only** (detach the shared one as read, add a copy that keeps the edits); once its name, Enabled or timing is changed, a warning banner
+  takes the card's place, naming the other jobs (and counting those the login cannot see) with the same Copy; one the login neither owns nor may change
   (below sysadmin) is read-only with Copy, and one msdb hides from the login (another login's, below SQLAgentReaderRole) can be neither removed nor copied, since `sp_detach_schedule` could not find it. **Add** searches the shared schedules the login can see (any owner's: msdb's `sp_attach_schedule` asks only for the job's owner) by name or by when they run ("night", "every
   15 minutes", "sunday"); a match shows a preview (sentence, owner, next runs, the jobs that use it) with Attach, and New
   schedule starts from SSMS's defaults, named from the search. **Remove** marks the job's schedule removed with Undo and a
@@ -383,11 +384,15 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   usual time, since status colours are never a series; a sparkline has no crosshair, so each run's start, outcome and duration
   are read in the runs list beside it.
 - **Schedules document** (Manage Schedules on the Jobs folder's menu and the palette; New › Schedule… on the Agent node). One
-  document per connection replaces SSMS's Manage Schedules dialog inside a `DocumentFrame` header with connection breadcrumbs, a shared-count pill, a `Grid | Timeline` switch, `Refresh`, and primary `New schedule`: a Calm Pro grid of the shared schedules (name, when, inline `Switch` Enabled toggle, tabular Jobs count, monospace **Next Run**, owner) with All, Unused and Disabled views and a filter that matches schedule names, job names (sysadmin, whose read has the links) and when schedules run, and
+  document per connection replaces SSMS's Manage Schedules dialog inside a `DocumentFrame` header with connection breadcrumbs, a shared-count pill, a `Grid | Timeline` switch, `Refresh`, and primary `New schedule`: a Calm Pro grid of the shared schedules (name, when, inline `Switch` Enabled toggle, tabular Jobs count, **Used by** with a **Shared** tag where more than one job uses it, the first job's name and how many more, all of them in its tooltip, monospace **Next Run**, owner) with All, Unused and Disabled views and a filter that matches schedule names, job names (sysadmin, whose read has the links) and when schedules run, and
   beside a persisted resizable splitter the selected schedule's editor (with a leading tinted summary bar, aligned form rows, and side-by-side **Next 5 runs** and **Jobs using it** cards), Detach and Attach a
   job (only jobs the login owns, or any for sysadmin, as msdb allows, on any schedule the login can see; another login's schedule takes only these job changes), and Save. Edits are kept per schedule until saved, each guarded by the schedule as its edit began, so neither Refresh nor
   the read after another save lets it pass over someone else's change; a STALE save reads again and shows their change with the
-  user's on top, for the user to save again. Closing the tab with unsaved ones asks Save / Don't Save; Save (and File › Save) saves each changed schedule in turn and stops at the first refused. Only a save under way stops the close. The grid's **Enabled** switch saves at once. Below sysadmin it is
+  user's on top, for the user to save again. A change to the name, Enabled or timing of a schedule more than one job will use (the
+  draft's attaches and detaches applied, and below sysadmin the jobs the login cannot see counted from the Jobs count) shows a warning
+  banner naming those jobs, each a link that opens it, and Save reads "Save · changes n jobs". Its **Save as new schedule** moves the edits
+  to a new schedule's draft (named "… (copy)" unless the name was changed) and returns the shared one to its settings as read, keeping any
+  job attaches and detaches; Create then adds it with the jobs attached to it. Closing the tab with unsaved ones asks Save / Don't Save; Save (and File › Save) saves each changed schedule in turn and stops at the first refused. Only a save under way stops the close. The grid's **Enabled** switch saves at once. Below sysadmin it is
   offered on a schedule another login owns only to a member of msdb's SQLAgentOperatorRole (read once through `agent.profile`),
   whose `enable` and `disable` send `sp_update_schedule` only the schedule and `@enabled`, as msdb allows that role; the
   schedule's other settings stay read-only to it. New schedule and Duplicate edit a draft that

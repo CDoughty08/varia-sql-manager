@@ -19,7 +19,7 @@ import Switch from '../kit/Switch'
 import { formatCount } from '../results/status'
 import ScheduleEditor from './ScheduleEditor'
 import SchedulesTimeline from './SchedulesTimeline'
-import { newScheduleKey, schedulesText, timelineFiltered, visibleSchedules, type SchedulesMode, type SchedulesService, type SchedulesState, type SchedulesView } from './SchedulesService'
+import { newScheduleKey, scheduleJobNames, schedulesText, timelineFiltered, visibleSchedules, type SchedulesMode, type SchedulesService, type SchedulesState, type SchedulesView } from './SchedulesService'
 
 function nextRunText(record: AgentScheduleRecord, model: AgentSchedulesModel, now: AgentMoment): { readonly text: string; readonly muted: boolean } {
   if (!record.enabled) return { text: 'Disabled', muted: true }
@@ -45,6 +45,9 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
   const changes = service.changes(state.id)
   const busy = !!state.busy
   const idPrefix = `agent-schedules-${state.id}-${key}`
+  // A change to a schedule other jobs use moves them too: say so once it is edited, naming them (the owner's copied job changed its source's).
+  const sharedCount = service.sharedEdit(state.id)
+  const unseen = sharedCount && record ? sharedCount - jobs.length : 0
   return <div className="agent-schedules-detail" role="region" aria-label={key === newScheduleKey ? 'New schedule' : `Schedule ${record?.name ?? ''}`}>
     <div className="agent-schedules-detail-head">
       <div className="agent-schedules-detail-title">
@@ -54,12 +57,20 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
       <div className="agent-schedules-detail-actions">
         <button type="button" disabled={!state.drafts[key] || busy} onClick={() => service.discard(state.id)}>Discard</button>
         <button type="button" className="primary" disabled={!service.canSave(state.id)} onClick={() => { void service.saveSelected(state.id) }}>
-          <Icon name="save" />{state.busy === 'saving' ? 'Saving…' : key === newScheduleKey ? 'Create' : changes ? `Save · ${changes} ${changes === 1 ? 'change' : 'changes'}` : 'Save'}
+          <Icon name="save" />{state.busy === 'saving' ? 'Saving…' : key === newScheduleKey ? 'Create' : sharedCount ? schedulesText.saveShared(sharedCount) : changes ? `Save · ${changes} ${changes === 1 ? 'change' : 'changes'}` : 'Save'}
         </button>
       </div>
     </div>
     <div className="agent-schedules-detail-body">
       {readOnly && <p className="field-note" role="note"><Icon name="lock" />{readOnly}</p>}
+      {sharedCount > 0 && <div className="agent-schedule-shared-banner" role="note" aria-label="Shared schedule">
+        <Icon name="warning" />
+        <div>
+          <p><strong>{schedulesText.shared(sharedCount)}</strong> {schedulesText.sharedRuns} {jobs.map((job, index) => <span key={job.id}>{index ? ', ' : ''}
+            <button type="button" className="agent-schedules-link inline" onClick={() => service.openJob(state.id, job.name)}>{job.name}</button></span>)}{unseen > 0 && <span>{jobs.length ? ', and ' : ''}{schedulesText.sharedUnseen(unseen)}</span>}.</p>
+          <button type="button" disabled={busy} onClick={() => service.saveAsNew(state.id)}><Icon name="copy" />{schedulesText.saveAsNew}</button>
+        </div>
+      </div>}
       <ScheduleEditor idPrefix={idPrefix} fields={draft.fields} {...record ? { base: scheduleFieldsOf(record) } : {}} disabled={!!readOnly || busy}
         problems={scheduleProblems(draft.fields, now, service.server(state.id))} now={now} platform={state.model?.platform} {...record ? { anchor: agentNextRun(state.model?.links, record.id, record, now) } : {}} onChange={fields => service.update(state.id, fields)}
         aside={<section aria-label="Jobs using it">
@@ -103,12 +114,24 @@ interface GridProps {
   readonly model: AgentSchedulesModel
   /** Whether the login is in SQLAgentOperatorRole, read after the schedules (AG-10): its Enabled switches follow the answer. */
   readonly operatorRole: boolean
+  /** Which jobs use each schedule, by name, as far as the reads know them (scheduleJobNames). */
+  readonly jobNames: ReadonlyMap<number, readonly string[]>
 }
-const ScheduleGrid = memo(function ScheduleGrid({ documentId, rows, selected: current, edited, busy, service, model }: GridProps) {
+/** The Used by cell: a Shared tag where more than one job uses the schedule, the first job's name and how many more; its title lists them all. */
+function UsedBy({ record, names }: { readonly record: AgentScheduleRecord; readonly names: readonly string[] | undefined }) {
+  if (!record.jobCount) return <td />
+  if (!names?.length) return <td title={schedulesText.usedByUnread} />
+  const more = record.jobCount - 1
+  const unseen = record.jobCount - names.length
+  return <td title={[...names, ...unseen > 0 ? [schedulesText.sharedUnseen(unseen)] : []].join('\n')}>
+    {record.jobCount > 1 && <span className="agent-schedule-shared">{schedulesText.sharedTag}</span>}{names[0]}{more > 0 && <span className="agent-schedule-tag">, +{more}</span>}
+  </td>
+}
+const ScheduleGrid = memo(function ScheduleGrid({ documentId, rows, selected: current, edited, busy, service, model, jobNames }: GridProps) {
   const drafts = new Set(edited.split(',').filter(Boolean))
   const now = service.now(documentId)
   return <table className="agent-table borderless agent-schedules-grid" aria-label="Schedules" aria-rowcount={rows.length}>
-    <thead><tr><th scope="col">Name</th><th scope="col">When</th><th scope="col">Enabled</th><th scope="col" className="num">Jobs</th><th scope="col">Next Run</th><th scope="col">Owner</th></tr></thead>
+    <thead><tr><th scope="col">Name</th><th scope="col">When</th><th scope="col">Enabled</th><th scope="col" className="num">Jobs</th><th scope="col">Used by</th><th scope="col">Next Run</th><th scope="col">Owner</th></tr></thead>
     <tbody>
       {rows.map(record => {
         const key = String(record.id), selected = current === key
@@ -125,6 +148,7 @@ const ScheduleGrid = memo(function ScheduleGrid({ documentId, rows, selected: cu
               onChange={checked => { void service.setEnabled(documentId, record.id, checked) }} />
           </td>
           <td className="num">{record.jobCount || <span className="agent-schedule-tag">unused</span>}</td>
+          <UsedBy record={record} names={jobNames.get(record.id)} />
           <td className={next.muted ? undefined : 'agent-mono'}>{next.muted ? <span className="agent-schedule-tag">{next.text}</span> : next.text}</td>
           <td className="agent-mono">{record.owner ?? ''}</td>
         </tr>
@@ -142,6 +166,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   // The Timeline rebuilds its model per filter (up to 40,000 runs): typing goes on at once and the Timeline follows when React has time.
   const timelineFilter = useDeferredValue(state?.filter ?? '')
   const timelineRead = useMemo(() => model && timelineFiltered(model, timelineFilter), [model, timelineFilter])
+  const jobNames = useMemo(() => scheduleJobNames(model, state?.scheduleJobs), [model, state?.scheduleJobs])
   const refreshVerbs = useHeaderVerbs([{ command: 'agentSchedules.refresh', args: { tabId: documentId }, label: 'Refresh' }])
   if (!state) return null
   const counts = { all: model?.schedules.length ?? 0, unused: model?.schedules.filter(record => record.jobCount === 0).length ?? 0, disabled: model?.schedules.filter(record => !record.enabled).length ?? 0 }
@@ -193,7 +218,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
         label="Resize schedule detail" railLabel="Schedule detail" rail={<Detail key={state.selected ?? ''} state={state} service={service} />}>
         <div className="agent-schedules-grid-wrap">
           <ScheduleGrid documentId={documentId} rows={rows} {...state.selected ? { selected: state.selected } : {}} edited={Object.keys(state.drafts).sort().join(',')} busy={busy}
-            service={service} model={model} operatorRole={!!state.operatorRole} />
+            service={service} model={model} operatorRole={!!state.operatorRole} jobNames={jobNames} />
           {!rows.length && <p className="field-note agent-schedules-empty">{model.schedules.length ? 'No schedule matches.' : 'This server has no schedule yet.'}</p>}
         </div>
       </ResizableSplit>}

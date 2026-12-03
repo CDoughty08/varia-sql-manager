@@ -3,7 +3,7 @@
 // schedule edited in place, a shared schedule's preview with Attach, or a removed one's detach or delete choice with Undo. Nothing reaches
 // the server until the job is saved. JobDocumentService keeps every state; this only draws it.
 import { useEffect } from 'react'
-import { jobScheduleProblems, jobScheduleText, momentOfText, ownsSchedule, scheduleFieldsOf, type AgentScheduleJob, type AgentScheduleRecord, type AgentSchedulesModel, type JobScheduleEntry } from '../../../shared/actions/agent-schedule.ts'
+import { jobScheduleProblems, jobScheduleText, momentOfText, ownsSchedule, scheduleEdited, scheduleFieldsOf, type AgentScheduleJob, type AgentScheduleRecord, type AgentSchedulesModel, type JobScheduleEntry } from '../../../shared/actions/agent-schedule.ts'
 import type { AgentJobDocumentModel, AgentJobDraft } from '../../../shared/actions/agent-job.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
 import {
@@ -83,7 +83,7 @@ function EntryRow({ entry, selected, record, invalid, onSelect }: { readonly ent
       <Icon name={invalid ? 'error' : 'agent-schedule'} />
       <span className="agent-schedule-item-text">
         <span className="agent-schedule-item-name">{entry.fields.name || '(no name)'}{tag && <span className="agent-schedule-tag"> · {tag}</span>}{invalid && <span className="agent-schedule-tag"> · {jobScheduleText.needsFix}</span>}</span>
-        <span className="field-note">{scheduleWhen(entry.fields)}{entry.fields.enabled ? '' : ' · disabled'} · {shared > 0 ? `shared with ${shared} ${shared === 1 ? 'job' : 'jobs'}` : 'this job only'}</span>
+        <span className="field-note">{scheduleWhen(entry.fields)}{entry.fields.enabled ? '' : ' · disabled'} · {shared > 0 ? <span className="agent-schedule-shared-note">shared with {shared} {shared === 1 ? 'job' : 'jobs'}</span> : 'this job only'}</span>
       </span>
     </button>
   </li>
@@ -150,7 +150,17 @@ function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly
   // Without a version even its owner or sysadmin cannot save it (the guard needs it): say that, not who owns it.
   const readOnly = !changeable ? record && (record.version === undefined || !record.modified) && model.sysadmin ? jobScheduleText.unread
     : record?.owner ? jobScheduleText.readOnly(record.owner) : jobScheduleText.unknownOwner : undefined
-  const aside = record && (sharedCount > 0 || readOnly) ? <section aria-label="Also used by">
+  // Once a shared schedule is changed, a banner names the other jobs the change moves and offers the copy, in place of the quiet card.
+  const sharedEdited = !!record && sharedCount > 0 && !readOnly && scheduleEdited(record, entry.fields)
+  const unseen = sharedEdited ? Math.max(0, sharedCount - (others?.length ?? 0)) : 0
+  const banner = sharedEdited ? <div className="agent-schedule-shared-banner" role="note" aria-label="Shared schedule">
+    <Icon name="warning" />
+    <div>
+      <p><strong>{jobScheduleText.sharedEdited(sharedCount)}</strong> {jobScheduleText.sharedEditedRuns(sharedCount)} {(others ?? []).map((job, index) => <span key={job.id}>{index ? ', ' : ''}<strong>{job.name}</strong></span>)}{unseen > 0 && <span>{others?.length ? ', and ' : ''}{jobScheduleText.sharedEditedUnseen(unseen)}</span>}.</p>
+      <button type="button" disabled={!editable || !detachable} onClick={() => service.copySchedule(state.id, entry.key)}><Icon name="copy" />{jobScheduleText.copy}</button>
+    </div>
+  </div> : undefined
+  const aside = record && !sharedEdited && (sharedCount > 0 || readOnly) ? <section aria-label="Also used by">
     <h4>Also used by <span className="field-note">{sharedCount} {sharedCount === 1 ? 'job' : 'jobs'}</span></h4>
     {others?.length ? <ul className="agent-schedule-jobs">{others.map(job => <li key={job.id}><Icon name="agent-job" />{job.name}{job.enabled ? '' : <span className="field-note"> · job disabled</span>}</li>)}</ul>
       : sharedCount > 0 && <p className="field-note">{state.scheduleJobs?.[record.id]?.state === 'failed' ? jobScheduleText.jobsReadFailed : jobScheduleText.onlyYourJobs}</p>}
@@ -158,6 +168,7 @@ function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly
     <button type="button" disabled={!editable || !detachable} onClick={() => service.copySchedule(state.id, entry.key)}><Icon name="copy" />{jobScheduleText.copy}</button>
   </section> : undefined
   return <div className="agent-schedule-entry">
+    {banner}
     <ScheduleEditor idPrefix={`agent-schedule-${state.id}-${entry.key.replace(/[^\w-]/g, '_')}`} fields={entry.fields} base={record ? scheduleFieldsOf(record) : undefined}
       disabled={!editable || !changeable} problems={problems} now={now} freeSlot={freeSlot(state, model, entry, now)} aside={aside} platform={model.platform} anchor={savedAnchor(state, model, entry)}
       onChange={fields => service.updateSchedule(state.id, entry.key, fields)} />

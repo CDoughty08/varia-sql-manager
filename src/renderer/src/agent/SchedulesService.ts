@@ -98,7 +98,15 @@ export const schedulesText = {
     : `${count} job changes no longer apply (the jobs are gone, no longer yours to change, or already changed), so they are left out.`,
   staleKept: 'Someone changed this schedule or one of its jobs after it was read, so nothing was saved. It now shows their change with yours on top: check it, then save again.',
   copyName: (name: string) => `${name} (copy)`.slice(0, agentLimits.nameChars),
-  openFailed: 'The job could not be opened.'
+  openFailed: 'The job could not be opened.',
+  shared: (count: number) => `Shared by ${count} jobs.`,
+  sharedRuns: 'Saving changes when all of them run:',
+  sharedUnseen: (count: number) => `${count === 1 ? 'one job' : `${count} jobs`} you cannot see`,
+  saveAsNew: 'Save as new schedule',
+  savedAsNew: (name: string) => `Your edits are on a new schedule; ${name} is unchanged. Attach the jobs that should use it, then Create.`,
+  saveShared: (count: number) => `Save · changes ${count} jobs`,
+  sharedTag: 'Shared',
+  usedByUnread: 'Select it to list the jobs you can see.'
 } as const
 
 const sameGuard = (a: AgentScheduleRecord, b: AgentScheduleRecord) => a.version === b.version && a.modified === b.modified
@@ -121,6 +129,12 @@ export function timelineFiltered(model: AgentSchedulesModel, filter: string): Ag
   const scheduleNames = new Map(model.schedules.map(record => [record.id, record.name]))
   const matching = new Set(model.links.filter(link => named(scheduleNames.get(link.scheduleId) ?? '')).map(link => link.jobId.toLowerCase()))
   return { ...model, jobs: model.jobs.filter(job => named(job.name) || matching.has(job.id.toLowerCase())) }
+}
+/** Which jobs use each schedule, by name: sysadmin's links, else each schedule's own read once it was selected (the login's own jobs). */
+export function scheduleJobNames(model: AgentSchedulesModel | undefined, reads: SchedulesState['scheduleJobs']): ReadonlyMap<number, readonly string[]> {
+  const out = jobNamesBySchedule(model)
+  if (model && !model.links) for (const [id, read] of Object.entries(reads ?? {})) if (read.jobs) out.set(Number(id), read.jobs.map(job => job.name))
+  return out
 }
 /** Which jobs use each schedule, by name, where the read has the links (sysadmin). */
 function jobNamesBySchedule(model: AgentSchedulesModel | undefined): Map<number, string[]> {
@@ -333,6 +347,18 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const attached = draft.jobs.filter(job => job.attach && !using.has(job.jobId.toLowerCase())).map(job => this.job(id, job.jobId)).filter((job): job is AgentScheduleJob => !!job)
     return [...read.filter(job => !detached.has(job.id.toLowerCase())), ...attached]
   }
+  /** How many jobs saving the selected draft changes when it changes a schedule's name, Enabled or timing and more than one job will use
+   *  it (the draft's attaches and detaches applied, and the jobs the login cannot see counted from jobCount); 0 otherwise. */
+  sharedEdit(id: string): number {
+    const state = this.get(id), save = this.pendingSave(id), record = this.record(id, state?.selected)
+    if (!save || save.op !== 'update' || !record || (save.name === undefined && save.enabled === undefined && save.timing === undefined)) return 0
+    const total = this.draftJobs(id).length + this.unseenJobs(id, record)
+    return total > 1 ? total : 0
+  }
+  /** The jobs that use a schedule but the read did not list (below sysadmin, other logins' jobs, or all of them before its read). */
+  unseenJobs(id: string, record: AgentScheduleRecord): number {
+    return Math.max(0, record.jobCount - (this.jobsOf(id, record.id)?.length ?? 0))
+  }
   private job(id: string, jobId: string): AgentScheduleJob | undefined {
     const lower = jobId.toLowerCase()
     return this.get(id)?.model?.jobs?.find(job => job.id.toLowerCase() === lower) ?? Object.values(this.get(id)?.scheduleJobs ?? {}).flatMap(read => read.jobs ?? []).find(job => job.id.toLowerCase() === lower)
@@ -431,6 +457,21 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   duplicate(id: string): void {
     const draft = this.draft(id)
     if (draft) this.newSchedule(id, draft.fields)
+  }
+  /** Save as new schedule (a shared schedule's banner): the edits move to a new schedule's draft, and the selected one goes back to its
+   *  settings as read (keeping any job attaches and detaches), so the jobs that use it run as before. */
+  saveAsNew(id: string): void {
+    const state = this.get(id), key = state?.selected, draft = this.draft(id), record = this.record(id, key)
+    if (!state || !key || key === newScheduleKey || !draft || !record || state.busy) return
+    if (state.drafts[newScheduleKey]) { this.newSchedule(id); return }
+    const { [key]: _edited, ...rest } = state.drafts
+    const kept = draft.jobs.length ? { ...rest, [key]: { ...draft, fields: scheduleFieldsOf(draft.base ?? record) } } : rest
+    this.patch(id, { drafts: kept })
+    this.newSchedule(id, draft.fields)
+    // A name the user changed is theirs to keep; an unchanged one gets "(copy)", as Duplicate names it.
+    const created = this.get(id)?.drafts[newScheduleKey]
+    const renamed = draft.fields.name.trim() !== record.name
+    this.patch(id, { notice: schedulesText.savedAsNew(record.name), ...created && renamed ? { drafts: { ...this.get(id)!.drafts, [newScheduleKey]: { ...created, fields: { ...created.fields, name: draft.fields.name } } } } : {} })
   }
   /** Drops the selected schedule's unsaved edits (the new one's draft goes). */
   discard(id: string): void {

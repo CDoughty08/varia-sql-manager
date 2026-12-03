@@ -110,6 +110,10 @@ function scheduleValues(record: AgentScheduleFields, fields: AgentScheduleFields
     ...!sameTiming(record, fields) ? { timing: timingOf(fields) } : {}
   }
 }
+/** Whether the fields change the schedule as read (its name, Enabled or timing), as the save would send them. */
+export function scheduleEdited(record: AgentScheduleFields, fields: AgentScheduleFields): boolean {
+  return Object.keys(scheduleValues(record, fields)).length > 0
+}
 /** The timing fields alone, normalized as msdb stores them. */
 export function timingOf(fields: AgentScheduleTiming): AgentScheduleTiming {
   const timing = normalizedTiming(fields)
@@ -149,6 +153,9 @@ export const jobScheduleText = {
   unknownOwner: 'Owned by another login: only its owner and sysadmin can change it. Copy it for this job to change when this job runs.',
   shared: (count: number) => `Shared: a change here changes when ${count === 1 ? 'the other job runs' : `the other ${count} jobs run`} too. To change only this job, copy the schedule first.`,
   copy: 'Copy for this job only',
+  sharedEdited: (count: number) => `Also used by ${count === 1 ? 'one other job' : `${count} other jobs`}.`,
+  sharedEditedRuns: (count: number) => `Saving changes when ${count === 1 ? 'it runs' : 'they run'} too:`,
+  sharedEditedUnseen: (count: number) => `${count === 1 ? 'one job' : `${count} jobs`} you cannot see`,
   copyName: (name: string) => `${name} (copy)`.slice(0, agentLimits.nameChars),
   removed: 'removed from this job',
   detachKeep: 'Detach it and keep the schedule',

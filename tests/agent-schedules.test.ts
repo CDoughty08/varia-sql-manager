@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   agentScheduleCommandEntries, initialJobSchedules, jobScheduleChangeCount, jobScheduleProblems, jobScheduleText, jobSchedulesSave, jobSchedulesSaveProblems, jobSchedulesSaveSchema, jobSchedulesValue, momentOfText,
-  rebaseJobSchedules, rebaseScheduleFields, refreshPickedSchedules, scheduleDraftSave, scheduleFieldsOf, scheduleSaveProblems, scheduleSaveSchema, timingProblem, type AgentScheduleRecord, type AgentSchedulesModel, type JobScheduleEntry
+  rebaseJobSchedules, rebaseScheduleFields, refreshPickedSchedules, scheduleDraftSave, scheduleEdited, scheduleFieldsOf, scheduleSaveProblems, scheduleSaveSchema, timingProblem, type AgentScheduleRecord, type AgentSchedulesModel, type JobScheduleEntry
 } from '../src/shared/actions/agent-schedule'
 import { agentJobSave, initialAgentJobDraft, uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import type { ActionDescribeResult, ActionExecuteResult, ActionRequest } from '../src/shared/actions/schema'
@@ -13,7 +13,7 @@ import {
 import { commandDescriptor } from '../src/shared/commands/catalog'
 import { submenus } from '../src/shared/commands/menus'
 import type { ApiResult } from '../src/shared/contracts'
-import { newScheduleKey, schedulesText, visibleSchedules } from '../src/renderer/src/agent/SchedulesService'
+import { newScheduleKey, scheduleJobNames, schedulesText, visibleSchedules } from '../src/renderer/src/agent/SchedulesService'
 import { jobDocumentText } from '../src/renderer/src/agent/JobDocumentService'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -543,6 +543,39 @@ describe('the Schedules document', () => {
     answer({ ok: true, value: { agentSchedules: { ...schedulesModel(), schedules: [], scheduleJobs: [jobA] }, elapsedMs: 1 } })
     await settled()
     expect(schedules.jobsOf(id, 2)?.map(job => job.name)).toEqual(['Backup'])
+  })
+  it('counts the jobs a shared edit changes, the unseen ones below sysadmin and pending attaches included, and Save as new keeps the shared one', async () => {
+    // Below sysadmin the schedule's own read lists only Backup, while jobCount counts all three jobs that use it.
+    const { schedules } = schedulesWorkbench(schedulesModel({ sysadmin: false, links: undefined, schedules: [record(1, { jobCount: 3 }), record(2, { name: 'Unused', jobCount: 0 })] }))
+    const id = schedules.open('c1')
+    await settled()
+    schedules.select(id, '1')
+    await settled()
+    expect(scheduleJobNames(schedules.get(id)!.model, schedules.get(id)!.scheduleJobs).get(1)).toEqual(['Backup'])
+    expect(schedules.sharedEdit(id)).toBe(0)
+    // A job change alone moves no other job's runs: no warning.
+    schedules.toggleJob(id, jobA.id, true)
+    expect(schedules.sharedEdit(id)).toBe(0)
+    schedules.update(id, { ...schedules.draft(id)!.fields, name: 'Nightly 03:00' })
+    expect(schedules.unseenJobs(id, schedules.record(id, '1')!)).toBe(2)
+    expect(schedules.sharedEdit(id)).toBe(4)
+    // An unused schedule warns only once a second job is attached.
+    schedules.select(id, '2')
+    schedules.update(id, { ...schedules.draft(id)!.fields, activeStartTime: 40000 })
+    expect(schedules.sharedEdit(id)).toBe(0)
+    schedules.select(id, '1')
+    // Save as new: the edits (a renamed schedule keeps its new name) go to a new draft; the shared one keeps only its job change.
+    schedules.saveAsNew(id)
+    const state = schedules.get(id)!
+    expect(state.selected).toBe(newScheduleKey)
+    expect(state.drafts[newScheduleKey].fields.name).toBe('Nightly 03:00')
+    expect(state.drafts['1']).toMatchObject({ fields: { name: record(1).name }, jobs: [{ jobId: jobA.id, attach: true }] })
+    expect(state.notice).toBe(schedulesText.savedAsNew(record(1).name))
+    // The job document's banner shows once its schedule is edited: a name, Enabled or timing change, as the save would send them.
+    expect(scheduleEdited(record(1), fields())).toBe(false)
+    expect(scheduleEdited(record(1), fields({ name: 'Nightly 02:30 ' }))).toBe(false)
+    expect(scheduleEdited(record(1), fields({ activeStartTime: 40000 }))).toBe(true)
+    expect(scheduleEdited(record(1), fields({ enabled: false }))).toBe(true)
   })
   it("attaches and detaches only jobs the login owns below sysadmin, and reads a failed schedule's jobs again", async () => {
     const { schedules, api } = schedulesWorkbench(schedulesModel({ sysadmin: false, login: 'sa', links: undefined, jobs: [jobA, { ...jobB, owner: 'dana' }] }))

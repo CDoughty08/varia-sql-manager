@@ -83,11 +83,11 @@ describe('The Schedules grid', () => {
 
     // Grid columns include Next Run & tabular Jobs
     const headers = [...host.querySelectorAll('table.agent-table thead th')].map(th => th.textContent)
-    expect(headers).toEqual(['Name', 'When', 'Enabled', 'Jobs', 'Next Run', 'Owner'])
+    expect(headers).toEqual(['Name', 'When', 'Enabled', 'Jobs', 'Used by', 'Next Run', 'Owner'])
     const rows = [...host.querySelectorAll('table.agent-table tbody tr')]
     expect(rows[0].querySelectorAll('td')[3].className).toContain('num')
-    expect(rows[0].querySelectorAll('td')[4].textContent).toMatch(/^\w{3} \d{4}-\d{2}-\d{2} 02:30$/)
-    expect(rows[1].querySelectorAll('td')[4].textContent).toBe('Disabled')
+    expect(rows[0].querySelectorAll('td')[5].textContent).toMatch(/^\w{3} \d{4}-\d{2}-\d{2} 02:30$/)
+    expect(rows[1].querySelectorAll('td')[5].textContent).toBe('Disabled')
 
     // ResizableSplit separator
     const sash = host.querySelector('[role="separator"][aria-label="Resize schedule detail"]')
@@ -99,6 +99,67 @@ describe('The Schedules grid', () => {
     expect(editor.firstElementChild?.className).toContain('agent-schedule-sentence')
     expect(editor.querySelector('[aria-label="Next 5 runs"]')).not.toBeNull()
     expect(editor.querySelector('[aria-label="Jobs using it"]')).not.toBeNull()
+  })
+
+  it('names the jobs that use each schedule, and warns once a shared schedule is edited, with Save as new schedule', async () => {
+    const job = (n: number, name: string) => ({ id: `0000000${n}-0000-4000-8000-000000000000`, name, enabled: true, owner: 'sa', version: 1 })
+    const sysadmin: AgentSchedulesModel = {
+      ...model, sysadmin: true,
+      schedules: [{ ...record(1, 'Nightly 02:00', 'sa'), enabled: true, jobCount: 2 }, { ...record(2, 'Month end', 'sa'), jobCount: 1 }, record(3, 'Off', 'dana')],
+      jobs: [job(1, 'ETL – Sales load'), job(2, 'Copy of ETL – Sales load'), job(3, 'GL close extract')],
+      links: [{ scheduleId: 1, jobId: job(1, '').id }, { scheduleId: 1, jobId: job(2, '').id }, { scheduleId: 2, jobId: job(3, '').id }]
+    }
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentSchedules: sysadmin, elapsedMs: 1 } as ActionDescribeResult }))
+    fixture.api.agentProfile.mockResolvedValue({ ok: true, value: { elapsedMs: 1, profile } } as never)
+    const id = fixture.schedules.open('c1')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SchedulesDocument, { documentId: id }) })) })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    const settle = async () => { await act(async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }) }
+    await settle()
+
+    // Used by: the Shared tag and the first job where two use it, the one job's name, nothing for an unused schedule; the title lists them all.
+    const usedBy = () => [...host.querySelectorAll('table.agent-table tbody tr')].map(row => row.querySelectorAll('td')[4])
+    expect(usedBy().map(cell => cell.textContent)).toEqual(['SharedETL – Sales load, +1', 'GL close extract', ''])
+    expect(usedBy()[0].querySelector('.agent-schedule-shared')?.textContent).toBe('Shared')
+    expect(usedBy()[0].getAttribute('title')).toBe('ETL – Sales load\nCopy of ETL – Sales load')
+
+    // Selecting a shared schedule shows no banner; changing its name does, naming both jobs, and Save says how many jobs it changes.
+    await act(async () => { fixture.schedules.select(id, '1') })
+    await settle()
+    const banner = () => host.querySelector('[role="note"][aria-label="Shared schedule"]')
+    const save = () => [...host.querySelectorAll<HTMLButtonElement>('.agent-schedules-detail-actions button')].at(-1)!
+    expect(banner()).toBeNull()
+    expect(save().textContent).toBe('Save')
+    const draft = fixture.schedules.draft(id)!
+    await act(async () => { fixture.schedules.update(id, { ...draft.fields, activeStartTime: 33000 }) })
+    expect(banner()?.textContent).toContain('Shared by 2 jobs. Saving changes when all of them run: ETL – Sales load, Copy of ETL – Sales load.')
+    expect(save().textContent).toBe('Save · changes 2 jobs')
+
+    // A schedule one job uses is edited without the warning.
+    await act(async () => { fixture.schedules.select(id, '2') })
+    await settle()
+    await act(async () => { fixture.schedules.update(id, { ...fixture.schedules.draft(id)!.fields, activeStartTime: 33000 }) })
+    expect(banner()).toBeNull()
+    expect(save().textContent).toBe('Save · 1 change')
+
+    // Save as new schedule: the edits move to a new schedule's draft, and the shared one goes back to its settings as read.
+    await act(async () => { fixture.schedules.select(id, '1') })
+    await settle()
+    const saveAsNew = [...banner()!.querySelectorAll('button')].find(button => button.textContent === 'Save as new schedule')!
+    await act(async () => { saveAsNew.click() })
+    const state = fixture.schedules.get(id)!
+    expect(state.selected).toBe('new')
+    expect(state.drafts['1']).toBeUndefined()
+    expect(state.drafts.new.fields).toMatchObject({ name: 'Nightly 02:00 (copy)', activeStartTime: 33000 })
+    expect(state.notice).toContain('Nightly 02:00 is unchanged')
+    expect(banner()).toBeNull()
   })
 
   it('preserves forced-colors Highlight/HighlightText and forced-colors: none selection vs disabled tokens on .agent-schedules-grid rows', () => {
