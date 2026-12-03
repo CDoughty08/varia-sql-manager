@@ -1913,6 +1913,17 @@ function ssisSample(live, probe, n) {
 }
 /** ssis.execute's stopOperation against the fake catalog, as SsisActionService's preflight and the catalog answer. */
 function ssisExecute(params) {
+  const action = params.action
+  if (action.verb === 'addReference') {
+    ssisReferences.push({ id: Math.max(0, ...ssisReferences.map(item => item.id)) + 1, type: action.type, ...action.type === 'A' ? { folder: action.environmentFolder } : {}, environment: action.environment, validationStatus: 'N' })
+    return { steps: [{ status: 'done', title: 'Add the environment reference' }], elapsedMs: 1 }
+  }
+  if (action.verb === 'removeReference') {
+    const at = ssisReferences.findIndex(item => item.id === action.referenceId)
+    if (at < 0) return { steps: [], elapsedMs: 1, error: { code: 'NOT_FOUND', message: 'The reference no longer exists.', retryable: false } }
+    ssisReferences.splice(at, 1)
+    return { steps: [{ status: 'done', title: 'Remove the environment reference' }], elapsedMs: 1 }
+  }
   const operationId = params.action.operationId, subject = `Operation ${operationId}`
   const error = (code, message) => ({ steps: [], elapsedMs: 1, error: { code, message, retryable: false } })
   const catalog = ssisCatalogOf(params.connectionId)
@@ -2277,8 +2288,23 @@ const agentHistory = [
 ]
 const historyOutcomeIds = { 0: 'failed', 1: 'succeeded', 2: 'retry', 3: 'canceled' }
 const historyTones = { 0: 'error', 2: 'warning', 3: 'muted' }
+// With the control file agent-history-retention, SQL Server Agent's history limits have deleted Backup's run, so Backup's and Purge's last
+// runs (as sp_help_job reports them) are in no history row: the runs table lists them as AgentHistoryReader's removed last runs, inside
+// the window counted back from this fixture's clock.
+const retentionClock = '2026-11-15 10:00:00'
+const retentionOn = () => !!controlDirectory && existsSync(join(controlDirectory, 'agent-history-retention'))
+const historyRuns = () => retentionOn() ? agentHistory.filter(run => run.job !== agentJobs[1].id) : agentHistory
+const removedMessage = "History deleted: SQL Server Agent's history limits or a history purge removed this run from msdb. Its start and outcome are what Agent keeps as the job's last run."
+function removedRuns(args, named, text) {
+  if (!retentionOn() || args.usual || args.step !== undefined) return []
+  const since = args.days === undefined ? undefined : new Date(Date.parse(retentionClock.replace(' ', 'T') + 'Z') - args.days * 86_400_000).toISOString().slice(0, 19).replace('T', ' ')
+  return agentJobs.filter(job => job.lastRun && named({ job: job.id }) && (since === undefined || job.lastRun >= since)
+    && !historyRuns().some(run => run.job === job.id && !run.inProgress && run.date === job.lastRun)
+    && (!args.outcome || historyOutcomeIds[job.outcome] === args.outcome) && (!text || job.name.toLowerCase().includes(text) || 'history deleted'.includes(text)))
+}
 function agentHistorySample(live, probe) {
   flowRunsSetup()
+  const agentHistory = historyRuns()
   const args = live.args ?? {}
   const checked = args.jobs?.map(id => id.toLowerCase())
   const named = run => checked === undefined || checked.includes(run.job)
@@ -2286,13 +2312,18 @@ function agentHistorySample(live, probe) {
   // An in-progress run is listed once a step row is written, keyed by its first step row as AgentHistoryRun.Key keys it.
   const runKey = run => run.inProgress ? Math.min(...run.steps.map(step => step.instance)) : run.instance
   const kept = agentHistory.filter(run => named(run) && (!run.inProgress || run.steps.length) && (!args.outcome || historyOutcomeIds[run.outcome] === args.outcome)
-    && (!text || [run.message, ...run.steps.map(step => step.message)].some(message => message.toLowerCase().includes(text)))
+    && (!text || [agentJobs.find(job => job.id === run.job)?.name ?? '', run.message, ...run.steps.flatMap(step => [step.name, step.message])].some(value => value.toLowerCase().includes(text)))
     && (args.step === undefined || args.step === 0 || run.steps.some(step => step.id === args.step)))
     // Newest first, as AgentHistoryReader orders them.
     .sort((a, b) => b.date.localeCompare(a.date) || b.instance - a.instance)
   const jobName = id => agentJobs.find(job => job.id === id)?.name ?? id
   const key = run => `${run.job}:${runKey(run)}`
-  const runs = storeResult({ columns: historyColumns(0), rows: kept.map(run => [run.date, jobName(run.job), run.inProgress ? 'In progress' : agentOutcomes[run.outcome], run.inProgress ? null : run.duration ?? '00:00:02', String(run.steps.length), run.message, key(run), run.job.toUpperCase(), run.inProgress ? 'running' : historyTones[run.outcome] ?? null]) }, 0)
+  const removed = removedRuns(args, named, text)
+  const runRows = [
+    ...kept.map(run => ({ date: run.date, row: [run.date, jobName(run.job), run.inProgress ? 'In progress' : agentOutcomes[run.outcome], run.inProgress ? null : run.duration ?? '00:00:02', String(run.steps.length), run.message, key(run), run.job.toUpperCase(), run.inProgress ? 'running' : historyTones[run.outcome] ?? null] })),
+    ...removed.map(job => ({ date: job.lastRun, row: [job.lastRun, job.name, `${agentOutcomes[job.outcome] ?? 'Unknown'} · history deleted`, '', '', removedMessage, `${job.id}:0`, job.id.toUpperCase(), null] }))
+  ].sort((a, b) => b.date.localeCompare(a.date))
+  const runs = storeResult({ columns: historyColumns(0), rows: runRows.map(item => item.row) }, 0)
   const selected = args.run && agentHistory.find(run => run.job === args.run.job.toLowerCase() && (!run.inProgress || run.steps.length) && runKey(run) === args.run.instance && named(run))
   const stepRow = (step, run) => [String(step.id), step.name, step.outcome === 2 ? 'Retry' : agentOutcomes[step.outcome], step.started ?? run.date, step.seconds !== undefined ? flowDuration(step.seconds) : '00:00:01', '0', '0', String(step.retries ?? 0), step.message, String(step.instance), run.job.toUpperCase(), historyTones[step.outcome] ?? null]
   const outcomeRow = run => run.inProgress ? [] : [stepRow({ id: 0, name: '(Job outcome)', outcome: run.outcome, message: run.message, instance: run.instance, ...run.seconds !== undefined ? { seconds: run.seconds } : {} }, run)]
@@ -2316,9 +2347,9 @@ function agentHistorySample(live, probe) {
     return gone
   })
   const n = probe.samples, track = probe.tracks.get(0)
-  const tracked = track && { seq: track.seq, rows: track.keys.map(wanted => kept.findIndex(run => key(run) === wanted.toLowerCase())) }
+  const tracked = track && { seq: track.seq, rows: track.keys.map(wanted => runRows.findIndex(item => item.row[6] === wanted.toLowerCase())) }
   return {
-    status: [{ id: 'historyMaxRows', value: 1000 }, { id: 'historyMaxRowsPerJob', value: 100 }],
+    status: [{ id: 'historyMaxRows', value: 1000 }, { id: 'historyMaxRowsPerJob', value: 100 }, ...removed.length ? [{ id: 'historyRemovedRuns', value: removed.length }] : []],
     tables: [runs, steps, jobs, usual].map((result, table) => ({ table, descriptor: describe(result), revision: n, ...(retiredOf[table].length ? { retired: retiredOf[table] } : {}), ...(table === 0 && tracked ? { tracked } : {}) }))
   }
 }
@@ -2487,6 +2518,8 @@ function agentJobVerb(params) {
 // holds a read until the file goes or a CANCEL frame ends it (logged to cancels.jsonl).
 const ssisTime = '2026-10-21T14:05:06.1234567+02:00'
 const ssisParameter = (name, fields = {}) => ({ name, dataType: 'String', required: false, sensitive: false, valueType: 'V', valueSet: false, ...fields })
+/** The project's environment references, which Add Reference and Remove Reference (ssis.execute) change for the process's life. */
+const ssisReferences = [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }]
 const ssisModels = {
   folder: target => ({ view: 'folder', id: 1, name: target.name, description: 'Nightly finance loads', createdBy: 'CONTOSO\\etl', created: ssisTime, projects: 1, environments: 1 }),
   project: target => ({
@@ -2494,7 +2527,9 @@ const ssisModels = {
     versionLsn: 42, validationStatus: 'N', packages: [{ name: 'Daily.dtsx', entryPoint: true, version: '1.0.7' }, { name: 'Child.dtsx', entryPoint: false, version: '1.0.2', description: 'Called by Daily' }],
     parameters: [ssisParameter('Server', { required: true, designDefault: 'localhost', value: 'sql01', valueSet: true }), ssisParameter('Password', { sensitive: true, valueSet: true }),
       ssisParameter('Port', { dataType: 'Int32', valueType: 'R', valueSet: true, variable: 'Port' })],
-    references: [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }], truncated: false
+    references: ssisReferences.map(reference => ({ ...reference })),
+    environments: [{ folder: target.ssisFolder, name: 'Test', variables: 2 }, { folder: 'Shared', name: 'Prod', variables: 1 }],
+    bindings: [{ parameter: 'Port', variable: 'Port' }], bindingVariables: [{ folder: target.ssisFolder, environment: 'Test', variable: 'Port' }], truncated: false
   }),
   package: target => ({
     view: 'package', id: 11, folder: target.ssisFolder, project: target.ssisProject, name: target.name, formatVersion: 8, version: '1.0.7', versionComments: 'Adds the ledger step',
@@ -2549,7 +2584,7 @@ async function ssisExecution(id, { executionId, types, source }) {
   const keep = message => (!types || types.includes(message.type)) && (!source || message.source === source)
   const counts = [...new Set(ssisExecutionMessages.map(message => message.type))].sort((a, b) => a - b).map(type => ({ type, count: ssisExecutionMessages.filter(message => message.type === type).length }))
   const run = ssisPackageRuns.find(item => item.id === executionId)
-  const runs = [run ?? { id: executionId, status: 4, started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z' }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 16)
+  const runs = [run ?? { id: executionId, status: 4, started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z' }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 30)
   const newer = ssisPackageRuns.filter(item => item.id > executionId).at(-1)?.id
   return respond(id, {
     model: {

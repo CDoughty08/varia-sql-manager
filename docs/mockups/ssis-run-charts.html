@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Varia mock · SSIS run history charts</title>
+<!-- Design mock for giving the SSIS run strip ("last X runs") more prominence. Self-contained: no network, no build step.
+     Not production code. Data is fictional. -->
+<style>
+/* Palette: src/shared/theme/palette.ts (Varia Dark, Varia Light). Metrics: src/shared/theme/metrics.ts (Compact). */
+:root {
+  --font-ui: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, Ubuntu, Cantarell, 'Noto Sans', sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, 'SF Mono', Menlo, 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+  --size-xs: 11px; --size-sm: 12px; --size-md: 13px; --size-lg: 15px;
+  --radius-sm: 4px; --radius-lg: 8px; --radius-pill: 999px; --grid-row: 20px;
+}
+html[data-theme='dark'] {
+  color-scheme: dark;
+  --canvas: #16181d; --chrome: #111317; --raised: #1c1f25; --overlay: #1d2026; --input: #101216;
+  --accentSurface: #232842; --hover: #262a32; --selection: #21273b; --selectionStrong: #29314f;
+  --text: #d9dce3; --textStrong: #f5f6f8; --textSecondary: #bcc1cb; --textMuted: #9298a4; --textAccent: #bcc5ff;
+  --border: #262a31; --borderSubtle: #1f2228; --borderStrong: #2e323a; --controlBorder: #6b7286;
+  --accent: #8f9cff; --error: #f39a9a; --warning: #e4bb6a; --success: #74d19c; --gray: #6b7286;
+  --errorSurface: #3a1d22; --errorSurfaceText: #f6bcc1; --successSurface: #18301f; --warningSurface: #33291a; --warningSurfaceText: #f0d49e;
+  --bar: #6a75c4; --band: #8f9cff1c; --shadow: #00000085;
+}
+html[data-theme='light'] {
+  color-scheme: light;
+  --canvas: #ffffff; --chrome: #f7f8fa; --raised: #f1f3f6; --overlay: #ffffff; --input: #ffffff;
+  --accentSurface: #dde1f9; --hover: #dfe2e7; --selection: #e7ebfc; --selectionStrong: #d9e0fb;
+  --text: #1c1f26; --textStrong: #0a0c10; --textSecondary: #3a404b; --textMuted: #5c6370; --textAccent: #3240b0;
+  --border: #e3e6eb; --borderSubtle: #eceef2; --borderStrong: #d4d8df; --controlBorder: #878e9b;
+  --accent: #4453d0; --error: #b42229; --warning: #875800; --success: #146f3b; --gray: #878e9b;
+  --errorSurface: #fdecec; --errorSurfaceText: #8f1d24; --successSurface: #e6f4ea; --warningSurface: #fff5dc; --warningSurfaceText: #6b4400;
+  --bar: #8f9ae6; --band: #4453d014; --shadow: #10182830;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; background: var(--chrome); color: var(--text); font: var(--size-md)/20px var(--font-ui); font-synthesis: none; }
+[hidden] { display: none !important; }
+button { font: inherit; color: inherit; background: none; border: 1px solid transparent; border-radius: var(--radius-sm); padding: 0; cursor: default; }
+button:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+/* ---- Mock controls: not part of the app ---- */
+.mock-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 12px; border-bottom: 1px dashed var(--controlBorder); background: var(--raised); font-size: var(--size-sm); }
+.mock-bar h1 { margin: 0; font-size: var(--size-md); font-weight: 600; color: var(--textStrong); }
+.mock-bar .tag { padding: 0 6px; border: 1px dashed var(--controlBorder); border-radius: var(--radius-pill); color: var(--textMuted); font-size: var(--size-xs); }
+.mock-bar .grow { flex: 1; }
+.mock-bar label { display: inline-flex; align-items: center; gap: 4px; color: var(--textMuted); }
+.seg { display: inline-flex; gap: 1px; padding: 1px; border: 1px solid var(--border); border-radius: var(--radius-sm); flex: none; }
+.seg button { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 9px; color: var(--textMuted); font-size: var(--size-sm); white-space: nowrap; }
+.seg button:hover { background: var(--hover); }
+.seg button[aria-pressed='true'] { background: var(--selection); color: var(--textStrong); font-weight: 600; }
+.mock-note { margin: 0; padding: 8px 12px; color: var(--textMuted); font-size: var(--size-sm); line-height: 18px; border-bottom: 1px dashed var(--border); background: var(--raised); }
+.mock-note b { color: var(--textSecondary); font-weight: 600; }
+.mock-note ul { margin: 4px 0 0; padding-left: 18px; }
+.rec { margin-left: 6px; padding: 0 6px; border-radius: var(--radius-pill); background: var(--accentSurface); color: var(--textAccent); font-size: var(--size-xs); font-weight: 600; }
+
+/* ---- Document frame (DocumentFrame) ---- */
+.doc { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--canvas); }
+.navbar { display: flex; align-items: center; gap: 6px; padding: 8px 16px 0; color: var(--textMuted); font-size: var(--size-sm); }
+.navbar .cur { color: var(--textStrong); font-weight: 600; }
+.dhead { display: flex; align-items: baseline; gap: 10px; padding: 6px 16px 2px; }
+.title { font-size: var(--size-lg); font-weight: 600; color: var(--textStrong); }
+.sub { color: var(--textMuted); font-size: var(--size-sm); }
+.grow { flex: 1; }
+.btn { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; color: var(--textSecondary); font-size: var(--size-sm); white-space: nowrap; border-color: var(--controlBorder); }
+.btn:hover { background: var(--hover); color: var(--textStrong); }
+.facts { display: flex; gap: 16px; padding: 0 16px 8px; color: var(--textMuted); font-size: var(--size-sm); white-space: nowrap; overflow: hidden; }
+.facts b { color: var(--text); font-weight: 400; }
+.body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 16px 12px; gap: 10px; }
+
+/* ---- The run history panel ---- */
+.panel { flex: none; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--raised); padding: 8px 12px 6px; }
+.panel-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.panel-title { font-size: var(--size-md); font-weight: 600; color: var(--textStrong); }
+.panel-sub { color: var(--textMuted); font-size: var(--size-sm); }
+.legend { display: inline-flex; gap: 10px; color: var(--textMuted); font-size: var(--size-xs); }
+.legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+.legend .dash { width: 12px; height: 0; border-top: 1px dashed var(--textMuted); border-radius: 0; vertical-align: 2px; }
+.legend .bandk { background: var(--band); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
+.tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin: 8px 0 6px; }
+.tile { padding: 4px 10px; border-left: 2px solid var(--border); }
+.tile .k { color: var(--textMuted); font-size: var(--size-xs); }
+.tile .v { color: var(--textStrong); font-size: var(--size-lg); font-weight: 600; line-height: 22px; font-variant-numeric: tabular-nums; }
+.tile .v small { color: var(--textMuted); font-size: var(--size-xs); font-weight: 400; margin-left: 4px; }
+.tile .v.err { color: var(--error); }
+.tile .v.warn { color: var(--warning); }
+.tile .v.good { color: var(--success); }
+
+.chart { position: relative; display: grid; grid-template-columns: 52px minmax(0, 1fr); grid-template-rows: auto 18px; }
+.yaxis { position: relative; color: var(--textMuted); font-size: var(--size-xs); font-variant-numeric: tabular-nums; }
+.yaxis span { position: absolute; right: 6px; transform: translateY(50%); }
+.plot { position: relative; display: flex; align-items: flex-end; gap: 2px; border-bottom: 1px solid var(--borderStrong); }
+.grid-line { position: absolute; left: 0; right: 0; border-top: 1px solid var(--borderSubtle); pointer-events: none; }
+.band { position: absolute; left: 0; right: 0; background: var(--band); pointer-events: none; }
+.median { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--textMuted); pointer-events: none; }
+.median-label { position: absolute; right: 0; transform: translateY(-100%); padding: 0 4px; color: var(--textMuted); font-size: var(--size-xs); background: var(--raised); }
+.bar { position: relative; z-index: 1; flex: 1 1 0; min-width: 3px; max-width: 22px; padding: 0; border: 0; border-radius: 2px 2px 0 0; background: var(--bar); }
+.bar.ok-green { background: color-mix(in srgb, var(--success) 70%, transparent); }
+.bar.failed { background: var(--error); }
+.bar.canceled { background: var(--gray); }
+.bar.running { background: repeating-linear-gradient(45deg, var(--warning) 0 3px, color-mix(in srgb, var(--warning) 45%, transparent) 3px 6px); }
+.bar:hover, .bar.hot { filter: brightness(1.3); }
+.bar.cur { outline: 1.5px solid var(--textStrong); outline-offset: 1px; }
+.bar.sel { outline: 1.5px solid var(--accent); outline-offset: 1px; }
+.mark { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(100% + 2px); width: 4px; height: 4px; border-radius: 50%; background: var(--warning); }
+.xaxis { grid-column: 2; position: relative; color: var(--textMuted); font-size: var(--size-xs); }
+.xaxis span { position: absolute; top: 2px; transform: translateX(-50%); white-space: nowrap; }
+.hint { color: var(--textMuted); font-size: var(--size-xs); margin-top: 2px; }
+
+.tip { position: absolute; z-index: 5; min-width: 220px; padding: 8px 10px; border: 1px solid var(--borderStrong); border-radius: var(--radius-lg); background: var(--overlay); box-shadow: 0 8px 24px var(--shadow); font-size: var(--size-sm); line-height: 18px; pointer-events: none; }
+.tip .h { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; color: var(--textStrong); font-weight: 600; }
+.tip dl { display: grid; grid-template-columns: max-content 1fr; gap: 0 12px; margin: 0; }
+.tip dt { color: var(--textMuted); }
+.tip dd { margin: 0; font-variant-numeric: tabular-nums; }
+.tip .foot { margin-top: 4px; color: var(--textMuted); font-size: var(--size-xs); }
+.pill { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: var(--radius-pill); font-size: var(--size-xs); font-weight: 600; }
+.pill.failed { background: var(--errorSurface); color: var(--errorSurfaceText); }
+.pill.ok { background: var(--successSurface); color: var(--success); }
+.pill.running { background: var(--warningSurface); color: var(--warningSurfaceText); }
+.pill.canceled { background: var(--hover); color: var(--textSecondary); }
+.up { color: var(--warning); } .down { color: var(--success); } .bad { color: var(--error); }
+
+/* ---- Grid (LocalGrid stand-in) ---- */
+.grid { flex: 1; min-height: 120px; overflow: auto; border: 1px solid var(--border); font: var(--size-sm)/var(--grid-row) var(--font-mono); }
+.grid table { border-collapse: separate; border-spacing: 0; min-width: 100%; }
+.grid th { position: sticky; top: 0; background: var(--raised); color: var(--textSecondary); font: 600 var(--size-sm)/22px var(--font-ui); text-align: left; padding: 0 8px; border-bottom: 1px solid var(--border); }
+.grid td { padding: 0 8px; white-space: nowrap; border-bottom: 1px solid var(--borderSubtle); }
+.grid tr.hot td { background: var(--selectionStrong); }
+.grid tr.f td:nth-child(2) { color: var(--error); }
+
+/* ---- Run page ---- */
+.callout { border: 1px solid var(--border); border-left: 3px solid var(--error); border-radius: var(--radius-sm); padding: 6px 10px; font-size: var(--size-sm); }
+.run-summary { display: grid; gap: 10px; align-items: start; }
+.run-summary.side { grid-template-columns: minmax(340px, 40%) minmax(0, 1fr); }
+.run-summary.stacked { grid-template-columns: minmax(0, 1fr); }
+.sec-bar { display: flex; align-items: center; gap: 8px; margin-bottom: -4px; }
+.sec .panel-head { min-height: 24px; flex-wrap: nowrap; }
+.chev { width: 18px; height: 18px; color: var(--textMuted); font-size: 11px; line-height: 16px; flex: none; }
+.chev:hover { background: var(--hover); color: var(--textStrong); }
+.compare.inline { margin: 0 0 0 8px; overflow: hidden; white-space: nowrap; flex-wrap: nowrap; min-width: 0; }
+.track-row { display: grid; gap: 2px 10px; align-items: center; font-size: var(--size-sm); margin-top: 6px; }
+.track-row.side { grid-template-columns: minmax(120px, 230px) minmax(120px, 1fr) 64px 84px; }
+.track-row.stacked { grid-template-columns: minmax(160px, max-content) minmax(200px, 1fr) 64px 84px; }
+.tname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.track-row.stacked .tname { max-width: 600px; }
+.tname-h { position: relative; }
+.col-grip { position: absolute; right: -6px; top: 2px; bottom: 2px; width: 3px; border-left: 1px solid var(--borderStrong); border-right: 1px solid var(--borderStrong); cursor: col-resize; }
+.track-row.stacked .col-grip { display: none; }
+.track-row .h { color: var(--textMuted); }
+.trk { position: relative; height: 10px; border-radius: 3px; background: var(--border); }
+.trk i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--bar); }
+.trk i.f { background: var(--error); }
+.trk b { position: absolute; top: -2px; bottom: -2px; border-left: 1px dashed var(--text); }
+.r { text-align: right; font-variant-numeric: tabular-nums; }
+.compare { display: flex; gap: 14px; font-size: var(--size-sm); color: var(--textMuted); margin: 4px 0 6px; flex-wrap: wrap; }
+.compare b { color: var(--textStrong); font-weight: 600; }
+
+/* ---- Minimal and later scenes ---- */
+.strip-min { display: flex; align-items: flex-end; gap: 3px; height: 64px; border-bottom: 1px solid var(--borderStrong); max-width: 640px; }
+.ops-spark { display: inline-flex; align-items: flex-end; gap: 1px; height: 14px; vertical-align: -2px; }
+.ops-spark i { width: 3px; background: var(--bar); }
+.ops-spark i.f { background: var(--error); }
+.multiples { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.mini { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--raised); padding: 8px 10px; }
+.mini .t { display: flex; justify-content: space-between; font-weight: 600; color: var(--textStrong); font-size: var(--size-sm); }
+.mini .t span { color: var(--textMuted); font-weight: 400; }
+.mini .plot { height: 44px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<header class="mock-bar">
+  <h1>SSIS run history charts</h1><span class="tag">mock · fictional data</span>
+  <div class="seg" role="group" aria-label="Scene">
+    <button data-scene="pkg">1 · Package page <span class="rec">Recommended</span></button>
+    <button data-scene="run">2 · Run page <span class="rec">Recommended</span></button>
+    <button data-scene="min">3 · Alternative: bigger strip only</button>
+    <button data-scene="later">4 · Later: Operations + project</button>
+  </div>
+  <span class="grow"></span>
+  <label>Succeeded runs
+    <span class="seg" role="group" aria-label="Succeeded colour"><button data-ok="iris">Iris</button><button data-ok="green">Green</button></span></label>
+  <label id="widthctl">Width <span class="seg" role="group" aria-label="Document width"><button data-width="1400">Wide</button><button data-width="1000">Narrow</button></span></label>
+  <div class="seg" role="group" aria-label="Theme"><button data-theme="dark">Dark</button><button data-theme="light">Light</button></div>
+</header>
+<p class="mock-note" id="note"></p>
+<main class="doc" id="doc" style="width:100%;margin:0 auto"></main>
+
+<script>
+// ---- Fictional data: Daily.dtsx, 140 runs, newest first ------------------------------------------------------------------
+let seed = 7
+const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+const runs = []
+const base = Date.UTC(2026, 10, 30, 2, 0)
+for (let i = 0; i < 140; i++) {
+  const drift = i < 20 ? 1.18 : 1 // the last 20 runs got slower
+  let secs = Math.round((340 + rand() * 90) * drift + (rand() > .93 ? 260 : 0))
+  let status = 7
+  const r = rand()
+  if (i === 0) status = 2
+  else if (r > .94) { status = 4; secs = Math.round(secs * (.2 + rand() * .5)) }
+  else if (r > .925) { status = 3; secs = Math.round(secs * .4) }
+  const warnings = rand() > .8 ? Math.ceil(rand() * 6) : 0
+  runs.push({ id: 48220 - i * 3, status, secs: i === 0 ? 290 : secs, started: base - i * 86400000 + Math.round(rand() * 120000), errors: status === 4 ? 1 + Math.floor(rand() * 3) : 0, warnings, caller: rand() > .9 ? 'CONTOSO\\dana' : 'CONTOSO\\svc-agent' })
+}
+runs[3].status = 4; runs[3].secs = 128; runs[3].errors = 2
+const statusName = { 2: 'Running', 3: 'Canceled', 4: 'Failed', 7: 'Succeeded' }
+const pillClass = { 2: 'running', 3: 'canceled', 4: 'failed', 7: 'ok' }
+const dur = s => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s` : `${s} s`
+const short = s => s >= 60 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${s}s`
+const day = ms => new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+const stamp = ms => new Date(ms).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' })
+const quant = (xs, q) => { const s = xs.slice().sort((a, b) => a - b); if (!s.length) return undefined; const p = (s.length - 1) * q, lo = Math.floor(p); return Math.round(s[lo] + (s[Math.min(lo + 1, s.length - 1)] - s[lo]) * (p - lo)) }
+
+const state = { scene: 'pkg', count: 50, ok: 'iris', hot: undefined, theme: 'dark', runLayout: 'auto', collapsed: { history: false, tasks: false }, width: 1400 }
+
+function stats(list) {
+  const done = list.filter(r => r.status !== 2)
+  const ok = list.filter(r => r.status === 7).map(r => r.secs)
+  const failed = list.filter(r => r.status === 4).length
+  const recent = list.filter(r => r.status === 7).slice(0, 10).map(r => r.secs), prior = list.filter(r => r.status === 7).slice(10, 20).map(r => r.secs)
+  const trend = recent.length && prior.length ? Math.round((quant(recent, .5) / quant(prior, .5) - 1) * 100) : undefined
+  let streak = 0; for (const r of done) { if (r.status === 7) streak++; else break }
+  return { done: done.length, okCount: ok.length, failed, rate: done.length ? Math.round(ok.length / done.length * 1000) / 10 : undefined, median: quant(ok, .5), p25: quant(ok, .25), p75: quant(ok, .75), p90: quant(ok, .9), trend, streak, lastFail: list.find(r => r.status === 4) }
+}
+
+// ---- The chart: DOM bars (buttons) over a band, like today's strip, so every bar is focusable and opens its run ---------
+function chart(list, { height = 120, current, axes = true, marks = true, id = 'c' } = {}) {
+  const s = stats(list)
+  const oldestFirst = list.slice().reverse()
+  const top = niceTop(Math.max(...list.map(r => r.secs), s.p75 ?? 0))
+  const y = v => v / top * height
+  const ticks = [0, top / 2, top]
+  const band = s.p25 !== undefined ? `<div class="band" style="bottom:${y(s.p25)}px;height:${y(s.p75) - y(s.p25)}px"></div>` : ''
+  const med = s.median !== undefined ? `<div class="median" style="bottom:${y(s.median)}px"><span class="median-label">median ${short(s.median)}</span></div>` : ''
+  const bars = oldestFirst.map((r, i) => {
+    const cls = [r.status === 4 ? 'failed' : r.status === 3 ? 'canceled' : r.status === 2 ? 'running' : state.ok === 'green' ? 'ok-green' : '', r.id === current ? 'cur' : '', r.id === state.hot ? 'sel' : ''].join(' ')
+    const mark = marks && r.warnings ? '<span class="mark"></span>' : ''
+    return `<button class="bar ${cls}" data-run="${r.id}" data-chart="${id}" style="height:${Math.max(3, y(r.secs))}px" aria-label="Execution ${r.id}: ${statusName[r.status]}, ${dur(r.secs)}, started ${stamp(r.started)}">${mark}</button>`
+  }).join('')
+  const n = oldestFirst.length, every = Math.max(1, Math.ceil(n / 7))
+  const xs = axes ? oldestFirst.map((r, i) => i % every === 0 ? `<span style="left:${(i + .5) / n * 100}%">${day(r.started)}</span>` : '').join('') : ''
+  return `<div class="chart" data-chart-root="${id}">
+    ${axes ? `<div class="yaxis" style="height:${height}px">${ticks.map(t => `<span style="bottom:${y(t)}px">${t ? short(Math.round(t)) : '0'}</span>`).join('')}</div>` : '<div></div>'}
+    <div class="plot" style="height:${height}px">${ticks.slice(1).map(t => `<div class="grid-line" style="bottom:${y(t)}px"></div>`).join('')}${band}${med}${bars}</div>
+    ${axes ? `<div class="xaxis">${xs}</div>` : ''}
+  </div>`
+}
+const niceTop = v => { const steps = [60, 120, 300, 600, 900, 1200, 1800, 3600, 7200]; return steps.find(s => s >= v * 1.05) ?? Math.ceil(v / 3600) * 3600 }
+
+function tipHtml(r, s) {
+  const delta = r.status === 7 || r.status === 2 ? Math.round((r.secs / s.median - 1) * 100) : undefined
+  return `<div class="h">Execution ${r.id}<span class="pill ${pillClass[r.status]}">${statusName[r.status]}</span></div>
+    <dl><dt>Started</dt><dd>${stamp(r.started)}</dd>
+    <dt>Duration</dt><dd>${dur(r.secs)}${r.status === 2 ? ' so far' : ''}${delta !== undefined ? ` <span class="${delta > 10 ? 'up' : delta < -10 ? 'down' : ''}">(${delta > 0 ? '+' : ''}${delta}% vs median)</span>` : ''}</dd>
+    <dt>Errors</dt><dd${r.errors ? ' class="bad"' : ''}>${r.errors}</dd><dt>Warnings</dt><dd${r.warnings ? ' class="up"' : ''}>${r.warnings}</dd>
+    <dt>Caller</dt><dd>${r.caller}</dd></dl><div class="foot">Click or Enter opens this run · ←/→ move · Home/End</div>`
+}
+
+function tiles(s, list, truncated) {
+  const t = (k, v, cls = '', title = '') => `<div class="tile" title="${title}"><div class="k">${k}</div><div class="v ${cls}">${v}</div></div>`
+  return `<div class="tiles">
+    ${t('Success rate', `${s.rate}%<small>${s.okCount} of ${s.done}</small>`, s.rate < 90 ? 'warn' : '', 'Succeeded runs among the finished runs shown')}
+    ${t('Failed', `${s.failed}<small>${s.lastFail ? 'last ' + day(s.lastFail.started) : ''}</small>`, s.failed ? 'err' : '')}
+    ${t('Median', short(s.median), '', 'The median of the succeeded runs shown: the usual duration')}
+    ${t('P90', short(s.p90), '', '9 in 10 succeeded runs finished within this')}
+    ${t('Trend', `${s.trend > 0 ? '▲ +' : s.trend < 0 ? '▼ ' : ''}${s.trend}%<small>last 10 vs 10 before</small>`, s.trend > 10 ? 'warn' : s.trend < -10 ? 'good' : '', 'Median of the last 10 succeeded runs against the 10 before them')}
+    ${t('Streak', `${s.streak}<small>succeeded in a row</small>`)}
+  </div>`
+}
+
+function panel(list, { title, sub, current, counts = true, height = 120 }) {
+  const s = stats(list)
+  return `<section class="panel" aria-label="Run history">
+    <div class="panel-head"><span class="panel-title">${title}</span><span class="panel-sub">${sub}</span><span class="grow"></span>
+      <span class="legend"><span><i style="background:${state.ok === 'green' ? 'color-mix(in srgb, var(--success) 70%, transparent)' : 'var(--bar)'}"></i>Succeeded</span><span><i style="background:var(--error)"></i>Failed</span><span><i style="background:var(--gray)"></i>Canceled</span><span><i style="background:var(--warning)"></i>Running</span><span><i class="dash"></i>Median</span><span><i class="bandk"></i>Middle half</span>${'<span><i style="background:var(--warning);border-radius:50%;width:5px;height:5px"></i>Warnings</span>'}</span>
+      ${counts ? `<span class="seg" role="group" aria-label="Runs shown">${[20, 50, 100, 'All'].map(c => `<button data-count="${c}" aria-pressed="${state.count === c}">${c === 'All' ? 'All 140' : c}</button>`).join('')}</span>` : ''}
+    </div>
+    ${tiles(s, list)}
+    ${chart(list, { height, current, id: 'main' })}
+  </section>`
+}
+
+function gridHtml(list) {
+  return `<div class="grid" role="grid" aria-label="Runs"><table><thead><tr><th>ID</th><th>Status</th><th>Started</th><th>Duration</th><th>Errors</th><th>Warnings</th><th>Caller</th></tr></thead><tbody>
+    ${list.map(r => `<tr data-row="${r.id}" class="${r.status === 4 ? 'f' : ''} ${r.id === state.hot ? 'hot' : ''}"><td>${r.id}</td><td>${statusName[r.status]}</td><td>${stamp(r.started)}</td><td>${dur(r.secs)}</td><td>${r.errors}</td><td>${r.warnings}</td><td>${r.caller}</td></tr>`).join('')}
+  </tbody></table></div>`
+}
+
+const navbar = (cur) => `<div class="navbar"><span>‹ ›</span><span>server-a › SSISDB › Finance › Ledger ›</span><span class="cur">${cur}</span><span class="grow"></span><span>3 of 3</span></div>`
+
+const scenes = {
+  pkg: {
+    note: `<b>Package page: a Run history panel above the runs grid.</b> Bars are each run's duration, oldest left, coloured by outcome (failed red, canceled gray, running hatched amber); the dashed line is the median of the succeeded runs and the shaded band their middle half (25th–75th percentile), so a slow run stands out without reading numbers. A dot above a bar marks warnings.
+      <ul><li><b>Hover</b> (or focus with Tab, then ←/→) shows a card: ID, status, start, duration against the median, errors, warnings, caller, and highlights the run's grid row. <b>Click or Enter</b> opens that run in place (Back returns).</li>
+      <li><b>Runs shown</b> 20 / 50 / 100 / All (the package read already holds up to 1,000, so no new query); remembered as a setting. The tiles follow it: success rate, failures, median, P90, trend (last 10 succeeded against the 10 before) and the succeeded streak.</li>
+      <li>Hovering a grid row highlights its bar too. The page still never scrolls; the panel is fixed height and the grid takes the rest.</li></ul>`,
+    render() {
+      const list = state.count === 'All' ? runs : runs.slice(0, state.count)
+      return `${navbar('Daily.dtsx')}<div class="dhead"><span class="title">Daily.dtsx</span><span class="sub">Finance\\Ledger</span><span class="grow"></span><button class="btn">Last execution →</button><button class="btn">Refresh</button></div>
+        <div class="facts"><span>Runs <b>140</b></span><span>Failed <b>${runs.filter(r => r.status === 4).length}</b></span><span>Usual duration <b>${dur(stats(runs).median)}</b></span><span>Last execution <b>${stamp(runs[0].started)} Running</b></span></div>
+        <div class="body">${panel(list, { title: 'Run history', sub: `The last ${list.length} runs of Daily.dtsx` })}${gridHtml(runs)}</div>`
+    }
+  },
+  run: {
+    note: `<b>Run page: this run against the package's recent runs, bigger, with a one-line verdict; both sections collapse, and they sit side by side or stacked.</b> The strip grows from 40 px to 96 px with the same axes, median line, band, colours, hover card and click as the package page; this run is outlined.
+      <ul><li><b>Long task names:</b> each section's header has a chevron (click, or Enter on it) that folds it to one summary line, so the waterfall can take the whole width or the messages grid more height. <b>Layout</b> is Auto, Side by side or Stacked; Auto stacks when the document is narrower than about 1,100 px. Stacked gives the task names the full width; side by side, the Task column is resizable by its edge and a long name ends in … with its full path on hover.</li>
+      <li>Folded sections and the layout are remembered for every run page (one setting each).</li>
+      <li>The run page reads <b>30</b> runs instead of 16 (one constant, <code>ssisLimits.executionRuns</code>; the same query). The runs-shown control stays on the package page; <b>All runs →</b> goes to it.</li></ul>
+      Try the mock's <b>Width</b> control to see Auto stack, and the chevrons.`,
+    render() {
+      const at = 3, cur = runs[at], list = runs.slice(at, at + 30), s = stats(list)
+      // [name, depth, start, end, usual end, failed]: a start of null never ran.
+      const tasks = [
+        ['SQL - Truncate staging tables for the current posting period', 0, 0, .06, .07],
+        ['SEQC - Load ledger', 0, .06, .78, .62, true],
+        ['DFT - Load General Ledger lines from staging (incremental, by period and company)', 1, .06, .52, .55],
+        ['DFT - Load budget and forecast lines with currency conversion to group currency', 1, .52, .78, .62, true],
+        ['SEQC - Reconcile budget to actuals per cost centre and post variances', 0, null, null, .88]
+      ]
+      const layout = state.runLayout === 'auto' ? (state.width < 1100 ? 'stacked' : 'side') : state.runLayout
+      const chev = k => `<button class="chev" data-collapse="${k}" aria-expanded="${!state.collapsed[k]}" title="${state.collapsed[k] ? 'Expand' : 'Collapse'}">${state.collapsed[k] ? '▸' : '▾'}</button>`
+      const verdict = `<span><b class="bad">Failed</b> after ${short(cur.secs)}, ${Math.round((1 - cur.secs / s.median) * 100)}% short of the median ${short(s.median)}</span><span>Success rate <b>${s.rate}%</b></span><span>Failures <b>${s.failed}</b> in 30</span>`
+      const history = `<section class="panel sec" aria-label="This run against the last 30"><div class="panel-head">${chev('history')}<span class="panel-title">This run against the last 30</span>
+          ${state.collapsed.history ? `<span class="compare inline">${verdict}</span>` : ''}<span class="grow"></span><button class="btn" style="border-color:transparent">All runs →</button></div>
+          ${state.collapsed.history ? '' : `<div class="compare">${verdict}</div>${chart(list, { height: 96, current: cur.id, id: 'main' })}`}</section>`
+      const rows = tasks.map(([n, depth, a, b, u, failed]) => {
+        const ran = a !== null
+        const path = depth ? `Daily\\SEQC - Load ledger\\${n}` : `Daily\\${n}`
+        return `<span class="tname" style="padding-left:${depth * 14}px" title="${path}">${n}</span>
+          <span class="trk">${ran ? `<i class="${failed ? 'f' : ''}" style="left:${a * 100}%;width:${(b - a) * 100}%"></i>` : ''}<b style="left:${u * 100}%"></b></span>
+          <span class="r">${ran ? short(Math.round((b - a) * cur.secs)) : 'Not run'}</span><span class="r ${failed ? 'bad' : ''}">${failed ? 'failed' : ran ? '+4 s' : ''}</span>`
+      }).join('')
+      const waterfall = `<section class="panel sec" aria-label="Tasks"><div class="panel-head">${chev('tasks')}<span class="panel-title">Tasks</span>
+          ${state.collapsed.tasks ? '<span class="compare inline"><span><b class="bad">Failed at</b> DFT - Load budget and forecast lines with currency conversion…</span><span>1 did not run</span><span>5 tasks</span></span>' : '<span class="panel-sub">dashed: usual end · a task filters the messages</span>'}<span class="grow"></span></div>
+          ${state.collapsed.tasks ? '' : `<div class="track-row ${layout}"><span class="h tname-h">Task<i class="col-grip" title="Drag to resize the Task column"></i></span><span class="h">Timeline</span><span class="h r">This run</span><span class="h r">Against usual</span>${rows}</div>`}</section>`
+      return `${navbar('Execution ' + cur.id)}<div class="dhead"><span class="title">Execution ${cur.id}</span><span class="pill failed">Failed</span><span class="sub">Finance\\Ledger\\Daily.dtsx</span><span class="grow"></span><button class="btn">← Older run</button><button class="btn">Newer run →</button></div>
+        <div class="facts"><span>Started <b>${stamp(cur.started)}</b></span><span>Duration <b>${dur(cur.secs)} (usual ${dur(s.median)})</b></span><span>Errors <b>2</b></span><span>Warnings <b>0</b></span><span>Caller <b>CONTOSO\\svc-agent</b></span></div>
+        <div class="body"><div class="callout"><b>Failed at DFT - Load budget and forecast lines with currency conversion to group currency</b> after ${dur(cur.secs)} · 2 errors · SEQC - Reconcile budget to actuals… did not run.</div>
+        <div class="sec-bar"><span class="panel-sub">Layout</span>
+          <span class="seg" role="group" aria-label="Layout">${[['auto', 'Auto'], ['side', 'Side by side'], ['stacked', 'Stacked']].map(([k, l]) => `<button data-layout="${k}" aria-pressed="${state.runLayout === k}">${l}</button>`).join('')}</span><span class="grow"></span></div>
+        <div class="run-summary ${layout}">${history}${waterfall}</div>
+        <div class="grid" style="font-family:var(--font-ui);color:var(--textMuted);display:flex;align-items:center;justify-content:center">Messages grid (unchanged; takes the height the sections leave)</div></div>`
+    }
+  },
+  min: {
+    note: `<b>Alternative: keep today's layout, only enlarge the strip.</b> 64 px bars instead of 40, outcome colours, the median line and the hover card; no tiles, no band, no axes, no runs-shown control. Smallest change, but the feedback asked for more prominence and this mostly adds size.`,
+    render() {
+      const list = runs.slice(0, 16)
+      return `${navbar('Daily.dtsx')}<div class="dhead"><span class="title">Daily.dtsx</span><span class="sub">Finance\\Ledger</span></div>
+        <div class="body"><div style="font-size:var(--size-sm);color:var(--textMuted)">The last 16 runs of Daily.dtsx</div>
+        <div style="max-width:640px">${chart(list, { height: 64, axes: false, marks: false, id: 'main' })}</div>
+        <div style="font-size:var(--size-sm);color:var(--textMuted)">Usual ${dur(stats(list).median)}, the median of the succeeded runs. Choose a bar to open that run.</div>${gridHtml(runs)}</div>`
+    }
+  },
+  later: {
+    note: `<b>Later, not in this PR: charts where the catalog lists many packages.</b> A “Recent runs” sparkline column in Operations would need a cell renderer in GridView (not React per cell) and a per-package history read per visible row; a project page of small multiples needs a new <code>ssis.projectRuns</code> backend method. Both are bigger than 0.10.1; shown so you can say whether you want them queued.`,
+    render() {
+      const pk = ['Daily.dtsx', 'Budget.dtsx', 'FxRates.dtsx', 'Close.dtsx', 'Vendors.dtsx', 'Archive.dtsx']
+      return `${navbar('Ledger')}<div class="dhead"><span class="title">Ledger</span><span class="sub">project · Finance</span></div>
+        <div class="body"><div class="multiples">${pk.map((p, k) => { seed = 11 + k; const l = runs.slice(k * 3, k * 3 + 30).map(r => ({ ...r, secs: Math.round(r.secs * (0.3 + rand() * 1.4)) })); const s = stats(l); return `<div class="mini"><div class="t">${p}<span>${s.rate}% · median ${short(s.median)}</span></div>${chart(l, { height: 44, axes: false, marks: false, id: 'm' + k })}</div>` }).join('')}</div>
+        <div class="grid" style="flex:none"><table><thead><tr><th>ID</th><th>Status</th><th>Package</th><th>Recent runs</th><th>Started</th><th>Duration</th></tr></thead><tbody>
+        ${runs.slice(0, 8).map((r, i) => `<tr><td>${r.id}</td><td>${statusName[r.status]}</td><td>${pk[i % 6]}</td><td><span class="ops-spark">${runs.slice(i, i + 12).map(x => `<i class="${x.status === 4 ? 'f' : ''}" style="height:${Math.round(x.secs / 600 * 14)}px"></i>`).join('')}</span></td><td>${stamp(r.started)}</td><td>${dur(r.secs)}</td></tr>`).join('')}</tbody></table></div></div>`
+    }
+  }
+}
+
+function render() {
+  document.documentElement.dataset.theme = state.theme
+  document.querySelectorAll('[data-scene]').forEach(b => b.setAttribute('aria-pressed', b.dataset.scene === state.scene))
+  document.querySelectorAll('[data-ok]').forEach(b => b.setAttribute('aria-pressed', b.dataset.ok === state.ok))
+  document.querySelectorAll('[data-theme]').forEach(b => b.setAttribute('aria-pressed', b.dataset.theme === state.theme))
+  document.getElementById('note').innerHTML = scenes[state.scene].note
+  const doc = document.getElementById('doc')
+  doc.style.maxWidth = state.scene === 'run' ? `${state.width}px` : ''
+  doc.innerHTML = scenes[state.scene].render()
+  document.getElementById('widthctl').hidden = state.scene !== 'run'
+  document.querySelectorAll('[data-width]').forEach(b => b.setAttribute('aria-pressed', Number(b.dataset.width) === state.width))
+}
+document.addEventListener('click', e => {
+  const t = e.target.closest('button, tr[data-row]')
+  if (!t) return
+  if (t.dataset.scene) { state.scene = t.dataset.scene; state.hot = undefined }
+  else if (t.dataset.ok) state.ok = t.dataset.ok
+  else if (t.dataset.theme) state.theme = t.dataset.theme
+  else if (t.dataset.layout) state.runLayout = t.dataset.layout
+  else if (t.dataset.collapse) state.collapsed[t.dataset.collapse] = !state.collapsed[t.dataset.collapse]
+  else if (t.dataset.width) state.width = Number(t.dataset.width)
+  else if (t.dataset.count) state.count = t.dataset.count === 'All' ? 'All' : Number(t.dataset.count)
+  else if (t.dataset.run) { alert(`Opens Execution ${t.dataset.run} in place (Back returns here).`); return }
+  else return
+  render()
+})
+let tip
+function showTip(bar) {
+  hideTip()
+  const r = runs.find(x => x.id === Number(bar.dataset.run))
+  const root = bar.closest('.panel, .body')
+  const list = state.scene === 'run' ? runs.slice(3, 33) : state.count === 'All' ? runs : runs.slice(0, state.count)
+  tip = document.createElement('div'); tip.className = 'tip'; tip.innerHTML = tipHtml(r, stats(list))
+  document.body.append(tip)
+  const b = bar.getBoundingClientRect(), w = tip.offsetWidth
+  tip.style.left = `${Math.min(innerWidth - w - 8, Math.max(8, b.left + b.width / 2 - w / 2))}px`
+  tip.style.top = `${b.top - tip.offsetHeight - 8 + scrollY}px`
+  document.querySelectorAll('tr.hot').forEach(x => x.classList.remove('hot'))
+  const row = document.querySelector(`tr[data-row="${r.id}"]`); row?.classList.add('hot'); row?.scrollIntoView({ block: 'nearest' })
+}
+function hideTip() { tip?.remove(); tip = undefined }
+document.addEventListener('mouseover', e => { const bar = e.target.closest('.bar'); if (bar) showTip(bar); else if (!e.target.closest('tr[data-row]')) hideTip()
+  const row = e.target.closest('tr[data-row]'); document.querySelectorAll('.bar.hot').forEach(x => x.classList.remove('hot')); if (row) document.querySelector(`.bar[data-run="${row.dataset.row}"]`)?.classList.add('hot') })
+document.addEventListener('focusin', e => { const bar = e.target.closest('.bar'); if (bar) showTip(bar) })
+document.addEventListener('keydown', e => {
+  const bar = document.activeElement?.closest?.('.bar'); if (!bar) return
+  const all = [...bar.parentElement.querySelectorAll('.bar')], i = all.indexOf(bar)
+  const next = e.key === 'ArrowLeft' ? all[i - 1] : e.key === 'ArrowRight' ? all[i + 1] : e.key === 'Home' ? all[0] : e.key === 'End' ? all.at(-1) : undefined
+  if (next) { e.preventDefault(); next.focus() }
+})
+render()
+</script>
+</body>
+</html>

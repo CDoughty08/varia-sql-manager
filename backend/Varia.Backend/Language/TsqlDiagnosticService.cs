@@ -37,18 +37,31 @@ internal static class TsqlDiagnosticService
         "PRINT", "THROW", "RAISERROR", "USE", "TRUNCATE", "COMMIT", "ROLLBACK", "TRY", "CATCH"
     };
 
+    internal const int MaxColdDatabases = 16;
+    private const int MaxColdDatabaseChars = 128;
+
     internal static LanguageDiagnosticResult Analyze(
         LanguageRefreshRequest request,
         IndexLookup? lookup,
         string? defaultDatabase,
+        CancellationToken cancellationToken = default) =>
+        Analyze(new LanguageDiagnosticsRequest(request.DocumentId, request.Version, request.Text, request.Context), lookup, defaultDatabase, attachSequence: null, out _, cancellationToken);
+
+    internal static LanguageDiagnosticResult Analyze(
+        LanguageDiagnosticsRequest request,
+        IndexLookup? lookup,
+        string? defaultDatabase,
+        long? attachSequence,
+        out Dictionary<string, IndexLedgerTier> coldTiers,
         CancellationToken cancellationToken = default)
     {
+        coldTiers = new Dictionary<string, IndexLedgerTier>(StringComparer.OrdinalIgnoreCase);
         cancellationToken.ThrowIfCancellationRequested();
         var text = request.Text;
         if (string.IsNullOrWhiteSpace(text))
-            return new(request.Version, [], false);
+            return new(request.Version, [], false, AttachSequence: attachSequence);
         if (text.Length > TsqlLanguageService.MaxTextCharacters)
-            return new(request.Version, [], true);
+            return new(request.Version, [], true, AttachSequence: attachSequence);
 
         var lines = new LineIndex(text);
         var collector = new DiagnosticCollector(lines);
@@ -56,10 +69,11 @@ internal static class TsqlDiagnosticService
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var allTokens = parser.GetTokenStream(new StringReader(text), out _);
         if (allTokens.Count == 0)
-            return new(request.Version, [], false);
+            return new(request.Version, [], false, AttachSequence: attachSequence);
         if (allTokens.Count > MaxScriptTokens)
-            return new(request.Version, [], true);
+            return new(request.Version, [], true, AttachSequence: attachSequence);
 
+        using var leaseScope = lookup?.LeaseScope();
         var batches = SplitBatches(allTokens, text.Length);
         var state = new ScriptState(defaultDatabase, lookup);
 
@@ -109,7 +123,8 @@ internal static class TsqlDiagnosticService
             }
         }
 
-        return collector.Build(request.Version);
+        foreach (var (db, tier) in state.ColdTiers) coldTiers[db] = tier;
+        return collector.Build(request.Version, state.ColdOrder, attachSequence);
     }
 
     internal static bool BoundedDiagnosticSyntax(IList<TSqlParserToken> tokens)
@@ -463,7 +478,23 @@ internal static class TsqlDiagnosticService
             Add(range, message, severity, code);
         }
 
-        public LanguageDiagnosticResult Build(int version) => new(version, items, incomplete);
+        public LanguageDiagnosticResult Build(int version, IReadOnlyList<string> coldOrder, long? attachSequence)
+        {
+            if (coldOrder.Count == 0)
+                return new(version, items, incomplete, AttachSequence: attachSequence);
+            var bounded = new List<string>(Math.Min(coldOrder.Count, MaxColdDatabases));
+            var truncated = false;
+            foreach (var name in coldOrder)
+            {
+                if (name.Length is 0 or > MaxColdDatabaseChars || bounded.Count >= MaxColdDatabases) truncated = true;
+                else bounded.Add(name);
+            }
+            return new(version, items, incomplete,
+                ColdDatabases: bounded,
+                ColdTruncated: truncated ? true : null,
+                ColdCount: coldOrder.Count,
+                AttachSequence: attachSequence);
+        }
     }
 
     private sealed record ScriptLocalTable(
@@ -498,8 +529,17 @@ internal static class TsqlDiagnosticService
         public string? ActiveDatabase { get; set; } = activeDatabase;
         public Dictionary<string, ScriptLocalTable> TempTables { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, HashSet<string>> SchemaCache { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, IndexLedgerTier> ColdTiers { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public List<string> ColdOrder { get; } = [];
         public int TotalCreatedObjects { get; set; }
         public int TotalCreatedSchemas { get; set; }
+
+        public void RecordCold(string database, IndexLedgerTier tier)
+        {
+            if (string.IsNullOrEmpty(database) || tier == IndexLedgerTier.None) return;
+            if (ColdTiers.TryGetValue(database, out var existing)) ColdTiers[database] = existing | tier;
+            else { ColdTiers[database] = tier; ColdOrder.Add(database); }
+        }
 
         public DbScriptObjects ForDatabase(string? dbName)
         {
@@ -602,6 +642,12 @@ internal static class TsqlDiagnosticService
         private bool CanCheckObjects(LookupDatabase db, string? schema)
         {
             if (db.Held is null || db.State is not (LookupState.Ready or LookupState.Partial)) return false;
+            if (db.NamesCold)
+            {
+                state.RecordCold(db.Database, IndexLedgerTier.Names | (db.ChildrenCold ? IndexLedgerTier.Children : IndexLedgerTier.None));
+                collector.MarkIncomplete();
+                return false;
+            }
             if (IsSystemSchema(schema) && db.Gaps.HasFlag(LookupGaps.SystemObjectsLeftOut)) return false;
             return true;
         }
@@ -609,6 +655,22 @@ internal static class TsqlDiagnosticService
         private bool CanCheckColumns(LookupDatabase db, string? schema)
         {
             if (!CanCheckObjects(db, schema)) return false;
+            if (db.ChildrenCold)
+            {
+                state.RecordCold(db.Database, IndexLedgerTier.Children);
+                collector.MarkIncomplete();
+                return false;
+            }
+            if (db.Held is { } read && !read.ChildrenLeftOut)
+            {
+                var leased = lookup!.LeaseDatabase(db.Database, IndexLedgerTier.Names | IndexLedgerTier.Children);
+                if (leased is null || (read.Tiered && (leased.Hot & IndexLedgerTier.Children) == 0) || leased.Table.ChildrenCold)
+                {
+                    state.RecordCold(db.Database, IndexLedgerTier.Children);
+                    collector.MarkIncomplete();
+                    return false;
+                }
+            }
             if (db.Gaps.HasFlag(LookupGaps.ChildrenLeftOut)) return false;
             return true;
         }
@@ -864,14 +926,19 @@ internal static class TsqlDiagnosticService
                 var dbName = NormalizePart(udt.Name?.DatabaseIdentifier) ?? state.ActiveDatabase;
                 if (!string.IsNullOrEmpty(dbName))
                 {
-                    var found = TsqlCompletionService.ResolveCatalogObject(lookup, dbName, NormalizePart(udt.Name?.SchemaIdentifier), typeName, TsqlCompletionService.TableTypeKinds, out _);
+                    var targetSchema = NormalizePart(udt.Name?.SchemaIdentifier);
+                    var targetDb = lookup.Database(dbName);
+                    if (!CanCheckObjects(targetDb, targetSchema)) return;
+                    var found = TsqlCompletionService.ResolveCatalogObject(lookup, dbName, targetSchema, typeName, TsqlCompletionService.TableTypeKinds, out _);
                     if (found is { } tt)
                     {
                         var db = lookup.Database(tt.Database);
                         var comp = TsqlCompletionService.CollationComparer(db);
                         var cols = new HashSet<string>(comp);
-                        foreach (var c in lookup.Columns(tt)) cols.Add(c.Name);
-                        tableVars[varName] = new ScriptLocalTable(varName, cols, HasCompleteColumns: !db.Gaps.HasFlag(LookupGaps.ChildrenLeftOut) && cols.Count > 0);
+                        var canCols = CanCheckColumns(db, tt.Schema);
+                        if (canCols)
+                            foreach (var c in lookup.Columns(tt)) cols.Add(c.Name);
+                        tableVars[varName] = new ScriptLocalTable(varName, cols, HasCompleteColumns: canCols && cols.Count > 0);
                     }
                 }
             }
@@ -1866,8 +1933,8 @@ internal static class TsqlDiagnosticService
                     && answer.Value.Count(m => m.Kind is "table" or "view") > 1;
                 var checkCols = !altered
                     && !ambiguousNonDbo
-                    && CanCheckColumns(db, chosen.Schema)
-                    && chosen.Kind is "table" or "view";
+                    && chosen.Kind is "table" or "view"
+                    && CanCheckColumns(db, chosen.Schema);
                 var cols = new HashSet<string>(dbComp);
                 if (checkCols)
                 {

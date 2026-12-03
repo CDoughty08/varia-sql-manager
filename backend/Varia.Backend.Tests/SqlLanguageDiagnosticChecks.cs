@@ -6,8 +6,8 @@ namespace Varia.Backend.Tests;
 internal static class SqlLanguageDiagnosticChecks
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(15);
-    private static LanguageRefreshRequest Request(string? id = null, int version = 1, string text = "SELECT ( FROM dbo.T", LanguageContext? context = null) =>
-        new(id ?? Guid.NewGuid().ToString(), version, text, context ?? new("sqlserver"));
+    private static LanguageDiagnosticsRequest Request(string? id = null, int version = 1, string text = "SELECT ( FROM dbo.T", LanguageContext? context = null, bool active = false) =>
+        new(id ?? Guid.NewGuid().ToString(), version, text, context ?? new("sqlserver"), active);
 
     public static async Task RunAsync(Action<bool, string> check)
     {
@@ -78,7 +78,7 @@ internal static class SqlLanguageDiagnosticChecks
         var changed = request with { Text = "SELECT N'🙃'; SELECT ( FROM dbo.T" };
         check(await Code(async () => await broker.DiagnosticsAsync(request with { Version = 1 }, default)) == "STALE"
             && await Code(async () => await broker.DiagnosticsAsync(changed, default)) == "STALE"
-            && await Code(async () => await broker.RefreshAsync(changed, default)) == "STALE"
+            && await Code(async () => await broker.RefreshAsync(new LanguageRefreshRequest(changed.DocumentId, changed.Version, changed.Text, changed.Context), default)) == "STALE"
             && await Code(async () => await broker.CompleteAsync(new(changed.DocumentId, changed.Version, changed.Text, changed.Context, new(0, 0)), default)) == "STALE"
             && await Code(async () => await broker.HoverAsync(new(changed.DocumentId, changed.Version, changed.Text, changed.Context, new(0, 0)), default)) == "STALE",
             "broker fingerprints preserve old-version and same-version text rejection across every language operation");
@@ -128,7 +128,7 @@ internal static class SqlLanguageDiagnosticChecks
             var request = Request();
             var active = Code(async () => await broker.DiagnosticsAsync(request, default));
             await provider.AnalysisStarted.Task.WaitAsync(Wait);
-            Task finish = close ? broker.CloseAsync(request.DocumentId, default) : broker.RefreshAsync(request, default);
+            Task finish = close ? broker.CloseAsync(request.DocumentId, default) : broker.RefreshAsync(new LanguageRefreshRequest(request.DocumentId, request.Version, request.Text, request.Context), default);
             await provider.AnalysisCancelled.Task.WaitAsync(Wait);
             provider.ReleaseAnalysis.TrySetResult();
             provider.ReleaseForeground.TrySetResult();
@@ -151,7 +151,7 @@ internal static class SqlLanguageDiagnosticChecks
         public int Closes;
         public string Id => "sqlserver";
         public LanguageProviderStatus Status() => new(Id, true, true, true, Refresh: true, Diagnostics: true);
-        public async Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageRefreshRequest request, CancellationToken token)
+        public async Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageDiagnosticsRequest request, CancellationToken token)
         {
             if (++Analyses == 1)
             {

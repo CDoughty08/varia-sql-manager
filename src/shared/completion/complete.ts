@@ -46,7 +46,7 @@ export async function completeFromIndex(read: CompletionRead, dialect: Completio
       if (!answers) incomplete = true
       const typedLower = typed.toLowerCase()
       answers?.forEach((answer, rank) => {
-        incomplete ||= answer.truncated
+        incomplete ||= answer.truncated || answer.state === 'loading'
         for (const entry of answer.items) {
           const kind = dialect.itemKind(entry)
           const variants = dialect.objectVariants?.(entry) ?? []
@@ -84,6 +84,7 @@ export async function completeFromIndex(read: CompletionRead, dialect: Completio
     case 'member': {
       let resolver = new ScopeResolver(scope, dialect, lookup)
       await resolver.load()
+      let loading = resolver.loading
       let field = await resolver.field(site.qualifier)
       // A table wider than its share of the answer may hold the field past what came back, read directly, through `*` or an UNNEST
       // (or, written without an alias, the column itself): ask again for the names that start with what is written.
@@ -111,10 +112,11 @@ export async function completeFromIndex(read: CompletionRead, dialect: Completio
           }
           resolver = new ScopeResolver(scope, dialect, lookup, object && cutShort.has(object) ? new Map([[object, prefixes]]) : narrowing(cutShort, prefixes))
           await resolver.load()
+          loading ||= resolver.loading
           field = await resolver.field(site.qualifier) ?? field
         }
       }
-      incomplete ||= resolver.failed || resolver.cut || resolver.overBudget || (!field && (resolver.missedCut || resolver.cutShort().size > 0))
+      incomplete ||= loading || resolver.failed || resolver.cut || resolver.overBudget || (!field && (resolver.missedCut || resolver.cutShort().size > 0))
       if (field) {
         incomplete ||= field.columns.truncated
         let arrayDepth = -1
@@ -159,6 +161,7 @@ export async function completeFromIndex(read: CompletionRead, dialect: Completio
     case 'unnestArg': {
       let resolver = new ScopeResolver(scope, dialect, lookup)
       await resolver.load()
+      let loading = resolver.loading
       let given = await resolver.all(scope.sources)
       const cutShort = resolver.cutShort()
       if (typed && cutShort.size) {
@@ -178,9 +181,10 @@ export async function completeFromIndex(read: CompletionRead, dialect: Completio
         }
         resolver = new ScopeResolver(scope, dialect, lookup, plan)
         await resolver.load()
+        loading ||= resolver.loading
         given = await resolver.all(scope.sources)
       }
-      incomplete ||= resolver.failed || resolver.cut || resolver.overBudget
+      incomplete ||= loading || resolver.failed || resolver.cut || resolver.overBudget
       const topByCols = new Map<SourceColumns, ScopeColumn[]>()
       const seenNames = new Set<string>()
       const seenUnnamedCols = new Set<SourceColumns>()

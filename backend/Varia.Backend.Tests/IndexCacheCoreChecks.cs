@@ -390,6 +390,11 @@ internal static class IndexCacheCoreChecks
             search.Store.MarkStale(bqScope, "proj-parts", "ds_marked");
             var markOutcome = await search.LoadPartAsync("conn-bq", bq.Key, IndexLedgerTier.Children);
             check(markOutcome == PartLoadOutcome.Marked, $"T-3a-2: part load on a DDL-marked dataset returns Marked (got {markOutcome})");
+            // Even after Store.Idle() lets OnUnitMarked flip DiskCopy to Gone, LoadPartAsync still returns Marked (not Partial).
+            await search.Store.Idle();
+            var markOutcomeAfterIdle = await search.LoadPartAsync("conn-bq", bq.Key, IndexLedgerTier.Children);
+            check(bq.DiskCopy == IndexDiskCopy.Gone && markOutcomeAfterIdle == PartLoadOutcome.Marked,
+                $"T-3a-2: part load on a DDL-marked dataset after OnUnitMarked sets DiskCopy=Gone still returns Marked (got {markOutcomeAfterIdle}, diskCopy={bq.DiskCopy})");
 
             search.Forget("conn-1");
             search.Forget("conn-2");

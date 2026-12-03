@@ -131,8 +131,9 @@ describe('explorer.index.changed in the renderer', () => {
     const o = {
       api: { onIndexChanged: vi.fn((callback: (value: IndexChangedEvent) => void) => { listener = callback; return () => { listener = undefined } }) },
       connections: { get: (connectionId: string) => connections[connectionId] ? { id: connectionId, ...connections[connectionId] } : undefined },
-      completion: { forgetHydrated: vi.fn(), indexInvalidated: vi.fn() },
-      sqlLanguage: { indexInvalidated: vi.fn() },
+      completion: { forgetHydrated: vi.fn(), indexInvalidated: vi.fn(), indexAttached: vi.fn() },
+      sqlLanguage: { indexInvalidated: vi.fn(), indexAttached: vi.fn() },
+      sqlDiagnostics: { indexAttached: vi.fn() },
       search: { rebuildInvalidated: vi.fn(() => true) }
     }
     const subscription = listenIndexChanged(o as unknown as IndexChangedListeners)
@@ -155,10 +156,15 @@ describe('explorer.index.changed in the renderer', () => {
     expect(f.search.rebuildInvalidated).toHaveBeenCalledWith(id)
     expect(f.search.rebuildInvalidated).toHaveBeenCalledTimes(1)
   })
-  it('accepts attached without acting on it, ignores events of a connection gone, lost or reconnected, and stops on dispose', () => {
+  it('clears both lookup caches and notifies SQL diagnostics on attached, ignores stale/lost/gone events, and stops on dispose', () => {
     const lost = '22222222-2222-4222-8222-222222222222', gone = '33333333-3333-4333-8333-333333333333'
     const f = harness({ [id]: { generation: 2 }, [lost]: { generation: 1, lost: true } })
     f.emit({ connectionId: id, generation: 2, sequence: 4, reason: 'attached', databases: ['Sales'] })
+    expect(f.completion.indexAttached).toHaveBeenCalledWith(id, 2)
+    expect(f.sqlLanguage.indexAttached).toHaveBeenCalledWith(id)
+    expect(f.sqlDiagnostics.indexAttached).toHaveBeenCalledWith(id, 2, 4, ['Sales'], false)
+    expect(f.completion.forgetHydrated).not.toHaveBeenCalled()
+    expect(f.search.rebuildInvalidated).not.toHaveBeenCalled()
     f.emit({ connectionId: id, generation: 1, sequence: 0, reason: 'invalidated' })
     f.emit({ connectionId: lost, generation: 1, sequence: 0, reason: 'invalidated' })
     f.emit({ connectionId: gone, generation: 2, sequence: 0, reason: 'evicted', targets: [], truncated: true })

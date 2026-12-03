@@ -36,7 +36,7 @@ internal static partial class SsisManifest
         + "VARIA_TEST_SSIS=1 and VARIA_UPDATE_SSIS_MANIFEST=1; tests/fixtures/ssisdb/schema.sql is generated from it (npx vitest run tests/ssisdb-fixtures.test.ts -u). Do not edit by hand.";
 
     /// <summary>The catalog errors the fake raises and D-ssis maps to values, with their texts from sys.messages.</summary>
-    public static readonly int[] ErrorNumbers = [27100, 27101, 27103, 27104, 27109, 27121, 27123, 27124, 27125, 27126, 27138, 27143, 27146, 27147, 27176, 27178, 27188, 27195, 27224];
+    public static readonly int[] ErrorNumbers = [27100, 27101, 27103, 27104, 27109, 27114, 27121, 27123, 27124, 27125, 27126, 27138, 27143, 27146, 27147, 27176, 27178, 27182, 27188, 27195, 27204, 27224];
 
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web) { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 

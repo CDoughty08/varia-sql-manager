@@ -17,8 +17,9 @@ export type MethodKind = 'unary' | 'stream'
  *  metadata slot while the user signs in in the web browser, for up to 3 minutes; those sign-ins run one at a time. A live
  *  subscription (lane live) takes no slot: its own task samples on its own schedule, one tick at a time. Its statements,
  *  and those of a unary method on lane live, run under the live gates (2 per connection, 8 in all, each waited for at most
- *  the statement's budget, then BUSY). */
-export type MethodLane = 'control' | 'metadata' | 'query' | 'results' | 'explorer' | 'actions' | 'live' | 'ssis'
+ *  the statement's budget, then BUSY). lookup runs editor lookups, completion and hover without holding metadata slots,
+ *  under the search service's own waiter caps (at most 1 distinct cold load waited on per connection, 8 waiters in all). */
+export type MethodLane = 'control' | 'metadata' | 'query' | 'results' | 'explorer' | 'actions' | 'live' | 'ssis' | 'lookup'
 
 export interface MethodPolicy<M extends BackendMethod = BackendMethod> {
   readonly kind: MethodKind
@@ -59,8 +60,8 @@ export const restoreDescribeDeadlineMs = 130_000
 
 export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } = {
   'language.status': control,
-  'language.complete': { kind: 'unary', lane: 'metadata', deadlineMs: 30_000 },
-  'language.hover': { kind: 'unary', lane: 'metadata', deadlineMs: 30_000 },
+  'language.complete': { kind: 'unary', lane: 'lookup', deadlineMs: 30_000 },
+  'language.hover': { kind: 'unary', lane: 'lookup', deadlineMs: 30_000 },
   'language.diagnostics': { kind: 'unary', lane: 'metadata', deadlineMs: 30_000 },
   // Refresh cancels obsolete language work before rebuilding metadata, so it must reach an occupied metadata lane.
   'language.refresh': { kind: 'unary', lane: 'control', deadlineMs: 30_000 },
@@ -213,8 +214,9 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'agent.counterValues': { kind: 'unary', lane: 'metadata', deadlineMs: 45_000 },
   'agent.errorLogs': { kind: 'unary', lane: 'metadata', deadlineMs: 45_000 },
   'language.parse': { kind: 'unary', lane: 'metadata', deadlineMs: 15_000 },
-  // In-memory reads of the Search Objects index (both BigQuery and SQL Server): completion, hover and lazy preview drawers never wait long.
-  'language.lookup': { kind: 'unary', lane: 'metadata', deadlineMs: 10_000, ...both },
+  // Reads of the Search Objects index (both BigQuery and SQL Server): completion, hover and lazy preview drawers run on the
+  // slotless lookup lane so cold-part waits (at most 8 s) never occupy metadata slots.
+  'language.lookup': { kind: 'unary', lane: 'lookup', deadlineMs: 10_000, ...both },
   // Free on-demand REST tables.get / routines.get hydration into the in-memory index, rate-limited per principal.
   'language.hydrate': { kind: 'unary', lane: 'metadata', deadlineMs: 15_000, providers: ['bigquery'] },
   // Help › Clear Entra ID Token Cache: empties memory only, at once.

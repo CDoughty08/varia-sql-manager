@@ -448,4 +448,136 @@ describe('versioned SQL diagnostics markers', () => {
     expect(f.markers(tab.id)).toEqual([])
     expect(f.service.status(tab.id)?.label).toBe('SQL: no issues')
   })
+
+  it('T-3c: re-runs only tabs with matching cold DBs past attachSequence, caps per version/DB/activation and coldCount when truncated, preserves markers, and re-runs once on activation', async () => {
+    const f = fixture()
+    f.addConnection('conn-1')
+    const tabA = f.documents.create('coldA.sql', 'SELECT Missing FROM DbA.dbo.T', 'DbA', 'conn-1')
+    const tabB = f.documents.create('warmB.sql', 'SELECT 1', 'DbWarm', 'conn-1')
+    f.documents.activate(tabA.id)
+
+    f.language.diagnostics.mockImplementation(async model => {
+      if (model === f.model(tabA.id).asModel()) {
+        return { version: model.getVersionId(), items: [error], isIncomplete: true, coldDatabases: ['DbA', 'DbB'], coldTruncated: false, coldCount: 2, attachSequence: 5 }
+      }
+      return { version: model.getVersionId(), items: [], isIncomplete: false, attachSequence: 5 }
+    })
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(2)
+    expect(f.markers(tabA.id)).toHaveLength(1)
+
+    // Sequence <= attachSequence (5) or unrelated DB ('DbOther') -> 0 re-runs!
+    f.service.indexAttached('conn-1', 1, 5, ['DbA'], false)
+    f.service.indexAttached('conn-1', 1, 6, ['DbOther'], false)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(2)
+
+    // Matching DB ('DbA') at sequence 7 -> re-runs tabA ONLY (not tabB), preserving markers while checking!
+    f.service.indexAttached('conn-1', 1, 7, ['DbA'], false)
+    expect(f.markers(tabA.id)).toHaveLength(1)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(3)
+
+    // Same DB ('DbA') attached again on same version & activation (e.g. re-evicted) -> capped, 0 re-runs (no loop)!
+    f.service.indexAttached('conn-1', 1, 8, ['DbA'], false)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(3)
+
+    // Second cold DB ('DbB') attached at sequence 9 -> re-runs once!
+    f.service.indexAttached('conn-1', 1, 9, ['DbB'], false)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(4)
+
+    // Switching to tabB (no cold DBs) does NOT re-run tabB; switching BACK to tabA (had cold DBs) re-runs tabA once (preserving markers) and resets per-activation cap!
+    f.documents.activate(tabB.id)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(4)
+
+    f.documents.activate(tabA.id)
+    expect(f.markers(tabA.id)).toHaveLength(1)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(5)
+
+    // After activation reset, 'DbA' can trigger one re-run again, and a truncated event is capped by coldCount (2).
+    f.service.indexAttached('conn-1', 1, 10, ['DbA'], false)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(6)
+    f.service.indexAttached('conn-1', 1, 11, [], true)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(7)
+    // Past coldCount (2 total: 1 named + 1 truncated) -> capped!
+    f.service.indexAttached('conn-1', 1, 12, [], true)
+    await f.tick()
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(7)
+  })
+
+  it('T-3c R1 #2: replays attach events that arrive while diagnostics is in flight and re-runs when an inactive tab activates mid-pass', async () => {
+    const f = fixture()
+    f.addConnection('conn-1')
+    const tabA = f.documents.create('inflight-attach.sql', 'SELECT Missing FROM DbA.dbo.T', 'DbA', 'conn-1')
+    const tabB = f.documents.create('inactive-activate.sql', 'SELECT Missing FROM DbB.dbo.T', 'DbB', 'conn-1')
+    f.documents.activate(tabA.id)
+
+    // (a) Attach event for DbA arrives BEFORE tabA's diagnostics() promise resolves!
+    const diagA = deferred<{ version: number; items: (typeof error)[]; isIncomplete: boolean; coldDatabases?: string[]; coldCount?: number; attachSequence?: number }>()
+    const diagB = deferred<{ version: number; items: (typeof error)[]; isIncomplete: boolean; coldDatabases?: string[]; coldCount?: number; attachSequence?: number }>()
+    let aCalls = 0
+    let bCalls = 0
+    f.language.diagnostics.mockImplementation(async model => {
+      if (model === f.model(tabA.id).asModel()) {
+        aCalls++
+        if (aCalls === 1) return diagA.promise
+        return { version: model.getVersionId(), items: [error], isIncomplete: false, attachSequence: 11 }
+      }
+      bCalls++
+      if (bCalls === 1) return diagB.promise
+      return { version: model.getVersionId(), items: [error], isIncomplete: false, attachSequence: 11 }
+    })
+
+    // Fire debounce so both tabA (active) and tabB (inactive) enter diagnostics() in flight.
+    await vi.advanceTimersByTimeAsync(sqlDiagnosticDebounceMs + 10)
+    expect(aCalls).toBe(1)
+    expect(bCalls).toBe(1)
+
+    // Attach event seq=11 for DbA arrives WHILE tabA's pass (attachSequence=10) is still in flight!
+    f.service.indexAttached('conn-1', 1, 11, ['DbA'], false)
+    // User switches to tabB WHILE tabB's inactive pass is still in flight!
+    f.documents.activate(tabB.id)
+
+    // Now both in-flight passes resolve reporting cold databases.
+    diagA.resolve({ version: f.model(tabA.id).getVersionId(), items: [], isIncomplete: true, coldDatabases: ['DbA'], coldCount: 1, attachSequence: 10 })
+    diagB.resolve({ version: f.model(tabB.id).getVersionId(), items: [], isIncomplete: true, coldDatabases: ['DbB'], coldCount: 1, attachSequence: 10 })
+    await f.tick()
+
+    // Both tabA (replayed attach event) and tabB (activated mid-pass) automatically re-ran!
+    expect(aCalls).toBe(2)
+    expect(bCalls).toBe(2)
+
+    // R2 #5(a): Multiple truncated attach events arriving during one in-flight pass charge attachRerunTruncatedCount at most once.
+    const tabC = f.documents.create('trunc-replay.sql', 'SELECT Missing FROM DbC.dbo.T', 'DbC', 'conn-1')
+    f.documents.activate(tabC.id)
+    const diagC = deferred<{ version: number; items: (typeof error)[]; isIncomplete: boolean; coldDatabases?: string[]; coldTruncated?: boolean; coldCount?: number; attachSequence?: number }>()
+    let cCalls = 0
+    f.language.diagnostics.mockImplementation(async model => {
+      if (model === f.model(tabC.id).asModel()) {
+        cCalls++
+        if (cCalls === 1) return diagC.promise
+        return { version: model.getVersionId(), items: [], isIncomplete: true, coldDatabases: ['DbC'], coldTruncated: true, coldCount: 2, attachSequence: 20 }
+      }
+      return { version: model.getVersionId(), items: [], isIncomplete: false, attachSequence: 20 }
+    })
+    await vi.advanceTimersByTimeAsync(sqlDiagnosticDebounceMs + 10)
+    expect(cCalls).toBe(1)
+    // Three truncated attaches arrive while pass 1 is in flight -> should charge only 1 of coldCount=2!
+    f.service.indexAttached('conn-1', 1, 21, [], true)
+    f.service.indexAttached('conn-1', 1, 22, [], true)
+    f.service.indexAttached('conn-1', 1, 23, [], true)
+    diagC.resolve({ version: f.model(tabC.id).getVersionId(), items: [], isIncomplete: true, coldDatabases: ['DbC'], coldTruncated: true, coldCount: 2, attachSequence: 20 })
+    await f.tick()
+    expect(cCalls).toBe(2)
+    // One more truncated attach at seq 24 still fits in coldCount=2 (wasn't prematurely exhausted by the 3 buffered events)!
+    f.service.indexAttached('conn-1', 1, 24, [], true)
+    await f.tick()
+    expect(cCalls).toBe(3)
+  })
 })

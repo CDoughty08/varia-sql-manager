@@ -43,14 +43,17 @@ export const languageLookupPathSchema = z.object({
 export type LanguageLookupPath = z.infer<typeof languageLookupPathSchema>
 export const languageLookupRequestSchema = z.object({
   connectionId: z.uuid(),
-  requests: z.array(languageLookupPathSchema).min(1).max(languageLookupLimits.requests)
+  requests: z.array(languageLookupPathSchema).min(1).max(languageLookupLimits.requests),
+  wait: z.boolean().optional(),
+  requestId: z.uuid().optional()
 }).strict()
 export type LanguageLookupRequest = z.infer<typeof languageLookupRequestSchema>
 
 /** ready: read whole; partial: names without some details (columns left out, a dataset of a project read by name only, details
  *  that failed) or a project's list that may be short (a listing or a dataset's read failed);
- *  building: a build has not reached it yet; skipped: its last read failed; absent: the index holds no such container. */
-export const languageLookupStates = ['ready', 'partial', 'building', 'skipped', 'absent'] as const
+ *  loading: a cold tier is loading from disk; building: a build has not reached it yet; skipped: its last read failed;
+ *  absent: the index holds no such container. */
+export const languageLookupStates = ['ready', 'partial', 'loading', 'building', 'skipped', 'absent'] as const
 export type LanguageLookupState = typeof languageLookupStates[number]
 export const languageLookupProjectTiers = ['billing', 'starred', 'discovered'] as const
 export type LanguageLookupProjectTier = typeof languageLookupProjectTiers[number]

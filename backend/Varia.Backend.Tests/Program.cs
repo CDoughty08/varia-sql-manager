@@ -256,6 +256,12 @@ if (args is [ColdSearchChecks.Argument])
     Console.WriteLine("Passed " + passed + " cold search checks.");
     return;
 }
+if (args is [IndexEditorLookupChecks.Argument])
+{
+    await IndexEditorLookupChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index editor lookup checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.BenchArgument])
 {
     await IndexBuildLimitChecks.BenchBatchAsync();
@@ -717,6 +723,7 @@ if (liveGroup is null)
         ("IndexCacheCore", () => IndexCacheCoreChecks.RunAsync(Check)),
         ("IndexChanged", () => IndexChangedChecks.RunAsync(Check)),
         ("ColdSearch", () => ColdSearchChecks.RunAsync(Check)),
+        ("IndexEditorLookup", () => IndexEditorLookupChecks.RunAsync(Check)),
         ("IndexStubLookup", () => IndexStubLookupChecks.RunAsync(Check)),
         ("IndexK19", () => IndexK19Checks.RunAsync(Check)),
         ("IndexStoreCopies", () => IndexStoreCopiesChecks.RunAsync(Check)),

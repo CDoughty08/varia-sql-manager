@@ -878,6 +878,17 @@ internal static class BigQueryExplorerChecks
         }
     }
 
+    /// <summary>Google's 403 for a table-level permission, as BigQuery words it.</summary>
+    static string Denied(string permission, string table) => new JsonObject
+    {
+        ["error"] = new JsonObject
+        {
+            ["code"] = 403, ["status"] = "PERMISSION_DENIED",
+            ["message"] = "Access Denied: Table varia-alpha:sales." + table + ": Permission " + permission + " denied on table varia-alpha:sales." + table + " (or it may not exist).",
+            ["errors"] = new JsonArray(new JsonObject { ["message"] = "Access Denied", ["domain"] = "global", ["reason"] = "accessDenied" })
+        }
+    }.ToJsonString();
+
     static async Task PreviewAsync(Action<bool, string> check, JsonObject key)
     {
         using var harness = new Harness();
@@ -904,6 +915,55 @@ internal static class BigQueryExplorerChecks
         var rows = rowResult as QueryResult;
         check(view is not null && view.Contains("Script As", StringComparison.Ordinal) && rows is { Status: "failed", Error.Code: "ROW_ACCESS" },
             $"a view is refused with Script As › SELECT offered; row access policies answer ROW_ACCESS: {view} {rows?.Status} {rows?.Error?.Code}");
+        // Without bigquery.tables.getData the table's schema still comes from tables.get, but the preview is refused: the answer says
+        // so, names the permission and the table, and keeps the full schema's empty set beside the error (the renderer shows the error).
+        var lockedFields = new JsonArray([.. Enumerable.Range(0, 60).Select(i => (JsonNode)new JsonObject { ["name"] = "c" + i, ["type"] = "STRING" })]);
+        harness.Fake.On("GET", Sales + "/tables/locked", new BigQueryFake.Reply(200, new JsonObject { ["type"] = "TABLE", ["schema"] = new JsonObject { ["fields"] = lockedFields } }.ToJsonString()));
+        harness.Fake.On("GET", Sales + "/tables/locked/data", new BigQueryFake.Reply(403, Denied("bigquery.tables.getData", "locked")));
+        var locked = (await harness.Call("query.execute", Query("locked"))).Result as QueryResult;
+        check(locked is { Status: "failed", Error: { Code: "PERMISSION_DENIED" } lockedError, ResultSets: [{ RowsStored: 0, Incomplete: true } lockedSet] }
+            && lockedSet.Columns.Count == 60
+            && lockedError.Message == "Preview Rows cannot read varia-alpha.sales.locked: the account lacks the bigquery.tables.getData permission on it. Ask for a role that grants it (BigQuery Data Viewer).",
+            $"a preview refused bigquery.tables.getData says so once for the table (Google's text, which says the same, left out), its set keeping all 60 columns: {locked?.Status} {locked?.Error?.Message} {locked?.ResultSets.FirstOrDefault()?.Columns.Count}");
+        // A refusal Google words otherwise keeps Google's text; a VPC Service Controls refusal keeps its own opening, which no role fixes.
+        harness.Fake.On("GET", Sales + "/tables/locked/data", BigQueryFake.Fixture("error-access-denied", 403));
+        var worded = (await harness.Call("query.execute", Query("locked"))).Result as QueryResult;
+        harness.Fake.On("GET", Sales + "/tables/locked/data", BigQueryFake.Fixture("error-vpc-service-controls", 403));
+        var fenced = (await harness.Call("query.execute", Query("locked"))).Result as QueryResult;
+        check(worded?.Error is { Code: "PERMISSION_DENIED" } wordedError && wordedError.Message.Contains(" Google says: Access Denied: Project varia-alpha", StringComparison.Ordinal)
+            && fenced?.Error is { Code: "PERMISSION_DENIED" } fencedError && fencedError.Message.StartsWith(BigQueryErrors.PerimeterOpening, StringComparison.Ordinal),
+            $"a preview refusal keeps Google's other wording, and a perimeter refusal its opening: {worded?.Error?.Message} | {fenced?.Error?.Message}");
+        var longName = "varia-alpha.sales." + new string('t', 3000);
+        var bounded = SqlService.PreviewFailure(new Google.GoogleApiException("bigquery", "denied") { HttpStatusCode = System.Net.HttpStatusCode.Forbidden }, "varia-alpha", "bigquery.tables.getData", longName);
+        check(bounded.Message.Length <= SqlService.PreviewMessageChars && bounded.Message.EndsWith('…'), $"a preview refusal of a long name is bounded: {bounded.Message.Length}");
+        // A refusal after the first page keeps the rows read, fails, and names tabledata.list's permission (the renderer's notice).
+        harness.Fake.On("GET", Sales + "/tables/locked/data", request => request.Uri.Query.Contains("pageToken=", StringComparison.Ordinal)
+            ? new BigQueryFake.Reply(403, Denied("bigquery.tables.getData", "locked"))
+            : new BigQueryFake.Reply(200, "{\"totalRows\":\"500\",\"rows\":[" + string.Join(",", Enumerable.Range(0, 25).Select(i => "{\"f\":[" + string.Join(",", Enumerable.Range(0, 60).Select(c => "{\"v\":\"" + i + "\"}")) + "]}")) + "],\"pageToken\":\"page-2\"}"));
+        var partial = (await harness.Call("query.execute", Query("locked"))).Result as QueryResult;
+        check(partial is { Status: "failed", Error: { Code: "PERMISSION_DENIED" } partialError, ResultSets: [{ RowsStored: 25, Incomplete: true } partialSet] }
+            && partialSet.Columns.Count == 60 && partialError.Message.Contains("bigquery.tables.getData permission", StringComparison.Ordinal),
+            $"a preview refused after its first page keeps that page's rows and names getData: {partial?.Status} {partial?.Error?.Message} {partial?.ResultSets.FirstOrDefault()?.RowsStored}");
+        // A table the account cannot read at all: tables.get's own permission is named, not tabledata.list's, and no set opens.
+        harness.Fake.On("GET", Sales + "/tables/hidden", new BigQueryFake.Reply(403, Denied("bigquery.tables.get", "hidden")));
+        harness.Fake.On("GET", Sales + "/tables/missing", BigQueryFake.Fixture("error-not-found", 404));
+        var hidden = (await harness.Call("query.execute", Query("hidden"))).Result as QueryResult;
+        var missing = (await harness.Call("query.execute", Query("missing"))).Result as QueryResult;
+        check(hidden is { Status: "failed", Error: { Code: "PERMISSION_DENIED" } hiddenError, ResultSets: [] } && hiddenError.Message.Contains("bigquery.tables.get permission", StringComparison.Ordinal)
+            && hiddenError.Message.Contains("varia-alpha.sales.hidden", StringComparison.Ordinal)
+            && missing is { Status: "failed", Error: { Code: "NOT_FOUND" } missingError, ResultSets: [] } && missingError.Message == "Preview Rows cannot read varia-alpha.sales.missing: Not found: Dataset varia-alpha:sales. Check that it exists and that the account can see its dataset.",
+            $"a preview of a table tables.get refuses or cannot find names the table and tables.get's permission: {hidden?.Error?.Message} | {missing?.Error?.Message}");
+        // A tabledata.list that never answers ends at the preview's budget as a timeout, never a hang.
+        var budgetBefore = harness.Service.BigQueryPreviewLimit;
+        harness.Service.BigQueryPreviewLimit = TimeSpan.FromMilliseconds(400);
+        harness.Fake.Hang = request => request.Url.Contains("/tables/preview/data", StringComparison.Ordinal);
+        var hangWatch = Stopwatch.StartNew();
+        var stalled = (await harness.Call("query.execute", Query("preview"))).Result as QueryResult;
+        hangWatch.Stop();
+        harness.Fake.Hang = null;
+        harness.Service.BigQueryPreviewLimit = budgetBefore;
+        check(stalled is { Status: "timedOut", Error.Code: "TIMEOUT" } && hangWatch.Elapsed < TimeSpan.FromSeconds(20),
+            $"a preview whose tabledata.list never answers times out at its budget: {stalled?.Status} {stalled?.Error?.Code} {hangWatch.ElapsedMilliseconds} ms");
         var (hostile, _, _) = await harness.Call("query.execute", Query("pre`view"));
         var badDataset = Query("preview");
         badDataset["dataset"] = "sa`les";
@@ -993,6 +1053,27 @@ internal static class BigQueryExplorerChecks
         check(wideColumns is { Count: > 0 and < BigQueryService.MaxColumnFacts } && wideCut == true
             && wideColumns.Sum(column => column.Name.Length + column.Type.Length + (column.Description?.Length ?? 0)) <= BigQueryService.MaxColumnChars,
             $"the column facts stop at their character budget and say they were cut ({wideColumns?.Count} kept)");
+        // Peek's Definition and Overview read bigquery.properties: an object the account cannot read, or that is gone, answers a
+        // typed access error at once, and a tables.get that never answers ends at the properties budget, never a hang.
+        harness.Fake.On("GET", Sales + "/tables/hidden", new BigQueryFake.Reply(403, Denied("bigquery.tables.get", "hidden")));
+        harness.Fake.On("GET", Sales + "/tables/missing", BigQueryFake.Fixture("error-not-found", 404));
+        var deniedWatch = Stopwatch.StartNew();
+        var (hiddenView, _, hiddenMessage) = await harness.Call("bigquery.properties", Args("bqView", "hidden"));
+        var (hiddenTable, _, _) = await harness.Call("bigquery.properties", Args("bqTable", "hidden"));
+        var (missingView, _, _) = await harness.Call("bigquery.properties", Args("bqView", "missing"));
+        deniedWatch.Stop();
+        check(hiddenView == "PERMISSION_DENIED" && hiddenTable == "PERMISSION_DENIED" && missingView == "NOT_FOUND" && hiddenMessage.Contains("bigquery.tables.get permission", StringComparison.Ordinal)
+            && hiddenMessage.Contains("varia-alpha:sales.hidden", StringComparison.Ordinal) && harness.Fake.To(Sales + "/tables/hidden").Count() == 2 && deniedWatch.Elapsed < TimeSpan.FromSeconds(10),
+            $"bigquery.properties answers a refused or missing object with a typed error at once, without retrying: {hiddenView} {hiddenTable} {missingView} {deniedWatch.ElapsedMilliseconds} ms {hiddenMessage}");
+        var preConnect = harness.Service.BigQuery.PreConnectLimit;
+        harness.Service.BigQuery.PreConnectLimit = TimeSpan.FromMilliseconds(400);
+        harness.Fake.Hang = request => request.Url.Contains("/tables/stuck", StringComparison.Ordinal);
+        var stuckWatch = Stopwatch.StartNew();
+        var (stuck, _, _) = await harness.Call("bigquery.properties", Args("bqView", "stuck"));
+        stuckWatch.Stop();
+        harness.Fake.Hang = null;
+        harness.Service.BigQuery.PreConnectLimit = preConnect;
+        check(stuck == "TIMEOUT" && stuckWatch.Elapsed < TimeSpan.FromSeconds(20), $"bigquery.properties whose tables.get never answers times out at its budget: {stuck} {stuckWatch.ElapsedMilliseconds} ms");
         harness.Fake.On("GET", Sales + "/tables/daily", BigQueryFake.Fixture("index-view-daily"));
         var view = (await harness.Call("bigquery.properties", Args("bqView", "daily"))).Result as BigQueryProperties;
         check(view is { Type: "view", Definition: { } query } && query.StartsWith("SELECT DATE(placed)", StringComparison.Ordinal) && view.Columns?.Count == 2,
