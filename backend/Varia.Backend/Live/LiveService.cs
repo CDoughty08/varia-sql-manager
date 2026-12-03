@@ -134,6 +134,9 @@ internal interface ILiveSampler : IDisposable
     bool HasRates => true;
     /// <summary>After a sample: whether it left the probe nothing open, so a probe with an idleIntervalMs samples at it.</summary>
     bool IsIdle(string probe) => false;
+    /// <summary>After a sample: whether the next should come at once, whatever the interval (a listing still loading that made
+    /// progress, or one stopped by new args). A sample that made no progress says no, so a stalled source keeps its schedule.</summary>
+    bool Hurry(string probe) => false;
     /// <summary>Nothing is due for a while (every probe paused, or the next one far off): give back what is held between
     /// ticks, such as a pooled connection.</summary>
     void Idle() { }
@@ -438,6 +441,7 @@ internal sealed class LiveSubscription : IDisposable
                     Guard(probe, sample.CostMs, item.TakenAt);
                     // A refresh asked for while this sample ran (new filters, F5) still comes when it was asked for.
                     if (probe.AskedAt is { } asked) probe.DueAt = Math.Min(probe.DueAt, asked);
+                    if (Sampler.Hurry(probe.Spec.Id)) probe.DueAt = Math.Min(probe.DueAt, now);
                     // Rates need two samples: the second comes within a second, then the probe settles on its interval. The sample
                     // says whether it has rates: a source also starts again from a baseline after a failed first attempt or a lost
                     // connection, which the schedule cannot see. A baseline has no earlier slots to have skipped.

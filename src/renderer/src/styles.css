@@ -2938,7 +2938,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .ssis-tile[aria-pressed="true"] .tile { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 /* BigQuery Job History: Job Activity Monitor's layout, SSIS Operations' filters, a status line and the details pane beside the grid. */
-.bq-jobs-status { margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.bq-jobs-status { display: flex; align-items: center; gap: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.bq-jobs-status > p { margin: 0; }
+.bq-jobs-meter { flex: 0 0 96px; height: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-list-hoverBackground); overflow: hidden; }
+.bq-jobs-meter > i { display: block; height: 100%; background: var(--varia-list-highlightForeground); }
+@media (forced-colors: active) { .bq-jobs-meter > i { background: Highlight; forced-color-adjust: none; } }
 .bq-jobs-body { display: flex; flex: 1; gap: var(--varia-space-2); min-height: 0; }
 .bq-jobs-body > .agent-jobs-grid { min-width: 0; }
 .bq-jobs-details { display: flex; flex-direction: column; flex: 0 0 38%; min-width: 280px; max-width: 640px; border: 1px solid var(--varia-panel-border); }

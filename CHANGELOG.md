@@ -17,6 +17,7 @@
 #### Google BigQuery
 
 - **Peek's Preview Rows says why it cannot read a table:** Without `bigquery.tables.getData`, Peek and BigQuery Properties now show the refusal (the table and the missing permission) with Retry and **Show Columns**, which opens the table's columns from its metadata, instead of an empty, partly drawn grid behind "This result is incomplete…"; a read refused after some rows shows them under one notice saying why it stopped. An object whose metadata cannot be read names `bigquery.tables.get` (`bigquery.routines.get` for a routine), shown once at the top with Retry, and its Definition tab no longer repeats it or suggests a billed INFORMATION_SCHEMA query ([BigQuery](docs/bigquery.md#preview-rows)).
+- **BigQuery Job History shows the whole range, and filters apply at once:** A range is no longer cut to its newest 1,000 jobs, so Last 7 days on a busy project shows a week rather than its last day. The range loads day by day, several days at once, with its rows shown as they arrive and a meter and "loading, back to …" in the status line; a range holding more than 35,000 jobs keeps the newest and says so. Ranges are now Last hour, 24 hours, 7 days and 14 days, and Custom… picks any window of up to 14 days in BigQuery's 180-day history. State, Type, Statements, Started from Varia and Search apply the moment they change, without listing again, and widening the range reads only the days it adds. Refreshes read less: jobs already held are updated without their SQL ([BigQuery](docs/bigquery.md#job-history)).
 
 ### Fixes
 
