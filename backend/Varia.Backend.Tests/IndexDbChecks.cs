@@ -1163,7 +1163,9 @@ internal static class IndexDbChecks
     private static async Task Shutdown(Action<bool, string> check)
     {
         // Reader statements in flight are interrupted under their handle guards; queued marks commit; blocks queued after the
-        // closing flag fail; the lock is released last, within the second.
+        // closing flag fail; the lock is released last. The endless reader would hold the close to its limit if the interrupt
+        // failed, so a generous limit and a bound well under it check the interrupt without timing a starved runner against
+        // the product's second (1,016 ms under offline-stress).
         using (var folder = new Folder())
         {
             var (storeLock, result) = OpenIn(folder);
@@ -1182,13 +1184,13 @@ internal static class IndexDbChecks
             var blocks = db.WriteAsync(IndexDbWork.Blocks, writer => writer.Transaction(() => { InsertUnit(writer.Connection, 78, 1, 0); return true; }));
             // Uncheckpointed WAL content, so the close's checkpoint setting shows in the -wal file left behind.
             var watch = Stopwatch.StartNew();
-            var released = db.Shutdown();
+            var released = db.Shutdown(Settle);
             var elapsed = watch.Elapsed;
             IndexDbException? interrupted = null;
             try { await endless.WaitAsync(TimeSpan.FromSeconds(10)); } catch (IndexDbException error) { interrupted = error; }
             IndexDbException? dropped = null;
             try { await blocks.WaitAsync(TimeSpan.FromSeconds(10)); } catch (IndexDbException error) { dropped = error; }
-            check(released && elapsed < TimeSpan.FromSeconds(2) && interrupted?.Failure == IndexDbFailure.Closed && await busy && await mark && dropped?.Failure == IndexDbFailure.Closed && !storeLock.Held,
+            check(released && elapsed < TimeSpan.FromSeconds(10) && interrupted?.Failure == IndexDbFailure.Closed && await busy && await mark && dropped?.Failure == IndexDbFailure.Closed && !storeLock.Held,
                 "shutdown interrupts a reader statement in flight, lets the writer's item finish, commits queued marks, drops block writes and releases the lock (" + elapsed.TotalMilliseconds + " ms)");
             var wal = folder.File(IndexDbFiles.Database(db.Number) + "-wal");
             check(File.Exists(wal) && new FileInfo(wal).Length > 0, "every connection closes with checkpoint-on-close off, so the -wal is left for the next open to recover");
