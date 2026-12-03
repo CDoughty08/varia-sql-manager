@@ -21,6 +21,10 @@
 
 ### Fixes
 
+#### Workbench
+
+- **Varia stays in front when the Connect dialog closes:** A successful Connect could leave the main window behind other apps on Windows, as if it had minimized. When a dialog's window closes while it is active, the Varia window you were in (usually the main window) now takes focus back first ([Popout windows](docs/popout-windows.md)).
+
 #### Google BigQuery
 
 - **Peek's Preview Rows says why it cannot read a table:** Without `bigquery.tables.getData`, Peek and BigQuery Properties now show the refusal (the table and the missing permission) with Retry and **Show Columns**, which opens the table's columns from its metadata, instead of an empty, partly drawn grid behind "This result is incomplete…"; a read refused after some rows shows them under one notice saying why it stopped. An object whose metadata cannot be read names `bigquery.tables.get` (`bigquery.routines.get` for a routine), shown once at the top with Retry, and its Definition tab no longer repeats it or suggests a billed INFORMATION_SCHEMA query ([BigQuery](docs/bigquery.md#preview-rows)).
