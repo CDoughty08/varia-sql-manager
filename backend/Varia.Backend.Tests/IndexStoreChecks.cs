@@ -149,9 +149,7 @@ internal static class IndexStoreChecks
 
     private static async Task<IndexStore> Open(Folder folder, string mode = "encrypted", byte[]? key = null, int limitMiB = IndexStoreLimits.DefaultDiskMiB)
     {
-        // Its folder is opened again by a later store: past the product's one-second close the file keeps its lock until exit.
         var store = new IndexStore();
-        store.Db.ShutdownLimit = TimeSpan.FromSeconds(30);
         store.Configure(Args(folder, mode, key, limitMiB));
         await store.Idle();
         return store;
@@ -1046,6 +1044,8 @@ internal static class IndexStoreChecks
     {
         using var folder = new Folder();
         using var store = await Open(folder);
+        // The product's limit, which the held writer item outlasts (the checks lengthen every host's, Program.cs).
+        store.Db.CloseLimit = IndexDb.ShutdownLimit;
         var heldLock = store.Db.Lock;
         using var hold = new ManualResetEventSlim();
         using var running = new ManualResetEventSlim();
@@ -1929,8 +1929,9 @@ internal static class IndexStoreChecks
     private static void NoSharedSettings(Action<bool, string> check)
     {
         const System.Reflection.BindingFlags statics = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
-        // Process-wide by design, and no check sets them: the counter every store's numbers come from, and the shape table.
-        string[] shared = ["IndexClock.now", "ObjectShapes.shapes"];
+        // Process-wide by design: the counter every store's numbers come from, the shape table, and the close limit new hosts
+        // start with, which Program.cs lengthens once before any suite runs.
+        string[] shared = ["IndexClock.now", "ObjectShapes.shapes", "IndexDbHost.defaultCloseLimit"];
         var types = typeof(IndexStore).Assembly.GetTypes().Where(type => type.Namespace == typeof(IndexStore).Namespace).ToArray();
         var settable = types.SelectMany(type => type.GetProperties(statics)).Where(property => property.SetMethod is not null)
             .Select(property => property.DeclaringType!.Name + "." + property.Name)

@@ -452,9 +452,7 @@ internal static class IndexDbChecks
         {
             using var other = new IndexDbLock(folder.Path);
             other.TryAcquire();
-            // A starved runner can take longer than the product's one-second shutdown limit to close a file it just opened; the
-            // check is that shutdown lets go, so it waits as long as it needs and returns as soon as the store is closed.
-            using var host = new IndexDbHost(new IndexCounter()) { ShutdownLimit = TimeSpan.FromSeconds(20), Tune = storeLock => { storeLock.WaitLimit = TimeSpan.FromMilliseconds(200); storeLock.SlowRetry = TimeSpan.FromMinutes(10); } };
+            using var host = new IndexDbHost(new IndexCounter()) { Tune = storeLock => { storeLock.WaitLimit = TimeSpan.FromMilliseconds(200); storeLock.SlowRetry = TimeSpan.FromMinutes(10); } };
             host.Configure(folder.Path, new IndexDbOptions());
             check(Until(() => host.Lock?.State == IndexDbLockState.HeldElsewhere, 20_000), "a configure while another process holds the lock settles as held elsewhere");
             other.Release();
@@ -948,7 +946,7 @@ internal static class IndexDbChecks
 
     private static async Task<IndexDbHost> Hosted(Folder folder, IndexDbOptions? options = null)
     {
-        var host = new IndexDbHost(new IndexCounter()) { ShutdownLimit = Settle };
+        var host = new IndexDbHost(new IndexCounter());
         host.Configure(folder.Path, options ?? new IndexDbOptions());
         if (await host.WaitAsync().WaitAsync(TimeSpan.FromSeconds(20)) is null) throw new InvalidOperationException("open: " + host.State);
         return host;
@@ -1133,6 +1131,8 @@ internal static class IndexDbChecks
         using (var folder = new Folder())
         {
             using var host = await Hosted(folder);
+            // The product's limit, which the held writer item outlasts (the checks lengthen every host's, Program.cs).
+            host.CloseLimit = IndexDb.ShutdownLimit;
             var heldLock = host.Lock;
             using var hold = new ManualResetEventSlim();
             using var running = new ManualResetEventSlim();

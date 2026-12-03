@@ -136,8 +136,6 @@ internal static class IndexRebuildsChecks
         search.HydrateRetryEvery = TimeSpan.FromMilliseconds(20);
         if (folder is not null)
         {
-            // Its folder is opened again by a later session: past the product's one-second close the file keeps its lock until exit.
-            search.Store.Db.ShutdownLimit = TimeSpan.FromSeconds(30);
             search.Store.Configure(new IndexStoreConfigureArgs("encrypted", folder.Path, 128, Key));
             search.Store.WaitAsync(CancellationToken.None).GetAwaiter().GetResult();
         }
