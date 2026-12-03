@@ -108,6 +108,12 @@ commands can be given shortcuts in Tools > Options > Environment > Shortcuts.
   Selected Columns Only is on; a strip says so, and Ctrl with another key (Ctrl+C) is not a peek. The modifier can be
   changed to Shift in Shortcut Mapping ([gestures](gestures.md), Peek at Selected Columns). Cards move, appear and fade
   with transform and opacity only, and not at all under reduced motion.
+  The panel docks on the right of the grids, or on the left (`queryResults.grid.columnProfilePosition`): the **Move to
+  Left** / **Move to Right** button in its head, its right-click menu (Move to Left or Right, Selected Columns Only, Close
+  Column Profile), the ⋯ menu's Column Profile on Left, or the palette's Column Profile: Dock on Left. Docked left, it
+  comes before the grids in Tab order too; Pivot stays on the right. The sash on its inner edge sets its width
+  (`queryResults.grid.columnProfileWidth`, 200 to 800 px, one width for both sides; at most half the results), with the
+  arrow keys in steps of 16 px (48 with Shift), and a double-click goes back to 300 px.
 - **Row size** draws a bar behind each row number for the row's size (the sum of DATALENGTH over its columns), flagging
   only genuine large outliers (over half the largest row and either at least 4 KiB or 2.5× the mean) in the warning
   colour so uniform rows stay calm; hover a row number for the exact bytes.
@@ -485,7 +491,7 @@ available beside the pane's other controls. A short pane's Pivot builder drops i
 whole.
 
 **⋯** (More results tools) holds every tool: Results as Tabs, Go to
-Result…, Pivot…, Compare…, Transposed, Choose Headers… (while transposed), Column Profile, Row Size, Show Spaces and Tabs,
+Result…, Pivot…, Compare…, Transposed, Choose Headers… (while transposed), Column Profile, Profile Selected Columns Only, Column Profile on Left, Row Size, Show Spaces and Tabs,
 Show All White Space, Sort Text by Characters or Bytes, and Close Results.
 
 Long names end in ellipses in tabs, captions and Go to Result…; popouts show the same names as the main window.

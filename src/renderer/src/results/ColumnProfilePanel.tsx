@@ -12,6 +12,8 @@ import { measureCards, playCardMoves, revealCard, type CardPlace } from './profi
 import { formatCount, plural } from './status'
 import { isHiddenColumn, visibleColumnCount } from '../grid/hidden-columns'
 import { diffKeyFlags } from '../grid/diff-gutter'
+import { SplitSash } from '../kit/ResizableSplit'
+import { useMenuTarget } from '../menus/useMenuTarget'
 
 interface Profiled { readonly profile: ColumnProfile; readonly rows: number }
 
@@ -109,9 +111,24 @@ export const profiledRows = (snapshot: ResultSnapshot | undefined, view: ResultV
 /** The revision part of `ProfiledRows.settled`: figures carry over to more rows of the same revision only. */
 export const profiledRevision = (settled: string): string => settled.slice(0, settled.indexOf('|') + 1)
 
+/** The panel's width limits: the setting's range, and never more than half the results so the grid keeps room. */
+export const profileWidthBounds = { defaultWidth: 300, minWidth: 200, maxWidth: 800, minOtherWidth: 160, maxShare: 0.5 } as const
+
 export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry }: { tabId: string; tab: TabResults; shown?: EntryKey }) {
   const { results, commands, settings, profilePeek, gestures, compare } = useWorkbench()
   useServiceSnapshot(results)
+  // Its side and width (queryResults.grid.columnProfilePosition, columnProfileWidth); a drag shows its width at once and
+  // saves it when it ends, so the setting is written once a gesture.
+  const preferences = useServiceSnapshot(settings).values
+  const docksLeft = preferences['queryResults.grid.columnProfilePosition'] === 'left'
+  const savedWidth = preferences['queryResults.grid.columnProfileWidth']
+  const [dragWidth, setDragWidth] = useState<number | undefined>(undefined)
+  // Held until the saved width catches up, so the panel does not jump back while the setting is written.
+  useEffect(() => setDragWidth(undefined), [savedWidth])
+  const width = dragWidth ?? savedWidth
+  const panel = useRef<HTMLElement | null>(null)
+  const menuTarget = useMenuTarget<HTMLElement>(() => ({ kind: 'columnProfile', tabId }))
+  const panelRef = (element: HTMLElement | null) => { panel.current = element; menuTarget(element) }
   // The grid the pane last saw take the focus, else the one the stack says had it (the first, before any did).
   const entry = entryOf(tab.sets, shownEntry) ?? entryOf(tab.sets, results.focusedEntry(tabId)?.key)
   // A comparison's cards lead with each column's changes; its value statistics show only when asked for, remembered while
@@ -211,7 +228,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry }: { 
   const selection = entry ? results.selection(tabId, entry.key) : undefined
   const selected = selectedColumns(selection, entry?.descriptor.columns.length ?? 0)
   const active = selection?.active.column
-  const selectedOnly = !!useServiceSnapshot(settings).values['queryResults.grid.columnProfileSelectedOnly']
+  const selectedOnly = !!preferences['queryResults.grid.columnProfileSelectedOnly']
   const peeking = useSyncExternalStore(profilePeek.subscribe, profilePeek.getSnapshot) === tabId
   useServiceSnapshot(gestures)
   const list = profileList(held ? columns : [], selected, selectedOnly, peeking)
@@ -290,11 +307,19 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry }: { 
   const hint = useId()
   const peekWords = gestures.phrase('output.profilePeekHover')
   const toggleTitle = peekWords === 'off' ? 'Selected Columns Only' : `Selected Columns Only (${peekWords} the panel to peek)`
-  return <aside className="profile-panel" aria-label="Column profile" {...subject ? { 'aria-description': subject } : {}} aria-busy={shown?.loading || undefined}
+  const moveTo = docksLeft ? 'Right' : 'Left'
+  return <aside ref={panelRef} className={'profile-panel' + (docksLeft ? ' left' : '')} style={{ flexBasis: width }} aria-label="Column profile" {...subject ? { 'aria-description': subject } : {}} aria-busy={shown?.loading || undefined}
     onPointerMove={event => profilePeek.pointer(tabId, gestures.matches('output.profilePeekHover', event))} onPointerLeave={() => profilePeek.pointer(undefined)}>
+    <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize column profile" value={width} bounds={profileWidthBounds}
+      getContainerWidth={() => panel.current?.parentElement?.clientWidth} step={16} shiftStep={48} revertOnCancel
+      onDragPreview={next => { if (next !== undefined) setDragWidth(next) }} onDragCancel={() => setDragWidth(undefined)}
+      onCommit={next => { setDragWidth(next); void settings.choose('queryResults.grid.columnProfileWidth', next) }}
+      onReset={() => void settings.choose('queryResults.grid.columnProfileWidth', profileWidthBounds.defaultWidth)} />
     <div className={'profile-head' + (subject ? ' with-subject' : '')}>
       <span className="profile-title">Column profile</span>
       <span className="profile-facts">{[subject ? '' : name, facts].filter(Boolean).join(' · ')}</span>
+      <button type="button" className="icon-button" aria-label={'Move to ' + moveTo} title={`Move Column Profile to the ${moveTo}`}
+        onClick={() => void commands.execute('output.toggleProfileLeft', undefined, 'toolbar')}><Icon name={docksLeft ? 'dock-right' : 'dock-left'} /></button>
       <button type="button" className="icon-button" aria-label="Selected Columns Only" title={toggleTitle} aria-pressed={selectedOnly}
         onClick={() => void commands.execute('output.toggleProfileSelectedColumns', undefined, 'toolbar')}><Icon name="filter" /></button>
       <button type="button" className="icon-button" aria-label="Close Column Profile" title="Close Column Profile"

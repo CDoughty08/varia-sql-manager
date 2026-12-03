@@ -1477,13 +1477,27 @@ export const commandCatalog = {
   // The results toolbar's Profile and Row size toggles (queryResults.grid.columnProfile, queryResults.grid.rowSize).
   'output.toggleColumnProfile': {
     title: 'Show Column Profile', category: 'Query', icon: 'graph', keywords: ['profile', 'stats', 'statistics', 'distinct', 'nulls', 'histogram', 'grid', 'column'], providers: both, methods: ['results.profile'],
-    toggled: 'resultsColumnProfile', menus: [{ menu: 'output.context', group: '4_view', order: 3, title: 'Column Profile', mnemonic: 'f', when: "outputView == 'grid'" }, { menu: 'output.tools', group: '3_show', order: 1, title: 'Column Profile', mnemonic: 'f' }]
+    toggled: 'resultsColumnProfile', menus: [{ menu: 'output.context', group: '4_view', order: 3, title: 'Column Profile', mnemonic: 'f', when: "outputView == 'grid'" }, { menu: 'output.tools', group: '3_show', order: 1, title: 'Column Profile', mnemonic: 'f' }, { menu: 'output.profile.context', group: 'z_close', order: 1, title: 'Close Column Profile', mnemonic: 'c' }]
   },
   // The column profile's Selected Columns Only button (queryResults.grid.columnProfileSelectedOnly); Ctrl+hover on the panel
   // (gestures.ts output.profilePeekHover) shows the other list while held.
   'output.toggleProfileSelectedColumns': {
     title: 'Column Profile: Selected Columns Only', category: 'Query', icon: 'filter', keywords: ['profile', 'selected', 'selection', 'columns', 'filter', 'peek', 'stats'], providers: both, methods: ['results.profile'],
-    toggled: 'resultsProfileSelectedOnly', menus: [{ menu: 'output.tools', group: '3_show', order: 2, title: 'Profile Selected Columns Only', mnemonic: 'o' }]
+    toggled: 'resultsProfileSelectedOnly', menus: [{ menu: 'output.tools', group: '3_show', order: 2, title: 'Profile Selected Columns Only', mnemonic: 'o' }, { menu: 'output.profile.context', group: '2_list', order: 1, title: 'Selected Columns Only', mnemonic: 'o' }]
+  },
+  // Which side of the results the column profile docks on (queryResults.grid.columnProfilePosition): the panel head's Move
+  // button runs the toggle, its right-click menu offers the move to the other side, and Pivot stays on the right.
+  'output.toggleProfileLeft': {
+    title: 'Column Profile: Dock on Left', category: 'Query', icon: 'dock-left', keywords: ['profile', 'side', 'left', 'right', 'dock', 'move', 'position', 'panel'], providers: both,
+    toggled: 'resultsProfileLeft', menus: [{ menu: 'output.tools', group: '3_show', order: 3, title: 'Column Profile on Left' }]
+  },
+  'output.moveProfileLeft': {
+    title: 'Column Profile: Move to Left', category: 'Query', icon: 'dock-left', keywords: ['profile', 'side', 'left', 'dock', 'move'], providers: both, palette: false,
+    menus: [{ menu: 'output.profile.context', group: '1_dock', order: 1, title: 'Move to Left', mnemonic: 'm', when: '!resultsProfileLeft' }]
+  },
+  'output.moveProfileRight': {
+    title: 'Column Profile: Move to Right', category: 'Query', icon: 'dock-right', keywords: ['profile', 'side', 'right', 'dock', 'move'], providers: both, palette: false,
+    menus: [{ menu: 'output.profile.context', group: '1_dock', order: 2, title: 'Move to Right', mnemonic: 'm', when: 'resultsProfileLeft' }]
   },
   // The results toolbar's layout toggle (queryResults.grid.layout): every result stacked, or one at a time under tabs.
   'output.toggleResultsTabs': {

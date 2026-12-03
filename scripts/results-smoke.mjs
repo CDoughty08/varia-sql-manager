@@ -1944,6 +1944,31 @@ try {
   await expect(anyResultGrid(page)).toHaveCount(1)
   await expect(columnProfile(page)).toHaveCount(1)
   await expect(columnProfile(page)).toContainText('100 rows')
+  // Its side and width (queryResults.grid.columnProfilePosition, columnProfileWidth): the head's Move button docks it on the
+  // left of the grid, its sash widens it from the keyboard, and its right-click menu moves it back to the right.
+  const sideOf = async () => {
+    const [panel, grid] = await Promise.all([columnProfile(page).boundingBox(), anyResultGrid(page).boundingBox()])
+    return panel.x < grid.x ? 'left' : 'right'
+  }
+  expect(await sideOf()).toBe('right')
+  await columnProfile(page).getByRole('button', { name: 'Move to Left', exact: true }).click()
+  await expect.poll(sideOf).toBe('left')
+  await expect(columnProfile(page)).toContainText('100 rows')
+  const sash = columnProfile(page).getByRole('separator', { name: 'Resize column profile', exact: true })
+  await expect(sash).toHaveAttribute('aria-valuenow', '300')
+  const narrower = (await columnProfile(page).boundingBox()).width
+  await sash.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(sash).toHaveAttribute('aria-valuenow', '316')
+  await expect.poll(async () => (await columnProfile(page).boundingBox()).width).toBeGreaterThan(narrower)
+  await columnProfile(page).getByText('Column profile', { exact: true }).click({ button: 'right' })
+  const profileMenu = page.getByRole('menu', { name: 'Column profile', exact: true })
+  await expect(profileMenu).toBeVisible()
+  expect(await menuItemNames(profileMenu)).toEqual(['Move to Right', 'Selected Columns Only', 'Close Column Profile'])
+  await profileMenu.getByRole('menuitem', { name: 'Move to Right' }).click()
+  await expect.poll(sideOf).toBe('right')
+  // The width is one for both sides.
+  await expect(sash).toHaveAttribute('aria-valuenow', '316')
   await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
   await expect(columnProfile(page)).toHaveCount(0)
   await expect(show('Profile')).toHaveAttribute('aria-pressed', 'false')
@@ -1955,7 +1980,7 @@ try {
   await expect(rowNumber(0)).not.toHaveAttribute('title', /bytes/)
   await show('Row size').click()
   await expect(rowNumber(0)).toHaveAttribute('title', /^Row 1: /)
-  console.log('Results checks: the column profile panel shows the figures the backend computes for each column, and the row-size bar shows and hides with its bytes.')
+  console.log('Results checks: the column profile panel shows the figures the backend computes for each column, docks left or right with one resizable width, and the row-size bar shows and hides with its bytes.')
 
   // 13b2. Pivot: the results toolbar's Pivot opens the builder on the grid's group; a row group (active: 1 for every third
   // id) with a Count of rows and a Max of id, built in the backend (results.pivot), shows as the group's Pivot, under its

@@ -44,7 +44,7 @@ function panelServices(results: object, compared?: object) {
   // A comparison's details (CompareService), by its result's key; the fixtures' descriptors have no generation or id.
   const info = new Map(compared ? [['undefined:undefined', compared]] : [])
   const services = {
-    commands, profilePeek, gestures: gesturesFor('win32'), compare: { subscribe: () => () => {}, getSnapshot: () => ({ info }) },
+    commands, profilePeek, gestures: gesturesFor('win32'), menuTargets: { register: () => {} }, compare: { subscribe: () => () => {}, getSnapshot: () => ({ info }) },
     settings: { subscribe: (listener: () => void) => { listeners.settings.add(listener); return () => listeners.settings.delete(listener) }, getSnapshot: () => settings }
   }
   return {
