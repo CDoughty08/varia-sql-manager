@@ -10,7 +10,7 @@ import {
   dependenciesDialog, dependenciesTree, dependencyNode, inspectorTab, localGrid, menuItemNames, messages, movePane, objectSearchBox, objectSearchGroup, objectSearchHits, objectSearchIndexLines, explorerSearchIndexLine, documentVerb, objectSearchSelected, objectSearchServer, objectSearchServerOptions, objectSearchSummary, outputView, paneMenuButton, part, peekDefinitionText, peekEditorWidgetHosts, dockPopoutBack, queryEditorText, primaryAction, quickInput, selectOpenDocument, serverRows, staleBadge, statusChips, submitConnect, toolbarButton as mainToolbarButton, expectEditorShown, dialogClosed
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
-import { activeDocument, emptyQueryStripPoint, memoryIndicator, memorySaved, queryDatabase, queryServer, serverDropCard, toasts } from './fixtures/ui.mjs'
+import { activeDocument, emptyQueryStripPoint, explorerMultiBar, memoryIndicator, memorySaved, multiTargetTrigger, queryDatabase, queryServer, serverDropCard, toasts } from './fixtures/ui.mjs'
 import { databaseBytes, databaseFamily, databaseLook, databaseNumber, storeFile, storeFiles } from './fixtures/saved-index.mjs'
 
 // Same rules as the backend live checks: SQL authentication when a test login is supplied, otherwise Windows authentication.
@@ -2524,16 +2524,16 @@ try {
     const serverOf = () => queryServer(page).evaluate(select => select.selectedOptions[0]?.textContent ?? '')
     // Synthetic drag events with a real DataTransfer, as step 7's fallback: with the Chromium sandbox on Windows, the
     // platform's drag loop does not deliver Playwright's pointer moves as dragover.
-    const dragOnto = async (name, to, { ctrl = false, card } = {}) => {
+    const dragOnto = async (name, to, { ctrl = false, shift = false, card } = {}) => {
       const id = await (await explorerRow(page, name)).getAttribute('id')
-      await page.evaluate(({ id, to, ctrl }) => {
+      await page.evaluate(({ id, to, ctrl, shift }) => {
         const row = document.getElementById(id), dataTransfer = new DataTransfer()
-        const at = { clientX: to.x, clientY: to.y, bubbles: true, cancelable: true, ctrlKey: ctrl, dataTransfer }
+        const at = { clientX: to.x, clientY: to.y, bubbles: true, cancelable: true, ctrlKey: ctrl, shiftKey: shift, dataTransfer }
         row.dispatchEvent(new DragEvent('dragstart', at))
         const target = document.elementFromPoint(to.x, to.y)
         for (const type of ['dragenter', 'dragover']) target.dispatchEvent(new DragEvent(type, at))
         window.__variaServerDrag = { row, target, at }
-      }, { id, to, ctrl })
+      }, { id, to, ctrl, shift })
       if (card) await expect(serverDropCard(page)).toContainText(card)
       await page.evaluate(() => {
         const { row, target, at } = window.__variaServerDrag
@@ -2570,6 +2570,29 @@ try {
     await expect(documentTabs(page).getByRole('tab')).toHaveCount(2)
     await expect.poll(serverOf).toContain('pin-e')
     console.log('Object Explorer checks: a server dropped on a query tab or its editor moves the query there, the same server is refused, Ctrl inserts the name, and the strip opens a new query.')
+
+    // Several selected servers travel together. On a single-server query they replace its server, making it a multi-server
+    // query; Shift with one server keeps the query's own beside it; on a multi-server query the lists merge, and servers
+    // it already targets are refused; on the strip a new multi-server query opens.
+    const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+    await (await explorerRow(page, 'pin-a')).click()
+    await (await explorerRow(page, 'pin-b')).click({ modifiers: [mod] })
+    await expect(explorerMultiBar(page)).toContainText('2 SQL Servers selected')
+    const replaced = await activeDocumentName(page)
+    await dragOnto('pin-a', await centre(activeDocument(page)), { card: `Run ${replaced} on 2 servers instead of pin-e` })
+    await expect(multiTargetTrigger(page)).toContainText('2 SQL Servers')
+    const single = documentTabs(page).getByRole('tab').first()
+    await dragOnto('pin-d', await centre(single), { shift: true, card: 'Add pin-d to' })
+    await expect.poll(() => activeDocumentName(page)).not.toBe(replaced)
+    await expect(multiTargetTrigger(page)).toContainText('2 SQL Servers')
+    await dragOnto('pin-a', await centre(activeDocument(page)), { card: 'Add 2 servers to' })
+    await expect(multiTargetTrigger(page)).toContainText('4 SQL Servers')
+    await dragOnto('pin-a', await centre(activeDocument(page)), { card: 'already targeted' })
+    await expect(multiTargetTrigger(page)).toContainText('4 SQL Servers')
+    await dragOnto('pin-a', await emptyQueryStripPoint(page.locator(part.activeEditorGroup)), { card: 'Open a new multi-server query on 2 SQL Servers' })
+    await expect(documentTabs(page).getByRole('tab')).toHaveCount(3)
+    await expect(multiTargetTrigger(page)).toContainText('2 SQL Servers')
+    console.log('Object Explorer checks: a drag of selected servers replaces the server of a single-server query with them, Shift adds one beside the server a query has, a multi-server query merges them and refuses ones it has, and the strip opens a new multi-server query.')
   }
 
   // 14. A real server: a scratch database's table and columns, and F5 after DDL in a query.

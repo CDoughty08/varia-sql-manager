@@ -85,6 +85,7 @@ export const guideCatalog = {
       'src/renderer/src/CrossEngineEditor.tsx',
       'src/renderer/src/dialogs/MultiExecuteDialog.tsx',
       'src/renderer/src/results/MultiRunSummary.tsx',
+      'src/renderer/src/editor-groups/server-drop.ts',
       'backend/Varia.Backend/MultiQuery/',
       'docs/multi-server-query.md'
     ]

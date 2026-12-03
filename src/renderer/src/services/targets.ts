@@ -76,6 +76,35 @@ export class TargetService {
       this.update(tabId, { connectionId: next?.id, database, targetId, attachWanted: !!next })
     })
   }
+  /**
+   * Turns a single-server query into a same-engine multi-server query on `targets` (several servers dropped on it), ending
+   * its session first as Change Connection does: an open transaction is committed or rolled back as the user answers, and
+   * Cancel leaves the query as it was. `ended` runs once the session has ended, just before the switch (the drop releases
+   * the query's results there). Returns whether the query switched.
+   */
+  async toMultiServer(tabId: string, targets: readonly MultiDocumentTarget[], ended?: () => void): Promise<boolean> {
+    const document = this.documents.get(tabId)
+    if (!document || !isQueryDocument(document) || document.multiMode || !targets.length) return false
+    const live = (target: MultiDocumentTarget) => {
+      const connection = target.connectionId ? this.connections.get(target.connectionId) : undefined
+      return isLiveConnection(connection) ? connection.generation : undefined
+    }
+    const generations = targets.map(live)
+    let switched = false
+    await this.runDocumentTask(async () => {
+      const plan = await this.queries.confirmSessions('changeConnection', [tabId], { bigQuery: targets[0]!.provider === 'bigquery' })
+      if (!plan) return
+      const note = await this.documents.endSession(tabId, plan.get(tabId))
+      const now = this.documents.get(tabId)
+      if (!now || now.multiMode || targets.some((target, index) => live(target) !== generations[index]))
+        throw new Error('A server changed while ending the query session. Drag the servers onto the query again.')
+      ended?.()
+      this.documents.toMultiServer(tabId, targets)
+      if (note) this.queries.sessionNote?.(tabId, note)
+      switched = true
+    })
+    return switched
+  }
   /** Moves a query to another database, or a BigQuery query to another dataset. A dataset in another location than the
    *  query's session ends the session (a session lives in one location): `switchLocation` asks first, and Don't Switch keeps the dataset. */
   changeDatabase(tabId: string, database: string): void {
