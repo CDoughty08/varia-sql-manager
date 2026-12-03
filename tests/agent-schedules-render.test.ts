@@ -264,9 +264,9 @@ describe('The Schedules grid', () => {
     expect(scheduleJobNames({ ...model, schedules: [record(1, 'One', 'sa')] }, { 1: { state: 'ready', jobs: [jobX, { ...jobX, id: 'y', name: 'Y' }] } }).get(1)).toEqual(['X', 'Y'])
   })
 
-  it("draws a selected schedule's newer jobs read in the grid when it lists more than the Jobs count", async () => {
+  const renderBelow = async (jobCount: number) => {
     const jobX = { id: '0000000c-0000-4000-8000-000000000000', name: 'X', enabled: true, owner: 'sa', version: 1 }
-    const below: AgentSchedulesModel = { ...model, schedules: [{ ...record(1, 'One', 'sa'), jobCount: 1 }], jobs: [jobX] }
+    const below: AgentSchedulesModel = { ...model, schedules: [{ ...record(1, 'One', 'sa'), jobCount }], jobs: [jobX] }
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
@@ -282,13 +282,26 @@ describe('The Schedules grid', () => {
     const settle = async () => { await act(async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }) }
     await settle()
     const cell = () => host.querySelectorAll('table.agent-table tbody tr td')[4]
-    expect(cell().textContent).toBe('1 job')
+    const before = cell().textContent
     await act(async () => { fixture.schedules.select(id, '1') })
     await settle()
-    expect(cell().textContent).toBe('Shared: X, +1 (X, Y)')
-    // Detaching both jobs says so, rather than that none use it or that the read failed.
+    const after = cell().textContent
     await act(async () => { fixture.schedules.toggleJob(id, jobX.id, false); fixture.schedules.toggleJob(id, '0000000d-0000-4000-8000-000000000000', false) })
-    expect(host.querySelector('[aria-label="Jobs using it"]')?.textContent).toContain('Every job that uses it is detached on save.')
+    return { before, after, note: host.querySelector('[aria-label="Jobs using it"]')?.textContent }
+  }
+
+  it("draws a selected schedule's newer jobs read in the grid when it lists more than the Jobs count", async () => {
+    const { before, after, note } = await renderBelow(1)
+    expect(before).toBe('1 job')
+    expect(after).toBe('Shared: X, +1 (X, Y)')
+    // Detaching both jobs says so, rather than that none use it or that the read failed.
+    expect(note).toContain('Every job that uses it is detached on save.')
+  })
+
+  it("does not call every job detached when another login's job still uses the schedule", async () => {
+    const { note } = await renderBelow(3)
+    expect(note).not.toContain('Every job that uses it is detached on save.')
+    expect(note).toContain('Only your own jobs are listed.')
   })
 
   it("warns in the job document once a shared schedule is edited, counting the newer read's jobs, and Copy for this job only clears it", async () => {
@@ -344,6 +357,52 @@ describe('The Schedules grid', () => {
     expect(banner()).toBeNull()
     // The copy keeps the name the user gave it.
     expect(fixture.jobDocuments.get(id)!.draft!.schedules.at(-1)!.fields.name).toBe('Nightly 03:00')
+  })
+
+  it("still warns in the job document when sysadmin's capped links miss a shared schedule's other jobs", async () => {
+    const self = '0000000d-0000-4000-8000-000000000000'
+    const jobDoc: AgentJobDocumentModel = {
+      job: { jobId: self, name: 'ETL', enabled: true, description: '', category: '[Uncategorized (Local)]', owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '', netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-01T00:00:00', modified: '2026-11-20T00:00:00.000', version: 4, startStepId: 1 },
+      login: 'sa', sysadmin: true, platform: 'windows', categories: ['[Uncategorized (Local)]'], operators: [], owners: ['sa'], steps: [], alerts: [], alertsEditable: true, mail: { checked: false, sysadmin: true },
+      schedules: [{ ...record(1, 'Nightly 02:00', 'sa'), enabled: true, jobCount: 3 }], now: '2026-11-22T14:30:00'
+    }
+    // The links list stopped at its cap before this schedule's other two links.
+    const shared: AgentSchedulesModel = { ...model, sysadmin: true, schedules: [{ ...record(1, 'Nightly 02:00', 'sa'), enabled: true, jobCount: 3 }], jobs: [{ id: self, name: 'ETL', enabled: true, owner: 'sa', version: 1 }], links: [{ scheduleId: 1, jobId: self }] }
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    let answerShared: (() => void) | undefined
+    fixture.api.describeObject.mockImplementation(async params => params.dialog === 'agentSchedules'
+      ? await new Promise<{ ok: true, value: ActionDescribeResult }>(resolve => { answerShared = () => resolve({ ok: true, value: { agentSchedules: shared, elapsedMs: 1 } as ActionDescribeResult }) })
+      : { ok: true, value: { agentJobDocument: jobDoc, elapsedMs: 1 } as ActionDescribeResult })
+    const id = fixture.jobDocuments.openJob('c1', 'ETL')
+    const settle = async () => { await act(async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }) }
+    await settle()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const draw = async () => {
+      const state = fixture.jobDocuments.get(id)!
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(JobSchedules, { state, model: state.model!, draft: state.draft!, editable: true, service: fixture.jobDocuments }) })) })
+    }
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    fixture.jobDocuments.selectSchedule(id, 's:1')
+    fixture.jobDocuments.updateSchedule(id, 's:1', { ...fixture.jobDocuments.get(id)!.draft!.schedules[0].fields, activeStartTime: 40000 })
+    await draw()
+    // Before any shared read starts, nothing claims one is under way.
+    expect(host.textContent).not.toContain('Reading which jobs use it')
+    fixture.jobDocuments.ensureShared(id)
+    await settle()
+    await draw()
+    expect(host.textContent).toContain('Reading which jobs use it')
+    answerShared!()
+    await settle()
+    await draw()
+    expect(host.textContent).not.toContain('Reading which jobs use it')
+    const banner = host.querySelector('[role="group"][aria-label="Shared schedule"]')
+    expect(banner?.querySelector('[role="alert"]')?.textContent).toBe('Also used by 2 other jobs. Saving changes when they run too.')
+    expect(host.querySelector('.agent-schedule-item')?.textContent).toContain('shared with 2 jobs')
   })
 
   it('words the Schedules banner for unseen and unread jobs, joins one name with "and", and opens a named job', async () => {

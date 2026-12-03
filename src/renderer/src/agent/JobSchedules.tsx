@@ -37,13 +37,13 @@ function otherJobs(state: JobDocumentState, model: AgentJobDocumentModel, schedu
   return state.scheduleJobs?.[scheduleId]?.jobs?.filter(job => job.id.toLowerCase() !== self)
 }
 
-/** How many other jobs use an entry's schedule: sysadmin's links once its jobs were read (the newest, whole answer), else the larger of
- *  the job read's count and the jobs the shared or the schedule's own read lists, so a newer attach is not missed. */
+/** How many other jobs use an entry's schedule: the larger of the job read's count and what the shared read knows (sysadmin's links,
+ *  which are capped and can miss some, else the jobs the shared or the schedule's own read lists), so neither undercounts the other. */
 function otherCountOf(state: JobDocumentState, model: AgentJobDocumentModel, entry: JobScheduleEntry, record: AgentScheduleRecord | undefined): number {
   if (!record || entry.id === undefined) return 0
   const shared = state.shared?.model, self = model.job?.jobId.toLowerCase()
-  if (shared?.links && shared.jobs) return shared.links.filter(link => link.scheduleId === entry.id && link.jobId.toLowerCase() !== self).length
-  return Math.max(record.jobCount - (entry.attached ? 0 : 1), otherJobs(state, model, entry.id)?.length ?? 0)
+  const listed = shared?.links && shared.jobs ? shared.links.filter(link => link.scheduleId === entry.id && link.jobId.toLowerCase() !== self).length : otherJobs(state, model, entry.id)?.length ?? 0
+  return Math.max(record.jobCount - (entry.attached ? 0 : 1), listed)
 }
 /** Each shared read's other jobs with their schedules and durations, by the job they leave out: built once per read, not per keystroke. */
 const scheduledJobs = new WeakMap<AgentSchedulesModel, Map<string, { readonly others: readonly ScheduledJob[]; readonly mine?: number }>>()
@@ -163,7 +163,8 @@ function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly
   const otherCount = otherCountOf(state, model, entry, record)
   const sharedEdited = !!record && otherCount > 0 && !readOnly && scheduleEdited(record, entry.fields)
   const jobsFailed = !!record && (state.scheduleJobs?.[record.id]?.state === 'failed' || (!!state.shared?.model?.links && !state.shared.model.jobs) || (others === undefined && state.shared?.state === 'failed'))
-  const jobsReading = others === undefined && !jobsFailed
+  // Only a read under way is pending: one never started (offline, closed) says nothing rather than reading forever.
+  const jobsReading = others === undefined && !jobsFailed && (state.shared?.state === 'loading' || (!!record && state.scheduleJobs?.[record.id]?.state === 'loading'))
   const unseen = sharedEdited && others !== undefined ? Math.max(0, otherCount - others.length) : 0
   // Sysadmin's read lists every job, so one it does not name is one Varia could not list, not one the login cannot see.
   const unseenText = !unseen ? '' : state.shared?.model?.links ? jobScheduleText.sharedEditedUnlisted(unseen) : jobScheduleText.sharedEditedUnseen(unseen)
