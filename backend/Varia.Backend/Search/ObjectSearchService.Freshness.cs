@@ -512,11 +512,13 @@ internal sealed partial class ObjectSearchService
         return result is { Unchecked: true };
     }
 
-    /// <summary>Test seam: invokes <see cref="ReadOnceAsync"/> directly for concurrency/deadlock regression tests.</summary>
-    internal async Task<ObjectIndexSkip?> ReadOnceForTestsAsync(string connectionId, string database, CancellationToken token, bool readAlone = false)
+    /// <summary>Test seam: invokes <see cref="ReadOnceAsync"/> directly for concurrency/deadlock/recovery regression tests.</summary>
+    internal async Task<ObjectIndexSkip?> ReadOnceForTestsAsync(string connectionId, string database, CancellationToken token, bool readAlone = false,
+        long recoverReserveBytes = 0, long recoverKeepFree = 0)
     {
         var state = GetOrAddState(connectionId);
-        var (skip, _) = await ReadOnceAsync(connectionId, state, database, IndexRender(host.Profile(connectionId)), definitions: true, perDatabase: false, children: true, token, readAlone);
+        var (skip, _) = await ReadOnceAsync(connectionId, state, database, IndexRender(host.Profile(connectionId)), definitions: true, perDatabase: false, children: true, token, readAlone,
+            recoverReserveBytes: recoverReserveBytes, recoverKeepFree: recoverKeepFree);
         return skip;
     }
 

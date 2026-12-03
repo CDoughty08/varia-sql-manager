@@ -975,7 +975,7 @@ internal sealed class DatabaseIndex
                     if (loaded.ChildrenLeftOut && !ChildrenLeftOut) countsNeedChildren = true;
                 }
             }
-            if (takeChildren && countsNeedChildren && !loaded.ChildrenLeftOut)
+            if ((takeNames || takeChildren) && countsNeedChildren && !loaded.ChildrenLeftOut)
             {
                 Modules = loaded.Modules;
                 Cut = loaded.Cut;

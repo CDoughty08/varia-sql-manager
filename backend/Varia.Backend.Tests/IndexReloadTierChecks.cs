@@ -1322,7 +1322,21 @@ internal static class IndexReloadTierChecks
                 check(defOutcome == PartLoadOutcome.Attached && childOutcome == PartLoadOutcome.Attached
                     && stubUnit.FullyHot && stubUnit.Modules == origModules && stubUnit.Cut == origCut && stubUnit.LeftOut == origLeftOut,
                     $"T-4.R2-3: waking FromStub with Definitions then Children restores full counts (def={defOutcome}, child={childOutcome}, mods={stubUnit.Modules}/{origModules}, leftOut={stubUnit.LeftOut}/{origLeftOut})");
+
+                // R3-#2: FromStub -> LoadPartAsync(Definitions) -> Evict(Names) -> LoadPartAsync(Names) also heals countsNeedChildren.
+                var c3 = Guid.NewGuid().ToString();
+                var idx3 = second.IndexForChecks(c3, scope);
+                var stub3 = second.Store.LoadStub(saved, idx3).Value!;
+                stub3.Sync = sync.ToBytes();
+                idx3.Put(stub3);
+                var def3 = await second.LoadPartAsync(c3, "CompDb", IndexLedgerTier.Definitions, priority: IndexAdmissionPriority.Interactive, token: CancellationToken.None);
+                idx3.Evict(stub3, IndexLedgerTier.Names);
+                var names3 = await second.LoadPartAsync(c3, "CompDb", IndexLedgerTier.Names, priority: IndexAdmissionPriority.Interactive, token: CancellationToken.None);
+                check(def3 == PartLoadOutcome.Attached && names3 == PartLoadOutcome.Attached
+                    && stub3.Modules == origModules && stub3.Cut == origCut && stub3.LeftOut == origLeftOut,
+                    $"T-4.R3-2: Evict(Names) -> LoadPartAsync(Names) heals countsNeedChildren (def={def3}, names={names3}, mods={stub3.Modules}/{origModules}, leftOut={stub3.LeftOut}/{origLeftOut})");
                 second.Forget(c2);
+                second.Forget(c3);
                 await second.Store.Idle();
                 check(second.Budget.Used == 0, $"T-4.R2-3: clean budget (used={second.Budget.Used})");
             }
@@ -1430,6 +1444,71 @@ internal static class IndexReloadTierChecks
                 budget.Release(hold);
             }
             check(budget.Used == 0, $"T-4.R2-10: clean budget (used={budget.Used})");
+        }
+
+        // R3-#1: ReadOnceInnerAsync recovery reservation clamps against FreeRetryRoomBytes(recoverKeepFree, creditUnit: null)
+        // so pinned `held.Bytes` does not inflate `reserveWant` and `availRoom == 0` never stalls 5 s in admission.
+        {
+            using var folder = new BigQueryReloadChecks.Folder();
+            var host = new FakeSqlHost();
+            var (sync, _) = MakeSqlSync(504, "no-stall-recover");
+            var limit = 1024 * 1024L;
+            var limits = new ObjectIndexLimits { MemoryBytes = limit, NamesReserveBytes = limit / ObjectIndexLimits.NamesReserveShare };
+            using var service = NewService(folder, host, limits);
+            var c1 = Guid.NewGuid().ToString();
+            var scope = service.ScopeOf(c1, host.Profile(c1))!;
+            var idx = service.IndexForChecks(c1, scope);
+            var heldUnit = BuildRichSqlUnit(service.Budget, service.Pool, "StallDb", "stall", tables: 40, columnsPerTable: 4, sync.ToBytes(), service.Store.ReadNumber(), leftOut: 1, neededBytes: 180 * 1024L);
+            idx.Put(heldUnit);
+            await service.Store.Idle();
+            // Evict Children so heldUnit is Names-only (cold Children) with heldUnit.Bytes > 0.
+            idx.Evict(heldUnit, IndexLedgerTier.Children);
+
+            // Case A: availRoom (excluding pinned heldUnit) = 80 KiB, while recoverReserveBytes - heldUnit.Bytes = 160 KiB.
+            // Without creditUnit: null clamping, admission would wait 5 s trying to reserve 120+ KiB when only 80 KiB exists!
+            var wantFreeAboveReserve = 80 * 1024L;
+            var holdA = Math.Max(0, service.Budget.Free - (limits.NamesReserveBytes + wantFreeAboveReserve));
+            check(service.Budget.TryTake(holdA), "T-4.R3-1: positioned budget for partial availRoom");
+            try
+            {
+                long reservedInReader = -1;
+                service.SqlDatabaseReaderForChecks = (_, db, _, _, reader, _) =>
+                {
+                    reservedInReader = reader.LeaseForChecks?.ReservedRemaining ?? 0;
+                    return Task.FromResult<DatabaseIndex?>(BuildRichSqlUnit(service.Budget, service.Pool, db, "stall2", tables: 4, columnsPerTable: 2, sync.ToBytes(), reader.Number));
+                };
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var skipA = await service.ReadOnceForTestsAsync(c1, "StallDb", CancellationToken.None,
+                    recoverReserveBytes: heldUnit.Bytes + 160 * 1024L, recoverKeepFree: limits.NamesReserveBytes);
+                sw.Stop();
+                check(skipA is null && sw.ElapsedMilliseconds < 1500 && reservedInReader > 0 && reservedInReader <= wantFreeAboveReserve,
+                    $"T-4.R3-1a: partial availRoom clamps reserveWant excluding pinned held without 5 s stall (ms={sw.ElapsedMilliseconds}, reserved={reservedInReader}, max={wantFreeAboveReserve})");
+
+                // Case B: availRoom == 0 (budget.Free < NamesReserveBytes with no evictable tiers) skips reserving and completes immediately.
+                var holdB = Math.Max(0, service.Budget.Free - limits.NamesReserveBytes + 16 * 1024L);
+                check(service.Budget.TryTake(holdB), "T-4.R3-1: positioned budget for zero availRoom");
+                try
+                {
+                    reservedInReader = -1;
+                    sw.Restart();
+                    var skipB = await service.ReadOnceForTestsAsync(c1, "StallDb", CancellationToken.None,
+                        recoverReserveBytes: 200 * 1024L, recoverKeepFree: limits.NamesReserveBytes);
+                    sw.Stop();
+                    check(skipB is null && sw.ElapsedMilliseconds < 1500 && reservedInReader == 0,
+                        $"T-4.R3-1b: zero availRoom skips recovery reservation without 5 s stall (ms={sw.ElapsedMilliseconds}, reserved={reservedInReader})");
+                }
+                finally
+                {
+                    service.Budget.Release(holdB);
+                }
+            }
+            finally
+            {
+                service.Budget.Release(holdA);
+            }
+            service.Forget(c1);
+            await service.Store.Idle();
+            check(service.Budget.Used == 0, $"T-4.R3-1: clean budget (used={service.Budget.Used})");
         }
     }
 }

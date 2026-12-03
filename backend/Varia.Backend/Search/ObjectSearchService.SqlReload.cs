@@ -549,6 +549,7 @@ internal sealed partial class ObjectSearchService
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && lease is { Outgrown: true } && !stop.IsCancellationRequested) { ReleaseUnitHold(); throw new BuildOutgrownException(); }
         catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException && !token.IsCancellationRequested) { ReleaseUnitHold(); return Count(ref reloadFailed, database, "failed"); }
+        catch { ReleaseUnitHold(); throw; }
         if (fingerprint is not { } now) { ReleaseUnitHold(); return Count(ref reloadFailed, database, "failed"); }
         var compared = now.Compare(saved, definitions, children);
         if (compared == "identity") { ReleaseUnitHold(); return Count(ref reloadIdentity, database, "identity"); }

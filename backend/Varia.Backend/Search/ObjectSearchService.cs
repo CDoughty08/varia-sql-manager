@@ -1568,10 +1568,11 @@ internal sealed partial class ObjectSearchService : IDisposable
             var reserveWant = 0L;
             if (EvictionEnabled && recoverReserveBytes > 0)
             {
-                var netNeed = Math.Max(4096L, recoverReserveBytes - (held?.Bytes ?? 0));
-                var availRoom = FreeRetryRoomBytes(recoverKeepFree, held);
-                if (availRoom > 0) netNeed = Math.Min(netNeed, Math.Max(4096L, availRoom));
-                reserveWant = readAlone ? netNeed : Math.Min(netNeed, Math.Max(4096L, Limits.Shares.NetBuildAllowance));
+                // Pinned `held` is already credited to DatabaseReader and cannot be evicted by admission, so clamp against
+                // reservable room excluding `held` (`creditUnit: null`); skip reserving when <= 0 so admission never stalls.
+                var availRoom = FreeRetryRoomBytes(recoverKeepFree, creditUnit: null);
+                var netNeed = Math.Min(Math.Max(4096L, recoverReserveBytes - (held?.Bytes ?? 0)), availRoom);
+                reserveWant = netNeed <= 0 ? 0 : readAlone ? netNeed : Math.Min(netNeed, Math.Max(4096L, Limits.Shares.NetBuildAllowance));
             }
             var reserveTimeout = reserveWant > 0 ? TimeSpan.FromSeconds(5) : (TimeSpan?)null;
             lease = readAlone
