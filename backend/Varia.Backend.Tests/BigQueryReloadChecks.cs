@@ -27,6 +27,7 @@ internal static class BigQueryReloadChecks
         await Restarted(check);
         await StaleMarked(check);
         await MarkedElsewhere(check);
+        await MarkedElsewhereNoticeMidBuild(check);
         await StoppedWhileLoading(check);
         await Superseded(check);
         await Unchecked(check);
@@ -54,6 +55,7 @@ internal static class BigQueryReloadChecks
         public int RoutineCalls => Volatile.Read(ref routines);
         public readonly ConcurrentDictionary<string, int> TablesOf = new(StringComparer.Ordinal);
         public Func<string, CancellationToken, Task>? OnDatasets { get; set; }
+        public Func<string, string, CancellationToken, Task>? OnObjects { get; set; }
         public Func<string, string, string, CancellationToken, Task>? OnTable { get; set; }
         /// <summary>The error a dataset's listing throws, or null to list it (the checks fail a read whole with it).</summary>
         public Func<string, string, Exception?>? FailObjects { get; set; }
@@ -75,9 +77,10 @@ internal static class BigQueryReloadChecks
             if (OnDatasets is not null) await OnDatasets(project, token);
             return new([.. (Projects.TryGetValue(project, out var sets) ? sets.Keys : []).Order(StringComparer.Ordinal)], false);
         }
-        public Task<BigQueryListing> ObjectsAsync(string connectionId, string project, string dataset, CancellationToken token)
+        public async Task<BigQueryListing> ObjectsAsync(string connectionId, string project, string dataset, CancellationToken token)
         {
             Interlocked.Increment(ref objects);
+            if (OnObjects is not null) await OnObjects(project, dataset, token);
             if (FailObjects?.Invoke(project, dataset) is { } failure) throw failure;
             if (!Projects.TryGetValue(project, out var sets) || !sets.TryGetValue(dataset, out var items)) throw new RequestException("NOT_FOUND", "Not found.");
             var listed = items.Where(item => item.Kind is "TABLE" or "VIEW").Select(item => new TableList.TablesData
@@ -92,7 +95,7 @@ internal static class BigQueryReloadChecks
             {
                 ModelReference = new() { ProjectId = project, DatasetId = dataset, ModelId = item.Name }, CreationTime = item.Created, LastModifiedTime = item.Modified
             }).ToList();
-            return Task.FromResult(new BigQueryListing(listed, routinesListed, models, false));
+            return new BigQueryListing(listed, routinesListed, models, false);
         }
         public async Task<Table> TableAsync(string connectionId, string project, string dataset, string table, CancellationToken token)
         {
@@ -399,6 +402,103 @@ internal static class BigQueryReloadChecks
         check(search.SavedLoads is { Loaded: 4, Unchanged: 3 } && source.TablesOf.GetValueOrDefault(Billing + ".ops") == 2 && source.TableCalls == 2,
             "a loaded dataset that another connection's DDL marks stale is read whole by its listing, and only it");
         check(Unit(search, Billing, "ops") is { } saved && BigQuerySync.From(saved.Sync) is { Whole: true }, "and the read after the mark is saved");
+    }
+
+    private static async Task MarkedElsewhereNoticeMidBuild(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var source = World();
+        using (var first = Session(folder))
+        {
+            await Build(first, source, Guid.NewGuid().ToString());
+            await first.Store.Idle();
+        }
+        // Case A: remote store mark happens BEFORE Pass 1 begins, but OnUnitMarked runs asynchronously mid-build (after Seen, before Hold).
+        // Because storeSeen > notice.Mark, Hold must still save the post-mark read and Clear must clear the already-covered stale mark.
+        source.Reset();
+        using (var search = Session(folder))
+        {
+            var id = Guid.NewGuid().ToString();
+            var origUnitMarked = search.Store.UnitMarked!;
+            var noticeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowNotice = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var noticeDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            search.Store.UnitMarked = notice =>
+            {
+                if (notice.Project == Billing && notice.Dataset == "ops")
+                {
+                    noticeEntered.TrySetResult();
+                    allowNotice.Task.GetAwaiter().GetResult();
+                    origUnitMarked(notice);
+                    noticeDone.TrySetResult();
+                }
+                else origUnitMarked(notice);
+            };
+            var listing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            source.OnDatasets = async (project, token) =>
+            {
+                if (project != Billing) return;
+                listing.TrySetResult();
+                await release.Task.WaitAsync(token);
+            };
+            source.OnObjects = async (project, dataset, token) =>
+            {
+                if (project != Billing || dataset != "ops") return;
+                allowNotice.TrySetResult();
+                await noticeDone.Task.WaitAsync(token);
+            };
+            try
+            {
+                var build = Build(search, source, id);
+                await listing.Task;
+                search.MarkSavedStale(Principal, Billing, "ops");
+                await noticeEntered.Task;
+                release.SetResult();
+                await build;
+            }
+            finally
+            {
+                allowNotice.TrySetResult();
+                source.OnDatasets = null;
+                source.OnObjects = null;
+            }
+            await search.Store.Idle();
+            check(Unit(search, Billing, "ops") is { } savedA && BigQuerySync.From(savedA.Sync) is { Whole: true }
+                && !search.StaleOf(id).Contains((Billing, "ops")),
+                "a delayed OnUnitMarked notice from a remote mark older than storeSeen never suppresses SaveWhenHeld or leaves a stale mark behind");
+        }
+        // Case B: remote store mark happens AFTER Pass 1 begins (notice.Mark > storeSeen) and OnUnitMarked runs mid-build.
+        // Hold must still suppress SaveWhenHeld and keep the stale mark pending.
+        source.Reset();
+        using (var search = Session(folder))
+        {
+            var id = Guid.NewGuid().ToString();
+            var origUnitMarked = search.Store.UnitMarked!;
+            var noticeDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            search.Store.UnitMarked = notice =>
+            {
+                origUnitMarked(notice);
+                if (notice.Project == Billing && notice.Dataset == "ops") noticeDone.TrySetResult();
+            };
+            source.OnObjects = async (project, dataset, token) =>
+            {
+                if (project != Billing || dataset != "ops") return;
+                search.MarkSavedStale(Principal, Billing, "ops");
+                await noticeDone.Task.WaitAsync(token);
+            };
+            try
+            {
+                await Build(search, source, id);
+            }
+            finally
+            {
+                source.OnObjects = null;
+            }
+            await search.Store.Idle();
+            check(Unit(search, Billing, "ops") is null && search.StaleOf(id).Contains((Billing, "ops")),
+                "a remote mark landing after Pass 1 begins still suppresses SaveWhenHeld and keeps the dataset marked stale");
+        }
     }
 
     // ---- A build stopped while it loads leaves the rest to the next ----

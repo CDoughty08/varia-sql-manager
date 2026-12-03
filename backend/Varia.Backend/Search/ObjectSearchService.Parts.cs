@@ -788,6 +788,7 @@ internal sealed partial class ObjectSearchService
             {
                 state.StaleMarks++;
                 state.Stale[(unit.Database, dataset)] = state.StaleMarks;
+                state.RemoteStaleSeq.Remove((unit.Database, dataset));
                 state.Relist.Remove((unit.Database, dataset));
                 state.Due.Remove(unit.Key);
             }
@@ -1086,7 +1087,7 @@ internal sealed partial class ObjectSearchService
                             }
                             else
                             {
-                                built.SaveWhenHeld = !(state.Stale.TryGetValue((project, dataset), out var mark) && mark != seenMark);
+                                built.SaveWhenHeld = !MarkedAfterReadLocked(state, project, dataset, seenMark, storeSeen);
                             }
                             if (lease.ReadAlone) built.ReadAloneRelease = lease.HandOffReadAlone();
                             state.Index.Put(built);

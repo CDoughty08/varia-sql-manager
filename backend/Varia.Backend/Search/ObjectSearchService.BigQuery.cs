@@ -241,6 +241,7 @@ internal sealed partial class ObjectSearchService
         {
             if (!state.BigQuery) return;
             state.Stale[(project, dataset)] = ++state.StaleMarks;
+            state.RemoteStaleSeq.Remove((project, dataset));
             state.Relist.Remove((project, dataset));
             MarkedNowLocked(state, project, dataset);
             ClearHydrateNegativeCacheLocked(state, project, dataset);
@@ -317,6 +318,7 @@ internal sealed partial class ObjectSearchService
                 || state.Index.Databases.Any(read => read.Dataset is not null && read.Database == project))
             {
                 state.Stale[(project, dataset)] = ++state.StaleMarks;
+                state.RemoteStaleSeq.Remove((project, dataset));
                 state.Relist.Remove((project, dataset));
                 MarkedNowLocked(state, project, dataset);
                 state.Index.Sink?.Stale(project, dataset);
@@ -557,7 +559,8 @@ internal sealed partial class ObjectSearchService
         void Clear((string, string) target)
         {
             lock (state.Gate)
-                if (state.Stale.TryGetValue(target, out var mark) && mark == seen.GetValueOrDefault(target)) state.Stale.Remove(target);
+                if (!MarkedAfterReadLocked(state, target.Item1, target.Item2, seen.GetValueOrDefault(target), storeSeen.GetValueOrDefault(target, long.MaxValue)))
+                    RemoveStaleLocked(state, target);
         }
         void ClearRelist((string, string) target)
         {
@@ -572,7 +575,7 @@ internal sealed partial class ObjectSearchService
                 // Only prune stale/relist marks that existed before the dataset listing began; DDL arriving mid-build stays marked.
                 foreach (var gone in state.Stale.Where(pair => pair.Key.Project == project && !keptDatasets.Contains(pair.Key.Dataset) && pair.Value <= beforeListing).Select(pair => pair.Key).ToList())
                 {
-                    state.Stale.Remove(gone);
+                    RemoveStaleLocked(state, gone);
                     stale.Remove(gone);
                 }
                 foreach (var gone in state.Relist.Where(pair => pair.Key.Project == project && !keptDatasets.Contains(pair.Key.Dataset) && pair.Value <= beforeListing).Select(pair => pair.Key).ToList())
@@ -591,7 +594,7 @@ internal sealed partial class ObjectSearchService
                 state.Index.KeepWhere(read => allowed.Contains(read.Database), gone: false);
                 foreach (var gone in state.Stale.Keys.Where(key => !allowed.Contains(key.Project)).ToList())
                 {
-                    state.Stale.Remove(gone);
+                    RemoveStaleLocked(state, gone);
                     stale.Remove(gone);
                 }
                 foreach (var gone in state.Relist.Keys.Where(key => !allowed.Contains(key.Project)).ToList())
@@ -877,7 +880,7 @@ internal sealed partial class ObjectSearchService
                 {
                     foreach (var gone in state.Stale.Where(pair => pair.Key.Project == project && pair.Value <= before).Select(pair => pair.Key).ToList())
                     {
-                        state.Stale.Remove(gone);
+                        RemoveStaleLocked(state, gone);
                         stale.Remove(gone);
                     }
                     foreach (var gone in state.Relist.Where(pair => pair.Key.Project == project && pair.Value <= before).Select(pair => pair.Key).ToList())
@@ -924,7 +927,7 @@ internal sealed partial class ObjectSearchService
                                 state.Index.KeepWhere(read => !(read.Database == project && read.Dataset == dataset), gone: true);
                                 state.DatasetSkips.Remove((project, dataset));
                                 if (state.Stale.TryGetValue((project, dataset), out var mark) && mark <= beforeObjects)
-                                    state.Stale.Remove((project, dataset));
+                                    RemoveStaleLocked(state, (project, dataset));
                                 if (state.Relist.TryGetValue((project, dataset), out var relistMark) && relistMark <= beforeObjects)
                                     state.Relist.Remove((project, dataset));
                                 PruneEmptyProjectLocked(project, beforeObjects);
@@ -1148,7 +1151,7 @@ internal sealed partial class ObjectSearchService
                             {
                                 if (state.Stale.TryGetValue((project, onlyDataset), out var mark) && mark <= beforeListing)
                                 {
-                                    state.Stale.Remove((project, onlyDataset));
+                                    RemoveStaleLocked(state, (project, onlyDataset));
                                     stale.Remove((project, onlyDataset));
                                 }
                                 if (state.Relist.TryGetValue((project, onlyDataset), out var relistMark) && relistMark <= beforeListing)
@@ -1520,7 +1523,7 @@ internal sealed partial class ObjectSearchService
                         {
                             foreach (var gone in state.Stale.Keys.Where(key => removedStarred.Contains(key.Project)).ToList())
                             {
-                                state.Stale.Remove(gone);
+                                RemoveStaleLocked(state, gone);
                                 stale.Remove(gone);
                             }
                             foreach (var gone in state.Relist.Keys.Where(key => removedStarred.Contains(key.Project)).ToList())
@@ -1572,7 +1575,7 @@ internal sealed partial class ObjectSearchService
                         state.Index.KeepWhere(read => read.Database != project, gone: false);
                         foreach (var gone in state.Stale.Keys.Where(key => key.Project == project).ToList())
                         {
-                            state.Stale.Remove(gone);
+                            RemoveStaleLocked(state, gone);
                             stale.Remove(gone);
                         }
                         foreach (var gone in state.Relist.Keys.Where(key => key.Project == project).ToList())
@@ -1919,7 +1922,7 @@ internal sealed partial class ObjectSearchService
                             state.PartialProjects = nextPartial;
                             foreach (var gone in state.Stale.Keys.Where(key => !tracked.Contains(key.Project)).ToList())
                             {
-                                state.Stale.Remove(gone);
+                                RemoveStaleLocked(state, gone);
                                 stale.Remove(gone);
                             }
                             foreach (var gone in state.Relist.Keys.Where(key => !tracked.Contains(key.Project)).ToList())
@@ -2294,7 +2297,7 @@ internal sealed partial class ObjectSearchService
                     if (!state.Closed && ReferenceEquals(state.Build, owner))
                     {
                         var liveHeld = state.Index.Get(built.Key);
-                        built.SaveWhenHeld = !(state.Stale.TryGetValue((project, dataset), out var mark) && mark != saved.Seen);
+                        built.SaveWhenHeld = !MarkedAfterReadLocked(state, project, dataset, saved.Seen, saved.StoreSeen);
                         built.ForceSave = saved.ForceSave;
                         built.StaleSeen = saved.StoreSeen;
                         // Pass 2 on pass 1 (or pass 1 on a loaded copy): saved over it at the same number when nothing moved between.

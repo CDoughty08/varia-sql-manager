@@ -117,6 +117,10 @@ internal sealed partial class ObjectSearchService : IDisposable
         public BigQueryBulkStatus? Bulk;
         /// <summary>BigQuery datasets DDL changed since their last read, by project and dataset (under Gate): the next build re-reads them whole.</summary>
         public readonly Dictionary<(string Project, string Dataset), long> Stale = [];
+        /// <summary>Store-level mark sequence for entries in <see cref="Stale"/> that came solely from an asynchronous
+        /// <see cref="OnUnitMarked"/> notice (absent for local marks, cleared on removal). Lets an in-flight read whose
+        /// <c>storeSeen</c> is already past the remote mark recognize that it covers the mark.</summary>
+        public readonly Dictionary<(string Project, string Dataset), long> RemoteStaleSeq = [];
         /// <summary>Numbers each stale mark (under Gate), so a build clears only the marks it saw before it read the dataset.</summary>
         public long StaleMarks;
         /// <summary>BigQuery projects whose DDL could have touched any dataset (a script whose statements could not all be read, DDL
@@ -396,11 +400,23 @@ internal sealed partial class ObjectSearchService : IDisposable
                             state.Index.Evict(read, IndexLedgerTier.Listing);
                         }
                     }
-                    if (!projectMarked && !state.Stale.ContainsKey((read.Database, dataset)))
+                    if (!projectMarked)
                     {
-                        state.Stale[(read.Database, dataset)] = ++state.StaleMarks;
-                        state.Relist.Remove((read.Database, dataset));
-                        state.Due.Remove(read.Key);
+                        var pair = (read.Database, dataset);
+                        if (!state.Stale.ContainsKey(pair))
+                        {
+                            state.Stale[pair] = ++state.StaleMarks;
+                            state.RemoteStaleSeq[pair] = notice.Mark;
+                            state.Relist.Remove(pair);
+                            state.Due.Remove(read.Key);
+                        }
+                        else if (state.RemoteStaleSeq.TryGetValue(pair, out var prevRemote) && notice.Mark > prevRemote)
+                        {
+                            state.Stale[pair] = ++state.StaleMarks;
+                            state.RemoteStaleSeq[pair] = notice.Mark;
+                            state.Relist.Remove(pair);
+                            state.Due.Remove(read.Key);
+                        }
                     }
                     (told ??= []).Add((connectionId, read.Database, dataset, notice.Mark));
                 }
@@ -408,6 +424,25 @@ internal sealed partial class ObjectSearchService : IDisposable
         }
         if (told is null || CopyMarked is not { } hook) return;
         foreach (var (connectionId, project, dataset, mark) in told) hook(connectionId, project, dataset, mark);
+    }
+
+    /// <summary>Removes a BigQuery dataset's stale mark and any tracked remote mark sequence (under <c>state.Gate</c>).</summary>
+    private static void RemoveStaleLocked(State state, (string Project, string Dataset) key)
+    {
+        state.Stale.Remove(key);
+        state.RemoteStaleSeq.Remove(key);
+    }
+
+    /// <summary>Whether a BigQuery dataset received a stale mark not covered by a read that began at (<paramref name="seen"/>,
+    /// <paramref name="storeSeen"/>) (under <c>state.Gate</c>). An asynchronous <see cref="OnUnitMarked"/> notice from a store
+    /// mark strictly older than <paramref name="storeSeen"/> is already covered by this read.</summary>
+    private static bool MarkedAfterReadLocked(State state, string project, string dataset, long seen, long storeSeen)
+    {
+        var key = (project, dataset);
+        if (!state.Stale.TryGetValue(key, out var mark) || mark == seen) return false;
+        if (storeSeen != long.MaxValue && state.RemoteStaleSeq.TryGetValue(key, out var remoteMark) && remoteMark < storeSeen)
+            return false;
+        return true;
     }
 
     private void EnsureReofferTimer()
