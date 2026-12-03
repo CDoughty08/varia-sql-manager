@@ -2074,8 +2074,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       const base = spec.base ?? valueBase(info, spec.kind), number = (this.valueNumbers.get(base + spec.extension) ?? 0) + 1
       this.valueNumbers.set(base + spec.extension, number)
       this.documents.openText({ name: `${base}${number}${spec.extension}`, text: value.text, kind: spec.kind })
-      const limit = info.role === 'xml' || info.role === 'json' || info.role === 'plan' ? '2,097,152' : '65,535'
-      return { opened: true, ...value.truncated ? { message: `This ${kindInfo[spec.kind].value} value was truncated at ${limit} characters, so it opened unformatted.` } : {} }
+      const limit = info.wire === 'binary' ? '32,766 bytes' : info.role === 'xml' || info.role === 'json' || info.role === 'plan' ? '2,097,152 characters' : '65,535 characters'
+      return { opened: true, ...value.truncated ? { message: `This ${kindInfo[spec.kind].value} value was truncated at ${limit}, so it opened unformatted.` } : {} }
     } catch (error) {
       // Its result was closed while the value was read: that is not a failure to report.
       if (!this.has(tabId, run, set)) return { opened: false }

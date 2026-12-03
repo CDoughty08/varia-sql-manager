@@ -3727,6 +3727,8 @@ try {
     expect(xml.split('<o>').length - 1).toBe(200)
     await page.keyboard.press('Control+W')
     await expect(queryTabs()).toHaveCount(1)
+    await cellPreview(page).getByRole('button', { name: 'Close Cell Preview', exact: true }).click()
+    await expect(cellPreview(page)).toHaveCount(0)
     // A statement's error is reported in place, between the messages before and after it; the run keeps its (empty) set
     // on Results, and the Messages strip opens under it.
     await run(`PRINT 'before';\nSELECT 1/0 AS boom;\nPRINT 'after';`)

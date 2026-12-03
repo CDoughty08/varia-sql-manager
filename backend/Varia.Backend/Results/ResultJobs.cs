@@ -282,6 +282,7 @@ internal sealed class ResultJobs(ResultStore store)
             if (plan.Columns.Length == 0) continue;
             var rows = transposed ? plan.Rows.Sum(range => Math.Max(0, Math.Min(range.Last, ResultTextWriter.MaxTransposedRows - 1) - range.First + 1))
                 : plan.Rows.Sum(range => range.Last - range.First + 1);
+            if (rows == 0) continue;
             // A line of n fields has n - 1 separators (a transposed line's name field may be off), and the last line no end.
             floor += transposed ? plan.Columns.Length * (rows - 1 + eolBytes) : rows * (plan.Columns.Length - 1 + eolBytes);
         }

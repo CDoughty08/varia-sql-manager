@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { editor as MonacoEditor } from 'monaco-editor'
+import type { ResultColumn } from '../../../shared/contracts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { observeResize, windows } from '../core/windows'
 import { createQueryEditor, type QueryEditorInstance } from '../editor/create-editor'
@@ -25,10 +26,17 @@ const languageLabels: Readonly<Record<ResolvedPreviewLanguage, string>> = { json
 
 interface TargetCell { readonly entry: EntryKey; readonly row: number; readonly column: number }
 interface ExplicitTarget { readonly cell: TargetCell; readonly baseSig: string }
+interface PrettyCache { readonly lang: 'json' | 'xml'; readonly text: string; readonly formatted: boolean }
+interface PinnedSnapshot {
+  readonly cell: TargetCell
+  readonly column: ResultColumn
+  readonly raw: CellValue
+  readonly pretty?: PrettyCache
+}
 interface LoadedCell {
   readonly key: string
   readonly raw: CellValue
-  readonly pretty?: { readonly lang: 'json' | 'xml'; readonly text: string; readonly formatted: boolean }
+  readonly pretty?: PrettyCache
   readonly loading: boolean
   readonly error?: string
 }
@@ -133,9 +141,9 @@ export default function CellPreviewPanel({
   const menuTarget = useMenuTarget<HTMLElement>(() => ({ kind: 'cellPreview', tabId }))
   const panelRef = useCallback((element: HTMLElement | null) => { panel.current = element; menuTarget(element) }, [menuTarget])
 
-  // Follow the grid's active cell, or stay on a pinned cell; explicit preview requests (link click / double-click / menu) unpin.
+  // Follow the grid's active cell, or stay on a frozen pinned snapshot; explicit preview requests (link click / double-click / menu) unpin.
   useSyncExternalStore(results.selections.subscribe, results.selections.getSnapshot)
-  const [pinned, setPinned] = useState<TargetCell | undefined>(undefined)
+  const [pinned, setPinned] = useState<PinnedSnapshot | undefined>(undefined)
   const [explicit, setExplicit] = useState<ExplicitTarget | undefined>(undefined)
   const [languageChoice, setLanguageChoice] = useState<PreviewLanguage>('auto')
   const [formatMode, setFormatMode] = useState<'pretty' | 'raw'>('pretty')
@@ -183,10 +191,10 @@ export default function CellPreviewPanel({
   // Drop an unpinned explicit target if its result set was closed while other results remain open.
   const validExplicit = explicit && entryOf(tab.sets, explicit.cell.entry) ? explicit.cell : undefined
 
-  const target: TargetCell | undefined = pinned
+  const target: TargetCell | undefined = pinned?.cell
     ?? validExplicit
     ?? (activeEntry && activeSelection ? { entry: activeEntry.key, row: activeSelection.active.row, column: activeSelection.active.column } : undefined)
-  const targetKey = target ? `${target.entry}:${target.row}:${target.column}` : ''
+  const targetKey = target ? `${pinned ? 'p' : 'l'}:${target.entry}:${target.row}:${target.column}` : ''
   const prevTargetKey = useRef(targetKey)
   useEffect(() => {
     if (prevTargetKey.current !== targetKey) {
@@ -195,42 +203,52 @@ export default function CellPreviewPanel({
     }
   }, [targetKey])
 
-  const pinnedMissing = !!pinned && !entryOf(tab.sets, pinned.entry)
+  const pinnedMissing = !!pinned && !entryOf(tab.sets, pinned.cell.entry)
   const entry = target ? entryOf(tab.sets, target.entry) : activeEntry
   const view = entry ? results.sortOf(tabId, entry.key)?.view : undefined
   const handle = view ?? entry?.handle
   const snapshot = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noSnapshot)
   const held = !!snapshot && snapshot.state !== 'released' && snapshot.state !== 'lost'
-  const columnInfo = entry && target ? entry.descriptor.columns[target.column] : undefined
-  const rowValid = !!target && !!snapshot && target.row >= 0 && target.row < snapshot.rowsAvailable
+  const columnInfo = pinned && !pinnedMissing ? pinned.column : entry && target ? entry.descriptor.columns[target.column] : undefined
+  const rowValid = pinned ? !pinnedMissing : (!!target && !!snapshot && target.row >= 0 && target.row < snapshot.rowsAvailable)
 
-  // Load the cell's raw text from the results worker, holding the view and cancelling stale requests on fast navigation.
+  // Load the cell's raw text from the results worker when unpinned, holding the view and cancelling stale requests on fast navigation.
   const handleIdentity = handle?.key ? `${handle.key.generation}:${handle.key.resultId}:${handle.key.view ?? ''}` : (handle === view ? 'v' : 'b')
-  const cellKey = entry && target && handle && held && rowValid ? `${entry.key}|${handleIdentity}|${snapshot.revision ?? 0}|${target.row}|${target.column}` : ''
+  const liveCellKey = !pinned && entry && target && handle && held && rowValid ? `${entry.key}|${handleIdentity}|${snapshot.revision ?? 0}|${target.row}|${target.column}` : ''
+  const cellKey = pinned && !pinnedMissing && held ? `pinned|${pinned.cell.entry}|${pinned.cell.row}|${pinned.cell.column}` : liveCellKey
   const [loaded, setLoaded] = useState<LoadedCell | undefined>(undefined)
+
+  // Reset "Copied" visual indicator whenever the previewed cell changes.
   useEffect(() => {
-    if (!cellKey || !handle || !target || !entry) { setLoaded(undefined); return }
+    if (copyTimer.current) { clearTimeout(copyTimer.current); copyTimer.current = undefined }
+    setCopiedNote(false)
+  }, [cellKey])
+
+  useEffect(() => {
+    if (!liveCellKey || !handle || !target || !entry) { setLoaded(undefined); return }
     const abort = new AbortController()
     const release = view ? results.holdView?.(tabId, entry.key, view) : undefined
-    setLoaded(prev => prev?.key === cellKey ? prev : { key: cellKey, raw: { text: '', isNull: false, truncated: false, error: false, formatted: false }, loading: true })
+    setLoaded(prev => prev?.key === liveCellKey ? prev : { key: liveCellKey, raw: { text: '', isNull: false, truncated: false, error: false, formatted: false }, loading: true })
     void handle.getCell(target.row, target.column, { signal: abort.signal }).then(raw => {
       if (abort.signal.aborted) return
-      setLoaded({ key: cellKey, raw, loading: false })
+      setLoaded({ key: liveCellKey, raw, loading: false })
     }, error => {
       if (abort.signal.aborted) return
-      setLoaded({ key: cellKey, raw: { text: '', isNull: false, truncated: false, error: true, formatted: false }, loading: false, error: error instanceof Error ? error.message : String(error) })
+      setLoaded({ key: liveCellKey, raw: { text: '', isNull: false, truncated: false, error: true, formatted: false }, loading: false, error: error instanceof Error ? error.message : String(error) })
     }).finally(() => release?.())
     return () => { abort.abort(); release?.() }
-  }, [cellKey, handle, view, entry, results, tabId, target?.row, target?.column])
+  }, [liveCellKey, handle, view, entry, results, tabId, target?.row, target?.column])
 
-  const currentLoaded = loaded?.key === cellKey ? loaded : undefined
+  const currentLoaded: LoadedCell | undefined = pinned && !pinnedMissing && held
+    ? { key: cellKey, raw: pinned.raw, pretty: pinned.pretty, loading: false }
+    : (loaded?.key === liveCellKey ? loaded : undefined)
   const rawText = currentLoaded && !currentLoaded.loading && !currentLoaded.raw.isNull && !currentLoaded.raw.error ? currentLoaded.raw.text : ''
   const autoLang = useMemo(() => detectPreviewLanguage(columnInfo, rawText), [columnInfo, rawText])
   const resolvedLang: ResolvedPreviewLanguage = languageChoice === 'auto' ? autoLang : languageChoice
   const stats = useMemo(() => inspectPreviewText(rawText), [rawText])
 
-  // Format small/medium JSON/XML synchronously; offload large JSON/XML formatting to the results worker.
-  const needsWorkerFormat = !!(currentLoaded && !currentLoaded.loading && !currentLoaded.raw.isNull && !currentLoaded.raw.error && !currentLoaded.raw.truncated
+  // Format small/medium JSON/XML synchronously; offload large JSON/XML formatting to the results worker when unpinned.
+  const needsWorkerFormat = !!(!pinned && currentLoaded && !currentLoaded.loading && !currentLoaded.raw.isNull && !currentLoaded.raw.error && !currentLoaded.raw.truncated
     && (resolvedLang === 'json' || resolvedLang === 'xml') && rawText.length > previewWorkerThreshold && rawText.length <= g.formattedChars)
   useEffect(() => {
     if (!needsWorkerFormat || !handle || !target || !entry || !currentLoaded || (currentLoaded.pretty?.lang === resolvedLang)) return
@@ -239,28 +257,29 @@ export default function CellPreviewPanel({
     const format = resolvedLang as 'json' | 'xml'
     void handle.getCell(target.row, target.column, { format, signal: abort.signal }).then(res => {
       if (abort.signal.aborted) return
-      setLoaded(prev => prev && prev.key === cellKey ? { ...prev, pretty: { lang: format, text: res.text, formatted: res.formatted } } : prev)
+      setLoaded(prev => prev && prev.key === liveCellKey ? { ...prev, pretty: { lang: format, text: res.text, formatted: res.formatted } } : prev)
     }, () => {}).finally(() => release?.())
     return () => { abort.abort(); release?.() }
-  }, [needsWorkerFormat, handle, view, entry, results, tabId, target?.row, target?.column, cellKey, resolvedLang, currentLoaded?.pretty?.lang])
+  }, [needsWorkerFormat, handle, view, entry, results, tabId, target?.row, target?.column, liveCellKey, resolvedLang, currentLoaded?.pretty?.lang])
 
   const formatted = useMemo(() => {
     if (!currentLoaded || currentLoaded.loading || currentLoaded.raw.isNull || currentLoaded.raw.error) return { text: '', formatted: false }
     if (resolvedLang !== 'json' && resolvedLang !== 'xml') return { text: rawText, formatted: false }
     if (currentLoaded.raw.truncated || rawText.length > g.formattedChars) return { text: rawText, formatted: false }
-    if (rawText.length > previewWorkerThreshold) {
-      return currentLoaded.pretty?.lang === resolvedLang
-        ? { text: currentLoaded.pretty.text, formatted: currentLoaded.pretty.formatted }
-        : { text: rawText, formatted: false }
+    if (currentLoaded.pretty?.lang === resolvedLang) {
+      return { text: currentLoaded.pretty.text, formatted: currentLoaded.pretty.formatted }
+    }
+    if (!pinned && rawText.length > previewWorkerThreshold) {
+      return { text: rawText, formatted: false }
     }
     return formatPreviewContent(rawText, resolvedLang, currentLoaded.raw.truncated)
-  }, [currentLoaded, rawText, resolvedLang])
+  }, [currentLoaded, rawText, resolvedLang, pinned])
 
   const canFormat = formatted.formatted
   const showingPretty = canFormat && formatMode === 'pretty'
   const displayText = showingPretty ? formatted.text : rawText
   const displayLines = useMemo(() => showingPretty ? countPreviewLines(displayText) : stats.lines, [showingPretty, displayText, stats.lines])
-  const isLoadingCell = !!cellKey && (!currentLoaded || currentLoaded.loading)
+  const isLoadingCell = !!liveCellKey && (!currentLoaded || currentLoaded.loading)
   const showEditor = !!currentLoaded && !currentLoaded.loading && !currentLoaded.error && !currentLoaded.raw.isNull && !currentLoaded.raw.error && rawText.length > 0
 
   // Track the document owning this panel so popping Results out / docking back recreates Monaco in the new window.
@@ -276,8 +295,8 @@ export default function CellPreviewPanel({
   }, [])
 
   // Keep latest local options accessible so recreating Monaco or global EditorOptionsService updates never clobber them.
-  const localOptionsRef = useRef({ wordWrap, showWhitespace, displayText, resolvedLang })
-  localOptionsRef.current = { wordWrap, showWhitespace, displayText, resolvedLang }
+  const localOptionsRef = useRef({ wordWrap, showWhitespace, displayText, resolvedLang, showEditor })
+  localOptionsRef.current = { wordWrap, showWhitespace, displayText, resolvedLang, showEditor }
 
   // Single read-only Monaco instance owned by this panel, recreated only if the owning window changes (popout/dock-back).
   useEffect(() => {
@@ -291,10 +310,6 @@ export default function CellPreviewPanel({
       inEditorPane: false,
       definitionLinks: false
     })
-    const initial = localOptionsRef.current
-    const model = workbench.monaco.editor.createModel(initial.displayText, initial.resolvedLang)
-    created.instance.setModel(model)
-    lastTextRef.current = initial.displayText
     const applyLocalOptions = () => {
       const cur = localOptionsRef.current
       const large = cur.displayText.length > g.documentBracketChars
@@ -307,7 +322,13 @@ export default function CellPreviewPanel({
         bracketPairColorization: { enabled: !large }
       })
     }
+    // Apply bracket limits BEFORE attaching the model so large JSON/XML payloads skip bracket work on mount.
     applyLocalOptions()
+    const initial = localOptionsRef.current
+    const model = workbench.monaco.editor.createModel(initial.displayText, initial.resolvedLang)
+    created.instance.setModel(model)
+    created.setVisible(initial.showEditor)
+    lastTextRef.current = initial.displayText
     // Re-apply local wrap/whitespace if global EditorOptionsService pushes an update to bound editors.
     const unsubGlobal = workbench.editorOptions?.subscribe?.(() => applyLocalOptions())
     const watchResize = observeResize(container, () => created.instance.layout())
@@ -325,19 +346,19 @@ export default function CellPreviewPanel({
     }
   }, [workbench, ownerDoc])
 
-  // Sync text only when displayText actually changes (avoiding EOL-normalization resets on wrap/whitespace/language toggles).
+  // Sync text only when displayText actually changes (applying bracket limits BEFORE setValue to avoid large-doc overhead).
   useEffect(() => {
     const model = modelRef.current, instance = editorRef.current?.instance
     if (!model || !instance || lastTextRef.current === displayText) return
     lastTextRef.current = displayText
-    model.setValue(displayText)
-    instance.setScrollTop(0)
-    instance.setScrollLeft(0)
     const large = displayText.length > g.documentBracketChars
     instance.updateOptions({
       matchBrackets: large ? 'never' : 'always',
       bracketPairColorization: { enabled: !large }
     })
+    model.setValue(displayText)
+    instance.setScrollTop(0)
+    instance.setScrollLeft(0)
   }, [displayText])
 
   // Sync syntax language independently without touching text or scroll.
@@ -358,8 +379,14 @@ export default function CellPreviewPanel({
   }, [wordWrap, showWhitespace])
 
   useEffect(() => {
+    editorRef.current?.setVisible(showEditor)
     if (showEditor) editorRef.current?.instance.layout()
   }, [showEditor, width, docksLeft])
+
+  const pinCurrent = () => {
+    if (!target || !columnInfo || !currentLoaded || currentLoaded.loading) return
+    setPinned({ cell: target, column: columnInfo, raw: currentLoaded.raw, pretty: currentLoaded.pretty })
+  }
 
   const unpin = () => {
     setPinned(undefined)
@@ -385,10 +412,21 @@ export default function CellPreviewPanel({
   }
 
   const canOpenTab = !!entry && !!target && !!columnInfo && !!currentLoaded && !currentLoaded.loading && !currentLoaded.raw.isNull && !currentLoaded.raw.error
-    && (columnInfo.role === 'json' || columnInfo.role === 'xml' || columnInfo.role === 'plan' || resolvedLang === 'json' || resolvedLang === 'xml')
+    && !pinnedMissing && (columnInfo.role === 'json' || columnInfo.role === 'xml' || columnInfo.role === 'plan' || resolvedLang === 'json' || resolvedLang === 'xml')
 
   const openInNewTab = () => {
     if (!entry || !target || !columnInfo || !canOpenTab) return
+    if (pinned) {
+      // Open the frozen pinned snapshot directly so sorting/filtering after pinning never opens a different row's value.
+      const kind = columnInfo.role === 'plan' ? 'sqlplan' : (columnInfo.role === 'xml' || resolvedLang === 'xml') ? 'xml' : 'json'
+      const ext = kind === 'sqlplan' ? '.sqlplan' : kind === 'xml' ? '.xml' : '.json'
+      const rawName = columnInfo.name.replace(/[\\/:*?"<>|\x00-\x1f\x7f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, '_').trim().slice(0, 100)
+      const base = kind === 'sqlplan' ? 'ExecutionPlan' : (!rawName || /^\.+$/.test(rawName) ? (kind === 'xml' ? 'XML' : 'JSON') : rawName)
+      const text = kind === 'sqlplan' ? pinned.raw.text : (formatted.formatted ? formatted.text : pinned.raw.text)
+      documents.openText({ name: `${base}${ext}`, text, kind })
+      documents.focusActive()
+      return
+    }
     if (columnInfo.role === 'json' || columnInfo.role === 'xml' || columnInfo.role === 'plan') {
       void commands.execute('output.openValue', { tabId, cell: { entry: entry.key, row: target.row, column: target.column } }, 'toolbar')
       return
@@ -411,6 +449,7 @@ export default function CellPreviewPanel({
   const findKey = workbench.platform === 'darwin' ? '⌘F' : 'Ctrl+F'
   const columnName = columnInfo ? (columnInfo.name || '(No column name)') : ''
   const truncCap = columnInfo?.wire === 'binary' ? '32,766 bytes' : (columnInfo?.role === 'xml' || columnInfo?.role === 'json' || columnInfo?.role === 'plan') ? '2,097,152 characters' : '65,535 characters'
+  const canPin = !!pinned || (!!target && !!columnInfo && !!currentLoaded && !currentLoaded.loading)
   const sash = <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize cell preview" value={width} bounds={cellPreviewWidthBounds}
     containerWidth={containerWidth} step={16} shiftStep={48} revertOnCancel
     onDragPreview={next => { dragging.current = next !== undefined; setDragWidth(next ?? pendingSave.current?.width) }}
@@ -426,8 +465,8 @@ export default function CellPreviewPanel({
         {target && columnInfo ? <><strong>{columnName}</strong> · Row {formatCount(target.row + 1)}</> : pinnedMissing ? 'Pinned result closed' : 'Select a cell'}
       </span>
       <button type="button" className="icon-button" aria-label={pinned ? 'Unpin Cell Preview' : 'Pin Cell Preview'} title={pinned ? 'Unpin: follow the active grid cell' : 'Pin: keep showing this cell while navigating the grid'}
-        aria-pressed={!!pinned} disabled={!target && !pinned}
-        onClick={() => pinned ? unpin() : setPinned(target)}><Icon name={pinned ? 'pinned' : 'pin'} /></button>
+        aria-pressed={!!pinned} disabled={!canPin}
+        onClick={() => pinned ? unpin() : pinCurrent()}><Icon name={pinned ? 'pinned' : 'pin'} /></button>
       <button type="button" className="icon-button" aria-label="Find in Cell Preview" title={`Find in Cell Preview (${findKey})`} disabled={!showEditor}
         onClick={openFind}><Icon name="search" /></button>
       <button type="button" className="icon-button" aria-label={'Move to ' + moveTo} title={`Move Cell Preview to the ${moveTo}`}
@@ -438,7 +477,7 @@ export default function CellPreviewPanel({
         onClick={() => void commands.execute('output.closeCellPreview', undefined, 'toolbar')}><Icon name="close" /></button>
     </div>
 
-    {columnInfo && held && <div className="cell-preview-subbar">
+    {columnInfo && held && rowValid && <div className="cell-preview-subbar">
       <span className="cell-preview-type" title={sqlTypeLabel(columnInfo)}>{sqlTypeLabel(columnInfo)}</span>
       {currentLoaded && !currentLoaded.loading && !currentLoaded.raw.isNull && !currentLoaded.raw.error && <>
         <span className="cell-preview-stat">{formatCount(displayLines)} {plural(displayLines, 'line')} · {formatPreviewBytes(stats.bytes)}</span>
@@ -470,7 +509,7 @@ export default function CellPreviewPanel({
     </div>}
 
     {pinned && <div className="profile-strip peek">
-      <Icon name="pinned" /><span>{columnInfo ? `Pinned to ${columnName} · Row ${formatCount(pinned.row + 1)}` : 'Pinned result was closed'}</span>
+      <Icon name="pinned" /><span>{columnInfo ? `Pinned to ${columnName} · Row ${formatCount(pinned.cell.row + 1)}` : 'Pinned result was closed'}</span>
       <button type="button" className="profile-strip-action" onClick={unpin}>Follow selection</button>
     </div>}
 
