@@ -228,7 +228,7 @@ keys it uses are listed below.
 | Go to Next Difference | `output.compareNextDifference` | Alt+F5 (`outputGridFocus && resultsGridComparison`) | Alt+F5 (`outputGridFocus && resultsGridComparison`) | ⌥F5 (`outputGridFocus && resultsGridComparison`) | `resultsGridComparison` | Query Output context menu › Go to Next Difference; Results toolbar › More results tools › Go to Next Difference |
 | Go to Previous Difference | `output.comparePreviousDifference` | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | ⌥⇧F5 (`outputGridFocus && resultsGridComparison`) | `resultsGridComparison` | Query Output context menu › Go to Previous Difference; Results toolbar › More results tools › Go to Previous Difference |
 | Go to Possible Match | `output.compareGoToPossibleMatch` | — | — | — | `comparisonRowHasPartner` | Query Output context menu › Go to Possible Match |
-| Preview Cell | `output.previewCell` | — | — | — | Always | Query Output context menu › Preview Cell |
+| Preview Cell (not in the palette) | `output.previewCell` | — | — | — | Always | Query Output context menu › Preview Cell |
 | Show Cell Preview | `output.toggleCellPreview` | — | — | — | Always; checked when `resultsCellPreview` | Query Output context menu › Cell Preview; Results toolbar › More results tools › Cell Preview |
 | Close Cell Preview (not in the palette) | `output.closeCellPreview` | — | — | — | Always | Cell preview context menu › Close Cell Preview |
 | Cell Preview: Dock on Left | `output.toggleCellPreviewLeft` | — | — | — | Always; checked when `resultsCellPreviewLeft` | Results toolbar › More results tools › Cell Preview on Left |

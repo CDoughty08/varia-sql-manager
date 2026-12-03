@@ -1496,7 +1496,7 @@ export const commandCatalog = {
   },
   // Cell preview panel (queryResults.grid.cellPreview, cellPreviewPosition): inspects strings, JSON, XML, structs and arrays in a read-only Monaco editor.
   'output.previewCell': {
-    title: 'Preview Cell', category: 'Query', icon: 'eye', keywords: ['preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'multiline'], providers: both,
+    title: 'Preview Cell', category: 'Query', icon: 'eye', keywords: ['preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'multiline'], palette: false, providers: both,
     menus: [{ menu: 'output.context', group: '1_preview', order: 1, title: 'Preview Cell', when: "outputView == 'grid'" }]
   },
   'output.toggleCellPreview': {

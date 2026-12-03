@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { isSingleCellSelection, selectAll, type GridSelection, type SelectionBlock } from '../src/renderer/src/grid/selection'
+import { isSingleCellSelection, isTransposedSingleCellSelection, selectAll, type GridSelection, type SelectionBlock } from '../src/renderer/src/grid/selection'
 import { resolveCopyFormat } from '../src/shared/results/text-writer'
 import { localCopyText, type LocalTableData } from '../src/shared/results/local-table'
 import { resultsCopyRequestSchema } from '../src/main/validation'
@@ -47,6 +47,11 @@ describe('isSingleCellSelection', () => {
     expect(isSingleCellSelection(base([cellRect(2, 1, 3, 1)]), 10, 4)).toBe(false)
     expect(isSingleCellSelection(base([cellRect(2, 1, 2, 2)]), 10, 4)).toBe(false)
     expect(isSingleCellSelection(base([cellRect(0, 0), cellRect(1, 1)]), 10, 4)).toBe(false)
+    // Duplicate identical blocks still resolve to a single cell.
+    expect(isSingleCellSelection(base([cellRect(1, 2), cellRect(1, 2)]), 10, 4)).toBe(true)
+    // Transposed selection where the second block lies past the 4,095-row transpose cap resolves to 1 copied cell.
+    expect(isTransposedSingleCellSelection(base([cellRect(0, 0), cellRect(4999, 0)]), 5000, 3)).toBe(true)
+    expect(isTransposedSingleCellSelection(base([cellRect(0, 0), cellRect(10, 0)]), 5000, 3)).toBe(false)
     expect(isSingleCellSelection(selectAll('e1'), 1, 1)).toBe(true)
     expect(isSingleCellSelection(selectAll('e1'), 2, 1)).toBe(false)
     expect(isSingleCellSelection(base([{ kind: 'rows', anchor: { row: 0, column: 0 }, focus: { row: 0, column: 0 } }]), 5, 1)).toBe(true)

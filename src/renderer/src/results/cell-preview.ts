@@ -9,6 +9,9 @@ export type PreviewLanguage = 'auto' | 'json' | 'xml' | 'sql' | 'plaintext'
 export type ResolvedPreviewLanguage = 'json' | 'xml' | 'sql' | 'plaintext'
 export type PreviewEol = '' | 'CRLF' | 'LF' | 'CR' | 'Mixed'
 
+/** Threshold above which JSON/XML pretty-printing and deep sniffing offload to the results worker. */
+export const previewWorkerThreshold = 32_768
+
 /** Cell Preview's width limits: the setting's range, keeping room for the grid and any sibling side panel. */
 export const cellPreviewWidthBounds = { defaultWidth: 380, minWidth: 220, maxWidth: 900, minOtherWidth: 160, maxShare: 0.6 } as const
 
@@ -17,6 +20,19 @@ export const cellPreviewWidthIn = (width: number, results: number | undefined, b
   clampSplitWidth(width, cellPreviewWidthBounds, results === undefined ? undefined : Math.max(0, results - beside))
 
 const sqlStarter = /^\s*(?:--[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*(?:SELECT|WITH|INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|EXEC|EXECUTE|DECLARE|BEGIN|BACKUP|RESTORE|SET|USE|GRANT|REVOKE|TRUNCATE)\b/i
+const xmlStarter = /^<(?:[A-Za-z_][\w:.-]*|\?xml\b|!--)/
+
+function isValidJson(text: string): boolean {
+  try { JSON.parse(text); return true } catch { return false }
+}
+
+function isLikelyXml(trimmed: string): boolean {
+  if (!xmlStarter.test(trimmed)) return false
+  // Fast non-allocating check: verify closing tag or self-closing ending without running a full pretty-printer.
+  if (trimmed.endsWith('/>') || trimmed.endsWith('-->') || trimmed.endsWith('?>')) return true
+  const close = trimmed.lastIndexOf('</')
+  return close > 0 && trimmed.indexOf('>', close + 2) === trimmed.length - 1
+}
 
 /** Fast bounded sniff of a cell's syntax language from its column role and text prefix. */
 export function detectPreviewLanguage(column: Pick<ResultColumn, 'role' | 'wire'> | undefined, text: string): ResolvedPreviewLanguage {
@@ -28,34 +44,62 @@ export function detectPreviewLanguage(column: Pick<ResultColumn, 'role' | 'wire'
   if (trimmed.length === 0) return 'plaintext'
   const first = trimmed.charCodeAt(0), last = trimmed.charCodeAt(trimmed.length - 1)
   if ((first === 0x7b && last === 0x7d) || (first === 0x5b && last === 0x5d)) {
-    // Bounded check: validate small/medium payloads cleanly; very large ones still highlight as JSON.
-    if (trimmed.length > 65_536 || formatJson(trimmed, { maxChars: 131_072 }).formatted) return 'json'
+    // Validate up to the worker threshold via JSON.parse (no indentation expansion cliff or double-formatting);
+    // larger JSON-shaped payloads still highlight as JSON and offload formatting to the worker.
+    if (trimmed.length > previewWorkerThreshold || isValidJson(trimmed)) return 'json'
   }
   if (first === 0x3c && last === 0x3e) {
-    if (trimmed.length > 65_536 || formatXml(trimmed, { maxChars: 131_072 }).formatted) return 'xml'
+    if (isLikelyXml(trimmed)) return 'xml'
   }
   if (sqlStarter.test(trimmed.slice(0, 512))) return 'sql'
   return 'plaintext'
 }
 
-/** Single-pass scan of line breaks and line count (no backtracking regex on large strings). */
-export function inspectPreviewText(text: string): { readonly lines: number; readonly bytes: number; readonly eol: PreviewEol } {
-  if (text.length === 0) return { lines: 0, bytes: 0, eol: '' }
-  let lines = 1, crlf = false, lf = false, cr = false
+/** Zero-allocation single-pass line counter. */
+export function countPreviewLines(text: string): number {
+  if (text.length === 0) return 0
+  let lines = 1
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i)
     if (code === 0x0d) {
-      if (text.charCodeAt(i + 1) === 0x0a) { crlf = true; i++ }
+      if (text.charCodeAt(i + 1) === 0x0a) i++
+      lines++
+    } else if (code === 0x0a) {
+      lines++
+    }
+  }
+  return lines
+}
+
+/** Zero-allocation single-pass scan of line count, UTF-8 byte count, and EOL style. */
+export function inspectPreviewText(text: string): { readonly lines: number; readonly bytes: number; readonly eol: PreviewEol } {
+  if (text.length === 0) return { lines: 0, bytes: 0, eol: '' }
+  let lines = 1, bytes = 0, crlf = false, lf = false, cr = false
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code === 0x0d) {
+      bytes += 1
+      if (text.charCodeAt(i + 1) === 0x0a) { crlf = true; bytes += 1; i++ }
       else cr = true
       lines++
     } else if (code === 0x0a) {
+      bytes += 1
       lf = true
       lines++
+    } else if (code <= 0x7f) {
+      bytes += 1
+    } else if (code <= 0x7ff) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) { bytes += 4; i++ }
+      else bytes += 3
+    } else {
+      bytes += 3
     }
   }
   const kinds = (crlf ? 1 : 0) + (lf ? 1 : 0) + (cr ? 1 : 0)
   const eol: PreviewEol = kinds > 1 ? 'Mixed' : crlf ? 'CRLF' : lf ? 'LF' : cr ? 'CR' : ''
-  const bytes = new TextEncoder().encode(text).length
   return { lines, bytes, eol }
 }
 
@@ -79,6 +123,12 @@ export function clipboardRawText(text: string): string {
   return text.includes('\0') ? text.replace(/\0/g, ' ') : text
 }
 
+/** Sanitizes a column name into a safe document base name (avoiding dot-only names like "." or ".."). */
+export function previewDocumentBaseName(columnName: string, kind: 'json' | 'xml'): string {
+  const cleaned = columnName.replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, '_').trim().slice(0, 100)
+  return !cleaned || /^\.+$/.test(cleaned) ? (kind === 'xml' ? 'XML' : 'JSON') : cleaned
+}
+
 /** Request sent when a user clicks a structured cell, double-clicks a cell, or picks Preview Cell from the grid menu. */
 export interface CellPreviewRequest {
   readonly tabId: string
@@ -87,12 +137,25 @@ export interface CellPreviewRequest {
   readonly column: number
 }
 
+interface ListenerEntry {
+  readonly tabId?: string
+  readonly fn: (request: CellPreviewRequest) => void
+}
+
 class CellPreviewBus {
-  private readonly listeners = new Set<(request: CellPreviewRequest) => void>()
+  private readonly listeners = new Set<ListenerEntry>()
   private readonly latest = new Map<string, CellPreviewRequest>()
   request(request: CellPreviewRequest): void {
-    this.latest.set(request.tabId, request)
-    for (const listener of this.listeners) listener(request)
+    let delivered = false
+    for (const entry of this.listeners) {
+      if (entry.tabId === undefined || entry.tabId === request.tabId) {
+        entry.fn(request)
+        if (entry.tabId === request.tabId) delivered = true
+      }
+    }
+    // Only buffer for an unmounted panel; a mounted panel for this tab already consumed it.
+    if (delivered) this.latest.delete(request.tabId)
+    else this.latest.set(request.tabId, request)
   }
   /** Reads and clears a pending request for `tabId` (used when CellPreviewPanel mounts right after opening). */
   take(tabId: string): CellPreviewRequest | undefined {
@@ -100,9 +163,14 @@ class CellPreviewBus {
     if (found) this.latest.delete(tabId)
     return found
   }
-  subscribe(listener: (request: CellPreviewRequest) => void): () => void {
-    this.listeners.add(listener)
-    return () => { this.listeners.delete(listener) }
+  /** Drops any buffered request for `tabId` (when a query re-runs or its tab closes). */
+  clear(tabId: string): void {
+    this.latest.delete(tabId)
+  }
+  subscribe(listener: (request: CellPreviewRequest) => void, tabId?: string): () => void {
+    const entry: ListenerEntry = { tabId, fn: listener }
+    this.listeners.add(entry)
+    return () => { this.listeners.delete(entry) }
   }
 }
 

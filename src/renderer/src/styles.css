@@ -1269,7 +1269,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
    flex-basis, ColumnProfilePanel's profileWidthIn), half the results as a cap until it is measured; docked left, its border
    and sash face the grid. */
 .profile-panel.column-profile { position: relative; min-width: 0; max-width: 50%; }
-.profile-panel.cell-preview-panel { position: relative; min-width: 0; max-width: 60%; }
+.profile-panel.cell-preview-panel { position: relative; min-width: 0; max-width: 60%; flex-shrink: 1; }
 .profile-panel.left { border-left: 0; border-right: 1px solid var(--varia-panel-border); }
 .profile-panel > .profile-sash { position: absolute; top: 0; bottom: 0; left: -3px; margin: 0; }
 .profile-panel.left > .profile-sash { left: auto; right: -3px; }
@@ -1282,6 +1282,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .cell-preview-seg > button { height: 20px; padding: 0 7px; border: 0; border-radius: 0; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .cell-preview-seg > button:hover:not(:disabled) { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
 .cell-preview-seg > button[aria-pressed="true"] { background: var(--varia-resultsGrid-headerSelectionBackground); color: var(--varia-resultsGrid-headerSelectionForeground); font-weight: 600; transition: none; }
+.cell-preview-seg > button:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
 .cell-preview-seg > button:disabled { opacity: 0.45; cursor: not-allowed; }
 .cell-preview-lang { height: 20px; padding: 0 5px; font-size: var(--varia-size-xs); }
 .cell-preview-copy { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
@@ -1296,6 +1297,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .cell-preview-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 16px; text-align: center; color: var(--varia-descriptionForeground); }
 .cell-preview-empty .error { color: var(--varia-errorForeground); }
 .cell-preview-badge { padding: 2px 10px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); font-family: var(--varia-font-mono); font-style: italic; font-size: var(--varia-size-sm); }
+@media (forced-colors: active) {
+  .cell-preview-seg > button[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .cell-preview-seg > button:disabled { color: GrayText; opacity: 1; }
+  .cell-preview-eol { border: 1px solid ButtonBorder; }
+  .cell-preview-banner.warn { border-bottom: 1px solid CanvasText; }
+}
 .profile-head { display: flex; flex-shrink: 0; align-items: center; gap: 8px; height: 26px; padding: 0 4px 0 8px; border-bottom: 1px solid var(--varia-panel-border); }
 .profile-title { font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--varia-descriptionForeground); white-space: nowrap; }
 .profile-head.with-subject { border-bottom: 0; }

@@ -1383,6 +1383,8 @@ export class GridView {
       const hit = this.hitAt(point.x, point.y)
       if (hit?.kind !== 'cell') return
       const row = this.rotated ? hit.column : hit.row, column = this.rotated ? hit.row : hit.column
+      // Active link cells (plan/XML/JSON/live link) already handled click 1 in pointerUp; never fire twice or preview a plan link on double-click.
+      if (this.links[column] && !this.emptyLink(row, column)) return
       this.o.onPreviewCell(row, column)
       return
     }

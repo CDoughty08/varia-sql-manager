@@ -345,23 +345,31 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     }),
     commands.register('output.previewCell', {
       when: args => {
-        const direct = valueCell(args)
-        if (direct) return true
-        const cells = selected(targetOf(args))
-        return !!cells
+        if (args?.cell && args.tabId) {
+          const entry = entryOf(results.getSnapshot()[args.tabId]?.sets ?? [], args.cell.entry)
+          return !!entry && args.cell.column >= 0 && args.cell.column < entry.descriptor.columns.length && !isHiddenColumn(entry.descriptor.columns[args.cell.column])
+        }
+        return !!selected(targetOf(args))
       },
       run: async args => {
-        const direct = valueCell(args)
-        const target = targetOf(args)
-        const cells = selected(target)
         let preview: { tabId: string; entry: string; row: number; column: number } | undefined
-        if (direct) {
-          preview = { tabId: direct.tabId, entry: direct.entry, row: direct.row, column: direct.column }
-        } else if (cells) {
-          const selection = results.selection(cells.tabId, cells.key)
-          const row = target?.row ?? selection?.active.row ?? 0
-          const column = target?.column ?? selection?.active.column ?? 0
-          preview = { tabId: cells.tabId, entry: cells.key, row, column }
+        if (args?.cell && args.tabId) {
+          const entry = entryOf(results.getSnapshot()[args.tabId]?.sets ?? [], args.cell.entry)
+          if (entry && args.cell.column >= 0 && args.cell.column < entry.descriptor.columns.length && !isHiddenColumn(entry.descriptor.columns[args.cell.column])) {
+            preview = { tabId: args.tabId, entry: entry.key, row: args.cell.row, column: args.cell.column }
+          }
+        } else {
+          const target = targetOf(args)
+          const cells = selected(target)
+          if (cells) {
+            const entry = entryOf(results.getSnapshot()[cells.tabId]?.sets ?? [], cells.key)
+            const selection = results.selection(cells.tabId, cells.key)
+            const row = target?.row ?? selection?.active.row ?? 0
+            const column = target?.column ?? selection?.active.column ?? 0
+            if (entry && column >= 0 && column < entry.descriptor.columns.length && !isHiddenColumn(entry.descriptor.columns[column])) {
+              preview = { tabId: cells.tabId, entry: cells.key, row, column }
+            }
+          }
         }
         if (!preview) return
         cellPreviewRequests.request(preview)

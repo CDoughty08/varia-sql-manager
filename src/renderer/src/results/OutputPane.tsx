@@ -363,7 +363,7 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const shownKey = tab ? (tabs ? selectedEntry(tab)?.key : profiled?.tabId === tabId ? profiledEntry(tab.sets, profiled.target)?.key : undefined) : undefined
   const drawersAllowed = !!tab && shown && tab.sets.length > 0 && (!tabs || !summaryActive)
   const profilePanel = drawersAllowed && profileOpen ? <ColumnProfilePanel key={'profile:' + tab.queryId} tabId={tabId} tab={tab}
-    shown={shownKey} pivotOpen={pivotOpen} previewOpen={previewOpen} /> : null
+    shown={shownKey} pivotOpen={pivotOpen} /> : null
   const previewPanel = drawersAllowed && previewOpen ? <CellPreviewPanel key={'preview:' + tab.queryId} tabId={tabId} tab={tab}
     shown={shownKey} profileOpen={profileOpen} pivotOpen={pivotOpen} /> : null
   const grids = !tab ? null : shown ? tabs ? <ResultsTabs key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} />

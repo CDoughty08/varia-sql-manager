@@ -220,14 +220,15 @@ internal sealed class ResultJobs(ResultStore store)
             var eolBytes = args.Eol == "crlf" ? 2 : 1;
             var copyOptions = TextOptions.Copy(args.Headers, args.Eol == "crlf", args.Format);
             var named = args.Headers || copyOptions.Format == TextFormat.Json;
-            // Nothing is read of a windowed selection the limit refuses anyway: its rows' separators alone pass it.
-            if (remote is not null && CopyFloor(plans, args.Transposed, eolBytes) is var floor && floor > args.MaxBytes) throw CopyTooLarge(floor, args.MaxBytes, exact: false);
+            var exactEstimate = copyOptions.Format == TextFormat.Tsv && copyOptions.TsvMode != TsvMode.Quoted;
+            var floorEolBytes = copyOptions.Crlf ? 2 : 1;
+            // Nothing is read or streamed of a selection whose separators alone already pass the copy limit.
+            if ((remote is not null || !exactEstimate) && CopyFloor(plans, args.Transposed, floorEolBytes) is var floor && floor > args.MaxBytes) throw CopyTooLarge(floor, args.MaxBytes, exact: false);
             using var fetched = remote is not null && args.Transposed ? await TurnedRowsAsync(remote, set, plans, save: false, context.Token) : null;
             using var turner = args.Transposed ? new Turner(source, args.HeaderColumn, named, context.Token, fetched?.Pages) : null;
             var turned = turner is null ? [] : plans.Select(turner.Plan).ToList();
             // A windowed selection's text (and quoted/CSV/JSON copies whose size depends on quoting and escaping) is measured
             // as it is written: past the limit, Drain stops before sending the chunk that passes it.
-            var exactEstimate = copyOptions.Format == TextFormat.Tsv && copyOptions.TsvMode != TsvMode.Quoted;
             var estimate = !exactEstimate ? 0 : turner is not null ? turned.Sum(plan => turner.Estimate(plan, args.Headers, eolBytes)) : remote is null ? Estimate(source, plans, args.Headers, eolBytes) : 0;
             if (estimate > args.MaxBytes) throw CopyTooLarge(estimate, args.MaxBytes, exact: true);
             var output = new ChunkedBuffer();
@@ -746,17 +747,32 @@ internal sealed class ResultJobs(ResultStore store)
         {
             token.ThrowIfCancellationRequested();
             var (from, to) = Within(page, first, last);
-            var view = PageView.Parse(room.Body(page), set.Columns.Count, scratch).With(page.Lengths);
-            for (var row = from; row <= to; row++)
+            for (var next = from; next <= to;)
             {
-                if (index is null) { writer.Row(view, row, columns); continue; }
-                var position = page.FirstRow + row;
-                ChangedPairs(index, view, row, (int)(source.View is { } sorted ? sorted.Order[position] : position), set.Columns.Count - 1, changed);
-                writer.Row(view, row, columns, changed);
+                next = WritePageRows(room, page, source, writer, columns, scratch, index, changed, next, to);
+                if (next <= to) { token.ThrowIfCancellationRequested(); await drain(); }
             }
             AfterPage?.Invoke();
             await drain();
         }
+    }
+
+    private static int WritePageRows(ReadRoom room, StoredPage page, Source source, ResultTextWriter writer, int[] columns, int[] scratch, DiffIndex? index, bool[]? changed, int from, int to)
+    {
+        var set = source.Set;
+        var view = PageView.Parse(room.Body(page), set.Columns.Count, scratch).With(page.Lengths);
+        for (var row = from; row <= to; row++)
+        {
+            if (index is null) writer.Row(view, row, columns);
+            else
+            {
+                var position = page.FirstRow + row;
+                ChangedPairs(index, view, row, (int)(source.View is { } sorted ? sorted.Order[position] : position), set.Columns.Count - 1, changed!);
+                writer.Row(view, row, columns, changed);
+            }
+            if (writer.HasFull) return row + 1;
+        }
+        return to + 1;
     }
 
     /// <summary>Writes a transposed part: the line that names its fields, then a line per column. Within a line the token is

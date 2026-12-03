@@ -4,7 +4,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { ResultDescriptor } from '../src/shared/contracts'
 import { menuForTarget } from '../src/renderer/src/menus/targets'
-import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText } from '../src/renderer/src/results/cell-preview'
+import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, countPreviewLines, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewDocumentBaseName } from '../src/renderer/src/results/cell-preview'
 import CellPreviewPanel from '../src/renderer/src/results/CellPreviewPanel'
 import { settingDef } from '../src/shared/settings/catalog'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -61,6 +61,11 @@ describe('cell preview helpers', () => {
     expect(inspectPreviewText('a\rb')).toEqual({ lines: 2, bytes: 3, eol: 'CR' })
     expect(inspectPreviewText('a\r\nb\nc')).toEqual({ lines: 3, bytes: 6, eol: 'Mixed' })
     expect(inspectPreviewText('héllo\n')).toEqual({ lines: 2, bytes: 7, eol: 'LF' })
+    expect(inspectPreviewText('😀\r\n日本語')).toEqual({ lines: 2, bytes: 15, eol: 'CRLF' })
+    expect(countPreviewLines('')).toBe(0)
+    expect(countPreviewLines('a\r\nb\nc\rd')).toBe(4)
+    expect(previewDocumentBaseName('..', 'json')).toBe('JSON')
+    expect(previewDocumentBaseName('payload', 'xml')).toBe('payload')
     expect(formatPreviewBytes(0)).toBe('0 B')
     expect(formatPreviewBytes(80)).toBe('80 B')
     expect(formatPreviewBytes(1536)).toBe('1.5 KB')
@@ -81,14 +86,22 @@ describe('cell preview helpers', () => {
     expect(clipboardRawText('line1\r\n\tline2')).toBe('line1\r\n\tline2')
   })
 
-  it('buffers and delivers cell preview requests across mount', () => {
+  it('buffers requests only when no tab panel is subscribed and clears on re-run/close', () => {
     const seen: unknown[] = []
-    const unsub = cellPreviewRequests.subscribe(req => seen.push(req))
+    // Without a tab-specific subscriber, request is buffered for mount.
     cellPreviewRequests.request({ tabId: 'tab-1', entry: 'e1', row: 3, column: 2 })
-    expect(seen).toEqual([{ tabId: 'tab-1', entry: 'e1', row: 3, column: 2 }])
     expect(cellPreviewRequests.take('tab-1')).toEqual({ tabId: 'tab-1', entry: 'e1', row: 3, column: 2 })
     expect(cellPreviewRequests.take('tab-1')).toBeUndefined()
+    // With a mounted tab subscriber, request is delivered directly and NOT buffered for a later reopen.
+    const unsub = cellPreviewRequests.subscribe(req => seen.push(req), 'tab-1')
+    cellPreviewRequests.request({ tabId: 'tab-1', entry: 'e1', row: 4, column: 1 })
+    expect(seen).toEqual([{ tabId: 'tab-1', entry: 'e1', row: 4, column: 1 }])
+    expect(cellPreviewRequests.take('tab-1')).toBeUndefined()
     unsub()
+    // clear() drops buffered requests when a tab closes or re-runs.
+    cellPreviewRequests.request({ tabId: 'tab-1', entry: 'e1', row: 5, column: 0 })
+    cellPreviewRequests.clear('tab-1')
+    expect(cellPreviewRequests.take('tab-1')).toBeUndefined()
   })
 })
 

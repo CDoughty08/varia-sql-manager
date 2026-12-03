@@ -122,7 +122,7 @@ export const profileWidthIn = (width: number, results: number | undefined, besid
 /** How long the width waits after the last arrow key (or drag) before it is saved, so a held key writes settings once. */
 const widthSaveDelay = 300
 
-export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivotOpen = false, previewOpen = false }: { tabId: string; tab: TabResults; shown?: EntryKey; pivotOpen?: boolean; previewOpen?: boolean }) {
+export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivotOpen = false }: { tabId: string; tab: TabResults; shown?: EntryKey; pivotOpen?: boolean }) {
   const { results, commands, settings, profilePeek, gestures, compare } = useWorkbench()
   useServiceSnapshot(results)
   // Its side and width (queryResults.grid.columnProfilePosition, columnProfileWidth); a drag shows its width at once and
@@ -159,15 +159,15 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     if (!host) return
     // Only a change of width redraws the panel, not every resize callback (a window or dock sash drag sends one a frame).
     const measure = () => {
-      let beside = 0
-      for (const sibling of host.querySelectorAll<HTMLElement>(':scope > .pivot-panel, :scope > .cell-preview-panel')) beside += sibling.offsetWidth
-      const next = host.clientWidth ? { results: host.clientWidth, beside } : undefined
+      const pivot = host.querySelector<HTMLElement>(':scope > .pivot-panel')
+      const next = host.clientWidth ? { results: host.clientWidth, beside: pivot?.offsetWidth ?? 0 } : undefined
       setRoom(last => last && next && last.results === next.results && last.beside === next.beside ? last : next)
     }
     measure()
-    const watch = observeResize([host, ...host.querySelectorAll(':scope > .pivot-panel, :scope > .cell-preview-panel')], measure)
+    const pivot = host.querySelector(':scope > .pivot-panel')
+    const watch = observeResize(pivot ? [host, pivot] : host, measure)
     return () => watch.dispose()
-  }, [pivotOpen, previewOpen])
+  }, [pivotOpen])
   const containerWidth = room ? Math.max(0, room.results - room.beside) : undefined
   const width = profileWidthIn(dragWidth ?? savedWidth, room?.results, room?.beside)
   // Moving to the other side moves the panel's element or the grids' (React keeps one in place), and the page drops the

@@ -1918,8 +1918,8 @@ and checks the token every 1,024 cells (`TransposedTextChecks.cs`).
   at the rows available at start (`partial`: set still open). `format` defaults to `'tsv'` (flattened tab-separated);
   `'raw'` preserves newlines and tabs verbatim inside cells (sanitizing NUL bytes to a space for clipboard safety),
   `'quotedTsv'` wraps fields containing tabs, newlines or quotes in RFC-style double quotes for spreadsheet paste,
-  `'csv'` writes RFC 4180 CSV (with NUL bytes sanitized), and `'json'` writes a pretty-printed JSON array of objects
-  (transposed JSON always emits column names even when `headers` is false). For `'tsv'` and `'raw'`, an upper-bound
+  `'csv'` writes RFC 4180 CSV (with NUL bytes sanitized), and `'json'` writes a JSON array of row objects (one object per line;
+  transposed JSON always emits column names even when `headers` is false). For `'tsv'` and `'raw'`, an upper-bound
   `EstimateBytes` (text spans, `2 × bytes + 2` per binary cell, 4 per NULL, separators, headers) over `maxBytes` answers
   `TOO_LARGE` ("The selection is too large to copy ({n} MB; the limit is {m} MB). Use Save Results As instead.") with no
   DATA; `'quotedTsv'`, `'csv'`, and `'json'` enforce `maxBytes` strictly while draining chunks. Otherwise DATA bodies of

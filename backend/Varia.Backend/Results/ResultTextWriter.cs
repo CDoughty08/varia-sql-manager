@@ -87,6 +87,7 @@ internal sealed class ResultTextWriter
     }
 
     public long Bytes { get; private set; }
+    public bool HasFull => output is ChunkedBuffer { HasFull: true };
     public long Rows { get; private set; }
     /// <summary>Transposed text: the source columns written so far, each a line (or a JSON object).</summary>
     public long Columns { get; private set; }

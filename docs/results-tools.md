@@ -24,7 +24,7 @@ commands can be given shortcuts in Tools > Options > Environment > Shortcuts.
 
 - **Copy** (`Ctrl+C` / `⌘C`) copies a single selected cell **raw** by default (retaining line breaks, tabs and leading/trailing spaces verbatim, replacing only NUL bytes with a space so the clipboard never truncates). Multi-cell selections follow **Multiline cells in Copy** (`queryResults.grid.copyMultiline` under Options › Query Results › SQL Server › Results to Grid: Flatten to spaces, Quote for spreadsheets, or Keep raw). **Copy with Headers** (`Ctrl+Shift+C` / `⇧⌘C`), and **Copy** when **Include column headers when copying results** is on, always flattens cells to tab-separated text so header-aligned pastes stay on one line per row.
 - **Copy Raw** copies the current selection (one cell or many) without flattening line breaks or tabs inside cells.
-- **Copy Special** offers **Copy as Quoted TSV (Excel)** (RFC-style double-quoted tab-separated fields so spreadsheets keep multiline cells inside one cell), **Copy as CSV** (RFC 4180), and **Copy as JSON** (pretty-printed array of row objects).
+- **Copy Special** offers **Copy as Quoted TSV (Excel)** (RFC-style double-quoted tab-separated fields so spreadsheets keep multiline cells inside one cell), **Copy as CSV** (RFC 4180), and **Copy as JSON** (JSON array of row objects, one object per line).
 - **Copy Column Name**: the raw name only (an unnamed column copies an empty string).
 - **Preview Cell**: opens the **Cell preview** side panel on the clicked or active cell.
 - **Fit Column**: fits the column to its header and widest measured value, as double-clicking its right border does
@@ -115,7 +115,7 @@ commands can be given shortcuts in Tools > Options > Environment > Shortcuts.
   Left** / **Move to Right** button in its head, its right-click menu (Move to Left or Right, Selected Columns Only, Close
   Column Profile), the ⋯ menu's Column Profile on Left, or the palette's Column Profile: Dock on Left. Docked left, it
   comes before the grids in Tab order too; Pivot stays on the right. The sash on its inner edge sets its width
-  (`queryResults.grid.columnProfileWidth`, 200 to 800 px, one width for both sides; at most half the room beside Pivot and Cell Preview, at least 200 px where there is room), with the
+  (`queryResults.grid.columnProfileWidth`, 200 to 800 px, one width for both sides; at most half the room beside Pivot, at least 200 px where there is room), with the
   arrow keys in steps of 16 px (48 with Shift), and a double-click goes back to 300 px.
 - **Cell preview** (results toolbar's **Cell Preview** button, **Cell Preview** or **Preview Cell** on the grid menu, clicking a
   JSON, XML, or BigQuery ARRAY/STRUCT link cell, or double-clicking any data cell) opens a side panel with a read-only

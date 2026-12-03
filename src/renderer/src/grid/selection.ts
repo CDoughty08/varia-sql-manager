@@ -249,11 +249,19 @@ export function copyPlan(selection: GridSelection, columns: number): CopyPart[] 
   return spans.map(span => ({ rows: [span.rows], columns: [span.columns] }))
 }
 
-/** Whether the selection resolves to a single cell in a result of `rows` × `columns`. */
+/** Whether the selection resolves to a single cell in a result of `rows` × `columns` (duplicate identical blocks count as one cell). */
 export function isSingleCellSelection(selection: GridSelection | undefined, rows: number, columns: number): boolean {
   if (!selection || rows <= 0 || columns <= 0) return false
   const ranges = resolveBlocks(selection, rows, columns)
-  return ranges.length === 1 && ranges[0].top === ranges[0].bottom && ranges[0].left === ranges[0].right
+  return ranges.length > 0 && ranges.every(range => range.top === range.bottom && range.left === range.right && range.top === ranges[0].top && range.left === ranges[0].left)
+}
+/** Whether a transposed grid's selection resolves to a single copied cell within the 4,095-row transpose cap. */
+export function isTransposedSingleCellSelection(selection: GridSelection | undefined, rows: number, columns: number): boolean {
+  if (!selection || rows <= 0 || columns <= 0) return false
+  const cap = wire.transpose.maxRows
+  const drawn = withinCap(rotateSelection(selection))
+  if (drawn.blocks.every(block => (block.kind === 'cells' || block.kind === 'columns') && Math.min(block.anchor.column, block.focus.column) >= cap)) return false
+  return isSingleCellSelection(rotateSelection(drawn), Math.min(rows, cap), columns)
 }
 /** What a screen reader hears after the selection changes. */
 export function describeRange(range: CellRange): string {
