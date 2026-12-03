@@ -50,6 +50,18 @@ export const objectSearchLimits = {
   typingMs: 200,
   /** The most kinds one search may name. */
   kinds: 64,
+  /** The longest surface identifier (`tab:<id>`, `quick`, or `explorer`), in UTF-16 code units. */
+  surfaceChars: 48,
+  /** Default cold-scan deadline per search, in ms (decision D2). */
+  coldScanMs: 30_000,
+  /** Idle timer between explorer.search.more calls before the backend drops a live search, in ms. */
+  coldIdleMs: 10_000,
+  /** Per-method deadline for one explorer.search.more batch, in ms. */
+  coldMoreDeadlineMs: 15_000,
+  /** Maximum live cold searches kept per connection (oldest closed past this). */
+  maxLiveSearchesPerConnection: 4,
+  /** Maximum concurrent cold scans reading across all connections. */
+  maxColdScans: 2,
   /** The most words a Fuzzy Match search may have; one with more matches exactly only (FuzzyName.MaxWords). */
   fuzzyWords: 8,
   /** The longest word Fuzzy Match compares, in UTF-16 code units; a search with a longer one matches exactly only. */
@@ -298,6 +310,51 @@ export interface ObjectSearchParams {
   /** BigQuery only: one project, or with `dataset` one of its datasets. */
   readonly project?: string
   readonly dataset?: string
+  /** Which UI surface started the search (`tab:<id>`, `quick`, or `explorer`, <= 48 chars); only `tab:` starts a live cold scan. */
+  readonly surface?: string
+}
+/** Internal key identifying a hit for cold-scan definition patches: unit key, read stamp, and entry index. */
+export interface ObjectSearchPatchKey {
+  readonly unit: string
+  readonly stamp: number
+  readonly entry: number
+}
+/** A definition match found on disk for a hot (or cold-names) row that was already sent; never adds to `total`. */
+export interface ObjectSearchPatch {
+  readonly key: ObjectSearchPatchKey
+  readonly definition: DefinitionMatch
+}
+/** Progress and continuation token for a live on-disk scan started by a Search Objects tab. */
+export interface ObjectSearchColdState {
+  readonly searchId: string
+  readonly unitsDone: number
+  readonly unitsTotal: number
+  readonly done: boolean
+}
+/** What kind of relevant items live on disk when a non-tab surface (Ctrl+Q or Object Explorer box) skips scanning disk (D15). */
+export type ObjectSearchOnDiskKind = 'objects' | 'columns' | 'definitions'
+/** explorer.search.more: fetches the next bounded batch of on-disk hits and patches for a live search. */
+export interface ObjectSearchMoreParams {
+  readonly connectionId: string
+  readonly searchId: string
+}
+export interface ObjectSearchMoreResult {
+  readonly hits: readonly ObjectSearchHit[]
+  readonly patches: readonly ObjectSearchPatch[]
+  readonly totalAdded: number
+  readonly partial: boolean
+  readonly done: boolean
+  readonly elapsedMs: number
+  readonly unitsDone: number
+  readonly unitsTotal: number
+}
+/** explorer.search.close: cancels any in-flight slice and releases a live cold search (control lane). */
+export interface ObjectSearchCloseParams {
+  readonly connectionId: string
+  readonly searchId: string
+}
+export interface ObjectSearchCloseResult {
+  readonly closed: boolean
 }
 /** A definition's first match: line and column are 1-based; range is [start, length] in preview. */
 export interface DefinitionMatch {
@@ -337,6 +394,10 @@ export interface ObjectSearchHit {
   readonly type?: string
   /** A BigQuery table that stands for its date-sharded group (it is the newest shard). */
   readonly shards?: BigQueryShards
+  /** Internal key for applying cold-scan definition patches to this row in place. */
+  readonly patchKey?: ObjectSearchPatchKey
+  /** True when a cold-scan hit is an exact name match (rank 0). */
+  readonly exact?: true
 }
 /** A hit's name as its row shows it, with the match's range in it: a BigQuery object's or column's label without its dataset,
  *  which the path names (orders, orders.address.city). */
@@ -392,6 +453,10 @@ export interface ObjectSearchResult {
   readonly index: ObjectIndexStatus
   /** Why the pattern cannot be searched for. */
   readonly problem?: string
+  /** Present on a `tab:` search when on-disk tiers remain to scan via explorer.search.more. */
+  readonly cold?: ObjectSearchColdState
+  /** Present when relevant items are on disk (used by Ctrl+Q and Object Explorer's box for D15 notes). */
+  readonly onDisk?: ObjectSearchOnDiskKind
 }
 
 /** A saved index's age as the backend states it (ObjectSearchService.SavedAtText): UTC to the second, nothing else. */
@@ -444,13 +509,20 @@ export const bigQueryIndexEstimateRequestSchema = z.object({ connectionId: z.uui
 export const bigQueryIndexEstimateResultSchema = z.object({
   locations: z.array(bigQueryIndexLocationSchema).max(bigQueryBulkLocations), estimate: bigQueryDryRunResultSchema, cut: z.boolean(), elapsedMs: z.number().int().min(0)
 }).strict() satisfies z.ZodType<BigQueryIndexEstimateResult>
+export const objectSearchSurfaceSchema = z.string().min(1)
+  .refine(value => value.length <= objectSearchLimits.surfaceChars, `At most ${objectSearchLimits.surfaceChars} UTF-16 code units.`)
+  .refine(value => !value.includes('\u0000'), 'The surface cannot contain U+0000.')
+  .refine(value => value === 'quick' || value === 'explorer' || (value.startsWith('tab:') && value.length > 4), 'Surface must be quick, explorer, or tab:<id>.')
 export const objectSearchParamsSchema = z.object({
   connectionId: z.uuid(), requestId: z.uuid(), text: units(objectSearchLimits.text).refine(value => !value.includes('\u0000'), 'The text cannot contain U+0000.'),
   caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), regex: z.boolean().optional(), in: z.enum(searchScopes).optional(),
   kinds: z.array(z.enum(searchKindFilters)).min(1).max(objectSearchLimits.kinds).optional(),
   database: units(maxIdentifierLength).refine(value => !value.includes('\u0000'), 'A name cannot contain U+0000.').optional(),
   limit: z.number().int().min(1).max(objectSearchLimits.hits).optional(), match: z.enum(searchMatches).optional(),
-  project: bigQueryName('project').optional(), dataset: bigQueryName('dataset').optional()
+  project: bigQueryName('project').optional(), dataset: bigQueryName('dataset').optional(),
+  surface: objectSearchSurfaceSchema.optional()
 }).strict().refine(value => !(value.match === 'fuzzy' && value.regex), 'Fuzzy Match cannot go with a regular expression.')
   .refine(value => value.dataset === undefined || value.project !== undefined, 'A dataset needs its project.')
   .refine(value => value.database === undefined || (value.project === undefined && value.dataset === undefined), 'A database is SQL Server\'s, a project and dataset BigQuery\'s.') satisfies z.ZodType<ObjectSearchParams>
+export const objectSearchMoreParamsSchema = z.object({ connectionId: z.uuid(), searchId: z.uuid() }).strict() satisfies z.ZodType<ObjectSearchMoreParams>
+export const objectSearchCloseParamsSchema = z.object({ connectionId: z.uuid(), searchId: z.uuid() }).strict() satisfies z.ZodType<ObjectSearchCloseParams>

@@ -38,6 +38,12 @@ if (args is [IndexCacheCoreBench.Argument, ..])
     await IndexCacheCoreBench.RunAsync(args);
     return;
 }
+// Lane T-5 cold search benchmarks (2 GiB definitions + 5,000-unit child names), run by hand: measures only, no checks.
+if (args is [ColdSearchBench.Argument, ..])
+{
+    await ColdSearchBench.RunAsync(args);
+    return;
+}
 // Rebuilds with cold parts fallback measurements at 512 MiB (docs/index-tiering-plan.md, T-3b), run by hand: measures only, no checks.
 if (args is [IndexRebuildBench.Argument, ..])
 {
@@ -254,6 +260,12 @@ if (args is [IndexChangedChecks.Argument])
 {
     await IndexChangedChecks.RunAsync(Check);
     Console.WriteLine("Passed " + passed + " explorer.index.changed checks.");
+    return;
+}
+if (args is [ColdSearchChecks.Argument])
+{
+    await ColdSearchChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " cold search checks.");
     return;
 }
 if (args is [IndexEditorLookupChecks.Argument])
@@ -722,6 +734,7 @@ if (liveGroup is null)
         ("IndexAccountingAdmission", () => IndexAccountingAdmissionChecks.RunAsync(Check)),
         ("IndexCacheCore", () => IndexCacheCoreChecks.RunAsync(Check)),
         ("IndexChanged", () => IndexChangedChecks.RunAsync(Check)),
+        ("ColdSearch", () => ColdSearchChecks.RunAsync(Check)),
         ("IndexEditorLookup", () => IndexEditorLookupChecks.RunAsync(Check)),
         ("IndexStubLookup", () => IndexStubLookupChecks.RunAsync(Check)),
         ("IndexK19", () => IndexK19Checks.RunAsync(Check)),

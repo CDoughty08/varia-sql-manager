@@ -575,9 +575,22 @@ internal sealed record ObjectIndexResult(ObjectIndexStatus Status, long ElapsedM
 /// <summary>explorer.indexStatus: what a connection's index holds now, without building or searching.</summary>
 internal sealed record ObjectIndexStatusArgs(string ConnectionId);
 /// <summary>explorer.search: In is names, definitions or all; Kinds and Database narrow it; Limit is at most 1000 hits; Match is
-/// exact (the default) or fuzzy, which adds approximate name matches and cannot go with Regex.</summary>
+/// exact (the default) or fuzzy, which adds approximate name matches and cannot go with Regex; Surface is quick, explorer or tab:&lt;id&gt;
+/// (at most 48 characters) and only tab: starts a live on-disk scan.</summary>
 internal sealed record ObjectSearchArgs(string ConnectionId, string RequestId, string Text, bool? CaseSensitive = null, bool? WholeWord = null, bool? Regex = null, string? In = null,
-    List<string>? Kinds = null, string? Database = null, int? Limit = null, string? Match = null, string? Project = null, string? Dataset = null);
+    List<string>? Kinds = null, string? Database = null, int? Limit = null, string? Match = null, string? Project = null, string? Dataset = null, string? Surface = null);
+/// <summary>Internal key identifying a sent hit for in-place cold definition patches: unit key, read stamp and entry index.</summary>
+internal sealed record SearchHitKey(string Unit, long Stamp, int Entry);
+/// <summary>A cold definition match patching an already-sent row in place; never adds to Total.</summary>
+internal sealed record ObjectSearchPatch(SearchHitKey Key, DefinitionMatch Definition);
+/// <summary>Live cold scan continuation state returned by explorer.search for a tab: surface.</summary>
+internal sealed record ObjectSearchColdState(string SearchId, int UnitsDone, int UnitsTotal, bool Done);
+/// <summary>explorer.search.more: fetches the next bounded batch of cold hits and patches for a live search.</summary>
+internal sealed record ObjectSearchMoreArgs(string ConnectionId, string SearchId);
+internal sealed record ObjectSearchMoreResult(List<ObjectSearchHit> Hits, List<ObjectSearchPatch> Patches, int TotalAdded, bool Partial, bool Done, long ElapsedMs, int UnitsDone, int UnitsTotal);
+/// <summary>explorer.search.close: cancels any slice in flight and releases a live cold search (control lane).</summary>
+internal sealed record ObjectSearchCloseArgs(string ConnectionId, string SearchId);
+internal sealed record ObjectSearchCloseResult(bool Closed);
 /// <summary>A definition's first match: its line and column (1-based), part of its line with the match's [start, length] in it,
 /// whether the line goes on before or after the part, the matches counted (at most 999), and whether the definition was cut.
 /// Uncounted (true or absent): the search's budget ran out before the count reached the definition's end, so Matches is only
@@ -587,15 +600,18 @@ internal sealed record DefinitionMatch(int Line, int Column, string Preview, int
 /// node's where the index knows it; ParentFolder is the folder that lists a child's parent (Tables › Graph Tables, say); Via is
 /// the table (in its database, in Folder) that shows a history table, or a history table's parent, as its history row;
 /// Approximate marks a Fuzzy Match name hit, whose Range spans its first to last matched word.
-/// Type is a BigQuery column's type (INT64, ARRAY&lt;STRING&gt;); Shards a date-sharded group the hit's table (its newest shard) stands for.</summary>
+/// Type is a BigQuery column's type (INT64, ARRAY&lt;STRING&gt;); Shards a date-sharded group the hit's table (its newest shard) stands for.
+/// PatchKey is the internal key for cold-scan definition patches; Exact marks an exact name match (rank 0) found on disk.</summary>
 internal sealed record ObjectSearchHit(ObjectRefDto Object, string Folder, string Label, int[]? Range, string? Modified, DefinitionMatch? Definition, string? Subtype = null,
-    string? ParentFolder = null, ViaRefDto? Via = null, bool? Approximate = null, string? Type = null, BigQueryShardsDto? Shards = null);
+    string? ParentFolder = null, ViaRefDto? Via = null, bool? Approximate = null, string? Type = null, BigQueryShardsDto? Shards = null, SearchHitKey? PatchKey = null, bool? Exact = null);
 /// <summary>A date-sharded table group (events_20260101, events_20260102, …): its prefix, how many shards, and the first and last date suffix.</summary>
 internal sealed record BigQueryShardsDto(string Prefix, int Count, string First, string Last);
 internal sealed record ViaRefDto(string Schema, string Name, string Folder);
 /// <summary>The best Limit hits of Total; Partial when the search stopped at its budget or candidate cap. Problem: why the
-/// pattern cannot be searched for (no hits then).</summary>
-internal sealed record ObjectSearchResult(List<ObjectSearchHit> Hits, int Total, bool Partial, long ElapsedMs, ObjectIndexStatus Index, string? Problem = null);
+/// pattern cannot be searched for (no hits then). Cold carries continuation state for tab: searches with on-disk tiers;
+/// OnDisk names what relevant items remain on disk ("objects", "columns", or "definitions") for Ctrl+Q and Object Explorer's box.</summary>
+internal sealed record ObjectSearchResult(List<ObjectSearchHit> Hits, int Total, bool Partial, long ElapsedMs, ObjectIndexStatus Index, string? Problem = null,
+    ObjectSearchColdState? Cold = null, string? OnDisk = null);
 
 /// <summary>scripting.script: one object for Script As (the wizard will send many), a verb of the catalogue, and every
 /// scripting option (src/shared/scripting/schema.ts). Cancellation is a CANCEL frame for the request.</summary>
