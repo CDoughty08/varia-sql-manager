@@ -1571,6 +1571,9 @@ internal static class IndexRebuildsChecks
             check(savedUnit.DiskCopy == IndexDiskCopy.Saved && savedUnit.LookupBytes > 0 && search.Pool.Stats.Bytes > 20_000,
                 $"T-3b merge (15a): fixture saved with DiskCopy={savedUnit.DiskCopy}, LookupBytes={savedUnit.LookupBytes}, pooledBytes={search.Pool.Stats.Bytes}");
 
+            // Push free room below Limit / 2 so neither measurement clamps at Limit / 2 (verifying pooled texts are not double-counted).
+            const long part1Pad = 900 * 1024;
+            search.Budget.Force(part1Pad);
             var roomUnpinned = search.FreeRetryRoomBytes(search.Limits.NamesReserveBytes, savedUnit);
             var pinned = sqlIdx.GetAndPin("CreditDb");
             long roomPinned;
@@ -1581,24 +1584,31 @@ internal static class IndexRebuildsChecks
             finally
             {
                 sqlIdx.Unpin(pinned);
+                search.Budget.Release(part1Pad);
             }
-            check(roomUnpinned == roomPinned,
-                $"T-3b merge (15a): FreeRetryRoomBytes agrees between Pins==0 and Pins==1 for evictable creditUnit with pooled texts & lookup arrays (unpinned={roomUnpinned}, pinned={roomPinned})");
+            check(roomUnpinned < limit / 2 && roomUnpinned == roomPinned,
+                $"T-3b merge (15a): FreeRetryRoomBytes agrees below Limit/2 between Pins==0 and Pins==1 for evictable creditUnit with pooled texts & lookup arrays (unpinned={roomUnpinned}, pinned={roomPinned}, halfLimit={limit / 2})");
 
             search.Forget(sqlId);
             await search.Store.Idle();
 
-            // Partially-leased HydratedOnly unit (Children leased, Names unleased): EvictHydrated skips it, so FreeRetryRoomBytes must not count it as evictable.
+            // Partially-leased HydratedOnly unit (with Definitions + Residual bytes): EvictHydrated skips it whenever ANY tier
+            // is leased, so FreeRetryRoomBytes must equal the exact unevictable baseline under both Lease(Children) and Lease(Names).
             var bqId = Guid.NewGuid().ToString();
             search.HydratedOnlyForChecks(bqId, "ext-proj", "ext_ds");
             var bqIdx = search.IndexForChecks(bqId);
             var hBuilder = new ObjectTable.Builder();
+            var hDef = "SELECT '" + new string('D', 2000) + "'";
             hBuilder.Text("ext_ds");
             hBuilder.Text("h_tbl");
             hBuilder.Text("h_col");
+            hBuilder.Text("h_view");
+            hBuilder.Text(hDef);
             hBuilder.Add("bqDataset", "bqDatasets", null, null, "ext_ds", null, false);
             var hTblAt = hBuilder.Add("bqTable", "bqTables", null, null, "h_tbl", null, false);
             hBuilder.Attach(hBuilder.Add("bqColumn", "bqColumns", null, null, "h_col", null, false), hTblAt, false);
+            var hViewAt = hBuilder.Add("bqView", "bqViews", null, null, "h_view", null, false);
+            hBuilder.SetDefinition(hViewAt, hDef, false);
             var hRaw = hBuilder.Build();
             var hTexts = new object?[hRaw.Texts.Count];
             for (var i = 0; i < hTexts.Length; i++)
@@ -1608,22 +1618,36 @@ internal static class IndexRebuildsChecks
             var (hnb, hcb, hdb) = hTbl.ComputeTierStructuralBytes(null, true);
             var hBytes = hnb + hcb + hdb + 16_384;
             search.Budget.Force(hBytes);
-            var hydrated = new DatabaseIndex("ext-proj", hTbl, hBytes, 0, 0, pooled: true) { Dataset = "ext_ds", HydratedOnly = true };
+            var hydrated = new DatabaseIndex("ext-proj", hTbl, hBytes, 1, 0, pooled: true) { Dataset = "ext_ds", HydratedOnly = true };
             bqIdx.Put(hydrated);
             // Push free room below Limit / 2 so evictable bytes directly change FreeRetryRoomBytes.
             const long pad = 900 * 1024;
             search.Budget.Force(pad);
+            search.EvictionEnabled = false;
+            var unevictableBaseline = search.FreeRetryRoomBytes();
+            search.EvictionEnabled = true;
             var roomHydratedUnleased = search.FreeRetryRoomBytes();
-            long roomHydratedPartialLease;
-            long freedDuringPartialLease;
+            long roomHydratedChildLease, freedChildLease;
+            bool childLeaseAll;
             using (hydrated.Lease(IndexLedgerTier.Children))
             {
-                roomHydratedPartialLease = search.FreeRetryRoomBytes();
-                freedDuringPartialLease = search.EvictBytes(1024 * 1024);
+                childLeaseAll = hydrated.Leased(IndexLedgerTier.All);
+                roomHydratedChildLease = search.FreeRetryRoomBytes();
+                freedChildLease = search.EvictBytes(1024 * 1024);
+            }
+            long roomHydratedNameLease, freedNameLease;
+            bool nameLeaseAll;
+            using (hydrated.Lease(IndexLedgerTier.Names))
+            {
+                nameLeaseAll = hydrated.Leased(IndexLedgerTier.All);
+                roomHydratedNameLease = search.FreeRetryRoomBytes();
+                freedNameLease = search.EvictBytes(1024 * 1024);
             }
             search.Budget.Release(pad);
-            check(roomHydratedPartialLease < roomHydratedUnleased && freedDuringPartialLease == 0,
-                $"T-3b merge (15a): partially-leased HydratedOnly unit is unevictable in FreeRetryRoomBytes (unleased={roomHydratedUnleased}, partialLease={roomHydratedPartialLease}, freed={freedDuringPartialLease})");
+            check(roomHydratedUnleased > unevictableBaseline && roomHydratedUnleased < limit / 2
+                && childLeaseAll && roomHydratedChildLease == unevictableBaseline && freedChildLease == 0
+                && nameLeaseAll && roomHydratedNameLease == unevictableBaseline && freedNameLease == 0,
+                $"T-3b merge (15a): leased HydratedOnly unit matches unevictable baseline exactly under Lease(Children) and Lease(Names) (unleased={roomHydratedUnleased}, baseline={unevictableBaseline}, childLease={roomHydratedChildLease}/{childLeaseAll}/{freedChildLease}, nameLease={roomHydratedNameLease}/{nameLeaseAll}/{freedNameLease})");
 
             search.Forget(bqId);
             await search.Store.Idle();

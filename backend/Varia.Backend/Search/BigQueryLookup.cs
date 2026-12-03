@@ -743,6 +743,26 @@ internal sealed class BigQueryLookup
         return lease.Facts?.Description(entry.At);
     }
 
+    /// <summary>Returns the subset of <paramref name="needed"/> tiers that are cold for <paramref name="read"/> using the
+    /// active scoped lease when one exists (so coldness checks, <c>IsLoading</c>, and <c>Object</c>/<c>OverlayFor</c> always
+    /// observe the exact same snapshot without TOCTOU races), falling back to live <see cref="ObjectSearchService.ColdTiers"/>.</summary>
+    internal IndexLedgerTier LeasedColdTiers(DatabaseIndex read, IndexLedgerTier needed)
+    {
+        if (leases.TryGetScoped(read, out var leased))
+        {
+            var stubOnly = (leased.Hot & IndexLedgerTier.Names) == 0;
+            var cold = IndexLedgerTier.None;
+            if ((needed & IndexLedgerTier.Names) != 0 && stubOnly)
+                cold |= IndexLedgerTier.Names;
+            if ((needed & IndexLedgerTier.Children) != 0 && !read.ChildrenLeftOut && (stubOnly || leased.Table.ChildrenCold))
+                cold |= IndexLedgerTier.Children;
+            if (cold != IndexLedgerTier.None && stubOnly)
+                cold |= IndexLedgerTier.Names;
+            return cold;
+        }
+        return ObjectSearchService.ColdTiers(read, needed);
+    }
+
     /// <summary>Whether <paramref name="dataset"/> has any pending overlay entries in this snapshot.</summary>
     internal bool HasPendingOverlay(string project, string dataset) =>
         pendingOverlay is not null && pendingOverlay.TryGetValue((project, dataset), out var list) && list.Count > 0;

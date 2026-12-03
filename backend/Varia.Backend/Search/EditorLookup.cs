@@ -147,30 +147,26 @@ internal static class EditorLookup
             var ds = lookup.Dataset(request.Path[0], request.Path[1]);
             if (ds.Held is not { } read) continue;
             ds = lookup.LeaseDataset(ds, IndexLedgerTier.Names);
+            var namesCold = lookup.LeasedColdTiers(read, IndexLedgerTier.Names) != IndexLedgerTier.None;
             if (request.Path.Count == 2)
             {
                 var needed = request.Details == true ? IndexLedgerTier.Names | IndexLedgerTier.Children : IndexLedgerTier.Names;
-                if (request.Details == true && request.Exact == true && !string.IsNullOrEmpty(request.Prefix)
+                if (!namesCold && request.Details == true && request.Exact == true && !string.IsNullOrEmpty(request.Prefix)
                     && lookup.HasPendingOverlay(ds.Project, ds.Dataset))
                 {
-                    var (_, stubOnly) = read.SnapshotTable();
-                    if (!stubOnly)
-                    {
-                        var entry = lookup.Object(ds, request.Prefix);
-                        var facts = entry is { } e ? lookup.FactsOf(e) : null;
-                        if (lookup.OverlayFor(ds.Project, ds.Dataset, entry?.Name ?? request.Prefix, entry, facts) is not null)
-                            needed = IndexLedgerTier.Names;
-                    }
+                    var entry = lookup.Object(ds, request.Prefix);
+                    var facts = entry is { } e ? lookup.FactsOf(e) : null;
+                    if (lookup.OverlayFor(ds.Project, ds.Dataset, entry?.Name ?? request.Prefix, entry, facts) is not null)
+                        needed = IndexLedgerTier.Names;
                 }
-                Add(read, ObjectSearchService.ColdTiers(read, needed));
+                Add(read, lookup.LeasedColdTiers(read, needed));
             }
             else
             {
-                var (_, stubOnly) = read.SnapshotTable();
-                if (stubOnly)
+                if (namesCold)
                 {
                     var needed = read.ChildrenLeftOut ? IndexLedgerTier.Names : IndexLedgerTier.Names | IndexLedgerTier.Children;
-                    Add(read, ObjectSearchService.ColdTiers(read, needed));
+                    Add(read, lookup.LeasedColdTiers(read, needed));
                 }
                 else
                 {
@@ -182,7 +178,7 @@ internal static class EditorLookup
                             continue;
                     }
                     if (entry is { } found && (request.Details == true || found.Kind is not ("bqRoutine" or "bqModel")))
-                        Add(read, ObjectSearchService.ColdTiers(read, IndexLedgerTier.Names | IndexLedgerTier.Children));
+                        Add(read, lookup.LeasedColdTiers(read, IndexLedgerTier.Names | IndexLedgerTier.Children));
                 }
             }
         }
@@ -491,7 +487,7 @@ internal static class EditorLookup
         var limit = Math.Min(request.Limit ?? EditorLookupLimits.DefaultItems, left);
         bool IsLoading(BigQueryLookupDataset dataset, IndexLedgerTier needed) =>
             dataset.Held is { } read && loadingUnits is not null && loadingUnits.Contains(read.Key)
-            && ObjectSearchService.ColdTiers(read, needed) != IndexLedgerTier.None;
+            && lookup.LeasedColdTiers(read, needed) != IndexLedgerTier.None;
         bool Keeps(string name) => exact ? string.Equals(name, prefix, StringComparison.OrdinalIgnoreCase) : name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
         // Names that tell case apart keep the one an exact request resolves to: the exact spelling, else the only one that differs in case.
         static IEnumerable<string> Resolved(IEnumerable<string> names, string name)
@@ -589,7 +585,7 @@ internal static class EditorLookup
                 var details = request.Details == true;
                 var needed = details ? IndexLedgerTier.Names | IndexLedgerTier.Children : IndexLedgerTier.Names;
                 var dataset = lookup.LeaseDataset(lookup.Dataset(path[0], path[1]), needed);
-                var namesCold = dataset.Held is { } heldRead && ObjectSearchService.ColdTiers(heldRead, IndexLedgerTier.Names) != IndexLedgerTier.None;
+                var namesCold = dataset.Held is { } heldRead && lookup.LeasedColdTiers(heldRead, IndexLedgerTier.Names) != IndexLedgerTier.None;
                 var resolved = dataset.State == LookupState.Absent && lookup.Project(path[0]) is null ? [.. path] : new List<string> { dataset.Project, dataset.Dataset };
                 var objectList = namesCold
                     ? new List<LookupObject>()
@@ -683,7 +679,7 @@ internal static class EditorLookup
             default:
             {
                 var dataset = lookup.LeaseDataset(lookup.Dataset(path[0], path[1]), IndexLedgerTier.Names | IndexLedgerTier.Children);
-                var namesCold = dataset.Held is { } heldRead && ObjectSearchService.ColdTiers(heldRead, IndexLedgerTier.Names) != IndexLedgerTier.None;
+                var namesCold = dataset.Held is { } heldRead && lookup.LeasedColdTiers(heldRead, IndexLedgerTier.Names) != IndexLedgerTier.None;
                 var owner = namesCold ? null : lookup.Object(dataset, path[2]);
                 var heldFacts = owner is { } heldEntry ? lookup.FactsOf(heldEntry) : null;
                 // On a stub-only dataset (Names cold), wait for Names before comparing overlay Created/DetailFetch against held facts.

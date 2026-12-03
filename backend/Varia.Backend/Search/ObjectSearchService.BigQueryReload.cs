@@ -186,7 +186,7 @@ internal sealed partial class ObjectSearchService
     /// matching listing digest, and either <see cref="IndexStub.AllWhole"/> or <see cref="IndexStub.RoomGatedWhole"/> whose
     /// recorded need still exceeds free retry room.
     /// </summary>
-    private bool Unchanged(State state, CancellationTokenSource owner, string project, string dataset, DatabaseIndex? earlier, string digest, bool definitions, out bool roomGatedSkip)
+    private bool Unchanged(State state, CancellationTokenSource owner, string project, string dataset, DatabaseIndex? earlier, string digest, bool definitions, bool discovered, out bool roomGatedSkip)
     {
         roomGatedSkip = false;
         if (earlier is null || earlier.FailedPart || earlier.HydratedOnly || earlier.DefinitionsLeftOut == definitions) return false;
@@ -202,8 +202,6 @@ internal sealed partial class ObjectSearchService
         else if (stub.RoomGatedWhole)
         {
             var needed = Math.Max(earlier.NeededBytes, stub.NeededBytes);
-            bool discovered;
-            lock (state.Gate) discovered = state.DiscoveredProjects.Contains(project, StringComparer.Ordinal);
             var floor = BigQueryDetailsFloor(discovered, earlier.Detailed);
             if (earlier.LeftOut > 0) floor = Math.Max(floor, Limits.NamesReserveBytes);
             if (needed <= 0 || (needed <= Limits.MemoryBytes / 2 && FreeRetryRoomBytes(floor, earlier) > needed))

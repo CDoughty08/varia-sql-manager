@@ -300,6 +300,7 @@ internal sealed partial class ObjectSearchService
         if (creditUnit is not null && !creditSeenInLedger)
         {
             creditUnevictable += Math.Max(0, creditUnit.Bytes);
+            unevictable += Math.Max(0, creditUnit.LookupBytes);
             creditUnit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
                 unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
         }
@@ -590,7 +591,7 @@ internal sealed partial class ObjectSearchService
         IndexReservation? reservation;
         if (estimate > 0)
         {
-            var ticket = admission.Enqueue(estimate, keepFree, priority, reserveTimeout ?? TimeSpan.FromSeconds(5), token);
+            var ticket = admission.Enqueue(estimate, keepFree, priority, reserveTimeout ?? PartLoadReserveTimeout, token);
             onTicket?.Invoke(ticket);
             reservation = await ticket.Task.ConfigureAwait(false);
         }
@@ -714,7 +715,7 @@ internal sealed partial class ObjectSearchService
         IndexReservation? reservation;
         if (estimate > 0)
         {
-            var ticket = admission.Enqueue(estimate, keepFree, priority, reserveTimeout ?? TimeSpan.FromSeconds(5), token);
+            var ticket = admission.Enqueue(estimate, keepFree, priority, reserveTimeout ?? PartLoadReserveTimeout, token);
             onTicket?.Invoke(ticket);
             reservation = await ticket.Task.ConfigureAwait(false);
         }

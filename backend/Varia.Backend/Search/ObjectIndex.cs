@@ -137,6 +137,7 @@ internal sealed class DatabaseIndex
     {
         lock (gate)
         {
+            if (dropped) return;
             if ((tiers & IndexLedgerTier.Names) != 0 && namesHold is not null)
                 foreach (var text in namesHold.Pooled) seen.Add(text);
             if ((tiers & IndexLedgerTier.Children) != 0 && childrenHold is not null)
@@ -666,14 +667,15 @@ internal sealed class DatabaseIndex
         lock (gate) return LeasedLocked(tier);
     }
 
-    private bool LeasedLocked(IndexLedgerTier tier) => tier switch
+    private bool LeasedLocked(IndexLedgerTier tier)
     {
-        IndexLedgerTier.Names => namesHold?.Leases > 0 || childrenHold?.Leases > 0 || definitionsHold?.Leases > 0 || listingHold?.Leases > 0,
-        IndexLedgerTier.Children => childrenHold?.Leases > 0,
-        IndexLedgerTier.Definitions => definitionsHold?.Leases > 0,
-        IndexLedgerTier.Listing => listingHold?.Leases > 0,
-        _ => false
-    };
+        if ((tier & IndexLedgerTier.Names) != 0 && (namesHold?.Leases > 0 || childrenHold?.Leases > 0 || definitionsHold?.Leases > 0 || listingHold?.Leases > 0))
+            return true;
+        if ((tier & IndexLedgerTier.Children) != 0 && childrenHold?.Leases > 0) return true;
+        if ((tier & IndexLedgerTier.Definitions) != 0 && definitionsHold?.Leases > 0) return true;
+        if ((tier & IndexLedgerTier.Listing) != 0 && listingHold?.Leases > 0) return true;
+        return false;
+    }
 
     private IndexTierHold? HoldLocked(IndexLedgerTier tier) => tier switch
     {

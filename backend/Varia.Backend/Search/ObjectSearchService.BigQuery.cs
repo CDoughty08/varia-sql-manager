@@ -958,7 +958,7 @@ internal sealed partial class ObjectSearchService
                 var listed = BigQueryEntries.FromListing(listing);
                 var digest = BigQueryEntries.ListingDigest(listed, listing.Cut);
                 // Pass 1 decides "unchanged" from hot Names facts or its stub BEFORE calling Known or loading any cold part.
-                if (!force && Unchanged(state, source2, project, dataset, earlier, digest, definitions, out var roomGatedSkip))
+                if (!force && Unchanged(state, source2, project, dataset, earlier, digest, definitions, Discovered(project), out var roomGatedSkip))
                 {
                     if (earlier is not null) state.Index.Sink?.Used(earlier);
                     loop.ThrowIfCancellationRequested();
