@@ -507,7 +507,7 @@ describe('the Schedules document', () => {
     await schedules.setEnabled(id, 3, true)
     expect(executes()).toHaveLength(0)
     // The answer settles it for the document: Refresh reads the schedules again but not the role.
-    schedules.refresh(id)
+    await schedules.refresh(id)
     await settled()
     expect(api.agentProfile).toHaveBeenCalledTimes(1)
   })
@@ -559,7 +559,7 @@ describe('the Schedules document', () => {
     schedules.update(id, { ...schedules.draft(id)!.fields, name: 'Nightly 03:00' })
     expect(schedules.unseenJobs(id, schedules.record(id, '1')!)).toBe(2)
     expect(schedules.sharedEdit(id)).toBe(4)
-    // An unused schedule's edit does not warn (its read lists Backup, but jobCount 0 counts none unseen).
+    // An unused schedule's edit does not warn: the read here lists one job (Backup) and jobCount 0 adds none unseen, so one job in all.
     schedules.select(id, '2')
     schedules.update(id, { ...schedules.draft(id)!.fields, activeStartTime: 40000 })
     expect(schedules.sharedEdit(id)).toBe(0)
@@ -570,7 +570,7 @@ describe('the Schedules document', () => {
     expect(state.selected).toBe(newScheduleKey)
     expect(state.drafts[newScheduleKey].fields.name).toBe('Nightly 03:00')
     expect(state.drafts['1']).toMatchObject({ fields: { name: record(1).name }, jobs: [{ jobId: jobA.id, attach: true }] })
-    expect(state.notice).toBe(schedulesText.savedAsNew(record(1).name))
+    expect(state.notice).toBe(schedulesText.savedAsNew(record(1).name, true))
     // The job document's banner shows once its schedule is edited: a name, Enabled or timing change, as the save would send them.
     expect(scheduleEdited(record(1), fields())).toBe(false)
     expect(scheduleEdited(record(1), fields({ name: 'Nightly 02:30 ' }))).toBe(false)
@@ -612,7 +612,7 @@ describe('the Schedules document', () => {
     schedules.select(id, '1')
     schedules.update(id, { ...schedules.draft(id)!.fields, activeStartTime: 40000 })
     setModel(schedulesModel({ schedules: [record(1, { name: 'Renamed elsewhere', version: 4 }), record(2, { name: 'Unused', jobCount: 0 })] }))
-    await schedules.refresh(id)
+    schedules.refresh(id)
     await settled()
     schedules.select(id, '1')
     schedules.saveAsNew(id)

@@ -106,7 +106,8 @@ export const schedulesText = {
   jobCount: (count: number) => `${count} ${count === 1 ? 'job' : 'jobs'}`,
   noneYours: 'None of the jobs that use it are yours, so none are listed.',
   saveAsNew: 'Save as new schedule',
-  savedAsNew: (name: string) => `Your edits are on a new schedule; ${name} is unchanged. Attach the jobs that should use it, then Create.`,
+  savedAsNew: (name: string, jobChanges: boolean) => `Your edits are on a new schedule; ${name} keeps its settings${jobChanges ? ', with its job changes still unsaved' : ''}. Attach the jobs that should use the new one, then Create.`,
+  retryJobs: 'Read again',
   saveShared: (count: number) => `Save · changes ${count} jobs`,
   sharedTag: 'Shared',
   usedByUnread: 'Select it to list the jobs you can see.'
@@ -138,7 +139,7 @@ export function scheduleJobNames(model: AgentSchedulesModel | undefined, reads: 
   const out = jobNamesBySchedule(model)
   // Sysadmin's read knows every schedule's jobs: one whose links name no listed job still has a known (empty) list. Below sysadmin, only
   // a finished read is known; one loading or failed stays unknown.
-  if (model?.links) { for (const record of model.schedules) if (!out.has(record.id)) out.set(record.id, []) }
+  if (model?.links) { if (model.jobs) for (const record of model.schedules) if (!out.has(record.id)) out.set(record.id, []) }
   else if (model) for (const [id, read] of Object.entries(reads ?? {})) if (read.state === 'ready' && read.jobs) out.set(Number(id), read.jobs.map(job => job.name))
   return out
 }
@@ -358,13 +359,19 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   sharedEdit(id: string): number {
     const state = this.get(id), save = this.pendingSave(id), record = this.record(id, state?.selected)
     if (!save || save.op !== 'update' || !record || this.readOnly(id, record) || (save.name === undefined && save.enabled === undefined && save.timing === undefined)) return 0
-    const total = this.draftJobs(id).length + this.unseenJobs(id, record)
+    // Until the schedule's jobs are listed (below sysadmin, while its read is under way or failed), the Jobs count with the draft's job
+    // changes stands in, so a pending detach is not counted as an unseen job.
+    const draft = this.draft(id)
+    const total = this.jobsRead(id, record.id) === 'ready' ? this.draftJobs(id).length + this.unseenJobs(id, record)
+      : Math.max(0, record.jobCount + (draft?.jobs ?? []).reduce((sum, job) => sum + (job.attach ? 1 : -1), 0))
     return total > 1 ? total : 0
   }
-  /** Whether a schedule's jobs are listed: sysadmin's links, else its own read's state (undefined before it starts). */
+  /** Whether a schedule's jobs are listed: sysadmin's links with the jobs read (failed when the jobs could not be read), else its own
+   *  read's state (undefined before it starts). */
   jobsRead(id: string, scheduleId: number): ScheduleJobsRead['state'] | undefined {
-    const state = this.get(id)
-    return state?.model?.links ? 'ready' : state?.scheduleJobs?.[scheduleId]?.state
+    const model = this.get(id)?.model
+    if (model?.links) return model.jobs ? 'ready' : 'failed'
+    return this.get(id)?.scheduleJobs?.[scheduleId]?.state
   }
   /** The jobs that use a schedule but the read did not list (below sysadmin, other logins' jobs, or all of them before its read). */
   unseenJobs(id: string, record: AgentScheduleRecord): number {
@@ -482,7 +489,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     // A name the user changed is theirs to keep; an unchanged one gets "(copy)", as Duplicate names it.
     const created = this.get(id)?.drafts[newScheduleKey]
     const renamed = draft.fields.name.trim() !== (draft.base ?? record).name
-    this.patch(id, { notice: schedulesText.savedAsNew(record.name), ...created && renamed ? { drafts: { ...this.get(id)!.drafts, [newScheduleKey]: { ...created, fields: { ...created.fields, name: draft.fields.name } } } } : {} })
+    this.patch(id, { notice: schedulesText.savedAsNew(record.name, draft.jobs.length > 0), ...created && renamed ? { drafts: { ...this.get(id)!.drafts, [newScheduleKey]: { ...created, fields: { ...created.fields, name: draft.fields.name } } } } : {} })
   }
   /** Drops the selected schedule's unsaved edits (the new one's draft goes). */
   discard(id: string): void {

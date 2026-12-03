@@ -29,8 +29,10 @@ interface Props {
 function otherJobs(state: JobDocumentState, model: AgentJobDocumentModel, scheduleId: number): readonly AgentScheduleJob[] | undefined {
   const shared = state.shared?.model, self = model.job?.jobId.toLowerCase()
   if (shared?.links) {
+    // Without the jobs read (it failed beside the links), which jobs they are is unknown, not none.
+    if (!shared.jobs) return undefined
     const ids = new Set(shared.links.filter(link => link.scheduleId === scheduleId).map(link => link.jobId.toLowerCase()))
-    return (shared.jobs ?? []).filter(job => ids.has(job.id.toLowerCase()) && job.id.toLowerCase() !== self)
+    return shared.jobs.filter(job => ids.has(job.id.toLowerCase()) && job.id.toLowerCase() !== self)
   }
   return state.scheduleJobs?.[scheduleId]?.jobs?.filter(job => job.id.toLowerCase() !== self)
 }
@@ -154,12 +156,13 @@ function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly
   // The count is the job's read and the names the shared read, which can be newer: the larger counts, so neither undercounts the other.
   const otherCount = Math.max(sharedCount, others?.length ?? 0)
   const sharedEdited = !!record && otherCount > 0 && !readOnly && scheduleEdited(record, entry.fields)
-  const jobsFailed = !!record && state.scheduleJobs?.[record.id]?.state === 'failed'
+  const jobsFailed = !!record && (state.scheduleJobs?.[record.id]?.state === 'failed' || (!!state.shared?.model?.links && !state.shared.model.jobs))
   const unseen = sharedEdited && others !== undefined ? otherCount - others.length : 0
-  const banner = sharedEdited ? <div className="agent-schedule-shared-banner" role="alert" aria-label="Shared schedule">
+  const banner = sharedEdited ? <div className="agent-schedule-shared-banner" role="group" aria-label="Shared schedule">
     <Icon name="warning" />
+    <span className="visually-hidden" role="alert">{`${jobScheduleText.sharedEdited(otherCount)} ${jobScheduleText.sharedEditedRuns(otherCount).replace(/:$/, '.')}`}</span>
     <div>
-      <p><strong>{jobScheduleText.sharedEdited(otherCount)}</strong> {others?.length || unseen ? jobScheduleText.sharedEditedRuns(otherCount) : jobScheduleText.sharedEditedRuns(otherCount).replace(/:$/, '.')} {(others ?? []).map((job, index) => <span key={job.id}>{index ? ', ' : ''}<strong>{job.name}</strong></span>)}{unseen > 0 && <span>{others?.length ? ', and ' : ''}{jobScheduleText.sharedEditedUnseen(unseen)}</span>}{others?.length || unseen ? '.' : ''}</p>
+      <p><strong>{jobScheduleText.sharedEdited(otherCount)}</strong> {others?.length || unseen ? jobScheduleText.sharedEditedRuns(otherCount) : jobScheduleText.sharedEditedRuns(otherCount).replace(/:$/, '.')} {(others ?? []).map((job, index) => <span key={job.id}>{index ? ', ' : ''}<strong>{job.name}</strong></span>)}{unseen > 0 && <span>{(others?.length ?? 0) > 1 ? ', and ' : others?.length ? ' and ' : ''}{jobScheduleText.sharedEditedUnseen(unseen)}</span>}{others?.length || unseen ? '.' : ''}</p>
       {jobsFailed && <p className="field-note">{jobScheduleText.jobsReadFailed}</p>}
       <button type="button" disabled={!editable || !detachable} onClick={() => service.copySchedule(state.id, entry.key)}><Icon name="copy" />{jobScheduleText.copy}</button>
     </div>

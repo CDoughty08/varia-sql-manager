@@ -4138,9 +4138,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-schedule-shared-banner > [data-icon] { flex: none; margin-top: 2px; color: var(--varia-warningForeground); }
 .agent-schedule-shared-banner > div { display: flex; flex-direction: column; align-items: flex-start; gap: var(--varia-space-2); min-width: 0; }
 .agent-schedule-shared-banner p { margin: 0; overflow-wrap: anywhere; }
-.agent-schedules-link.inline { margin-left: 0; padding: 0; font: inherit; text-decoration: underline; }
+.agent-schedules-link.inline { margin-left: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; }
 .agent-schedule-shared { display: inline-flex; align-items: center; height: 16px; margin-right: var(--varia-space-1); padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); vertical-align: middle; }
 .agent-schedule-shared-note { color: var(--varia-warningForeground); }
+.agent-schedule-item[aria-current] .agent-schedule-shared-note { color: inherit; }
 @media (forced-colors: active) {
   .agent-schedule-shared-banner, .agent-schedule-shared { border: 1px solid CanvasText; }
   .agent-schedules-link.inline { color: LinkText; }

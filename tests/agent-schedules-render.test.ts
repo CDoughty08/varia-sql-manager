@@ -4,7 +4,10 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import JobSchedules from '../src/renderer/src/agent/JobSchedules'
 import SchedulesDocument from '../src/renderer/src/agent/SchedulesDocument'
+import { scheduleJobNames } from '../src/renderer/src/agent/SchedulesService'
+import type { AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
@@ -134,7 +137,7 @@ describe('The Schedules grid', () => {
     // Selecting a shared schedule shows no banner; changing its name does, naming both jobs, and Save says how many jobs it changes.
     await act(async () => { fixture.schedules.select(id, '1') })
     await settle()
-    const banner = () => host.querySelector('[role="alert"][aria-label="Shared schedule"]')
+    const banner = () => host.querySelector('[role="group"][aria-label="Shared schedule"]')
     const save = () => [...host.querySelectorAll<HTMLButtonElement>('.agent-schedules-detail-actions button')].at(-1)!
     expect(banner()).toBeNull()
     expect(save().textContent).toBe('Save')
@@ -159,7 +162,7 @@ describe('The Schedules grid', () => {
     expect(state.selected).toBe('new')
     expect(state.drafts['1']).toBeUndefined()
     expect(state.drafts.new.fields).toMatchObject({ name: 'Nightly 02:00 (copy)', activeStartTime: 33000 })
-    expect(state.notice).toContain('Nightly 02:00 is unchanged')
+    expect(state.notice).toContain('Nightly 02:00 keeps its settings')
     expect(banner()).toBeNull()
   })
 
@@ -186,6 +189,126 @@ describe('The Schedules grid', () => {
     await settle()
     expect(usedBy()[1].textContent).toBe('Shared: 2 jobs you cannot see')
     expect(usedBy()[1].getAttribute('title')).toBe('None of the jobs that use it are yours, so none are listed.')
+  })
+
+  it("waits for a schedule's jobs before offering Attach below sysadmin, offers Read again when the read fails, and counts a pending detach before the read", async () => {
+    const own = { id: '0000000a-0000-4000-8000-000000000000', name: 'Mine', enabled: true, owner: 'sa', version: 2 }
+    const below: AgentSchedulesModel = { ...model, schedules: [{ ...record(1, 'Nightly 02:00', 'sa'), jobCount: 2 }], jobs: [own, { ...own, id: '0000000b-0000-4000-8000-000000000000', name: 'Other mine' }] }
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    let jobsRead: () => Promise<unknown> = async () => ({ ok: true, value: { agentSchedules: { ...below, schedules: [], scheduleJobs: [own] }, elapsedMs: 1 } })
+    fixture.api.describeObject.mockImplementation(async params => (params.schedule !== undefined ? jobsRead() : { ok: true, value: { agentSchedules: below, elapsedMs: 1 } }) as never)
+    fixture.api.agentProfile.mockResolvedValue({ ok: true, value: { elapsedMs: 1, profile } } as never)
+    const id = fixture.schedules.open('c1')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SchedulesDocument, { documentId: id }) })) })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    const settle = async () => { await act(async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }) }
+    await settle()
+    const attach = () => host.querySelector('select[aria-label="Attach a job"]')
+    const retry = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Read again')
+    // While the read is under way nothing is offered; once it lists Mine, Other mine can be attached.
+    let finish: (value: unknown) => void = () => {}
+    jobsRead = () => new Promise(resolve => { finish = resolve })
+    await act(async () => { fixture.schedules.select(id, '1') })
+    expect(attach()).toBeNull()
+    await act(async () => { finish({ ok: true, value: { agentSchedules: { ...below, schedules: [], scheduleJobs: [own] }, elapsedMs: 1 } }) })
+    await settle()
+    expect([...attach()!.querySelectorAll('option')].map(option => option.textContent)).toEqual(['Attach a job…', 'Other mine'])
+    // A failed read (here a Refresh's) offers Read again and Attach; Read again lists the jobs.
+    jobsRead = async () => ({ ok: false, code: 'SQL_ERROR', error: 'Refused.' })
+    await act(async () => { fixture.schedules.refresh(id) })
+    await settle()
+    expect(fixture.schedules.get(id)?.scheduleJobs?.[1]?.state).toBe('failed')
+    expect(attach()).not.toBeNull()
+    jobsRead = async () => ({ ok: true, value: { agentSchedules: { ...below, schedules: [], scheduleJobs: [own] }, elapsedMs: 1 } })
+    await act(async () => { retry()!.click() })
+    await settle()
+    expect(fixture.schedules.get(id)?.scheduleJobs?.[1]?.state).toBe('ready')
+    expect(retry()).toBeUndefined()
+    // Detach Mine and edit: one job (unseen) is left, so no warning, and none either while a Refresh reads the jobs again.
+    await act(async () => { fixture.schedules.toggleJob(id, own.id, false) })
+    await act(async () => { fixture.schedules.update(id, { ...fixture.schedules.draft(id)!.fields, activeStartTime: 33000 }) })
+    expect(fixture.schedules.sharedEdit(id)).toBe(0)
+    jobsRead = () => new Promise(() => {})
+    await act(async () => { fixture.schedules.refresh(id) })
+    await settle()
+    expect(fixture.schedules.get(id)?.scheduleJobs?.[1]?.state).toBe('loading')
+    expect(fixture.schedules.sharedEdit(id)).toBe(0)
+  })
+
+  it('counts a schedule by its newer jobs read in the grid, and treats sysadmin links without the jobs read as unlisted', async () => {
+    const jobX = { id: '0000000c-0000-4000-8000-000000000000', name: 'X', enabled: true, owner: 'sa', version: 1 }
+    const noJobs: AgentSchedulesModel = { ...model, sysadmin: true, schedules: [{ ...record(1, 'Two', 'sa'), jobCount: 2 }], jobs: undefined, links: [{ scheduleId: 1, jobId: jobX.id }, { scheduleId: 1, jobId: 'ffffffff-0000-4000-8000-000000000000' }] }
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentSchedules: noJobs, elapsedMs: 1 } as ActionDescribeResult }))
+    fixture.api.agentProfile.mockResolvedValue({ ok: true, value: { elapsedMs: 1, profile } } as never)
+    const id = fixture.schedules.open('c1')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SchedulesDocument, { documentId: id }) })) })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    await act(async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) })
+    const cell = () => host.querySelectorAll('table.agent-table tbody tr td')[4]
+    expect(cell().textContent).toBe('Shared: 2 jobs')
+    expect(cell().getAttribute('title')).toBe('Select it to list the jobs you can see.')
+    expect(fixture.schedules.jobsRead(id, 1)).toBe('failed')
+    // A per-schedule read listing more jobs than the Jobs count (one attached since) counts what it lists.
+    expect(scheduleJobNames({ ...model, schedules: [record(1, 'One', 'sa')] }, { 1: { state: 'ready', jobs: [jobX, { ...jobX, id: 'y', name: 'Y' }] } }).get(1)).toEqual(['X', 'Y'])
+  })
+
+  it("warns in the job document once a shared schedule is edited, counting the newer read's jobs, and Copy for this job only clears it", async () => {
+    const self = '0000000d-0000-4000-8000-000000000000', other = { id: '0000000e-0000-4000-8000-000000000000', name: 'Backup', enabled: true, owner: 'sa', version: 1 }
+    const third = { ...other, id: '0000000f-0000-4000-8000-000000000000', name: 'Report' }
+    // The job was read when only it used the schedule; the shared read since lists Backup and Report too.
+    const jobDoc: AgentJobDocumentModel = {
+      job: { jobId: self, name: 'ETL', enabled: true, description: '', category: '[Uncategorized (Local)]', owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '', netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-01T00:00:00', modified: '2026-11-20T00:00:00.000', version: 4, startStepId: 1 },
+      login: 'sa', sysadmin: true, platform: 'windows', categories: ['[Uncategorized (Local)]'], operators: [], owners: ['sa'], steps: [], alerts: [], alertsEditable: true, mail: { checked: false, sysadmin: true },
+      schedules: [{ ...record(1, 'Nightly 02:00', 'sa'), enabled: true, jobCount: 1 }], now: '2026-11-22T14:30:00'
+    }
+    const shared: AgentSchedulesModel = { ...model, sysadmin: true, schedules: [{ ...record(1, 'Nightly 02:00', 'sa'), enabled: true, jobCount: 3 }], jobs: [{ ...other, id: self, name: 'ETL' }, other, third],
+      links: [self, other.id, third.id].map(jobId => ({ scheduleId: 1, jobId })) }
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockImplementation(async params => ({ ok: true, value: (params.dialog === 'agentSchedules' ? { agentSchedules: shared, elapsedMs: 1 }
+      : { agentJobDocument: jobDoc, elapsedMs: 1 }) as ActionDescribeResult }))
+    const id = fixture.jobDocuments.openJob('c1', 'ETL')
+    const settle = async () => { await act(async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }) }
+    await settle()
+    fixture.jobDocuments.ensureShared(id)
+    await settle()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const draw = async () => {
+      const state = fixture.jobDocuments.get(id)!
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(JobSchedules, { state, model: state.model!, draft: state.draft!, editable: true, service: fixture.jobDocuments }) })) })
+    }
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    fixture.jobDocuments.selectSchedule(id, 's:1')
+    await draw()
+    const banner = () => host.querySelector('[role="group"][aria-label="Shared schedule"]')
+    expect(banner()).toBeNull()
+    expect(host.querySelector('[aria-label="Also used by"]')?.textContent).toContain('2 jobs')
+    fixture.jobDocuments.updateSchedule(id, 's:1', { ...fixture.jobDocuments.get(id)!.draft!.schedules[0].fields, activeStartTime: 40000 })
+    await draw()
+    expect(banner()?.querySelector('[role="alert"]')?.textContent).toBe('Also used by 2 other jobs. Saving changes when they run too.')
+    expect(banner()?.querySelector('p')?.textContent).toBe('Also used by 2 other jobs. Saving changes when they run too: Backup, Report.')
+    expect(host.querySelector('[aria-label="Also used by"]')).toBeNull()
+    const copy = [...banner()!.querySelectorAll('button')].find(button => button.textContent === 'Copy for this job only')!
+    await act(async () => { copy.click() })
+    await draw()
+    expect(banner()).toBeNull()
   })
 
   it('preserves forced-colors Highlight/HighlightText and forced-colors: none selection vs disabled tokens on .agent-schedules-grid rows', () => {

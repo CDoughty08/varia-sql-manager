@@ -393,8 +393,9 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   banner naming those jobs, each a link that opens it, and Save reads "Save · changes n jobs". Its **Save as new schedule** moves the edits
   to a new schedule's draft (named "… (copy)" unless the name was changed) and returns the shared one to its settings as read, keeping any
   job attaches and detaches; the new schedule starts with no jobs, so attach the ones that should use it before Create (and detach them
-  from the shared one). With another new schedule unsaved, it goes to that one first instead. Below sysadmin, Attach waits until the
-  schedule's own jobs are read, and the warning says which jobs are still being read or could not be listed. Closing the tab with unsaved ones asks Save / Don't Save; Save (and File › Save) saves each changed schedule in turn and stops at the first refused. Only a save under way stops the close. The grid's **Enabled** switch saves at once. Below sysadmin it is
+  from the shared one). With another new schedule unsaved, it goes to that one first instead. Below sysadmin, Attach waits while the
+  schedule's own jobs are read (a failed read offers Read again, and Attach, since msdb refuses a job that already uses it), and the warning
+  says which jobs are still being read or could not be listed. Closing the tab with unsaved ones asks Save / Don't Save; Save (and File › Save) saves each changed schedule in turn and stops at the first refused. Only a save under way stops the close. The grid's **Enabled** switch saves at once. Below sysadmin it is
   offered on a schedule another login owns only to a member of msdb's SQLAgentOperatorRole (read once through `agent.profile`),
   whose `enable` and `disable` send `sp_update_schedule` only the schedule and `@enabled`, as msdb allows that role; the
   schedule's other settings stay read-only to it. New schedule and Duplicate edit a draft that
