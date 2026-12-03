@@ -401,7 +401,7 @@ internal sealed class IndexBuildCoordinator(
                         AbandonReaderLocked(lease);
                         Interlocked.Increment(ref outgrowCount);
                         (toCancel ??= []).Add(lease);
-                        wake = DrainWaitersLocked();
+                        wake ??= DrainWaitersLocked();
                         outgrown = true;
                         return false;
                     }

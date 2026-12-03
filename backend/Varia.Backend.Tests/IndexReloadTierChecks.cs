@@ -47,6 +47,7 @@ internal static class IndexReloadTierChecks
         await BigQueryPass2BuildAllowanceSharingAsync(check);
         await SqlLeftOutDefinitionsAdmissionRuleAsync(check);
         await ReviewRound1RegressionChecksAsync(check);
+        await ReviewRound2RegressionChecksAsync(check);
     }
 
     private sealed class FakeSqlHost : IObjectSearchHost
@@ -796,6 +797,7 @@ internal static class IndexReloadTierChecks
                 var outcomes = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
                 var wholeReads = 0;
                 long freeAtReaderStart = -1;
+                var chargedTextsAndDefs = false;
                 var evictionsBefore = second.EvictionCounts.Evictions;
                 second.ReloadOutcome = (db, o) => outcomes[db] = o;
                 second.SqlListDatabasesForChecks = (_, _) => Task.FromResult<List<string>>(["LeftOutDb"]);
@@ -804,15 +806,34 @@ internal static class IndexReloadTierChecks
                 {
                     Interlocked.Increment(ref wholeReads);
                     freeAtReaderStart = second.Budget.Free;
+                    // Verify the recovery reservation actually covers charging fresh StringPool names AND a 24 KiB definition
+                    // through reader.LeaseForChecks against NamesReserveBytes (not just budget.Force!).
+                    if (reader.LeaseForChecks is { } lease)
+                    {
+                        var pooledObjs = new List<object>();
+                        var ok = true;
+                        for (var i = 0; i < 20 && ok; i++)
+                        {
+                            ok = lease.TryAcquireText(second.Pool, $"fresh_unpooled_name_{i:D3}", extraKeepFree: 0, out var got, out _, allowOutgrow: false);
+                            if (got is not null) pooledObjs.Add(got);
+                        }
+                        if (ok)
+                        {
+                            ok = lease.TryAcquireText(second.Pool, new string('R', 12_000), extraKeepFree: second.Limits.NamesReserveBytes, out var gotDef, out _, allowOutgrow: false);
+                            if (gotDef is not null) pooledObjs.Add(gotDef);
+                        }
+                        chargedTextsAndDefs = ok;
+                        if (pooledObjs.Count > 0) second.Pool.Release(pooledObjs);
+                    }
                     return Task.FromResult<DatabaseIndex?>(BuildRichSqlUnit(second.Budget, second.Pool, db, "leftout_recovered", tables: 5, columnsPerTable: 2, syncLeft.ToBytes(), reader.Number, leftOut: 0));
                 };
                 await second.IndexAsync(new(c2, Guid.NewGuid().ToString()), CancellationToken.None);
                 await second.Store.Idle();
                 check(outcomes.GetValueOrDefault("LeftOutDb") == "whole" && wholeReads == 1
-                    && freeAtReaderStart >= second.Limits.NamesReserveBytes
+                    && freeAtReaderStart >= second.Limits.NamesReserveBytes && chargedTextsAndDefs
                     && second.EvictionCounts.Evictions > evictionsBefore
                     && second.IndexOf(c2)?.Get("LeftOutDb")?.LeftOut == 0,
-                    $"T-4.7: SQL reload automatically evicts & reserves above NamesReserveBytes before recovering LeftOutDb (outcome={outcomes.GetValueOrDefault("LeftOutDb")}, reads={wholeReads}, freeAtStart={freeAtReaderStart}, reserve={second.Limits.NamesReserveBytes}, evictions={second.EvictionCounts.Evictions - evictionsBefore})");
+                    $"T-4.7: SQL reload automatically evicts & reserves above NamesReserveBytes for unpooled texts + definitions before recovering LeftOutDb (outcome={outcomes.GetValueOrDefault("LeftOutDb")}, reads={wholeReads}, freeAtStart={freeAtReaderStart}, reserve={second.Limits.NamesReserveBytes}, charged={chargedTextsAndDefs}, evictions={second.EvictionCounts.Evictions - evictionsBefore})");
 
                 // Now test the negative case: when EvictableDb is pinned (unevictable) so FreeRetryRoomBytes <= leftOutNeed,
                 // ShouldRecoverUnchanged returns false and reload keeps LeftOutDb unchanged without looping!
@@ -1159,6 +1180,256 @@ internal static class IndexReloadTierChecks
             {
                 service.Budget.Release(hold);
             }
+        }
+    }
+
+    // ---- 9. Adversarial R2 regression checks (#2, #3, #4, #7, #10) ----
+
+    private static async Task ReviewRound2RegressionChecksAsync(Action<bool, string> check)
+    {
+        // R2-#7: TryGrowNormal sibling-outgrow followed by self-outgrow in one call must NEVER overwrite drained normalWaiters with null.
+        {
+            var limits = new ObjectIndexLimits { MemoryBytes = 8 * 1024 * 1024, NamesReserveBytes = 2 * 1024 * 1024 };
+            var budget = new IndexBudget(limits.MemoryBytes);
+            var queue = new IndexAdmissionQueue(budget);
+            var coord = new IndexBuildCoordinator(budget, limits, () => 0, () => 0, admission: queue);
+            var net = limits.Shares.NetBuildAllowance;
+
+            var leaseA = await coord.EnterNormalAsync(0, CancellationToken.None);
+            var leaseB = await coord.EnterNormalAsync(0, CancellationToken.None);
+            try
+            {
+                check(leaseA.TryChargeBudget(net * 40 / 100), "T-4.R2-7: reader A took 40% of allowance");
+                check(leaseB.TryChargeBudget(net * 35 / 100), "T-4.R2-7: reader B took 35% of allowance");
+
+                // Reader C parks in normalWaiters because usedAllowance (75%) + reserveBytes (30%) >= 100%.
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var taskC = coord.EnterNormalAsync(0, cts.Token, reserveBytes: net * 30 / 100, reserveTimeout: TimeSpan.FromSeconds(2));
+                await Task.Delay(30);
+                check(!taskC.IsCompleted, "T-4.R2-7: reader C is waiting in normalWaiters");
+
+                // Reader B asks for +70%: iter 1 abandons A (draining C into wake), iter 2 abandons B itself (must preserve wake!).
+                var threw = false;
+                try { leaseB.TryChargeBudget(net * 70 / 100, allowOutgrow: true); }
+                catch (BuildOutgrownException) { threw = true; }
+
+                // Dispose A & B so budget bytes return, then C MUST wake cleanly without timing out!
+                leaseA.Dispose();
+                leaseB.Dispose();
+                budget.Release(net * 40 / 100 + net * 35 / 100);
+                using var leaseC = await taskC.WaitAsync(TimeSpan.FromSeconds(2));
+                check(threw && leaseC is not null && !leaseC.Outgrown,
+                    $"T-4.R2-7: queued normalWaiter wakes cleanly after sibling-outgrow + self-outgrow (threw={threw})");
+            }
+            finally
+            {
+                leaseA.Dispose();
+                leaseB.Dispose();
+            }
+            check(budget.Used == 0, $"T-4.R2-7: clean budget (used={budget.Used})");
+        }
+
+        // R2-#2: Rebuilding when all databases are already held skips PrepareSqlStartupPlanAsync (0 StartupReservedBytes pinned during rebuild).
+        {
+            using var folder = new BigQueryReloadChecks.Folder();
+            var host = new FakeSqlHost();
+            var (sync1, print1) = MakeSqlSync(501, "held-rebuild");
+            using (var service = NewService(folder, host))
+            {
+                var c1 = Guid.NewGuid().ToString();
+                var scope = service.ScopeOf(c1, host.Profile(c1))!;
+                var idx = service.IndexForChecks(c1, scope);
+                idx.Put(BuildRichSqlUnit(service.Budget, service.Pool, "HeldDb", "held", tables: 20, columnsPerTable: 2, sync1.ToBytes(), service.Store.ReadNumber()));
+                await service.Store.Idle();
+
+                long reservedDuringRebuild = -1;
+                service.SqlListDatabasesForChecks = (_, _) => Task.FromResult<List<string>>(["HeldDb"]);
+                service.SqlFingerprintForChecks = (_, _) => Task.FromResult<SqlFingerprint?>(print1);
+                service.SqlDatabaseReaderForChecks = (_, db, _, _, reader, _) =>
+                {
+                    reservedDuringRebuild = service.NamesCap.StartupReservedBytes;
+                    return Task.FromResult<DatabaseIndex?>(BuildRichSqlUnit(service.Budget, service.Pool, db, "held2", tables: 20, columnsPerTable: 2, sync1.ToBytes(), reader.Number));
+                };
+                await service.IndexAsync(new(c1, Guid.NewGuid().ToString()), CancellationToken.None);
+                await service.Store.Idle();
+                check(reservedDuringRebuild == 0,
+                    $"T-4.R2-2: full rebuild over already-held DB pins 0 StartupReservedBytes (reserved={reservedDuringRebuild})");
+                service.Forget(c1);
+                await service.Store.Idle();
+                check(service.Budget.Used == 0, $"T-4.R2-2: clean budget (used={service.Budget.Used})");
+            }
+        }
+
+        // R2-#3: FromStub SQL Server unit woken via LoadPartAsync(Definitions) (children:false) then LoadPartAsync(Children)
+        // restores full Modules/Cut/LeftOut including computed-column child definitions without rejecting Attach(Children).
+        {
+            using var folder = new BigQueryReloadChecks.Folder();
+            var host = new FakeSqlHost();
+            var (sync, _) = MakeSqlSync(502, "stub-def-child");
+            int origModules, origCut, origLeftOut;
+            using (var first = NewService(folder, host))
+            {
+                var c1 = Guid.NewGuid().ToString();
+                var scope = first.ScopeOf(c1, host.Profile(c1))!;
+                // 1 table with 3 computed columns having definitions + LeftOut = 2 (> CountsFor(namesCount=1) = 1!).
+                var b = new ObjectTable.Builder();
+                b.Text("dbo");
+                b.Text("t_comp");
+                var tAt = b.Add("table", "Tables", null, "dbo", "t_comp", null, false);
+                for (var c = 0; c < 3; c++)
+                {
+                    var cname = $"cc_{c}";
+                    b.Text(cname);
+                    var cAt = b.Add("column", "Columns", null, null, cname, null, false);
+                    b.Attach(cAt, tAt, false);
+                    var expr = DefinitionText.Hold($"([a] + {c})");
+                    b.Text(expr);
+                    b.SetDefinition(cAt, expr, cut: false);
+                }
+                var tbl = b.Build();
+                var copies = new object?[tbl.Texts.Count];
+                for (var i = 0; i < copies.Length; i++)
+                    if (tbl.Texts[i] is { } txt) copies[i] = first.Pool.TryAcquire(txt, 0, out _, force: true, namesTier: i < tbl.NameTextCount);
+                var pooled = tbl.WithTexts(copies);
+                var (ns, cs, ds) = pooled.ComputeTierStructuralBytes(null, pooled: true);
+                first.Budget.Force(ns + cs + ds);
+                var u = new DatabaseIndex("CompDb", pooled, ns + cs + ds, modules: 3, cut: 2, pooled: true)
+                {
+                    LeftOut = 2,
+                    Sync = sync.ToBytes(),
+                    Number = first.Store.ReadNumber(),
+                    BuiltByNumber = first.Store.ReadNumber()
+                };
+                origModules = u.Modules;
+                origCut = u.Cut;
+                origLeftOut = u.LeftOut;
+                first.IndexForChecks(c1, scope).Put(u);
+                await first.Store.Idle();
+            }
+
+            using (var second = NewService(folder, host))
+            {
+                var c2 = Guid.NewGuid().ToString();
+                var scope = second.ScopeOf(c2, host.Profile(c2))!;
+                var idx = second.IndexForChecks(c2, scope);
+                var saved = second.Store.Find(scope, IndexUnitKind.Database, "CompDb")!;
+                var stubUnit = second.Store.LoadStub(saved, idx).Value!;
+                stubUnit.Sync = sync.ToBytes();
+                idx.Put(stubUnit);
+
+                var defOutcome = await second.LoadPartAsync(c2, "CompDb", IndexLedgerTier.Definitions, priority: IndexAdmissionPriority.Interactive, token: CancellationToken.None);
+                var childOutcome = await second.LoadPartAsync(c2, "CompDb", IndexLedgerTier.Children, priority: IndexAdmissionPriority.Interactive, token: CancellationToken.None);
+                check(defOutcome == PartLoadOutcome.Attached && childOutcome == PartLoadOutcome.Attached
+                    && stubUnit.FullyHot && stubUnit.Modules == origModules && stubUnit.Cut == origCut && stubUnit.LeftOut == origLeftOut,
+                    $"T-4.R2-3: waking FromStub with Definitions then Children restores full counts (def={defOutcome}, child={childOutcome}, mods={stubUnit.Modules}/{origModules}, leftOut={stubUnit.LeftOut}/{origLeftOut})");
+                second.Forget(c2);
+                await second.Store.Idle();
+                check(second.Budget.Used == 0, $"T-4.R2-3: clean budget (used={second.Budget.Used})");
+            }
+        }
+
+        // R2-#4: Same-generation LoadPartAsync(Definitions) invokes onRoomDenied when decode drops definitions under pressure.
+        {
+            using var folder = new BigQueryReloadChecks.Folder();
+            var host = new FakeSqlHost();
+            var (sync, _) = MakeSqlSync(503, "room-denied");
+            using (var first = NewService(folder, host))
+            {
+                var c1 = Guid.NewGuid().ToString();
+                var scope = first.ScopeOf(c1, host.Profile(c1))!;
+                // 40 procedures each with a distinct 240-char string (< PackedText.MinChars, so held as UTF-16 in StringPool ~22 KiB
+                // while FileBytes / 2 estimate is tiny ~4 KiB -> admission grants ~4 KiB reservation, then Decode drops defs below NamesReserveBytes!).
+                var b = new ObjectTable.Builder();
+                b.Text("dbo");
+                for (var p = 0; p < 40; p++)
+                {
+                    var pname = $"usp_cmp_{p:D2}";
+                    b.Text(pname);
+                    var pAt = b.Add("procedure", "Procedures", null, "dbo", pname, null, false);
+                    var def = $"{p:D2}:" + new string((char)('A' + (p % 26)), 230);
+                    b.Text(def);
+                    b.SetDefinition(pAt, def, cut: false);
+                }
+                var tbl = b.Build();
+                var copies = new object?[tbl.Texts.Count];
+                for (var i = 0; i < copies.Length; i++)
+                    if (tbl.Texts[i] is { } txt) copies[i] = first.Pool.TryAcquire(txt, 0, out _, force: true, namesTier: i < tbl.NameTextCount);
+                var pooled = tbl.WithTexts(copies);
+                var (ns, cs, ds) = pooled.ComputeTierStructuralBytes(null, pooled: true);
+                first.Budget.Force(ns + cs + ds);
+                var unit = new DatabaseIndex("CompressDb", pooled, ns + cs + ds, modules: 40, cut: 0, pooled: true)
+                {
+                    Sync = sync.ToBytes(),
+                    Number = first.Store.ReadNumber(),
+                    BuiltByNumber = first.Store.ReadNumber()
+                };
+                first.IndexForChecks(c1, scope).Put(unit);
+                await first.Store.Idle();
+            }
+
+            var limit = 512 * 1024L;
+            using (var second = NewService(folder, host, new ObjectIndexLimits { MemoryBytes = limit, NamesReserveBytes = limit / ObjectIndexLimits.NamesReserveShare }))
+            {
+                var c2 = Guid.NewGuid().ToString();
+                var scope = second.ScopeOf(c2, host.Profile(c2))!;
+                var idx = second.IndexForChecks(c2, scope);
+                var saved = second.Store.Find(scope, IndexUnitKind.Database, "CompressDb")!;
+                var namesUnit = second.Store.LoadNames(saved, idx, second.Limits, second.Pool).Value!;
+                namesUnit.Sync = sync.ToBytes();
+                idx.Put(namesUnit);
+
+                var hold = Math.Max(0, second.Budget.Free - second.Limits.NamesReserveBytes + 16 * 1024L);
+                check(second.Budget.TryTake(hold), "T-4.R2-4: pushed budget.Free below NamesReserveBytes");
+                try
+                {
+                    var denied = false;
+                    var outcome = await second.LoadPartAsync(c2, "CompressDb", IndexLedgerTier.Definitions,
+                        priority: IndexAdmissionPriority.Interactive, token: CancellationToken.None, onRoomDenied: () => denied = true);
+                    check(outcome == PartLoadOutcome.Partial && denied && !namesUnit.IsHot(IndexLedgerTier.Definitions),
+                        $"T-4.R2-4: DecodeDroppedDefinitions invokes onRoomDenied (outcome={outcome}, denied={denied}, defsHot={namesUnit.IsHot(IndexLedgerTier.Definitions)})");
+                }
+                finally
+                {
+                    second.Budget.Release(hold);
+                }
+                second.Forget(c2);
+                await second.Store.Idle();
+                check(second.Budget.Used == 0, $"T-4.R2-4: clean budget (used={second.Budget.Used})");
+            }
+        }
+
+        // R2-#10: ResourceCatalog.Share sums missingDefBytes + alreadyNeededBytes when a partially-left-out saved ResourceSet drops more definitions.
+        {
+            var limit = 512 * 1024L;
+            var budget = new IndexBudget(limit);
+            var pool = new StringPool(budget);
+            var reserve = limit / 4;
+            using var catalog = new ResourceCatalog(pool, () => reserve);
+            var hold = Math.Max(0, budget.Free - reserve + 16 * 1024L);
+            check(budget.TryTake(hold), "T-4.R2-10: pushed budget.Free below reserve");
+            try
+            {
+                var b = new ObjectTable.Builder();
+                b.Text("sys");
+                b.Text("sp_extra");
+                var defText = DefinitionText.Hold(new string('Q', 10_000));
+                b.Text(defText);
+                var p = b.Add("procedure", "Stored Procedures", null, "sys", "sp_extra", null, false);
+                b.SetDefinition(p, defText, false);
+                var table = b.Build();
+                var key = new ResourceKey("16.0.1000", 3, 2, null, 99, true);
+                var saved = new SavedResource(table, LeftOut: 1, NeededBytes: 12_345);
+                var set = await catalog.AcquireSavedAsync(key, _ => Task.FromResult(saved), token: CancellationToken.None);
+                var expected = 12_345L + StringPool.Cost(defText);
+                check(set.LeftOut == 2 && set.NeededBytes == expected,
+                    $"T-4.R2-10: ResourceCatalog sums missingDefBytes + alreadyNeededBytes (leftOut={set.LeftOut}, needed={set.NeededBytes}, expected={expected})");
+                catalog.Release(set);
+            }
+            finally
+            {
+                budget.Release(hold);
+            }
+            check(budget.Used == 0, $"T-4.R2-10: clean budget (used={budget.Used})");
         }
     }
 }

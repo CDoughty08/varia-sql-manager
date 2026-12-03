@@ -634,8 +634,7 @@ internal sealed partial class ObjectSearchService
                 if (outcome is not ("whole" or "permissions")) return new(null);
                 if (EvictionEnabled && outcome == "whole" && (held.LeftOut > 0 || held.ChildrenLeftOut || held.Stub.ChildrenLeftOut))
                 {
-                    var need = Math.Max(held.NeededBytes, Math.Max(held.Stub.NeededBytes, held.Bytes));
-                    recoverReserveBytes = Math.Max(need, 4096L);
+                    recoverReserveBytes = EstimateSqlRecoveryReserveBytes(held.SavedSummary, held, recordedNeed: 0);
                     recoverKeepFree = held.LeftOut > 0 ? Limits.NamesReserveBytes : 0L;
                 }
             }
@@ -710,6 +709,40 @@ internal sealed partial class ObjectSearchService
             return FreeRetryRoomBytes(0) > needed;
         }
         return false;
+    }
+
+    /// <summary>Estimates the total recovery reservation bytes for a SQL Server left-out database recovery, aligned with
+    /// <see cref="ShouldRecoverUnchanged"/>: includes unpooled <see cref="StringPool"/> text bytes on cold/stub/cold-children
+    /// units and uses the 2x size baseline when legacy <c>NeededBytes == 0</c>.</summary>
+    private long EstimateSqlRecoveryReserveBytes(IndexUnitSummary? summary, DatabaseIndex? held, long recordedNeed)
+    {
+        var maxHalf = Math.Max(4096L, Limits.MemoryBytes / 2);
+        long unpooledTexts = 0;
+        if (summary is not null)
+        {
+            if (held is null || held.StubOnly)
+                unpooledTexts += Math.Max(0, IndexUnitCodec.PureNamesBytes(summary) - (long)summary.NamesEntries * IndexMemory.RecordBytes)
+                    + (long)summary.NamesEntries * StringPool.EntryBytes;
+            if (held is null || !held.IsHot(IndexLedgerTier.Children))
+                unpooledTexts += Math.Max(0, summary.RawBytes[(int)IndexSection.ChildNames]);
+        }
+        else if (held is { StubOnly: true })
+        {
+            unpooledTexts += Math.Max(0, held.Stub.LastBytes);
+        }
+        var needed = Math.Max(recordedNeed, Math.Max(summary?.NeededBytes ?? 0, held is not null ? Math.Max(held.NeededBytes, held.Stub.NeededBytes) : 0));
+        long recover;
+        if (needed > 0)
+        {
+            recover = Math.Min(maxHalf, Math.Max(needed + unpooledTexts, summary?.MemoryBytes ?? 0));
+        }
+        else
+        {
+            var size = Math.Max(held?.Bytes ?? 0, Math.Max(held?.Stub.LastBytes ?? 0, Math.Max(summary?.MemoryBytes ?? 0, IndexStub.Bytes)));
+            var required = Math.Min(maxHalf, size + Math.Max(size, 4096L));
+            recover = Math.Min(maxHalf, required + unpooledTexts);
+        }
+        return Math.Max(recover, 4096L);
     }
 
     private async Task<string> RecheckAsync(SqlConnection connection, State state, string database, DatabaseIndex held, SqlRender render, bool definitions, bool perDatabase, bool children,

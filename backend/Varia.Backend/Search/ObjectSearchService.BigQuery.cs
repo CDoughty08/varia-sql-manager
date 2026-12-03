@@ -958,7 +958,7 @@ internal sealed partial class ObjectSearchService
                 var existingForCredit = state.Index.Get(key);
                 // Wait only between units BEFORE opening any BigQuery listing page (D4).
                 var lease = readAlone
-                    ? await coordinator.EnterReadAloneAsync(existingForCredit?.Bytes ?? 0, loop)
+                    ? await coordinator.EnterReadAloneAsync(existingForCredit?.Bytes ?? 0, loop, creditUnit: existingForCredit)
                     : await coordinator.EnterNormalAsync(existingForCredit?.Bytes ?? 0, loop);
                 var readStop = CancellationTokenSource.CreateLinkedTokenSource(loop, lease.OutgrownToken);
                 try

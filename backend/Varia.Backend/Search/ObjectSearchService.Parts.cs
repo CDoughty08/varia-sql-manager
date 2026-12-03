@@ -642,6 +642,13 @@ internal sealed partial class ObjectSearchService
                 return CompleteAdoption(connectionId, state, unit, stamp, saved, read, loaded.Extra, tiers);
             }
 
+            if (needDefinitions && read.DecodeDroppedDefinitions)
+            {
+                state.Index.Abandon(read);
+                onRoomDenied?.Invoke();
+                return PartLoadOutcome.Partial;
+            }
+
             if (state.Index.Attach(unit, stamp, read, tiers))
             {
                 PartAttached?.Invoke(connectionId, unit, tiers);

@@ -1446,7 +1446,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                 }
                 if (needLoad.NamesOnly)
                 {
-                    var namesEstimate = Math.Max(IndexUnitCodec.PureNamesBytes(needLoad.Unit.Summary), IndexStub.Bytes);
+                    var namesEstimate = IndexUnitCodec.StartupNamesEstimate(needLoad.Unit.Summary);
                     IndexLoad<DatabaseIndex> loadedNames;
                     if (namesEstimate <= namesCap.RemainingRoom)
                     {
@@ -1569,6 +1569,8 @@ internal sealed partial class ObjectSearchService : IDisposable
             if (EvictionEnabled && recoverReserveBytes > 0)
             {
                 var netNeed = Math.Max(4096L, recoverReserveBytes - (held?.Bytes ?? 0));
+                var availRoom = FreeRetryRoomBytes(recoverKeepFree, held);
+                if (availRoom > 0) netNeed = Math.Min(netNeed, Math.Max(4096L, availRoom));
                 reserveWant = readAlone ? netNeed : Math.Min(netNeed, Math.Max(4096L, Limits.Shares.NetBuildAllowance));
             }
             var reserveTimeout = reserveWant > 0 ? TimeSpan.FromSeconds(5) : (TimeSpan?)null;
@@ -2049,6 +2051,8 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
     public long Number { get; init; }
     /// <summary>The slot version of the saved copy the read builds on, or -1.</summary>
     public int BuiltOnVersion { get; init; } = -1;
+    /// <summary>Build coordinator lease held by this reader (for offline checks).</summary>
+    internal IndexBuildLease? LeaseForChecks => lease;
     private readonly IndexBudget budget = pool.Budget;
     private long taken;
     private long pooledTaken;

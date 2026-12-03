@@ -436,7 +436,7 @@ internal sealed class ResourceCatalog(
             if (shared.HasDefinition(at)) { modules++; if (shared.DefinitionCut(at)) cut++; }
             else if (table.HasDefinition(at)) { cut++; leftOut++; }
         }
-        var needed = leftOut > 0 ? Math.Max(missingDefBytes, alreadyNeededBytes) : 0;
+        var needed = leftOut > 0 ? missingDefBytes + alreadyNeededBytes : 0;
         return new ResourceSet(key, shared, modules, cut, bytes, leftOut, names, needed);
     }
 }

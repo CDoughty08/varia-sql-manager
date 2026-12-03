@@ -38,6 +38,7 @@ internal sealed class DatabaseIndex
     private int diskCopy;
     private long generation = -1;
     private bool stubOnlyHeader;
+    private bool countsNeedChildren;
     /// <summary>The hot tiers' holds, null once the tier is evicted (or for a read whose texts are not laid out by tier, but Names).</summary>
     private IndexTierHold? namesHold, childrenHold, definitionsHold, listingHold;
 
@@ -876,12 +877,13 @@ internal sealed class DatabaseIndex
             bool childrenAfter = (childrenHold is not null && !current.ChildrenCold) || (tiers & IndexLedgerTier.Children) != 0;
             bool definitionsAfter = (definitionsHold is not null && !current.DefinitionsCold) || (tiers & IndexLedgerTier.Definitions) != 0;
             // When waking a stub-only unit for Names, preserve non-cold empty Children/Definitions tiers (0 blocks on disk)
-            // so the woke unit matches a Names-only startup load and never marks an empty section cold.
+            // so the woke unit matches a Names-only startup load and never marks an empty section cold (never promoting a
+            // children:false load of a unit whose disk copy has children).
             if (takeNames)
             {
-                if (!childrenAfter && !loaded.Table.ChildrenCold && childrenBase == 0 && loaded.Table.ChildTextEnd == loaded.Table.NameTextCount)
+                if (!childrenAfter && !loaded.Table.ChildrenCold && !(loaded.ChildrenLeftOut && !ChildrenLeftOut) && childrenBase == 0 && loaded.Table.ChildTextEnd == loaded.Table.NameTextCount)
                     childrenAfter = true;
-                if (!definitionsAfter && !loaded.Table.DefinitionsCold && definitionsBase == 0 && loaded.Table.Texts.Count == loaded.Table.ChildTextEnd)
+                if (!definitionsAfter && !loaded.Table.DefinitionsCold && !(loaded.DefinitionsLeftOut && !DefinitionsLeftOut) && definitionsBase == 0 && loaded.Table.Texts.Count == loaded.Table.ChildTextEnd)
                     definitionsAfter = true;
             }
             var takeChildren = childrenAfter && (childrenHold is null || current.ChildrenCold);
@@ -891,19 +893,21 @@ internal sealed class DatabaseIndex
                 || (!takeChildren && (loaded.Table.Count < current.Count || (current.Details is not null && loaded.Table.Details is null)))))
                 return false;
             if (definitionsAfter && (loaded.Table.DefinitionsCold || loaded.DecodeDroppedDefinitions || (loaded.DefinitionsLeftOut && !DefinitionsLeftOut)
-                || (!stubOnlyHeader && loaded.LeftOut > LeftOut) || (stubOnlyHeader && LeftOut == 0 && loaded.LeftOut > 0)))
+                || (!stubOnlyHeader && !countsNeedChildren && loaded.LeftOut > LeftOut) || (stubOnlyHeader && LeftOut == 0 && loaded.LeftOut > 0)))
                 return false;
             var next = loaded.Table.Without(children: !childrenAfter, definitions: !definitionsAfter);
             var listing = Extra.IsEmpty ? ListingCharge : Extra.Length;
             var nonListingBytes = Math.Max(0, Bytes - listing);
             long taken = 0;
             long detachedOldStructural = 0;
+            var upgradedNames = false;
             lock (loaded.gate)
             {
                 if (loaded.dropped) return false;
                 var upgradeNames = !takeNames && namesHold is not null
                     && (loaded.Table.NameTextCount != current.NameTextCount
                         || (loaded.namesHold is not null && loaded.namesHold.Pooled.Length != namesHold.Pooled.Length));
+                upgradedNames = upgradeNames;
                 var upgradeDefinitions = definitionsAfter && !takeDefinitions && definitionsHold is not null
                     && ((next.Texts.Count - next.ChildTextEnd) != (current.Texts.Count - current.ChildTextEnd)
                         || (loaded.definitionsHold is not null && loaded.definitionsHold.Pooled.Length != definitionsHold.Pooled.Length));
@@ -966,14 +970,21 @@ internal sealed class DatabaseIndex
                     LeftOut = loaded.LeftOut;
                     NameBytes = loaded.NameBytes;
                     stubOnlyHeader = false;
+                    // If a FromStub unit whose disk copy has children was woken by a children:false load (e.g. LoadPartAsync(Definitions)),
+                    // its Modules/Cut/LeftOut exclude child definitions until Children attaches.
+                    if (loaded.ChildrenLeftOut && !ChildrenLeftOut) countsNeedChildren = true;
                 }
             }
-            if (loaded.PooledCount > PooledCount)
+            if (takeChildren && countsNeedChildren && !loaded.ChildrenLeftOut)
             {
-                PooledCount = loaded.PooledCount;
-                PooledNamesCount = loaded.PooledNamesCount;
-                PooledChildEnd = loaded.PooledChildEnd;
+                Modules = loaded.Modules;
+                Cut = loaded.Cut;
+                LeftOut = loaded.LeftOut;
+                countsNeedChildren = false;
             }
+            if (takeNames || upgradedNames) PooledNamesCount = loaded.PooledNamesCount;
+            if (takeNames || upgradedNames || takeChildren) PooledChildEnd = loaded.PooledChildEnd;
+            if (loaded.PooledCount > PooledCount) PooledCount = loaded.PooledCount;
             Bytes += taken;
             if (Credited > Bytes) Credited = Bytes;
             Volatile.Write(ref table, next);

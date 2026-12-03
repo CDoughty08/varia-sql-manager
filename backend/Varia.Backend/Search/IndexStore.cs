@@ -5051,10 +5051,13 @@ internal sealed partial class IndexStore : IDisposable
             }, token);
         }
         catch (IndexDbException) { }
-        foreach (var i in damaged)
+        finally
         {
-            var unit = batch[i];
-            Queue(at, unit.Name, new DamageWork(at.Epoch, unit.Name, unit.Identity, unit.ScopeId, unit.Generation));
+            foreach (var i in damaged)
+            {
+                var unit = batch[i];
+                Queue(at, unit.Name, new DamageWork(at.Epoch, unit.Name, unit.Identity, unit.ScopeId, unit.Generation));
+            }
         }
         return (missing, damaged);
     }
