@@ -365,7 +365,7 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const profilePanel = drawersAllowed && profileOpen ? <ColumnProfilePanel key={'profile:' + tab.queryId} tabId={tabId} tab={tab}
     shown={shownKey} pivotOpen={pivotOpen} /> : null
   const previewPanel = drawersAllowed && previewOpen ? <CellPreviewPanel key={'preview:' + tab.queryId} tabId={tabId} tab={tab}
-    shown={shownKey} profileOpen={profileOpen} pivotOpen={pivotOpen} /> : null
+    shown={shownKey} profileOpen={profileOpen} pivotOpen={pivotOpen} paneVisible={visible[pane]} /> : null
   const grids = !tab ? null : shown ? tabs ? <ResultsTabs key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} />
     : discardNotice(tab, true) ? <DiscardNotice tab={tab} />
     : <EmptyState className="output-empty" {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />

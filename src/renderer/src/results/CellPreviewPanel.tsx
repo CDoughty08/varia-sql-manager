@@ -4,6 +4,7 @@ import type { ResultColumn } from '../../../shared/contracts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { observeResize, windows } from '../core/windows'
 import { createQueryEditor, type QueryEditorInstance } from '../editor/create-editor'
+import { kindInfo } from '../documents'
 import { peekEditorContextKey } from '../explorer/peek-editor'
 import { gridLimits as g } from '../grid/constants'
 import { sqlTypeLabel } from '../grid/measure'
@@ -55,8 +56,8 @@ function selectionSignature(entry: EntryKey | undefined, selection: GridSelectio
  * Mirrors ColumnProfilePanel's anchoring (`queryResults.grid.cellPreviewPosition`) and width (`cellPreviewWidth`).
  */
 export default function CellPreviewPanel({
-  tabId, tab, shown: shownEntry, profileOpen = false, pivotOpen = false
-}: { tabId: string; tab: TabResults; shown?: EntryKey; profileOpen?: boolean; pivotOpen?: boolean }) {
+  tabId, tab, shown: shownEntry, profileOpen = false, pivotOpen = false, paneVisible = true
+}: { tabId: string; tab: TabResults; shown?: EntryKey; profileOpen?: boolean; pivotOpen?: boolean; paneVisible?: boolean }) {
   const workbench = useWorkbench()
   const { results, commands, settings, documents } = workbench
   useServiceSnapshot(results)
@@ -194,7 +195,7 @@ export default function CellPreviewPanel({
   const target: TargetCell | undefined = pinned?.cell
     ?? validExplicit
     ?? (activeEntry && activeSelection ? { entry: activeEntry.key, row: activeSelection.active.row, column: activeSelection.active.column } : undefined)
-  const targetKey = target ? `${pinned ? 'p' : 'l'}:${target.entry}:${target.row}:${target.column}` : ''
+  const targetKey = target ? `${target.entry}:${target.row}:${target.column}` : ''
   const prevTargetKey = useRef(targetKey)
   useEffect(() => {
     if (prevTargetKey.current !== targetKey) {
@@ -269,11 +270,11 @@ export default function CellPreviewPanel({
     if (currentLoaded.pretty?.lang === resolvedLang) {
       return { text: currentLoaded.pretty.text, formatted: currentLoaded.pretty.formatted }
     }
-    if (!pinned && rawText.length > previewWorkerThreshold) {
+    if (rawText.length > previewWorkerThreshold) {
       return { text: rawText, formatted: false }
     }
     return formatPreviewContent(rawText, resolvedLang, currentLoaded.raw.truncated)
-  }, [currentLoaded, rawText, resolvedLang, pinned])
+  }, [currentLoaded, rawText, resolvedLang])
 
   const canFormat = formatted.formatted
   const showingPretty = canFormat && formatMode === 'pretty'
@@ -281,6 +282,7 @@ export default function CellPreviewPanel({
   const displayLines = useMemo(() => showingPretty ? countPreviewLines(displayText) : stats.lines, [showingPretty, displayText, stats.lines])
   const isLoadingCell = !!liveCellKey && (!currentLoaded || currentLoaded.loading)
   const showEditor = !!currentLoaded && !currentLoaded.loading && !currentLoaded.error && !currentLoaded.raw.isNull && !currentLoaded.raw.error && rawText.length > 0
+  const editorVisible = showEditor && paneVisible
 
   // Track the document owning this panel so popping Results out / docking back recreates Monaco in the new window.
   const [ownerDoc, setOwnerDoc] = useState<Document | null>(null)
@@ -295,8 +297,8 @@ export default function CellPreviewPanel({
   }, [])
 
   // Keep latest local options accessible so recreating Monaco or global EditorOptionsService updates never clobber them.
-  const localOptionsRef = useRef({ wordWrap, showWhitespace, displayText, resolvedLang, showEditor })
-  localOptionsRef.current = { wordWrap, showWhitespace, displayText, resolvedLang, showEditor }
+  const localOptionsRef = useRef({ wordWrap, showWhitespace, displayText, resolvedLang, editorVisible })
+  localOptionsRef.current = { wordWrap, showWhitespace, displayText, resolvedLang, editorVisible }
 
   // Single read-only Monaco instance owned by this panel, recreated only if the owning window changes (popout/dock-back).
   useEffect(() => {
@@ -327,7 +329,7 @@ export default function CellPreviewPanel({
     const initial = localOptionsRef.current
     const model = workbench.monaco.editor.createModel(initial.displayText, initial.resolvedLang)
     created.instance.setModel(model)
-    created.setVisible(initial.showEditor)
+    created.setVisible(initial.editorVisible)
     lastTextRef.current = initial.displayText
     // Re-apply local wrap/whitespace if global EditorOptionsService pushes an update to bound editors.
     const unsubGlobal = workbench.editorOptions?.subscribe?.(() => applyLocalOptions())
@@ -379,9 +381,9 @@ export default function CellPreviewPanel({
   }, [wordWrap, showWhitespace])
 
   useEffect(() => {
-    editorRef.current?.setVisible(showEditor)
-    if (showEditor) editorRef.current?.instance.layout()
-  }, [showEditor, width, docksLeft])
+    editorRef.current?.setVisible(editorVisible)
+    if (editorVisible) editorRef.current?.instance.layout()
+  }, [editorVisible, width, docksLeft])
 
   const pinCurrent = () => {
     if (!target || !columnInfo || !currentLoaded || currentLoaded.loading) return
@@ -411,6 +413,7 @@ export default function CellPreviewPanel({
     })
   }
 
+  const truncCap = columnInfo?.wire === 'binary' ? '32,766 bytes' : (columnInfo?.role === 'xml' || columnInfo?.role === 'json' || columnInfo?.role === 'plan') ? '2,097,152 characters' : '65,535 characters'
   const canOpenTab = !!entry && !!target && !!columnInfo && !!currentLoaded && !currentLoaded.loading && !currentLoaded.raw.isNull && !currentLoaded.raw.error
     && !pinnedMissing && (columnInfo.role === 'json' || columnInfo.role === 'xml' || columnInfo.role === 'plan' || resolvedLang === 'json' || resolvedLang === 'xml')
 
@@ -418,12 +421,23 @@ export default function CellPreviewPanel({
     if (!entry || !target || !columnInfo || !canOpenTab) return
     if (pinned) {
       // Open the frozen pinned snapshot directly so sorting/filtering after pinning never opens a different row's value.
-      const kind = columnInfo.role === 'plan' ? 'sqlplan' : (columnInfo.role === 'xml' || resolvedLang === 'xml') ? 'xml' : 'json'
+      const kind: 'sqlplan' | 'xml' | 'json' = columnInfo.role === 'plan' ? 'sqlplan'
+        : columnInfo.role === 'xml' ? 'xml'
+        : columnInfo.role === 'json' ? 'json'
+        : resolvedLang === 'xml' ? 'xml' : 'json'
       const ext = kind === 'sqlplan' ? '.sqlplan' : kind === 'xml' ? '.xml' : '.json'
       const rawName = columnInfo.name.replace(/[\\/:*?"<>|\x00-\x1f\x7f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, '_').trim().slice(0, 100)
       const base = kind === 'sqlplan' ? 'ExecutionPlan' : (!rawName || /^\.+$/.test(rawName) ? (kind === 'xml' ? 'XML' : 'JSON') : rawName)
-      const text = kind === 'sqlplan' ? pinned.raw.text : (formatted.formatted ? formatted.text : pinned.raw.text)
+      const text = kind === 'sqlplan' ? pinned.raw.text
+        : resolvedLang === kind && formatted.formatted ? formatted.text
+        : pinned.pretty?.lang === kind && pinned.pretty.formatted ? pinned.pretty.text
+        : !pinned.raw.truncated && pinned.raw.text.length <= previewWorkerThreshold
+          ? formatPreviewContent(pinned.raw.text, kind, false).text
+          : pinned.raw.text
       documents.openText({ name: `${base}${ext}`, text, kind })
+      if (pinned.raw.truncated) {
+        commands.reportError(`This ${kindInfo[kind].value} value was truncated at ${truncCap}, so it opened unformatted.`)
+      }
       documents.focusActive()
       return
     }
@@ -448,7 +462,6 @@ export default function CellPreviewPanel({
   const moveTo = docksLeft ? 'Right' : 'Left'
   const findKey = workbench.platform === 'darwin' ? '⌘F' : 'Ctrl+F'
   const columnName = columnInfo ? (columnInfo.name || '(No column name)') : ''
-  const truncCap = columnInfo?.wire === 'binary' ? '32,766 bytes' : (columnInfo?.role === 'xml' || columnInfo?.role === 'json' || columnInfo?.role === 'plan') ? '2,097,152 characters' : '65,535 characters'
   const canPin = !!pinned || (!!target && !!columnInfo && !!currentLoaded && !currentLoaded.loading)
   const sash = <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize cell preview" value={width} bounds={cellPreviewWidthBounds}
     containerWidth={containerWidth} step={16} shiftStep={48} revertOnCancel
