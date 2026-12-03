@@ -812,7 +812,7 @@ internal static class IndexStoreCopiesChecks
             await search4.Store.Idle();
             await search4.Store.ClearAsync();
             await search4.Store.Idle();
-            check(Until(() => dbA.DiskCopy == IndexDiskCopy.Saved && dbB.DiskCopy == IndexDiskCopy.Saved, 5_000),
+            check(Until(() => dbA.DiskCopy == IndexDiskCopy.Saved && dbB.DiskCopy == IndexDiskCopy.Saved, 60_000),
                 $"store-copies R2 #75.2: Clear re-announces and marks BOTH connections' hot copies Saved (cA={dbA.DiskCopy}/g{dbA.Generation}, cB={dbB.DiskCopy}/g{dbB.Generation})");
             var evA = cA.Evict(dbA, IndexLedgerTier.Definitions, requireEvictable: true);
             var evB = cB.Evict(dbB, IndexLedgerTier.Definitions, requireEvictable: true);
@@ -924,7 +924,7 @@ internal static class IndexStoreCopiesChecks
             search6.Store.Configure(new IndexStoreConfigureArgs("encrypted", folderR3.Path, 64, KeyA));
             await search6.Store.WaitAsync(CancellationToken.None);
             await search6.Store.Idle();
-            check(Until(() => dbOne.DiskCopy == IndexDiskCopy.Saved && dbTwo.DiskCopy == IndexDiskCopy.Saved, 5_000)
+            check(Until(() => dbOne.DiskCopy == IndexDiskCopy.Saved && dbTwo.DiskCopy == IndexDiskCopy.Saved, 60_000)
                 && dbOne.Generation == 0 && dbTwo.Generation == 0 && dbOne.LastBytes > 0,
                 $"store-copies R3 #82.2: reopening kept file marks hot copies Saved(0) so they remain evictable (c1={dbOne.DiskCopy}/g{dbOne.Generation}/b{dbOne.LastBytes}, c2={dbTwo.DiskCopy}/g{dbTwo.Generation})");
             var evReopen = cOne.Evict(dbOne, IndexLedgerTier.Children, requireEvictable: true);
@@ -957,7 +957,7 @@ internal static class IndexStoreCopiesChecks
             await search6.Store.Idle();
             await search6.Store.ClearAsync();
             await search6.Store.Idle();
-            check(Until(() => bqWithDefs.DiskCopy == IndexDiskCopy.Saved && bqNoDefs.DiskCopy == IndexDiskCopy.Saved, 5_000)
+            check(Until(() => bqWithDefs.DiskCopy == IndexDiskCopy.Saved && bqNoDefs.DiskCopy == IndexDiskCopy.Saved, 60_000)
                 && bqWithDefs.Generation > 0 && bqNoDefs.Generation == 0,
                 $"store-copies R3 #82.1: OnUnitSaved gives Generation=0 when Modules/DefinitionsLeftOut differ (withDefs=g{bqWithDefs.Generation}, noDefs=g{bqNoDefs.Generation})");
 
@@ -1033,7 +1033,7 @@ internal static class IndexStoreCopiesChecks
                 await search6.Store.Idle();
                 check(!search6.Store.IsSaveQueued(batchDs),
                     "store-copies R4 #86.4: IsSaveQueued returns false once SaveBatch finishes");
-                check(Until(() => coalLive.DiskCopy == IndexDiskCopy.Saved && coalAnn.DiskCopy == IndexDiskCopy.Saved, 5_000)
+                check(Until(() => coalLive.DiskCopy == IndexDiskCopy.Saved && coalAnn.DiskCopy == IndexDiskCopy.Saved, 60_000)
                     && coalAnn.Generation == coalLive.Generation,
                     $"store-copies R4 #86.1: live save with propagated NotifySaved updates coalesced secondary copy (live={coalLive.DiskCopy}/g{coalLive.Generation}, ann={coalAnn.DiskCopy}/g{coalAnn.Generation})");
 
@@ -1101,10 +1101,10 @@ internal static class IndexStoreCopiesChecks
 
                 gateBlock.Set();
                 await search6.Store.Idle();
-                check(Until(() => dispLive.DiskCopy == IndexDiskCopy.Saved && dispAnn.DiskCopy == IndexDiskCopy.Saved, 5_000)
+                check(Until(() => dispLive.DiskCopy == IndexDiskCopy.Saved && dispAnn.DiskCopy == IndexDiskCopy.Saved, 60_000)
                     && dispAnn.Generation == dispLive.Generation,
                     $"store-copies R5 #90.1a: live Put displacing queued Announced propagates NotifySaved (live={dispLive.DiskCopy}/g{dispLive.Generation}, ann={dispAnn.DiskCopy}/g{dispAnn.Generation})");
-                check(Until(() => fallAnn.DiskCopy == IndexDiskCopy.Saved, 5_000)
+                check(Until(() => fallAnn.DiskCopy == IndexDiskCopy.Saved, 60_000)
                     && fallAnn.Generation == 0 && search6.Store.IsSaveLost(fallOld),
                     $"store-copies R5 #90.1b: NotifySaved live save losing Accept emits Generation=0 notice for coalesced secondary copy (ann={fallAnn.DiskCopy}/g{fallAnn.Generation}, lost={search6.Store.IsSaveLost(fallOld)})");
 
@@ -1127,7 +1127,7 @@ internal static class IndexStoreCopiesChecks
                 cTwo.Put(inFlightLive); // cancels in-flight Announced and must carry NotifySaved = true!
                 gateBlock.Set();
                 await search6.Store.Idle();
-                check(Until(() => inFlightLive.DiskCopy == IndexDiskCopy.Saved && inFlightAnn.DiskCopy == IndexDiskCopy.Saved, 5_000)
+                check(Until(() => inFlightLive.DiskCopy == IndexDiskCopy.Saved && inFlightAnn.DiskCopy == IndexDiskCopy.Saved, 60_000)
                     && inFlightAnn.Generation == inFlightLive.Generation,
                     $"store-copies R6 #94.1: live Put cancelling in-flight Announced propagates NotifySaved (live={inFlightLive.DiskCopy}/g{inFlightLive.Generation}, ann={inFlightAnn.DiskCopy}/g{inFlightAnn.Generation})");
 
@@ -1150,7 +1150,7 @@ internal static class IndexStoreCopiesChecks
 
     // ---- Helpers ----
 
-    private static bool Until(Func<bool> condition, int ms = 20_000) => SpinWait.SpinUntil(condition, ms);
+    private static bool Until(Func<bool> condition, int ms = 60_000) => SpinWait.SpinUntil(condition, ms);
 
     private static async Task CorruptAsync(IndexDb db)
     {

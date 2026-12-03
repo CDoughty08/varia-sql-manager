@@ -1175,7 +1175,7 @@ internal static partial class BigQueryIndexChecks
             var buildTask = streamSearch.IndexBigQueryAsync(new ObjectIndexArgs(streamId, Guid.NewGuid().ToString(), StarredProjects: ["star-slow", "star-fast"]), streamSource, CancellationToken.None);
             await slowStarted.Task;
             // star-fast must complete ObjectsAsync BEFORE star-slow finishes DatasetsAsync!
-            var fastFinishedFirst = await Task.WhenAny(fastIndexed.Task, Task.Delay(5_000)) == fastIndexed.Task;
+            var fastFinishedFirst = await Task.WhenAny(fastIndexed.Task, Task.Delay(60_000)) == fastIndexed.Task;
             slowCanFinish.TrySetResult();
             await buildTask;
 
@@ -1185,7 +1185,10 @@ internal static partial class BigQueryIndexChecks
             {
                 OnDatasetsAsync = async (project, token) =>
                 {
-                    if (project.StartsWith("disc-", StringComparison.Ordinal)) await Task.Delay(5, token);
+                    // The first few list at once and fill the budget; the rest wait until the memory stop cancels them (or 10 s), so
+                    // a starved runner can't finish all 48 before the stop as it could when each took 5 ms.
+                    if (project.StartsWith("disc-", StringComparison.Ordinal))
+                        await Task.Delay(string.CompareOrdinal(project, "disc-04") <= 0 ? TimeSpan.FromMilliseconds(5) : TimeSpan.FromSeconds(10), token);
                 }
             };
             using var stopSearch = new ObjectSearchService(new UnusedHost(), new ObjectIndexLimits { MemoryBytes = 6_000, NamesReserveBytes = 0 });

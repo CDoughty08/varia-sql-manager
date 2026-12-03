@@ -21,6 +21,8 @@ internal static class IndexRebuildsChecks
     // Holds the coalesced Apply back while a check looks at the pending overlay; the check applies with FlushPendingApplyAsync.
     // Seconds were not enough: a starved runner passed them mid-check and the timer applied what the check expected pending.
     private static readonly TimeSpan Hold = TimeSpan.FromMinutes(10);
+    // A bound on a wait that ends as soon as its task does: generous, so a starved runner is slow rather than failing.
+    private static readonly TimeSpan Settle = TimeSpan.FromSeconds(60);
     public const string Argument = "--index-rebuilds-checks";
     private const string Billing = "proj-billing";
     private static readonly string Key = Convert.ToBase64String(Enumerable.Range(11, 32).Select(i => (byte)i).ToArray());
@@ -556,7 +558,7 @@ internal static class IndexRebuildsChecks
             return MakeTable("orders", 1000, "col_0", "col_1");
         };
         var buildTask = Build(search, source, id, scope: new(Billing, "sales"));
-        await buildStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await buildStarted.Task.WaitAsync(Settle);
         var applyRanDuringBuild = false;
         search.BeforeApplyJobForChecks = (_, _) =>
         {
@@ -568,7 +570,7 @@ internal static class IndexRebuildsChecks
             if (!releaseBuild.Task.IsCompleted && outcome == "committed") applyRanDuringBuild = true;
         };
         search.TableRead(id, Billing, "sales", "orders", MakeTable("orders", 1000, "col_0", "col_1", "after_build_col"));
-        await applyEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await applyEntered.Task.WaitAsync(Settle);
         check(!applyRanDuringBuild, "T-3b Apply: waits out running build before committing");
         releaseBuild.SetResult();
         source.CustomTable = null;
@@ -916,7 +918,7 @@ internal static class IndexRebuildsChecks
                 var turnSaveTask = search.Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built1, turn, CancellationToken.None);
                 // Normal Save racing while ExternalTurn SaveWork is queued must defer (not displace/deadlock)!
                 search.Store.Save(scope, IndexUnitKind.Dataset, builtNormal);
-                var outcome1 = await turnSaveTask.WaitAsync(TimeSpan.FromSeconds(5));
+                var outcome1 = await turnSaveTask.WaitAsync(Settle);
                 check(outcome1 == ApplySaveOutcome.Committed,
                     $"T-3b R1: SaveUnderTurnAsync commits cleanly without deadlocking against a racing normal Save ({outcome1})");
             }
@@ -937,7 +939,7 @@ internal static class IndexRebuildsChecks
             {
                 using var turn2 = await search.Store.AcquireUnitTurnAsync(scope, IndexUnitKind.Dataset, Billing, "turn_ds", CancellationToken.None);
                 search.Store.MarkStale(scope, Billing, "turn_ds");
-                var outcome2 = await search.Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built2, turn2, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+                var outcome2 = await search.Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built2, turn2, CancellationToken.None).WaitAsync(Settle);
                 check(outcome2 == ApplySaveOutcome.Marked,
                     $"T-3b R1: SaveUnderTurnAsync resolves Marked when DDL-marked ({outcome2})");
             }
@@ -1202,11 +1204,11 @@ internal static class IndexRebuildsChecks
             {
                 using var turn = await search.Store.AcquireUnitTurnAsync(scope, IndexUnitKind.Dataset, Billing, "r2mark", CancellationToken.None);
                 var saveTask = search.Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built, turn, CancellationToken.None);
-                await writingEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await writingEntered.Task.WaitAsync(Settle);
                 // Trigger MarkStale while SaveUnderTurnAsync is paused before Encode so stop.Token cancels Encode -> OutcomeForCanceled.
                 search.Store.MarkStale(scope, Billing, "r2mark");
                 allowWriteContinue.TrySetResult();
-                inflightOutcome = await saveTask.WaitAsync(TimeSpan.FromSeconds(5));
+                inflightOutcome = await saveTask.WaitAsync(Settle);
             }
             finally
             {
@@ -1251,12 +1253,12 @@ internal static class IndexRebuildsChecks
             {
                 using var turn2 = await search.Store.AcquireUnitTurnAsync(scope, IndexUnitKind.Dataset, Billing, "r2mark", CancellationToken.None);
                 var dmgSaveTask = search.Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built2, turn2, CancellationToken.None);
-                await savingDmg.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await savingDmg.Task.WaitAsync(Settle);
                 // Trigger DamagedFile AND wait for replacement DbOpened (which resets lastEpochCause = None) BEFORE releasing the E1 writer thread!
                 search.Store.Db.Db!.Damaged?.Invoke();
-                await reopenedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await reopenedTcs.Task.WaitAsync(Settle);
                 releaseDmg.TrySetResult();
-                dmgOutcome = await dmgSaveTask.WaitAsync(TimeSpan.FromSeconds(5));
+                dmgOutcome = await dmgSaveTask.WaitAsync(Settle);
             }
             finally
             {
@@ -1521,7 +1523,7 @@ internal static class IndexRebuildsChecks
             };
             await Build(search, source, id, scope: new BigQueryIndexScope(Billing, "r2misc"));
             await search.Store.Idle();
-            var wokeOutcome = await wokeApply.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var wokeOutcome = await wokeApply.Task.WaitAsync(Settle);
             search.AfterApplyJobForChecks = null;
             check(wokeOutcome is "committed" or "in-memory" or "unchanged" && search.TryGetPendingDetail(id, Billing, "r2misc", "bqTable", "t1") is null,
                 $"T-3b R2 (14d): non-hydrate WaitMark item wakes and drains automatically on listing commit (outcome={wokeOutcome})");
@@ -1752,7 +1754,7 @@ internal static class IndexRebuildsChecks
             check(res2Loading.Answers[0].State == "loading" && res2Loading.Answers[0].Items.Count == 0,
                 $"T-3b merge (15c): stub-only exact 2-part lookup returns loading (never unlisted stale overlay) (state={res2Loading.Answers[0].State}, items={res2Loading.Answers[0].Items.Count})");
 
-            await loadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await loadEntered.Task.WaitAsync(Settle);
             holdGate.TrySetResult();
             var res3Ready = await search.LookupBigQueryAsync(
                 new LanguageLookupArgs(id, [new LanguageLookupPath([Billing, "stub_ov", "orders"], Details: true)], Wait: true),
