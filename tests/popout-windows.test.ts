@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dialogRequest, editorPopoutRequest, onDisplay, popoutRequest, PopoutWindows, scaleBounds, settledNativeTheme, zoomFactor, type OpenDetails, type PopoutWindow, restoreFocusMs } from '../src/main/popout-windows'
 import { anyPopoutWindowName, dialogLimits, dialogWindowKind, dialogWindowKinds, dialogWindowName, editorPopoutLimits, editorPopoutWindowName, popoutWindowName } from '../src/shared/popouts'
 import { windowControls } from '../src/shared/theme/metrics'
+import { nextActivationSequence } from '../src/main/window-roles'
 
 const name = 'varia-popout-' + crypto.randomUUID()
 const request = (overrides: Partial<OpenDetails> = {}): OpenDetails => ({ url: 'about:blank', frameName: name, features: 'left=100,top=80,width=640,height=420', disposition: 'new-window', ...overrides })
@@ -13,6 +14,10 @@ function fakeWindow(id: number) {
   const listeners = new Map<string, ((...args: unknown[]) => void)[]>()
   const on = (event: string, listener: (...args: unknown[]) => void) => { listeners.set(event, [...listeners.get(event) ?? [], listener]) }
   const emit = (event: string, ...args: unknown[]) => { for (const listener of [...listeners.get(event) ?? []]) listener(...args) }
+  // The window's events and its webContents' are apart, as on a BrowserWindow (which has no 'destroyed' of its own).
+  const contentsListeners = new Map<string, ((...args: unknown[]) => void)[]>()
+  const onContents = (event: string, listener: (...args: unknown[]) => void) => { contentsListeners.set(event, [...contentsListeners.get(event) ?? [], listener]) }
+  const emitContents = (event: string, ...args: unknown[]) => { for (const listener of [...contentsListeners.get(event) ?? []]) listener(...args) }
   const off = (event: string, listener: (...args: unknown[]) => void) => { listeners.set(event, (listeners.get(event) ?? []).filter(item => item !== listener && (item as { original?: unknown }).original !== listener)) }
   let destroyed = false, focused = false, zoom = 0, minimized = false, stubborn = false
   let openHandler: (() => { action: string }) | undefined
@@ -22,9 +27,9 @@ function fakeWindow(id: number) {
     setMenuBarVisibility: vi.fn(), setAutoHideMenuBar: vi.fn(), on,
     once: (event: string, listener: () => void) => { const wrapped = () => { off(event, wrapped); listener() }; (wrapped as { original?: () => void }).original = listener; on(event, wrapped) },
     removeListener: (event: string, listener: () => void) => off(event, listener),
-    webContents: { setWindowOpenHandler: (handler: () => { action: 'deny' }) => { openHandler = handler }, on, setZoomLevel: (level: number) => { zoom = level }, getZoomLevel: () => zoom }
+    webContents: { setWindowOpenHandler: (handler: () => { action: 'deny' }) => { openHandler = handler }, on: onContents, setZoomLevel: (level: number) => { zoom = level }, getZoomLevel: () => zoom }
   }
-  return { window: window as unknown as PopoutWindow, emit, listening: (event: string) => listeners.get(event)?.length ?? 0, focus: (value: boolean) => { focused = value }, minimize: () => { minimized = true }, stubborn: () => { stubborn = true }, zoom: () => zoom, setZoom: (level: number) => { zoom = level }, openHandler: () => openHandler?.() }
+  return { window: window as unknown as PopoutWindow, emit, emitContents, listening: (event: string) => listeners.get(event)?.length ?? 0, focus: (value: boolean) => { focused = value }, minimize: () => { minimized = true }, stubborn: () => { stubborn = true }, zoom: () => zoom, setZoom: (level: number) => { zoom = level }, openHandler: () => openHandler?.() }
 }
 function registry(options: { workAreas?: { x: number; y: number; width: number; height: number }[]; zoom?: number; platform?: NodeJS.Platform } = {}) {
   const changed = vi.fn(), setZoomLevel = vi.fn()
@@ -104,7 +109,7 @@ describe('PopoutWindows', () => {
     expect(child.openHandler()).toEqual({ action: 'deny' })
     for (const event of ['will-navigate', 'will-frame-navigate', 'will-redirect']) {
       const navigation = { preventDefault: vi.fn() }
-      child.emit(event, navigation)
+      child.emitContents(event, navigation)
       expect(navigation.preventDefault).toHaveBeenCalled()
     }
     expect(child.zoom()).toBe(1.5)
@@ -116,9 +121,9 @@ describe('PopoutWindows', () => {
     const focused = popouts.focused()!
     expect(focused.window).toBe(child.window)
     expect(focused.activation.recent()).toBe(false)
-    child.emit('input-event', {}, { type: 'mouseMove' })
+    child.emitContents('input-event', {}, { type: 'mouseMove' })
     expect(focused.activation.recent()).toBe(false)
-    child.emit('input-event', {}, { type: 'mouseDown' })
+    child.emitContents('input-event', {}, { type: 'mouseDown' })
     expect(focused.activation.recent()).toBe(true)
     popouts.zoom(-1)
     expect(child.zoom()).toBe(-1)
@@ -131,11 +136,11 @@ describe('PopoutWindows', () => {
       const first = fakeWindow(10), second = fakeWindow(11)
       popouts.adopt(first.window); popouts.adopt(second.window)
       expect(popouts.recent()).toBeUndefined()
-      first.emit('input-event', {}, { type: 'mouseMove' })
+      first.emitContents('input-event', {}, { type: 'mouseMove' })
       expect(popouts.recent()).toBeUndefined()
-      first.emit('input-event', {}, { type: 'mouseDown' })
+      first.emitContents('input-event', {}, { type: 'mouseDown' })
       expect(popouts.recent()?.window).toBe(first.window)
-      second.emit('input-event', {}, { type: 'keyDown' })
+      second.emitContents('input-event', {}, { type: 'keyDown' })
       expect(popouts.recent()?.window).toBe(second.window)
       second.emit('closed')
       expect(popouts.recent()?.window).toBe(first.window)
@@ -192,7 +197,7 @@ describe('PopoutWindows', () => {
     const first = fakeWindow(1), second = fakeWindow(2)
     popouts.adopt(first.window); popouts.adopt(second.window)
     first.setZoom(2)
-    first.emit('zoom-changed')
+    first.emitContents('zoom-changed')
     await new Promise(resolve => setImmediate(resolve))
     expect(setZoomLevel).toHaveBeenCalledWith(2)
     expect(second.zoom()).toBe(2)
@@ -268,35 +273,72 @@ describe('dialog windows', () => {
     // Off every display: denied, as a popout is.
     expect(registry({ workAreas: [primary] }).popouts.open(dialog({ features: 'left=-1500,top=200,width=940,height=680' }), base)).toEqual({ action: 'deny' })
   })
-  it('hand activation to the main window before an active one goes, so the OS cannot pick another app', () => {
-    for (const via of ['destroyed', 'close'] as const) {
-      const main = fakeWindow(1), focus = vi.fn()
-      Object.assign(main.window, { focus })
-      const popouts = new PopoutWindows<PopoutWindow>({ platform: 'win32', workAreas: () => [primary], zoomLevel: () => 0, setZoomLevel: vi.fn(), changed: vi.fn(), parent: () => main.window })
-      const child = fakeWindow(2), panel = fakeWindow(3)
-      popouts.adopt(child.window, dialogName())
-      popouts.adopt(panel.window, name)
-      // A panel popout closing leaves activation alone; so does a dialog closing while it is not the active window.
-      panel.focus(true); panel.emit(via)
-      child.emit(via)
-      expect(focus).not.toHaveBeenCalled()
-      // The page closes the dialog (Connect succeeded) or the user does (Alt+F4) while it is active: main is activated first.
-      child.focus(true)
-      child.emit(via)
-      expect(focus).toHaveBeenCalledTimes(1)
-      // Already active: nothing to do.
-      main.focus(true)
-      child.emit(via)
-      expect(focus).toHaveBeenCalledTimes(1)
+  it('hand activation back before an active one goes, so the OS cannot pick another app', () => {
+    const setup = (platform: NodeJS.Platform = 'win32') => {
+      const main = fakeWindow(1), mainFocus = vi.fn()
+      let mainSeq = 0
+      Object.assign(main.window, { focus: mainFocus })
+      const popouts = new PopoutWindows<PopoutWindow>({ platform, workAreas: () => [primary], zoomLevel: () => 0, setZoomLevel: vi.fn(), changed: vi.fn(), parent: () => main.window, parentFocusSeq: () => mainSeq })
+      return { main, mainFocus, popouts, mainFocused: (seq: number) => { mainSeq = seq } }
     }
-    // macOS gives activation back to the owner itself.
-    const main = fakeWindow(1), focus = vi.fn()
-    Object.assign(main.window, { focus })
-    const popouts = new PopoutWindows<PopoutWindow>({ platform: 'darwin', workAreas: () => [primary], zoomLevel: () => 0, setZoomLevel: vi.fn(), changed: vi.fn(), parent: () => main.window })
-    const child = fakeWindow(2)
+    const { main, mainFocus, popouts, mainFocused } = setup()
+    const child = fakeWindow(2), panel = fakeWindow(3), panelFocus = vi.fn()
+    Object.assign(panel.window, { focus: panelFocus })
+    popouts.adopt(panel.window, name)
     popouts.adopt(child.window, dialogName())
-    child.focus(true); child.emit('destroyed')
-    expect(focus).not.toHaveBeenCalled()
+    mainFocused(nextActivationSequence())
+    // A panel popout closing leaves activation alone; so does a dialog closing while it is not the active window.
+    panel.focus(true); panel.emitContents('destroyed'); panel.focus(false)
+    child.emitContents('destroyed')
+    expect(mainFocus).not.toHaveBeenCalled()
+    // The page closes the dialog (Connect succeeded) or the OS does (Alt+F4) while it is active: its contents go first, and
+    // the main window is activated then.
+    child.focus(true)
+    child.emitContents('destroyed')
+    expect(mainFocus).toHaveBeenCalledTimes(1)
+    expect(panelFocus).not.toHaveBeenCalled()
+    // Already active: nothing to do.
+    main.focus(true)
+    child.emitContents('destroyed')
+    expect(mainFocus).toHaveBeenCalledTimes(1)
+    // Opened from a popout the user was in after the main window: that popout takes activation, not the main window.
+    main.focus(false)
+    panel.emit('focus')
+    child.emitContents('destroyed')
+    expect(panelFocus).toHaveBeenCalledTimes(1)
+    expect(mainFocus).toHaveBeenCalledTimes(1)
+    // ...unless it is minimized or gone.
+    panel.minimize()
+    child.emitContents('destroyed')
+    expect(mainFocus).toHaveBeenCalledTimes(2)
+    expect(panelFocus).toHaveBeenCalledTimes(1)
+    // A hidden popout is passed over; a newer-focused dialog takes activation like a popout.
+    const other = fakeWindow(5), otherFocus = vi.fn()
+    Object.assign(other.window, { focus: otherFocus, isVisible: () => false })
+    popouts.adopt(other.window, dialogName())
+    other.emit('focus')
+    child.emitContents('destroyed')
+    expect(otherFocus).not.toHaveBeenCalled()
+    expect(mainFocus).toHaveBeenCalledTimes(3)
+    Object.assign(other.window, { isVisible: () => true })
+    child.emitContents('destroyed')
+    expect(otherFocus).toHaveBeenCalledTimes(1)
+    // Torn down with the page (closeAll destroys the window before its contents go): nothing is activated.
+    other.window.destroy(); main.focus(false)
+    popouts.closeAll()
+    child.emitContents('destroyed')
+    expect(mainFocus).toHaveBeenCalledTimes(3)
+    // No main window and no other window to go back to: nothing to activate.
+    const orphan = new PopoutWindows<PopoutWindow>({ platform: 'win32', workAreas: () => [primary], zoomLevel: () => 0, setZoomLevel: vi.fn(), changed: vi.fn() })
+    const lone = fakeWindow(6)
+    orphan.adopt(lone.window, dialogName())
+    lone.focus(true)
+    expect(() => lone.emitContents('destroyed')).not.toThrow()
+    // macOS gives activation back to the owner itself.
+    const mac = setup('darwin'), macChild = fakeWindow(4)
+    mac.popouts.adopt(macChild.window, dialogName())
+    macChild.focus(true); macChild.emitContents('destroyed')
+    expect(mac.mainFocus).not.toHaveBeenCalled()
   })
   it('are kept above the main window and leave the popout limit alone', () => {
     const parent = fakeWindow(1).window, setParentWindow = vi.fn()

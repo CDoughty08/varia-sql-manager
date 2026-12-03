@@ -158,6 +158,8 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     now?(): number
     /** The main window, which a dialog window is kept above. */
     parent?(): W | undefined
+    /** When the main window last took focus, on `nextActivationSequence`'s clock: a closing dialog hands activation to the newer of it and a popout. */
+    parentFocusSeq?(): number
     /** While true (quit/session-end in progress before approval), hold OS close on popouts so they do not collapse into Main before session capture. */
     holdClose?(): boolean
   }) {}
@@ -251,15 +253,14 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     if (dialog) {
       const parent = this.options.parent?.()
       if (parent && !parent.isDestroyed()) window.setParentWindow?.(parent)
-      // When the active window goes, Windows (and some Linux window managers) choose the next one, and the owner does not
-      // always win: Varia dropped behind other apps when Connect closed its dialog. The owner takes activation first, while
-      // the dialog still exists. A page's child.close() fires no 'close', but its contents go before the native window.
+      // The OS picks the next window when the active one goes, and may pick another app's (Connect left Varia behind), so
+      // the Varia window the user was in takes activation first. The contents go before the native window on every close.
       if (this.options.platform !== 'darwin') {
         const handBack = () => {
-          const owner = this.options.parent?.()
-          if (!window.isDestroyed() && window.isFocused() && owner && !owner.isDestroyed() && !owner.isFocused()) owner.focus?.()
+          if (window.isDestroyed() || !window.isFocused()) return
+          const target = this.handBackTarget(window)
+          if (target && !target.isFocused()) target.focus?.()
         }
-        window.on('close', handBack)
         contents.on('destroyed', handBack)
       }
     }
@@ -282,6 +283,16 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
       this.quietUntil = this.now() + teardownMs
     })
     this.options.changed(this.windows.size)
+  }
+  /** The window a closing dialog hands activation to: the main window, or a newer-focused open popout or dialog it opened from. */
+  private handBackTarget(closing: W): W | undefined {
+    const parent = this.options.parent?.()
+    let best = parent && !parent.isDestroyed() ? parent : undefined, bestSeq = best ? this.options.parentFocusSeq?.() ?? 0 : -1
+    for (const item of this.windows.values()) {
+      if (item.window === closing || item.window.isDestroyed() || item.window.isMinimized() || item.window.isVisible?.() === false) continue
+      if (item.focusSeq > bestSeq) { best = item.window; bestSeq = item.focusSeq }
+    }
+    return best
   }
   /** The focused popout, if one is focused, with its own record of the user's input and focus sequence. */
   focused(): { window: W; activation: UserActivation; focusSeq: number } | undefined { return [...this.windows.values()].find(item => !item.window.isDestroyed() && item.window.isFocused()) }

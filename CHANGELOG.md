@@ -22,7 +22,7 @@
 
 #### Workbench
 
-- **Varia stays in front when the Connect dialog closes:** On Windows and Linux, a successful Connect (or any dialog window closing) could leave the main window behind other apps, as if it had minimized. The main window now takes focus back before the dialog's window goes ([Popout windows](docs/popout-windows.md)).
+- **Varia stays in front when the Connect dialog closes:** A successful Connect could leave the main window behind other apps on Windows, as if it had minimized. When a dialog's window closes while it is active, the Varia window you were in (usually the main window) now takes focus back first ([Popout windows](docs/popout-windows.md)).
 
 #### Google BigQuery
 

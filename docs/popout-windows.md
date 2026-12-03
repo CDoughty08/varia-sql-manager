@@ -100,8 +100,9 @@ can move off the main window, onto another display.
 - **Closing.** The window's close button, Alt+F4 or ⌘W is the dialog's Cancel (while OK is saving, Options moves over
   the main window until the save finishes); closing the dialog closes its window
   and gives focus back to where it was, in the main window or the popout it opened from (or to a dialog opened over the
-  main window meanwhile). On Windows and Linux, main activates the main window before an active dialog window goes (the
-  page's close removes its contents first, Alt+F4 sends `close`), since the OS may otherwise activate another app's window.
+  main window meanwhile). On Windows and Linux, before an active dialog window goes, main activates the Varia window the
+  user was in last (the main window, a popout or another dialog), since the OS may otherwise activate another
+  app's window.
   A window torn down without its `pagehide` (by the OS, or a crash) is noticed within a second,
   as a popout's is.
 - **Their own document.** Code inside a dialog reads its element's `ownerDocument` (or `windows.activeDocument()`), never
