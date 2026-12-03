@@ -1134,6 +1134,9 @@ internal static class IndexCacheCoreChecks
                 var tightLimits = new ObjectIndexLimits { MemoryBytes = 256 * 1024, NamesReserveBytes = 128 * 1024 };
                 using var tightSearch = new ObjectSearchService(new FreshnessChecks.ProfileHost(), tightLimits);
                 tightSearch.EvictionEnabled = true;
+                // The queue head evicts on the thread pool against this wait; a starved runner can take past the product's 5 s,
+                // and the check is the adoption, not the wait, which ends as soon as the sibling is evicted.
+                tightSearch.PartLoadReserveTimeout = TimeSpan.FromSeconds(60);
                 var tightRoot = Path.Combine(Path.GetTempPath(), "varia-t3a2-r3-tight-" + Guid.NewGuid().ToString("N"));
                 var tightDir = Path.Combine(tightRoot, IndexStoreLimits.FolderName);
                 Directory.CreateDirectory(tightDir);

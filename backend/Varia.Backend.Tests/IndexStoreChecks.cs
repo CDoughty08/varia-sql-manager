@@ -149,7 +149,9 @@ internal static class IndexStoreChecks
 
     private static async Task<IndexStore> Open(Folder folder, string mode = "encrypted", byte[]? key = null, int limitMiB = IndexStoreLimits.DefaultDiskMiB)
     {
+        // Its folder is opened again by a later store: past the product's one-second close the file keeps its lock until exit.
         var store = new IndexStore();
+        store.Db.ShutdownLimit = TimeSpan.FromSeconds(30);
         store.Configure(Args(folder, mode, key, limitMiB));
         await store.Idle();
         return store;

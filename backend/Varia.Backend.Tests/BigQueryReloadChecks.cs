@@ -175,6 +175,9 @@ internal static class BigQueryReloadChecks
     internal static ObjectSearchService Session(Folder folder, byte[]? key = null, ObjectIndexLimits? limits = null)
     {
         var search = new ObjectSearchService(new BigQueryIndexChecks.UnusedHost(), limits);
+        // A session is disposed and the folder opened again by the next: past the product's one-second close the old file keeps
+        // its lock until the process exits, which a starved runner reached, so the next session never opened its store.
+        search.Store.Db.ShutdownLimit = TimeSpan.FromSeconds(30);
         search.Store.Configure(new("encrypted", folder.Path, IndexStoreLimits.DefaultDiskMiB, Convert.ToBase64String(key ?? Key)));
         return search;
     }

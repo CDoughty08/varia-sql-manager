@@ -18,6 +18,9 @@ internal static class IndexRebuildsChecks
     // Calls to BigQueryEntries.Known in this check's flow only: a process-wide count moved with every suite's builds beside it.
     // A sync method's AsyncLocal write stays with its caller, so the first read installs the counter for the check's later builds.
     private static long KnownCalls() => Volatile.Read(ref (BigQueryEntries.KnownCalls.Value ??= new()).Value);
+    // Holds the coalesced Apply back while a check looks at the pending overlay; the check applies with FlushPendingApplyAsync.
+    // Seconds were not enough: a starved runner passed them mid-check and the timer applied what the check expected pending.
+    private static readonly TimeSpan Hold = TimeSpan.FromMinutes(10);
     public const string Argument = "--index-rebuilds-checks";
     private const string Billing = "proj-billing";
     private static readonly string Key = Convert.ToBase64String(Enumerable.Range(11, 32).Select(i => (byte)i).ToArray());
@@ -131,6 +134,8 @@ internal static class IndexRebuildsChecks
         search.HydrateRetryEvery = TimeSpan.FromMilliseconds(20);
         if (folder is not null)
         {
+            // Its folder is opened again by a later session: past the product's one-second close the file keeps its lock until exit.
+            search.Store.Db.ShutdownLimit = TimeSpan.FromSeconds(30);
             search.Store.Configure(new IndexStoreConfigureArgs("encrypted", folder.Path, 128, Key));
             search.Store.WaitAsync(CancellationToken.None).GetAwaiter().GetResult();
         }
@@ -432,8 +437,8 @@ internal static class IndexRebuildsChecks
             new Item("TABLE", "items", 1000, Columns: 2));
 
         using var search = Session(folder);
-        search.ApplyDelay = TimeSpan.FromSeconds(5); // Hold timer so we observe overlay BEFORE Apply runs!
-        search.ApplyMaxDelay = TimeSpan.FromSeconds(10);
+        search.ApplyDelay = Hold; // Hold timer so we observe overlay BEFORE Apply runs!
+        search.ApplyMaxDelay = Hold;
         var id = Guid.NewGuid().ToString();
         await Build(search, source, id);
         await search.Store.Idle();
@@ -600,7 +605,7 @@ internal static class IndexRebuildsChecks
         // (b) DDL-marked dataset drops pending details <= mark (hydrate included, no evicted) and keeps > mark waiting for listing!
         using var folder = new TempFolder();
         using var search = Session(folder);
-        search.ApplyDelay = TimeSpan.FromSeconds(10);
+        search.ApplyDelay = search.ApplyMaxDelay = Hold;
         var id = Guid.NewGuid().ToString();
         await Build(search, source, id);
         await search.Store.Idle();
@@ -664,7 +669,7 @@ internal static class IndexRebuildsChecks
             new Item("TABLE", "customers", 1000, Columns: 2));
 
         using var search = Session(folder);
-        search.ApplyDelay = TimeSpan.FromSeconds(10);
+        search.ApplyDelay = search.ApplyMaxDelay = Hold;
         var id = Guid.NewGuid().ToString();
         await Build(search, source, id);
         await search.Store.Idle();
@@ -1015,8 +1020,8 @@ internal static class IndexRebuildsChecks
         {
             using var folder = new TempFolder();
             using var search = Session(folder);
-            search.ApplyDelay = TimeSpan.FromSeconds(10);
-            search.ApplyMaxDelay = TimeSpan.FromSeconds(20);
+            search.ApplyDelay = Hold;
+            search.ApplyMaxDelay = Hold;
             var source = new Source();
             source.Add(Billing, "two_obj",
                 new Item("TABLE", "tbl_a", 1000, Columns: 1),
@@ -1056,7 +1061,7 @@ internal static class IndexRebuildsChecks
         {
             using var folder = new TempFolder();
             using var search = Session(folder);
-            search.ApplyDelay = TimeSpan.FromSeconds(10);
+            search.ApplyDelay = search.ApplyMaxDelay = Hold;
             var source = new Source();
             source.Add(Billing, "cold_ov", new Item("TABLE", "t1", 1000, Columns: 2));
             var id = Guid.NewGuid().ToString();
