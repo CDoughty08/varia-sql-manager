@@ -336,6 +336,74 @@ internal sealed partial class ObjectSearchService
         return Math.Max(0, Math.Min(shares.Limit / 2, Math.Min(planFree, budgetFree)));
     }
 
+    /// <summary>Total currently evictable bytes across all ledgered units (0 when eviction is disabled), used by
+    /// <see cref="IndexBuildCoordinator.EnterReadAloneAsync"/> so evictable hot tiers are not treated as unevictable.</summary>
+    internal long EvictableLedgerBytes()
+    {
+        if (!EvictionEnabled) return 0;
+        long evictable = 0;
+        HashSet<object>? unevictableTexts = null;
+        HashSet<object>? evictableTexts = null;
+        foreach (var entry in ledger.Snapshot())
+        {
+            var unit = entry.Unit;
+            var unitUnevictable = unit.PendingPass2 || unit.Pins > 0
+                || (unit.DiskCopy == IndexDiskCopy.None && !unit.HydratedOnly)
+                || (!unit.HydratedOnly && Store.Configured && !Store.Saves && (!Store.Db.Terminal || unit.DiskCopy == IndexDiskCopy.Saved))
+                || (unit.HydratedOnly && unit.Leased(IndexLedgerTier.All));
+            if (unitUnevictable)
+            {
+                unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
+                    unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
+                continue;
+            }
+            if (unit.HydratedOnly)
+            {
+                evictable += Math.Max(0, unit.Bytes + unit.LookupBytes);
+                unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
+                    evictableTexts ??= new(ReferenceEqualityComparer.Instance));
+                continue;
+            }
+            var charges = unit.TierCharges;
+            var leasedTiers = IndexLedgerTier.None;
+            var evictableTiers = IndexLedgerTier.None;
+            if (unit.IsHot(IndexLedgerTier.Names))
+            {
+                var namesBytes = Math.Max(0, charges.Names - IndexStub.Bytes);
+                if (unit.Leased(IndexLedgerTier.Names)) leasedTiers |= IndexLedgerTier.Names;
+                else { evictable += namesBytes; evictableTiers |= IndexLedgerTier.Names; }
+            }
+            if (unit.IsHot(IndexLedgerTier.Children))
+            {
+                var childBytes = Math.Max(0, charges.Children);
+                if (unit.Leased(IndexLedgerTier.Children)) leasedTiers |= IndexLedgerTier.Children;
+                else { evictable += childBytes; evictableTiers |= IndexLedgerTier.Children; }
+            }
+            if (unit.IsHot(IndexLedgerTier.Definitions))
+            {
+                var defBytes = Math.Max(0, charges.Definitions);
+                if (unit.Leased(IndexLedgerTier.Definitions)) leasedTiers |= IndexLedgerTier.Definitions;
+                else { evictable += defBytes; evictableTiers |= IndexLedgerTier.Definitions; }
+            }
+            if (unit.IsHot(IndexLedgerTier.Listing) && !unit.Leased(IndexLedgerTier.Listing))
+                evictable += Math.Max(0, charges.Listing);
+            if (leasedTiers != IndexLedgerTier.None)
+                unit.AddPooledTexts(leasedTiers, unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
+            if (evictableTiers != IndexLedgerTier.None)
+                unit.AddPooledTexts(evictableTiers, evictableTexts ??= new(ReferenceEqualityComparer.Instance));
+        }
+        if (evictableTexts is { Count: > 0 })
+        {
+            foreach (var text in evictableTexts)
+            {
+                if (unevictableTexts is not null && unevictableTexts.Contains(text)) continue;
+                var (_, _, forcedRefs) = pool.AllRefCounts(text);
+                if (forcedRefs == 0) evictable += StringPool.Cost(text);
+            }
+        }
+        return evictable;
+    }
+
     /// <summary>
     /// Loads <paramref name="tiers"/> of <paramref name="unitKey"/> on <paramref name="connectionId"/> from the store by generation
     /// (through the charged load path, <c>SaveWhenHeld = false</c>), attaching only if the unit's read stamp still matches.
@@ -488,8 +556,13 @@ internal sealed partial class ObjectSearchService
             IndexLoad<DatabaseIndex> loaded;
             try
             {
-                loaded = Store.Load(saved, state.Index, Limits, pool, credit: null, children: needChildren, discovered: false, childrenFallback: false,
-                    token: token, readerPool: readerPool, reservation: reservation, applyBigQueryFloors: BigQueryFloorsActive);
+                var namesOnlyLoad = tiers == IndexLedgerTier.Names && !adoptingNewer
+                    && !unit.IsHot(IndexLedgerTier.Children) && !unit.IsHot(IndexLedgerTier.Definitions);
+                loaded = namesOnlyLoad
+                    ? Store.LoadNames(saved, state.Index, Limits, pool, discovered: false,
+                        token: token, readerPool: readerPool, reservation: reservation, applyBigQueryFloors: BigQueryFloorsActive)
+                    : Store.Load(saved, state.Index, Limits, pool, credit: null, children: needChildren, discovered: false, childrenFallback: false,
+                        token: token, readerPool: readerPool, reservation: reservation, applyBigQueryFloors: BigQueryFloorsActive);
             }
             finally
             {
@@ -807,7 +880,7 @@ internal sealed partial class ObjectSearchService
         }
         long bytes = 0;
         if ((tiers & IndexLedgerTier.Names) != 0)
-            bytes += Math.Max(saved.Summary.NamesBytes, IndexStub.Bytes);
+            bytes += Math.Max(IndexUnitCodec.PureNamesBytes(saved.Summary), IndexStub.Bytes);
         if ((tiers & IndexLedgerTier.Children) != 0)
             bytes += Math.Max(stub.ChildEntries * IndexMemory.RecordBytes, 4096);
         if ((tiers & IndexLedgerTier.Definitions) != 0)

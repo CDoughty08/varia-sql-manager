@@ -563,10 +563,19 @@ makes any call, and its listings then check it:
   as its unit was saved (the same objects, creation times and changes, and nothing left to read) leaves the loaded read
   as it is and only marks the unit used, so an unchanged dataset is never written again; a changed one is saved in its
   place. A dataset its project no longer lists has its saved unit deleted, loaded or not.
-- **Memory.** A loaded dataset is charged as a read of it is, under BigQuery's part of the index's memory (its
-  [floors](#memory)); one that does not fit whole is loaded with its names only, and one that does not fit even so stays
-  on disk and is read as if nothing were saved. Once a discovered project's dataset does not fit, no other discovered one
-  is loaded, as the names pass stops reading new discovered datasets.
+- **Tiered startup and memory.** On connect (when eviction is enabled, the default), startup loads only the **Names** tier
+  (leaving **Children** and **Definitions** cold on disk for on-demand editor lookups and cold search), using the store's
+  two-step startup protocol: when the scope's total `names_bytes` fits the global Names cap's remaining room, inline
+  `unit_names` blocks load under one startup reservation; when the scope exceeds remaining Names cap room, headers load first,
+  units are ordered by **billing project → starred projects → discovered projects**, then recency (`used_at` desc),
+  `unit_names` blocks are fetched in batches of 256 only for the fitting prefix (re-reading a unit's row if its generation
+  was replaced mid-startup), and units past the prefix stay lightweight **stubs** (192 B, never decrypted or unpacked). Pass 1
+  decides unchanged datasets directly from hot Names facts or compact stubs without loading cold parts and without the
+  pre-tiering discovered-dataset reload cliff. Pass 2 shares the global build allowance through `IndexBuildCoordinator`,
+  loading any cold parts strictly before entering the coordinator (no hold-and-wait on admission), reserving a fair share
+  above the dataset's details floor, accounting transient fetched details so concurrent readers lend share or outgrow to the
+  single read-alone slot, and never violating the interactive reserve or cold-scan scratch. With eviction disabled, startup
+  falls back to whole-unit loads under BigQuery's memory floors.
 - **Stale marks win.** A dataset DDL from any of the principal's connections marked stale is never loaded: its saved unit
   is replaced by a mark, and the build reads it whole. Nor is one whose newer save or deletion is still queued. A held dataset
   (loaded or read) that DDL from any of the principal's connections marks stale afterwards is read whole by its next
@@ -610,9 +619,15 @@ database's catalog can run:
   that another session ran in a transaction while the database was read, on objects, columns, indexes, parameters, keys,
   plan guides or definitions, and rolled back before the check, is not saved as verified. A module's definition under such DDL is locked against the read, which waits and then reads the database
   whole; tables, columns and indexes are not locked, so the check is what keeps their uncommitted rows out.
-- **Unchanged.** A database whose fingerprint matches is held from its saved unit as it was saved. Nothing else is read from
-  it, and its unit is not written again, only marked used. One saved with definitions left out for memory is read whole
-  instead once there is room for them.
+- **Unchanged (tiered startup).** A full build pre-lists the scope's saved units once under the two-step startup protocol:
+  when the scope's `names_bytes` exceeds the global Names cap's remaining room, headers load alone, databases are ordered by
+  **open query tabs' active databases (and home database) first, then recency (`used_at` desc)**, and `unit_names` blocks
+  are fetched only for the fitting prefix (re-reading a unit's row if its generation was replaced mid-startup). After each
+  database's fingerprint matches, it is held with **Names** hot (or **stub-only** past the cap, never opening or decrypting
+  blocks), leaving **Children**, **Definitions**, and **Listing** cold on disk for on-demand editor lookups and cold search;
+  nothing else is read from the server and its unit is not written again, only marked used. A database or shared resource set
+  saved with definitions left out for memory is evaluated from its sealed header and `NeededBytes` under the admission rule
+  (`FreeRetryRoomBytes(NamesReserveBytes)` counting evictable tiers) and read whole once room above the reserve covers it.
 - **Changed.** Otherwise the build lists the database's objects (each id, parent, last change and the same 8-byte hash
   the fingerprint sums) and compares them with the list saved with the unit. Only new and changed objects, a changed
   child's parent, the tables whose foreign keys reference a table read again, the history table of a current table read

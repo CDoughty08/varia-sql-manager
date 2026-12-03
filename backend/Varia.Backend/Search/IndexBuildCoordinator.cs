@@ -29,7 +29,8 @@ internal sealed class IndexBuildCoordinator(
     Func<long> getQueuedWriteBytes,
     Func<long> getForcedBytes,
     Func<long>? getStubsBytes = null,
-    IndexAdmissionQueue? admission = null)
+    IndexAdmissionQueue? admission = null,
+    Func<long>? getEvictableBytes = null)
 {
     private readonly object gate = new();
     private readonly List<IndexBuildLease> activeReaders = [];
@@ -139,7 +140,7 @@ internal sealed class IndexBuildCoordinator(
     /// taking any <see cref="IndexReservation"/> (no hold-and-wait across <c>normalWaiters</c>), and reserves
     /// <paramref name="reserveBytes"/> through <see cref="IndexAdmissionQueue"/> only once the coordinator slot is open
     /// (releasing and re-waiting if another build filled the allowance while reserving).</summary>
-    public async Task<IndexBuildLease> EnterNormalAsync(long creditBytes, CancellationToken token, long reserveBytes = 0, TimeSpan? reserveTimeout = null)
+    public async Task<IndexBuildLease> EnterNormalAsync(long creditBytes, CancellationToken token, long reserveBytes = 0, TimeSpan? reserveTimeout = null, long extraKeepFree = 0)
     {
         IndexReservation? reservation = null;
         var pendingReserve = Math.Max(0, reserveBytes);
@@ -190,7 +191,7 @@ internal sealed class IndexBuildCoordinator(
                 }
                 if (needReserve)
                 {
-                    var keepFree = shares.HeldBack + shares.PendingDetailsHoldBack;
+                    var keepFree = Math.Max(extraKeepFree, shares.HeldBack + shares.PendingDetailsHoldBack);
                     reservation = await admission!.ReserveAsync(pendingReserve, keepFree: keepFree, priority: IndexAdmissionPriority.Background, timeout: reserveTimeout, token: token);
                     // On timeout (null), clear pendingReserve so we don't spin re-requesting it or inflate allowance checks;
                     // the lease proceeds without an up-front reservation and falls back to incremental TryChargeBudget.
@@ -210,7 +211,7 @@ internal sealed class IndexBuildCoordinator(
 
     /// <summary>Enters the single service-wide read-alone slot, reserving encoding scratch in the write queue and computing the
     /// read-alone ceiling. Waits only between units, never while a server reader is open.</summary>
-    public async Task<IndexBuildLease> EnterReadAloneAsync(long creditBytes, CancellationToken token)
+    public async Task<IndexBuildLease> EnterReadAloneAsync(long creditBytes, CancellationToken token, long reserveBytes = 0, TimeSpan? reserveTimeout = null, long extraKeepFree = 0)
     {
         // Step 1: Acquire the single read-alone slot across the whole service.
         while (true)
@@ -240,6 +241,8 @@ internal sealed class IndexBuildCoordinator(
         try
         {
             // Step 2: Ensure encoding scratch fits in the write queue (flushing pendingPass2 first if needed).
+            long computedBound = 0;
+            IndexShares boundShares = default;
             while (true)
             {
                 token.ThrowIfCancellationRequested();
@@ -255,6 +258,7 @@ internal sealed class IndexBuildCoordinator(
                 Waiter? waiter = null;
                 var forced = getForcedBytes();
                 var stubs = getStubsBytes?.Invoke() ?? 0;
+                var evictable = getEvictableBytes?.Invoke() ?? 0;
                 lock (gate)
                 {
                     shares = Shares;
@@ -263,17 +267,30 @@ internal sealed class IndexBuildCoordinator(
                     {
                         var buildsInFlight = activeBuildBytes + bulkBytes;
                         var queuedTotal = queued + pendingPass2Bytes;
-                        // Queued writes and pendingPass2 are already counted in budget.Used; subtract them so unevictable isn't double-counted.
-                        var unevictable = Math.Max(0, budget.Used - forced - stubs - buildsInFlight - queuedTotal - creditBytes);
-                        var bound = shares.ReadAloneBound(stubs, forced, unevictable, buildsInFlight, queuedTotal);
-                        own.SetReadAloneBound(bound);
-                        return own;
+                        // Queued writes, pendingPass2, and evictable hot tiers are already counted in budget.Used; subtract them so unevictable isn't overstated.
+                        var unevictable = Math.Max(0, budget.Used - forced - stubs - buildsInFlight - queuedTotal - creditBytes - evictable);
+                        computedBound = shares.ReadAloneBound(stubs, forced, unevictable, buildsInFlight, queuedTotal);
+                        boundShares = shares;
+                        own.SetReadAloneBound(computedBound);
+                        break;
                     }
                     waiter = new Waiter();
                     normalWaiters.Enqueue(waiter);
                 }
                 await WaitAsync(waiter, normalWaiters, token);
             }
+            if (reserveBytes > 0 && admission is not null)
+            {
+                var want = Math.Min(reserveBytes, Math.Max(0, computedBound - creditBytes));
+                if (want > 0)
+                {
+                    var keepFree = Math.Max(extraKeepFree, boundShares.HeldBack + boundShares.PendingDetailsHoldBack);
+                    var res = await admission.ReserveAsync(want, keepFree: keepFree, priority: IndexAdmissionPriority.Background,
+                        timeout: reserveTimeout ?? TimeSpan.FromSeconds(5), token: token);
+                    if (res is not null) own.SetReservation(res);
+                }
+            }
+            return own;
         }
         catch
         {
@@ -512,7 +529,7 @@ internal sealed class IndexBuildLease : IDisposable
 {
     private readonly IndexBuildCoordinator coordinator;
     private readonly CancellationTokenSource? outgrownSource;
-    private readonly IndexReservation? reservation;
+    private IndexReservation? reservation;
     private volatile bool outgrown;
     private int handedOff;
     private int disposed;
@@ -527,6 +544,8 @@ internal sealed class IndexBuildLease : IDisposable
         EncodingScratchBytes = encodingScratch;
         if (!readAlone) outgrownSource = new CancellationTokenSource();
     }
+
+    internal void SetReservation(IndexReservation res) => reservation = res;
 
     public bool ReadAlone { get; }
     public long CreditBytes { get; }

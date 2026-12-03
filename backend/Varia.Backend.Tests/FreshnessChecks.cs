@@ -750,7 +750,11 @@ internal static class FreshnessChecks
         {
             var again = Guid.NewGuid().ToString();
             await Build(next, source, again);
-            check(Hits(next, again, "added_in_place") == 1 && source.TableCalls == 0, "a new session loads the refreshed details from the saved index, with no tables.get");
+            var salesUnit = next.IndexOf(again)?.Get(Billing + "\u0001sales");
+            // T-4 tiered reload keeps Children cold at connect; loading Children on demand from disk surfaces the refreshed column with zero tables.get.
+            var loadedPart = await next.LoadPartAsync(again, Billing + "\u0001sales", IndexLedgerTier.Children);
+            check(salesUnit is not null && loadedPart == PartLoadOutcome.Attached && Hits(next, again, "added_in_place") == 1 && source.TableCalls == 0,
+                "a new session loads the refreshed details from the saved index, with no tables.get");
         }
     }
 

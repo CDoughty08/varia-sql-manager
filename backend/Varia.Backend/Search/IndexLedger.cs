@@ -156,11 +156,12 @@ internal sealed class IndexLedger
     {
         var stamp = AcquireStamp(unitId);
         unit.AttachRecency(stamp);
-        var present = IndexLedgerTier.Names
-            | (!unit.ChildrenLeftOut && (unit.Table.Count > unit.Table.NamesCount || unit.Table.Details is not null || unit.Facts is { Descriptions.Count: > 0 }) ? IndexLedgerTier.Children : IndexLedgerTier.None)
-            | (!unit.DefinitionsLeftOut && unit.Modules > 0 ? IndexLedgerTier.Definitions : IndexLedgerTier.None)
-            | (!unit.Extra.IsEmpty ? IndexLedgerTier.Listing : IndexLedgerTier.None);
-        stamp.Touch(present, NextTick());
+        var hot = unit.HotTiers;
+        var present = (hot & IndexLedgerTier.Names)
+            | ((hot & IndexLedgerTier.Children) != 0 && !unit.ChildrenLeftOut && (unit.Table.Count > unit.Table.NamesCount || unit.Table.Details is not null || unit.Facts is { Descriptions.Count: > 0 }) ? IndexLedgerTier.Children : IndexLedgerTier.None)
+            | ((hot & IndexLedgerTier.Definitions) != 0 && !unit.DefinitionsLeftOut && unit.Modules > 0 ? IndexLedgerTier.Definitions : IndexLedgerTier.None)
+            | ((hot & IndexLedgerTier.Listing) != 0 && !unit.Extra.IsEmpty ? IndexLedgerTier.Listing : IndexLedgerTier.None);
+        if (present != IndexLedgerTier.None) stamp.Touch(present, NextTick());
         var entry = new IndexLedgerEntry(connectionId, unitId, kind, unit, stamp, Interlocked.Increment(ref nextSequence));
         while (true)
         {
@@ -308,6 +309,7 @@ internal sealed class IndexNamesCapTracker(StringPool pool, ObjectIndexLimits li
 {
     private readonly object stateGate = new();
     private long namesStructuralBytes;
+    private long startupReservedBytes;
     private long recordedOverageBytes;
     private long overageEvents;
     private int enforcementPending;
@@ -321,8 +323,34 @@ internal sealed class IndexNamesCapTracker(StringPool pool, ObjectIndexLimits li
     /// <summary>Total Names-tier memory counted against the names cap: <c>NamesStructuralBytes + NamesTextBytes</c>.</summary>
     public long NamesTotalBytes => NamesStructuralBytes + NamesTextBytes;
 
+    /// <summary>Bytes currently reserved in the names cap by in-flight startup connects.</summary>
+    public long StartupReservedBytes => Interlocked.Read(ref startupReservedBytes);
+
     /// <summary>Current names cap from <see cref="IndexShares.NamesCap"/>.</summary>
     public long CurrentCap => limits.Shares.NamesCap(getStubsBytes?.Invoke() ?? 0, getForcedBytes());
+
+    /// <summary>Remaining room in the names cap after currently held Names and in-flight startup reservations.</summary>
+    public long RemainingRoom => Math.Max(0, CurrentCap - NamesTotalBytes - Interlocked.Read(ref startupReservedBytes));
+
+    /// <summary>Atomically reserves <paramref name="bytes"/> in the names cap for a startup fast-path connect, preventing
+    /// concurrent connects from claiming the same room.</summary>
+    public bool TryReserveStartup(long bytes)
+    {
+        if (bytes <= 0) return true;
+        lock (stateGate)
+        {
+            var remaining = CurrentCap - NamesTotalBytes - Interlocked.Read(ref startupReservedBytes);
+            if (bytes > remaining) return false;
+            Interlocked.Add(ref startupReservedBytes, bytes);
+            return true;
+        }
+    }
+
+    /// <summary>Releases bytes reserved by <see cref="TryReserveStartup"/>.</summary>
+    public void ReleaseStartup(long bytes)
+    {
+        if (bytes > 0) Interlocked.Add(ref startupReservedBytes, -bytes);
+    }
 
     /// <summary>Overage (<c>max(0, NamesTotalBytes - CurrentCap)</c>) recorded at the last <see cref="RecordPut"/> or
     /// <see cref="Recalculate"/>.</summary>

@@ -81,7 +81,13 @@ internal sealed record IndexUnitSummary
         CaseSensitive = 128,
         DottedI = 256,
         /// <summary>The read left some definition out for memory (<see cref="DatabaseIndex.LeftOut"/> above 0).</summary>
-        LeftOut = 512
+        LeftOut = 512,
+        /// <summary>BigQuery: every object is detailed, whole, and neither stale nor unconfirmed (<see cref="IndexStub.AllWhole"/>).</summary>
+        AllWhole = 1024,
+        /// <summary>BigQuery: whole except objects left out for memory or put back (<see cref="IndexStub.RoomGatedWhole"/>).</summary>
+        RoomGatedWhole = 2048,
+        /// <summary>The header carries explicit <see cref="AllWhole"/> and <see cref="RoomGatedWhole"/> bits (T-4).</summary>
+        WholenessKnown = 4096
     }
 
     public ushort Format { get; init; } = CurrentFormat;
@@ -145,8 +151,10 @@ internal sealed record IndexUnitSummary
         var provider = (IndexProvider)span[3];
         var flags = (Flag)BinaryPrimitives.ReadUInt16LittleEndian(span[4..]);
         var ticks = BinaryPrimitives.ReadInt64LittleEndian(span[6..]);
-        if (kind is < IndexUnitKind.Database or > IndexUnitKind.Resource || provider != IndexFileUnit.ProviderOf(kind) || ((ushort)flags & ~1023) != 0
-            || (flags & Flag.CaseSensitive) != 0 && (flags & Flag.CaseKnown) == 0 || ticks < 0 || ticks > DateTime.MaxValue.Ticks) return null;
+        if (kind is < IndexUnitKind.Database or > IndexUnitKind.Resource || provider != IndexFileUnit.ProviderOf(kind) || ((ushort)flags & ~8191) != 0
+            || (flags & Flag.CaseSensitive) != 0 && (flags & Flag.CaseKnown) == 0
+            || (flags & (Flag.AllWhole | Flag.RoomGatedWhole)) != 0 && (flags & Flag.WholenessKnown) == 0
+            || ticks < 0 || ticks > DateTime.MaxValue.Ticks) return null;
         var neededBytes = span.Length == Bytes ? BinaryPrimitives.ReadInt64LittleEndian(span[(54 + 12 * Sections)..]) : 0;
         if (neededBytes < 0) return null;
         var summary = new IndexUnitSummary
@@ -462,6 +470,15 @@ internal static class IndexUnitCodec
             foreach (var referenced in details.KeyReferenced)
                 if (referenced >= 0) foreignKeys++;
 
+        var wholenessFlags = IndexUnitSummary.Flag.None;
+        if (dataset)
+        {
+            var (allWhole, roomGatedWhole, _) = IndexStub.Wholeness(table, unit.Facts, unit.ChildrenLeftOut, unit.FailedPart);
+            wholenessFlags = IndexUnitSummary.Flag.WholenessKnown
+                | (allWhole ? IndexUnitSummary.Flag.AllWhole : 0)
+                | (roomGatedWhole ? IndexUnitSummary.Flag.RoomGatedWhole : 0);
+        }
+
         var summary = new IndexUnitSummary
         {
             Kind = unit.Kind, Provider = unit.Provider, ReadAt = unit.ReadAt,
@@ -469,7 +486,7 @@ internal static class IndexUnitCodec
                 | (hasDefinitions ? IndexUnitSummary.Flag.HasDefinitions : 0) | (file.DetailEntries > 0 ? IndexUnitSummary.Flag.HasChildren : 0)
                 | (unit.Detailed ? IndexUnitSummary.Flag.Detailed : 0) | (unit.FailedPart ? IndexUnitSummary.Flag.FailedPart : 0)
                 | (unit.CaseSensitive is not null ? IndexUnitSummary.Flag.CaseKnown : 0) | (unit.CaseSensitive == true ? IndexUnitSummary.Flag.CaseSensitive : 0)
-                | (unit.DottedI ? IndexUnitSummary.Flag.DottedI : 0) | (unit.LeftOut > 0 ? IndexUnitSummary.Flag.LeftOut : 0),
+                | (unit.DottedI ? IndexUnitSummary.Flag.DottedI : 0) | (unit.LeftOut > 0 ? IndexUnitSummary.Flag.LeftOut : 0) | wholenessFlags,
             Objects = entries.Length, NamesEntries = namesCount, ChildEntries = file.DetailEntries, ForeignKeys = foreignKeys, MemoryBytes = charge, NamesBytes = namesBytes,
             KindMask = IndexTiers.KindMask(table, unit.Provider), NeededBytes = Math.Max(0, unit.NeededBytes)
         };
@@ -1800,5 +1817,267 @@ internal static class IndexUnitCodec
         listing.Read(extra);
         listing.End();
         return extra;
+    }
+
+    /// <summary>The upper bound on Names-tier memory alone (excluding SQL Server's cold Listing tier, which is never loaded at startup).</summary>
+    public static long PureNamesBytes(IndexUnitSummary summary) =>
+        Math.Max(0, summary.NamesBytes - Math.Max(0, summary.RawBytes[(int)IndexSection.Listing]));
+
+    /// <summary>Decodes ONLY the <see cref="IndexSection.Names"/> section of a saved unit (T-4 startup reload by tier): never reads
+    /// <see cref="IndexSection.ChildNames"/>, <see cref="IndexSection.Children"/>, <see cref="IndexSection.Definitions"/>, or
+    /// <see cref="IndexSection.Listing"/>. Charges only Names records, BigQuery lean facts/shards, and Names texts to
+    /// <paramref name="account"/>. The returned table has <c>ChildrenCold</c> and <c>DefinitionsCold</c> set wherever those sections
+    /// hold blocks on disk, so lookups and cold search load/scan them on demand.</summary>
+    public static LoadedUnit DecodeNames(IndexUnitSummary summary, IIndexBlockSource source, IndexFileUnit.Account account, IndexFileUnit.Segments<object?> held,
+        CancellationToken token)
+    {
+        try
+        {
+            return ReadNames(summary, source, account, held, token);
+        }
+        catch (Exception error) when (error is InvalidDataException or ArgumentException or IndexOutOfRangeException or OverflowException or FormatException or InvalidCastException)
+        {
+            throw Corrupt();
+        }
+    }
+
+    private static LoadedUnit ReadNames(IndexUnitSummary summary, IIndexBlockSource source, IndexFileUnit.Account account, IndexFileUnit.Segments<object?> held,
+        CancellationToken token)
+    {
+        var kind = summary.Kind;
+        var resource = kind == IndexUnitKind.Resource;
+        var dataset = kind == IndexUnitKind.Dataset;
+        if (resource || summary.Format != IndexUnitSummary.CurrentFormat || summary.Provider != IndexFileUnit.ProviderOf(kind) || summary.Blocks.Length != IndexUnitSummary.Sections
+            || summary.RawBytes.Length != IndexUnitSummary.Sections || summary.Blocks[(int)IndexSection.Names] == 0) throw Corrupt();
+        bool Flag(IndexUnitSummary.Flag flag) => (summary.Flags & flag) != 0;
+        var names = new Input(source, IndexSection.Names, summary.Blocks[0], summary.RawBytes[0], stream: true, token);
+
+        var unitFlags = names.UInt16();
+        if ((unitFlags & ~IndexFileUnit.UnitFlags) != 0) throw Corrupt();
+        bool Has(ushort flag) => (unitFlags & flag) != 0;
+        if (Has(IndexFileUnit.DatasetFlag) != dataset || Has(IndexFileUnit.FactsFlag) != dataset || Has(IndexFileUnit.DetailedFlag) && (!dataset || Has(IndexFileUnit.ChildrenLeftOutFlag))
+            || Has(IndexFileUnit.CaseSensitiveFlag) && !Has(IndexFileUnit.CaseKnownFlag)
+            || summary.Definitions == Has(IndexFileUnit.DefinitionsLeftOutFlag) || summary.Children == Has(IndexFileUnit.ChildrenLeftOutFlag)
+            || Flag(IndexUnitSummary.Flag.Detailed) != Has(IndexFileUnit.DetailedFlag) || Flag(IndexUnitSummary.Flag.FailedPart) != Has(IndexFileUnit.FailedPartFlag)
+            || Flag(IndexUnitSummary.Flag.CaseKnown) != Has(IndexFileUnit.CaseKnownFlag) || Flag(IndexUnitSummary.Flag.CaseSensitive) != Has(IndexFileUnit.CaseSensitiveFlag)
+            || Flag(IndexUnitSummary.Flag.DottedI) != Has(IndexFileUnit.DottedIFlag)) throw Corrupt();
+        var definitionsKept = !Has(IndexFileUnit.DefinitionsLeftOutFlag);
+        var name = names.Text(IndexFileLimits.NameChars);
+        var datasetName = dataset ? names.Text(IndexFileLimits.NameChars) : null;
+        var (modules, cut, leftOut) = (names.Int32(), names.Int32(), names.Int32());
+        if (Flag(IndexUnitSummary.Flag.LeftOut) != leftOut > 0) throw Corrupt();
+
+        var shapeCount = names.Count(IndexFileLimits.Shapes);
+        var shapeList = new ObjectShapes.Shape[shapeCount];
+        var detailShape = new bool[shapeCount];
+        for (var id = 0; id < shapeCount; id++)
+        {
+            var shapeKind = names.Text(IndexFileLimits.ShapeChars);
+            var folder = names.Text(IndexFileLimits.ShapeChars);
+            var subtype = names.Byte() switch { 0 => null, 1 => names.Text(IndexFileLimits.ShapeChars), _ => throw Corrupt() };
+            shapeList[id] = IndexFileUnit.Shape(shapeKind, folder, subtype);
+            detailShape[id] = IndexFileUnit.DetailChild(shapeKind);
+        }
+
+        var count = names.Count(IndexFileLimits.Objects);
+        var namesCount = names.Count(count, IndexFileProblem.Corrupt);
+        var childEntries = count - namesCount;
+        if (count != summary.Objects || namesCount != summary.NamesEntries || childEntries != summary.ChildEntries || Flag(IndexUnitSummary.Flag.HasChildren) != childEntries > 0
+            || Has(IndexFileUnit.ChildrenLeftOutFlag) && childEntries != 0) throw Corrupt();
+        IndexFileUnit.CheckCounts(modules, cut, leftOut, count);
+        var (nt, ct, dt) = (names.Count(IndexFileLimits.Texts), names.Count(IndexFileLimits.Texts), names.Count(IndexFileLimits.Texts));
+        if ((long)nt + ct + dt > IndexFileLimits.Texts) throw Limits();
+        var (childEnd, total) = (nt + ct, nt + ct + dt);
+        var (typeCount, typedCount, keyCount, keyColumnCount) = (names.Count(IndexFileLimits.Types), names.Count(IndexFileLimits.Objects), names.Count(IndexFileLimits.Objects),
+            names.Count(IndexFileLimits.KeyColumns));
+        var descriptionCount = names.Count(count, IndexFileProblem.Corrupt);
+        var descriptionBytes = names.Int64();
+        var childDefinitions = names.Count(childEntries, IndexFileProblem.Corrupt);
+        _ = names.Count(childDefinitions, IndexFileProblem.Corrupt);
+        if (descriptionBytes < descriptionCount * (BigQueryFacts.DescriptionBytes + IndexMemory.StringBytes(0))
+            || descriptionBytes > descriptionCount * (BigQueryFacts.DescriptionBytes + IndexMemory.StringBytes(IndexFileLimits.FactChars)) || !dataset && descriptionCount != 0
+            || Has(IndexFileUnit.ChildrenLeftOutFlag) && (ct != 0 || typeCount + typedCount + keyCount + keyColumnCount != 0 || descriptionCount != 0)) throw Corrupt();
+
+        names.Backed(namesCount * 23L);
+        account.Records(namesCount, 0);
+        var entries = new ObjectEntry[namesCount];
+        for (var at = 0; at < namesCount; at++)
+        {
+            var (entryFlags, shape) = (names.Byte(), names.UInt16());
+            if (shape >= shapeCount || (entryFlags & ObjectTable.ChildFlag) != 0 && detailShape[shape]) throw Corrupt();
+            (entries[at].Flags, entries[at].Shape) = (entryFlags, shape);
+        }
+        for (var column = 0; column < 5; column++)
+            for (var at = 0; at < namesCount; at++)
+            {
+                if ((at & (Batch - 1)) == 0) token.ThrowIfCancellationRequested();
+                var value = names.Int32();
+                ref var entry = ref entries[at];
+                switch (column)
+                {
+                    case 0: entry.Name = value; break;
+                    case 1: entry.Schema = value; break;
+                    case 2: entry.Owner = value; break;
+                    case 3: entry.Definition = value; break;
+                    default: entry.Modified = unchecked((uint)value); break;
+                }
+            }
+        IndexFileUnit.CheckEntries(entries, new RangeForms(nt, childEnd, total), shapeCount, detailShape, dataset, definitionsKept);
+
+        var dateCount = names.Count(IndexFileLimits.Dates);
+        Dictionary<int, DateTime>? dates = null;
+        var keptDatesCount = 0;
+        for (int item = 0, last = -1; item < dateCount; item++)
+        {
+            var (at, date) = (names.Int32(), IndexFileUnit.Unpack(names.Int64()));
+            if (at <= last || at >= count) throw Corrupt();
+            last = at;
+            if (at < namesCount)
+            {
+                if (entries[at].Modified != uint.MaxValue) throw Corrupt();
+                (dates ??= [])[at] = date;
+                keptDatesCount++;
+            }
+        }
+        var namesElsewhere = 0;
+        for (var at = 0; at < namesCount; at++)
+            if (entries[at].Modified == uint.MaxValue) namesElsewhere++;
+        if (keptDatesCount != namesElsewhere) throw Corrupt();
+
+        token.ThrowIfCancellationRequested();
+        long namesBytes = namesCount * IndexMemory.RecordBytes;
+
+        BigQueryFactSlot[] slots = [];
+        var shards = new Dictionary<int, Varia.Backend.BigQueryShardsDto>();
+        int FactText(int id) => id == -1 || (uint)id < (uint)nt ? id : throw Corrupt();
+        if (dataset)
+        {
+            names.Backed(namesCount * 61L);
+            namesBytes += BigQueryFacts.Bytes(namesCount);
+            account.Fact(BigQueryFacts.Bytes(namesCount));
+            slots = new BigQueryFactSlot[namesCount];
+            for (var at = 0; at < namesCount; at++)
+            {
+                if ((at & (Batch - 1)) == 0) token.ThrowIfCancellationRequested();
+                var slot = new BigQueryFactSlot
+                {
+                    Flags = (BigQueryFactFlags)names.Byte(), Created = names.Int64(), Rows = names.Int64(), Bytes = names.Int64(), Listed = names.Int64(),
+                    Digest = unchecked((ulong)names.Int64()), DetailFetch = names.Int64(), Partitioning = FactText(names.Int32()), Clustering = FactText(names.Int32()),
+                    Signature = FactText(names.Int32())
+                };
+                if (!IndexFileUnit.FactFits(slot, !definitionsKept) || slot.Has(BigQueryFactFlags.Present) && (entries[at].Flags & ObjectTable.ChildFlag) != 0) throw Corrupt();
+                slots[at] = slot;
+            }
+            var shardCount = names.Count(namesCount, IndexFileProblem.Corrupt);
+            for (int item = 0, last = -1; item < shardCount; item++)
+            {
+                var at = names.Int32();
+                if (at <= last || at >= namesCount || (entries[at].Flags & ObjectTable.ChildFlag) != 0) throw Corrupt();
+                last = at;
+                var prefix = names.Text(IndexFileLimits.FactChars);
+                var shardTotal = names.Int32();
+                var group = new Varia.Backend.BigQueryShardsDto(prefix, shardTotal, names.Text(IndexFileLimits.FactChars), names.Text(IndexFileLimits.FactChars));
+                if (shardTotal < 0) throw Corrupt();
+                var cost = IndexFileUnit.ShardBytesOf(group);
+                namesBytes += cost;
+                account.Fact(cost);
+                shards[at] = group;
+            }
+        }
+
+        var stated = new IndexFileUnit.Segments<byte>();
+        void Hold(object value, byte use)
+        {
+            object? copy = null;
+            var added = false;
+            try
+            {
+                copy = account.Text(value, (TextUse)(use & IndexFileUnit.OwnUses));
+                HoldHook?.Invoke(held.Count);
+                held.Add(copy);
+                added = true;
+            }
+            finally
+            {
+                if (!added && copy is not null) held.Add(copy);
+            }
+            stated.Add(use);
+        }
+
+        names.Backed(nt * 6L);
+        var unnamedFrom = -1;
+        for (var id = 0; id < nt; id++)
+        {
+            if ((id & (Batch - 1)) == 0) token.ThrowIfCancellationRequested();
+            var use = names.Byte();
+            if (use == 0)
+            {
+                if (dataset) throw Corrupt();
+                if (unnamedFrom < 0) unnamedFrom = id;
+            }
+            else if (unnamedFrom >= 0 || use > IndexFileUnit.Uses5 || (use & (byte)TextUse.Name) == 0) throw Corrupt();
+            var value = names.Text(use == 0 ? IndexFileLimits.TextChars : IndexFileLimits.NameTextChars);
+            namesBytes += IndexMemory.SlotBytes + IndexMemory.StringBytes(value.Length);
+            if (use != 0) Hold(value, use);
+        }
+        names.End();
+        var keptNames = unnamedFrom < 0 ? nt : unnamedFrom;
+
+        // Verify Names text references and uses before clearing definitions for the cold Definitions tier.
+        var usedFlags = new byte[keptNames];
+        for (var at = 0; at < namesCount; at++)
+        {
+            ref readonly var entry = ref entries[at];
+            if (entry.Name >= keptNames || entry.Schema >= keptNames) throw Corrupt();
+            usedFlags[entry.Name] |= (byte)TextUse.Name;
+            if (entry.Schema >= 0) usedFlags[entry.Schema] |= (byte)TextUse.Name;
+            if (entry.Definition >= 0 && entry.Definition < keptNames) usedFlags[entry.Definition] |= (byte)TextUse.Definition;
+        }
+        foreach (ref readonly var slot in slots.AsSpan())
+            foreach (var id in (ReadOnlySpan<int>)[slot.Partitioning, slot.Clustering, slot.Signature])
+                if (id >= 0)
+                {
+                    if (id >= keptNames) throw Corrupt();
+                    if (((string)held[id]!).Length > IndexFileLimits.FactChars) throw Limits();
+                    usedFlags[id] |= (byte)TextUse.Name;
+                }
+        for (var id = 0; id < keptNames; id++)
+            if ((stated[id] & IndexFileUnit.OwnUses) != usedFlags[id]) throw Corrupt();
+
+        var listingBytes = summary.RawBytes[(int)IndexSection.Listing];
+        if (listingBytes < 0 || listingBytes > IndexFileLimits.ExtraBytes) throw Limits();
+        if (summary.Blocks[(int)IndexSection.Listing] == 0 && listingBytes != 0) throw Corrupt();
+        if (namesBytes + listingBytes != summary.NamesBytes) throw Corrupt();
+        if (childEntries > 0 != summary.Blocks[(int)IndexSection.ChildNames] > 0) throw Corrupt();
+
+        var childrenCold = summary.Blocks[(int)IndexSection.ChildNames] > 0 || summary.Blocks[(int)IndexSection.Children] > 0;
+        var definitionsCold = summary.Blocks[(int)IndexSection.Definitions] > 0;
+        if (!definitionsCold)
+        {
+            for (var at = 0; at < namesCount; at++)
+                if (entries[at].Definition >= keptNames) { definitionsCold = true; break; }
+        }
+        if (definitionsCold)
+        {
+            for (var at = 0; at < namesCount; at++)
+            {
+                entries[at].Definition = -1;
+                entries[at].Flags &= unchecked((byte)~ObjectTable.CutFlag);
+            }
+        }
+
+        var table = ObjectTable.FromParts(entries, held.ToArray(), shapeList, dates, details: null, nameTexts: keptNames, childTextEnd: keptNames,
+            childrenCold: childrenCold, definitionsCold: definitionsCold);
+        var mask = IndexTiers.KindMask(table, summary.Provider);
+        if ((mask & ~summary.KindMask) != 0) throw Corrupt();
+        var factsObj = dataset ? new BigQueryFacts(table, slots, [], shards) : null;
+        if (dataset && Flag(IndexUnitSummary.Flag.WholenessKnown))
+        {
+            var (allWhole, roomGated, _) = IndexStub.Wholeness(table, factsObj, Has(IndexFileUnit.ChildrenLeftOutFlag), Has(IndexFileUnit.FailedPartFlag));
+            if (allWhole != Flag(IndexUnitSummary.Flag.AllWhole) || roomGated != Flag(IndexUnitSummary.Flag.RoomGatedWhole)) throw Corrupt();
+        }
+        return new(name, datasetName, table, factsObj, modules, cut, leftOut,
+            Has(IndexFileUnit.ChildrenLeftOutFlag), !definitionsKept, Has(IndexFileUnit.DetailedFlag), Has(IndexFileUnit.FailedPartFlag),
+            Has(IndexFileUnit.CaseKnownFlag) ? Has(IndexFileUnit.CaseSensitiveFlag) : null, Has(IndexFileUnit.DottedIFlag), null, []);
     }
 }

@@ -521,9 +521,10 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
             // Fast-fail before charging/outgrowing when the dataset's bare records alone cannot fit even alone
             // (past limit / 2 or past the budget above the floor plus this dataset's own credit and any sibling normal readers).
             var otherActive = lease is { ReadAlone: false } ? lease.OtherActiveBuildBytes : 0;
+            var reserved = lease?.ReservedRemaining ?? 0;
             var minNameBytes = BigQueryFacts.ArrayHeaderBytes + ((long)entries.Count + 1) * (IndexMemory.RecordBytes + BigQueryFacts.SlotBytes);
             var effectiveNamesFloor = lease is not null ? lease.BuildKeepFree(namesFloor) : namesFloor;
-            var maxNamesRoom = nameCredit + detailCredit + Math.Max(0, budget.Free + otherActive - effectiveNamesFloor);
+            var maxNamesRoom = nameCredit + detailCredit + Math.Max(0, budget.Free + reserved + otherActive - effectiveNamesFloor);
             if (minNameBytes > maxNamesRoom || (lease is not null && minNameBytes > limits.MemoryBytes / 2))
             {
                 RecordNeed(minNameBytes);
@@ -544,7 +545,7 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
                     var minDetailSlots = Math.Max(0, widestTable - entries.Count - 1) * IndexMemory.SlotBytes;
                     var minTotalBytes = minNameBytes + totalColumns * (IndexMemory.RecordBytes + IndexMemory.TypedBytes) + minDetailSlots;
                     var effectiveDetailsFloor = lease is not null ? lease.BuildKeepFree(detailsFloor) : detailsFloor;
-                    var maxDetailsRoom = nameCredit + detailCredit + Math.Max(0, budget.Free + otherActive - effectiveDetailsFloor);
+                    var maxDetailsRoom = nameCredit + detailCredit + Math.Max(0, budget.Free + reserved + otherActive - effectiveDetailsFloor);
                     if (minTotalBytes > maxDetailsRoom || (lease is not null && minTotalBytes > limits.MemoryBytes / 2))
                     {
                         RecordNeed(minTotalBytes);
@@ -736,7 +737,7 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
         // In a build the details' floor is above the names' reserve; a read given no floor still leaves the reserve.
         var floor = Math.Max(entryDetailsFloor, limits.NamesReserveBytes);
         var held = DefinitionText.Hold(kept);
-        var allowOutgrow = lease is { ReadAlone: false } && budget.Free + lease.OtherActiveBuildBytes >= floor;
+        var allowOutgrow = lease is { ReadAlone: false } && budget.Free + lease.ReservedRemaining + lease.OtherActiveBuildBytes >= floor;
         if (Pooled(held, floor, allowOutgrow: allowOutgrow, recordNeed: false, requireFloorOnCredit: requireFloorOnCredit) is not { } copy) { cut++; leftOut++; leftOutDefBytes += StringPool.Cost(held) + IndexMemory.SlotBytes; return false; }
         objects.SetDefinition(at, copy, longer);
         modules++;
@@ -760,6 +761,18 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
         var bytes = Described(detail.Description);
         foreach (var column in detail.Columns)
             bytes += IndexMemory.RecordBytes + IndexMemory.TypedBytes + Described(column.Description);
+        return bytes;
+    }
+
+    /// <summary>Conservative transient byte estimate for a fetched <see cref="BigQueryDetail"/> held during Pass 2 before
+    /// <c>Hold</c> builds the final <see cref="DatabaseIndex"/>, so concurrent Pass 2 readers share and outgrow the build allowance.</summary>
+    internal static long DetailTransientBytes(BigQueryDetail detail, bool definitions, int definitionChars)
+    {
+        var bytes = Weight(detail) + Clipped(detail.Signature) + Clipped(detail.Partitioning) + Clipped(detail.Clustering);
+        foreach (var column in detail.Columns)
+            bytes += IndexMemory.StringBytes(column.Path.Length) + IndexMemory.StringBytes(column.Type.Length);
+        if (definitions && detail.Definition is { Length: > 0 } def)
+            bytes += IndexMemory.StringBytes(Math.Min(def.Length, definitionChars));
         return bytes;
     }
 

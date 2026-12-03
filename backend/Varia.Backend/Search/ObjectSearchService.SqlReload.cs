@@ -11,7 +11,7 @@ namespace Varia.Backend.Search;
 /// (identity), a fingerprint, listing or selective read that failed, timed out or was denied, a file that did not load (or was
 /// rewritten meanwhile), too much changed (or the database cannot take OPENJSON, or the saved read left parts out) for a selective
 /// read to pay, or the login's permissions changed.</summary>
-internal readonly record struct SqlReloadCounts(long Unchanged, long Reread, long RereadIds, long Unverifiable, long Mode, long Identity, long Failed, long Refused, long Whole, long Permissions);
+internal readonly record struct SqlReloadCounts(long Unchanged, long Reread, long RereadIds, long Unverifiable, long Mode, long Identity, long Failed, long Refused, long Whole, long Permissions, long Stubs = 0);
 
 internal sealed partial class ObjectSearchService
 {
@@ -21,11 +21,11 @@ internal sealed partial class ObjectSearchService
     /// did not match (the checks read it).</summary>
     internal long SqlUnverified => Interlocked.Read(ref reloadUnverified);
 
-    private long reloadUnchanged, reloadReread, reloadRereadIds, reloadUnverifiable, reloadMode, reloadIdentity, reloadFailed, reloadRefused, reloadWhole, reloadPermissions;
+    private long reloadUnchanged, reloadReread, reloadRereadIds, reloadUnverifiable, reloadMode, reloadIdentity, reloadFailed, reloadRefused, reloadWhole, reloadPermissions, reloadStubs;
 
     internal SqlReloadCounts SqlReloads => new(Interlocked.Read(ref reloadUnchanged), Interlocked.Read(ref reloadReread), Interlocked.Read(ref reloadRereadIds),
         Interlocked.Read(ref reloadUnverifiable), Interlocked.Read(ref reloadMode), Interlocked.Read(ref reloadIdentity), Interlocked.Read(ref reloadFailed),
-        Interlocked.Read(ref reloadRefused), Interlocked.Read(ref reloadWhole), Interlocked.Read(ref reloadPermissions));
+        Interlocked.Read(ref reloadRefused), Interlocked.Read(ref reloadWhole), Interlocked.Read(ref reloadPermissions), Interlocked.Read(ref reloadStubs));
 
     /// <summary>Clears the connection's index pools for a permissions change, so the whole read that follows signs in again: once
     /// per build or check for the server's shared pool (a change of the login's server permissions answers "permissions" for every
@@ -140,9 +140,184 @@ internal sealed partial class ObjectSearchService
     /// the database's budget when null).</summary>
     internal TimeSpan? SelectiveBudget { get; set; }
 
+    /// <summary>Optional offline test seam: supplies a database's current <see cref="SqlFingerprint"/> during <see cref="ReloadAsync"/>
+    /// without opening a live SQL Server connection.</summary>
+    internal Func<string, CancellationToken, Task<SqlFingerprint?>>? SqlFingerprintForChecks { get; set; }
+
+    /// <summary>Optional offline test seam: called just before <see cref="IndexStore.FetchNamesBlocks"/> on the SQL Server over-cap
+    /// startup path so tests can simulate a concurrent generation replacement between header listing and block fetch.</summary>
+    internal Action<IndexStoreScope>? BeforeStartupNamesFetchForChecks { get; set; }
+
+    /// <summary>Pre-listed SQL Server startup plan for one full build (two-step tiered reload, docs/index-tiering-plan.md, Startup):
+    /// holds the listed <see cref="SavedUnit"/>s, which databases fit the Names cap (<c>LoadNames</c>) versus staying stub-only, and
+    /// owns the fast-path <see cref="IndexStore.NamesHold"/> reservations until the build ends.</summary>
+    private sealed class SqlStartupPlan(IndexStoreScope scope, Dictionary<string, (SavedUnit Unit, bool LoadNames)> entries, IDisposable holding, bool overCap) : IDisposable
+    {
+        public IndexStoreScope Scope { get; } = scope;
+        public Dictionary<string, (SavedUnit Unit, bool LoadNames)> Entries { get; } = entries;
+        public bool OverCap { get; } = overCap;
+        public void Dispose() => holding.Dispose();
+    }
+
+    private async Task<SqlStartupPlan?> PrepareSqlStartupPlanAsync(string connectionId, State state, HashSet<string> listed, bool definitions, CancellationToken token)
+    {
+        if (!EvictionEnabled || state.Index.Sink?.Scope is not { Provider: IndexProvider.SqlServer } scope) return null;
+        await Store.WaitAsync(token).ConfigureAwait(false);
+        if (!Store.Saves) return null;
+        var units = Store.List(scope, out _, out var overCap, token, tiered: true);
+        var holding = IndexStore.Holding(units);
+        try
+        {
+            var priority = host.PriorityDatabases(connectionId);
+            var priorityRank = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < priority.Count; i++)
+                priorityRank.TryAdd(priority[i], i);
+            int Rank(string db) => priorityRank.TryGetValue(db, out var r) ? r : int.MaxValue;
+
+            var relevant = new List<SavedUnit>();
+            foreach (var unit in units)
+            {
+                if (unit.Kind == IndexUnitKind.Database && listed.Contains(unit.Database))
+                    relevant.Add(unit);
+                else
+                    unit.Hold?.Release();
+            }
+            if (relevant.Count == 0)
+            {
+                holding.Dispose();
+                return null;
+            }
+            relevant.Sort((a, b) =>
+            {
+                var cmp = Rank(a.Database).CompareTo(Rank(b.Database));
+                if (cmp != 0) return cmp;
+                cmp = b.UsedAt.CompareTo(a.UsedAt);
+                if (cmp != 0) return cmp;
+                return string.CompareOrdinal(a.Database, b.Database);
+            });
+
+            var entries = new Dictionary<string, (SavedUnit Unit, bool LoadNames)>(StringComparer.Ordinal);
+            if (!overCap)
+            {
+                // Fast path: Store.List already reserved startup room and read inline unit_names for every unit in the scope.
+                // Re-check against remaining room per unit so a concurrent growth never unpacks past the Names cap.
+                var remaining = namesCap.RemainingRoom;
+                foreach (var unit in relevant)
+                {
+                    var cost = Math.Max(IndexUnitCodec.PureNamesBytes(unit.Summary), IndexStub.Bytes);
+                    // On fast path, unit.Hold already holds its PureNamesBytes inside NamesCap.StartupReservedBytes.
+                    var reservedForUnit = unit.Hold?.CapBytes ?? 0;
+                    var effectiveRemaining = remaining + reservedForUnit;
+                    var fits = SqlSync.From(unit.Sync) is { } sync && sync.Definitions == definitions && sync.Children && cost <= effectiveRemaining;
+                    if (fits)
+                    {
+                        if (cost > reservedForUnit) remaining = Math.Max(0, remaining - (cost - reservedForUnit));
+                        entries[unit.Database] = (unit, true);
+                    }
+                    else
+                    {
+                        unit.Hold?.Release();
+                        entries[unit.Database] = (unit, false);
+                    }
+                }
+            }
+            else
+            {
+                // Over-cap path: headers alone were read; order by active/tab databases then UsedAt desc and fetch unit_names
+                // only for the prefix that fits the Names cap's remaining room. Units past the prefix stay stub-only.
+                var stubsCost = (long)relevant.Count * IndexStub.Bytes;
+                var remaining = Math.Max(0, namesCap.RemainingRoom - stubsCost);
+                var toFetch = new List<(SavedUnit Unit, long Cost)>();
+                var prefixOpen = true;
+                foreach (var unit in relevant)
+                {
+                    var validMode = SqlSync.From(unit.Sync) is { } sync && sync.Definitions == definitions && sync.Children;
+                    if (!validMode)
+                    {
+                        entries[unit.Database] = (unit, false);
+                        continue;
+                    }
+                    var cost = Math.Max(IndexUnitCodec.PureNamesBytes(unit.Summary), IndexStub.Bytes);
+                    if (prefixOpen && cost <= remaining)
+                    {
+                        remaining -= cost;
+                        toFetch.Add((unit, cost));
+                        entries[unit.Database] = (unit, true);
+                    }
+                    else
+                    {
+                        prefixOpen = false;
+                        entries[unit.Database] = (unit, false);
+                    }
+                }
+                if (toFetch.Count > 0)
+                {
+                    BeforeStartupNamesFetchForChecks?.Invoke(scope);
+                    const int BatchSize = 256;
+                    for (var start = 0; start < toFetch.Count; start += BatchSize)
+                    {
+                        var count = Math.Min(BatchSize, toFetch.Count - start);
+                        var batch = new List<SavedUnit>(count);
+                        for (var i = 0; i < count; i++)
+                        {
+                            var u = toFetch[start + i].Unit;
+                            if (u.Summary.Blocks[(int)IndexSection.Names] == 1) batch.Add(u);
+                        }
+                        if (batch.Count > 0) Store.FetchNamesBlocks(batch, token);
+
+                        List<SavedUnit>? retryFetch = null;
+                        for (var i = 0; i < count; i++)
+                        {
+                            var (unit, cost) = toFetch[start + i];
+                            // Multi-block Names live in `parts` (not `unit_names`), so only single-block Names expect NamesBlock.
+                            if (unit.Summary.Blocks[(int)IndexSection.Names] != 1 || unit.NamesBlock is not null) continue;
+                            // Generation was replaced between header listing and unit_names query: re-read the units row.
+                            var fresh = Store.ReReadRow(unit);
+                            if (fresh is null)
+                            {
+                                entries.Remove(unit.Database);
+                                remaining += cost;
+                                continue;
+                            }
+                            var newCost = Math.Max(IndexUnitCodec.PureNamesBytes(fresh.Summary), IndexStub.Bytes);
+                            var validFresh = SqlSync.From(fresh.Sync) is { } freshSync && freshSync.Definitions == definitions && freshSync.Children;
+                            if (validFresh && newCost <= remaining + cost)
+                            {
+                                remaining = remaining + cost - newCost;
+                                entries[unit.Database] = (fresh, true);
+                                if (fresh.Summary.Blocks[(int)IndexSection.Names] == 1)
+                                    (retryFetch ??= []).Add(fresh);
+                            }
+                            else
+                            {
+                                remaining += cost;
+                                entries[unit.Database] = (fresh, false);
+                            }
+                        }
+                        if (retryFetch is { Count: > 0 })
+                        {
+                            Store.FetchNamesBlocks(retryFetch, token);
+                            foreach (var fresh in retryFetch)
+                            {
+                                if (fresh.NamesBlock is null)
+                                    entries[fresh.Database] = (fresh, false);
+                            }
+                        }
+                    }
+                }
+            }
+            return new SqlStartupPlan(scope, entries, holding, overCap);
+        }
+        catch
+        {
+            holding.Dispose();
+            throw;
+        }
+    }
+
     /// <summary>Phase-1 handoff from <see cref="ReloadAsync"/> to <see cref="ReadOnceAsync"/> so <see cref="IndexAdmissionQueue.ReserveAsync"/>
-    /// and <see cref="IndexStore.Load"/> run strictly outside <c>coordinator</c>, <c>total</c>, <c>SqlConnection</c>, and listing charges.</summary>
-    private sealed record ReloadLoadRequest(SavedUnit Unit, bool Unchanged, long ListingEstimate = 0);
+    /// and <see cref="IndexStore.Load"/> / <see cref="IndexStore.LoadNames"/> run strictly outside <c>coordinator</c>, <c>total</c>, <c>SqlConnection</c>, and listing charges.</summary>
+    private sealed record ReloadLoadRequest(SavedUnit Unit, bool Unchanged, long ListingEstimate = 0, bool NamesOnly = false);
 
     /// <summary>Pre-loaded saved unit / listing carried from phase 1 into phase 2 of <see cref="ReadOnceAsync"/> (owned by the outer loop until consumed).</summary>
     private sealed class ReloadPreload
@@ -166,70 +341,184 @@ internal sealed partial class ObjectSearchService
     /// mode's, another database's, a failure on the way (counted, never thrown, but a stop or the database's own budget), or too
     /// much changed. A saved read is never searchable before one of these passes.
     /// </summary>
-    private async Task<Reloaded?> ReloadAsync(SqlConnection connection, State state, string database, SqlRender render, bool definitions, bool perDatabase, bool children,
-        CancellationToken token, CancellationToken stop, IndexBuildLease? lease = null, ReloadPreload? preload = null)
+    private async Task<Reloaded?> ReloadAsync(SqlConnection? connection, State state, string database, SqlRender render, bool definitions, bool perDatabase, bool children,
+        CancellationToken token, CancellationToken stop, IndexBuildLease? lease = null, ReloadPreload? preload = null, SqlStartupPlan? startupPlan = null)
     {
         // A restarted backend waits for its predecessor to let go of the store (at most the lock's 15 s, within the database's
         // budget), so the reload finds what was saved rather than reading the database whole.
-        if (state.Index.Sink?.Scope is not { } scope || await Store.FindAsync(scope, IndexUnitKind.Database, database, token) is not { } unit) return null;
-        if (SqlSync.From(unit.Sync) is not { } saved) return Count(ref reloadUnverifiable, database, "unverifiable");
-        if (saved.Definitions != definitions || saved.Children != children) return Count(ref reloadMode, database, "mode");
+        if (state.Index.Sink?.Scope is not { } scope) return null;
+        SavedUnit? unit;
+        var hasPlanEntry = false;
+        var wantNames = true;
+        if (startupPlan is not null && startupPlan.Entries.TryGetValue(database, out var planned))
+        {
+            unit = planned.Unit;
+            wantNames = planned.LoadNames;
+            hasPlanEntry = true;
+        }
+        else
+        {
+            unit = await Store.FindAsync(scope, IndexUnitKind.Database, database, token);
+        }
+        if (unit is null) return null;
+        if (SqlSync.From(unit.Sync) is not { } saved) { unit.Hold?.Release(); return Count(ref reloadUnverifiable, database, "unverifiable"); }
+        if (saved.Definitions != definitions || saved.Children != children) { unit.Hold?.Release(); return Count(ref reloadMode, database, "mode"); }
         SqlFingerprint? fingerprint;
-        try { fingerprint = await FingerprintAsync(connection, database, render, state.InMaster, perDatabase, token); }
-        catch (Exception error) when (error is OperationCanceledException or SqlException && lease is { Outgrown: true } && !stop.IsCancellationRequested) { throw new BuildOutgrownException(); }
-        catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException && !token.IsCancellationRequested) { return Count(ref reloadFailed, database, "failed"); }
-        if (fingerprint is not { } now) return Count(ref reloadFailed, database, "failed");
+        try
+        {
+            fingerprint = SqlFingerprintForChecks is { } fakeFp
+                ? await fakeFp(database, token)
+                : await FingerprintAsync(connection!, database, render, state.InMaster, perDatabase, token);
+        }
+        catch (Exception error) when (error is OperationCanceledException or SqlException && lease is { Outgrown: true } && !stop.IsCancellationRequested) { unit.Hold?.Release(); throw new BuildOutgrownException(); }
+        catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException && !token.IsCancellationRequested) { unit.Hold?.Release(); return Count(ref reloadFailed, database, "failed"); }
+        if (fingerprint is not { } now) { unit.Hold?.Release(); return Count(ref reloadFailed, database, "failed"); }
         var compared = now.Compare(saved, definitions, children);
-        if (compared == "identity") return Count(ref reloadIdentity, database, "identity");
+        if (compared == "identity") { unit.Hold?.Release(); return Count(ref reloadIdentity, database, "identity"); }
         // The login sees other objects now (a role, a grant, a group): read whole on a session that signs in again. A full build
         // cleared the pools as it began; a check (a database it does not hold) clears them now, once.
         if (compared == "permissions")
         {
+            unit.Hold?.Release();
             ClearForPermissions(state, perDatabase ? database : null);
             Count(ref reloadPermissions, database, "permissions");
             return new(null, Reopen: true);
         }
-        if (compared == "whole") return Count(ref reloadWhole, database, "whole");
+        if (compared == "whole") { unit.Hold?.Release(); return Count(ref reloadWhole, database, "whole"); }
         if (compared == "unchanged")
         {
-            IndexLoad<DatabaseIndex> unchangedLoad;
-            if (preload?.LoadedUnit is { Value: not null } pre && !preload.ConsumedUnit && preload.Unit?.Generation == unit.Generation)
+            // Check left-out definitions / children recovery from header + RecordedNeed BEFORE unpacking Names (admission rule).
+            long recordedNeed;
+            lock (state.Gate) recordedNeed = state.RecordedNeed.GetValueOrDefault(database);
+            if (ShouldRecoverUnchanged(unit.Summary, recordedNeed))
             {
-                unchangedLoad = pre;
-                preload.ConsumedUnit = true;
+                unit.Hold?.Release();
+                return Count(ref reloadWhole, database, "whole");
             }
-            else if (EvictionEnabled && (preload is null || preload.LoadedUnit is null || preload.Unit?.Generation != unit.Generation))
+
+            if (EvictionEnabled)
             {
-                // Run admission.ReserveAsync + Store.Load strictly outside coordinator/total/SqlConnection (no hold-and-wait).
-                ReleasePreload(state, preload);
-                return new(null, NeedLoad: new(unit, Unchanged: true));
+                IndexLoad<DatabaseIndex> unchangedLoad;
+                var loadedUnit = unit;
+                if (preload?.LoadedUnit is { Value: not null } pre && !preload.ConsumedUnit && preload.Unit?.Generation == unit.Generation)
+                {
+                    unchangedLoad = pre;
+                    preload.ConsumedUnit = true;
+                }
+                else if (!wantNames)
+                {
+                    unit.Hold?.Release();
+                    // Over Names cap: hold as stub-only without reading, decrypting, or unpacking any section blocks.
+                    if (!Store.Current(loadedUnit))
+                    {
+                        var fresh = Store.ReReadRow(loadedUnit);
+                        if (fresh is null || !fresh.Sync.AsSpan().SequenceEqual(unit.Sync))
+                            return Count(ref reloadRefused, database, "refused:rewritten");
+                        loadedUnit = fresh;
+                    }
+                    unchangedLoad = Store.LoadStub(loadedUnit, state.Index);
+                    if (unchangedLoad.Value is null && unchangedLoad.Problem == IndexFileProblem.Budget)
+                    {
+                        EvictLowerTiersForStartup(IndexStub.Bytes, token);
+                        unchangedLoad = Store.LoadStub(loadedUnit, state.Index);
+                    }
+                }
+                else if (hasPlanEntry && (unit.Hold is not null || unit.NamesBlock is not null))
+                {
+                    // Two-step startup path: unit_names already fetched (inline on fast path or batched on over-cap path).
+                    // Re-check runtime RemainingRoom (which reflects exact StringPool.EntryBytes from already-loaded units)
+                    // so concurrent startup loads never overshoot NamesCap and evict a higher-priority database.
+                    var runtimeCost = Math.Max(IndexUnitCodec.PureNamesBytes(loadedUnit.Summary), IndexStub.Bytes);
+                    var reservedCap = loadedUnit.Hold?.CapBytes ?? 0;
+                    if (startupPlan?.OverCap == true && runtimeCost > namesCap.RemainingRoom + reservedCap)
+                    {
+                        loadedUnit.Hold?.Release();
+                        unchangedLoad = Store.LoadStub(loadedUnit, state.Index);
+                    }
+                    else
+                    {
+                        unchangedLoad = Store.LoadNames(loadedUnit, state.Index, Limits, pool, token: token);
+                    }
+                    if (unchangedLoad.Value is null && unchangedLoad.Problem == IndexFileProblem.Budget)
+                    {
+                        EvictLowerTiersForStartup(Math.Max(IndexUnitCodec.PureNamesBytes(loadedUnit.Summary), IndexStub.Bytes), token);
+                        unchangedLoad = Store.LoadNames(loadedUnit, state.Index, Limits, pool, token: token);
+                        if (unchangedLoad.Value is null && unchangedLoad.Problem == IndexFileProblem.Budget)
+                            unchangedLoad = Store.LoadStub(loadedUnit, state.Index);
+                    }
+                    else if (unchangedLoad.Value is null && unchangedLoad.Problem == IndexFileProblem.Io)
+                    {
+                        // Generation replaced between startup fetch and load: re-read units row and verify sync + Names cap.
+                        var fresh = Store.ReReadRow(loadedUnit);
+                        if (fresh is null || !fresh.Sync.AsSpan().SequenceEqual(unit.Sync))
+                            return Count(ref reloadRefused, database, "refused:rewritten");
+                        loadedUnit = fresh;
+                        if (IndexUnitCodec.PureNamesBytes(fresh.Summary) <= namesCap.RemainingRoom)
+                        {
+                            unchangedLoad = Store.LoadNames(fresh, state.Index, Limits, pool, token: token);
+                            if (unchangedLoad.Value is null && unchangedLoad.Problem == IndexFileProblem.Budget)
+                                unchangedLoad = Store.LoadStub(fresh, state.Index);
+                        }
+                        else
+                        {
+                            unchangedLoad = Store.LoadStub(fresh, state.Index);
+                        }
+                    }
+                }
+                else
+                {
+                    unit.Hold?.Release();
+                    // Outside startup plan: run admission.ReserveAsync + Store.LoadNames/LoadStub outside coordinator/total/SqlConnection.
+                    ReleasePreload(state, preload);
+                    return new(null, NeedLoad: new(unit, Unchanged: true, NamesOnly: true));
+                }
+
+                if (unchangedLoad.Value is not { } loadedTiered) return Count(ref reloadRefused, database, "refused:" + unchangedLoad.Problem);
+                if (!loadedTiered.StubOnly && (unchangedLoad.Header is not { } tieredHeader || !IndexStoreNames.TryReadSync(tieredHeader.Sync, out _, out _, out var ownSync) || !ownSync.AsSpan().SequenceEqual(loadedUnit.Sync)))
+                {
+                    state.Index.Abandon(loadedTiered);
+                    return Count(ref reloadRefused, database, "refused:rewritten");
+                }
+                // Names-only / Stub-only reload: Children, Definitions, and Listing stay cold on disk (Extra is NOT attached).
+                loadedTiered.Sync = loadedUnit.Sync;
+                loadedTiered.BuiltByNumber = loadedUnit.Listing;
+                loadedTiered.Number = loadedUnit.Listing;
+                Store.SetCopyBuiltBy(loadedTiered, loadedTiered.BuiltByNumber);
+                loadedTiered.RefreshStub();
+                Holding(state.Index, children)(loadedTiered);
+                RecordNeed(state, database, loadedTiered.NeededBytes);
+                Interlocked.Increment(ref reloadUnchanged);
+                if (loadedTiered.StubOnly) Interlocked.Increment(ref reloadStubs);
+                ReloadOutcome?.Invoke(database, "unchanged");
+                return new(null);
             }
-            else
-            {
-                unchangedLoad = Store.Load(unit, state.Index, Limits, pool, children: children, token: token);
-            }
-            if (unchangedLoad.Value is not { } loadedUnchanged) return Count(ref reloadRefused, database, "refused:" + unchangedLoad.Problem);
-            // Rewritten since it was found (another connection's build saved it meanwhile): its sync state is not the one compared.
-            if (unchangedLoad.Header is not { } unchangedHeader || !IndexStoreNames.TryReadSync(unchangedHeader.Sync, out _, out _, out var own) || !own.AsSpan().SequenceEqual(unit.Sync))
+
+            // Legacy non-eviction fallback: whole-unit reload.
+            unit.Hold?.Release();
+            var unchangedLoadLegacy = Store.Load(unit, state.Index, Limits, pool, children: children, token: token);
+            if (unchangedLoadLegacy.Value is not { } loadedUnchanged) return Count(ref reloadRefused, database, "refused:" + unchangedLoadLegacy.Problem);
+            if (unchangedLoadLegacy.Header is not { } unchangedHeader || !IndexStoreNames.TryReadSync(unchangedHeader.Sync, out _, out _, out var own) || !own.AsSpan().SequenceEqual(unit.Sync))
             {
                 state.Index.Abandon(loadedUnchanged);
                 return Count(ref reloadRefused, database, "refused:rewritten");
             }
-            // Unchanged, but saved with definitions or children left out for memory: read whole once free room has grown past NeededBytes.
             if (ShouldRecoverUnchanged(loadedUnchanged))
             {
                 state.Index.Abandon(loadedUnchanged);
                 return Count(ref reloadWhole, database, "whole");
             }
             loadedUnchanged.Sync = unit.Sync;
-            // The listing it was saved with (charged with the file's read), so a later check can read again only what changed.
-            loadedUnchanged.Extra = unchangedLoad.Extra ?? default(ReadOnlyMemory<byte>);
+            loadedUnchanged.Extra = unchangedLoadLegacy.Extra ?? default(ReadOnlyMemory<byte>);
             Holding(state.Index, children)(loadedUnchanged);
             RecordNeed(state, database, loadedUnchanged.NeededBytes);
             Interlocked.Increment(ref reloadUnchanged);
             ReloadOutcome?.Invoke(database, "unchanged");
             return new(null);
         }
+
+        // Release any startup Names reservation before falling through to selective re-read or whole read.
+        unit.Hold?.Release();
+        if (connection is null) return Count(ref reloadWhole, database, "whole");
 
         // K22: For a selective re-read, check the summary flags and merge recorded-need gate first, then reserve saved Listing
         // bytes BEFORE decoding Listing blocks, merge against current listing, and check Worth BEFORE loading Names/Children/Definitions.

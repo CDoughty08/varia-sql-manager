@@ -21,6 +21,9 @@ internal interface IObjectSearchHost
     /// <summary>The database the connection signed in to, which names a contained database user's account beside its SID; null
     /// when unknown (nothing of such a user's index is then saved).</summary>
     string? HomeDatabase(string connectionId) => null;
+    /// <summary>Databases currently active in open query tabs on <paramref name="connectionId"/> (plus home database), ordered
+    /// most-recently-used first, for SQL Server startup Names-cap prioritization.</summary>
+    IReadOnlyList<string> PriorityDatabases(string connectionId) => [];
     /// <summary>Clears the connection's index pools, so the next reads sign in again with the login's token as it is now: every
     /// one, or with <paramref name="database"/> only those in that database (Azure SQL Database's, one per database).</summary>
     void ClearSearchPools(string connectionId, string? database) { }
@@ -177,7 +180,8 @@ internal sealed partial class ObjectSearchService : IDisposable
         namesCap = new IndexNamesCapTracker(pool, Limits, () => resources.ForcedBytes, getStubsBytes: () => ledger.Count * IndexStub.Bytes);
         total = new SemaphoreSlim(Limits.Total);
         running = new RequestRegistry(64, "object index");
-        coordinator = new IndexBuildCoordinator(budget, Limits, () => Store.QueuedWriteBytes, () => resources.ForcedBytes, admission: admission);
+        coordinator = new IndexBuildCoordinator(budget, Limits, () => Store.QueuedWriteBytes, () => resources.ForcedBytes,
+            getStubsBytes: () => ledger.Count * IndexStub.Bytes, admission: admission, getEvictableBytes: EvictableLedgerBytes);
         coordinator.FlushPendingPass2 = FlushPendingPass2Async;
         Store.Opened = SaveHeld;
         Store.Cleared = OnStoreCleared;
@@ -186,6 +190,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         Store.UnitSaved = OnUnitSaved;
         Store.RefusedOrPushed = EnsureReofferTimer;
         Store.Budget = budget;
+        Store.NamesCap = namesCap;
         Store.WriteQueueChanged = coordinator.NotifyWriteQueueChanged;
         resources.Dropped = Store.ReleasedResource;
         InitializeApplyCoordinator();
@@ -677,7 +682,9 @@ internal sealed partial class ObjectSearchService : IDisposable
         }
         try
         {
-            var names = await ListAsync(args.ConnectionId, source.Token);
+            var names = SqlListDatabasesForChecks is { } fakeList
+                ? await fakeList(args.ConnectionId, source.Token)
+                : await ListAsync(args.ConnectionId, source.Token);
             var listed = names.ToHashSet(StringComparer.Ordinal);
             lock (state.Gate)
             {
@@ -704,21 +711,52 @@ internal sealed partial class ObjectSearchService : IDisposable
                     else state.Tried[key] = UtcNow().Ticks;
                 }
             }
-            var serverRead = await ReadServerAsync(args.ConnectionId, state, !explorer.Cloud, definitions, source.Token);
-            if (serverRead is { } serverSkip)
-                lock (state.Gate) state.Skipped.Add(SkipList.Server, serverSkip);
-            Spend(ServerScope, serverRead is null);
-            if (explorer.Agent is { } platform && await ReadAgentAsync(args.ConnectionId, state, Varia.Backend.Agent.AgentCatalog.Current.Offers("alerts", platform), source.Token) is { } agentSkip)
-                lock (state.Gate) state.Skipped.Add(SkipList.Agent, agentSkip);
-            var resourceSkip = await ReadResourceAsync(args.ConnectionId, profile, state, definitions, source.Token);
-            lock (state.Gate)
+            if (SqlListDatabasesForChecks is null)
             {
-                if (resourceSkip is not null) state.Skipped.Add(SkipList.Resource, resourceSkip);
-                if (ReferenceEquals(state.Build, source)) state.ResourceDone = true;
-                PulseLocked(state);
+                var serverRead = await ReadServerAsync(args.ConnectionId, state, !explorer.Cloud, definitions, source.Token);
+                if (serverRead is { } serverSkip)
+                    lock (state.Gate) state.Skipped.Add(SkipList.Server, serverSkip);
+                Spend(ServerScope, serverRead is null);
+                if (explorer.Agent is { } platform && await ReadAgentAsync(args.ConnectionId, state, Varia.Backend.Agent.AgentCatalog.Current.Offers("alerts", platform), source.Token) is { } agentSkip)
+                    lock (state.Gate) state.Skipped.Add(SkipList.Agent, agentSkip);
+                var resourceSkip = await ReadResourceAsync(args.ConnectionId, profile, state, definitions, source.Token);
+                lock (state.Gate)
+                {
+                    if (resourceSkip is not null) state.Skipped.Add(SkipList.Resource, resourceSkip);
+                    if (ReferenceEquals(state.Build, source)) state.ResourceDone = true;
+                    PulseLocked(state);
+                }
             }
-            await ReadDatabasesAsync(names, Limits.Total, (name, loop) => ReadAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop, readAlone: false), (at, skip) =>
+            else
             {
+                lock (state.Gate)
+                {
+                    if (ReferenceEquals(state.Build, source)) state.ResourceDone = true;
+                    PulseLocked(state);
+                }
+            }
+            // Two-step tiered startup plan (docs/index-tiering-plan.md, Startup): pre-lists saved units once, prioritizes active/tab
+            // databases then recency (UsedAt desc) on over-cap scopes, and disposes any unused Names reservations at the end of the build.
+            using var startupPlan = await PrepareSqlStartupPlanAsync(args.ConnectionId, state, listed, definitions, source.Token);
+            // Order database verification so prioritized active/tab databases verify first while preserving original listing indices for SkipList.
+            var priorityDbs = host.PriorityDatabases(args.ConnectionId);
+            var priorityOrder = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < priorityDbs.Count; i++) priorityOrder.TryAdd(priorityDbs[i], i);
+            var verifyIndices = Enumerable.Range(0, names.Count).ToList();
+            if (priorityOrder.Count > 0)
+            {
+                verifyIndices.Sort((a, b) =>
+                {
+                    var ra = priorityOrder.TryGetValue(names[a], out var pa) ? pa : int.MaxValue;
+                    var rb = priorityOrder.TryGetValue(names[b], out var pb) ? pb : int.MaxValue;
+                    var cmp = ra.CompareTo(rb);
+                    return cmp != 0 ? cmp : a.CompareTo(b);
+                });
+            }
+            var orderedNames = verifyIndices.Select(i => names[i]).ToList();
+            await ReadDatabasesAsync(orderedNames, Limits.Total, (name, loop) => ReadAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop, readAlone: false, startupPlan: startupPlan), (orderedAt, skip) =>
+            {
+                var at = verifyIndices[orderedAt];
                 lock (state.Gate)
                 {
                     if (skip is null or { Code: ChildrenLeftOut }) state.Indexed++;
@@ -728,7 +766,11 @@ internal sealed partial class ObjectSearchService : IDisposable
                 }
                 Spend(names[at], skip is null or { Code: ChildrenLeftOut });
             }, progress is null ? null : done => progress(new { Type = "explorer.index.progress", Done = done, Total = names.Count, Objects = state.Index.Objects }), source.Token,
-                readAlone: (name, loop) => ReadAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop, readAlone: true));
+                readAlone: (name, loop) => ReadAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop, readAlone: true, startupPlan: startupPlan));
+            // Stamp prioritized active/tab databases newest in the recency ledger so background NamesCap trimming never evicts them ahead of lower-priority DBs.
+            for (var i = priorityDbs.Count - 1; i >= 0; i--)
+                if (state.Index.Get(priorityDbs[i]) is { } priorityUnit && priorityUnit.IsHot(IndexLedgerTier.Names))
+                    ledger.Touch(priorityUnit, IndexLedgerTier.Names);
             lock (state.Gate)
             {
                 if (ReferenceEquals(state.Build, source)) { state.Building = false; state.Built = true; state.Stopped = false; state.BuiltAt = DateTime.UtcNow; PulseLocked(state); }
@@ -1253,6 +1295,10 @@ internal sealed partial class ObjectSearchService : IDisposable
         return names;
     }
 
+    /// <summary>Optional offline test seam replacing <see cref="ListAsync"/> (and skipping live server/agent/resource queries)
+    /// while exercising the full <c>IndexAsync</c> -&gt; <c>PrepareSqlStartupPlanAsync</c> -&gt; <c>ReloadAsync</c> path.</summary>
+    internal Func<string, CancellationToken, Task<List<string>>>? SqlListDatabasesForChecks { get; set; }
+
     /// <summary>Optional offline test seam inside <see cref="ReadOnceAsync"/> (replaces the SQL Server connection/batch read
     /// while exercising the full <c>ReadSingleSqlUnitAsync</c> -&gt; <c>ReadAsync</c> -&gt; <c>ReadOnceAsync</c> -&gt; <c>Put</c> path).</summary>
     internal Func<string, string, bool, bool, DatabaseReader, CancellationToken, Task<DatabaseIndex?>>? SqlDatabaseReaderForChecks { get; set; }
@@ -1260,13 +1306,13 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// <summary>Reads one database and swaps it into the index; the reason it could not, as a value. A database too large to keep
     /// with its children is read again without them (<see cref="WithFallbackAsync"/>).</summary>
     private Task<ObjectIndexSkip?> ReadAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, CancellationToken token,
-        bool readAlone = false, bool forceSave = false, bool saveWhenHeld = true, IndexLeftOutCause memoryOnlyCause = IndexLeftOutCause.None, bool skipReload = false)
+        bool readAlone = false, bool forceSave = false, bool saveWhenHeld = true, IndexLeftOutCause memoryOnlyCause = IndexLeftOutCause.None, bool skipReload = false, SqlStartupPlan? startupPlan = null)
     {
         long failedNeed = 0;
         return WithFallbackAsync(database, async children =>
         {
             var (skip, need) = await ReadOnceAsync(connectionId, state, database, render, definitions, perDatabase, children, token, readAlone, carryNeed: children ? 0 : failedNeed,
-                forceSave: forceSave, saveWhenHeld: saveWhenHeld, memoryOnlyCause: memoryOnlyCause, skipReload: skipReload);
+                forceSave: forceSave, saveWhenHeld: saveWhenHeld, memoryOnlyCause: memoryOnlyCause, skipReload: skipReload, startupPlan: startupPlan);
             if (children && skip is { Code: "TOO_LARGE" }) failedNeed = need;
             return skip;
         });
@@ -1308,7 +1354,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     }
 
     private async Task<(ObjectIndexSkip? Skip, long Need)> ReadOnceAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, bool children,
-        CancellationToken token, bool readAlone = false, long carryNeed = 0, bool forceSave = false, bool saveWhenHeld = true, IndexLeftOutCause memoryOnlyCause = IndexLeftOutCause.None, bool skipReload = false)
+        CancellationToken token, bool readAlone = false, long carryNeed = 0, bool forceSave = false, bool saveWhenHeld = true, IndexLeftOutCause memoryOnlyCause = IndexLeftOutCause.None, bool skipReload = false, SqlStartupPlan? startupPlan = null)
     {
         ReloadPreload? preload = null;
         var effectiveSkipReload = skipReload;
@@ -1317,7 +1363,7 @@ internal sealed partial class ObjectSearchService : IDisposable
             for (var reloadPass = 0; reloadPass < 3; reloadPass++)
             {
                 var (skip, need, needLoad) = await ReadOnceInnerAsync(connectionId, state, database, render, definitions, perDatabase, children,
-                    token, readAlone, carryNeed, forceSave, saveWhenHeld, memoryOnlyCause, effectiveSkipReload, preload).ConfigureAwait(false);
+                    token, readAlone, carryNeed, forceSave, saveWhenHeld, memoryOnlyCause, effectiveSkipReload, preload, startupPlan).ConfigureAwait(false);
                 if (needLoad is null) return (skip, need);
 
                 // Phase 2 outside coordinator/total/SqlConnection/listing charges: reserve via admission and load from store (no hold-and-wait).
@@ -1374,6 +1420,48 @@ internal sealed partial class ObjectSearchService : IDisposable
                     preload.LoadedUnit = null;
                     preload.ConsumedUnit = false;
                 }
+                if (needLoad.NamesOnly)
+                {
+                    var namesEstimate = Math.Max(IndexUnitCodec.PureNamesBytes(needLoad.Unit.Summary), IndexStub.Bytes);
+                    IndexLoad<DatabaseIndex> loadedNames;
+                    if (namesEstimate <= namesCap.RemainingRoom)
+                    {
+                        var namesRes = await admission.ReserveAsync(namesEstimate, Limits.Shares.HeldBack, IndexAdmissionPriority.Background,
+                            TimeSpan.FromSeconds(5), token).ConfigureAwait(false);
+                        if (namesRes is not null)
+                        {
+                            try
+                            {
+                                loadedNames = Store.LoadNames(needLoad.Unit, state.Index, Limits, pool, token: token, reservation: namesRes);
+                            }
+                            finally
+                            {
+                                namesRes.Dispose();
+                            }
+                            if (loadedNames.Value is null && loadedNames.Problem == IndexFileProblem.Budget)
+                                loadedNames = Store.LoadStub(needLoad.Unit, state.Index);
+                        }
+                        else
+                        {
+                            loadedNames = Store.LoadStub(needLoad.Unit, state.Index);
+                        }
+                    }
+                    else
+                    {
+                        loadedNames = Store.LoadStub(needLoad.Unit, state.Index);
+                    }
+                    if (loadedNames.Value is null)
+                    {
+                        ReleasePreload(state, preload);
+                        if (loadedNames.Problem == IndexFileProblem.Cancelled) token.ThrowIfCancellationRequested();
+                        Count(ref reloadRefused, database, "refused:" + loadedNames.Problem);
+                        effectiveSkipReload = true;
+                        continue;
+                    }
+                    preload.LoadedUnit = loadedNames;
+                    preload.ConsumedUnit = false;
+                    continue;
+                }
                 var unitEstimate = Math.Max(needLoad.Unit.Summary.MemoryBytes, needLoad.Unit.Summary.NamesBytes)
                     + (needLoad.Unit.Summary.Definitions ? Math.Max(needLoad.Unit.FileBytes / 2, 4096) : 0)
                     + (needLoad.Unchanged ? Math.Max(0, needLoad.Unit.Summary.RawBytes[(int)IndexSection.Listing]) : 0);
@@ -1426,7 +1514,7 @@ internal sealed partial class ObjectSearchService : IDisposable
             }
             ReleasePreload(state, preload);
             var (finalSkip, finalNeed, _) = await ReadOnceInnerAsync(connectionId, state, database, render, definitions, perDatabase, children,
-                token, readAlone, carryNeed, forceSave, saveWhenHeld, memoryOnlyCause, skipReload: true, preload: null).ConfigureAwait(false);
+                token, readAlone, carryNeed, forceSave, saveWhenHeld, memoryOnlyCause, skipReload: true, preload: null, startupPlan: null).ConfigureAwait(false);
             return (finalSkip, finalNeed);
         }
         finally
@@ -1436,7 +1524,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     }
 
     private async Task<(ObjectIndexSkip? Skip, long Need, ReloadLoadRequest? NeedLoad)> ReadOnceInnerAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, bool children,
-        CancellationToken token, bool readAlone, long carryNeed, bool forceSave, bool saveWhenHeld, IndexLeftOutCause memoryOnlyCause, bool skipReload, ReloadPreload? preload)
+        CancellationToken token, bool readAlone, long carryNeed, bool forceSave, bool saveWhenHeld, IndexLeftOutCause memoryOnlyCause, bool skipReload, ReloadPreload? preload, SqlStartupPlan? startupPlan)
     {
         using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
         // Pinned with the lookup: a listing that drops it meanwhile leaves its share as this read's credit until the read ends.
@@ -1476,6 +1564,19 @@ internal sealed partial class ObjectSearchService : IDisposable
             }
             if (SqlDatabaseReaderForChecks is { } fakeSql)
             {
+                if (!skipReload && held is null && children && SqlFingerprintForChecks is not null)
+                {
+                    if (await ReloadAsync(null, state, database, render, definitions, perDatabase, children, readToken, token, lease, preload, startupPlan) is { } offlineReloaded)
+                    {
+                        if (offlineReloaded.NeedLoad is { } needLoad) return (null, 0, needLoad);
+                        if (!offlineReloaded.Reopen) return (offlineReloaded.Skip, offlineReloaded.NeededBytes, null);
+                        ReleasePreload(state, preload);
+                    }
+                    else
+                    {
+                        ReleasePreload(state, preload);
+                    }
+                }
                 var fakeIndex = await fakeSql(connectionId, database, definitions, children, reader, readToken);
                 if (fakeIndex is null)
                 {
@@ -1493,7 +1594,7 @@ internal sealed partial class ObjectSearchService : IDisposable
             // A read again without children (WithFallbackAsync) follows a reload that already answered for the database.
             if (!skipReload && held is null && children)
             {
-                if (await ReloadAsync(connection, state, database, render, definitions, perDatabase, children, readToken, token, lease, preload) is { } reloaded)
+                if (await ReloadAsync(connection, state, database, render, definitions, perDatabase, children, readToken, token, lease, preload, startupPlan) is { } reloaded)
                 {
                     if (reloaded.NeedLoad is { } needLoad) return (null, 0, needLoad);
                     if (!reloaded.Reopen) return (reloaded.Skip, reloaded.NeededBytes, null);
@@ -1735,6 +1836,14 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// <summary>Shared resource sets loaded from <see cref="Store"/> instead of reading from the server (the checks read it).</summary>
     internal long ResourceLoadedFromStore => Interlocked.Read(ref resourceLoadedFromStore);
 
+    /// <summary>Whether room above <see cref="ObjectIndexLimits.NamesReserveBytes"/> (counting evictable tiers under the admission
+    /// rule when eviction is on) is enough to re-read a shared resource set whose definitions were left out for memory.</summary>
+    internal bool HasRoomForLeftOutResource(long resourceBytes)
+    {
+        if (!EvictionEnabled) return budget.Free >= Limits.NamesReserveBytes + resourceBytes;
+        return FreeRetryRoomBytes(Limits.NamesReserveBytes) >= Math.Max(resourceBytes, 4096L);
+    }
+
     /// <summary>Acquires the shared resource set for <paramref name="key"/>: reuses an active or retained set in memory, else
     /// loads the saved copy from <see cref="Store"/> when the store saves (unless <paramref name="skipSaved"/> is set or the saved
     /// copy left definitions out while there is now room for them), else invokes <paramref name="readFromServer"/> (K19).</summary>
@@ -1752,11 +1861,13 @@ internal sealed partial class ObjectSearchService : IDisposable
                     {
                         var table = saved.Read.Table;
                         var recordBytes = table.Count * IndexMemory.RecordBytes + (table.Details?.Bytes ?? 0);
-                        if (saved.Read.LeftOut == 0 || budget.Free < Limits.NamesReserveBytes + recordBytes)
+                        if (saved.Read.LeftOut == 0 || !HasRoomForLeftOutResource(recordBytes))
                         {
                             Interlocked.Increment(ref resourceLoadedFromStore);
                             return saved.Read;
                         }
+                        if (EvictionEnabled && budget.Free < Limits.NamesReserveBytes + recordBytes)
+                            EvictBytes(Limits.NamesReserveBytes + recordBytes - budget.Free, readToken);
                     }
                 }
             }
@@ -1789,12 +1900,13 @@ internal sealed partial class ObjectSearchService : IDisposable
             if (state.Index.Resource is { } held && held.Key == key)
             {
                 // The set this connection holds is current. One whose definitions were left out for memory is read again once
-                // there is room above the names' reserve (as much again as the set's records take, so a build at the reserve's
-                // edge does not read it again for nothing), so raising the limit and rebuilding brings them back; one another
-                // connection has already retired is exchanged for the newer set whatever the room, since that costs nothing.
-                if (held.LeftOut == 0 || resources.Current(held) && budget.Free < Limits.NamesReserveBytes + held.Bytes) return null;
+                // room above the names' reserve under the admission rule covers it, so raising the limit or freeing evictable
+                // tiers brings them back; one another connection has already retired is exchanged for the newer set whatever the room.
+                if (held.LeftOut == 0 || resources.Current(held) && !HasRoomForLeftOutResource(held.Bytes)) return null;
                 resources.Retire(held);
                 retiredForRoom = true;
+                if (EvictionEnabled && budget.Free < Limits.NamesReserveBytes + held.Bytes)
+                    EvictBytes(Limits.NamesReserveBytes + held.Bytes - budget.Free, budgetSource.Token);
             }
             // The shared read has its own connection and lifetime: other connections may wait for it, so stopping this build (or
             // disconnecting) stops only this wait, and the read ends only when every waiter has gone or its budget runs out.
@@ -1809,10 +1921,12 @@ internal sealed partial class ObjectSearchService : IDisposable
                 return await DatabaseReader.ReadResourceAsync(rows, definitions, Limits, readToken);
             }
             var set = await AcquireResourceAsync(key, ReadFromServerAsync, Limits.DatabaseBudget, skipSaved: retiredForRoom, token);
-            if (!retiredForRoom && set.LeftOut > 0 && resources.Current(set) && budget.Free >= Limits.NamesReserveBytes + set.Bytes)
+            if (!retiredForRoom && set.LeftOut > 0 && resources.Current(set) && HasRoomForLeftOutResource(set.Bytes))
             {
                 resources.Retire(set);
                 resources.Release(set);
+                if (EvictionEnabled && budget.Free < Limits.NamesReserveBytes + set.Bytes)
+                    EvictBytes(Limits.NamesReserveBytes + set.Bytes - budget.Free, budgetSource.Token);
                 set = await AcquireResourceAsync(key, ReadFromServerAsync, Limits.DatabaseBudget, skipSaved: true, token);
             }
             state.Index.PutResource(set);
@@ -2259,7 +2373,8 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         if (table.StoredDefinition(from) is { } stored)
         {
             var reserve = limits.NamesReserveBytes;
-            var allowOutgrow = lease is { ReadAlone: false } && budget.Free + lease.OtherActiveBuildBytes >= reserve;
+            var reserved = lease?.ReservedRemaining ?? 0;
+            var allowOutgrow = lease is { ReadAlone: false } && budget.Free + reserved + lease.OtherActiveBuildBytes >= reserve;
             var copy = stored is PackedText packed ? (object?)Pooled(packed, reserve, allowOutgrow, recordNeed: false) : Pooled((string)stored, reserve, allowOutgrow, recordNeed: false);
             if (copy is null) { cut++; leftOut++; leftOutDefBytes += StringPool.Cost(stored) + IndexMemory.SlotBytes; }
             else
@@ -2972,15 +3087,16 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
     {
         if (reader.IsDBNull(ordinal)) return (None, false);
         var otherActive = lease is { ReadAlone: false } ? lease.OtherActiveBuildBytes : 0;
+        var reserved = lease?.ReservedRemaining ?? 0;
         // Below the names' reserve with no credit (or charge taken over) for a slot, the pool refuses every definition the read does
         // not hold yet: read no more than a short one's length, which finds a repeated default or computed column expression
         // (((0)), (getdate())) the read already holds at no cost, rather than stream a long one only to throw it away.
-        if (creditLeft + adopted < IndexMemory.SlotBytes && budget.Free + otherActive < limits.NamesReserveBytes) return Repeated(reader, ordinal);
+        if (creditLeft + adopted < IndexMemory.SlotBytes && budget.Free + reserved + otherActive < limits.NamesReserveBytes) return Repeated(reader, ordinal);
         var (text, longer) = ReadText(reader, ordinal, ref buffer, limits.DefinitionChars);
         if (text.Length == 0) return (None, false);
         var reserve = limits.NamesReserveBytes;
         // Normal readers outgrow to read-alone if the build allowance is hit while global room above NamesReserveBytes remains (D4).
-        var allowOutgrow = lease is { ReadAlone: false } && budget.Free + otherActive >= reserve;
+        var allowOutgrow = lease is { ReadAlone: false } && budget.Free + reserved + otherActive >= reserve;
         var held = PackedText.TryPack(text) is { } packed ? (object)packed : text;
         var copy = held is PackedText p ? (object?)Pooled(p, reserve, allowOutgrow, recordNeed: false) : Pooled((string)held, reserve, allowOutgrow, recordNeed: false);
         if (copy is null) { cut++; leftOut++; leftOutDefBytes += StringPool.Cost(held) + IndexMemory.SlotBytes; return (None, false); }

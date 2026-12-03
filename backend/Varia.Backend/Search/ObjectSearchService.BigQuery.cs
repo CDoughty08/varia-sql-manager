@@ -720,16 +720,13 @@ internal sealed partial class ObjectSearchService
                 BigQueryBulkDataset? rows, Func<int> tickDone, int wanted, CancellationToken loop, Action? onDetailFailure = null, bool readAlone = false)
             {
                 var (project, dataset) = target;
-                var existingForCredit = state.Index.Get(project + "\u0001" + dataset);
-                // Wait only between units BEFORE opening any BigQuery pages or detail calls (D4).
-                using var lease = readAlone
-                    ? await coordinator.EnterReadAloneAsync(existingForCredit?.Bytes ?? 0, loop)
-                    : await coordinator.EnterNormalAsync(existingForCredit?.Bytes ?? 0, loop);
-                using var readStop = CancellationTokenSource.CreateLinkedTokenSource(loop, lease.OutgrownToken);
-                var readToken = readStop.Token;
                 var key = project + "\u0001" + dataset;
                 var wholeFallback = false;
                 Dictionary<(string Kind, string Name), (long Created, long? Modified, BigQueryDetail Detail)> reused;
+                long creditBytes = 0;
+                var holdsDetails = false;
+                // Strictly BEFORE entering coordinator: load any cold parts via admission (no hold-and-wait on admission while
+                // holding a build-allowance share, docs/index-tiering-plan.md, Building inside the limit).
                 var pinnedHeld = state.Index.GetAndPin(key);
                 try
                 {
@@ -737,9 +734,7 @@ internal sealed partial class ObjectSearchService
                     {
                         state.Index.Unpin(pinnedHeld);
                         pinnedHeld = null;
-                        RebuildHotResult hot;
-                        try { hot = await EnsureAllPartsHotForRebuildAsync(args.ConnectionId, state, key, needListing: false, readToken); }
-                        catch (OperationCanceledException) when (lease.Outgrown && !loop.IsCancellationRequested) { throw new BuildOutgrownException(); }
+                        var hot = await EnsureAllPartsHotForRebuildAsync(args.ConnectionId, state, key, needListing: false, loop);
                         if (hot.Ready && hot.Unit is not null)
                             pinnedHeld = state.Index.GetAndPin(key);
                         if (pinnedHeld is null || !pinnedHeld.FullyHot)
@@ -754,6 +749,8 @@ internal sealed partial class ObjectSearchService
                     if (pinnedHeld is not null)
                     {
                         EnsureNotPartialForRebuild(pinnedHeld, "DetailAsync");
+                        creditBytes = pinnedHeld.Bytes;
+                        holdsDetails = pinnedHeld.Detailed;
                         reused = BigQueryEntries.Known(pinnedHeld, definitions, carry: true);
                     }
                     else
@@ -765,6 +762,19 @@ internal sealed partial class ObjectSearchService
                 {
                     state.Index.Unpin(pinnedHeld);
                 }
+                // Wait only between units BEFORE opening any BigQuery pages or detail calls (D4). Pass 2 shares the build allowance,
+                // reserving a fair share up front above the dataset's details floor (evicting lower tiers via admission if needed)
+                // and lending/borrowing during gets.
+                var detailKeepFree = BigQueryDetailsFloor(Discovered(project), holds: holdsDetails);
+                var shares = Limits.Shares;
+                var fairShare = EvictionEnabled ? Math.Max(0, shares.NetBuildAllowance / Math.Max(1, BigQueryIndexLimits.Datasets + 1)) : 0;
+                var readAloneReserve = EvictionEnabled ? Math.Max(0, shares.NetBuildAllowance) : 0;
+                var reserveWait = EvictionEnabled && EvictableLedgerBytes() > 0 ? TimeSpan.FromMilliseconds(300) : TimeSpan.Zero;
+                using var lease = readAlone
+                    ? await coordinator.EnterReadAloneAsync(creditBytes, loop, reserveBytes: readAloneReserve, reserveTimeout: reserveWait, extraKeepFree: detailKeepFree)
+                    : await coordinator.EnterNormalAsync(creditBytes, loop, reserveBytes: fairShare, reserveTimeout: reserveWait, extraKeepFree: detailKeepFree);
+                using var readStop = CancellationTokenSource.CreateLinkedTokenSource(loop, lease.OutgrownToken);
+                var readToken = readStop.Token;
                 var entries = value.Listed.Select(item => reused.TryGetValue(BigQueryEntries.Key(item), out var had) ? item with { Detail = had.Detail } : item).ToArray();
                 reused.Clear();
                 ObjectIndexSkip? failed = null;
@@ -775,22 +785,58 @@ internal sealed partial class ObjectSearchService
                     : value.Read;
                 long passBuiltBy = 0;
                 long bulkFetch = 0;
-                // Only what pass 1 counted (or every detailed object on whole-read fallback).
-                foreach (var at in readList)
+                var transientGate = new object();
+                long creditLeft = creditBytes;
+                long transientCharged = 0;
+                var transientCapped = false;
+                void ChargeTransient(BigQueryDetail detail)
                 {
-                    if (rows is not null && BigQueryBulk.Detail(rows, entries[at], definitions) is { } read)
+                    var delta = BigQueryReader.DetailTransientBytes(detail, definitions, Limits.DefinitionChars);
+                    if (delta <= 0) return;
+                    lock (transientGate)
                     {
-                        if (bulkFetch == 0) bulkFetch = Store.NextFetchNumber();
-                        if (passBuiltBy == 0) passBuiltBy = bulkFetch;
-                        entries[at] = entries[at] with { Detail = read with { DetailFetch = bulkFetch, Unconfirmed = false, PutBack = false }, Unconfirmed = false, PutBack = false };
-                        Report(tickDone(), wanted, "details", false);
+                        var fromCredit = Math.Min(creditLeft, delta);
+                        creditLeft -= fromCredit;
+                        var overflow = delta - fromCredit;
+                        if (overflow <= 0 || transientCapped) return;
+                        if (lease.TryChargeBudget(overflow, extraKeepFree: detailKeepFree, allowOutgrow: !readAlone))
+                            transientCharged += overflow;
+                        else
+                            transientCapped = true;
                     }
-                    else calls.Add(at);
                 }
-                // A fixed set of workers per dataset takes the objects in batches of up to 64 (taking one detailFetch number before
-                // each batch), so a dataset of 100,000 tables parks at most Details tasks and fetch numbers advance cheaply.
+                void ReleaseTransient()
+                {
+                    long toRelease;
+                    lock (transientGate)
+                    {
+                        toRelease = transientCharged;
+                        transientCharged = 0;
+                    }
+                    if (toRelease > 0)
+                    {
+                        budget.Release(toRelease);
+                        lease.ReleaseBytes(toRelease);
+                    }
+                }
                 try
                 {
+                    // Only what pass 1 counted (or every detailed object on whole-read fallback).
+                    foreach (var at in readList)
+                    {
+                        if (rows is not null && BigQueryBulk.Detail(rows, entries[at], definitions) is { } read)
+                        {
+                            if (bulkFetch == 0) bulkFetch = Store.NextFetchNumber();
+                            if (passBuiltBy == 0) passBuiltBy = bulkFetch;
+                            var fetched = read with { DetailFetch = bulkFetch, Unconfirmed = false, PutBack = false };
+                            ChargeTransient(fetched);
+                            entries[at] = entries[at] with { Detail = fetched, Unconfirmed = false, PutBack = false };
+                            Report(tickDone(), wanted, "details", false);
+                        }
+                        else calls.Add(at);
+                    }
+                    // A fixed set of workers per dataset takes the objects in batches of up to 64 (taking one detailFetch number before
+                    // each batch), so a dataset of 100,000 tables parks at most Details tasks and fetch numbers advance cheaply.
                     const int FetchBatchSize = 64;
                     using var admitted = calls.Count > 0 ? await admission.EnterAsync(calls.Count, readToken) : null;
                     for (var batchStart = 0; batchStart < calls.Count; batchStart += FetchBatchSize)
@@ -811,7 +857,13 @@ internal sealed partial class ObjectSearchService
                                     var detail = item.Kind == "bqRoutine"
                                         ? BigQueryEntries.FromRoutine(await source.RoutineAsync(args.ConnectionId, project, dataset, item.Name, readToken))
                                         : BigQueryEntries.FromTable(await source.TableAsync(args.ConnectionId, project, dataset, item.Name, readToken));
-                                    entries[index] = item with { Detail = detail with { DetailFetch = batchFetch, Unconfirmed = false, PutBack = false }, Unconfirmed = false, PutBack = false };
+                                    var fetched = detail with { DetailFetch = batchFetch, Unconfirmed = false, PutBack = false };
+                                    ChargeTransient(fetched);
+                                    entries[index] = item with { Detail = fetched, Unconfirmed = false, PutBack = false };
+                                }
+                                catch (BuildOutgrownException)
+                                {
+                                    throw;
                                 }
                                 catch (Exception error) when (!readToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
                                 {
@@ -842,7 +894,9 @@ internal sealed partial class ObjectSearchService
                         await Task.WhenAll(workers);
                     }
                 }
-                catch (OperationCanceledException) when (lease.Outgrown && !loop.IsCancellationRequested) { throw new BuildOutgrownException(); }
+                catch (OperationCanceledException) when (lease.Outgrown && !loop.IsCancellationRequested) { ReleaseTransient(); throw new BuildOutgrownException(); }
+                catch (BuildOutgrownException) { ReleaseTransient(); throw; }
+                finally { ReleaseTransient(); }
                 if (passBuiltBy == 0) passBuiltBy = Store.NextFetchNumber();
                 loop.ThrowIfCancellationRequested();
                 var forceSave = userRefresh || value.ForceSave || stale.Contains(target) || seen.GetValueOrDefault(target) != 0;
@@ -900,10 +954,12 @@ internal sealed partial class ObjectSearchService
                 var key = project + "\u0001" + dataset;
                 var existingForCredit = state.Index.Get(key);
                 // Wait only between units BEFORE opening any BigQuery listing page (D4).
-                using var lease = readAlone
+                var lease = readAlone
                     ? await coordinator.EnterReadAloneAsync(existingForCredit?.Bytes ?? 0, loop)
                     : await coordinator.EnterNormalAsync(existingForCredit?.Bytes ?? 0, loop);
-                using var readStop = CancellationTokenSource.CreateLinkedTokenSource(loop, lease.OutgrownToken);
+                var readStop = CancellationTokenSource.CreateLinkedTokenSource(loop, lease.OutgrownToken);
+                try
+                {
                 var readToken = readStop.Token;
                 var beforeObjects = CurrentStaleMark();
                 var marked = Seen(target);
@@ -1012,7 +1068,7 @@ internal sealed partial class ObjectSearchService
                     return;
                 }
                 // Changed (or forced): pin and load cold parts before calling Known so no rebuild ever runs on a partial unit;
-                // if parts cannot all be made hot (room/gone), fall back to a whole read without calling Known.
+                // release the build-allowance lease before awaiting admission (no hold-and-wait), then re-acquire before Hold.
                 var effectiveDroppedAt = earlier is not null ? Store.GetEffectiveDroppedAt(sinkScope, IndexUnitKind.Dataset, earlier) : 0;
                 Dictionary<(string Kind, string Name), (long Created, long? Modified, BigQueryDetail Detail)> carried;
                 var pinnedEarlier = state.Index.GetAndPin(key);
@@ -1023,13 +1079,19 @@ internal sealed partial class ObjectSearchService
                     {
                         state.Index.Unpin(pinnedEarlier);
                         pinnedEarlier = null;
-                        RebuildHotResult hot;
-                        try { hot = await EnsureAllPartsHotForRebuildAsync(args.ConnectionId, state, key, needListing: false, readToken); }
-                        catch (OperationCanceledException) when (lease.Outgrown && !loop.IsCancellationRequested) { throw new BuildOutgrownException(); }
+                        // Release coordinator lease strictly before waiting in admission (no hold-and-wait).
+                        readStop.Dispose();
+                        lease.Dispose();
+                        lease = null;
+                        var hot = await EnsureAllPartsHotForRebuildAsync(args.ConnectionId, state, key, needListing: false, loop);
                         if (hot.Ready && hot.Unit is not null)
                             pinnedEarlier = state.Index.GetAndPin(key);
                         if (pinnedEarlier is null || !pinnedEarlier.FullyHot || pinnedEarlier.ChildrenLeftOut || pinnedEarlier.HydratedOnly)
                             canCarry = false;
+                        lease = readAlone
+                            ? await coordinator.EnterReadAloneAsync(pinnedEarlier?.Bytes ?? 0, loop)
+                            : await coordinator.EnterNormalAsync(pinnedEarlier?.Bytes ?? 0, loop);
+                        readStop = CancellationTokenSource.CreateLinkedTokenSource(loop, lease.OutgrownToken);
                     }
                     if (canCarry && pinnedEarlier is not null)
                     {
@@ -1113,6 +1175,12 @@ internal sealed partial class ObjectSearchService
                 }
                 var doneNow = tickDone();
                 Report(doneNow, Math.Max(doneNow, total()), "names", false);
+                }
+                finally
+                {
+                    readStop.Dispose();
+                    lease?.Dispose();
+                }
             }
 
             void KeepProjectDatasets(string project, HashSet<string> names, bool cut, long beforeListing, string? onlyDataset = null)

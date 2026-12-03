@@ -661,13 +661,44 @@ internal sealed partial class ObjectSearchService
                 if (needed > Limits.MemoryBytes / 2) return false;
                 return FreeRetryRoomBytes(Limits.NamesReserveBytes, unit) > needed;
             }
-            return budget.Free >= Limits.NamesReserveBytes + unit.Bytes;
+            if (!EvictionEnabled) return budget.Free >= Limits.NamesReserveBytes + unit.Bytes;
+            var size = Math.Max(unit.Bytes, Math.Max(unit.Stub.LastBytes, unit.SavedSummary?.MemoryBytes ?? 0));
+            if (size >= Limits.MemoryBytes / 2) return false;
+            var required = Math.Min(Limits.MemoryBytes / 2, size + Math.Max(size, 4096L));
+            return FreeRetryRoomBytes(Limits.NamesReserveBytes, unit) >= required;
         }
         if (unit.ChildrenLeftOut || unit.Stub.ChildrenLeftOut)
         {
             if (needed == 0) return true;
             if (needed > Limits.MemoryBytes / 2) return false;
             return FreeRetryRoomBytes(0, unit) > needed;
+        }
+        return false;
+    }
+
+    /// <summary>Whether an unchanged saved SQL Server unit (evaluated from its sealed header before unpacking Names) that left
+    /// definitions or children out for memory now has enough room under the admission rule to read whole again.</summary>
+    internal bool ShouldRecoverUnchanged(IndexUnitSummary summary, long recordedNeed)
+    {
+        var needed = Math.Max(recordedNeed, summary.NeededBytes);
+        if ((summary.Flags & IndexUnitSummary.Flag.LeftOut) != 0)
+        {
+            if (needed > 0)
+            {
+                if (needed > Limits.MemoryBytes / 2) return false;
+                return FreeRetryRoomBytes(Limits.NamesReserveBytes) > needed;
+            }
+            if (!EvictionEnabled) return budget.Free >= Limits.NamesReserveBytes + summary.MemoryBytes;
+            var size = Math.Max(summary.MemoryBytes, IndexStub.Bytes);
+            if (size >= Limits.MemoryBytes / 2) return false;
+            var required = Math.Min(Limits.MemoryBytes / 2, size + Math.Max(size, 4096L));
+            return FreeRetryRoomBytes(Limits.NamesReserveBytes) >= required;
+        }
+        if (!summary.Children)
+        {
+            if (needed == 0) return true;
+            if (needed > Limits.MemoryBytes / 2) return false;
+            return FreeRetryRoomBytes(0) > needed;
         }
         return false;
     }
