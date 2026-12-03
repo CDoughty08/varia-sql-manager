@@ -232,6 +232,7 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ job, tabId, connectionId
         </div>
       })}
       {!destination && remainingChildren > 0 && <div className="message-entry message-job-line">
+        {targetLabel && <span className="message-target-tag">[{targetLabel}]</span>}
         <pre className="msg">+{formatCount(remainingChildren)} more script {plural(remainingChildren, 'table')} in Messages.</pre>
       </div>}
       <div role="status" aria-live="polite" className="visually-hidden">{announcement}</div>

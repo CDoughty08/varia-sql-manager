@@ -910,10 +910,10 @@ internal sealed partial class SqlService
 
     static bool HasControlOrFormat(string value)
     {
-        foreach (var c in value)
+        foreach (var rune in value.EnumerateRunes())
         {
-            if (char.IsControl(c)) return true;
-            var cat = char.GetUnicodeCategory(c);
+            if (System.Text.Rune.IsControl(rune)) return true;
+            var cat = System.Text.Rune.GetUnicodeCategory(rune);
             if (cat is UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator) return true;
         }
         return false;
@@ -921,7 +921,19 @@ internal sealed partial class SqlService
 
     internal static void TryAddChildTable(List<BigQueryChildTable> list, ref int bytes, int resultIndex, string? name, BigQueryChild child, string? fallbackLocation, long? rows)
     {
-        if (child.Destination is not { } dest || list.Count >= 1000 || resultIndex is < 1 or > 1000 || !BigQueryJobLimits.IsJobId(child.Id)) return;
+        var current = bytes;
+        if (TryAddChildTable(list, est =>
+        {
+            if (est > MaxChildTableBytes - current) return false;
+            current += est;
+            return true;
+        }, resultIndex, name, child, fallbackLocation, rows))
+            bytes = current;
+    }
+
+    internal static bool TryAddChildTable(List<BigQueryChildTable> list, Func<int, bool> reserveBytes, int resultIndex, string? name, BigQueryChild child, string? fallbackLocation, long? rows)
+    {
+        if (child.Destination is not { } dest || list.Count >= 1000 || resultIndex is < 1 or > 1000 || !BigQueryJobLimits.IsJobId(child.Id)) return false;
         string? safeName = null;
         if (name is { Length: > 0 } && !HasControlOrFormat(name))
             safeName = BigQueryJobHistory.Clip(name, ResultNames.MaxChars);
@@ -932,9 +944,9 @@ internal sealed partial class SqlService
             + System.Text.Encoding.UTF8.GetByteCount(dest.Dataset) + System.Text.Encoding.UTF8.GetByteCount(dest.Table)
             + (safeName is null ? 0 : System.Text.Encoding.UTF8.GetByteCount(safeName))
             + (loc is null ? 0 : loc.Length);
-        if (bytes + estBytes > MaxChildTableBytes) return;
-        bytes += estBytes;
+        if (!reserveBytes(estBytes)) return false;
         list.Add(new(resultIndex, safeName, child.Id, loc, safeRows, safeBytes, dest));
+        return true;
     }
 
     internal static BigQueryJobSummary? WithChildTables(BigQueryJobSummary? summary, List<BigQueryChildTable> childTables) =>

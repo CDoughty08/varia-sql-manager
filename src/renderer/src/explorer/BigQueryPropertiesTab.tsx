@@ -613,7 +613,7 @@ export function BigQueryInspectorBody({
     {pills.map(pill => <StatusPill key={pill.id} tone={pill.tone} size="small" icon={null} label={pill.label} title={pill.title} />)}
   </span>
 
-  const anonymousTemp = view.dataset.startsWith('_')
+  const anonymousTemp = view.kind === 'bqTable' && view.dataset.startsWith('_')
   const node = explorerNodeFor(view, live)
   const scriptArgs: CommandArgs = {
     target: { kind: 'explorer', node },

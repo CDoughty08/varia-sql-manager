@@ -313,7 +313,6 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
         var discarded = 0;
         var succeededChildren = 0;
         var childTables = new List<BigQueryChildTable>();
-        var childTableBytes = 0;
         var statementSlot = 0;
         var crossEngineSelectCount = 0;
         var stopAsked = 0;
@@ -355,7 +354,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                     var discardedName = nameBinder?.TakeChild(child, incompleteListing);
                     discarded++;
                     target.Quota.RecordDiscarded();
-                    SqlService.TryAddChildTable(childTables, ref childTableBytes, sets.Count + discarded, discardedName, child, location, rows: null);
+                    SqlService.TryAddChildTable(childTables, est => target.Quota.TryReserveChildTableBytes(est, SqlService.MaxChildTableBytes), sets.Count + discarded, discardedName, child, location, rows: null);
                     return;
                 }
                 var first = await service.ReadBigQueryChildFirstPageAsync(connection, project, child.Id, child.Location ?? location, token);
@@ -400,7 +399,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 var childArgs = target.MaxRows <= 0 ? targetArgs : left > 0 ? targetArgs with { MaxRows = (int)left } : targetArgs with { Residence = "memory" };
                 var keptBefore = left > 0 ? 0 : keptRows;
                 sets.Add(set);
-                SqlService.TryAddChildTable(childTables, ref childTableBytes, index + 1, childName, child, location, rows);
+                SqlService.TryAddChildTable(childTables, est => target.Quota.TryReserveChildTableBytes(est, SqlService.MaxChildTableBytes), index + 1, childName, child, location, rows);
                 currentSet = set;
                 await service.IngestBigQueryChildResultAsync(childArgs, connection, project, child.Id, child.Location ?? location,
                     childPlan, first, set, target.Budget, rows, roomWaited, target.Events, warn, target.Messages, target.MaxRows, keptBefore, token, state.Residence);

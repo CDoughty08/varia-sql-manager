@@ -398,6 +398,83 @@ describe('BigQueryJobCard in MessagesView', () => {
     expect(copyRefTab2.textContent).not.toContain('Copied')
   })
 
+  it('reactively updates multi-server BigQuery target connectionId after reconnect in MessagesView', () => {
+    const f = workbenchFixture()
+    cleanups.add(f.dispose)
+    const bigQueryProperties = { openObject: vi.fn(() => 'props-doc-1') }
+    const bqOptions = { provider: 'bigquery' as const, project: 'example-project', authentication: 'gcloud' as const, dataset: 'analytics_prod' }
+    const bqConn1 = { id: 'bq-1', server: 'example-project', database: 'analytics_prod', serverVersion: 'BigQuery', login: 'analyst@example.com', providerId: 'bigquery' as const, generation: 1 }
+    const bqConn2 = { id: 'bq-2', server: 'example-project', database: 'analytics_prod', serverVersion: 'BigQuery', login: 'analyst@example.com', providerId: 'bigquery' as const, generation: 2 }
+    f.connections.add(bqConn1, bqOptions)
+
+    const doc = f.documents.openMultiQuery({
+      mode: 'same',
+      provider: 'bigquery',
+      sql: 'SELECT 1',
+      targets: [{ targetId: 't-bq', connectionId: bqConn1.id, database: 'analytics_prod', enabled: true, provider: 'bigquery' }]
+    })
+    const job = sampleJob({ jobId: 'job_multi_1', endedAt: Date.now() - 60_000 })
+    f.results.begin(doc.id, 'q-multi', undefined, {
+      multi: {
+        mode: 'fireAndForget',
+        targets: [{ targetKey: 't-bq', label: 'BQ Alpha', connectionId: bqConn1.id, provider: 'bigquery' }]
+      }
+    })
+    void f.results.finish(doc.id, 'q-multi', {
+      multiSummary: {
+        resultSets: [],
+        discardedResultSets: 0,
+        messages: [],
+        messagesTruncated: false,
+        elapsedMs: 120,
+        status: 'completed',
+        mode: 'fireAndForget',
+        targets: [{
+          targetKey: 't-bq',
+          label: 'BQ Alpha',
+          provider: 'bigquery',
+          status: 'succeeded',
+          batchesCompleted: 1,
+          batchesTotal: 1,
+          rowsAffected: 1,
+          resultSetIds: [],
+          elapsedMs: 120,
+          job
+        }],
+        budget: { usedBytes: 0, globalBytes: 1, queryBytes: 1, seq: 1, generation: 1 },
+        completedAt: '2026-12-02T21:10:00.0000000+00:00'
+      }
+    })
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+    const wb = { ...f, bigQueryProperties } as unknown as Workbench
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: wb,
+        children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id] })
+      }))
+    })
+    expect(host.querySelector<HTMLButtonElement>('.bq-job-table-link')?.disabled).toBe(false)
+
+    // Disconnect bq-1 and reconnect target to bq-2: MessagesView must rebind the card to bq-2 immediately.
+    act(() => {
+      f.connections.remove(bqConn1.id)
+      f.connections.add(bqConn2, bqOptions)
+      f.documents.setMultiTargets(doc.id, [{ targetId: 't-bq', connectionId: bqConn2.id, database: 'analytics_prod', enabled: true, provider: 'bigquery' }])
+    })
+    const link = host.querySelector<HTMLButtonElement>('.bq-job-table-link')!
+    expect(link.disabled).toBe(false)
+    act(() => { link.click() })
+    expect(bigQueryProperties.openObject).toHaveBeenCalledWith('bq-2', {
+      kind: 'bqTable',
+      project: job.destination!.project,
+      dataset: job.destination!.dataset,
+      name: job.destination!.table
+    })
+  })
+
   it('maps multi-statement script child temporary tables to their result index and #Name label', () => {
     const job = sampleJob({
       statementType: 'SCRIPT',
@@ -533,9 +610,25 @@ describe('BigQueryJobCard in MessagesView', () => {
     expect(scriptHost.textContent).toContain('Slice 5:')
     expect(scriptHost.textContent).not.toContain('Slice 6:')
     expect(scriptHost.textContent).toContain('+2 more')
+
+    // Multi-server compact overflow includes [targetLabel] so multiple targets stay distinguishable.
+    const f = workbenchFixture()
+    cleanups.add(f.dispose)
+    const multiCompactHost = document.body.appendChild(document.createElement('div'))
+    const multiCompactRoot: Root = createRoot(multiCompactHost)
+    cleanups.add(() => { act(() => multiCompactRoot.unmount()); multiCompactHost.remove() })
+    act(() => {
+      multiCompactRoot.render(createElement(WorkbenchProvider, {
+        workbench: f as unknown as Workbench,
+        children: createElement(BigQueryJobCard, { job: scriptJob, tabId: 'tab-multi', targetLabel: 'BQ Beta', compact: true })
+      }))
+    })
+    const overflowLine = [...multiCompactHost.querySelectorAll('.message-job-line')].at(-1)!
+    expect(overflowLine.textContent).toContain('[BQ Beta]')
+    expect(overflowLine.textContent).toContain('+2 more')
   })
 
-  it('opens and deduplicates an anonymous temporary table via BigQueryPropertiesService.openObject without leaking _-dataset or DDL', async () => {
+  it('opens and deduplicates an anonymous temporary table via BigQueryPropertiesService.openObject without leaking _-dataset or DDL, while preserving views in user _-datasets', async () => {
     const f = workbenchFixture()
     cleanups.add(f.dispose)
     const bigQueryProperties = vi.fn().mockResolvedValue({ ok: true, value: { name: 'anon_1', type: 'table', groups: [], elapsedMs: 5 } })
@@ -563,5 +656,12 @@ describe('BigQueryJobCard in MessagesView', () => {
     await service.loadDdl(id1!)
     expect(scriptObjects).not.toHaveBeenCalled()
     expect(bigQueryProperties).toHaveBeenCalledTimes(1)
+
+    // Non-table objects (e.g. a view) in a user-created `_staging` dataset keep their own title and Definition tab.
+    bigQueryProperties.mockResolvedValueOnce({ ok: true, value: { name: 'daily_v', type: 'view', definition: 'SELECT 1', groups: [], elapsedMs: 5 } })
+    const viewId = service.openObject('bq-1', { kind: 'bqView', project: 'example-project', dataset: '_staging', name: 'daily_v' }, 'definition')
+    expect(viewId).toBeTruthy()
+    expect(f.documents.get(viewId!)?.name).toBe('daily_v')
+    expect(service.getSnapshot().views[viewId!]?.activeTab).toBe('definition')
   })
 })

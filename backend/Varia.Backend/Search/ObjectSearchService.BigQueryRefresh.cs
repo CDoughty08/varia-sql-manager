@@ -27,7 +27,8 @@ internal sealed partial class ObjectSearchService
     /// <summary>A pass over a dataset gives up after this many failed gets in a row (and tries the dataset again later).</summary>
     internal const int SweepFailures = 3;
 
-    private long objectsRefreshed, sweepGets, sweepRewrites;
+    private long objectsRefreshed, sweepGets, sweepRewrites, tableReadCalls;
+    internal long TableReadCalls => Interlocked.Read(ref tableReadCalls);
     private int sweeps, sweepStarts;
     /// <summary>The background re-reads ever started (the checks read it).</summary>
     internal int SweepStarts => Volatile.Read(ref sweepStarts);
@@ -54,8 +55,11 @@ internal sealed partial class ObjectSearchService
     }
 
     /// <summary>A table-like object's details read by bigquery.properties: what the index holds of it is replaced when they differ.</summary>
-    public void TableRead(string connectionId, string project, string dataset, string name, Table table) =>
+    public void TableRead(string connectionId, string project, string dataset, string name, Table table)
+    {
+        Interlocked.Increment(ref tableReadCalls);
         ObjectRead(connectionId, project, dataset, name, BigQueryEntries.TableKind(table.Type)?.Kind, BigQueryEntries.FromTable(table));
+    }
 
     /// <summary>A routine's details read by bigquery.properties.</summary>
     public void RoutineRead(string connectionId, string project, string dataset, string name, Routine routine) =>

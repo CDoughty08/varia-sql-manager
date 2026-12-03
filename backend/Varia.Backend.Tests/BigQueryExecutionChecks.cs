@@ -1267,12 +1267,16 @@ internal static partial class BigQueryExecutionChecks
 
         var namedJob = new Google.Apis.Bigquery.v2.Data.Job
         {
-            UserEmail = "bad\u200Buser@example.com",
-            Configuration = new() { Query = new() { DestinationTable = new() { ProjectId = "varia-emulator", DatasetId = "analytics", TableId = "daily_totals" } } }
+            UserEmail = "bad\U000E0001user@example.com",
+            Configuration = new()
+            {
+                Labels = new Dictionary<string, string> { ["tag_cf"] = "val\U000E0020x" },
+                Query = new() { DestinationTable = new() { ProjectId = "varia-emulator", DatasetId = "analytics", TableId = "daily_totals" } }
+            }
         };
         var namedSummary = SqlService.JobSummary("varia-emulator", "US", "varia_meta_2", namedJob);
-        check(namedSummary is { User: null, Destination: { Project: "varia-emulator", Dataset: "analytics", Table: "daily_totals", Temporary: false } },
-            $"named destination table has Temporary=false and format-char user emails are dropped: {namedSummary}");
+        check(namedSummary is { User: null, Labels: null, Destination: { Project: "varia-emulator", Dataset: "analytics", Table: "daily_totals", Temporary: false } },
+            $"named destination table has Temporary=false and astral format-char (\\p{{Cf}}) user emails and labels are dropped: {namedSummary}");
 
         // Failed job suppresses Destination; destructive/non-table DDL suppresses Destination; DML suppresses temporary Destination.
         var failedJob = new Google.Apis.Bigquery.v2.Data.Job

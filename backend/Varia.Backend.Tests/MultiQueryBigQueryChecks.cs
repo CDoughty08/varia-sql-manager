@@ -502,6 +502,14 @@ internal static class MultiQueryBigQueryChecks
                 && children is { Count: 2 } && children[0].ResultIndex == 2 && children[1].ResultIndex == 3
                 && children[0].Destination.Temporary && children[1].Destination.Temporary,
                 $"Multi-server BigQuery script exposes ChildTables on doneOutcome with global ResultIndex (2, 3): status={phase1.Result.Outcome.Status}, count={children?.Count}, indices={string.Join(",", children?.Select(c => c.ResultIndex) ?? [])}");
+
+            // Shared MultiQueryQuota enforces MaxChildTableBytes across all targets in a multi-server run.
+            var byteCapQuota = new MultiQueryQuota(100, 8L << 20);
+            var firstFit = byteCapQuota.TryReserveChildTableBytes(SqlService.MaxChildTableBytes - 100, SqlService.MaxChildTableBytes);
+            var secondOver = byteCapQuota.TryReserveChildTableBytes(200, SqlService.MaxChildTableBytes);
+            var secondFit = byteCapQuota.TryReserveChildTableBytes(100, SqlService.MaxChildTableBytes);
+            check(firstFit && !secondOver && secondFit,
+                $"MultiQueryQuota shares MaxChildTableBytes cap across targets: first={firstFit}, over={secondOver}, exact={secondFit}");
         }
 
         // 2. DML transaction with ChildrenAsync(full: true) -> Open -> Phase 2 Commit + ephemeral session AbortAsync.

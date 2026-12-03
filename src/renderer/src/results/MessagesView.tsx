@@ -54,7 +54,12 @@ export default function MessagesView({ id, tabId, tab, firstError }: { id?: stri
   }, [documents, tabId])
   const revision = () => documents.revision(tabId)
   useSyncExternalStore(subscribe, revision, revision)
-  const tabConnectionId = useServiceSelector(documents, snapshot => snapshot.documents.find(doc => doc.id === tabId)?.connectionId)
+  const tabDoc = useServiceSelector(documents, snapshot => snapshot.documents.find(doc => doc.id === tabId))
+  const tabConnectionId = tabDoc?.connectionId
+  const liveTargetConnections = useMemo(
+    () => new Map((tabDoc?.multiTargets ?? []).map(target => [target.targetId, target.connectionId])),
+    [tabDoc?.multiTargets]
+  )
 
   const multi = hasMultiSummary(tab)
   const targets = multi ? tab.multi!.targets : []
@@ -131,10 +136,15 @@ export default function MessagesView({ id, tabId, tab, firstError }: { id?: stri
     {tab.status !== 'running' && tab.summary?.job && <BigQueryJobCard key={`${tabId}:${tab.queryId}:${tab.summary.job.jobId}`}
       job={tab.summary.job} tabId={tabId} connectionId={tabConnectionId}
       status={resolvedStatus} elapsedMs={tab.summary.elapsedMs} compact={!!firstError} />}
-    {multiJobs.map(target => <BigQueryJobCard key={`${tabId}:${tab.queryId}:${target.targetKey}:${target.job!.jobId}`}
-      job={target.job!} tabId={tabId} connectionId={target.connectionId || undefined}
-      targetLabel={validFilter === 'all' ? target.label : undefined} status={target.phase}
-      elapsedMs={target.elapsedMs} compact={!!firstError} />)}
+    {multiJobs.map(target => {
+      const liveConnectionId = liveTargetConnections.has(target.targetKey)
+        ? (liveTargetConnections.get(target.targetKey) || undefined)
+        : (target.connectionId || undefined)
+      return <BigQueryJobCard key={`${tabId}:${tab.queryId}:${target.targetKey}:${target.job!.jobId}`}
+        job={target.job!} tabId={tabId} connectionId={liveConnectionId}
+        targetLabel={validFilter === 'all' ? target.label : undefined} status={target.phase}
+        elapsedMs={target.elapsedMs} compact={!!firstError} />
+    })}
   </div>
 
   if (!multi) return log
