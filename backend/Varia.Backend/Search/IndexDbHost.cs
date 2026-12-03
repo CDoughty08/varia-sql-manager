@@ -74,6 +74,17 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
     public Action<IndexDb>? Opened { get; set; }
     /// <summary>Applied to each new lock (the checks shorten the waits).</summary>
     internal Action<IndexDbLock>? Tune { get; set; }
+    /// <summary>How long a close this host makes (a shutdown, a replacement, a cleanup) waits for the file before it gives up and
+    /// the file keeps the lock. A check of a stuck close sets the product's <see cref="IndexDb.ShutdownLimit"/> on its own host.</summary>
+    internal TimeSpan CloseLimit { get; set; } = defaultCloseLimit;
+
+    /// <summary>The <see cref="CloseLimit"/> new hosts start with: the product's one second, which the checks lengthen once,
+    /// before any suite runs, because a starved runner's close passes it and the file then keeps its lock (or the store is
+    /// given up) under whichever check happens to be running.</summary>
+    private static TimeSpan defaultCloseLimit = IndexDb.ShutdownLimit;
+
+    /// <summary>Called once by the checks' Program.cs before any suite runs; never while suites run beside each other.</summary>
+    internal static void LengthenCloseLimitForChecks(TimeSpan limit) => defaultCloseLimit = limit;
     internal Func<string, string>? WalAnswer { get; set; }
     /// <summary>Runs before a failed or discarded open lets go (for the checks).</summary>
     internal Action? BeforeCleanup { get; set; }
@@ -231,7 +242,7 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
         // store's shutdown can take up to its limit, and releases the lock last (or keeps it past the limit).
         BeforeCleanup?.Invoke();
         var released = true;
-        if (closeDb is not null) released = closeDb.Shutdown();
+        if (closeDb is not null) released = closeDb.Shutdown(CloseLimit);
         // The store is not this backend's to use: let go, so the next configure (or another process) tries again.
         else if (result.Problem != IndexDbOpenProblem.NotHolder && !keepLock) heldLock.Release();
         lock (gate)
@@ -265,7 +276,7 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
         if (want.Delete) nextOptions = nextOptions with { MinNumber = Math.Max(nextOptions.MinNumber, made.Number + 1) };
         made.DeleteOnClose = want.Delete;
         lock (gate) options = nextOptions;
-        if (made.Close()) return Opening(heldLock, storeFolder, nextOptions);
+        if (made.Shutdown(CloseLimit, keepLock: true)) return Opening(heldLock, storeFolder, nextOptions);
         // Past its limit, as a replace's close: the store is given up, and the stuck file keeps the lock till exit.
         ManualResetEventSlim done;
         lock (gate)
@@ -306,7 +317,7 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
         if (old is not null)
         {
             old.DeleteOnClose = purpose == IndexDbPurpose.DeleteAll;
-            closed = old.Close();
+            closed = old.Shutdown(CloseLimit, keepLock: true);
         }
         if (closed && heldLock.Held)
             try { IndexDb.Open(storeFolder, heldLock, counter, new IndexDbOptions { Purpose = purpose }); }
@@ -429,7 +440,7 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
         }
         old.DeleteOnClose = how != IndexDbClose.Keep;
         old.MoveAsideOnClose = how == IndexDbClose.MoveAside;
-        var closed = old.Close();
+        var closed = old.Shutdown(CloseLimit, keepLock: true);
         var secondDamage = how == IndexDbClose.MoveAside && Interlocked.Increment(ref damages) > 1;
         if (!closed || secondDamage)
         {
@@ -530,10 +541,10 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
             state = IndexDbHostState.Off;
             opened.TrySetResult(null);
         }
-        if (open is not null) return shutdownReleased = open.Shutdown();
+        if (open is not null) return shutdownReleased = open.Shutdown(CloseLimit);
         // An open in flight still uses the lock: it closes what it opened and lets go itself (OpenHeld). Wait for that at
         // most the shutdown limit; past it the lock is kept, as a slow close keeps it.
-        if (inFlight is not null) return shutdownReleased = inFlight.Wait(IndexDb.ShutdownLimit) && Volatile.Read(ref cleanupReleased);
+        if (inFlight is not null) return shutdownReleased = inFlight.Wait(CloseLimit) && Volatile.Read(ref cleanupReleased);
         heldLock?.Dispose();
         return true;
     }

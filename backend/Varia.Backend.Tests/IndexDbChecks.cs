@@ -454,7 +454,7 @@ internal static class IndexDbChecks
             other.TryAcquire();
             using var host = new IndexDbHost(new IndexCounter()) { Tune = storeLock => { storeLock.WaitLimit = TimeSpan.FromMilliseconds(200); storeLock.SlowRetry = TimeSpan.FromMinutes(10); } };
             host.Configure(folder.Path, new IndexDbOptions());
-            Until(() => host.Lock?.State == IndexDbLockState.HeldElsewhere);
+            check(Until(() => host.Lock?.State == IndexDbLockState.HeldElsewhere, 20_000), "a configure while another process holds the lock settles as held elsewhere");
             other.Release();
             check(host.Configure(folder.Path, new IndexDbOptions()) == IndexDbHostState.Open, "a configure after the lock frees opens the store without waiting for the slow retry");
             check(host.BeginShutdown() && host.State == IndexDbHostState.Off && other.TryAcquire(), "the host's shutdown lets go of the lock");
@@ -782,12 +782,9 @@ internal static class IndexDbChecks
 
         // An idle TRUNCATE a reader blocks (a tool outside Varia reading the file) waits out its backoff rather than spin, and
         // runs once the reader lets go.
-        var backoff = IndexDb.TruncateBackoff;
-        IndexDb.TruncateBackoff = TimeSpan.FromMilliseconds(300);
-        try
         {
             using var blocked = new Folder();
-            var (_, opened) = OpenIn(blocked, options: new IndexDbOptions { PageSize = 4096 });
+            var (_, opened) = OpenIn(blocked, options: new IndexDbOptions { PageSize = 4096, TruncateBackoff = TimeSpan.FromMilliseconds(300) });
             var store = Must(opened);
             try
             {
@@ -809,7 +806,7 @@ internal static class IndexDbChecks
                 var first = Until(() => store.TruncateTries >= 1);
                 var gap = Stopwatch.StartNew();
                 var tried = first && Until(() => store.TruncateTries >= 2);
-                var spaced = gap.Elapsed >= IndexDb.TruncateBackoff - TimeSpan.FromMilliseconds(50);
+                var spaced = gap.Elapsed >= store.TruncateBackoff - TimeSpan.FromMilliseconds(50);
                 var tries = store.TruncateTries;
                 // Read before the reader lets go: the try in flight could then finish.
                 var noneYet = store.Truncates == 0;
@@ -818,7 +815,6 @@ internal static class IndexDbChecks
             }
             finally { store.Shutdown(Settle); }
         }
-        finally { IndexDb.TruncateBackoff = backoff; }
 
         // A -wal an earlier session left (each close leaves it) is checkpointed and reset soon after the next open, however
         // little either session writes.
@@ -1044,7 +1040,7 @@ internal static class IndexDbChecks
                 // in either takes 64 MiB, so a bound of half that sits far from both it and the open's own few hundred KiB.
                 IndexDbOpenResult direct = null!;
                 var allocated = IndexStoreChecks.Allocated(() => direct = IndexDb.Open(folder.Path, lockForOpen, new IndexCounter(), keyed));
-                direct.Db?.Shutdown();
+                direct.Db?.Shutdown(Settle);
                 lockForOpen.Release();
                 using var reopened = await Hosted(folder, keyed);
                 check(direct.Problem == IndexDbOpenProblem.Damaged && allocated.Managed < 32L * 1024 * 1024 && allocated.Native < 32L * 1024 * 1024 && reopened.Db is { Number: 1 } db && Units(db) == 0 && File.Exists(folder.File(IndexDbFiles.Damaged)),
@@ -1135,6 +1131,8 @@ internal static class IndexDbChecks
         using (var folder = new Folder())
         {
             using var host = await Hosted(folder);
+            // The product's limit, which the held writer item outlasts (the checks lengthen every host's, Program.cs).
+            host.CloseLimit = IndexDb.ShutdownLimit;
             var heldLock = host.Lock;
             using var hold = new ManualResetEventSlim();
             using var running = new ManualResetEventSlim();
@@ -1165,7 +1163,9 @@ internal static class IndexDbChecks
     private static async Task Shutdown(Action<bool, string> check)
     {
         // Reader statements in flight are interrupted under their handle guards; queued marks commit; blocks queued after the
-        // closing flag fail; the lock is released last, within the second.
+        // closing flag fail; the lock is released last. The endless reader would hold the close to its limit if the interrupt
+        // failed, so a generous limit and a bound well under it check the interrupt without timing a starved runner against
+        // the product's second (1,016 ms under offline-stress).
         using (var folder = new Folder())
         {
             var (storeLock, result) = OpenIn(folder);
@@ -1184,13 +1184,13 @@ internal static class IndexDbChecks
             var blocks = db.WriteAsync(IndexDbWork.Blocks, writer => writer.Transaction(() => { InsertUnit(writer.Connection, 78, 1, 0); return true; }));
             // Uncheckpointed WAL content, so the close's checkpoint setting shows in the -wal file left behind.
             var watch = Stopwatch.StartNew();
-            var released = db.Shutdown();
+            var released = db.Shutdown(Settle);
             var elapsed = watch.Elapsed;
             IndexDbException? interrupted = null;
             try { await endless.WaitAsync(TimeSpan.FromSeconds(10)); } catch (IndexDbException error) { interrupted = error; }
             IndexDbException? dropped = null;
             try { await blocks.WaitAsync(TimeSpan.FromSeconds(10)); } catch (IndexDbException error) { dropped = error; }
-            check(released && elapsed < TimeSpan.FromSeconds(2) && interrupted?.Failure == IndexDbFailure.Closed && await busy && await mark && dropped?.Failure == IndexDbFailure.Closed && !storeLock.Held,
+            check(released && elapsed < TimeSpan.FromSeconds(10) && interrupted?.Failure == IndexDbFailure.Closed && await busy && await mark && dropped?.Failure == IndexDbFailure.Closed && !storeLock.Held,
                 "shutdown interrupts a reader statement in flight, lets the writer's item finish, commits queued marks, drops block writes and releases the lock (" + elapsed.TotalMilliseconds + " ms)");
             var wal = folder.File(IndexDbFiles.Database(db.Number) + "-wal");
             check(File.Exists(wal) && new FileInfo(wal).Length > 0, "every connection closes with checkpoint-on-close off, so the -wal is left for the next open to recover");
@@ -1203,6 +1203,11 @@ internal static class IndexDbChecks
             reopened.Shutdown(Settle);
             check(marked == 1 && leaked == 0, "the next open recovers the -wal: the mark shutdown committed is there, the dropped block write is not");
         }
+
+        // The closes above and below wait on Settle so a starved runner can't fail them: an interrupt that never comes still fails
+        // (the close waits out Settle), but one that is merely slow is left to this bound on the only wait before the interrupts,
+        // the writer's grace, which must leave most of the product's second over.
+        check(IndexDb.WriterGrace * 2 <= IndexDb.ShutdownLimit, "the writer's grace takes at most half the product's shutdown limit, so the interrupts and closes that follow it fit in the rest");
 
         // The writer's transaction past its 250 ms grace is interrupted and rolled back; a checkpoint or vacuum item is
         // interrupted at once.
@@ -1221,7 +1226,7 @@ internal static class IndexDbChecks
                 return command.ExecuteNonQuery();
             }));
             started.Wait(TimeSpan.FromSeconds(10));
-            var released = db.Shutdown();
+            var released = db.Shutdown(Settle);
             IndexDbException? failure = null;
             try { await running.WaitAsync(TimeSpan.FromSeconds(10)); } catch (IndexDbException error) { failure = error; }
             var ran = watch.Elapsed;
@@ -1269,7 +1274,7 @@ internal static class IndexDbChecks
             running.Wait(TimeSpan.FromSeconds(10));
             var mark = db.WriteAsync(IndexDbWork.Mark, _ => true);
             db.DeleteOnClose = true;
-            var released = db.Shutdown();
+            var released = db.Shutdown(Settle);
             IndexDbException? skipped = null;
             try { await mark.WaitAsync(TimeSpan.FromSeconds(10)); } catch (IndexDbException error) { skipped = error; }
             await busy;
@@ -1290,7 +1295,7 @@ internal static class IndexDbChecks
             using (new FileStream(folder.File(name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             {
                 db.DeleteOnClose = true;
-                released = db.Shutdown();
+                released = db.Shutdown(Settle);
             }
             var left = folder.Files.ToList();
             using var next = new IndexDbLock(folder.Path);
@@ -1316,13 +1321,13 @@ internal static class IndexDbChecks
             using (new FileStream(folder.File(name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             {
                 db.DeleteOnClose = true;
-                db.Shutdown();
+                db.Shutdown(Settle);
                 next.TryAcquire();
                 cleaned = IndexDb.Cleanup(folder.Path, next, IndexDbPurpose.DeleteAll, nativeReady: true);
             }
             var left = folder.Files.ToList();
             var reopened = IndexDb.Open(folder.Path, next, new IndexCounter(), new IndexDbOptions());
-            reopened.Db?.Shutdown();
+            reopened.Db?.Shutdown(Settle);
             check(cleaned.Problem == IndexDbOpenProblem.None && left.Contains(name) && reopened.Created && reopened.Number > db.Number,
                 "a saving-off cleanup that can't delete the store file leaves a marker above it, so the next open makes a new file: " + string.Join(",", left) + " -> " + reopened.Number);
         }
@@ -1330,32 +1335,26 @@ internal static class IndexDbChecks
         // A lower file that can't be deleted at open is tried again while the store is open, not only at the next open.
         if (OperatingSystem.IsWindows())
         {
-            var every = IndexDb.LeftoversEvery;
-            IndexDb.LeftoversEvery = TimeSpan.FromMilliseconds(20);
+            using var folder = new Folder();
+            var (_, result) = OpenIn(folder);
+            var db = Must(result);
+            await InsertUnitAsync(db, 5, generation: 1, namesBytes: 1);
+            var name = IndexDbFiles.Database(db.Number);
+            using var next = new IndexDbLock(folder.Path);
+            IndexDbOpenResult reopened;
+            var stream = new FileStream(folder.File(name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             try
             {
-                using var folder = new Folder();
-                var (_, result) = OpenIn(folder);
-                var db = Must(result);
-                await InsertUnitAsync(db, 5, generation: 1, namesBytes: 1);
-                var name = IndexDbFiles.Database(db.Number);
-                using var next = new IndexDbLock(folder.Path);
-                IndexDbOpenResult reopened;
-                var stream = new FileStream(folder.File(name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                try
-                {
-                    db.DeleteOnClose = true;
-                    db.Shutdown();
-                    next.TryAcquire();
-                    reopened = IndexDb.Open(folder.Path, next, new IndexCounter(), new IndexDbOptions());
-                }
-                finally { stream.Dispose(); }
-                var gone = Until(() => !File.Exists(folder.File(name)));
-                reopened.Db?.Shutdown();
-                check(reopened.Db is not null && reopened.Number > db.Number && gone,
-                    "a lower file another program held at open is deleted by the open store's retry once it is let go");
+                db.DeleteOnClose = true;
+                db.Shutdown(Settle);
+                next.TryAcquire();
+                reopened = IndexDb.Open(folder.Path, next, new IndexCounter(), new IndexDbOptions { LeftoversEvery = TimeSpan.FromMilliseconds(20) });
             }
-            finally { IndexDb.LeftoversEvery = every; }
+            finally { stream.Dispose(); }
+            var gone = Until(() => !File.Exists(folder.File(name)));
+            reopened.Db?.Shutdown(Settle);
+            check(reopened.Db is not null && reopened.Number > db.Number && gone,
+                "a lower file another program held at open is deleted by the open store's retry once it is let go");
         }
     }
 
