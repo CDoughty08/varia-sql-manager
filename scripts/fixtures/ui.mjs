@@ -1232,3 +1232,9 @@ export async function chooseJamMoreAction(page, frame, name) {
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
   await jamMenu(page, 'More actions').getByRole('menuitem', named(name)).click()
 }
+
+/** Where a PropertyField control's focus ring ends (its outline drawn outside it, if any) and where the field's note starts, in px from the top. */
+export const fieldRingAndNote = control => control.evaluate(element => {
+  const style = getComputedStyle(element), note = element.closest('.property-field')?.querySelector('.property-field-note')
+  return { ringBottom: element.getBoundingClientRect().bottom + Math.max(0, parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth)), noteTop: note?.getBoundingClientRect().top ?? Infinity }
+})

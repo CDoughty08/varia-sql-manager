@@ -3328,6 +3328,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .property-field-error { color: var(--varia-errorForeground); }
 /* The icon's box is one text line tall with its glyph centred, so it sits on the first line's middle, not its top. */
 .property-field-note > .codicon, .property-field-error > .codicon { display: inline-flex; flex: none; align-items: center; height: var(--varia-line-xs); font-size: var(--varia-size-sm); }
+/* Inset, as the inspector's: a field's note sits just below its control, and the global ring (2px out, 2px offset) would cover it. */
+.property-field-control > :is(input, select, textarea):focus-visible, .property-field-control > .property-input-action > .property-input:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
+@media (forced-colors: active) {
+  .property-field-control > :is(input, select, textarea):focus-visible, .property-field-control > .property-input-action > .property-input:focus-visible { outline-color: Highlight; }
+}
 .property-input { width: min(100%, 360px); min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .property-input[data-changed] { font-weight: 600; }
 /* An inset focus ring, as the inspector's and Agent's fields: drawn outside it would cover the error line beneath. */
@@ -3580,6 +3585,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .activity-tool { display: inline-flex; flex: none; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .activity-tool.icon-only { justify-content: center; width: var(--varia-control); padding: 0; }
 .activity-tool[data-filtered] { color: var(--varia-list-activeSelectionForeground); }
+.agent-category-tool[data-filtered] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); }
+.agent-category-tool-label { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-filter-box { display: inline-flex; flex: 1 1 10em; min-width: 10em; max-width: 20em; margin-left: auto; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); }
 .activity-filter-box input { flex: 1 1 0; width: 0; min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .activity-pane-grid { display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -4140,7 +4147,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Job Activity Monitor's Change owner and Attach schedule forms (AG-3b). */
 .agent-bulk-form-body { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: 0 var(--varia-space-2) var(--varia-space-2); font-size: var(--varia-size-sm); }
 .agent-bulk-form-body > .property-input { max-width: 360px; }
-.agent-bulk-form-buttons { display: flex; gap: var(--varia-space-2); margin: var(--varia-space-1) 0 0; }
 .agent-bulk-schedules { max-height: 280px; overflow: auto; }
 /* The job document's History section (AG-6d): the run durations' bars with the usual time, the runs beside the selected run's detail, and the live run view. */
 .agent-job-history { display: flex; flex-direction: column; gap: var(--varia-space-2); }
@@ -5299,11 +5305,22 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-last-run-preview-meta { flex: none; white-space: nowrap; }
 .agent-last-run-copy { padding: 0 var(--varia-space-1); border-color: var(--varia-button-border); font-size: var(--varia-size-xs); }
 .agent-last-run-message { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: var(--varia-space-2); color: var(--varia-input-foreground); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.agent-bulk-form { border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-panel-background); overflow: hidden; }
+/* The form may shrink in a short window: its head and footer stay, and only its body scrolls (the list keeps its own minimum). */
+.agent-bulk-form { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-panel-background); overflow: hidden; }
+.agent-bulk-form > .agent-bulk-head { flex: none; }
+.agent-bulk-form > .agent-bulk-form-body { flex: 0 1 auto; min-height: 0; overflow: auto; }
+.agent-bulk-form-footer { padding: var(--varia-space-2) var(--varia-space-3); border-top-color: var(--varia-panel-border); }
 .agent-bulk-form .agent-bulk-head { border-bottom: 1px solid var(--varia-panel-border); padding: var(--varia-space-2) var(--varia-space-3); }
 .agent-bulk-form .agent-bulk-form-body { padding: var(--varia-space-2) var(--varia-space-3); gap: var(--varia-space-2); }
 .agent-bulk-form .property-field { grid-template-columns: 160px minmax(0, 1fr); }
 .agent-bulk-owner-input { max-width: 360px; }
+.agent-bulk-category-select { max-width: 360px; }
+/* Change category may name every job the list holds: the preview scrolls under its sticky header. */
+.agent-bulk-category-scroll { width: fit-content; max-width: min(100%, 760px); max-height: min(40vh, 320px); overflow: auto; }
+.agent-bulk-category-preview { width: auto; min-width: min(100%, 360px); }
+.agent-bulk-category-preview td { white-space: nowrap; }
+.agent-bulk-category-preview :is(th, td):nth-child(3) { width: 1%; padding-inline: var(--varia-space-1); text-align: center; }
+.agent-bulk-category-preview tr[data-category-same] td { color: var(--varia-descriptionForeground); }
 .agent-bulk-schedules .agent-schedule-list { padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
 .agent-bulk-schedules .agent-schedule-preview { padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
 .agent-overview { max-width: 980px; gap: var(--varia-space-3); }

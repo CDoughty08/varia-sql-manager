@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (480)
+## Commands (484)
 
 ### File
 
@@ -307,6 +307,8 @@ keys it uses are listed below.
 | New Database… | `explorer.newDatabase` | — | — | — | `backendReady && (explorerSelectionFolder == 'databases' \|\| explorerSelectionKind == 'database') && explorerSelectionServerEngine == 'box'` | Object Explorer context menu › New Database… |
 | New Database… (not in the palette) | `explorer.newDatabaseOnDatabase` | — | — | — | `backendReady && (explorerSelectionFolder == 'databases' \|\| explorerSelectionKind == 'database') && explorerSelectionServerEngine == 'box'` | Object Explorer context menu › New Database… |
 | New Table… | `explorer.newTable` | — | — | — | `backendReady && explorerSelectionFolder == 'tables' && !documentBusy` | Object Explorer context menu › New › Table… |
+| Filter Jobs by Category (not in the palette) | `explorer.setJobCategoryFilter` | — | — | — | `hasConnection` | — |
+| Filter Jobs by Category… | `explorer.filterJobsByCategory` | — | — | — | `hasConnection` | Object Explorer context menu › Filter by Category… (macOS only) |
 | New Credential… | `agent.newCredential` | — | — | — | `backendReady && (explorerSelectionFolder == 'credentials' \|\| explorerSelectionKind == 'credential')` | Object Explorer context menu › New Credential… |
 | Save Credential | `credential.save` | — | — | — | `backendReady && activeDocumentIsCredential` | — |
 | Reload Credential | `credential.reload` | — | — | — | `backendReady && activeDocumentIsCredential` | — |
@@ -478,6 +480,8 @@ keys it uses are listed below.
 | Script Job as CREATE | `agent.scriptJob` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Script Job as CREATE |
 | Change Job Owner… | `agent.changeJobOwner` | — | — | — | `backendReady && activeDocumentIsJobActivity` | — |
 | Attach Schedule to Jobs… | `agent.attachJobSchedule` | — | — | — | `backendReady && activeDocumentIsJobActivity` | — |
+| Change Job Category… | `agent.changeJobCategory` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Change Category… |
+| Change Category… (not in the palette) | `explorer.changeJobCategory` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Change Category… |
 | Open Job… | `agent.openJob` | Enter (`activeDocumentIsJobActivity && liveGridFocus`) | Enter (`activeDocumentIsJobActivity && liveGridFocus`) | ↩ (`activeDocumentIsJobActivity && liveGridFocus`) | `backendReady && hasConnection` | Job Activity Monitor context menu › Open |
 | New Job… | `agent.newJob` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › New Job… |
 | Save Job | `agentJob.save` | — | — | — | `backendReady && activeDocumentIsAgentJob` | — |
@@ -876,12 +880,15 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `1_query` | **N**ew Cross-Engine SELECT… | `explorer.newCrossEngineQuery` | `explorerNode == 'server' && !explorerServerLost` |
 | `2_job` | S**t**art Job at Step… | `explorer.startJob` | `explorerActionStartJob != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_job` | Stop **J**ob | `explorer.stopJob` | `explorerActionStopJob != '' && explorerNode != 'background' && !explorerMultiSelected` |
+| `2_job` | Chan**g**e Category… | `explorer.changeJobCategory` | `explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_script` | View **D**ependencies | `explorer.viewDependencies` | `explorerNodeDependencies && !explorerServerLost` |
 | `2_service` | **S**tart | `explorer.startAgent` | `explorerActionStartAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_service` | S**t**op | `explorer.stopAgent` | `explorerActionStopAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_service` | R**e**start | `explorer.restartAgent` | `explorerActionRestartAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `3_filter` | F**i**lter Settings… | `explorer.filter` | `explorerFolderFilterable` |
+| `3_filter` | Filter by **c**ategory › | Submenu: Object Explorer context menu › Filter by category | Windows, Linux only; `explorerNode == 'folder' && explorerFolder == 'agentJobs' && !explorerServerLost && !explorerMultiSelected` |
+| `3_filter` | Filter by Category… | `explorer.filterJobsByCategory` | macOS only; `explorerNode == 'folder' && explorerFolder == 'agentJobs' && !explorerServerLost && !explorerMultiSelected` |
 | `3_filter` | Remove Fi**l**ter | `explorer.removeFilter` | `explorerFolderFiltered` |
 | `4_tasks` | **T**asks › | Submenu: Object Explorer context menu › Tasks | `explorerNode == 'database' && !explorerServerLost` |
 | `5_copy` | Copy N**a**me | `explorer.copyName` | `((explorerNode != 'background' && explorerNode != 'folder' && !explorerNodeNameless && !explorerServerLost) \|\| explorerFolderInsertable) && !explorerMultiSelected` |
@@ -933,6 +940,14 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | --- | --- | --- | --- |
 | `1_restore` | **D**atabase… | `explorer.tasks.restoreDatabase` | `explorerActionRestore != '' && explorerNode != 'folder' && explorerNode != 'background' && !explorerMultiSelected` |
 | `1_restore` | **F**iles and Filegroups… | `explorer.tasks.restoreFiles` | `explorerActionRestoreFiles != '' && explorerNode != 'folder' && explorerNode != 'background' && !explorerMultiSelected` |
+
+#### Object Explorer context menu › Filter by category
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| categories | All categories, with every job counted; checked while no category filter is on | `explorer.setJobCategoryFilter` | Always |
+| categories | One item per job category with the jobs the login may see in it; the filtered one checked | `explorer.setJobCategoryFilter` | Always |
+| categories | Reading categories… or why they could not be read (disabled), until the read answers | `explorer.setJobCategoryFilter` | Always |
 
 #### Object Explorer context menu › Script … as
 
@@ -1330,6 +1345,7 @@ Right-click a job in Job Activity Monitor's list (a right-click outside the sele
 | `2_run` | S**t**op Job | `agent.stopJobs` | Always |
 | `3_state` | **E**nable Job | `agent.enableJobs` | Always |
 | `3_state` | **D**isable Job | `agent.disableJobs` | Always |
+| `3_state` | Chan**g**e Category… | `agent.changeJobCategory` | Always |
 | `4_script` | Sc**r**ipt Job as CREATE | `agent.scriptJob` | Always |
 | `5_history` | View **H**istory | `agent.viewHistory` | Always |
 | `9_view` | Re**f**resh | `agent.refreshJobs` | Always |
