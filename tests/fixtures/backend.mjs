@@ -31,7 +31,8 @@
 //   wide-session-ids    session IDs start at 10000, exercising five-digit SQL session badges
 //   ssis/missing        ssis.describe answers NOT_FOUND, as for an object deleted elsewhere
 //   ssis/fail           ssis.describe answers a retryable TIMEOUT
-//   ssis/many           ssis.describe gives the project as many packages, parameters and references as one read returns
+//   ssis/many           ssis.describe gives the project as many packages, parameters and references as one read returns, and the
+//                       packages view its 5,000-package cap as a truncated list
 //   silent-<generation> that generation stops answering PING, as a hung backend would
 //   ignore-eof          stdin EOF does not end the process, as with a backend too wedged to read it; only a kill does
 //   ignore-eof-<generation>  the same for that generation only
@@ -525,10 +526,17 @@ const explorerRows = {
   agentOperators: () => agentOperatorRows.map(operator => explorerObject({ kind: 'agentOperator', name: operator.name }, operator.name, { ...operator.enabled ? {} : { status: 'disabled' } })),
   credentials: () => fakeCredentials.map(credential => explorerObject({ kind: 'credential', name: credential.name }, credential.name)),
   // The Jobs folder in name order, with each job's id and a disabled job's status, as CatalogSql lists them (AG-12's chips).
-  agentJobs: (_, listedEnabled = !!controlDirectory && existsSync(join(controlDirectory, 'agent-listed-enabled'))) => agentTreeJobs().sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+  agentJobs: (_, listedEnabled = !!controlDirectory && existsSync(join(controlDirectory, 'agent-listed-enabled')), filter = undefined) => agentTreeJobs().filter(job => jobCategoryKept(job, filter)).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
     // With agent-listed-enabled the folder lists every job enabled, as if listed before one was disabled elsewhere, so only the
     // live read can dim it.
-    .map(job => explorerObject({ kind: 'agentJob', name: job.name }, job.name, { jobId: job.id.toUpperCase(), ...job.enabled || listedEnabled ? {} : { status: 'disabled' } }))
+    .map(job => explorerObject({ kind: 'agentJob', name: job.name }, job.name, { jobId: job.id.toUpperCase(), ...job.category ? { jobCategory: job.category } : {}, ...job.enabled || listedEnabled ? {} : { status: 'disabled' } }))
+}
+/** The Jobs folder's Category filter (Filter by category), as CatalogSql compares syscategories.name. */
+function jobCategoryKept(job, filter) {
+  const category = filter?.category
+  if (!category) return true
+  const name = job.category ?? ''
+  return category.op === 'equals' ? name === category.value : category.op === 'contains' ? name.includes(category.value) : !name.includes(category.value)
 }
 const agentListings = new Set(['agentProxies', 'agentAlerts', 'agentOperators', 'credentials', 'agentJobs'])
 // The control file agent-extra-job: a job created elsewhere (another session's sp_add_job), which only the Jobs folder lists.
@@ -574,7 +582,7 @@ function fixtureLogin([name, principalId, type, state]) {
   return explorerObject({ kind: 'login', name }, name, { subtype: loginSubtypeOf(principalId, type, name), detail: loginDetail(type, facts), ...status ? { status } : {}, ...facts.connectDenied ? { connectDenied: true } : {} })
 }
 function explorerObject(object, label, fields = {}) { return { ref: { type: 'object', object }, label, icon: kindSpecs[object.kind].icon, hasChildren: false, ...fields } }
-async function explorerChildren({ node, subtype }) {
+async function explorerChildren({ node, subtype, filter }) {
   const owner = node.type === 'object' ? node.object : node.owner
   const statics = staticChildren(node.type === 'object' ? { kind: node.object.kind, subtype } : { folder: node.folder }, explorerProfile)
     .map(folder => ({ ref: { type: 'folder', owner, folder }, label: folderSpecs[folder].label, icon: 'folder', hasChildren: true }))
@@ -589,7 +597,7 @@ async function explorerChildren({ node, subtype }) {
   const singleton = kind => explorerObject({ kind }, kindSpecs[kind].title, { hasChildren: kind === 'agent' })
   const agent = node.type !== 'object' || !await controlled('agent-node') ? [] : node.object.kind === 'server' ? [singleton('agent')] : node.object.kind === 'agent' ? [singleton('agentJobActivity')] : []
   // Proxies and credentials (AG-8b) list only for the Agent suites too.
-  const rows = list && (!agentListings.has(list) || await controlled('agent-node')) ? explorerRows[list]?.(owner) ?? [] : []
+  const rows = list && (!agentListings.has(list) || await controlled('agent-node')) ? (list === 'agentJobs' ? explorerRows.agentJobs(owner, undefined, filter) : explorerRows[list]?.(owner)) ?? [] : []
   const nodes = [...node.type === 'object' && node.object.kind === 'agent' ? [...statics.slice(0, 1), ...agent, ...statics.slice(1)] : [...statics, ...agent], ...rows, ...extra]
   return { nodes, total: nodes.length, elapsedMs: 1 }
 }
@@ -1970,6 +1978,8 @@ function liveUpdate(id, params) {
 // follow the catalogue's columns; the views, the tiles' counts, the expanded job's last run and the watched slots are built
 // as AgentJobsReader builds them.
 const agentTextColumns = table => liveProbes['agent.jobs.list'].tables[table].columns.map(spec => ({ name: spec.name, dataType: spec.dataType, wire: 'text', nullable: true, ...spec.role ? { role: spec.role } : {} }))
+/** msdb's job categories (class 1) the fake server holds, in name order. */
+const agentJobCategoryNames = () => ['Data Collector', 'Database Maintenance', 'ETL', 'Report Server', '[Uncategorized (Local)]']
 const agentJobs = [
   { id: 'a1b2c3d4-0000-4000-8000-000000000001', name: 'Nightly', enabled: true, created: '2026-01-02T03:04:05', outcome: 0, lastRun: '2026-11-15 02:30:00', steps: 3, category: 'Database Maintenance' },
   { id: 'a1b2c3d4-0000-4000-8000-000000000002', name: 'Backup', enabled: true, created: '2026-01-03T03:04:05', outcome: 1, lastRun: '2026-11-15 01:00:00', steps: 2, category: 'Database Maintenance' },
@@ -2024,9 +2034,19 @@ function agentJobsSample(live, probe) {
   // Where the rows the grid follows (by Job ID) are in this revision, so its selection stays on the same jobs.
   const shown = agentJobs.filter(kept), track = probe.tracks.get(0)
   const tracked = track && { seq: track.seq, rows: track.keys.map(key => shown.findIndex(job => job.id.toUpperCase() === key.toUpperCase())) }
+  // The jobs table's facets (status, last outcome, category), sent when their values change, as LiveTables.cs sends them.
+  const facets = [['status', 2], ['lastOutcome', 4], ['category', 8]].map(([column, at]) => {
+    const counts = new Map()
+    for (const cells of shown.map(row)) counts.set(cells[at] ?? '', (counts.get(cells[at] ?? '') ?? 0) + 1)
+    return { column, values: [...counts].sort((a, b) => b[1] - a[1]).map(([text, count]) => ({ text, count })) }
+  })
+  const sentFacets = live.sentFacets ?? new Map()
+  live.sentFacets = sentFacets
+  const changed = facets.filter(facet => JSON.stringify(facet) !== sentFacets.get(facet.column))
+  for (const facet of changed) sentFacets.set(facet.column, JSON.stringify(facet))
   return {
     metrics: [agentJobs.filter(agentRunning).length, agentJobs.filter(job => job.outcome === 0).length, 0, agentJobs.filter(job => !job.enabled).length],
-    tables: [{ table: 0, descriptor: describe(jobs), revision: n, ...(retired.length ? { retired } : {}), ...(tracked ? { tracked } : {}) }, { table: 1, descriptor: describe(runs), revision: n }]
+    tables: [{ table: 0, descriptor: describe(jobs), revision: n, ...(retired.length ? { retired } : {}), ...(tracked ? { tracked } : {}), ...(changed.length ? { facets: changed } : {}) }, { table: 1, descriptor: describe(runs), revision: n }]
   }
 }
 // The job document (AG-6a) on the fake jobs: each job's General and Notifications, its version (the STALE guard's), three steps and
@@ -2507,7 +2527,12 @@ function agentJobVerb(params) {
     if (params.jobOwner === 'Nobody') return refused('NOT_FOUND', `The specified @owner_login_name ('${params.jobOwner}') does not exist.`)
     agentJobDoc(job).owner = params.jobOwner
   }
-  return { steps: [{ status: 'done', title: { startJob: 'Start the job', stopJob: 'Stop the job', enable: 'Enable the job', disable: 'Disable the job', changeJobOwner: "Change the job's owner" }[params.action] ?? 'Done' }], messages: [], elapsedMs: 1 }
+  // Change category: msdb's 14262 for a category it does not know.
+  if (params.action === 'changeJobCategory') {
+    if (!agentJobCategoryNames().includes(params.jobCategory)) return refused('NOT_FOUND', `The specified @category_name ('${params.jobCategory}') does not exist.`)
+    job.category = params.jobCategory
+  }
+  return { steps: [{ status: 'done', title: { startJob: 'Start the job', stopJob: 'Stop the job', enable: 'Enable the job', disable: 'Disable the job', changeJobOwner: "Change the job's owner", changeJobCategory: "Change the job's category" }[params.action] ?? 'Done' }], messages: [], elapsedMs: 1 }
 }
 
 // The SSIS Catalog's objects in the explorer fixture, as ssis.describe reads them: the folder Finance, its project Loads (the
@@ -2535,6 +2560,17 @@ const ssisModels = {
     view: 'package', id: 11, folder: target.ssisFolder, project: target.ssisProject, name: target.name, formatVersion: 8, version: '1.0.7', versionComments: 'Adds the ledger step',
     entryPoint: target.name !== 'Child.dtsx', validationStatus: 'N', parameters: [ssisParameter('Rows', { dataType: 'Int64', designDefault: '9000000000' })], truncated: false
   }),
+  // Every package across the catalog (the Agent SSIS step's picker): the explorer's Finance › Loads and a few more folders to search.
+  packages: () => ({
+    view: 'packages', truncated: false,
+    packages: [
+      ['Finance', 'ETL', 'Helpers_Lookup.dtsx', false], ['Finance', 'ETL', 'LoadStaging.dtsx'], ['Finance', 'ETL', 'LoadStagingHR.dtsx'], ['Finance', 'ETL', 'LoadStagingSales.dtsx'],
+      ['Finance', 'Loads', 'Child.dtsx', false], ['Finance', 'Loads', 'Daily.dtsx'], ['Finance', 'Reporting', 'ExportMonthEnd.dtsx'], ['Finance', 'Reporting', 'RefreshCubes.dtsx'],
+      ['HR', 'Payroll', 'ExportPayrollFile.dtsx'], ['HR', 'Payroll', 'LoadStagingPayroll.dtsx'],
+      ['Operations', 'Logistics', 'ReconcileCarrierInvoicesAgainstWarehouseShipmentManifestsEveryNight.dtsx'], ['Operations', 'Logistics', 'SalesShipments.dtsx'],
+      ['Sales', 'CRMSync', 'PullAccounts.dtsx'], ['Sales', 'CRMSync', 'PushLeads.dtsx'], ['Sales', 'Forecast', 'LoadTargets.dtsx']
+    ].map(([folder, project, name, entryPoint = true]) => ({ folder, project, name, entryPoint }))
+  }),
   environment: target => ({
     view: 'environment', id: 5, folder: target.ssisFolder, name: target.name, description: 'Test servers', createdBy: 'CONTOSO\\etl', created: ssisTime,
     variables: [{ name: 'Port', type: 'Int32', sensitive: false, value: '1433' }, { name: 'Secret', type: 'String', sensitive: true, description: 'Never read' }], truncated: false
@@ -2547,6 +2583,11 @@ const ssisMany = (model, rows = 2048) => ({
   parameters: Array.from({ length: rows }, (_, index) => ssisParameter(`Parameter ${index + 1}`, { valueSet: true, ...index % 5 === 0 ? { sensitive: true } : { value: `Value ${index + 1} `.padEnd(200, 'v') } })),
   references: Array.from({ length: rows }, (_, index) => ({ id: index + 1, type: index % 2 ? 'A' : 'R', ...index % 2 ? { folder: 'Shared' } : {}, environment: `Environment ${index + 1}`, validationStatus: 'N' }))
 })
+/** The packages view at its cap (ssisLimits.packageIndexRows): 5,000 packages over 50 folders of 10 projects, as a truncated answer. */
+const ssisManyPackages = (rows = 5000) => ({
+  view: 'packages', truncated: true,
+  packages: Array.from({ length: rows }, (_, index) => ({ folder: `Folder ${String(Math.floor(index / 100) + 1).padStart(2, '0')}`, project: `Project ${Math.floor(index / 10) % 10 + 1}`, name: `Package ${index + 1}.dtsx`, entryPoint: index % 7 !== 0 }))
+})
 async function ssisDescribe(id, { view, target }) {
   while (await controlled(join('hold', 'ssis.describe'))) {
     if (cancelled.delete(id)) {
@@ -2558,7 +2599,8 @@ async function ssisDescribe(id, { view, target }) {
   if (await controlled(join('ssis', 'fail'))) return respond(id, { elapsedMs: 1, error: { code: 'TIMEOUT', message: 'The SSIS Catalog did not answer in time.', retryable: true } })
   if (await controlled(join('ssis', 'missing'))) return respond(id, { elapsedMs: 1, error: { code: 'NOT_FOUND', message: `The ${view} ${target.name} no longer exists in the SSIS Catalog.`, retryable: false } })
   const model = ssisModels[view](target)
-  return respond(id, { model: view === 'project' && await controlled(join('ssis', 'many')) ? ssisMany(model) : model, revision: 'a'.repeat(64), elapsedMs: 1 })
+  const many = (view === 'project' || view === 'packages') && await controlled(join('ssis', 'many'))
+  return respond(id, { model: !many ? model : view === 'project' ? ssisMany(model) : ssisManyPackages(), ...view === 'packages' ? {} : { revision: 'a'.repeat(64) }, elapsedMs: 1 })
 }
 
 /** ssis.execution: one failed execution's run page (its overview, messages newest first filtered by the requested message types and
@@ -3058,6 +3100,8 @@ async function workbench(id, method, params, credit) {
         case 'agentAlert': return respond(id, agentAlertDocument(params))
         case 'agentOperator': return respond(id, agentOperatorDocument(params))
         case 'agentOperators': return respond(id, agentOperatorsGrid())
+        // Job categories with how many jobs each holds (Filter by category, Change category).
+        case 'agentJobCategories': return respond(id, { agentJobCategories: { categories: agentJobCategoryNames().map(name => ({ name, jobs: agentTreeJobs().filter(job => job.category === name).length })) }, elapsedMs: 1 })
         // The Schedules document and the job document's Schedules section (AG-6c).
         case 'agentSchedules': return respond(id, agentSchedulesDescribe(params))
         case 'agentProxy': return respond(id, agentProxyDocument(params))

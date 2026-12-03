@@ -74,7 +74,7 @@ const dateFilterSchema = z.object({ op: z.enum(dateFilterOps), value: date, valu
   if (range !== (filter.value2 !== undefined)) context.addIssue({ code: 'custom', path: ['value2'], message: range ? 'Enter the second date.' : 'Only a range has a second date.' })
   else if (filter.value2 !== undefined && filter.value2 < filter.value) context.addIssue({ code: 'custom', path: ['value2'], message: 'The second date cannot be before the first.' })
 })
-export const explorerFilterSchema = z.object({ name: textFilterSchema.optional(), schema: textFilterSchema.optional(), owner: textFilterSchema.optional(), created: dateFilterSchema.optional() })
+export const explorerFilterSchema = z.object({ name: textFilterSchema.optional(), schema: textFilterSchema.optional(), owner: textFilterSchema.optional(), created: dateFilterSchema.optional(), category: textFilterSchema.optional() })
   .strict().refine(filter => filterProperties.some(property => filter[property] !== undefined), 'A filter needs at least one property.') satisfies z.ZodType<ExplorerFilter>
 
 const cursorPattern = new RegExp(`^v1\\.(${queryIds.join('|')})\\.[A-Za-z0-9_-]{1,1600}$`)

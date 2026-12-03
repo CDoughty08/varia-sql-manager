@@ -63,6 +63,7 @@ internal static class AgentActionChecks
         Lint(check);
         Validation(check);
         ChangeOwner(check);
+        ChangeCategory(check);
         PlansAndScripts(check);
         Names(check);
         await PreflightAsync(check);
@@ -72,7 +73,7 @@ internal static class AgentActionChecks
     private static void Lint(Action<bool, string> check)
     {
         var failures = AgentSql.LintWrites().Where(item => item.Problems.Count > 0).Select(item => item.Name + ": " + string.Join(", ", item.Problems)).ToList();
-        check(failures.Count == 0 && AgentSql.Writes.Count == 7, "every Agent write passes its lint, as do the job verbs' own reads" + (failures.Count == 0 ? "" : ": " + string.Join("; ", failures)));
+        check(failures.Count == 0 && AgentSql.Writes.Count == 8, "every Agent write passes its lint, as do the job verbs' own reads" + (failures.Count == 0 ? "" : ": " + string.Join("; ", failures)));
         check(ActionSql.Lint().Count(item => item.Name.StartsWith("agent ", StringComparison.Ordinal)) == AgentSql.Writes.Count + 2 + AgentSql.LintJobSaves().Count() + AgentSql.LintServerWrites().Count() + AgentSql.LintHistoryWrites().Count() + AgentSql.LintObjectWrites().Count() + AgentSql.LintScheduleSaves().Count() + AgentSql.LintProxySaves().Count() + AgentSql.LintRecycleWrites().Count(), "the object actions' lint runs the Agent writes too, SQL Server Agent Properties', the job document's saves and Delete History's, the alert and operator batches, the Schedules document's, the proxy document's and Recycle's included");
         var start = AgentSql.StartJob.Text;
         string Call(string call) => AgentSql.Resolve + call + AgentSql.Check;
@@ -153,6 +154,34 @@ internal static class AgentActionChecks
             && AgentSql.ChangeOwner.Text.EndsWith("EXEC @rc = msdb.dbo.sp_update_job @job_id = @job_id, @owner_login_name = @owner_login_name;" + AgentSql.Check, StringComparison.Ordinal)
             && AgentSql.ChangeOwner.Text.StartsWith(AgentSql.Resolve, StringComparison.Ordinal),
             "Change owner resolves the job by its listed identity, then passes the login as sp_update_job's @owner_login_name parameter");
+    }
+
+    /// <summary>Change Category… (Job Activity Monitor and Object Explorer): one job per request through AG-2's guarded write, re-validated as
+    /// zod's changeJobCategoryRequestSchema, with no script and jobCategory refused on every other request.</summary>
+    private static void ChangeCategory(Action<bool, string> check)
+    {
+        using var service = new ActionService(new Host(Box2022));
+        string Answer(ActionArgs args, bool script = false)
+        {
+            try { service.Validate(args, script); return "accepted"; }
+            catch (RequestException error) { return error.Code; }
+        }
+        var category = JobArgs(ActionService.ChangeJobCategoryAction) with { JobCategory = "Database Maintenance" };
+        check(Answer(category) == "accepted" && Answer(category with { JobCategory = new string('c', 128) }) == "accepted", "Change category validates with the job, its identity and a category of up to 128 characters");
+        var refused = new (string Name, ActionArgs Args, bool Script)[]
+        {
+            ("without the category", category with { JobCategory = null }, false), ("an empty category", category with { JobCategory = "" }, false),
+            ("a category past 128 characters", category with { JobCategory = new string('c', 129) }, false), ("a category with U+0000", category with { JobCategory = "a b" }, false),
+            ("without the identity", category with { AgentIdentity = null }, false), ("its script", category, true),
+            ("on the Agent node", Args(ActionService.ChangeJobCategoryAction, AgentNode) with { JobCategory = "x" }, false), ("with an owner", category with { JobOwner = "sa" }, false),
+            ("a category on a job's enable", JobArgs("enable") with { JobCategory = "x" }, false), ("a category on Change owner", JobArgs(ActionService.ChangeJobOwnerAction) with { JobOwner = "sa", JobCategory = "x" }, false)
+        };
+        foreach (var (name, args, script) in refused) check(Answer(args, script) == "INVALID_PARAMS", "Change category is refused: " + name);
+        check(ActionService.AgentJobPlan(category) is { Write: var write, Values: ["Database Maintenance"] } && write == AgentSql.ChangeCategory
+            && AgentSql.ChangeCategory.Text.EndsWith("EXEC @rc = msdb.dbo.sp_update_job @job_id = @job_id, @category_name = @category_name;" + AgentSql.Check, StringComparison.Ordinal)
+            && AgentSql.ChangeCategory.Text.StartsWith(AgentSql.Resolve, StringComparison.Ordinal) && AgentSql.LintWrites().Any(item => item.Name == "write changeCategory" && item.Problems.Count == 0),
+            "Change category resolves the job by its listed identity, then passes the category as sp_update_job's @category_name parameter, and passes the write lint");
+        check(AgentSql.Known(AgentSql.JobCategoryCounts) && AgentSql.Lint(AgentSql.JobCategoryCounts, null).Count == 0, "the categories-with-counts read is one the reader runs, and passes the Agent read lint");
     }
 
     private static void PlansAndScripts(Action<bool, string> check)

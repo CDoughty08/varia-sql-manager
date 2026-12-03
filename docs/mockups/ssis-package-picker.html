@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Varia · SSIS step package picker (0.10.1 mock)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!--
+  Mock for the Agent job step's SSIS package picker (0.10.1). Interactive: type in the Package field, use the arrow keys, Enter,
+  Esc, click or double-click. Colours are Varia's built-in Dark and Light palette slots, sizes the Compact metrics. Static,
+  self-contained, fictional data; no network. Not product code.
+-->
+<style>
+:root { color-scheme: dark }
+body { margin: 0; padding: 16px; background: #0b0c0f; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; font-size: 13px; line-height: 20px; color: #d9dce3 }
+body { --canvas:#16181d; --side:#111317; --raised:#1c1f25; --overlay:#1d2026; --input:#101216; --accentSurface:#232842; --hover:#262a32; --sel:#21273b; --selStrong:#29314f; --text:#d9dce3; --strong:#f5f6f8; --text2:#bcc1cb; --text3:#a3a9b5; --muted:#9298a4; --textAccent:#bcc5ff; --border:#262a31; --borderStrong:#2e323a; --sep:#30343c; --inputBorder:#6a7184; --accent:#8f9cff; --onAccent:#0e1230; --error:#f39a9a; --success:#74d19c; --errorSurface:#3a1d22; --errorSurfaceText:#f6bcc1; --warningSurface:#33291a; --warningSurfaceText:#f0d49e; --icon:#a3a9b5; --iconMuted:#7f8694; --iconFolder:#bfa878; --mark:#3b3f63 }
+body.light { background: #e9ebef; color: #1c1f26; color-scheme: light; --canvas:#ffffff; --side:#f7f8fa; --raised:#f1f3f6; --overlay:#ffffff; --input:#ffffff; --accentSurface:#dde1f9; --hover:#dfe2e7; --sel:#e7ebfc; --selStrong:#d9e0fb; --text:#1c1f26; --strong:#0a0c10; --text2:#3a404b; --text3:#4d5461; --muted:#5c6370; --textAccent:#3240b0; --border:#e3e6eb; --borderStrong:#d4d8df; --sep:#d4d8df; --inputBorder:#8a909c; --accent:#4553d6; --onAccent:#ffffff; --error:#b42318; --success:#1f7a4a; --errorSurface:#fdecec; --errorSurfaceText:#8a1c14; --warningSurface:#fdf3dc; --warningSurfaceText:#6b4a00; --icon:#4d5461; --iconMuted:#6b7280; --iconFolder:#9a7b3c; --mark:#d3d9fb }
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+button, input { font: inherit; color: inherit }
+.mono { font-family: "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace; font-size: 12px }
+.bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 12px; font-size: 12px; color: var(--text3) }
+.bar button { background: var(--raised); border: 1px solid var(--border); border-radius: 4px; height: 24px; padding: 0 8px; cursor: pointer }
+.bar button[aria-pressed="true"] { background: var(--accentSurface); border-color: var(--accent) }
+.page { display: grid; grid-template-columns: 760px 1fr; gap: 16px; align-items: start }
+.win { background: var(--canvas); border: 1px solid var(--border); border-radius: 8px; padding: 14px 18px 18px; min-height: 640px }
+.form { display: grid; grid-template-columns: 110px 1fr; gap: 8px 12px; align-items: center; margin-bottom: 14px }
+.form label { color: var(--text3); font-size: 12px }
+.inp { height: 26px; border: 1px solid var(--inputBorder); border-radius: 4px; background: var(--input); padding: 0 8px; display: flex; align-items: center }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; font-size: 12px }
+.seg span { padding: 2px 10px; border-right: 1px solid var(--border) } .seg span:last-child { border-right: 0 } .seg .on { background: var(--accentSurface); color: var(--textAccent) }
+h4 { margin: 4px 0 8px; font-size: 13px; font-weight: 600; color: var(--strong); display: flex; gap: 8px; align-items: baseline }
+.note { color: var(--muted); font-size: 12px; font-weight: 400 }
+.sec { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 4px }
+
+/* The combobox */
+.combo { position: relative }
+.field { height: 28px; display: flex; align-items: center; gap: 6px; border: 1px solid var(--inputBorder); border-radius: 4px; background: var(--input); padding: 0 6px 0 8px }
+.field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) }
+.field input { flex: 1; border: 0; outline: 0; background: transparent; min-width: 0; height: 24px }
+.field input.path { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px }
+.field .ic { color: var(--iconMuted); display: flex }
+.field .ok { color: var(--success); display: flex; align-items: center; gap: 4px; font-size: 11px; white-space: nowrap }
+.field .browse { border: 1px solid var(--border); background: var(--raised); border-radius: 3px; height: 20px; padding: 0 6px; font-size: 11px; cursor: pointer; color: var(--text2) }
+.pop { position: absolute; left: 0; right: 0; top: 32px; background: var(--overlay); border: 1px solid var(--borderStrong); border-radius: 6px; box-shadow: 0 8px 24px #0006; z-index: 5; display: flex; flex-direction: column; max-height: 360px }
+.pop[hidden] { display: none }
+.pophead { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 10px; border-bottom: 1px solid var(--border); font-size: 11px; color: var(--text3) }
+.pophead .count { margin-right: auto }
+.pophead .seg span { cursor: pointer; padding: 0 8px; line-height: 18px }
+.list { overflow: auto; padding: 4px 0; outline: 0 }
+.grp { padding: 4px 10px 2px; font-size: 11px; color: var(--muted); text-transform: none; letter-spacing: .02em }
+.opt { height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 10px; white-space: nowrap; cursor: default }
+.opt:hover { background: var(--hover) }
+.opt.act { background: var(--selStrong); box-shadow: inset 2px 0 0 var(--accent) }
+.opt .ic { width: 16px; display: flex; justify-content: center; color: var(--icon) } .opt .ic.f { color: var(--iconFolder) }
+.opt .chev { width: 14px; display: flex; justify-content: center; color: var(--iconMuted); cursor: pointer }
+.opt .where { color: var(--muted); font-size: 12px; margin-left: 4px; overflow: hidden; text-overflow: ellipsis }
+.opt .tag { margin-left: auto; font-size: 10px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; line-height: 15px }
+.opt.cur .name::after { content: ' · current'; color: var(--muted); font-size: 11px }
+.opt .dim { color: var(--muted) }
+mark { background: var(--mark); color: var(--strong); border-radius: 2px; padding: 0 1px }
+.empty { padding: 14px 12px; color: var(--muted); font-size: 12px }
+.popfoot { border-top: 1px solid var(--border); padding: 4px 10px; font-size: 11px; color: var(--muted); display: flex; gap: 12px; flex-wrap: wrap }
+kbd { font: inherit; font-size: 10px; border: 1px solid var(--sep); border-radius: 3px; padding: 0 4px; line-height: 14px; color: var(--text3) }
+.alert { margin: 6px 10px; padding: 6px 8px; border-radius: 4px; background: var(--warningSurface); color: var(--warningSurfaceText); font-size: 12px }
+.err { background: var(--errorSurface); color: var(--errorSurfaceText) }
+.grid { display: grid; grid-template-columns: 110px 1fr; gap: 8px 12px; align-items: center; margin-top: 12px }
+.grid label { color: var(--text3); font-size: 12px }
+table { border-collapse: collapse; width: 100%; font-size: 12px; margin-top: 6px }
+th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border) } thead th { color: var(--text3); font-weight: 400 }
+.side { font-size: 12px; color: var(--text2); line-height: 18px }
+.side h3 { font-size: 13px; margin: 0 0 6px; color: var(--strong) }
+.side ul { margin: 0 0 12px; padding-left: 18px } .side li { margin-bottom: 4px }
+.side .card { background: var(--canvas); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px }
+.log { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11px; color: var(--muted); white-space: pre-wrap }
+</style>
+</head>
+<body>
+<div class="bar">
+  <span>Theme</span><button id="theme">Light</button>
+  <span style="margin-left:12px">Start from</span>
+  <button data-start="new" aria-pressed="false">New step (no package)</button>
+  <button data-start="edit" aria-pressed="true">Edit step (package set)</button>
+  <button data-start="loading" aria-pressed="false">Catalog loading</button>
+  <button data-start="error" aria-pressed="false">Catalog unreadable</button>
+  <button data-start="trunc" aria-pressed="false">Huge catalog (truncated)</button>
+</div>
+<div class="page">
+<div class="win">
+  <div class="form">
+    <label>Step name</label><div class="inp">Load staging package</div>
+    <label>Type</label><div><span class="seg"><span>Transact-SQL (T-SQL)</span><span>PowerShell</span><span>CmdExec</span><span class="on">SSIS package</span></span></div>
+    <label>Run as</label><div class="inp" style="width:320px">SQL Server Agent Service Account</div>
+  </div>
+  <div class="sec">
+    <h4>Package <span class="note">SSIS Catalog · sql-prod-01</span></h4>
+    <div class="combo">
+      <div class="field">
+        <span class="ic"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg></span>
+        <input id="q" role="combobox" aria-expanded="false" aria-controls="list" aria-autocomplete="list" aria-label="Package" spellcheck="false" autocomplete="off" placeholder="Search folders, projects and packages, or paste \SSISDB\Folder\Project\Package.dtsx">
+        <span class="ok" id="ok" hidden><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 8.5 3 3 7-7"/></svg>in SSISDB</span>
+        <button class="browse" id="browse" title="Browse every folder (Alt+Down)">Browse</button>
+      </div>
+      <div class="pop" id="pop" hidden>
+        <div class="pophead"><span class="count" id="count"></span><span class="seg" id="modes"><span data-mode="list" class="on">List</span><span data-mode="tree">Tree</span></span></div>
+        <div class="list" id="list" role="listbox" aria-label="Packages in SSISDB"></div>
+        <div class="popfoot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> use package</span><span><kbd>←</kbd><kbd>→</kbd> fold (tree)</span><span><kbd>Esc</kbd> keep current</span><span>Spaces: every word must match</span></div>
+      </div>
+    </div>
+    <div id="after"></div>
+  </div>
+</div>
+<div class="side">
+  <div class="card"><h3>What changes</h3><ul>
+    <li><b>The field is the package.</b> One combobox shows the full path. Click, double-click or <kbd>Enter</kbd> on a result writes it into the field and closes the list; the list never just highlights.</li>
+    <li><b>Search covers the whole catalog.</b> SSISDB's folder, project and package names are read once in one bounded query when the step opens, so nothing has to be expanded first.</li>
+    <li><b>Words, anywhere in the path.</b> <span class="mono">fin sales</span> finds <span class="mono">Finance\ETL\LoadStagingSales.dtsx</span>. A word that names a folder or project brings all its packages. Matches are highlighted.</li>
+    <li><b>List by default</b>, packages ranked (name matches first, then prefix, then shorter path), with folder › project beside each. <b>Tree</b> shows only the matching branches, opened.</li>
+    <li><b>Empty field:</b> this session's recent packages on the server, then the full catalog tree to browse.</li>
+    <li><b>Esc</b> or clicking away keeps the current package. Pasting a full <span class="mono">\SSISDB\…</span> path and pressing Enter uses it if it exists.</li>
+    <li>Non-entry-point packages show a tag; they can still be picked (Agent runs them as SSMS does).</li>
+  </ul></div>
+  <div class="card"><h3>Questions for you</h3><ul>
+    <li>Recent packages: this session only (proposed), or remembered across restarts in settings?</li>
+    <li>Default view when typing: List (proposed) or Tree?</li>
+  </ul></div>
+  <div class="card"><h3>Step command (what msdb gets)</h3><div class="log" id="cmd"></div></div>
+</div>
+</div>
+<script>
+const catalog = {
+  Finance: { ETL: ['LoadStaging.dtsx', 'LoadStagingSales.dtsx', 'LoadStagingHR.dtsx', 'MergeFacts.dtsx', 'Helpers_Lookup.dtsx'], Reporting: ['RefreshCubes.dtsx', 'ExportMonthEnd.dtsx'] },
+  Sales: { CRMSync: ['PullAccounts.dtsx', 'PullOpportunities.dtsx', 'PushLeads.dtsx'], Forecast: ['BuildForecast.dtsx', 'LoadTargets.dtsx'] },
+  HR: { Payroll: ['ImportTimesheets.dtsx', 'ExportPayrollFile.dtsx', 'LoadStagingPayroll.dtsx'] },
+  Operations: { Inventory: ['SnapshotStock.dtsx', 'LoadWarehouseMoves.dtsx'], Logistics: ['ImportCarrierRates.dtsx', 'SalesShipments.dtsx'] },
+  Archive: {}
+}
+const helper = new Set(['Helpers_Lookup.dtsx'])
+const all = []
+for (const [f, ps] of Object.entries(catalog)) for (const [p, ks] of Object.entries(ps)) for (const k of ks) all.push({ f, p, k, entry: !helper.has(k) })
+const path = x => `\\SSISDB\\${x.f}\\${x.p}\\${x.k}`
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+
+let current, recent = [], mode = 'list', active = 0, rows = [], open = false, state = 'ok', folded = new Set(), browseAll = false
+const q = document.getElementById('q'), pop = document.getElementById('pop'), list = document.getElementById('list')
+
+function terms(text) { return text.toLowerCase().split(/[\s\\]+/).filter(t => t && t !== 'ssisdb') }
+function hl(text, ts) {
+  const lower = text.toLowerCase(), marks = new Array(text.length).fill(false)
+  for (const t of ts) { let i = lower.indexOf(t); while (i >= 0) { for (let j = i; j < i + t.length; j++) marks[j] = true; i = lower.indexOf(t, i + 1) } }
+  let out = '', on = false
+  for (let i = 0; i < text.length; i++) { if (marks[i] !== on) { out += marks[i] ? '<mark>' : '</mark>'; on = marks[i] } out += esc(text[i]) }
+  return out + (on ? '</mark>' : '')
+}
+function search(text) {
+  const ts = terms(text)
+  if (!ts.length) return []
+  const hits = all.filter(x => ts.every(t => x.f.toLowerCase().includes(t) || x.p.toLowerCase().includes(t) || x.k.toLowerCase().includes(t)))
+  const score = x => { const k = x.k.toLowerCase(); let s = 0; for (const t of ts) { if (k.startsWith(t)) s -= 3; else if (k.includes(t)) s -= 2 } return s }
+  return hits.sort((a, b) => score(a) - score(b) || path(a).length - path(b).length || path(a).localeCompare(path(b)))
+}
+function render() {
+  q.setAttribute('aria-expanded', String(open)); pop.hidden = !open
+  document.getElementById('ok').hidden = !(current && q.value === path(current))
+  const ts = terms(q.value), typing = ts.length > 0 && !(current && q.value === path(current)) && !browseAll
+  document.querySelectorAll('#modes span').forEach(s => s.classList.toggle('on', s.dataset.mode === mode))
+  document.getElementById('modes').style.visibility = typing ? 'visible' : 'hidden'
+  rows = []; let html = ''
+  const opt = (x, inner, extra = '') => { const i = rows.length; rows.push(x); return `<div class="opt${i === active ? ' act' : ''}${extra}" role="option" id="o${i}" data-i="${i}" aria-selected="${i === active}">${inner}</div>` }
+  const pkgIcon = '<span class="ic"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2.5 4.5 8 2l5.5 2.5v7L8 14l-5.5-2.5z"/><path d="M2.5 4.5 8 7l5.5-2.5M8 7v7"/></svg></span>'
+  const folderIcon = '<span class="ic f"><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1.5 3.5h5l1.5 1.5h6.5v8h-13z" opacity=".9"/></svg></span>'
+  const projIcon = '<span class="ic"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M5 6h6M5 9h4"/></svg></span>'
+  const chev = (k, isOpen) => `<span class="chev" data-fold="${esc(k)}">${isOpen ? '▾' : '▸'}</span>`
+  const tag = x => x.entry ? '' : '<span class="tag">not an entry point</span>'
+  const cur = x => current && path(x) === path(current) ? ' cur' : ''
+  if (state === 'loading') { html = '<div class="empty">Reading SSISDB…</div>'; document.getElementById('count').textContent = '' }
+  else if (state === 'error') { html = '<div class="alert err">SSISDB could not be read: The SELECT permission was denied on the object \'folders\'. Paste the package\'s path to use it anyway.</div>'; document.getElementById('count').textContent = '' }
+  else if (typing) {
+    const hits = search(q.value), projects = new Set(hits.map(x => x.f + '\\' + x.p))
+    document.getElementById('count').textContent = hits.length ? `${hits.length} package${hits.length === 1 ? '' : 's'} in ${projects.size} project${projects.size === 1 ? '' : 's'}` : ''
+    if (!hits.length) html = `<div class="empty">No folder, project or package matches “${esc(q.value)}”. Every word must appear in the path.</div>`
+    else if (mode === 'list') html = hits.map(x => opt(x, `${pkgIcon}<span class="name">${hl(x.k, ts)}</span><span class="where">${hl(x.f, ts)} › ${hl(x.p, ts)}</span>${tag(x)}`, cur(x))).join('')
+    else {
+      let lastF, lastP
+      for (const x of hits.slice().sort((a, b) => path(a).localeCompare(path(b)))) {
+        if (x.f !== lastF) { const k = 'f:' + x.f; html += opt({ fold: k }, `${chev(k, !folded.has(k))}${folderIcon}<span>${hl(x.f, ts)}</span>`); lastF = x.f; lastP = undefined }
+        if (folded.has('f:' + x.f)) continue
+        if (x.p !== lastP) { const k = 'p:' + x.f + '\\' + x.p; html += opt({ fold: k }, `<span style="width:16px"></span>${chev(k, !folded.has(k))}${projIcon}<span>${hl(x.p, ts)}</span>`); lastP = x.p }
+        if (folded.has('p:' + x.f + '\\' + x.p)) continue
+        html += opt(x, `<span style="width:46px"></span>${pkgIcon}<span class="name">${hl(x.k, ts)}</span>${tag(x)}`, cur(x))
+      }
+    }
+  } else {
+    document.getElementById('count').textContent = `${all.length} packages in ${Object.values(catalog).reduce((n, p) => n + Object.keys(p).length, 0)} projects`
+    if (recent.length && !browseAll) { html += '<div class="grp">Recent on sql-prod-01</div>'; html += recent.map(x => opt(x, `${pkgIcon}<span class="name">${esc(x.k)}</span><span class="where">${esc(x.f)} › ${esc(x.p)}</span>${tag(x)}`, cur(x))).join(''); html += '<div class="grp">All folders</div>' }
+    for (const [f, ps] of Object.entries(catalog)) {
+      const fk = 'f:' + f, fOpen = expanded.has(fk)
+      html += opt({ fold: fk, toggle: true }, `${chev(fk, fOpen)}${folderIcon}<span>${esc(f)}</span>${Object.keys(ps).length ? '' : '<span class="where">no projects</span>'}`)
+      if (!fOpen) continue
+      for (const [p, ks] of Object.entries(ps)) {
+        const pk = 'p:' + f + '\\' + p, pOpen = expanded.has(pk)
+        html += opt({ fold: pk, toggle: true }, `<span style="width:16px"></span>${chev(pk, pOpen)}${projIcon}<span>${esc(p)}</span>`)
+        if (pOpen) for (const k of ks) { const x = all.find(y => y.f === f && y.p === p && y.k === k); html += opt(x, `<span style="width:46px"></span>${pkgIcon}<span class="name">${esc(k)}</span>${tag(x)}`, cur(x)) }
+      }
+    }
+  }
+  if (state === 'trunc') html = '<div class="alert">SSISDB has more than 5,000 packages; the first 5,000 by path are searched. Narrow by folder or paste the path.</div>' + html
+  list.innerHTML = html
+  if (active >= rows.length) active = Math.max(0, rows.length - 1)
+  const a = document.getElementById('o' + active); if (a) { a.scrollIntoView({ block: 'nearest' }); q.setAttribute('aria-activedescendant', a.id) }
+  q.classList.toggle('path', !!current && q.value === path(current) || q.value.startsWith('\\'))
+  renderAfter()
+}
+const expanded = new Set()
+function commit(x) {
+  current = x; recent = [x, ...recent.filter(r => path(r) !== path(x))].slice(0, 5)
+  q.value = path(x); open = false; browseAll = false; render(); q.select()
+}
+function toggleFold(k, browse) { const set = browse ? expanded : folded; set.has(k) ? set.delete(k) : set.add(k); render() }
+function choose(i) { const x = rows[i]; if (!x) return; if (x.fold) toggleFold(x.fold, x.toggle); else commit(x) }
+function renderAfter() {
+  const after = document.getElementById('after'), cmd = document.getElementById('cmd')
+  if (!current) { after.innerHTML = '<p class="note" style="margin-top:10px">Pick a package to see its server, environment and parameters.</p>'; cmd.textContent = '(no package yet)'; return }
+  after.innerHTML = `<div class="grid"><label>Server</label><div class="inp" style="width:320px">sql-prod-01</div><label>Environment</label><div class="inp" style="width:320px">${current.f} › Production</div><label>Runtime</label><label style="color:var(--text)"><input type="checkbox"> 32-bit</label></div>
+    <h4 style="margin-top:14px">Parameters</h4><table><thead><tr><th>Parameter</th><th>Value</th><th>Comes from</th></tr></thead><tbody><tr><td>BatchSize <span class="note">· Package</span></td><td class="note">10000</td><td>Package default</td></tr><tr><td>SourceConnection <span class="note">· Project</span></td><td class="note">(env) SourceDb</td><td>Environment</td></tr></tbody></table>`
+  cmd.textContent = `/ISSERVER "\\"${path(current)}\\"" /SERVER sql-prod-01 /ENVREFERENCE 3 /Par "\\"$ServerOption::SYNCHRONIZED(Boolean)\\"";True /CALLERINFO SQLAGENT /REPORTING E`
+}
+function openPop(all) { open = true; browseAll = !!all; active = 0; render() }
+
+q.addEventListener('focus', () => { if (current && q.value === path(current)) q.select() })
+q.addEventListener('input', () => { open = true; browseAll = false; active = 0; folded.clear(); render() })
+q.addEventListener('mousedown', () => { if (!open) setTimeout(() => openPop(), 0) })
+q.addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown' && e.altKey) { openPop(true); e.preventDefault(); return }
+  if (e.key === 'ArrowDown') { if (!open) openPop(); else { active = Math.min(rows.length - 1, active + 1); render() } e.preventDefault() }
+  else if (e.key === 'ArrowUp') { active = Math.max(0, active - 1); render(); e.preventDefault() }
+  else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && open && rows[active]?.fold) {
+    const x = rows[active], set = x.toggle ? expanded : folded, isOpen = x.toggle ? set.has(x.fold) : !set.has(x.fold)
+    if ((e.key === 'ArrowRight') !== isOpen) toggleFold(x.fold, x.toggle); e.preventDefault()
+  }
+  else if (e.key === 'Enter') {
+    const pasted = all.find(x => path(x).toLowerCase() === q.value.trim().toLowerCase())
+    if (pasted) commit(pasted); else if (open) choose(active); e.preventDefault()
+  }
+  else if (e.key === 'Escape') { open = false; browseAll = false; q.value = current ? path(current) : ''; render(); q.select(); e.preventDefault() }
+})
+list.addEventListener('mousedown', e => e.preventDefault())
+list.addEventListener('click', e => {
+  const f = e.target.closest('[data-fold]'); if (f) { const x = rows.find(r => r.fold === f.dataset.fold); toggleFold(f.dataset.fold, x?.toggle); return }
+  const o = e.target.closest('.opt'); if (o) { active = +o.dataset.i; choose(active) }
+})
+list.addEventListener('dblclick', e => { const o = e.target.closest('.opt'); if (o && rows[+o.dataset.i]?.fold) toggleFold(rows[+o.dataset.i].fold, rows[+o.dataset.i].toggle) })
+document.getElementById('browse').addEventListener('click', () => { q.focus(); openPop(true) })
+document.getElementById('modes').addEventListener('click', e => { const m = e.target.dataset.mode; if (m) { mode = m; active = 0; render(); q.focus() } })
+q.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== q) { open = false; if (state === 'ok' || state === 'trunc') q.value = current ? path(current) : q.value; render() } }, 0))
+document.getElementById('theme').addEventListener('click', e => { document.body.classList.toggle('light'); e.target.textContent = document.body.classList.contains('light') ? 'Dark' : 'Light' })
+document.querySelectorAll('[data-start]').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('[data-start]').forEach(x => x.setAttribute('aria-pressed', String(x === b)))
+  const s = b.dataset.start; state = s === 'loading' || s === 'error' || s === 'trunc' ? s : 'ok'
+  current = s === 'new' ? undefined : all[1]; recent = s === 'new' ? [] : [all[1], all.find(x => x.k === 'PullAccounts.dtsx')]
+  q.value = current ? path(current) : ''; open = s !== 'edit' && s !== 'new'; folded.clear(); active = 0; render(); q.focus()
+}))
+current = all[1]; recent = [all[1], all.find(x => x.k === 'PullAccounts.dtsx')]; q.value = path(current); render()
+</script>
+</body>
+</html>

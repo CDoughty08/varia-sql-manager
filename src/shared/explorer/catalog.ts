@@ -143,10 +143,11 @@ export type NodeStatus = typeof nodeStatuses[number]
 /** Codicons of the status badge at a row icon's bottom right; `readOnly` has none, because the sublabel says it. */
 export const statusBadges = { disabled: 'arrow-small-down', unavailable: 'arrow-small-down', noAccess: 'circle-slash', error: 'error', loading: 'loading' } as const satisfies Record<string, CodiconId>
 
-export const filterProperties = ['name', 'schema', 'owner', 'created'] as const
+/** `category` is a SQL Server Agent job's (the Jobs folder's Filter by category). */
+export const filterProperties = ['name', 'schema', 'owner', 'created', 'category'] as const
 export type FilterProperty = typeof filterProperties[number]
 /** SSMS's Filter Settings names. */
-export const filterPropertyLabels: { readonly [P in FilterProperty]: string } = { name: 'Name', schema: 'Schema', owner: 'Owner', created: 'Creation Date' }
+export const filterPropertyLabels: { readonly [P in FilterProperty]: string } = { name: 'Name', schema: 'Schema', owner: 'Owner', created: 'Creation Date', category: 'Category' }
 export const textFilterOps = ['contains', 'equals', 'notContains'] as const
 export const dateFilterOps = ['equals', 'lessThan', 'lessOrEqual', 'greaterThan', 'greaterOrEqual', 'between', 'notBetween'] as const
 
@@ -356,7 +357,7 @@ const folderData: { readonly [F in FolderId]: Omit<FolderSpec, 'id'> } = {
 
   // SQL Server Agent (docs/agent-plan.md › Object Explorer): below the server's Agent node, in SSMS order with Job Activity
   // Monitor (a singleton, order 2) between Jobs and Alerts. Which of them a login sees is decided per listing by its Agent role.
-  agentJobs: { label: 'Jobs', owner: 'object', order: 1, list: 'agentJobs', rows: ['agentJob'], filter: ['name', 'owner', 'created'] },
+  agentJobs: { label: 'Jobs', owner: 'object', order: 1, list: 'agentJobs', rows: ['agentJob'], filter: ['name', 'owner', 'created', 'category'] },
   agentAlerts: { label: 'Alerts', owner: 'object', order: 3, list: 'agentAlerts', rows: ['agentAlert'], filter: named, platforms: agentPlatformGates.alerts.platforms },
   agentOperators: { label: 'Operators', owner: 'object', order: 4, list: 'agentOperators', rows: ['agentOperator'], filter: named },
   agentProxies: { label: 'Proxies', owner: 'object', order: 5, list: 'agentProxySubsystems', rows: ['agentProxySubsystem'], platforms: agentPlatformGates.proxies.platforms },
