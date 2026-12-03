@@ -1944,17 +1944,35 @@ try {
   await expect(anyResultGrid(page)).toHaveCount(1)
   await expect(columnProfile(page)).toHaveCount(1)
   await expect(columnProfile(page)).toContainText('100 rows')
-  // Its side and width (queryResults.grid.columnProfilePosition, columnProfileWidth): the head's Move button docks it on the
-  // left of the grid, its sash widens it from the keyboard, and its right-click menu moves it back to the right. A wide
-  // window gives the panel room to grow past its 300 px default whatever the runner's display.
+  // Its side and width (queryResults.grid.columnProfilePosition, columnProfileWidth): the palette docks it on the left of the
+  // grid, its sash widens it from the keyboard, its right-click menu moves it back to the right, and its head's Move button
+  // goes both ways. A move keeps the panel's element (its cards are not profiled again) and the grid's focus and scroll, and
+  // puts the sash first in Tab order docked right, last docked left. A wide window gives the panel room to grow past its
+  // 300 px default whatever the runner's display.
   await resize(1280, 800)
   const sideOf = async () => {
     const [panel, grid] = await Promise.all([columnProfile(page).boundingBox(), anyResultGrid(page).boundingBox()])
     return panel.x < grid.x ? 'left' : 'right'
   }
+  const sashAt = () => columnProfile(page).evaluate(element => element.firstElementChild?.getAttribute('role') === 'separator' ? 'first' : element.lastElementChild?.getAttribute('role') === 'separator' ? 'last' : 'elsewhere')
+  const panelKept = () => columnProfile(page).evaluate(element => element.dataset.smokeProbe === 'kept')
   expect(await sideOf()).toBe('right')
-  await columnProfile(page).getByRole('button', { name: 'Move to Left', exact: true }).click()
+  expect(await sashAt()).toBe('first')
+  await columnProfile(page).evaluate(element => { element.dataset.smokeProbe = 'kept' })
+  await cell(0, 1).click()
+  await expect(grid()).toBeFocused()
+  await scroller().evaluate(element => { element.scrollTop = Math.round(element.scrollHeight / 3) })
+  const scrolledTo = await scroller().evaluate(element => element.scrollTop)
+  expect(scrolledTo).toBeGreaterThan(0)
+  await page.keyboard.press('F1')
+  await page.keyboard.type('column profile dock on left')
+  await expect(quickInputActive(page)).toContainText('Column Profile: Dock on Left')
+  await page.keyboard.press('Enter')
   await expect.poll(sideOf).toBe('left')
+  expect(await panelKept()).toBe(true)
+  expect(await sashAt()).toBe('last')
+  await expect(grid()).toBeFocused()
+  expect(await scroller().evaluate(element => element.scrollTop)).toBe(scrolledTo)
   await expect(columnProfile(page)).toContainText('100 rows')
   const sash = columnProfile(page).getByRole('separator', { name: 'Resize column profile', exact: true })
   await expect(sash).toHaveAttribute('aria-valuenow', '300')
@@ -1969,10 +1987,21 @@ try {
   expect(await menuItemNames(profileMenu)).toEqual(['Move to Right', 'Selected Columns Only', 'Close Column Profile'])
   await profileMenu.getByRole('menuitem', { name: 'Move to Right' }).click()
   await expect.poll(sideOf).toBe('right')
+  expect(await panelKept()).toBe(true)
+  expect(await sashAt()).toBe('first')
+  // The head's button: its name says where it goes, and it keeps the focus as the panel moves.
+  await columnProfile(page).getByRole('button', { name: 'Move to Left', exact: true }).click()
+  await expect.poll(sideOf).toBe('left')
+  await expect(columnProfile(page).getByRole('button', { name: 'Move to Right', exact: true })).toBeFocused()
+  await columnProfile(page).getByRole('button', { name: 'Move to Right', exact: true }).click()
+  await expect.poll(sideOf).toBe('right')
+  await expect(columnProfile(page).getByRole('button', { name: 'Move to Left', exact: true })).toBeFocused()
+  expect(await panelKept()).toBe(true)
   // The width is one for both sides, and the panel kept its cards through the move.
   await expect(sash).toHaveAttribute('aria-valuenow', '316')
   await expect(columnProfile(page)).toContainText('100 rows')
-  // Remembered: closed (which saves a width still waiting) and opened again, it has the width; a double-click on the sash
+  // Remembered: closed and opened again, it has the width (a width still waiting to be saved when it closes is saved then,
+  // tests/column-profile-panel.test.ts); a double-click on the sash
   // goes back to 300 px, so later steps see the default.
   await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
   await expect(columnProfile(page)).toHaveCount(0)
@@ -1981,6 +2010,8 @@ try {
   await sash.dblclick()
   await expect(sash).toHaveAttribute('aria-valuenow', '300')
   await expect(columnProfile(page)).toContainText('100 rows')
+  // Back to the grid's first rows for the row-size checks below.
+  await scroller().evaluate(element => { element.scrollTop = 0 })
   await resize(...fullSize)
   await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
   await expect(columnProfile(page)).toHaveCount(0)

@@ -148,14 +148,20 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     pendingSave.current = { width: next, timer: setTimeout(flushWidth, widthSaveDelay) }
   }
   useEffect(() => flushWidth, [flushWidth])
-  useEffect(() => { if (!pendingSave.current) setDragWidth(undefined) }, [savedWidth])
+  // Not during a drag, whose preview stands until it ends.
+  const dragging = useRef(false)
+  useEffect(() => { if (!pendingSave.current && !dragging.current) setDragWidth(undefined) }, [savedWidth])
   const panel = useRef<HTMLElement | null>(null)
   // The results' width and Pivot's beside it, so the panel and its sash's value keep to half of what is left, as drawn.
   const [room, setRoom] = useState<{ results: number; beside: number } | undefined>(undefined)
   useLayoutEffect(() => {
     const host = panel.current?.parentElement
     if (!host) return
-    const measure = () => setRoom(host.clientWidth ? { results: host.clientWidth, beside: host.querySelector<HTMLElement>(':scope > .pivot-panel')?.offsetWidth ?? 0 } : undefined)
+    // Only a change of width redraws the panel, not every resize callback (a window or dock sash drag sends one a frame).
+    const measure = () => {
+      const next = host.clientWidth ? { results: host.clientWidth, beside: host.querySelector<HTMLElement>(':scope > .pivot-panel')?.offsetWidth ?? 0 } : undefined
+      setRoom(last => last && next && last.results === next.results && last.beside === next.beside ? last : next)
+    }
     measure()
     const watch = observeResize(host, measure)
     return () => watch.dispose()
@@ -171,7 +177,8 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     if (host) {
       const active = host.ownerDocument.activeElement
       const scrolls: [Element, number, number][] = []
-      for (const element of host.querySelectorAll('*')) if (element.scrollTop || element.scrollLeft) scrolls.push([element, element.scrollTop, element.scrollLeft])
+      // Only what can scroll: the grids' scrollers, the stack, the results' tab strip and the cards (not every pooled cell of a large result).
+      for (const element of host.querySelectorAll('.rg-scroll, .rs-stack, .rt-strip, .profile-cards')) if (element.scrollTop || element.scrollLeft) scrolls.push([element, element.scrollTop, element.scrollLeft])
       restore.current = { focus: active instanceof HTMLElement && host.contains(active) ? active : null, scrolls }
     }
   }
@@ -180,8 +187,9 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     restore.current = undefined
     if (!saved) return
     for (const [element, top, left] of saved.scrolls) if (element.isConnected && (element.scrollTop !== top || element.scrollLeft !== left)) { element.scrollTop = top; element.scrollLeft = left }
-    const element = saved.focus
-    if (element?.isConnected && element.ownerDocument.activeElement !== element) element.focus({ preventScroll: true })
+    // The sash is drawn anew on its new edge: focus held there goes to the new one.
+    const element = saved.focus?.isConnected ? saved.focus : saved.focus?.classList.contains('profile-sash') ? panel.current?.querySelector<HTMLElement>(':scope > .profile-sash') : null
+    if (element && element.ownerDocument.activeElement !== element) element.focus({ preventScroll: true })
   }, [docksLeft])
   const menuTarget = useMenuTarget<HTMLElement>(() => ({ kind: 'columnProfile', tabId }))
   const panelRef = useCallback((element: HTMLElement | null) => { panel.current = element; menuTarget(element) }, [menuTarget])
@@ -367,7 +375,8 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   // On the edge that faces the grid, and in Tab order where it is seen: first docked right, last docked left.
   const sash = <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize column profile" value={width} bounds={profileWidthBounds}
     containerWidth={containerWidth} step={16} shiftStep={48} revertOnCancel
-    onDragPreview={setDragWidth} onDragCancel={() => setDragWidth(undefined)} onCommit={saveWidth}
+    // A drag that ends where it began, or is cancelled, falls back to a width still being saved, not the older saved one.
+    onDragPreview={next => { dragging.current = next !== undefined; setDragWidth(next ?? pendingSave.current?.width) }} onDragCancel={() => { dragging.current = false; setDragWidth(pendingSave.current?.width) }} onCommit={saveWidth}
     onReset={() => { if (pendingSave.current) { clearTimeout(pendingSave.current.timer); pendingSave.current = undefined } setDragWidth(undefined); void settings.choose('queryResults.grid.columnProfileWidth', profileWidthBounds.defaultWidth) }} />
   return <aside ref={panelRef} className={'profile-panel column-profile' + (docksLeft ? ' left' : '')} style={{ flexBasis: width }} aria-label="Column profile" {...subject ? { 'aria-description': subject } : {}} aria-busy={shown?.loading || undefined}
     onPointerMove={event => profilePeek.pointer(tabId, gestures.matches('output.profilePeekHover', event))} onPointerLeave={() => profilePeek.pointer(undefined)}>

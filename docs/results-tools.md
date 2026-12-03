@@ -112,7 +112,7 @@ commands can be given shortcuts in Tools > Options > Environment > Shortcuts.
   Left** / **Move to Right** button in its head, its right-click menu (Move to Left or Right, Selected Columns Only, Close
   Column Profile), the ⋯ menu's Column Profile on Left, or the palette's Column Profile: Dock on Left. Docked left, it
   comes before the grids in Tab order too; Pivot stays on the right. The sash on its inner edge sets its width
-  (`queryResults.grid.columnProfileWidth`, 200 to 800 px, one width for both sides; at most half the room beside Pivot, at least 200 px), with the
+  (`queryResults.grid.columnProfileWidth`, 200 to 800 px, one width for both sides; at most half the room beside Pivot, at least 200 px where there is room), with the
   arrow keys in steps of 16 px (48 with Shift), and a double-click goes back to 300 px.
 - **Row size** draws a bar behind each row number for the row's size (the sum of DATALENGTH over its columns), flagging
   only genuine large outliers (over half the largest row and either at least 4 KiB or 2.5× the mean) in the warning
