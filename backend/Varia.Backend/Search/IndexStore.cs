@@ -201,17 +201,17 @@ internal sealed class IndexStore : IDisposable
     /// <summary>The most a unit's Names may hold (half the memory limit's maximum): a save above it is refused with names_too_large.</summary>
     public const long DefaultNamesBound = (long)ObjectIndexLimits.MaxMemoryMiB * 1024 * 1024 / 2;
     /// <summary><see cref="DefaultNamesBound"/>; the checks lower it to meet the refusal without 8 GiB of names.</summary>
-    internal static long NamesBound { get; set; } = DefaultNamesBound;
+    internal long NamesBound { get; set; } = DefaultNamesBound;
     /// <summary>How many sealed bytes one block batch writes in one transaction.</summary>
     internal const int BatchBytes = 4 * 1024 * 1024;
     /// <summary>How many rows a deferred delete removes from each table per transaction.</summary>
     internal const int DeleteRows = 256;
     /// <summary>How often the use times are written (one batch of upserts).</summary>
-    internal static TimeSpan UseEvery { get; set; } = TimeSpan.FromSeconds(30);
+    internal static TimeSpan UseEvery { get; } = TimeSpan.FromSeconds(30);
     /// <summary>Unheld units unused for this long are removed outright (with their <c>unit_use</c> rows).</summary>
-    internal static TimeSpan UnusedAfter { get; set; } = TimeSpan.FromDays(IndexStoreLimits.UnusedDays);
+    internal static TimeSpan UnusedAfter { get; } = TimeSpan.FromDays(IndexStoreLimits.UnusedDays);
     /// <summary>Held units used within this window are never pushed out for disk space.</summary>
-    internal static TimeSpan HeldGrace { get; set; } = TimeSpan.FromMinutes(10);
+    internal static TimeSpan HeldGrace { get; } = TimeSpan.FromMinutes(10);
     /// <summary>How many sweep passes admission runs when page-in-use fragmentation requires another pass after deferred deletes finish.</summary>
     private const int MaxSweepPasses = 4;
     /// <summary>How many times a mark whose write failed (or a project mark whose read failed) is queued again before the store is
@@ -289,7 +289,7 @@ internal sealed class IndexStore : IDisposable
     private TaskCompletionSource epochOpened = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long epochs;
     /// <summary>The most slots kept (the checks lower it): past it idle slots go, as the coordinator drops a slot nothing holds.</summary>
-    internal static int MaxSlots { get; set; } = 16_384;
+    internal int MaxSlots { get; set; } = 16_384;
     /// <summary>What dropped slots leave behind: a version above every version they reached (a new slot starts there, so no copy of
     /// a dropped one passes as built on it), and the highest droppedAt of a dropped slot whose row was deleted (a slot seeded with
     /// no row counts it, so a read begun before that drop is never saved).</summary>
@@ -522,7 +522,7 @@ internal sealed class IndexStore : IDisposable
     /// <summary>A check's hook: called as a build or lookup begins to wait for the store (<see cref="WaitAsync"/>).</summary>
     internal Action? WaitingForStore { get; set; }
     /// <summary>A check's hook: called with each sealed block's length as it is handed to authentication.</summary>
-    internal static Action<int>? BlockOpening { get; set; }
+    internal Action<int>? BlockOpening { get; set; }
     /// <summary>The time saves and uses are stamped with (the checks move it).</summary>
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
 
@@ -3538,7 +3538,7 @@ internal sealed class IndexStore : IDisposable
     }
 
     /// <summary>The live rows of a scope (or of the store), by their headers; damaged ones are passed over.</summary>
-    private static List<SavedUnit> Rows(Open at, IndexDb db, byte[]? scopeId, CancellationToken token)
+    private List<SavedUnit> Rows(Open at, IndexDb db, byte[]? scopeId, CancellationToken token)
     {
         var units = new List<SavedUnit>();
         var after = -1L;
@@ -4087,7 +4087,7 @@ internal sealed class IndexStore : IDisposable
     /// <summary>A row as its sealed header says: null when the header fails authentication, is not this version's, contradicts the
     /// row's clear names figure (any figure the row has: a negative one always does), or names another unit than its id. A whole-store
     /// or whole-project mark's read passes no figure (null).</summary>
-    private static SavedUnit? Describe(Open at, IndexDb db, byte[] scopeId, byte[] unitId, long generation, byte[] salt, byte[] sealedHeader, long stored, long? namesBytes, long usedAt,
+    private SavedUnit? Describe(Open at, IndexDb db, byte[] scopeId, byte[] unitId, long generation, byte[] salt, byte[] sealedHeader, long stored, long? namesBytes, long usedAt,
         byte[]? names, NamesHold? hold = null, long listing = 0, long applied = 0)
     {
         if (salt.Length != IndexStoreKeys.SaltBytes) return null;
@@ -4450,7 +4450,7 @@ internal sealed class IndexStore : IDisposable
 
     /// <summary>A generation's blocks as the codec asks for them, a few at a time through reader slices, each opened (its tag or
     /// hash checked) as it is handed over.</summary>
-    private sealed class BlockSource(IndexDb db, SavedUnit unit, IndexStoreKeys.Generation seal, CancellationToken token, byte[]? inline = null, IndexDbPool readerPool = IndexDbPool.Interactive) : IIndexBlockSource
+    private sealed class BlockSource(IndexDb db, SavedUnit unit, IndexStoreKeys.Generation seal, CancellationToken token, byte[]? inline = null, IndexDbPool readerPool = IndexDbPool.Interactive, Action<int>? opening = null) : IIndexBlockSource
     {
         private const int Run = 4;
         private readonly Dictionary<(IndexSection, int), byte[]> cache = [];
@@ -4471,7 +4471,7 @@ internal sealed class IndexStore : IDisposable
                     return null;
                 }
             }
-            BlockOpening?.Invoke(sealedBlock.Length);
+            opening?.Invoke(sealedBlock.Length);
             if (seal.OpenBlock(section, number, sealedBlock) is not { } plain)
             {
                 Damaged = true;
@@ -4584,7 +4584,7 @@ internal sealed class IndexStore : IDisposable
     {
         var held = new IndexFileUnit.Segments<object?>();
         IndexFileUnit.PooledAccount? account = null;
-        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unit.Identity, unit.Generation, unit.Salt), token, inline, readerPool);
+        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unit.Identity, unit.Generation, unit.Salt), token, inline, readerPool, BlockOpening);
         try
         {
             token.ThrowIfCancellationRequested();
@@ -4618,7 +4618,7 @@ internal sealed class IndexStore : IDisposable
     {
         if (unit.Kind == IndexUnitKind.Resource || Current() is not var (at, db) || at.Epoch != unit.Epoch) return new(null, IndexFileProblem.Io);
         if (CurrentGeneration(db, unit.Identity, readerPool) != unit.Generation) return new(null, IndexFileProblem.Io);
-        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unit.Identity, unit.Generation, unit.Salt), token, readerPool: readerPool);
+        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unit.Identity, unit.Generation, unit.Salt), token, readerPool: readerPool, opening: BlockOpening);
         try
         {
             token.ThrowIfCancellationRequested();
@@ -4650,7 +4650,7 @@ internal sealed class IndexStore : IDisposable
         if (Current() is not var (at, db)) return new(null, IndexFileProblem.Io);
         var (scopeId, unitId) = Ids(at, key);
         if (Row(at, db, scopeId, unitId) is not { Kind: IndexUnitKind.Resource } unit) return new(null, IndexFileProblem.Io);
-        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unitId, unit.Generation, unit.Salt), token);
+        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unitId, unit.Generation, unit.Salt), token, opening: BlockOpening);
         try
         {
             var loaded = IndexUnitCodec.Decode(unit.Summary, source, new IndexFileUnit.PlainAccount(mostBytes), true, new IndexFileUnit.Segments<object?>(), token);
@@ -4705,7 +4705,7 @@ internal sealed class IndexStore : IDisposable
     }
 
     /// <summary>How long shutdown spends turning queued project marks into unit marks before the store closes.</summary>
-    internal static TimeSpan ShutdownMarksLimit { get; set; } = TimeSpan.FromMilliseconds(250);
+    internal static TimeSpan ShutdownMarksLimit { get; } = TimeSpan.FromMilliseconds(250);
 
     /// <summary>The old backend lets go of the store first (D18): the deletions, marks and damage hint rows queued are handed to the
     /// closing store as items it still commits within its second (a unit a later session must not load), then the store closes. A whole

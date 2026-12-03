@@ -27,6 +27,7 @@ internal static class IndexStoreChecks
 
     public static async Task RunAsync(Action<bool, string> check)
     {
+        NoSharedSettings(check);
         Keys(check);
         Names(check);
         Coordinator(check);
@@ -579,8 +580,8 @@ internal static class IndexStoreChecks
         await store.Idle();
         check(folder.Scalar("SELECT too_large FROM units") == 0, "growing the disk limit clears the too_large flag");
         // Names above startup's bound: refused with a flag of its own.
-        var bound = IndexStore.NamesBound;
-        IndexStore.NamesBound = 16;
+        var bound = store.NamesBound;
+        store.NamesBound = 16;
         try
         {
             var next = await Read(store, world, credit: ordinary);
@@ -588,7 +589,7 @@ internal static class IndexStoreChecks
             await store.Idle();
             check(folder.Scalar("SELECT names_too_large FROM units") == 1 && folder.Units == 0 && store.Counts.Refused == 2, "a unit whose names exceed startup's bound is refused with names_too_large");
         }
-        finally { IndexStore.NamesBound = bound; }
+        finally { store.NamesBound = bound; }
         world.Connection.Dispose();
     }
 
@@ -1581,7 +1582,7 @@ internal static class IndexStoreChecks
         // A block longer than its section's seal can be is damage, refused before it is loaded or opened.
         Exec(folder, "UPDATE parts SET block = zeroblob(@length) WHERE rowid = (SELECT MIN(rowid) FROM parts)", ("@length", IndexStore.MostSealedBlock + 1));
         var longest = 0;
-        IndexStore.BlockOpening = length => longest = Math.Max(longest, length);
+        store.BlockOpening = length => longest = Math.Max(longest, length);
         IndexLoad<DatabaseIndex> loaded;
         var again = new World();
         try
@@ -1589,7 +1590,7 @@ internal static class IndexStoreChecks
             var unit = store.Find(Scope(), IndexUnitKind.Database, Database)!;
             loaded = store.Load(unit, again.Connection, again.Limits, again.Pool);
         }
-        finally { IndexStore.BlockOpening = null; }
+        finally { store.BlockOpening = null; }
         await store.Idle();
         check(loaded.Problem == IndexFileProblem.Corrupt && longest <= IndexStore.MostSealedBlock && folder.Hints == 1 && again.Empty,
             "a stored block longer than a legitimate seal is damage: never loaded or opened, the load answers Corrupt and the row becomes a hint row");
@@ -1917,61 +1918,73 @@ internal static class IndexStoreChecks
         }
     }
 
+    // ---- Settings the checks change ----
+
+    // The offline suites run in concurrent lanes (OfflineSuites), so a process-wide setting a check lowered (a names bound, a
+    // slot bound, a timer) changed every other suite's store with it, and their saved units read back as refused or gone.
+    // The checks tune the store, file or host under check instead.
+    private static void NoSharedSettings(Action<bool, string> check)
+    {
+        var settable = typeof(IndexStore).Assembly.GetTypes()
+            .Where(type => type.Namespace == typeof(IndexStore).Namespace)
+            .SelectMany(type => type.GetProperties(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly))
+            .Where(property => property.SetMethod is not null)
+            .Select(property => property.DeclaringType!.Name + "." + property.Name)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        check(settable.Length == 0, "the saved index has no settable process-wide setting a check could change under another suite's store: " + string.Join(", ", settable));
+    }
+
     // ---- The slot table's bound ----
 
     private static async Task SlotBound(Action<bool, string> check)
     {
-        var bound = IndexStore.MaxSlots;
-        IndexStore.MaxSlots = 8;
-        try
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        store.MaxSlots = 8;
+        var world = new World();
+        async Task<DatabaseIndex> Save(string name, int extraTables = 0)
         {
-            using var folder = new Folder();
-            using var store = await Open(folder);
-            var world = new World();
-            async Task<DatabaseIndex> Save(string name, int extraTables = 0)
-            {
-                var read = Numbered(store, await IndexFileChecks.Database(world, name: name, extraTables: extraTables));
-                store.Save(Scope(), IndexUnitKind.Database, read);
-                await store.Idle();
-                return read;
-            }
-            async Task Churn(string prefix)
-            {
-                for (var at = 0; at < 3 * IndexStore.MaxSlots; at++) await Save(prefix + at.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            }
-            var first = await Save("Kept");
-            var firstVersion = first.Version;
-            var gone = await Save("Gone");
-            var slow = Numbered(store, await IndexFileChecks.Database(world, name: "Gone", credit: gone));
-            store.Drop(Scope(), IndexUnitKind.Database, "Gone", null);
+            var read = Numbered(store, await IndexFileChecks.Database(world, name: name, extraTables: extraTables));
+            store.Save(Scope(), IndexUnitKind.Database, read);
             await store.Idle();
-            await Churn("Churn");
-            check(store.SlotCount <= IndexStore.MaxSlots, $"idle slots past the bound go: the table stays at most its bound ({store.SlotCount})");
-            // A read begun before a drop whose slot went is still not saved: the drop's number stays as a floor.
-            var skipped = store.Counts.Skipped;
-            store.Save(Scope(), IndexUnitKind.Database, slow);
-            await store.Idle();
-            check(store.Counts.Skipped == skipped + 1 && store.Find(Scope(), IndexUnitKind.Database, "Gone") is null,
-                "a read begun before its unit was dropped is not saved after the dropped slot went, so the database never comes back");
-            // A unit whose slot went starts above every version made before: no copy passes as built on the version it had.
-            var again = await Save("Kept", extraTables: 1);
-            check(again.Version > firstVersion && store.Find(Scope(), IndexUnitKind.Database, "Kept") is not null,
-                $"a unit saved again after its slot went gets a version above any made before ({firstVersion}, {again.Version})");
-            // A new file (a key change): reads taken before it count as number 0. The floor stands only for reads begun before
-            // the drop it holds, so one begun after it is saved insert-only, while the read begun before the drop is still not.
-            var after = Numbered(store, await IndexFileChecks.Database(world, name: "Fresh"));
-            store.Configure(Args(folder, key: OtherKey));
-            await store.Idle();
-            check(Until(() => store.Saves, 10_000), "the store opens a new file under the new key");
-            skipped = store.Counts.Skipped;
-            store.Save(Scope(), IndexUnitKind.Database, after);
-            store.Save(Scope(), IndexUnitKind.Database, slow);
-            await store.Idle();
-            check(store.Find(Scope(), IndexUnitKind.Database, "Fresh") is not null && store.Find(Scope(), IndexUnitKind.Database, "Gone") is null
-                && store.Counts.Skipped == skipped + 1,
-                "in a new file, a dropped slot's floor refuses only reads begun before its drop: a number-0 read begun after it is saved");
+            return read;
         }
-        finally { IndexStore.MaxSlots = bound; }
+        async Task Churn(string prefix)
+        {
+            for (var at = 0; at < 3 * store.MaxSlots; at++) await Save(prefix + at.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        var first = await Save("Kept");
+        var firstVersion = first.Version;
+        var gone = await Save("Gone");
+        var slow = Numbered(store, await IndexFileChecks.Database(world, name: "Gone", credit: gone));
+        store.Drop(Scope(), IndexUnitKind.Database, "Gone", null);
+        await store.Idle();
+        await Churn("Churn");
+        check(store.SlotCount <= store.MaxSlots, $"idle slots past the bound go: the table stays at most its bound ({store.SlotCount})");
+        // A read begun before a drop whose slot went is still not saved: the drop's number stays as a floor.
+        var skipped = store.Counts.Skipped;
+        store.Save(Scope(), IndexUnitKind.Database, slow);
+        await store.Idle();
+        check(store.Counts.Skipped == skipped + 1 && store.Find(Scope(), IndexUnitKind.Database, "Gone") is null,
+            "a read begun before its unit was dropped is not saved after the dropped slot went, so the database never comes back");
+        // A unit whose slot went starts above every version made before: no copy passes as built on the version it had.
+        var again = await Save("Kept", extraTables: 1);
+        check(again.Version > firstVersion && store.Find(Scope(), IndexUnitKind.Database, "Kept") is not null,
+            $"a unit saved again after its slot went gets a version above any made before ({firstVersion}, {again.Version})");
+        // A new file (a key change): reads taken before it count as number 0. The floor stands only for reads begun before
+        // the drop it holds, so one begun after it is saved insert-only, while the read begun before the drop is still not.
+        var after = Numbered(store, await IndexFileChecks.Database(world, name: "Fresh"));
+        store.Configure(Args(folder, key: OtherKey));
+        await store.Idle();
+        check(Until(() => store.Saves, 10_000), "the store opens a new file under the new key");
+        skipped = store.Counts.Skipped;
+        store.Save(Scope(), IndexUnitKind.Database, after);
+        store.Save(Scope(), IndexUnitKind.Database, slow);
+        await store.Idle();
+        check(store.Find(Scope(), IndexUnitKind.Database, "Fresh") is not null && store.Find(Scope(), IndexUnitKind.Database, "Gone") is null
+            && store.Counts.Skipped == skipped + 1,
+            "in a new file, a dropped slot's floor refuses only reads begun before its drop: a number-0 read begun after it is saved");
     }
 
     // ---- Startup past one batch ----
@@ -3198,8 +3211,8 @@ internal static class IndexStoreChecks
         check(!store.IsFlagged(Scope(), IndexUnitKind.Database, "ZeroOnly") && folder.Scalar("SELECT COUNT(*) FROM units WHERE too_large <> 0") == 0,
             "growing disk limit clears too_large in memory and on disk");
 
-        var savedBound = IndexStore.NamesBound;
-        IndexStore.NamesBound = 16;
+        var savedBound = store.NamesBound;
+        store.NamesBound = 16;
         try
         {
             var tooManyNames = await Read(store, world, name: "BigNames");
@@ -3230,7 +3243,7 @@ internal static class IndexStoreChecks
                 "a DDL mark preserves the unit's names_too_large flag");
             bqWorld.Connection.Dispose();
         }
-        finally { IndexStore.NamesBound = savedBound; }
+        finally { store.NamesBound = savedBound; }
 
         // 3. Freshness: flagged units count as Unverified (never CheckedAt) and DueOnUseLocked skips them!
         world.Connection.Dispose();
@@ -3316,22 +3329,16 @@ internal static class IndexStoreChecks
                 world.Connection.Dispose();
             }
             Exec(folder, "INSERT INTO unit_use (unit, used_at) VALUES (@unit, 1)", ("@unit", Enumerable.Repeat((byte)7, IndexStore.IdBytes).ToArray()));
-            var maxSlots = IndexStore.MaxSlots;
-            IndexStore.MaxSlots = 4;
-            try
-            {
-                var reopened = new IndexStore { Clock = () => t0.AddDays(31) };
-                var pendingAtFirstDelete = -1L;
-                reopened.Deleting = () => Interlocked.CompareExchange(ref pendingAtFirstDelete, reopened.Admission.PendingDelete, -1L);
-                reopened.Configure(Args(folder));
-                await reopened.Idle();
-                check(reopened.Counts.Expired == 10 && reopened.Counts.Sweeps == 1 && pendingAtFirstDelete == storedTotal && folder.Units == 0
-                    && folder.Scalar("SELECT COUNT(*) FROM units") == 0 && folder.Scalar("SELECT COUNT(*) FROM unit_use") == 0 && folder.Blocks == 0
-                    && reopened.SlotCount <= IndexStore.MaxSlots && reopened.Admission == (0, 0),
-                    $"the open's 30-day removal counts its blocks pending once ({pendingAtFirstDelete} of {storedTotal}), removes the rows with their use rows and orphan use rows, and leaves its slots trimmable ({reopened.SlotCount})");
-                reopened.Dispose();
-            }
-            finally { IndexStore.MaxSlots = maxSlots; }
+            var reopened = new IndexStore { Clock = () => t0.AddDays(31), MaxSlots = 4 };
+            var pendingAtFirstDelete = -1L;
+            reopened.Deleting = () => Interlocked.CompareExchange(ref pendingAtFirstDelete, reopened.Admission.PendingDelete, -1L);
+            reopened.Configure(Args(folder));
+            await reopened.Idle();
+            check(reopened.Counts.Expired == 10 && reopened.Counts.Sweeps == 1 && pendingAtFirstDelete == storedTotal && folder.Units == 0
+                && folder.Scalar("SELECT COUNT(*) FROM units") == 0 && folder.Scalar("SELECT COUNT(*) FROM unit_use") == 0 && folder.Blocks == 0
+                && reopened.SlotCount <= reopened.MaxSlots && reopened.Admission == (0, 0),
+                $"the open's 30-day removal counts its blocks pending once ({pendingAtFirstDelete} of {storedTotal}), removes the rows with their use rows and orphan use rows, and leaves its slots trimmable ({reopened.SlotCount})");
+            reopened.Dispose();
         }
 
         // A 30-day removal the disk refuses never costs the open its orphan pass, which has already run.

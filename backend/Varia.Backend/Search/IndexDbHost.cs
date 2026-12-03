@@ -74,6 +74,8 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
     public Action<IndexDb>? Opened { get; set; }
     /// <summary>Applied to each new lock (the checks shorten the waits).</summary>
     internal Action<IndexDbLock>? Tune { get; set; }
+    /// <summary>How long <see cref="BeginShutdown"/> waits for the store to close before it keeps the lock (the checks lengthen it on a starved runner).</summary>
+    internal TimeSpan ShutdownLimit { get; set; } = IndexDb.ShutdownLimit;
     internal Func<string, string>? WalAnswer { get; set; }
     /// <summary>Runs before a failed or discarded open lets go (for the checks).</summary>
     internal Action? BeforeCleanup { get; set; }
@@ -530,10 +532,10 @@ internal sealed class IndexDbHost(IndexCounter counter) : IDisposable
             state = IndexDbHostState.Off;
             opened.TrySetResult(null);
         }
-        if (open is not null) return shutdownReleased = open.Shutdown();
+        if (open is not null) return shutdownReleased = open.Shutdown(ShutdownLimit);
         // An open in flight still uses the lock: it closes what it opened and lets go itself (OpenHeld). Wait for that at
         // most the shutdown limit; past it the lock is kept, as a slow close keeps it.
-        if (inFlight is not null) return shutdownReleased = inFlight.Wait(IndexDb.ShutdownLimit) && Volatile.Read(ref cleanupReleased);
+        if (inFlight is not null) return shutdownReleased = inFlight.Wait(ShutdownLimit) && Volatile.Read(ref cleanupReleased);
         heldLock?.Dispose();
         return true;
     }

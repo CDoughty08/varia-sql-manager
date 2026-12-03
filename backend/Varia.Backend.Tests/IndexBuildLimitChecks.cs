@@ -554,14 +554,14 @@ internal static class IndexBuildLimitChecks
                 var small1 = MakeOne("ds_small1", 1);
                 var huge = MakeOne("ds_huge", 30);
                 var small2 = MakeOne("ds_small2", 1);
-                var prevBound = IndexStore.NamesBound;
+                var prevBound = store.NamesBound;
                 try
                 {
-                    IndexStore.NamesBound = 1000; // small1 & small2 fit, huge exceeds NamesBound
+                    store.NamesBound = 1000; // small1 & small2 fit, huge exceeds NamesBound
                     store.SaveBatch(scope, [small1, huge, small2]);
                     await store.Idle();
                 }
-                finally { IndexStore.NamesBound = prevBound; }
+                finally { store.NamesBound = prevBound; }
                 var listed = store.List(scope);
                 check(listed.Count == 2 && listed.All(u => u.Dataset != "ds_huge") && store.Counts.Refused >= 1 && store.QueuedWriteBytes == 0,
                     $"SaveBatch handles refused/over-bound dataset alone while committing siblings in shared batch (listed={listed.Count}, refused={store.Counts.Refused}, queued={store.QueuedWriteBytes})");
@@ -780,10 +780,10 @@ internal static class IndexBuildLimitChecks
                 await store.Idle();
                 var savedB = store.List(scope).Single(u => u.Dataset == "ds_b");
                 var sinceBeforeBatch = store.Db.Counter.Next();
-                var prevMaxSlots = IndexStore.MaxSlots;
+                var prevMaxSlots = store.MaxSlots;
                 try
                 {
-                    IndexStore.MaxSlots = 2;
+                    store.MaxSlots = 2;
                     var d1 = MakeBqDataset("p3", "ds_a", 2, store);
                     var d2 = MakeBqDataset("p3", "ds_b", 2, store);
                     var d3 = MakeBqDataset("p3", "ds_c", 2, store);
@@ -816,7 +816,7 @@ internal static class IndexBuildLimitChecks
                 }
                 finally
                 {
-                    IndexStore.MaxSlots = prevMaxSlots;
+                    store.MaxSlots = prevMaxSlots;
                 }
             }
 
