@@ -1204,8 +1204,9 @@ internal static class IndexDbChecks
             check(marked == 1 && leaked == 0, "the next open recovers the -wal: the mark shutdown committed is there, the dropped block write is not");
         }
 
-        // The closes above and below wait on Settle so a starved runner can't fail them; what keeps the product's own close
-        // within its second is that the writer's grace (the only wait before the interrupts) leaves most of that second over.
+        // The closes above and below wait on Settle so a starved runner can't fail them: an interrupt that never comes still fails
+        // (the close waits out Settle), but one that is merely slow is left to this bound on the only wait before the interrupts,
+        // the writer's grace, which must leave most of the product's second over.
         check(IndexDb.WriterGrace * 2 <= IndexDb.ShutdownLimit, "the writer's grace takes at most half the product's shutdown limit, so the interrupts and closes that follow it fit in the rest");
 
         // The writer's transaction past its 250 ms grace is interrupted and rolled back; a checkpoint or vacuum item is

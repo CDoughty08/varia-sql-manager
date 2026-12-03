@@ -1260,7 +1260,7 @@ internal static class IndexBuildLimitChecks
                 // Now start CheckHeldDatabaseForTestsAsync(readAlone: true) -> acquires sole readAlone slot, waits on total.
                 var checkRA = search.CheckHeldDatabaseForTestsAsync(cA, "DbA", CancellationToken.None, readAlone: true);
                 var deadline = Stopwatch.StartNew();
-                while (!search.BuildCoordinator.ReadAloneActive && deadline.Elapsed < TimeSpan.FromSeconds(5))
+                while (!search.BuildCoordinator.ReadAloneActive && deadline.Elapsed < Settle)
                     await Task.Delay(5);
                 var checkHeldReadAlone = search.BuildCoordinator.ReadAloneActive;
                 // Concurrently start 2 ReadOnceAsync(readAlone: true) calls -> must wait on coordinator BEFORE total (no AB-BA deadlock).
@@ -1296,7 +1296,7 @@ internal static class IndexBuildLimitChecks
                 await ds1InDetail.Task.WaitAsync(Settle);
                 // Wait until both ds1 and ds2 have entered DetailAsync (2 active readers, ds2 parked inside admission.EnterAsync).
                 var wait = Stopwatch.StartNew();
-                while (search.BuildCoordinator.ActiveReaders < 2 && wait.Elapsed < TimeSpan.FromSeconds(5))
+                while (search.BuildCoordinator.ActiveReaders < 2 && wait.Elapsed < Settle)
                     await Task.Delay(5);
                 await Task.Delay(20);
                 // Have a third normal lease at 0 bytes push past NetBuildAllowance via bulk bytes so LargestReaderLocked()

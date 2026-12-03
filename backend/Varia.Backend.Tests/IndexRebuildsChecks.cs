@@ -449,11 +449,11 @@ internal static class IndexRebuildsChecks
         index.Evict(sales, IndexLedgerTier.Children);
 
         // Queue TWO property reads on the same dataset: both return immediately (coalesced) and expose overlay!
-        var sw = Stopwatch.StartNew();
+        // Two pending details and no refresh yet prove nothing was rebuilt on the request path; a wall-clock bound would only
+        // measure the runner.
         search.TableRead(id, Billing, "sales", "orders", MakeTable("orders", 1000, "col_0", "col_1", "overlay_col"));
         search.TableRead(id, Billing, "sales", "items", MakeTable("items", 1000, "col_0", "col_1", "item_extra"));
-        sw.Stop();
-        check(search.PendingDetailsCount == 2 && search.BigQueryRefreshes.Refreshed == 0 && sw.Elapsed < TimeSpan.FromSeconds(1),
+        check(search.PendingDetailsCount == 2 && search.BigQueryRefreshes.Refreshed == 0,
             "T-3b Apply: TableRead queues off the request path without synchronous rebuild");
 
         // Overlay answers EditorLookup (3-part hover/columns) and Properties (TryGetPendingDetail) immediately!

@@ -1198,8 +1198,8 @@ internal static partial class BigQueryIndexChecks
             stopSearch.NamesStopped = () => namesStopped.TrySetResult();
             var stopId = Guid.NewGuid().ToString();
             await stopSearch.IndexBigQueryAsync(new ObjectIndexArgs(stopId, Guid.NewGuid().ToString()), stopSource, CancellationToken.None);
-            check(fastFinishedFirst && stopSource.DiscoveredDatasetCalls < manyDisc.Count,
-                $"streaming Wave 2 indexes ready starred project before slow sibling finishes listing ({fastFinishedFirst}) and cancels remaining discovered DatasetsAsync on memory stop ({stopSource.DiscoveredDatasetCalls}/{manyDisc.Count})");
+            check(fastFinishedFirst && namesStopped.Task.IsCompleted && stopSource.DiscoveredDatasetCalls < manyDisc.Count,
+                $"streaming Wave 2 indexes ready starred project before slow sibling finishes listing ({fastFinishedFirst}) and cancels remaining discovered DatasetsAsync on memory stop (stopped={namesStopped.Task.IsCompleted}, {stopSource.DiscoveredDatasetCalls}/{manyDisc.Count})");
         }
 
         // 17. missingOnly scoped refresh skips all REST calls when already cleanly covered by discovery, and reads when missing or previously skipped.

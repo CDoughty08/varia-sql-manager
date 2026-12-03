@@ -1936,7 +1936,7 @@ internal static class IndexStoreChecks
         var types = typeof(IndexStore).Assembly.GetTypes()
             .Where(type => type.Namespace is { } ns && (ns == root || ns.StartsWith(root + ".", StringComparison.Ordinal))).ToArray();
         static string Name(System.Reflection.MemberInfo member) => member.DeclaringType!.FullName + "." + member.Name;
-        // A static readonly holder (a StrongBox) is a setting under another name.
+        // A static readonly StrongBox is a setting under another name. Other mutable statics (tables, caches) are not scanned.
         static bool Holder(Type type) => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(System.Runtime.CompilerServices.StrongBox<>);
         var settable = types.SelectMany(type => type.GetProperties(statics)).Where(property => property.SetMethod is not null || Holder(property.PropertyType)).Select(Name)
             .Concat(types.SelectMany(type => type.GetEvents(statics)).Select(Name))
@@ -1947,7 +1947,7 @@ internal static class IndexStoreChecks
             .Except(shared)
             .Order(StringComparer.Ordinal)
             .ToArray();
-        check(settable.Length == 0, "the saved index has no settable process-wide property, field, event or holder a check could change under another suite's store: " + string.Join(", ", settable));
+        check(settable.Length == 0, "the saved index has no settable process-wide property, field, event or StrongBox a check could change under another suite's store: " + string.Join(", ", settable));
     }
 
     // ---- The slot table's bound ----
