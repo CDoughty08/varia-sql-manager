@@ -26,7 +26,7 @@ internal static class SsisExecutionChecks
         check(catalog.MessageTypes.Keys.Order().SequenceEqual([-1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 200, 400])
             && catalog.ErrorMessageTypes.SequenceEqual([120]) && catalog.WarningMessageTypes.SequenceEqual([110]) && catalog.SucceededStatus == 7
             && catalog.Limit("executionMessages") == 5000 && catalog.Limit("executionMessageChars") == 4000 && catalog.Limit("executionTasks") == 1000
-            && catalog.Limit("executionParameters") == 1000 && catalog.Limit("executionRuns") == 16 && catalog.Limit("packageRuns") == 1000,
+            && catalog.Limit("executionParameters") == 1000 && catalog.Limit("executionRuns") == 30 && catalog.Limit("packageRuns") == 1000,
             "the embedded catalogue names SSIS's message types (PreValidate through NonDiagnostic, and Unknown), the run counts' error and warning types, and the reads' bounds");
 
         var statements = SsisSql.Execution(catalog);
@@ -42,6 +42,10 @@ internal static class SsisExecutionChecks
             && statements[4].Text.Contains("FROM [catalog].[executables] AS x OUTER APPLY", StringComparison.Ordinal) && statements[4].Text.Contains("SUM(CAST(s.execution_duration AS bigint))", StringComparison.Ordinal)
             && statements[5].Text.Contains("CASE WHEN p.sensitive = 1 THEN NULL ELSE LEFT(CONVERT(nvarchar(4000), p.parameter_value), @chars + 1) END", StringComparison.Ordinal)
             && statements[6].Text.Contains("(SELECT TOP (@runs) e.execution_id", StringComparison.Ordinal) && statements[6].Text.Contains("e.execution_id <= @execution_id", StringComparison.Ordinal)
+            && statements[6].Text.StartsWith("SELECT TOP (@take) r.execution_id, r.status, r.start_time, r.end_time, r.caller_name, c.errors, c.warnings FROM", StringComparison.Ordinal)
+            && statements[6].Text.Contains("COUNT_BIG(CASE WHEN m.message_type IN (" + string.Join(", ", catalog.ErrorMessageTypes) + ") THEN 1 END) AS errors, ", StringComparison.Ordinal)
+            && statements[6].Text.Contains("COUNT_BIG(CASE WHEN m.message_type IN (" + string.Join(", ", catalog.WarningMessageTypes) + ") THEN 1 END) AS warnings ", StringComparison.Ordinal)
+            && statements[6].Text.Contains("WHERE m.operation_id = r.execution_id", StringComparison.Ordinal)
             && statements[7].Text.Contains("e.execution_id > @execution_id ORDER BY e.execution_id;", StringComparison.Ordinal)
             && statements[8].Text.Contains("e.status = @succeeded AND e.execution_id < @execution_id", StringComparison.Ordinal) && statements[8].Text.Contains("s.execution_result = 0", StringComparison.Ordinal)
             && statements[8].Text.Contains("SUM(CAST(s.execution_duration AS bigint))", StringComparison.Ordinal) && statements[8].Text.Contains("GROUP BY s.execution_id, x.executable_id", StringComparison.Ordinal)
@@ -92,7 +96,7 @@ internal static class SsisExecutionChecks
         var bound = service.BindExecution(48213, [120, -1], "Load facts");
         var every = service.BindExecution(48213, null, null);
         check(bound.Take(6).Select(parameter => parameter.ParameterName).SequenceEqual(["@execution_id", "@take", "@chars", "@runs", "@succeeded", "@source"]) && bound.Length == 6 + 17
-            && Value(bound, "@execution_id") is 48213L && Value(bound, "@take") is 5001 && Value(bound, "@chars") is 4000 && Value(bound, "@runs") is 16 && Value(bound, "@succeeded") is 7
+            && Value(bound, "@execution_id") is 48213L && Value(bound, "@take") is 5001 && Value(bound, "@chars") is 4000 && Value(bound, "@runs") is 30 && Value(bound, "@succeeded") is 7
             && Value(bound, "@source") is "Load facts" && Value(bound, "@t120") is true && Value(bound, "@tunknown") is true && Value(bound, "@t110") is false && Value(bound, "@t10") is false
             && Value(every, "@source") == DBNull.Value && every.Skip(6).All(parameter => parameter.Value is true),
             "an execution read binds its id, one row past its bound, the characters, the runs, the succeeded status, its task or NULL, and one bit per message type (every bit without a filter)");

@@ -378,7 +378,8 @@ internal sealed class SsisService : IDisposable
         }
         await reader.NextResultAsync(token);
         var runs = new List<SsisPackageRunDto>();
-        while (await reader.ReadAsync(token)) runs.Add(new(reader.GetInt64(0), reader.GetInt32(1), null, Time(reader, 2), Time(reader, 3)));
+        // Each run's caller and error and warning counts, as the package step reads them, for the run history's cards.
+        while (await reader.ReadAsync(token)) runs.Add(new(reader.GetInt64(0), reader.GetInt32(1), null, Time(reader, 2), Time(reader, 3), Text(reader, 4), reader.GetInt64(5), reader.GetInt64(6)));
         await reader.NextResultAsync(token);
         long? newer = await reader.ReadAsync(token) ? reader.GetInt64(0) : null;
         await reader.NextResultAsync(token);

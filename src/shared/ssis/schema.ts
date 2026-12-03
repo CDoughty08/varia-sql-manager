@@ -274,7 +274,7 @@ export interface SsisExecutionMessage {
   readonly message: string
 }
 /** One executable of the run (`catalog.executables`, with its `catalog.executable_statistics` rows summed): the task timeline. A task
- *  the run never reached has no times. `usualMs` is the median duration in the package's earlier succeeded runs (the run strip's). */
+ *  the run never reached has no times. `usualMs` is the median duration in the package's earlier succeeded runs (the run history's). */
 export interface SsisExecutionTask {
   /** `package_path`, such as `\Package\Load facts`; its depth places the task under its container. */
   readonly path: string
@@ -300,7 +300,7 @@ export interface SsisExecutionParameter {
   readonly valueSet: boolean
   readonly runtimeOverride: boolean
 }
-/** One run of a package: the run strip's bar, or the package step's row. */
+/** One run of a package: the run history's bar, or the package step's row. */
 export interface SsisPackageRun {
   readonly id: number
   readonly status: number

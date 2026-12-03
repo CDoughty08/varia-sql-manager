@@ -2584,7 +2584,7 @@ async function ssisExecution(id, { executionId, types, source }) {
   const keep = message => (!types || types.includes(message.type)) && (!source || message.source === source)
   const counts = [...new Set(ssisExecutionMessages.map(message => message.type))].sort((a, b) => a - b).map(type => ({ type, count: ssisExecutionMessages.filter(message => message.type === type).length }))
   const run = ssisPackageRuns.find(item => item.id === executionId)
-  const runs = [run ?? { id: executionId, status: 4, started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z' }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 16)
+  const runs = [run ?? { id: executionId, status: 4, started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z' }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 30)
   const newer = ssisPackageRuns.filter(item => item.id > executionId).at(-1)?.id
   return respond(id, {
     model: {

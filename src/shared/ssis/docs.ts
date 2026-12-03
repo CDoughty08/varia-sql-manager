@@ -63,7 +63,7 @@ const limitNotes: Readonly<Record<keyof typeof ssisLimits, string>> = {
   executionMessageChars: 'Characters of one message, execution path, task name or parameter value an execution read keeps; a longer one ends in "…"',
   executionTasks: 'Executables one execution read holds for the task timeline; more set `tasksTruncated`',
   executionParameters: 'Parameter values one execution read holds',
-  executionRuns: 'Runs in the run strip (this one and those before it), and the succeeded runs the usual durations come from',
+  executionRuns: 'Runs in a run page\'s run history (this one and those before it), and the succeeded runs the usual durations come from',
   packageRuns: 'Runs the package step lists (`ssis.packageRuns`); more set `truncated`'
 }
 
@@ -319,7 +319,8 @@ export function renderSsisDocs(): string {
     `- the newest messages of the chosen types, and of one task when \`source\` names it (\`message_source_name\`), from \`catalog.event_messages\`, newest first: at most ${ssisLimits.executionMessages.toLocaleString('en-US')}, and fewer past the answer\'s size estimate, which set \`truncated\`;`,
     `- the task timeline: each of \`catalog.executables\`, its \`catalog.executable_statistics\` rows summed (a task in a loop runs more than once), in the order they started, at most ${ssisLimits.executionTasks.toLocaleString('en-US')};`,
     `- the parameter values the run used (\`catalog.execution_parameter_values\`, at most ${ssisLimits.executionParameters.toLocaleString('en-US')}); a sensitive one\'s value is never read;`,
-    `- this run and the package\'s ${ssisLimits.executionRuns - 1} runs before it (the run strip), and the package\'s next run (Newer run);`,
+    `- this run and the package\'s ${ssisLimits.executionRuns - 1} runs before it (the run history), each with its caller and its error and warning message counts (one pass over`,
+    '  its `catalog.operation_messages`), and the package\'s next run (Newer run);',
     `- each task\'s usual duration: the median of its successful runs in the package\'s last ${ssisLimits.executionRuns} succeeded runs (status ${succeededStatus}) before this one.`,
     '',
     `A message, path, task name or parameter value keeps ${ssisLimits.executionMessageChars.toLocaleString('en-US')} characters (read one past, so a longer one ends in "…"). The type filter is one`,

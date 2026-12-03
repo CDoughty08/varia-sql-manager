@@ -18,16 +18,21 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
 
 - **Operations** (SSISDB's Active Operations, All Executions, All Validations and All Operations): the live list described
   under Operations below. Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run.
-- **A package's runs** (the package node's Executions, the package crumb): a run strip of the last runs (bar height is the
-  duration, failed runs in the error colour, the usual time dashed) and every run in a core grid filling the page, newest first (ID, Status,
-  Started, Duration, Errors, Warnings, Caller); Last execution, a strip bar, or opening a row goes to that run. `ssis.packageRuns` reads it.
+- **A package's runs** (the package node's Executions, the package crumb): the run history (below) over every run in a core
+  grid filling the page, newest first (ID, Status, Started, Duration, Errors, Warnings, Caller); Last execution, a bar, or opening
+  a row goes to that run, and the grid's selected run is outlined in the chart. `ssis.packageRuns` reads it.
 - **A run** (Open on an operation, the package node's Last Execution, a SQL Server Agent job's SSIS execution link): one screen,
   SSMS's Overview, All Messages and Execution Performance reports in one place. The header shows the status, started, duration
   (with the package's usual time), error and warning counts, caller and environment, with Older run and Newer run. Below it: a
-  callout with where a failed run failed, which tasks never ran and its first error (Show errors keeps only the errors); this run
-  against the package's recent runs beside the task timeline (each task's bar against the run, its usual end dashed, its time
-  and how far it is from usual; a task in a loop says how many times it ran; the first 8 tasks, the failed ones and the chosen
-  one show, and Show all lists the rest), where choosing a task shows only its messages. Then Messages or Details:
+  callout with where a failed run failed, which tasks never ran (the first three, then how many more) and its first error
+  (Show errors keeps only the errors); this run
+  against the package's 29 runs before it (the run history, with a line saying how this run compares with the median, the success
+  rate and the failures, and All runs to go to the package's runs) and the task timeline (each task's bar against the run, its
+  usual end dashed, its time and how far it is from usual; a task in a loop says how many times it ran; the first 8 tasks, the
+  failed ones and the chosen one show, and Show all lists the rest), where choosing a task shows only its messages. Each of the
+  two takes the document's whole width, the run history over the tasks (a package can run a hundred tasks with long names; a
+  name longer than almost half the width ends in an ellipsis), and has a chevron that folds it to one line (the comparison, or
+  where the run failed), remembered for every run page. Then Messages or Details:
   - **Messages**: chips for the SSIS events the run logged, in the order a run logs them (All, Problems, then PreValidate,
     PostValidate, PreExecute, Information, Warning, Error, TaskFailed and the rest, each with its count), and the messages in a
     core grid filling the rest of the page, newest first, with the grid's column filters, sort, Copy and Save Results As.
@@ -36,8 +41,37 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   - **Details**: folder, project, package, times, who ran it and where, beside the parameters the run used in their own grid (a
     sensitive one's value is never read). Switching reads nothing again; each step keeps its view, chips and task for Back.
 
-  No grid scrolls inside another scroll: the page itself never scrolls, and each grid (and the message, and a long task list)
-  scrolls on its own.
+  The run history and the task timeline take the height they need and the messages (or details) fill the rest. When that
+  leaves the messages less than 320 px (a short document, a long task list, Show all), the page scrolls as one, rather than
+  the summary scrolling on its own or the grid shrinking out of use. The package page's grid fills the rest of its page the
+  same way, scrolling as one when the grid would be under 240 px.
+
+### Run history
+
+The package page and the run page chart a package's runs the same way: one bar per run, oldest on the left, its height the
+run's duration on a round scale (the value axis on the left, start days or, when every run started the same day, times
+under it). Succeeded runs are in the accent colour, failed and unexpectedly ended runs in the error colour, canceled and
+never-started runs grey, and a running run hatched to the server's clock; a run of a few seconds still shows as a short bar.
+A dashed line is the median of the succeeded (and completed) runs (between two middle runs, their mean; on a run page the
+header's usual duration), and a shaded band their middle half (25th to 75th percentile), so a slow run stands out without reading
+numbers; a dot above a bar marks a run with warnings (past 120 runs, where bars lose their gaps, the dots are left out).
+The legend names each colour and mark. On a run page this run is outlined and labelled This run, so even a run of seconds
+against a median of minutes is easy to find (when the bars reach the right end, the median's label moves to the left, clear of it), and measured against the
+others (it is left out of the median).
+
+Hovering or focusing a bar shows its card: ID, status, start, duration against the median, errors, warnings (every operation
+message, as the package's runs count them, so a run that failed before its package logged can show an error the run's own
+message counts do not) and caller. It
+sits over the bar, or under the chart when the page has no room above. A click or Enter opens that run in the document
+(Back returns). The bars are one tab stop: Left and Right move between them, Home and End go to the oldest and newest.
+
+The package page adds tiles over the chart, for the runs it shows (the header's facts count every run read): success rate
+(succeeded among the finished runs; a created run that never started is not finished), failed (and the last
+failure's day), median, P90 (9 in 10 succeeded runs finished within it), trend (the median of the newest 10 succeeded runs
+against the 10 before them; it needs at least 15 succeeded runs, and warns past +10%) and the succeeded streak. Its **Runs** control shows
+the newest 20, 50 or 100 runs or all the page read; the choice is the
+[`integrationServices.runHistoryRuns`](settings.md) setting. The chart is plain buttons rather than a live chart: it draws
+from the page's read and polls nothing.
 
 `ssis.execution` reads a run on the SSIS read pool, bounded (the newest 5,000 messages of the chosen events and task, each cut at
 4,000 characters, said when it happens). A purged execution (the catalog's retention cleanup), a server without the catalog,
@@ -589,8 +623,9 @@ one batch on the SSIS read pool, under the read gates, the read prologue and the
 - the newest messages of the chosen types, and of one task when `source` names it (`message_source_name`), from `catalog.event_messages`, newest first: at most 5,000, and fewer past the answer's size estimate, which set `truncated`;
 - the task timeline: each of `catalog.executables`, its `catalog.executable_statistics` rows summed (a task in a loop runs more than once), in the order they started, at most 1,000;
 - the parameter values the run used (`catalog.execution_parameter_values`, at most 1,000); a sensitive one's value is never read;
-- this run and the package's 15 runs before it (the run strip), and the package's next run (Newer run);
-- each task's usual duration: the median of its successful runs in the package's last 16 succeeded runs (status 7) before this one.
+- this run and the package's 29 runs before it (the run history), each with its caller and its error and warning message counts (one pass over
+  its `catalog.operation_messages`), and the package's next run (Newer run);
+- each task's usual duration: the median of its successful runs in the package's last 30 succeeded runs (status 7) before this one.
 
 A message, path, task name or parameter value keeps 4,000 characters (read one past, so a longer one ends in "…"). The type filter is one
 bit parameter per message type, from the catalogue, so the text is constant; Unknown (`-1`) also keeps every type the catalogue does not name.
@@ -783,5 +818,5 @@ Environment reference types: `R` Relative, `A` Absolute. Parameter value types: 
 | `executionMessageChars` | 4,000 | Characters of one message, execution path, task name or parameter value an execution read keeps; a longer one ends in "…" |
 | `executionTasks` | 1,000 | Executables one execution read holds for the task timeline; more set `tasksTruncated` |
 | `executionParameters` | 1,000 | Parameter values one execution read holds |
-| `executionRuns` | 16 | Runs in the run strip (this one and those before it), and the succeeded runs the usual durations come from |
+| `executionRuns` | 30 | Runs in a run page's run history (this one and those before it), and the succeeded runs the usual durations come from |
 | `packageRuns` | 1,000 | Runs the package step lists (`ssis.packageRuns`); more set `truncated` |
