@@ -1477,7 +1477,12 @@ export const commandCatalog = {
   // The results toolbar's Profile and Row size toggles (queryResults.grid.columnProfile, queryResults.grid.rowSize).
   'output.toggleColumnProfile': {
     title: 'Show Column Profile', category: 'Query', icon: 'graph', keywords: ['profile', 'stats', 'statistics', 'distinct', 'nulls', 'histogram', 'grid', 'column'], providers: both, methods: ['results.profile'],
-    toggled: 'resultsColumnProfile', menus: [{ menu: 'output.context', group: '4_view', order: 3, title: 'Column Profile', mnemonic: 'f', when: "outputView == 'grid'" }, { menu: 'output.tools', group: '3_show', order: 1, title: 'Column Profile', mnemonic: 'f' }, { menu: 'output.profile.context', group: 'z_close', order: 1, title: 'Close Column Profile', mnemonic: 'c' }]
+    toggled: 'resultsColumnProfile', menus: [{ menu: 'output.context', group: '4_view', order: 3, title: 'Column Profile', mnemonic: 'f', when: "outputView == 'grid'" }, { menu: 'output.tools', group: '3_show', order: 1, title: 'Column Profile', mnemonic: 'f' }]
+  },
+  // The column profile's Close button and its menu's Close Column Profile: a plain command, never drawn checked, as the toggle is.
+  'output.closeColumnProfile': {
+    title: 'Close Column Profile', category: 'Query', icon: 'close', keywords: ['profile', 'close', 'hide', 'panel'], providers: both, palette: false,
+    menus: [{ menu: 'output.profile.context', group: 'z_close', order: 1, mnemonic: 'c' }]
   },
   // The column profile's Selected Columns Only button (queryResults.grid.columnProfileSelectedOnly); Ctrl+hover on the panel
   // (gestures.ts output.profilePeekHover) shows the other list while held.

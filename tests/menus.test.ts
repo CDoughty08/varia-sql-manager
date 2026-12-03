@@ -425,7 +425,7 @@ describe('menu state', () => {
       // The column profile's Selected Columns Only button, also in the results toolbar's ⋯ menu.
       'output.toggleProfileSelectedColumns',
       // The column profile's side: its head's Move button and right-click menu, the results toolbar's ⋯ menu and the palette.
-      'output.toggleProfileLeft', 'output.moveProfileLeft', 'output.moveProfileRight',
+      'output.toggleProfileLeft', 'output.moveProfileLeft', 'output.moveProfileRight', 'output.closeColumnProfile',
       // An out-of-date Pivot's caption offers Update, also in the grid's menu.
       'output.updatePivot',
       // The grid menu's Transpose submenu, also the results toolbar's Transposed and Headers.

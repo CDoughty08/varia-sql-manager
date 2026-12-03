@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (487)
+## Commands (488)
 
 ### File
 
@@ -224,7 +224,8 @@ keys it uses are listed below.
 | Go to Next Difference | `output.compareNextDifference` | Alt+F5 (`outputGridFocus && resultsGridComparison`) | Alt+F5 (`outputGridFocus && resultsGridComparison`) | ⌥F5 (`outputGridFocus && resultsGridComparison`) | `resultsGridComparison` | Query Output context menu › Go to Next Difference; Results toolbar › More results tools › Go to Next Difference |
 | Go to Previous Difference | `output.comparePreviousDifference` | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | ⌥⇧F5 (`outputGridFocus && resultsGridComparison`) | `resultsGridComparison` | Query Output context menu › Go to Previous Difference; Results toolbar › More results tools › Go to Previous Difference |
 | Go to Possible Match | `output.compareGoToPossibleMatch` | — | — | — | `comparisonRowHasPartner` | Query Output context menu › Go to Possible Match |
-| Show Column Profile | `output.toggleColumnProfile` | — | — | — | Always; checked when `resultsColumnProfile` | Query Output context menu › Column Profile; Results toolbar › More results tools › Column Profile; Column profile context menu › Close Column Profile |
+| Show Column Profile | `output.toggleColumnProfile` | — | — | — | Always; checked when `resultsColumnProfile` | Query Output context menu › Column Profile; Results toolbar › More results tools › Column Profile |
+| Close Column Profile (not in the palette) | `output.closeColumnProfile` | — | — | — | Always | Column profile context menu › Close Column Profile |
 | Column Profile: Selected Columns Only | `output.toggleProfileSelectedColumns` | — | — | — | Always; checked when `resultsProfileSelectedOnly` | Results toolbar › More results tools › Profile Selected Columns Only; Column profile context menu › Selected Columns Only |
 | Column Profile: Dock on Left | `output.toggleProfileLeft` | — | — | — | Always; checked when `resultsProfileLeft` | Results toolbar › More results tools › Column Profile on Left |
 | Column Profile: Move to Left (not in the palette) | `output.moveProfileLeft` | — | — | — | Always | Column profile context menu › Move to Left |
@@ -1404,7 +1405,7 @@ Right-click the column profile panel beside the results, or press Shift+F10 or t
 | `1_dock` | **M**ove to Left | `output.moveProfileLeft` | `!resultsProfileLeft` |
 | `1_dock` | **M**ove to Right | `output.moveProfileRight` | `resultsProfileLeft` |
 | `2_list` | Selected Columns **O**nly | `output.toggleProfileSelectedColumns` | Always |
-| `z_close` | **C**lose Column Profile | `output.toggleColumnProfile` | Always |
+| `z_close` | **C**lose Column Profile | `output.closeColumnProfile` | Always |
 
 ## Context keys (217)
 

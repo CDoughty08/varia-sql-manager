@@ -44,7 +44,7 @@ export const queryResultsSettings = [
   {
     key: 'queryResults.grid.columnProfileWidth', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Column profile width', type: 'integer', min: 200, max: 800, default: 300, unit: 'px', varia: true,
     keywords: ['profile', 'width', 'size', 'resize', 'sash', 'splitter'],
-    description: 'Preferred width of the column profile panel, on either side. Drag the edge between the panel and the grid to change it, or double-click the edge to go back to 300 px. The panel never takes more than half the results, so the grid keeps room.'
+    description: 'Preferred width of the column profile panel, on either side. Drag the edge between the panel and the grid to change it, or double-click the edge to go back to 300 px. The panel takes at most half the room the results leave beside Pivot, and at least 200 px, so the grid keeps room.'
   },
   {
     key: 'queryResults.grid.columnProfileSelectedOnly', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Show only the selected columns in the column profile', type: 'boolean', default: false, varia: true,

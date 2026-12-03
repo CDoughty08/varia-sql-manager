@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { menuForTarget } from '../src/renderer/src/menus/targets'
-import { profileWidthBounds } from '../src/renderer/src/results/ColumnProfilePanel'
+import { profileWidthBounds, profileWidthIn } from '../src/renderer/src/results/ColumnProfilePanel'
 import { settingDef } from '../src/shared/settings/catalog'
 import { workbenchFixture } from './fixtures/workbench'
 
@@ -18,17 +18,26 @@ describe('column profile side', () => {
     expect(settingDef('queryResults.grid.columnProfileWidth')).toMatchObject({
       type: 'integer', default: profileWidthBounds.defaultWidth, min: profileWidthBounds.minWidth, max: profileWidthBounds.maxWidth
     })
-    // The grid keeps at least half the results.
-    expect(profileWidthBounds.maxShare).toBe(0.5)
+    // The grid keeps at least half the results: the width drawn (and the sash's value) is held to half of the room the
+    // results leave beside Pivot, and never under the minimum; unmeasured, only the setting's range applies.
+    expect(profileWidthIn(600, 2000)).toBe(600)
+    expect(profileWidthIn(600, 800)).toBe(400)
+    expect(profileWidthIn(600, 800, 280)).toBe(260)
+    expect(profileWidthIn(600, 300)).toBe(200)
+    expect(profileWidthIn(900, undefined)).toBe(800)
+    expect(profileWidthIn(Number.NaN, undefined)).toBe(300)
   })
   it("offers the move to the other side in the panel's menu, and the toolbar's ⋯ menu checks Column Profile on Left", async () => {
     const { menus, commands, settings } = fixture()
     expect(menuForTarget.columnProfile).toBe('output.profile.context')
     const target = { kind: 'columnProfile', tabId: 't1' } as const
     const titles = () => menus.resolve('output.profile.context', target).map(item => item.kind === 'separator' ? '-' : item.title)
+    // Close is a plain item, never drawn as a ticked checkbox; Selected Columns Only is a toggle.
+    const checks = () => menus.resolve('output.profile.context', target).flatMap(item => item.kind === 'command' ? [[item.title, item.checked]] : [])
     const onLeft = () => menus.resolve('output.tools', { kind: 'resultsTools', tabId: 't1' }).find(item => item.kind === 'command' && item.id === 'output.toggleProfileLeft')
     expect(titles()).toEqual(['Move to Left', '-', 'Selected Columns Only', '-', 'Close Column Profile'])
     expect(onLeft()).toMatchObject({ title: 'Column Profile on Left', checked: false })
+    expect(checks()).toEqual([['Move to Left', undefined], ['Selected Columns Only', false], ['Close Column Profile', undefined]])
 
     await commands.execute('output.moveProfileLeft', undefined, 'menu')
     expect(settings.getSnapshot().values['queryResults.grid.columnProfilePosition']).toBe('left')
@@ -42,5 +51,8 @@ describe('column profile side', () => {
     expect(settings.getSnapshot().values['queryResults.grid.columnProfilePosition']).toBe('left')
     await commands.execute('output.moveProfileRight', undefined, 'menu')
     expect(settings.getSnapshot().values['queryResults.grid.columnProfilePosition']).toBe('right')
+    await settings.choose('queryResults.grid.columnProfile', true)
+    await commands.execute('output.closeColumnProfile', undefined, 'menu')
+    expect(settings.getSnapshot().values['queryResults.grid.columnProfile']).toBe(false)
   })
 })

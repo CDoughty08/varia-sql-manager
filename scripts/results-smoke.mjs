@@ -1945,7 +1945,9 @@ try {
   await expect(columnProfile(page)).toHaveCount(1)
   await expect(columnProfile(page)).toContainText('100 rows')
   // Its side and width (queryResults.grid.columnProfilePosition, columnProfileWidth): the head's Move button docks it on the
-  // left of the grid, its sash widens it from the keyboard, and its right-click menu moves it back to the right.
+  // left of the grid, its sash widens it from the keyboard, and its right-click menu moves it back to the right. A wide
+  // window gives the panel room to grow past its 300 px default whatever the runner's display.
+  await resize(1280, 800)
   const sideOf = async () => {
     const [panel, grid] = await Promise.all([columnProfile(page).boundingBox(), anyResultGrid(page).boundingBox()])
     return panel.x < grid.x ? 'left' : 'right'
@@ -1967,8 +1969,19 @@ try {
   expect(await menuItemNames(profileMenu)).toEqual(['Move to Right', 'Selected Columns Only', 'Close Column Profile'])
   await profileMenu.getByRole('menuitem', { name: 'Move to Right' }).click()
   await expect.poll(sideOf).toBe('right')
-  // The width is one for both sides.
+  // The width is one for both sides, and the panel kept its cards through the move.
   await expect(sash).toHaveAttribute('aria-valuenow', '316')
+  await expect(columnProfile(page)).toContainText('100 rows')
+  // Remembered: closed (which saves a width still waiting) and opened again, it has the width; a double-click on the sash
+  // goes back to 300 px, so later steps see the default.
+  await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
+  await expect(columnProfile(page)).toHaveCount(0)
+  await show('Profile').click()
+  await expect(sash).toHaveAttribute('aria-valuenow', '316')
+  await sash.dblclick()
+  await expect(sash).toHaveAttribute('aria-valuenow', '300')
+  await expect(columnProfile(page)).toContainText('100 rows')
+  await resize(...fullSize)
   await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
   await expect(columnProfile(page)).toHaveCount(0)
   await expect(show('Profile')).toHaveAttribute('aria-pressed', 'false')
