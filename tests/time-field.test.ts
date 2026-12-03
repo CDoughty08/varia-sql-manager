@@ -14,7 +14,8 @@ import {
 } from '../src/renderer/src/kit/time-field'
 import { compare, selectorParts, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
-import { formatDate, freq, noEndDate, parseDate, subday, type AgentScheduleFields } from '../src/shared/agent/schedule'
+import { formatDate, freq, noEndDate, parseDate, secondsOf, subday, type AgentScheduleFields } from '../src/shared/agent/schedule'
+import { dutyTime } from '../src/renderer/src/agent/OperatorDocument'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
@@ -410,14 +411,16 @@ describe('The time picker', () => {
     expect(reached).toEqual([])
   })
 
-  it('gives nothing back after a press that ends in pointercancel, and later presses go back to the column last used', async () => {
+  it('settles a press outside once, even one that ends in pointercancel, giving the focus to the column last used', async () => {
     const host = await mount(createElement(Field, { seen: [] }))
     const elsewhere = [...host.querySelectorAll('button')].find(item => item.textContent === 'Elsewhere')!
     await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
     await act(async () => { elsewhere.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })) })
     await act(async () => { (document.activeElement as HTMLElement).blur(); document.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true })) })
+    // A press the browser cancelled still gives the focus back, so a dialog behind keeps its keys.
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Hours')
     // A later press that leaves the focus on the body is not the old press's to answer.
-    await act(async () => { document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })) })
+    await act(async () => { (document.activeElement as HTMLElement).blur(); document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })) })
     expect(document.activeElement).toBe(document.body)
     // Open on the hours, move to the minutes column, press outside: the minutes take the focus once the press is over.
     await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
@@ -433,13 +436,44 @@ describe('The time picker', () => {
     const host = await mount(createElement('form', { onKeyDown: (event: { key: string }) => reached.push(event.key) }, createElement(Field, { seen })))
     await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
     await key(document.activeElement!, 'ArrowDown')
-    const hours = host.querySelector<HTMLInputElement>('[aria-label="Hours"]')!
-    await act(async () => { hours.focus() })
+    const minutes = host.querySelector<HTMLInputElement>('[aria-label="Minutes"]')!
+    await act(async () => { minutes.focus() })
     expect(picker()).not.toBeNull()
-    await key(hours, 'Enter')
+    await key(minutes, 'Enter')
     expect(picker()).toBeNull()
     expect(seen.at(-1)).toBe(at(10, 15))
     expect(reached).not.toContain('Enter')
+    // The focus stays on the part Enter was pressed in, not the column the picker opened on; Alt+Down does the same.
+    expect(document.activeElement).toBe(minutes)
+    await key(minutes, 'ArrowDown', { altKey: true })
+    expect(picker()).not.toBeNull()
+    const seconds = host.querySelector<HTMLInputElement>('[aria-label="Seconds"]')!
+    await act(async () => { seconds.focus() })
+    await key(seconds, 'ArrowDown', { altKey: true })
+    expect(picker()).toBeNull()
+    expect(document.activeElement).toBe(seconds)
+  })
+
+  it('types and cancels on a field without seconds over a stored time that has them (pager duty, whole minutes)', async () => {
+    const saved: number[] = []
+    function Duty() {
+      const [stored, setStored] = useState(235959)
+      return createElement(TimeField, { label: 'End', seconds: false, value: secondsOf(stored), onChange: next => { const time = dutyTime(next); saved.push(time); setStored(time) } })
+    }
+    const host = await mount(createElement(Duty))
+    const minutes = host.querySelector<HTMLInputElement>('[aria-label="Minutes"]')!
+    await act(async () => { minutes.focus() })
+    await key(minutes, '3')
+    await key(minutes, '0')
+    // 3 then 0 is 30, not a fresh 0, though the stored 23:59:59 had seconds the field does not show.
+    expect(saved.at(-1)).toBe(233000)
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('AM or PM')
+    // Cancel puts back the time the picker opened on, though the parent stores whole minutes.
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { option('Hours', '10').click() })
+    expect(saved.at(-1)).toBe(223000)
+    await act(async () => { [...picker()!.querySelectorAll('button')].find(item => item.textContent === 'Cancel')!.click() })
+    expect(saved.at(-1)).toBe(233000)
   })
 
   it('gives the focus back to the field when the window loses it with the picker open', async () => {

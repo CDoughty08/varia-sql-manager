@@ -32,8 +32,11 @@ interface Typing { readonly part: TimePart; readonly digits: string; readonly ba
  * on), Up/Down, Home/End, Backspace, A/P and a pasted time, and the clock button (or Alt+Down) opens a picker of hour, minute,
  * second and AM/PM columns. Each part is a real input, so the workbench's keys treat it as text entry (contextkeys.ts).
  */
-export default function TimeField({ value, onChange, label, id, seconds = true, clock = timeFieldClock, disabled, className }: Props) {
+export default function TimeField({ value: given, onChange, label, id, seconds = true, clock = timeFieldClock, disabled, className }: Props) {
   const shape: TimeShape = { clock, seconds }
+  // A field without seconds holds whole minutes: seconds the stored time had would make every value it sends come back
+  // different (the parent keeping whole minutes), and lose the digits being typed and the time Cancel puts back.
+  const value = seconds ? given : given - given % 60
   const parts = timeParts(shape)
   const [active, setActive] = useState(0)
   const [typing, setTyping] = useState<Typing>()
@@ -62,7 +65,7 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
 
   const keyDown = (event: KeyboardEvent<HTMLInputElement>, index: number) => {
     const part = parts[index]!
-    if (event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) { event.preventDefault(); toggle(index); return }
+    if (event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) { event.preventDefault(); toggle(index, false); return }
     if (event.ctrlKey || event.metaKey || event.altKey) return
     const digits = current?.part === part ? current.digits : undefined, before = current?.part === part ? current.before : value
     if (/^\d$/.test(event.key)) {
@@ -88,9 +91,9 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
         change(erased.value, erased.digits === undefined ? undefined : { part, digits: erased.digits, base: erased.value, before: erased.digits ? before : erased.value })
         return
       }
-      // With the picker open, Enter in a part keeps its time, as Set does, rather than pressing a dialog's OK.
+      // With the picker open, Enter in a part keeps its time, as Set does, rather than pressing a dialog's OK; the focus stays.
       case 'Enter':
-        if (picker) { event.preventDefault(); event.stopPropagation(); close(true, true) }
+        if (picker) { event.preventDefault(); event.stopPropagation(); close(true, false) }
         return
       // Escape closes the picker first (putting its time back), then undoes digits being typed (the part's value before them,
       // as erasing them does); only then is it the dialog's.
@@ -105,7 +108,7 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
   const paste = (event: ClipboardEvent<HTMLInputElement>) => {
     event.preventDefault()
     const pasted = parseTimeText(event.clipboardData.getData('text/plain'))
-    if (pasted !== undefined) change(shape.seconds ? pasted : pasted - pasted % 60 + value % 60)
+    if (pasted !== undefined) change(shape.seconds ? pasted : pasted - pasted % 60)
   }
   const leave = (event: FocusEvent) => {
     const to = event.relatedTarget as Node | null
@@ -116,9 +119,10 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
 
   // The picker: Set or Enter keeps the time it shows, Cancel or Escape puts back the time it opened on, a press elsewhere keeps it.
   const columns = pickerColumns(value, shape)
-  function toggle(index = active) {
+  // From a part, closing leaves the focus on that part; from the button, it goes back to the column's part.
+  function toggle(index = active, refocus = true) {
     if (disabled) return
-    if (picker) { close(true, true); return }
+    if (picker) { close(true, refocus); return }
     // Drawn in the modal dialog's layer when there is one, else the document's body: a document pane's container query
     // (container-type) would otherwise hold a fixed popover to the pane. React still bubbles its events to the field.
     const field = root.current
@@ -187,12 +191,12 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
     placeCard()
     // Closing takes the focused column away: the focus goes back to the field's part unless the press gave it to something else
     // (checked once the press is over), so a dialog behind keeps its keys. Leaving the window puts it there for the return.
-    // A press that ends in pointercancel (a drag the browser took over) gives nothing back, and leaves no listener behind.
-    const back = (event: Event) => {
+    // The press's own pointerup or pointercancel (a drag the browser took over) settles it, and leaves no listener behind.
+    const back = () => {
       doc.removeEventListener('pointerup', back, true)
       doc.removeEventListener('pointercancel', back, true)
       const active = doc.activeElement
-      if (event.type === 'pointerup' && (!active || active === doc.body)) refocus.current()
+      if (!active || active === doc.body) refocus.current()
     }
     const press = (event: PointerEvent) => {
       const path = event.composedPath()
