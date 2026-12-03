@@ -129,8 +129,22 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     if (this.disposed || !this.canOpen(node) || node.ref.type !== 'object') return undefined
     const identity = bigQueryObjectIdentity(node.ref.object)
     if (!identity) return undefined
+    return this.openObject(node.connectionId, identity, tab, node.subtype)
+  }
+
+  /**
+   * Opens BigQuery Properties directly for an object identity (for example, a finished query job's temporary or named
+   * destination table from Messages) without requiring an Object Explorer tree node.
+   */
+  openObject(
+    connectionId: string,
+    identity: { readonly kind: BigQueryPropertyKind; readonly project: string; readonly dataset: string; readonly name: string },
+    tab?: BigQueryPropertiesTabId,
+    subtype?: NodeSubtype
+  ): string | undefined {
+    if (this.disposed || !connectionId || !isBigQueryPropertyKind(identity.kind) || !identity.project || !identity.dataset || !identity.name) return undefined
     const existing = Object.entries(this.getSnapshot().views).find(([, view]) =>
-      view.connectionId === node.connectionId && view.kind === identity.kind
+      view.connectionId === connectionId && view.kind === identity.kind
       && view.project === identity.project && view.dataset === identity.dataset && view.name === identity.name
     )
     if (existing) {
@@ -155,11 +169,12 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
       && (tab !== 'preview' || supportsPreviewTab(identity.kind))
       ? tab
       : 'overview'
-    const document = this.o.documents.openCustom('bigQueryProperties', identity.name, node.connectionId, identity.dataset)
+    const tabTitle = identity.dataset.startsWith('_') ? `Temporary table · ${identity.name.length > 28 ? identity.name.slice(0, 27) + '…' : identity.name}` : identity.name
+    const document = this.o.documents.openCustom('bigQueryProperties', tabTitle, connectionId, identity.dataset)
     this.set(document.id, {
-      connectionId: node.connectionId,
+      connectionId,
       kind: identity.kind,
-      ...(node.subtype === undefined ? {} : { subtype: node.subtype }),
+      ...(subtype === undefined ? {} : { subtype }),
       project: identity.project,
       dataset: identity.dataset,
       name: identity.name,

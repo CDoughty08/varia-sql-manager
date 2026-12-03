@@ -275,9 +275,26 @@ export const sessionCloseResultSchema = z.object({
     message: z.string().max(2001).optional(), jobId: z.string().min(1).max(1024).optional()
   }).strict().optional()
 }).strict()
+const bigQueryDestinationTableSchema = z.object({
+  project: z.string().min(1).max(128), dataset: z.string().min(1).max(1024), table: z.string().min(1).max(1024), temporary: z.boolean()
+}).strict()
+const bigQueryChildTableSchema = z.object({
+  resultIndex: z.number().int().min(1).max(limits.maxResultSets.max),
+  name: z.string().min(1).max(256).optional(),
+  jobId: z.string().min(1).max(1024),
+  location: z.string().min(1).max(64).optional(),
+  rows: count.optional(),
+  bytesProcessed: count.optional(),
+  destination: bigQueryDestinationTableSchema
+}).strict()
 const bigQueryJobSummarySchema = z.object({
   project: z.string().min(1).max(1024), jobId: z.string().min(1).max(1024), location: z.string().min(1).max(64).optional(), statementType: z.string().min(1).max(64).optional(),
-  bytesProcessed: count.optional(), bytesBilled: count.optional(), cacheHit: z.boolean().optional(), slotMs: count.optional()
+  bytesProcessed: count.optional(), bytesBilled: count.optional(), cacheHit: z.boolean().optional(), slotMs: count.optional(),
+  user: z.string().min(1).max(320).optional(), createdAt: count.optional(), startedAt: count.optional(), endedAt: count.optional(),
+  priority: z.string().min(1).max(32).optional(), maximumBytesBilled: count.optional(), session: z.boolean().optional(),
+  labels: z.array(z.object({ key: z.string().max(63), value: z.string().max(63) }).strict()).max(64).optional(),
+  destination: bigQueryDestinationTableSchema.optional(),
+  childTables: z.array(bigQueryChildTableSchema).max(limits.maxResultSets.max).optional()
 }).strict()
 
 /** The query.execute summary: the stored messages, the errors kept past their cap, and up to 8 notes about truncation. */

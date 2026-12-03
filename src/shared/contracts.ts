@@ -428,8 +428,31 @@ export interface QueryMultiResult {
   completedAt: string
   combineWarnings?: string[]
 }
-/** A BigQuery query job: its id and the statistics BigQuery reported (each absent when it did not, as the emulator does not).
- *  Bytes are priced on demand by `src/shared/bigquery/cost.ts`. */
+/** A BigQuery query job's destination table (an anonymous temporary result table in a `_`-prefixed hidden dataset, or a named table). */
+export interface BigQueryDestinationTable {
+  project: string
+  dataset: string
+  table: string
+  /** True when BigQuery wrote results to an anonymous temporary table (dataset starts with `_`). */
+  temporary: boolean
+}
+/** A BigQuery script child SELECT job's destination table, mapped to its 1-based result set index and optional `#Name` label. */
+export interface BigQueryChildTable {
+  resultIndex: number
+  name?: string
+  jobId: string
+  location?: string
+  rows?: number
+  bytesProcessed?: number
+  destination: BigQueryDestinationTable
+}
+/** A BigQuery job label key/value pair. */
+export interface BigQueryJobLabel {
+  key: string
+  value: string
+}
+/** A BigQuery query job: its id, statistics, destination table(s), and job information BigQuery reported (each absent when
+ *  it did not, as the emulator does not). Bytes are priced on demand by `src/shared/bigquery/cost.ts`. */
 export interface BigQueryJobSummary {
   project: string
   jobId: string
@@ -440,6 +463,17 @@ export interface BigQueryJobSummary {
   bytesBilled?: number
   cacheHit?: boolean
   slotMs?: number
+  user?: string
+  createdAt?: number
+  startedAt?: number
+  endedAt?: number
+  priority?: string
+  maximumBytesBilled?: number
+  /** Whether the job ran inside a BigQuery session (the session id itself stays in the backend). */
+  session?: boolean
+  labels?: BigQueryJobLabel[]
+  destination?: BigQueryDestinationTable
+  childTables?: BigQueryChildTable[]
 }
 /** An idle session's open transaction as `query.session.state` read it: `checked` is false when its SET options (SHOWPLAN_*,
  *  NOEXEC, PARSEONLY or FMTONLY ON) kept the SELECT from returning @@TRANCOUNT, so it may hold one. */

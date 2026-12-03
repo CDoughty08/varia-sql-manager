@@ -55,7 +55,8 @@ internal sealed partial class BigQueryService
                 return MapRoutine(found, args.Name, fullName, watch.ElapsedMilliseconds);
             }
             var table = await MetadataAsync(connection, BqMethod.TablesGet, t => connection.Client.Service.Tables.Get(args.Project, args.Dataset, args.Name).ExecuteAsync(t), budget.Token);
-            ObjectDetails?.TableRead(args.ConnectionId, args.Project, args.Dataset, args.Name, table);
+            // Anonymous temporary result tables live in hidden `_`-prefixed datasets and do not belong in the Search Objects index.
+            if (!args.Dataset.StartsWith('_')) ObjectDetails?.TableRead(args.ConnectionId, args.Project, args.Dataset, args.Name, table);
             return MapTable(table, args.Name, fullName, watch.ElapsedMilliseconds);
         }
         catch (Exception error) when (error is not RequestException { Code: "INVALID_PARAMS" })

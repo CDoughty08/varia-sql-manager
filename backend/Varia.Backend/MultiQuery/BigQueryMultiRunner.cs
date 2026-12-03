@@ -312,6 +312,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
         long keptRows = 0;
         var discarded = 0;
         var succeededChildren = 0;
+        var childTables = new List<BigQueryChildTable>();
         var statementSlot = 0;
         var crossEngineSelectCount = 0;
         var stopAsked = 0;
@@ -397,6 +398,11 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 var childArgs = target.MaxRows <= 0 ? targetArgs : left > 0 ? targetArgs with { MaxRows = (int)left } : targetArgs with { Residence = "memory" };
                 var keptBefore = left > 0 ? 0 : keptRows;
                 sets.Add(set);
+                if (child.Destination is { } childDestination && childTables.Count < 1000)
+                {
+                    var clippedName = childName is { Length: > 0 } ? (childName.Length <= 256 ? childName : childName[..256]) : null;
+                    childTables.Add(new(sets.Count, clippedName, child.Id, SqlService.KnownLocation(child.Location) ?? location, rows >= 0 ? rows : null, child.BytesProcessed, childDestination));
+                }
                 currentSet = set;
                 await service.IngestBigQueryChildResultAsync(childArgs, connection, project, child.Id, child.Location ?? location,
                     childPlan, first, set, target.Budget, rows, roomWaited, target.Events, warn, target.Messages, target.MaxRows, keptBefore, token, state.Residence);
@@ -1031,7 +1037,11 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
             EmitTargetState(target, status, 0, 1, recordsAffected, sets.Count, watch.ElapsedMilliseconds, summary?.BytesProcessed, targetError);
             var outcome = new MultiTargetOutcome(target.Target.TargetKey, Providers.BigQuery, target.Target.Label, status,
                 0, 1, recordsAffected, watch.ElapsedMilliseconds, [.. sets.Select(s => s.ResultId)], target.Target.Environment,
-                BytesProcessed: summary?.BytesProcessed, Job: summary ?? (wasCreated ? new BigQueryJobSummary(project, jobId, curLocation) : null), Error: targetError);
+                BytesProcessed: summary?.BytesProcessed,
+                Job: summary is not null
+                    ? (childTables.Count > 0 ? summary with { Destination = null, ChildTables = childTables } : summary)
+                    : (wasCreated ? new BigQueryJobSummary(project, jobId, curLocation) : null),
+                Error: targetError);
             return new(new MultiTargetPhase1Result(outcome, sets, NeedsCommit: false, discarded));
         }
         finally

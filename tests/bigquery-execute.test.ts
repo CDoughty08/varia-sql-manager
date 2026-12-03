@@ -37,10 +37,22 @@ describe('BigQuery query.execute', () => {
       resultSets: [], discardedResultSets: 0, messages: [], recordsAffected: -1, elapsedMs: 5, status: 'completed', completedBatches: 1, totalBatches: 1,
       database: 'd'.repeat(1024), messagesTruncated: false, budget: { usedBytes: 0, globalBytes: 1, queryBytes: 1, seq: 1 }, completedAt: '2026-11-18T09:30:00.0000000+00:00'
     }
-    const job = { project: 'example-project', jobId: 'varia_0123', location: 'US', statementType: 'SELECT', bytesProcessed: 1024, bytesBilled: 10485760, cacheHit: false, slotMs: 250 }
+    const job = {
+      project: 'example-project', jobId: 'varia_0123', location: 'US', statementType: 'SELECT', bytesProcessed: 1024, bytesBilled: 10485760, cacheHit: false, slotMs: 250,
+      user: 'analyst@example.com', createdAt: 1_700_000_000_000, startedAt: 1_700_000_000_100, endedAt: 1_700_000_000_500, priority: 'INTERACTIVE', maximumBytesBilled: 10_000_000, session: true,
+      labels: [{ key: 'varia_client', value: 'varia' }],
+      destination: { project: 'example-project', dataset: '_anon_ds', table: 'anon_tbl', temporary: true }
+    }
+    const scriptJob = {
+      project: 'example-project', jobId: 'varia_script', statementType: 'SCRIPT',
+      childTables: [{ resultIndex: 1, name: 'Orders', jobId: 'child_1', location: 'US', rows: 10, bytesProcessed: 512, destination: { project: 'example-project', dataset: '_script_1', table: 'anon_1', temporary: true } }]
+    }
     expect(queryResultSchema.safeParse({ ...summary, job }).success).toBe(true)
+    expect(queryResultSchema.safeParse({ ...summary, job: scriptJob }).success).toBe(true)
     expect(queryResultSchema.safeParse({ ...summary, job: { project: 'p', jobId: 'j' } }).success).toBe(true)
     expect(queryResultSchema.safeParse({ ...summary, job: { ...job, extra: 1 } }).success).toBe(false)
     expect(queryResultSchema.safeParse({ ...summary, job: { ...job, bytesProcessed: -1 } }).success).toBe(false)
+    expect(queryResultSchema.safeParse({ ...summary, job: { ...job, destination: { ...job.destination, extra: 1 } } }).success).toBe(false)
+    expect(queryResultSchema.safeParse({ ...summary, job: { ...scriptJob, childTables: [{ ...scriptJob.childTables[0], resultIndex: 0 }] } }).success).toBe(false)
   })
 })

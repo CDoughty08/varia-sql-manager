@@ -177,6 +177,7 @@ internal sealed partial class SqlService
         BigQueryJobSummary? summary = null;
         // A script's children read so far (DONE, in statement order), how many succeeded, and the rows their DML changed.
         var readChildren = new HashSet<string>(StringComparer.Ordinal);
+        var childTables = new List<BigQueryChildTable>();
         var succeededChildren = 0;
         long childRowsAffected = -1;
         // The rows the script's result sets have kept so far: Maximum rows counts over every result set of the execution, as
@@ -247,6 +248,11 @@ internal sealed partial class SqlService
                 var childArgs = args.MaxRows <= 0 ? args : left > 0 ? args with { MaxRows = (int)left } : args with { Residence = "memory" };
                 var keptBefore = left > 0 ? 0 : keptRows;
                 sets.Add(set);
+                if (child.Destination is { } childDestination && childTables.Count < 1000)
+                {
+                    var clippedName = childName is { Length: > 0 } ? (childName.Length <= 256 ? childName : childName[..256]) : null;
+                    childTables.Add(new(sets.Count, clippedName, child.Id, KnownLocation(child.Location) ?? location, rows >= 0 ? rows : null, child.BytesProcessed, childDestination));
+                }
                 currentSet = set;
                 await IngestBigQueryChildResultAsync(childArgs, connection, project, child.Id, child.Location ?? location, childPlan, first, set, budget!, rows, roomWaited, events, warn, messages, args.MaxRows, keptBefore, token);
                 set.Complete();
@@ -532,6 +538,7 @@ internal sealed partial class SqlService
                 // BigQuery reports a script's statements as children; with none listed (the emulator) the parent's rows stand.
                 if (script && children is { Count: > 0 })
                 {
+                    if (childTables.Count > 0 && summary is not null) summary = summary with { Destination = null, ChildTables = childTables };
                     // The children's rows are the script's results; the parent's page repeats the last statement's.
                     if (childRowsAffected >= 0) recordsAffected = childRowsAffected;
                     messages.Add("The script completed.");
@@ -894,14 +901,35 @@ internal sealed partial class SqlService
         };
     }
 
-    internal static BigQueryJobSummary JobSummary(string project, string? location, string jobId, Job job)
+    internal static BigQueryJobSummary JobSummary(string project, string? location, string jobId, Job job, List<BigQueryChildTable>? childTables = null)
     {
         var statistics = job.Statistics;
         var query = statistics?.Query;
+        var config = job.Configuration;
+        var queryConfig = config?.Query;
         var statement = query?.StatementType is { Length: > 0 and <= 64 } type && type.All(c => char.IsAsciiLetterUpper(c) || c == '_') ? type : null;
+        var user = job.UserEmail is { Length: > 0 and <= 320 } email && !email.Any(char.IsControl) ? email : null;
+        var priority = queryConfig?.Priority is { Length: > 0 and <= 32 } prio && prio.All(c => char.IsAsciiLetterUpper(c) || c == '_') ? prio : null;
+        var session = statistics?.SessionInfo?.SessionId is { Length: > 0 } ? true : (bool?)null;
+        List<BigQueryJobLabel>? labels = null;
+        if (config?.Labels is { Count: > 0 } rawLabels)
+        {
+            var kept = new List<BigQueryJobLabel>(Math.Min(rawLabels.Count, 64));
+            foreach (var pair in rawLabels)
+                if (kept.Count < 64 && pair.Key is { Length: <= 63 } k && pair.Value is { Length: <= 63 } v && !k.Any(char.IsControl) && !v.Any(char.IsControl))
+                    kept.Add(new(k, v));
+            if (kept.Count > 0) labels = kept;
+        }
+        BigQueryDestinationTable? destination = null;
+        if (queryConfig?.DestinationTable is { } dest && BqNames.IsProject(dest.ProjectId) && BqNames.IsDataset(dest.DatasetId) && BqNames.IsTable(dest.TableId))
+            destination = new(dest.ProjectId!, dest.DatasetId!, dest.TableId!, dest.DatasetId!.StartsWith('_'));
+        var keptChildren = childTables is { Count: > 0 } ? childTables : null;
+        if (keptChildren is not null) destination = null;
         return new(project, jobId, KnownLocation(job.JobReference?.Location) ?? location, statement, Count(query?.TotalBytesProcessed ?? statistics?.TotalBytesProcessed),
-            Count(query?.TotalBytesBilled), query?.CacheHit, Count(query?.TotalSlotMs ?? statistics?.TotalSlotMs));
-        static long? Count(long? value) => value >= 0 ? value : null;
+            Count(query?.TotalBytesBilled), query?.CacheHit, Count(query?.TotalSlotMs ?? statistics?.TotalSlotMs),
+            user, Count(statistics?.CreationTime), Count(statistics?.StartTime), Count(statistics?.EndTime),
+            priority, Count(queryConfig?.MaximumBytesBilled), session, labels, destination, keptChildren);
+        static long? Count(long? value) => value is >= 0 and <= BigQueryLimits.MaxSafeInteger ? value : null;
     }
 
     /// <summary>The error value for a failed execution: the job's own error, or the failed call's, with a location mismatch
