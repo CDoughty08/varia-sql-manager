@@ -269,7 +269,7 @@ internal sealed partial class ObjectSearchService
                 {
                     floor = Limits.NamesReserveBytes;
                 }
-                var freeRoom = EvictionEnabled ? FreeRetryRoomBytes() : coordinator.AvailableRoomForRetry(read.Bytes, floor);
+                var freeRoom = FreeRetryRoomBytes(floor, read);
                 if (freeRoom <= recordedNeed) continue;
             }
             if (!Retry(key)) continue;
@@ -297,7 +297,7 @@ internal sealed partial class ObjectSearchService
                 if (state.Stale.ContainsKey((p, d)) || state.Relist.ContainsKey((p, d)) || state.StaleProjects.ContainsKey(p)) continue;
             }
             var unheldFloor = state.BigQuery ? BigQueryNamesFloor : 0;
-            var freeUnheld = EvictionEnabled ? FreeRetryRoomBytes() : coordinator.AvailableRoomForRetry(0, unheldFloor);
+            var freeUnheld = FreeRetryRoomBytes(unheldFloor);
             if (freeUnheld <= needed) continue;
             if (!Retry(needKey)) continue;
             if (!state.BigQuery && state.SqlStale.ContainsKey(needKey)) state.SqlStale[needKey] = ++state.StaleMarks;
@@ -570,7 +570,7 @@ internal sealed partial class ObjectSearchService
                     long mergeNeed;
                     lock (state.Gate) mergeNeed = state.RecordedNeed.GetValueOrDefault(database);
                     if (mergeNeed > 0 && (mergeNeed > Limits.MemoryBytes / 2
-                        || (EvictionEnabled ? FreeRetryRoomBytes() : coordinator.AvailableRoomForRetry(held.Bytes, 0)) <= mergeNeed))
+                        || FreeRetryRoomBytes(0, held) <= mergeNeed))
                     {
                         outcome = "whole";
                         break;
@@ -659,8 +659,7 @@ internal sealed partial class ObjectSearchService
             if (needed > 0)
             {
                 if (needed > Limits.MemoryBytes / 2) return false;
-                var free = EvictionEnabled ? FreeRetryRoomBytes() : coordinator.AvailableRoomForRetry(unit.Bytes, Limits.NamesReserveBytes);
-                return free > needed;
+                return FreeRetryRoomBytes(Limits.NamesReserveBytes, unit) > needed;
             }
             return budget.Free >= Limits.NamesReserveBytes + unit.Bytes;
         }
@@ -668,8 +667,7 @@ internal sealed partial class ObjectSearchService
         {
             if (needed == 0) return true;
             if (needed > Limits.MemoryBytes / 2) return false;
-            var free = EvictionEnabled ? FreeRetryRoomBytes() : coordinator.AvailableRoomForRetry(unit.Bytes, 0);
-            return free > needed;
+            return FreeRetryRoomBytes(0, unit) > needed;
         }
         return false;
     }

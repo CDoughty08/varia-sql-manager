@@ -40,7 +40,7 @@ export function parseHistoryRunKey(text: string): HistoryRunKey | undefined {
 }
 
 /** `agent.history`'s args, the viewer's filters: the checked jobs (absent: every job; empty: none, so no history is read), the date
- *  window in days, the run outcome, the message text (any row of the run), a step id (runs with a row of that step) and the selected
+ *  window in days, the run outcome, the text (in the job's name, a step name or any row's message), a step id (runs with a row of that step) and the selected
  *  run whose steps the second table lists. Each args replaces the last whole. The backend checks them again (AgentHistoryArgs.Check). */
 export const agentHistoryArgsSchema = z.object({
   jobs: z.array(z.guid()).max(agentLimits.historyJobs).refine(ids => new Set(ids.map(id => id.toLowerCase())).size === ids.length, 'A job is checked once.').optional(),
@@ -54,7 +54,7 @@ export const agentHistoryArgsSchema = z.object({
 }).strict().refine(args => !args.usual || args.jobs?.length === 1, 'Usual durations are read for one checked job.')
 export type AgentHistoryArgs = z.infer<typeof agentHistoryArgsSchema>
 
-/** The viewer's filters as it holds them: checked jobs (undefined: All jobs), the window, outcome, message text, step and selected run. */
+/** The viewer's filters as it holds them: checked jobs (undefined: All jobs), the window, outcome, search text, step and selected run. */
 export interface HistoryFilters {
   readonly checked?: readonly string[]
   readonly days?: number

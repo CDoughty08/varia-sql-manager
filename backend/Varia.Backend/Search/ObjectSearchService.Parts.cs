@@ -57,6 +57,10 @@ internal sealed partial class ObjectSearchService
     /// <summary>Check hook: fired when a part load attaches or adopts tiers (before/beside <c>explorer.index.changed</c>).</summary>
     internal Action<string, DatabaseIndex, IndexLedgerTier>? PartAttached { get; set; }
 
+    /// <summary>Check hook: awaited inside <see cref="LoadPartAsync"/> before reading from disk, so offline tests can
+    /// deterministically pause an in-flight cold load to verify coalescing, caps, cancellation, and timeout-to-loading.</summary>
+    internal Func<string, string, IndexLedgerTier, CancellationToken, Task>? BeforePartLoadForChecks { get; set; }
+
     private long rebuildWholeFallbacks;
 
     /// <summary>Count of rebuilds (merges, Apply, 4 h re-reads) that fell back to a whole read because cold parts could not all be loaded for room.</summary>
@@ -198,6 +202,7 @@ internal sealed partial class ObjectSearchService
         state.BigQuerySource = null;
         state.DeletedColdReadAt.Clear();
         state.SingleUnitReadsInFlight.Clear();
+        state.ActiveColdLoad = null;
         var shutdown = state.SingleUnitShutdown;
         state.SingleUnitShutdown = null;
         return shutdown;
@@ -205,58 +210,92 @@ internal sealed partial class ObjectSearchService
 
     /// <summary>
     /// Computes the free room admission can make by evicting, for memory-retry gates (docs/index-tiering-plan.md, Work that needs
-    /// a cold part): <c>min(limit / 2, limit - reserve - scratch - pendingDetailsHoldBack - stubs - forced - unevictable -
-    /// buildsInFlight - queuedWrites)</c>. A recorded need above <c>limit / 2</c> waits for the limit to rise.
-    /// When eviction is disabled, caps by currently free budget above held-back reserves (nothing can be evicted).
+    /// a cold part): <c>min(limit / 2, limit - effectiveFloor - stubs - forced - unevictable - buildsInFlight - queuedWrites)</c>,
+    /// capped by <c>budget.Free + evictable + creditUnevictable - effectiveFloor</c> so unledgered budget charges (reservations,
+    /// pending details, or forced test holds) and cutoff floors (<see cref="ObjectIndexLimits.NamesReserveBytes"/> /
+    /// BigQuery floors) are never bypassed. A recorded need above <c>limit / 2</c> waits for the limit to rise.
+    /// When eviction is disabled, caps by currently free budget above <paramref name="floor"/> (nothing can be evicted).
     /// </summary>
-    internal long FreeRetryRoomBytes()
+    internal long FreeRetryRoomBytes(long floor = 0, DatabaseIndex? creditUnit = null)
     {
         var shares = Limits.Shares;
+        var effectiveFloor = Math.Max(Math.Max(0, floor), shares.HeldBack + shares.PendingDetailsHoldBack);
         var forced = resources.ForcedBytes;
         if (!EvictionEnabled)
         {
-            // budget.Free already reflects budget.Used (which includes active builds and queued writes), so only subtract reserves.
-            var freeAvailable = Math.Max(0, budget.Free - shares.InteractiveReserve - shares.ColdScanScratch - shares.PendingDetailsHoldBack);
+            var credit = creditUnit is not null ? Math.Max(0, creditUnit.Bytes) : 0;
+            // budget.Free already reflects budget.Used (which includes active builds and queued writes), so only subtract effectiveFloor.
+            var freeAvailable = Math.Max(0, budget.Free + credit - effectiveFloor);
             return Math.Min(shares.Limit / 2, freeAvailable);
         }
-        long stubs = 0, unevictable = 0;
+        long stubs = 0, unevictable = 0, evictable = 0, creditUnevictable = 0;
+        var creditSeenInLedger = false;
         HashSet<object>? unevictableTexts = null;
+        HashSet<object>? evictableTexts = null;
         foreach (var entry in ledger.Snapshot())
         {
             var unit = entry.Unit;
+            var isCredit = ReferenceEquals(unit, creditUnit);
+            if (isCredit) creditSeenInLedger = true;
             stubs += IndexStub.Bytes;
             var unitUnevictable = unit.PendingPass2 || unit.Pins > 0
                 || (unit.DiskCopy == IndexDiskCopy.None && !unit.HydratedOnly)
                 || (!unit.HydratedOnly && Store.Configured && !Store.Saves && (!Store.Db.Terminal || unit.DiskCopy == IndexDiskCopy.Saved));
             if (unitUnevictable)
             {
-                unevictable += Math.Max(0, unit.Bytes + unit.LookupBytes - IndexStub.Bytes);
+                if (isCredit)
+                {
+                    creditUnevictable += Math.Max(0, unit.Bytes);
+                    unevictable += Math.Max(0, unit.LookupBytes - IndexStub.Bytes);
+                }
+                else
+                {
+                    unevictable += Math.Max(0, unit.Bytes + unit.LookupBytes - IndexStub.Bytes);
+                }
                 unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
                     unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
                 continue;
             }
             var charges = unit.TierCharges;
             var leasedTiers = IndexLedgerTier.None;
-            if (unit.IsHot(IndexLedgerTier.Names) && unit.Leased(IndexLedgerTier.Names))
+            var evictableTiers = IndexLedgerTier.None;
+            long unitEvictable = 0;
+            if (unit.IsHot(IndexLedgerTier.Names))
             {
-                unevictable += Math.Max(0, charges.Names - IndexStub.Bytes);
-                leasedTiers |= IndexLedgerTier.Names;
+                var namesBytes = Math.Max(0, charges.Names - IndexStub.Bytes);
+                if (unit.Leased(IndexLedgerTier.Names)) { unevictable += namesBytes; leasedTiers |= IndexLedgerTier.Names; }
+                else { unitEvictable += namesBytes; evictableTiers |= IndexLedgerTier.Names; }
             }
-            if (unit.IsHot(IndexLedgerTier.Children) && unit.Leased(IndexLedgerTier.Children))
+            if (unit.IsHot(IndexLedgerTier.Children))
             {
-                unevictable += Math.Max(0, charges.Children);
-                leasedTiers |= IndexLedgerTier.Children;
+                var childBytes = Math.Max(0, charges.Children);
+                if (unit.Leased(IndexLedgerTier.Children)) { unevictable += childBytes; leasedTiers |= IndexLedgerTier.Children; }
+                else { unitEvictable += childBytes; evictableTiers |= IndexLedgerTier.Children; }
             }
-            if (unit.IsHot(IndexLedgerTier.Definitions) && unit.Leased(IndexLedgerTier.Definitions))
+            if (unit.IsHot(IndexLedgerTier.Definitions))
             {
-                unevictable += Math.Max(0, charges.Definitions);
-                leasedTiers |= IndexLedgerTier.Definitions;
+                var defBytes = Math.Max(0, charges.Definitions);
+                if (unit.Leased(IndexLedgerTier.Definitions)) { unevictable += defBytes; leasedTiers |= IndexLedgerTier.Definitions; }
+                else { unitEvictable += defBytes; evictableTiers |= IndexLedgerTier.Definitions; }
             }
-            if (unit.IsHot(IndexLedgerTier.Listing) && unit.Leased(IndexLedgerTier.Listing))
-                unevictable += Math.Max(0, charges.Listing);
+            if (unit.IsHot(IndexLedgerTier.Listing))
+            {
+                var listBytes = Math.Max(0, charges.Listing);
+                if (unit.Leased(IndexLedgerTier.Listing)) unevictable += listBytes;
+                else unitEvictable += listBytes;
+            }
+            if (unit.HydratedOnly && !unit.Leased(IndexLedgerTier.Names))
+                unitEvictable += IndexStub.Bytes + Math.Max(0, charges.Residual);
+            evictable += unitEvictable;
+            if (isCredit)
+                creditUnevictable += Math.Max(0, unit.Bytes - unitEvictable);
             if (leasedTiers != IndexLedgerTier.None)
                 unit.AddPooledTexts(leasedTiers, unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
+            if (evictableTiers != IndexLedgerTier.None)
+                unit.AddPooledTexts(evictableTiers, evictableTexts ??= new(ReferenceEqualityComparer.Instance));
         }
+        if (creditUnit is not null && !creditSeenInLedger)
+            creditUnevictable += Math.Max(0, creditUnit.Bytes);
         if (unevictableTexts is { Count: > 0 })
         {
             // Exclude texts already pinned by forced resource sets (counted in `forced`) so shared strings are never double-counted.
@@ -266,7 +305,20 @@ internal sealed partial class ObjectSearchService
                 if (forcedRefs == 0) unevictable += StringPool.Cost(text);
             }
         }
-        return shares.ReadAloneBound(stubs, forced, unevictable, coordinator.ActiveBuildBytes, Store.QueuedWriteBytes);
+        if (evictableTexts is { Count: > 0 })
+        {
+            foreach (var text in evictableTexts)
+            {
+                if (unevictableTexts is not null && unevictableTexts.Contains(text)) continue;
+                var (_, _, forcedRefs) = pool.AllRefCounts(text);
+                if (forcedRefs == 0) evictable += StringPool.Cost(text);
+            }
+        }
+        var planFree = shares.Limit - effectiveFloor
+            - Math.Max(0, stubs) - Math.Max(0, forced) - Math.Max(0, unevictable)
+            - Math.Max(0, coordinator.ActiveBuildBytes) - Math.Max(0, Store.QueuedWriteBytes);
+        var budgetFree = budget.Free + evictable + creditUnevictable - effectiveFloor;
+        return Math.Max(0, Math.Min(shares.Limit / 2, Math.Min(planFree, budgetFree)));
     }
 
     /// <summary>
@@ -282,7 +334,8 @@ internal sealed partial class ObjectSearchService
     /// </summary>
     internal async Task<PartLoadOutcome> LoadPartAsync(string connectionId, string unitKey, IndexLedgerTier tiers,
         IndexDbPool readerPool = IndexDbPool.Interactive, IndexAdmissionPriority priority = IndexAdmissionPriority.Interactive,
-        TimeSpan? reserveTimeout = null, CancellationToken token = default, bool allowDeletedReload = true, Action? onRoomDenied = null)
+        TimeSpan? reserveTimeout = null, CancellationToken token = default, bool allowDeletedReload = true, Action? onRoomDenied = null,
+        IndexReservation? preReserved = null, long? keepFreeOverride = null, Action<IndexAdmissionTicket>? onTicket = null, Action? onDeferredFallback = null)
     {
         if (tiers == IndexLedgerTier.None || !states.TryGetValue(connectionId, out var state)) return PartLoadOutcome.NotFound;
 
@@ -317,18 +370,24 @@ internal sealed partial class ObjectSearchService
             return PartLoadOutcome.Attached;
         }
 
+        if (BeforePartLoadForChecks is { } beforeLoad)
+            await beforeLoad(connectionId, unitKey, tiers, token).ConfigureAwait(false);
+
         // Listing is loaded directly when requested alone; Names/Children/Definitions go through the charged unit load path.
         var storeGivenUp = StoreGivenUpForChecks?.Invoke() ?? Store.Db.Terminal;
-        // Check for BigQuery DDL mark BEFORE DiskCopy == Gone when saving is active so a unit whose OnUnitMarked already flipped DiskCopy = Gone still returns Marked.
-        if (!storeGivenUp && Store.Saves && kind == IndexUnitKind.Dataset && sink is not null && Store.MarkedSince(sink.Scope, unit))
+        // Check for BigQuery DDL mark before checking DiskCopy.Gone (OnUnitMarked may have already flipped DiskCopy = Gone),
+        // only while saving is active (NoKeyStore/Disabled/Unavailable answers Partial without touching the unit).
+        if (!storeGivenUp && sink is not null && Store.Saves && kind == IndexUnitKind.Dataset && Store.MarkedSince(sink.Scope, unit))
         {
             HandleMarkedUnit(state, unit);
             return PartLoadOutcome.Marked;
         }
         if (diskCopy == IndexDiskCopy.Gone || storeGivenUp)
-            return allowDeletedReload
-                ? await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, sink?.Scope, storeGivenUp, token).ConfigureAwait(false)
-                : PartLoadOutcome.Partial;
+        {
+            if (!allowDeletedReload) return PartLoadOutcome.Partial;
+            if (preReserved is not null) { onDeferredFallback?.Invoke(); return PartLoadOutcome.Partial; }
+            return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, sink?.Scope, storeGivenUp, token).ConfigureAwait(false);
+        }
         // When saving is off/unavailable/paused (and the unit is not Gone and store is not terminal), answer Partial without marking DiskCopy=Gone.
         if (sink is null || !Store.Saves)
             return PartLoadOutcome.Partial;
@@ -356,9 +415,13 @@ internal sealed partial class ObjectSearchService
                 return PartLoadOutcome.Partial;
             // Row is gone or became a hint row (pushed out, expired, damaged): deleted-cold-part rule.
             unit.MarkDiskGone(IndexLeftOutCause.DiskSpace);
-            return allowDeletedReload
-                ? await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false)
-                : PartLoadOutcome.Partial;
+            if (!allowDeletedReload) return PartLoadOutcome.Partial;
+            if (preReserved is not null)
+            {
+                onDeferredFallback?.Invoke();
+                return PartLoadOutcome.Partial;
+            }
+            return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
         }
 
         // Compute adoptingNewer BEFORE the Listing fast path so a Listing request never attaches a newer generation's
@@ -375,21 +438,36 @@ internal sealed partial class ObjectSearchService
             // ChildrenLeftOut/Detailed flags and IndexStub before CompleteAdoption evicts any unrequested lower tiers.
             var needChildren = adoptingNewer ? saved.Summary.Children : ((tiers | unit.HotTiers) & IndexLedgerTier.Children) != 0;
             var estimate = EstimateLoadBytes(saved, stub, tiers | (needChildren ? IndexLedgerTier.Children : IndexLedgerTier.None), adoptingNewer);
-            var keepFree = priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack;
+            var keepFree = keepFreeOverride ?? (priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack);
 
             // Reserve room through the single admission queue BEFORE acquiring any gate or loading blocks (no hold and wait).
-            IndexReservation? reservation = estimate > 0
-                ? await admission.ReserveAsync(estimate, keepFree, priority, reserveTimeout ?? TimeSpan.FromSeconds(5), token).ConfigureAwait(false)
-                : IndexReservation.Empty;
-            if (reservation is null)
+            // When a caller already reserved for a multi-unit batch, consume from preReserved directly without re-entering the queue.
+            IndexReservation? ownedReservation = null;
+            IndexReservation reservation;
+            if (preReserved is not null)
             {
-                if (adoptingNewer)
+                reservation = preReserved;
+            }
+            else if (estimate > 0)
+            {
+                var ticket = admission.Enqueue(estimate, keepFree, priority, reserveTimeout ?? PartLoadReserveTimeout, token);
+                onTicket?.Invoke(ticket);
+                ownedReservation = await ticket.Task.ConfigureAwait(false);
+                if (ownedReservation is null)
                 {
-                    // Plan: "If the swap does not fit, it drops to its stub and is adopted when room frees."
-                    state.Index.Evict(unit, IndexLedgerTier.Names);
+                    if (adoptingNewer)
+                    {
+                        // Plan: "If the swap does not fit, it drops to its stub and is adopted when room frees."
+                        state.Index.Evict(unit, IndexLedgerTier.Names);
+                    }
+                    onRoomDenied?.Invoke();
+                    return PartLoadOutcome.Partial;
                 }
-                onRoomDenied?.Invoke();
-                return PartLoadOutcome.Partial;
+                reservation = ownedReservation;
+            }
+            else
+            {
+                reservation = IndexReservation.Empty;
             }
 
             IndexLoad<DatabaseIndex> loaded;
@@ -400,8 +478,8 @@ internal sealed partial class ObjectSearchService
             }
             finally
             {
-                // Release any unconsumed reservation bytes before returning, adopting a newer generation, or retrying from the server.
-                reservation.Dispose();
+                // Release any unconsumed reservation bytes we own before returning, adopting a newer generation, or retrying from the server.
+                ownedReservation?.Dispose();
             }
 
             // Epoch fenced during load: drop and answer partial without marking anything.
@@ -423,9 +501,13 @@ internal sealed partial class ObjectSearchService
                 {
                     unit.MarkDiskGone(IndexLeftOutCause.Damage);
                     unit.Stub.Raise(IndexLeftOutCause.Damage);
-                    return allowDeletedReload
-                        ? await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false)
-                        : PartLoadOutcome.Partial;
+                    if (!allowDeletedReload) return PartLoadOutcome.Partial;
+                    if (preReserved is not null)
+                    {
+                        onDeferredFallback?.Invoke();
+                        return PartLoadOutcome.Partial;
+                    }
+                    return await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false);
                 }
                 // Missing block / I/O: re-check if slot moved to a newer generation or was marked before treating as deleted cold part.
                 if (kind == IndexUnitKind.Dataset && Store.MarkedSince(scope, unit))
@@ -434,6 +516,12 @@ internal sealed partial class ObjectSearchService
                     return PartLoadOutcome.Marked;
                 }
                 if (Store.CurrentEpoch != epochBefore || !Store.Saves) return PartLoadOutcome.Partial;
+                if (preReserved is not null)
+                {
+                    // Defer AdoptNewerGenerationAsync / TryReadDeletedColdPartAsync until the caller disposes batchReservation (no hold-and-wait).
+                    onDeferredFallback?.Invoke();
+                    return PartLoadOutcome.Partial;
+                }
                 var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);
                 if (retry is not null && retry.Generation != saved.Generation)
                     return await AdoptNewerGenerationAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, retry, tiers, epochBefore, readerPool, priority, reserveTimeout, token, allowDeletedReload, onRoomDenied).ConfigureAwait(false);
@@ -1059,96 +1147,4 @@ internal sealed partial class ObjectSearchService
 
     /// <summary>Optional test hook called alongside <c>IndexChanges?.Attached</c> when a tier attaches.</summary>
     internal Action<string, IEnumerable<string>?, IEnumerable<(string Project, string Dataset)>?>? AttachedEventForNotifier { get; set; }
-
-    /// <summary>
-    /// Loads cold Names/Children tiers needed by a <c>language.lookup</c> request before <see cref="EditorLookup.Answer"/> runs
-    /// (docs/index-tiering-plan.md, Work that needs a cold part -> Requests with details): skips <c>mode == "jump"</c>;
-    /// BigQuery 2-part requests with <c>details: true</c>, BigQuery 3-part requests, and SQL Server 3-part requests load
-    /// Children (plus Names if stub-only, stripping Children when <c>ChildrenLeftOut</c>); 2-part BigQuery without details /
-    /// 1-2-part SQL Server load cold Names. Zero overhead when target units are already hot.
-    /// </summary>
-    internal async Task LoadColdPartsForLookupAsync(string connectionId, LanguageLookupArgs args, bool isBigQuery, string? billing, CancellationToken token)
-    {
-        if (!states.TryGetValue(connectionId, out var state)) return;
-        IReadOnlyCollection<DatabaseIndex> held;
-        lock (state.Gate)
-        {
-            if (state.Closed || state.BigQuery != isBigQuery) return;
-            held = state.Index.Databases;
-        }
-        if (held.Count == 0) return;
-
-        Dictionary<string, IndexLedgerTier>? needed = null;
-        void Want(string unitKey, IndexLedgerTier tiers)
-        {
-            needed ??= new(StringComparer.Ordinal);
-            needed[unitKey] = needed.TryGetValue(unitKey, out var cur) ? cur | tiers : tiers;
-        }
-
-        if (isBigQuery)
-        {
-            foreach (var req in args.Requests)
-            {
-                // A jump with details never loads or waits (docs/index-tiering-plan.md): answers descriptions from hot Children only.
-                if (req.Mode == "jump") continue;
-                if (req.Path.Count >= 3)
-                    ResolveBigQueryTarget(held, req.Path[0], req.Path[1], IndexLedgerTier.Names | IndexLedgerTier.Children, Want);
-                else if (req.Path.Count == 2)
-                    ResolveBigQueryTarget(held, req.Path[0], req.Path[1], req.Details == true ? IndexLedgerTier.Names | IndexLedgerTier.Children : IndexLedgerTier.Names, Want);
-            }
-        }
-        else
-        {
-            foreach (var req in args.Requests)
-            {
-                if (req.Mode == "jump" || req.Path.Count == 0) continue;
-                var want = req.Path.Count >= 3 ? IndexLedgerTier.Names | IndexLedgerTier.Children : IndexLedgerTier.Names;
-                DatabaseIndex? match = null;
-                var ci = 0;
-                foreach (var u in held)
-                {
-                    if (string.Equals(u.Database, req.Path[0], StringComparison.Ordinal)) { match = u; ci = 1; break; }
-                    if (string.Equals(u.Database, req.Path[0], StringComparison.OrdinalIgnoreCase)) { match = u; ci++; }
-                }
-                if (ci == 1 && match is not null)
-                {
-                    var effectiveWant = match.ChildrenLeftOut ? want & ~IndexLedgerTier.Children : want;
-                    if (effectiveWant != IndexLedgerTier.None && (match.HotTiers & effectiveWant) != effectiveWant)
-                        Want(match.Key, effectiveWant);
-                }
-            }
-        }
-
-        if (needed is null) return;
-        foreach (var (unitKey, tiers) in needed)
-            await LoadPartAsync(connectionId, unitKey, tiers, IndexDbPool.Interactive, IndexAdmissionPriority.Interactive, token: token).ConfigureAwait(false);
-    }
-
-    private static void ResolveBigQueryTarget(IReadOnlyCollection<DatabaseIndex> held, string project, string dataset,
-        IndexLedgerTier want, Action<string, IndexLedgerTier> add)
-    {
-        DatabaseIndex? match = null;
-        var ci = 0;
-        foreach (var u in held)
-        {
-            if (u.Dataset is null) continue;
-            if (string.Equals(u.Database, project, StringComparison.Ordinal) && string.Equals(u.Dataset, dataset, StringComparison.Ordinal))
-            {
-                match = u;
-                ci = 1;
-                break;
-            }
-            if (string.Equals(u.Database, project, StringComparison.OrdinalIgnoreCase) && string.Equals(u.Dataset, dataset, StringComparison.OrdinalIgnoreCase))
-            {
-                match = u;
-                ci++;
-            }
-        }
-        if (ci == 1 && match is not null)
-        {
-            var effectiveWant = match.ChildrenLeftOut ? want & ~IndexLedgerTier.Children : want;
-            if (effectiveWant != IndexLedgerTier.None && (match.HotTiers & effectiveWant) != effectiveWant)
-                add(match.Key, effectiveWant);
-        }
-    }
 }

@@ -12,6 +12,7 @@ import type { Crumb, Fact, FrameSection } from '../kit/DocumentFrame'
 import FactGrid, { type FactItem } from '../kit/FactGrid'
 import { LocalGrid } from '../grid/LocalGrid'
 import type { SsisPropertiesModel, SsisPropertiesState } from './SsisPropertiesService'
+import SsisReferences from './SsisReferences'
 
 /** What General says to a screen reader for an empty value, where the page draws a dash. */
 export const noneLabel = 'None'
@@ -169,17 +170,17 @@ type SectionContent = Readonly<Record<string, { readonly content: ReactNode; rea
  * read), and the same elements let React skip lists of up to ssisLimits.rows rows each. Models are immutable snapshots.
  */
 const contents = new WeakMap<Map<string, GridViewState>, WeakMap<SsisPropertiesModel, SectionContent>>()
-function sectionContent(model: SsisPropertiesModel, lists: Map<string, GridViewState>): SectionContent {
+function sectionContent(model: SsisPropertiesModel, lists: Map<string, GridViewState>, documentId: string): SectionContent {
   // By document (its lists) and model: the content holds the document's grid views, so one model never lends another
   // document its views.
   let byModel = contents.get(lists)
   if (!byModel) contents.set(lists, byModel = new WeakMap())
   let content = byModel.get(model)
-  if (!content) byModel.set(model, content = buildContent(model, lists))
+  if (!content) byModel.set(model, content = buildContent(model, lists, documentId))
   return content
 }
 /** The general rows and the lists of a model, by section id. */
-function buildContent(model: SsisPropertiesModel, lists: Map<string, GridViewState>): SectionContent {
+function buildContent(model: SsisPropertiesModel, lists: Map<string, GridViewState>, documentId: string): SectionContent {
   // A list's file is named for the object and the list ("Loads-Parameters"), as a result's is for its query.
   const list = <T,>(label: string, rows: readonly T[], columns: readonly ListColumn<T>[], empty: string) => ({
     count: rows.length,
@@ -199,10 +200,8 @@ function buildContent(model: SsisPropertiesModel, lists: Map<string, GridViewSta
         { title: 'Version', value: item => item.version }, { title: 'Description', value: item => item.description ?? '' }
       ], 'This project has no packages.'),
       parameters: list('Parameters', model.parameters, parameterColumns, 'This project has no parameters.'),
-      references: list('References', model.references, [
-        { title: 'Environment', value: item => item.environment }, { title: 'Folder', value: item => referenceFolder(item.folder) }, { title: 'Type', value: item => referenceTypeLabel(item.type) },
-        { title: 'Validation status', value: item => validationLabel(item.validationStatus) }
-      ], 'This project references no environments.')
+      // Editable in place (SsisReferences): the bindings summary, Add and Remove, then the list.
+      references: { count: model.references.length, content: <SsisReferences documentId={documentId} model={model} state={listState(lists, 'References')} /> }
     }
     case 'package': return {
       general: { content: <General rows={[['Name', model.name], ['Identifier', String(model.id)], ['Description', model.description ?? ''], ['Folder', model.folder], ['Project', model.project],
@@ -229,7 +228,7 @@ const countNouns: Readonly<Record<string, readonly [one: string, many: string]>>
 /** The document's sections, with a count after each list's title; none before the first model arrives. */
 export function ssisSectionViews(state: SsisPropertiesState): FrameSection[] {
   if (!state.model) return []
-  const content = sectionContent(state.model, state.lists)
+  const content = sectionContent(state.model, state.lists, state.id)
   return ssisDocumentSpecs[state.kind].sections.map(section => {
     const item = content[section.id], nouns = countNouns[section.id]
     const count = item?.count === undefined || !nouns ? undefined : { text: formatCount(item.count), label: `${formatCount(item.count)} ${item.count === 1 ? nouns[0] : nouns[1]}` }

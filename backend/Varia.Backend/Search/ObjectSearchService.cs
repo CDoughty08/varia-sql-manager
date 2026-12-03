@@ -177,6 +177,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         Store.WriteQueueChanged = coordinator.NotifyWriteQueueChanged;
         resources.Dropped = Store.ReleasedResource;
         InitializeApplyCoordinator();
+        EvictionEnabled = true;
     }
 
     private readonly object reofferTimerGate = new();

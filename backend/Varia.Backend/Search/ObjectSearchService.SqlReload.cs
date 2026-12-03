@@ -238,7 +238,7 @@ internal sealed partial class ObjectSearchService
         long priorMergeNeed;
         lock (state.Gate) priorMergeNeed = state.RecordedNeed.GetValueOrDefault(database);
         if (priorMergeNeed > 0 && (priorMergeNeed > Limits.MemoryBytes / 2
-            || (EvictionEnabled ? FreeRetryRoomBytes() : coordinator.AvailableRoomForRetry(0, 0)) <= priorMergeNeed))
+            || FreeRetryRoomBytes() <= priorMergeNeed))
             return Count(ref reloadWhole, database, "whole");
 
         DatabaseIndex? loaded = null;

@@ -799,17 +799,15 @@ internal static class IndexRebuildsChecks
         check(!unit.IsHot(IndexLedgerTier.Children), "T-3b detail-lookup: Children evicted before lookup");
 
         // 2-part request with details: true loads Children so Description is returned!
-        var req2 = new LanguageLookupArgs(id, [new LanguageLookupPath([Billing, "sales"], Details: true)]);
-        await search.LoadColdPartsForLookupAsync(id, req2, isBigQuery: true, Billing, CancellationToken.None);
-        var res2 = EditorLookup.Answer(search.LookupBigQuery(id, Billing), req2);
+        var req2 = new LanguageLookupArgs(id, [new LanguageLookupPath([Billing, "sales"], Details: true)], Wait: true);
+        var res2 = await search.LookupBigQueryAsync(req2, Billing, search.HoverWaitBudget, CancellationToken.None);
         check(unit.IsHot(IndexLedgerTier.Children) && res2.Answers[0].Items.Any(i => i.Name == "orders" && i.Description == "Orders table desc"),
             "T-3b detail-lookup: BigQuery 2-part with details=true loads cold Children and returns description");
 
         // Evict Children again; 3-part request loads Children so columns are returned!
         index.Evict(unit, IndexLedgerTier.Children);
-        var req3 = new LanguageLookupArgs(id, [new LanguageLookupPath([Billing, "sales", "orders"])]);
-        await search.LoadColdPartsForLookupAsync(id, req3, isBigQuery: true, Billing, CancellationToken.None);
-        var res3 = EditorLookup.Answer(search.LookupBigQuery(id, Billing), req3);
+        var req3 = new LanguageLookupArgs(id, [new LanguageLookupPath([Billing, "sales", "orders"])], Wait: true);
+        var res3 = await search.LookupBigQueryAsync(req3, Billing, search.HoverWaitBudget, CancellationToken.None);
         check(unit.IsHot(IndexLedgerTier.Children) && res3.Answers[0].Items.Count == 2,
             "T-3b detail-lookup: BigQuery 3-part loads cold Children and returns columns");
     }
@@ -1071,8 +1069,8 @@ internal static class IndexRebuildsChecks
                 "T-3b R1: OverlayFor does not let an older pending detail override a newer held entry with ChildrenCold");
         }
 
-        // 13f. LoadColdPartsForLookupAsync: jump with details=true NEVER loads cold Children; SQL 3-part loads cold Children;
-        // stub-only ChildrenLeftOut loads Names without Children; cold Listing loads cleanly via LoadPartAsync + RebuildWholeFallbacks increments on room denial!
+        // 13f. Async lookup path: jump with details=true NEVER loads cold Children; SQL 3-part with details=true loads cold Children;
+        // cold Listing loads cleanly via LoadPartAsync + RebuildWholeFallbacks increments on room denial!
         {
             using var folder = new TempFolder();
             using var search = Session(folder);
@@ -1085,12 +1083,12 @@ internal static class IndexRebuildsChecks
             var bqIdx = search.IndexOf(id)!;
             var bqUnit = bqIdx.Get(Billing + "\u0001jump_ds")!;
             bqIdx.Evict(bqUnit, IndexLedgerTier.Children);
-            var jumpReq = new LanguageLookupArgs(id, [new LanguageLookupPath([], Mode: "jump", Dataset: "jump_ds", Details: true)]);
-            await search.LoadColdPartsForLookupAsync(id, jumpReq, isBigQuery: true, Billing, CancellationToken.None);
-            check(!bqUnit.IsHot(IndexLedgerTier.Children),
+            var jumpReq = new LanguageLookupArgs(id, [new LanguageLookupPath([], Prefix: "ord", Mode: "jump", Dataset: "jump_ds", Details: true)], Wait: true);
+            var jumpRes = await search.LookupBigQueryAsync(jumpReq, Billing, search.HoverWaitBudget, CancellationToken.None);
+            check(!bqUnit.IsHot(IndexLedgerTier.Children) && jumpRes.Answers[0].State == "partial",
                 "T-3b R1: jump with details=true never loads cold Children");
 
-            // SQL Server: 3-part loads cold Children, stub-only ChildrenLeftOut loads Names only, and cold Listing loads via LoadPartAsync!
+            // SQL Server: 3-part with details=true loads cold Children, and cold Listing loads via LoadPartAsync!
             var sqlId = Guid.NewGuid().ToString();
             var sqlScope = IndexStoreScope.SqlServer("srv", "auth")!;
             var sqlIdx = search.IndexForChecks(sqlId, sqlScope);
@@ -1121,10 +1119,10 @@ internal static class IndexRebuildsChecks
 
             sqlIdx.Evict(sqlDb, IndexLedgerTier.Children);
             sqlIdx.Evict(sqlDb, IndexLedgerTier.Listing);
-            var sqlReq3 = new LanguageLookupArgs(sqlId, [new LanguageLookupPath(["AppDb", "dbo", "Orders"])]);
-            await search.LoadColdPartsForLookupAsync(sqlId, sqlReq3, isBigQuery: false, null, CancellationToken.None);
-            check(sqlDb.IsHot(IndexLedgerTier.Children),
-                "T-3b R1: SQL Server 3-part language.lookup loads cold Children");
+            var sqlReq3 = new LanguageLookupArgs(sqlId, [new LanguageLookupPath(["AppDb", "dbo", "Orders"], Details: true)], Wait: true);
+            var sqlRes3 = await search.LookupSqlAsync(sqlReq3, search.HoverWaitBudget, CancellationToken.None);
+            check(sqlDb.IsHot(IndexLedgerTier.Children) && sqlRes3.Answers[0].Items.Any(i => i.Name == "OrderId"),
+                "T-3b R1: SQL Server 3-part language.lookup with details loads cold Children");
 
             var listOutcome = await search.LoadPartAsync(sqlId, sqlDb.Key, IndexLedgerTier.Listing);
             check(listOutcome is PartLoadOutcome.Attached or PartLoadOutcome.Adopted && !sqlDb.Extra.IsEmpty,

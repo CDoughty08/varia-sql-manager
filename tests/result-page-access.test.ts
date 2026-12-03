@@ -90,6 +90,7 @@ describe('result page access', () => {
       'Search/ObjectSearchService.BigQueryRefresh.cs: var nextSaved = Store.Find(scope, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background);',
       'Search/ObjectSearchService.BigQueryRefresh.cs: var refreshed = Store.Find(scope, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background);',
       'Search/ObjectSearchService.BigQueryReload.cs: unit ??= Store.Find(scope, IndexUnitKind.Dataset, project, dataset) is { } found && BigQuerySync.From(found.Sync) == sync ? found : null;',
+      'Search/ObjectSearchService.Lookups.cs: var saved = Store.Find(sink.Scope, kind, unit.Database, unit.Dataset, IndexDbPool.Interactive);',
       'Search/ObjectSearchService.Parts.cs: var saved = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);',
       'Search/ObjectSearchService.Parts.cs: var saved = Store.Find(sink.Scope, kind, current.Database, current.Dataset, IndexDbPool.Background);',
       'Search/ObjectSearchService.Parts.cs: var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);',

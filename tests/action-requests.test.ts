@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ActionRequests, actionRequestLimits } from '../src/main/backend/action-requests'
+import { LanguageRequests, languageRequestLimits } from '../src/main/backend/language-requests'
 import { cancellableRequests } from '../src/main/backend/renderer-requests'
 import { ScriptingRequests } from '../src/main/backend/scripting-requests'
 import { methodPolicies } from '../src/shared/ipc/methods'
@@ -73,5 +74,27 @@ describe('object action cancellation in main', () => {
     expect(() => requests.begin('one more')).toThrow(expect.objectContaining({ code: 'TOO_MANY_REQUESTS' }))
     const scripting = new ScriptingRequests({ cancel: () => {} })
     expect(() => scripting.begin('r0').end()).not.toThrow()
+  })
+  it('routes language.hover and language.lookup to LanguageRequests ONLY when requestId is present', () => {
+    const channels = { explorer: 'explorer', scripting: 'scripting', actions: 'actions', ssis: 'ssis', activity: 'activity', connections: 'connections', language: 'language' }
+    // Without languageRequestId: neither language.hover nor language.lookup registers for cancellation.
+    expect(cancellableRequests('language.hover', channels)).toBeUndefined()
+    expect(cancellableRequests('language.lookup', channels)).toBeUndefined()
+    // With languageRequestId: only language.hover and language.lookup route to language.
+    const id = crypto.randomUUID()
+    expect(cancellableRequests('language.hover', channels, undefined, id)).toBe('language')
+    expect(cancellableRequests('language.lookup', channels, undefined, id)).toBe('language')
+    expect(cancellableRequests('language.complete', channels, undefined, id)).toBeUndefined()
+    expect(cancellableRequests('language.diagnostics', channels, undefined, id)).toBeUndefined()
+
+    const cancels: [number, number, CancelReason][] = []
+    const lang = new LanguageRequests({ cancel: (gen, reqId, reason) => { cancels.push([gen, reqId, reason]) } })
+    expect(languageRequestLimits).toEqual({ tombstones: 256, tombstoneMs: 60_000, running: 64, cancelBatch: 32 })
+    const entry = lang.begin(id)
+    entry.sent(42, 2)
+    expect(lang.cancel([id])).toBe(1)
+    expect(cancels).toEqual([[2, 42, cancelReasons.user]])
+    entry.end()
+    expect(lang.running).toBe(0)
   })
 })
