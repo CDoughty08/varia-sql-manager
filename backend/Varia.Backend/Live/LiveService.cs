@@ -57,6 +57,8 @@ internal sealed class LiveProbeState(LiveProbeJson spec, int intervalMs)
     public int EffectiveIntervalMs { get; set; } = intervalMs;
     /// <summary>The last sample held nothing open, so a probe with an idle interval samples at it (LiveSubscription.InForce).</summary>
     public bool Idle { get; set; }
+    /// <summary>The smoothed time between samples while they wait for turns (LiveTurns), or null while they do not.</summary>
+    public double? SharedEwma { get; set; }
     public bool Paused { get; set; }
     public LiveSortArgs[]? Sort { get; set; }
     /// <summary>An update changed the sort since the probe's tables were last written: the next tick re-emits them re-sorted
@@ -218,6 +220,23 @@ internal sealed class LiveSubscription : IDisposable
     /// <summary>The interval in force, which samples report as effectiveIntervalMs: the load guard's, or, while the last sample held
     /// nothing open, the larger of that and the probe's idleIntervalMs.</summary>
     public static int InForce(LiveProbeState probe) => probe.Idle && probe.Spec.IdleIntervalMs > 0 ? Math.Max(probe.Spec.IdleIntervalMs, probe.EffectiveIntervalMs) : probe.EffectiveIntervalMs;
+
+    /// <summary>The interval a sample reports: the one in force, or, while samples wait their turn on a busy server and come at
+    /// least half as late again, the time they really take between them, to the second, so the view says it is slowed (and is not
+    /// called stale) instead of claiming an interval it does not keep.</summary>
+    private int Reported(LiveProbeState probe, LiveDue item, bool shared)
+    {
+        var inForce = InForce(probe);
+        if (!shared) { probe.SharedEwma = null; return inForce; }
+        if (item.ElapsedMs is { } elapsed) probe.SharedEwma = probe.SharedEwma is { } ewma ? SharedWeight * elapsed + (1 - SharedWeight) * ewma : elapsed;
+        if (probe.SharedEwma is not { } achieved || achieved < SlowedShare * inForce) return inForce;
+        return (int)Math.Clamp(Math.Round(achieved / 1000) * 1000, inForce, limits.IntervalMs.Max);
+    }
+
+    /// <summary>How much of the newest gap between shared samples the smoothed one takes.</summary>
+    private const double SharedWeight = 0.5;
+    /// <summary>Samples this many times later than the interval in force read as slowed; closer is ordinary jitter.</summary>
+    internal const double SlowedShare = 1.5;
 
     /// <summary>A random start within a quarter of the subscription's first second, so views opened together never wake
     /// together. One phase for all of a subscription's probes, so probes with one interval share a tick (one round of SQL and
@@ -411,7 +430,7 @@ internal sealed class LiveSubscription : IDisposable
     /// load guard and, after a baseline or a pause, brings the next sample within a second; an error backs off (the first
     /// retries at the interval, later ones double up to the cap, ±10 %), except BUDGET, which retries at the interval as
     /// memory may free at any time; a terminal error stops the probe.</summary>
-    public LiveSampleBatch Complete(IReadOnlyList<LiveDue> due, LiveSampleBatch batch, long now)
+    public LiveSampleBatch Complete(IReadOnlyList<LiveDue> due, LiveSampleBatch batch, long now, bool shared = false)
     {
         lock (gate)
         {
@@ -446,7 +465,7 @@ internal sealed class LiveSubscription : IDisposable
                     // says whether it has rates: a source also starts again from a baseline after a failed first attempt or a lost
                     // connection, which the schedule cannot see. A baseline has no earlier slots to have skipped.
                     if (sample.Gap is "baseline" or "resumed" && Sampler.HasRates) probe.DueAt = Math.Min(probe.DueAt, item.TakenAt + Math.Min(PeriodOf(probe), QuickMs));
-                    samples.Add(sample with { EffectiveIntervalMs = InForce(probe), Skipped = sample.Gap == "baseline" ? null : sample.Skipped });
+                    samples.Add(sample with { EffectiveIntervalMs = Reported(probe, item, shared), Skipped = sample.Gap == "baseline" ? null : sample.Skipped });
                 }
                 if (error is null) continue;
                 int retry;
@@ -521,8 +540,9 @@ internal sealed class LiveSubscription : IDisposable
     }
 }
 
-/// <summary>live.subscribe and live.update (docs/ipc.md, Live subscriptions). A registry by subscription id: at most 32
-/// in the backend and 8 per SQL Server, counted by the server a connection reaches (BUSY), a duplicate id refused
+/// <summary>live.subscribe and live.update (docs/ipc.md, Live subscriptions). A registry by subscription id: at most 128
+/// in the backend and 32 per SQL Server, counted by the server a connection reaches (BUSY), which sample in turn, 8 at once
+/// (LiveTurns), a duplicate id refused
 /// (DUPLICATE_REQUEST) before its sampler is built; a disconnect ends that connection's subscriptions (disconnected) and a
 /// shutdown all of them. Every request is validated against the catalogue as main's schemas validate it. SQL sources run
 /// their statements under the live gates, which unary methods on lane live share (RunGatedAsync). Nothing is logged.</summary>
@@ -540,6 +560,10 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
     private LiveLimitsJson Limits => catalog.Limits;
     /// <summary>Live statements at once: per connection id and in the backend.</summary>
     public LiveGates Gates { get; } = new((catalog ?? LiveCatalog.Current).Limits.StatementsPerConnection, (catalog ?? LiveCatalog.Current).Limits.Statements, host.IsConnected);
+    /// <summary>Turns to sample, per server and per connection id, first come, first served.</summary>
+    public LiveTurns Turns { get; } = new((catalog ?? LiveCatalog.Current).Limits.PerServer, (catalog ?? LiveCatalog.Current).Limits.StatementsPerConnection);
+    /// <summary>A wait for a turn at least this long marks the tick as shared: the view is told how many views share its server.</summary>
+    internal const int SharedWaitMs = 250;
     /// <summary>The schedule's randomness (phases and retry jitter); the checks fix it.</summary>
     internal Func<double> Random { get; set; } = System.Random.Shared.NextDouble;
     /// <summary>Rewrites a SQL probe's command text (probe id, text → text), so the live checks can make a probe wait on a lock
@@ -729,7 +753,7 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
     private void Admit(string id, string server)
     {
         if (running.ContainsKey(id)) throw new RequestException("DUPLICATE_REQUEST", "This live view is already open.");
-        if (running.Count >= Limits.BackendSubscriptions || running.Values.Count(other => other.Server == server) >= Limits.PerServer)
+        if (running.Count >= Limits.BackendSubscriptions || running.Values.Count(other => other.Server == server) >= Limits.PerServerViews)
             throw new RequestException("BUSY", "Too many live views are open for this server. Close one and retry.");
     }
 
@@ -778,7 +802,24 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
                 // this tick samples is re-emitted by the next one).
                 var resorts = subscription.TakeResorts();
                 if (due.Count == 0 && resorts.Count == 0) continue;
-                var batch = due.Count == 0 ? new LiveSampleBatch([], []) : subscription.Complete(due, await subscription.Sampler.SampleAsync(due, token).ConfigureAwait(false), Now);
+                var batch = new LiveSampleBatch([], []);
+                int? shared = null;
+                if (due.Count > 0)
+                {
+                    var asked = Now;
+                    using (await Turns.TakeAsync(subscription.Server, subscription.ConnectionId, token).ConfigureAwait(false))
+                    {
+                        var waited = Now - asked;
+                        var sampled = await subscription.Sampler.SampleAsync(due, token).ConfigureAwait(false);
+                        var views = running.Values.Count(other => other.Server == subscription.Server);
+                        // More views than turns on the server: the session goes back to the pool before the turn passes on, so
+                        // the server never holds more live sessions than it has turns.
+                        if (views > Limits.PerServer) subscription.Sampler.Idle();
+                        var sharing = waited >= SharedWaitMs || views > Limits.PerServer;
+                        if (sharing) shared = views;
+                        batch = subscription.Complete(due, sampled, Now, sharing);
+                    }
+                }
                 if (resorts.Count > 0)
                 {
                     var resorted = subscription.Resorted(subscription.Sampler.Resort(resorts), Now);
@@ -789,7 +830,7 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
                 // A token only when an append table's cursor moved and it fits: the renderer keeps the last one it saw.
                 string? moved = null;
                 if (batch.Cursors is { Count: > 0 } cursors && LiveResume.Encode(subscription.Source.Id, cursors, Limits.ResumeCharacters) is { } next && next != resume) resume = moved = next;
-                var tick = new LiveTickEvent("live.tick", ++seq, sampledAt, batch.Spid, moved, batch.Samples, batch.Errors.Count == 0 ? null : batch.Errors);
+                var tick = new LiveTickEvent("live.tick", ++seq, sampledAt, batch.Spid, moved, batch.Samples, batch.Errors.Count == 0 ? null : batch.Errors, shared);
                 if (!context.TrySendCreditedEvent(tick)) throw new InvalidOperationException("A live frame was sent while another was outstanding.");
                 subscription.Ticks++;
                 if (subscription.Sampler.Ended)

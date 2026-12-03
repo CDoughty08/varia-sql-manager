@@ -18,6 +18,7 @@ const menuNames: Readonly<Record<MenuId, string>> = {
   'file.recent': 'File › Recent Files', 'edit.findReplace': 'Edit › Find and Replace', 'edit.advanced': 'Edit › Advanced', 'edit.bookmarks': 'Edit › Bookmarks', 'edit.intellisense': 'Edit › IntelliSense',
   theme: 'View › Theme', 'query.connection': 'Query › Connection', 'editor.context': 'Editor context menu', 'explorer.context': 'Object Explorer context menu', 'explorer.new': 'Object Explorer context menu › New',
   'explorer.tasks': 'Object Explorer context menu › Tasks', 'explorer.tasks.restore': 'Object Explorer context menu › Tasks › Restore',
+  'explorer.jobCategory': 'Object Explorer context menu › Filter by category',
   ...Object.fromEntries(scriptSubmenuIds.map(id => [id, 'Object Explorer context menu › Script … as' + (id === scriptAsSubmenuId ? '' : ` › ${submenus[id].title}`)])) as Record<typeof scriptSubmenuIds[number], string>,
   'tableDesigner.context': 'Table designer context menu', 'documentTab.context': 'Query tab context menu', 'output.context': 'Query Output context menu', 'output.highlight': 'Query Output context menu › Highlight', 'output.filter': 'Query Output context menu › Filter', 'output.transposeMenu': 'Query Output context menu › Transpose', 'dockTab.context': 'Panel tab context menu', 'input.context': 'Text field context menu',
   'ssis.operation.context': 'Integration Services Operations context menu', 'bigquery.jobs.context': 'BigQuery Job History context menu', 'search.hit.context': 'Search Objects result context menu', 'search.copy': 'Search Objects result context menu › Copy',
@@ -140,6 +141,12 @@ function menuTable(menu: MenuId): string[] {
       row(['step actions', 'Go to the next step (N · name, or none: the job fails)', code('agentJob.setStepAction'), 'Always']),
       row(['step actions', 'Go to step N: name, one item per other step; the current choice checked', code('agentJob.setStepAction'), 'Always']),
       row(['step actions', 'Quit the job reporting success, Quit the job reporting failure', code('agentJob.setStepAction'), 'Always']))
+  }
+  if (step === 'agentJobCategories') {
+    lines.push(
+      row(['categories', 'All categories, with every job counted; checked while no category filter is on', code('explorer.setJobCategoryFilter'), 'Always']),
+      row(['categories', 'One item per job category with the jobs the login may see in it; the filtered one checked', code('explorer.setJobCategoryFilter'), 'Always']),
+      row(['categories', 'Reading categories… or why they could not be read (disabled), until the read answers', code('explorer.setJobCategoryFilter'), 'Always']))
   }
   if (step === 'agentStepAdd') lines.push(row(['step types', 'One item per step type the server offers (T-SQL, PowerShell, CmdExec, SSIS…)', code('agentJob.addStepAfter'), 'Always']))
   if (submenuIds.some(id => id === menu && submenus[id].dynamic === 'recentFiles')) {

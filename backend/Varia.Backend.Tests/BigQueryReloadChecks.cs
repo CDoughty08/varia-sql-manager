@@ -670,17 +670,21 @@ internal static class BigQueryReloadChecks
         }
         var refresh = await DropOnPin(() => search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Scope: new(Billing, "sales")), source, CancellationToken.None));
         check(refresh is (true, true) && search.Budget.CreditForced == 0, "a scoped refresh whose dataset a listing dropped as it was pinned forces nothing, and unpins it");
-        var applied = await DropOnPin(() =>
+        var applied = await DropOnPin(async () =>
         {
             search.TableRead(id, Billing, "sales", "orders", new Google.Apis.Bigquery.v2.Data.Table { Type = "TABLE", Description = "Orders, as read by Properties." });
-            return Task.CompletedTask;
+            await search.FlushPendingApplyAsync();
         });
         // The read it would replace is gone: the properties read is not applied to anything, so it settles no credit.
         check(applied is (true, true) && index.Get(Sales) is null && search.Budget.CreditForced == 0, "a properties read on a dataset dropped as it was pinned is not applied, and unpins it");
         await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Scope: new(Billing, "sales")), source, CancellationToken.None);
         // A table created since, which the editor asks about before any listing has seen it.
         source.Projects[Billing]["sales"].Add(new Item("TABLE", "returns", 1_700_000_000_000));
-        var hydrated = await DropOnPin(() => search.HydrateBigQueryAsync(new LanguageHydrateArgs(id, [new LanguageHydrateTarget(Billing, "sales", "returns", "table")]), source, CancellationToken.None));
+        var hydrated = await DropOnPin(async () =>
+        {
+            await search.HydrateBigQueryAsync(new LanguageHydrateArgs(id, [new LanguageHydrateTarget(Billing, "sales", "returns", "table")]), source, CancellationToken.None);
+            await search.FlushPendingApplyAsync();
+        });
         // The merge it would make is abandoned with the read it would replace; the retry merges into nothing and is charged anew.
         check(hydrated is (true, true) && search.Budget.CreditForced == 0, "a hydrate whose dataset was dropped as it was pinned starts over, and unpins it");
         search.Forget(id);

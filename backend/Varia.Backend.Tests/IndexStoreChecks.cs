@@ -618,10 +618,11 @@ internal static class IndexStoreChecks
         await store.Idle();
         check(folder.Units == 2 && folder.Hints == 1 && folder.Scalar("SELECT MAX(last_mark) FROM units") > 0 && store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is null,
             "a DDL mark leaves a hint row with its number, and a read begun before it is not saved");
+        // D13: whole-project marks keep stored rows and cold parts (Spread re-lists datasets in Relist instead of dropping them).
         store.MarkStale(scope, "proj", null);
         await store.Idle();
-        check(folder.Units == 1 && store.Find(scope, IndexUnitKind.Dataset, "proj", "other") is null && store.Find(scope, IndexUnitKind.Dataset, "proj2", "ds") is not null,
-            "a whole project's mark turns each of its datasets' rows into hint rows, and leaves other projects' alone");
+        check(folder.Units == 2 && store.Find(scope, IndexUnitKind.Dataset, "proj", "other") is not null && store.Find(scope, IndexUnitKind.Dataset, "proj2", "ds") is not null,
+            "a whole project's mark keeps its datasets' stored rows and cold parts (D13)");
         var after = Dataset("proj", "ds");
         store.Save(scope, IndexUnitKind.Dataset, after);
         await store.Idle();
@@ -637,7 +638,7 @@ internal static class IndexStoreChecks
             "a mark made before the store was configured is written when it opens");
         later.Dispose();
 
-        // A whole project's mark still queued at shutdown (the writer busy) is written by the closing store, dataset by dataset.
+        // A dataset mark still queued at shutdown (the writer busy) is written by the closing store.
         using (var closing = await Open(folder))
         {
             DatabaseIndex Begun(string project, string dataset)
@@ -649,13 +650,13 @@ internal static class IndexStoreChecks
             using var held = new Held(closing);
             closing.Save(scope, IndexUnitKind.Dataset, Begun("proj3", "busy"));
             held.WaitEntered();
-            closing.MarkStale(scope, "proj", null);
+            closing.MarkStale(scope, "proj", "ds");
             closing.BeginShutdown();
             held.Release();
         }
         using (var reopened = await Open(folder))
-            check(reopened.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is null && folder.Hints >= 3,
-                "a whole project's mark still queued at shutdown is written before the store closes, so the next session loads none of its datasets");
+            check(reopened.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is null && folder.Hints >= 2,
+                "a dataset mark still queued at shutdown is written before the store closes, so the next session does not load it");
         world.Connection.Dispose();
     }
 
@@ -1559,7 +1560,7 @@ internal static class IndexStoreChecks
         {
             store.Save(scope, IndexUnitKind.Dataset, Dataset("busy"));
             held.WaitEntered();
-            store.MarkStale(scope, "proj", null);
+            store.MarkStale(scope, "proj", "ds");
             try { store.BeginShutdown(); stopped = true; }
             catch (Exception) { }
             held.Release();
@@ -2246,9 +2247,9 @@ internal static class IndexStoreChecks
         await store.Idle();
         store.Committing = null;
         store.Swapped = null;
-        check(before == 1 && swaps == 1 && store.Counts.Saved == saved && store.Counts.Skipped == skipped + 1 && folder.Units == 0
-            && store.Find(scope, IndexUnitKind.Dataset, "proj", "other") is null && store.Admission == (0, 0),
-            "a whole project's mark that lands as a dataset's swap waits drops it too, and the generation saved before is marked");
+        check(before == 1 && swaps == 2 && store.Counts.Saved == saved + 1 && store.Counts.Skipped == skipped && folder.Units == 1
+            && store.Find(scope, IndexUnitKind.Dataset, "proj", "other") is not null,
+            "a whole project's mark that lands as a dataset's swap waits keeps its stored row and lets the save commit (D13)");
         world.Connection.Dispose();
     }
 
@@ -2305,11 +2306,15 @@ internal static class IndexStoreChecks
         check(store.Counts.Failed == 1 && folder.Hints == 1 && store.Find(scope, IndexUnitKind.Dataset, "proj", "one") is null && store.Status is { Mode: "encrypted" },
             "a dataset's mark whose seed read fails once is queued again and written");
         Interlocked.Exchange(ref failures, 1);
-        store.MarkStale(scope, "proj", null);
+        store.MarkStale(scope, "proj", "two");
         await store.Idle();
         store.Seeding = null;
-        check(store.Counts.Failed == 2 && folder.Units == 0 && folder.Hints == 3 && store.Status is { Mode: "encrypted" },
-            "a project's mark whose seed read fails for one dataset still marks every dataset of the project");
+        check(store.Counts.Failed == 2 && folder.Units == 1 && folder.Hints == 2 && store.Status is { Mode: "encrypted" },
+            "a second dataset mark whose seed read fails once is queued again and written");
+        store.MarkStale(scope, "proj", null);
+        await store.Idle();
+        check(folder.Units == 1 && store.Find(scope, IndexUnitKind.Dataset, "proj", "three") is not null,
+            "a whole project's mark keeps remaining stored dataset rows (D13)");
     }
 
     /// <summary>An epoch that ends gives back startup's names reservations and drops the sealed Names blocks they paid for.</summary>

@@ -1,6 +1,6 @@
 import Icon from '../Icon'
 import { useTicker } from '../core/useTicker'
-import { liveIcon, liveLabel, staleLabel, updatedLabel, type LiveStatus } from './format'
+import { liveIcon, liveLabel, liveNote, staleLabel, updatedLabel, type LiveStatus } from './format'
 
 /**
  * What a live view is doing: a pulsing dot and "Live · every 2 s", a steady dot and "Live · slowed to 4 s" when the
@@ -9,7 +9,8 @@ import { liveIcon, liveLabel, staleLabel, updatedLabel, type LiveStatus } from '
  */
 export function LivePill(status: LiveStatus) {
   const icon = liveIcon(status)
-  return <span className="live-pill" data-state={status.state}>
+  const note = liveNote(status)
+  return <span className="live-pill" data-state={status.state} {...note ? { title: note } : {}}>
     {icon ? <Icon name={icon} /> : <span className="live-dot" aria-hidden="true" />}
     <span>{liveLabel(status)}</span>
   </span>

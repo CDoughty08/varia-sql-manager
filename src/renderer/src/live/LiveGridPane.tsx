@@ -66,6 +66,9 @@ export interface LiveGridPaneProps {
   /** A click or Enter on a link cell (a column of role `link`, such as the Activity Monitor's Agent Job): the owner opens what
    *  the active row names. Without it no cell is a link. Its presence is read when the grid is built. */
   onOpenLink?(): void
+  /** Hands the owner a way to open a filtered column's funnel from its own toolbar (Job Activity Monitor's Category ▾), by catalogue column id;
+   *  undefined once the grid is gone. */
+  onFunnelOpener?(open: ((columnId: string) => void) | undefined): void
 }
 
 const defaultNewRows = (count: number) => `${formatCount(count)} new ${plural(count, 'row')} · Jump to latest`
@@ -79,7 +82,7 @@ const indexesOf = (ids: readonly string[], columns: readonly { readonly id: stri
  * the source's args, and the grid says so when its rows are gone. This adds the "n new rows" button. Until the view's
  * first sample the grid area is empty.
  */
-function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRowsLabel = defaultNewRows, onGrid, filters, contextMenu = true, sortable = true, onFind, rows: rowActions, onOpenLink }: LiveGridPaneProps) {
+function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRowsLabel = defaultNewRows, onGrid, filters, contextMenu = true, sortable = true, onFind, rows: rowActions, onOpenLink, onFunnelOpener }: LiveGridPaneProps) {
   const { commands, settings } = useWorkbench()
   const columns = liveProbes[probe]?.tables?.[table]?.columns ?? []
   const [grid, setGrid] = useState<LiveGrid>()
@@ -172,7 +175,12 @@ function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRows
   }, [grid, columns, report, sortable, rowKind])
   const [root, setRoot] = useState<HTMLDivElement | null>(null)
   useEffect(() => output && root && contextMenu ? registerLiveOutput(root, output) : undefined, [output, root, contextMenu])
-  const onApi = useCallback((api: GridShellApi | undefined) => { apiRef.current = api }, [])
+  const funnelOpener = useRef(onFunnelOpener)
+  funnelOpener.current = onFunnelOpener
+  const onApi = useCallback((api: GridShellApi | undefined) => {
+    apiRef.current = api
+    funnelOpener.current?.(api ? columnId => { const column = columns.findIndex(item => item.id === columnId); if (column >= 0) apiRef.current?.openFunnel(column) } : undefined)
+  }, [columns])
   // The grid can no longer read its rows: say why, rather than leave cells that read as loading.
   const gone = snapshot.lost ? liveGridText.lost : snapshot.released ? liveGridText[snapshot.released] : undefined
   return <GridShell mountKey={`${probe}|${table}|${instanceKey(live)}|${state ? instanceKey(state) : 0}`} mount={mount} onApi={onApi} contents="rows"

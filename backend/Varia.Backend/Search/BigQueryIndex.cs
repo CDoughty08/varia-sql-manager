@@ -153,8 +153,10 @@ internal sealed record BigQueryIndexProgress(int Done, int Total, int Objects, s
 }
 
 /// <summary>A date-sharded group or one object as pass 1 lists it, with what pass 2 (or an earlier read) knows of it.</summary>
+/// <c>Unconfirmed</c> / <c>PutBack</c>: carried onto the fact slot even when <c>Detail</c> is null (e.g. a new object whose fresh
+/// details <c>Hold</c> put back to null for memory, so Pass 1 waits for room instead of re-detailing on every check).
 internal sealed record BigQueryEntry(string Kind, string Folder, string? Subtype, string Name, long Created, long? Modified,
-    Varia.Backend.BigQueryShardsDto? Shards = null, BigQueryDetail? Detail = null);
+    Varia.Backend.BigQueryShardsDto? Shards = null, BigQueryDetail? Detail = null, bool Unconfirmed = false, bool PutBack = false);
 
 /// <summary>A column or nested field: its path (address.city), whether it is a STRUCT, its type text, whether it may be NULL, and its description.</summary>
 internal sealed record BigQueryColumn(string Path, bool Record, string Type, bool Nullable, string? Description);
@@ -165,9 +167,13 @@ internal sealed record BigQueryColumn(string Path, bool Record, string Type, boo
 /// <c>Stale</c>: carried from an object created or changed since (the same name, another generation): dropped, not kept, when
 /// pass 2 cannot read the object or its new details do not fit.
 /// <c>TextLeftOut</c>: carried from a read that left the object's text out for memory, which the read holding it still counts.
+/// <c>Created</c>: creation time returned by the get (distinguishes re-created objects in newer-wins merges).
+/// <c>DetailFetch</c>: fetch number taken from the store's counter before the get ran (0 for store-less pre-configure or unlisted).
+/// <c>Unconfirmed</c>: kept carried detail after a failed/throttled get, or put back by <c>Hold</c>; excluded from <c>AllWhole</c> and digest matches.
+/// <c>PutBack</c>: <c>Hold</c> kept an older held detail after a successful get because the fresh one did not fit; waits for free room.
 internal sealed record BigQueryDetail(string? Subtype, long? Modified, string? Definition, IReadOnlyList<BigQueryColumn> Columns, long? Rows = null, long? Bytes = null,
     string? Partitioning = null, string? Clustering = null, string? Signature = null, bool ColumnsCut = false, bool DefinitionCut = false, bool Bulk = false, bool Carried = false,
-    bool Stale = false, bool TextLeftOut = false, string? Description = null);
+    bool Stale = false, bool TextLeftOut = false, string? Description = null, long Created = 0, long DetailFetch = 0, bool Unconfirmed = false, bool PutBack = false);
 
 /// <summary>An object's facts beside its entry, as a reader sees them: when it was created (what a refresh compares), whether pass 2
 /// read it, and what it read. Held packed in <see cref="BigQueryFacts"/>; this is the view <see cref="BigQueryFacts.Of"/> answers.</summary>
@@ -355,7 +361,8 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
     public int FailedAt { get; private set; } = -1;
     /// <summary>Room (bytes) this read needed if cut or TOO_LARGE; 0 when read whole.</summary>
     public long NeededBytes => neededBytes;
-    private long nameCredit = credit?.NameBytes ?? 0, detailCredit = (credit?.Bytes ?? 0) - (credit?.NameBytes ?? 0);
+    // Clamp nameCredit to credit.Bytes so an evicted/stub-only predecessor (whose Bytes < init NameBytes) never over-credits or produces negative detailCredit.
+    private long nameCredit = Math.Min(credit?.NameBytes ?? 0, credit?.Bytes ?? 0), detailCredit = Math.Max(0, (credit?.Bytes ?? 0) - (credit?.NameBytes ?? 0));
     private int modules, cut, leftOut;
     private readonly ObjectTable.Builder objects = new();
     private readonly Dictionary<int, BigQueryObjectFacts> facts = [];
@@ -626,7 +633,9 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
                 var partitioning = FactText(detail?.Partitioning);
                 var clustering = FactText(detail?.Clustering);
                 factTexts[at] = (partitioning, clustering, signature);
-                facts[at] = new(entry.Created, detail is not null, detail?.Rows, detail?.Bytes, ColumnsCut: detail?.ColumnsCut == true, Listed: entry.Modified);
+                var digest = detail is not null ? BigQueryEntries.DetailsDigest(detail, definitions, limits.DefinitionChars) : 0UL;
+                facts[at] = new(entry.Created, detail is not null, detail?.Rows, detail?.Bytes, ColumnsCut: detail?.ColumnsCut == true, Listed: entry.Modified,
+                    Unconfirmed: detail?.Unconfirmed ?? entry.Unconfirmed, PutBack: detail?.PutBack ?? entry.PutBack, Digest: digest, DetailFetch: detail?.DetailFetch ?? 0);
                 if (entry.Shards is { } group)
                 {
                     Charge(BigQueryFacts.ShardBytes + Strings(group.Prefix, group.First, group.Last));
@@ -735,7 +744,7 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
         return true;
     }
 
-    private static string Clip(string text)
+    internal static string Clip(string text)
     {
         if (text.Length <= BigQueryIndexLimits.FactChars) return text;
         // Never split a surrogate pair at the cut.
@@ -882,13 +891,78 @@ internal static partial class BigQueryEntries
     /// <summary>Whether pass 2 reads the object: tables, views, materialized views, external tables and routines; models have nothing it keeps.</summary>
     public static bool HasDetails(BigQueryEntry entry) => entry.Kind != "bqModel";
 
+    /// <summary>
+    /// Pure 8-byte details digest over what <see cref="ObjectSearchService.SameDetails"/> compares, after the same
+    /// <see cref="BigQueryIndexLimits.FactChars"/> and <paramref name="definitionChars"/> clipping: clone or not, columns
+    /// (path, record, type, nullable, clipped description), clipped partitioning, clustering and signature, <c>ColumnsCut</c>,
+    /// and (only when <paramref name="definitions"/> is on) the clipped definition. Table descriptions stay out, matching
+    /// <c>SameDetails</c>. Remaps 0 to 1 so no detailed object ever produces 0 (reserved for objects only listed).
+    /// </summary>
+    public static ulong DetailsDigest(BigQueryDetail detail, bool definitions, int definitionChars = 1_000_000)
+    {
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        var number = new byte[8];
+        void Long(long value)
+        {
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(number, value);
+            hash.AppendData(number);
+        }
+        void Text(string? value)
+        {
+            Long(value?.Length ?? -1);
+            if (value is { Length: > 0 }) hash.AppendData(System.Text.Encoding.UTF8.GetBytes(value));
+        }
+        static string? ClipFact(string? value) => value is null ? null : BigQueryReader.Clip(value);
+        static string? ClipColDesc(string? value) => value is { Length: > 0 } ? BigQueryReader.Clip(value) : null;
+
+        Long(detail.Subtype == "clone" ? 1 : 0);
+        Long(detail.ColumnsCut ? 1 : 0);
+        Text(ClipFact(detail.Partitioning));
+        Text(ClipFact(detail.Clustering));
+        Text(ClipFact(detail.Signature));
+        if (definitions)
+        {
+            var def = detail.Definition is { Length: > 0 } raw
+                ? (raw.Length > definitionChars ? raw[..definitionChars] : raw)
+                : null;
+            Text(def);
+        }
+        else
+        {
+            Text(null);
+        }
+        Long(detail.Columns.Count);
+        foreach (var column in detail.Columns)
+        {
+            Text(column.Path);
+            Long(column.Record ? 1 : 0);
+            Text(column.Type);
+            Long(column.Nullable ? 1 : 0);
+            Text(ClipColDesc(column.Description));
+        }
+        var bytes = hash.GetHashAndReset();
+        var digest = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(bytes);
+        return digest == 0 ? 1UL : digest;
+    }
+
+    /// <summary>Whether a held object's digest matches <paramref name="freshDigest"/> as unchanged (docs/index-tiering-plan.md,
+    /// Tiers: A matching digest means unchanged only for a whole detail): <c>Detailed</c>, <c>Whole</c>, neither <c>Stale</c> nor
+    /// <c>Unconfirmed</c>, in a unit without <c>ChildrenLeftOut</c> whose read's definitions setting equals <paramref name="definitions"/>.</summary>
+    public static bool DigestUnchanged(DatabaseIndex read, in BigQueryObjectFacts fact, ulong freshDigest, bool definitions) =>
+        !read.ChildrenLeftOut && read.DefinitionsLeftOut != definitions && fact is { Detailed: true, Whole: true, Stale: false, Unconfirmed: false }
+            && fact.Digest != 0 && fact.Digest == freshDigest;
+
     /// <summary>What an earlier read of the dataset knows, by kind and name, for the objects it read details of whole: nothing from a
     /// read that left its columns out, or its text when this build keeps <paramref name="definitions"/>, which pass 2 then reads again.
     /// With <paramref name="carry"/>, also the details that were not whole (a bulk read's, one whose text was left out, a read
     /// without the definitions this build wants), marked <see cref="BigQueryDetail.Carried"/>: pass 1 holds them until pass 2
     /// has read the object again, so the dataset keeps the memory its columns hold between the two passes.</summary>
+    /// <summary>Total calls to <see cref="Known"/> across the process (used by offline checks to verify unchanged pass 1 never calls Known).</summary>
+    internal static long KnownCalls;
+
     public static Dictionary<(string Kind, string Name), (long Created, long? Modified, BigQueryDetail Detail)> Known(DatabaseIndex? read, bool definitions, bool carry = false)
     {
+        Interlocked.Increment(ref KnownCalls);
         var known = new Dictionary<(string, string), (long, long?, BigQueryDetail)>();
         if (read?.Facts is not { } facts || read.ChildrenLeftOut) return known;
         var bare = definitions && read.DefinitionsLeftOut;
@@ -912,11 +986,14 @@ internal static partial class BigQueryEntries
         }
         for (var at = 0; at < table.Count; at++)
         {
-            if (table.Parent(at) >= 0 || facts.Of(at) is not { Detailed: true } fact || !fact.Whole && !carry) continue;
+            if (table.Parent(at) >= 0 || facts.Of(at) is not { Detailed: true } fact) continue;
+            var wholeReusable = fact.Whole && !fact.Stale && !fact.Unconfirmed && !fact.PutBack;
+            if (!wholeReusable && !carry) continue;
             var modified = table.Modified(at) is { } date ? (long)(date - DateTime.UnixEpoch).TotalMilliseconds : (long?)null;
             var subtype = table.Subtype(at) == "clone" ? "clone" : null;
             known[Key(table.Kind(at), table.Name(at), facts.Shards(at))] = (fact.Created, fact.Listed, new BigQueryDetail(subtype, modified, Definition(at), columns.GetValueOrDefault(at) ?? [],
-                fact.Rows, fact.Bytes, fact.Partitioning, fact.Clustering, fact.Signature, fact.ColumnsCut, table.DefinitionCut(at), Carried: bare || !fact.Whole, Stale: fact.Stale, TextLeftOut: fact.TextLeftOut, Description: facts.Description(at)));
+                fact.Rows, fact.Bytes, fact.Partitioning, fact.Clustering, fact.Signature, fact.ColumnsCut, table.DefinitionCut(at), Carried: bare || !fact.Whole, Stale: fact.Stale,
+                TextLeftOut: fact.TextLeftOut, Description: facts.Description(at), Created: fact.Created, DetailFetch: fact.DetailFetch, Unconfirmed: fact.Unconfirmed, PutBack: fact.PutBack));
         }
         return known;
     }
@@ -966,7 +1043,7 @@ internal static partial class BigQueryEntries
         var rows = table.NumRows is { } numRows && numRows <= long.MaxValue ? (long)numRows : (long?)null;
         var bytes = table.NumBytes is >= 0 ? table.NumBytes : null;
         var description = string.IsNullOrEmpty(table.Description) ? null : table.Description;
-        return new(subtype, (long?)table.LastModifiedTime, definition, columns, rows, bytes, partitioning, clustering, ColumnsCut: cut, Description: description);
+        return new(subtype, (long?)table.LastModifiedTime, definition, columns, rows, bytes, partitioning, clustering, ColumnsCut: cut, Description: description, Created: table.CreationTime ?? 0);
     }
 
     /// <summary>routines.get as a detail: its body and its signature (arguments and return type).</summary>
@@ -975,7 +1052,7 @@ internal static partial class BigQueryEntries
         var arguments = string.Join(", ", (routine.Arguments ?? []).Select(argument => (argument.Mode is { Length: > 0 } mode && mode != "IN" ? mode + " " : "") + argument.Name
             + (argument.DataType is { } type ? " " + TypeText(type) : argument.ArgumentKind == "ANY_TYPE" ? " ANY TYPE" : "")));
         var returns = routine.ReturnType is { } result ? " RETURNS " + TypeText(result) : routine.ReturnTableType is not null ? " RETURNS TABLE" : "";
-        return new(RoutineSubtype(routine.RoutineType), routine.LastModifiedTime, routine.DefinitionBody, [], Signature: "(" + arguments + ")" + returns);
+        return new(RoutineSubtype(routine.RoutineType), routine.LastModifiedTime, routine.DefinitionBody, [], Signature: "(" + arguments + ")" + returns, Created: routine.CreationTime ?? 0);
     }
 
     /// <summary>A column's type as search shows it: INT64, STRING(10), NUMERIC(10, 2), ARRAY&lt;STRING&gt;, STRUCT, ARRAY&lt;STRUCT&gt;.</summary>

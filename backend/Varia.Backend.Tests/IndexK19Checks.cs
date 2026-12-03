@@ -230,21 +230,21 @@ internal static class IndexK19Checks
             var limits = new ObjectIndexLimits { MemoryBytes = 404_000, NamesReserveBytes = 101_000 };
             using var search = new ObjectSearchService(new BigQueryIndexChecks.UnusedHost(), limits);
 
-            // (saving=off, eviction=off) -> floors active
-            check(search.BigQueryFloorsActive
+            // (saving=off, eviction=on — default) -> floors STILL active
+            check(search.EvictionEnabled && search.BigQueryFloorsActive
                 && search.BigQueryNamesFloor == limits.BigQueryNamesFloorBytes
                 && search.BigQueryDetailsFloor(false, false) == limits.BigQueryDetailsFloorBytes
                 && search.BigQueryDetailsFloor(false, true) == limits.BigQueryNamesFloorBytes
                 && search.BigQueryDetailsFloor(true, false) == limits.BigQueryDiscoveredFloorBytes
                 && search.BigQueryDetailsFloor(true, true) == limits.BigQueryDetailsFloorBytes
                 && search.BigQueryDiscoveredFloor == limits.BigQueryDiscoveredFloorBytes,
-                "K19: BigQuery floors are active with saving off and eviction off");
+                "K19: BigQuery floors stay active when eviction is on by default but saving is off");
 
-            // (saving=off, eviction=on) -> floors STILL active
-            search.EvictionEnabled = true;
+            // (saving=off, eviction=off) -> floors active
+            search.EvictionEnabled = false;
             check(search.BigQueryFloorsActive && search.BigQueryNamesFloor == limits.BigQueryNamesFloorBytes
                 && search.BigQueryDiscoveredFloor == limits.BigQueryDiscoveredFloorBytes,
-                "K19: BigQuery floors stay active when eviction is on but saving is off");
+                "K19: BigQuery floors are active with saving off and eviction off");
 
             // (saving=on, eviction=off) -> floors STILL active
             search.EvictionEnabled = false;

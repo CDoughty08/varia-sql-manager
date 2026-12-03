@@ -17,6 +17,9 @@ internal sealed class IndexCounter
     // long.MaxValue while no store is attached: nothing to reserve against.
     private long committed = long.MaxValue;
     private long adoptedAt;
+    // The counter's value immediately before the first store adoption in this backend's life (-1 until first adopt).
+    // Numbers at or below this were taken store-less before configure and are never saved (written as 0).
+    private long firstPreAdoptCeiling = -1;
     private Func<long, Task<bool>>? reserve;
     private Task<bool>? reserving;
     private bool givenUp;
@@ -27,6 +30,10 @@ internal sealed class IndexCounter
     public long Ceiling => Interlocked.Read(ref committed);
     /// <summary>The counter's value when the current store adopted it: numbers at or below it were taken before configure (T-1b counts them as 0).</summary>
     public long AdoptedAt => Interlocked.Read(ref adoptedAt);
+    /// <summary>The highest store-less number taken before the counter first adopted a store's ceiling in this backend's life (0 if none).</summary>
+    public long PreStoreCeiling => Math.Max(0, Interlocked.Read(ref firstPreAdoptCeiling));
+    /// <summary>Whether the counter has ever adopted a store's ceiling in this backend's life.</summary>
+    public bool HasAdoptedStore => Interlocked.Read(ref firstPreAdoptCeiling) >= 0;
 
     /// <summary>The next number. Past the low-water mark of the committed range, a reservation is queued (once).</summary>
     public long Next()
@@ -67,6 +74,9 @@ internal sealed class IndexCounter
     {
         lock (gate)
         {
+            var before = Interlocked.Read(ref value);
+            if (Interlocked.Read(ref firstPreAdoptCeiling) < 0)
+                Interlocked.Exchange(ref firstPreAdoptCeiling, before);
             long current;
             do current = Interlocked.Read(ref value); while (floor > current && Interlocked.CompareExchange(ref value, floor, current) != current);
             var adopted = Interlocked.Read(ref value);

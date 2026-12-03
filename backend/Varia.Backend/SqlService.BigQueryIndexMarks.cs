@@ -127,8 +127,8 @@ internal sealed partial class SqlService
         }
         if (marks.WholeProject)
         {
+            // D13: a whole-project mark re-lists the project's datasets without deleting stored rows or refusing saves.
             search.MarkProjectStale(connectionId, project);
-            search.MarkSavedStale(principal, project, null);
         }
     }
 
