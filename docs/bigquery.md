@@ -215,7 +215,7 @@ not re-attached yet only attaches, so that job's session and results come back f
   and Console-parity metadata (user,
   creation/start/end timestamps, priority, maximum bytes billed, session flag, and labels) with no extra BigQuery API
   calls. In the Messages tab, finished BigQuery runs render a collapsible **Job Summary Card** with the status pill,
-  copyable Job ID, **Show in Job History**, **Copy Console Link**, an expandable **Job details** grid, and a
+  copyable Job ID, **Show in Job History**, **Console Link** copy, an expandable **Job details** grid, and a
   destination/temporary table strip with an approximate 24-hour expiry pill and one-click actions: clicking the
   hyperlink or **Inspect Properties** opens Varia's own BigQuery Properties tab (a free `tables.get` read that never
   indexes `_`-prefixed anonymous datasets), **Copy SQL Ref** copies the backtick-quoted `` `project.dataset.table` ``
@@ -240,7 +240,7 @@ read) and reads each finished one in statement order. The listing uses `projecti
 out `statistics.query`, so it names no statement type, rows affected or DDL target. Full jobs carry each statement's SQL,
 so each page is read under 16 MiB: the final listing asks for 200 jobs a page and a poll for 20, a page that fits doubles
 the next (up to 200, and to at most half a size that was too large) and a larger one is asked again with a quarter. Only
-the statistics are decoded and the SQL is never kept. A statement too large to read alone leaves the listing incomplete:
+the statistics and `configuration.query.destinationTable` are decoded, and the SQL is never kept. A statement too large to read alone leaves the listing incomplete:
 a poll's incomplete listing reads nothing and stops the early reads, so statements keep their order, and an incomplete
 final listing says that earlier statements' results may be missing and leaves the transaction unknown. A SELECT's rows become the next result set, a DML statement's affected rows a `(N rows affected)` line, any other statement its completion sentence, and "The script completed." ends
 it. Early results show while the script runs. A listing that fails between polls stops the early reads (`jobs.list`
