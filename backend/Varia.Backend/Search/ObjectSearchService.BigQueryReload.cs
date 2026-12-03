@@ -12,11 +12,12 @@ namespace Varia.Backend.Search;
 /// written again after it was listed.</param>
 /// <param name="Unchanged">Datasets a listing found unchanged: held as loaded (or as read before), the file only marked used.</param>
 /// <param name="Pruned">Files deleted because their project's listing no longer names the dataset (and no read of it was held).</param>
-internal readonly record struct SavedLoadCounts(long Loaded, long Refused, long Budget, long Stale, long Unchanged, long Pruned);
+/// <param name="Stubs">Datasets loaded as stub-only (past the Names cap) without decrypting or unpacking Names/Children/Definitions.</param>
+internal readonly record struct SavedLoadCounts(long Loaded, long Refused, long Budget, long Stale, long Unchanged, long Pruned, long Stubs = 0);
 
 internal sealed partial class ObjectSearchService
 {
-    private long savedLoaded, savedRefused, savedBudget, savedStale, savedUnchanged, savedPruned;
+    private long savedLoaded, savedRefused, savedBudget, savedStale, savedUnchanged, savedPruned, savedStubs;
 
     /// <summary>Checks: how many loaded reads the connection still remembers as unchecked.</summary>
     internal int SavedEntries(string connectionId)
@@ -29,7 +30,7 @@ internal sealed partial class ObjectSearchService
     internal Action<string, string>? SavedLoading { get; set; }
 
     internal SavedLoadCounts SavedLoads => new(Interlocked.Read(ref savedLoaded), Interlocked.Read(ref savedRefused), Interlocked.Read(ref savedBudget),
-        Interlocked.Read(ref savedStale), Interlocked.Read(ref savedUnchanged), Interlocked.Read(ref savedPruned));
+        Interlocked.Read(ref savedStale), Interlocked.Read(ref savedUnchanged), Interlocked.Read(ref savedPruned), Interlocked.Read(ref savedStubs));
 
     /// <summary>
     /// The first full build of a BigQuery connection loads what its principal saved (docs/object-search.md, Saved index) before it
@@ -80,6 +81,11 @@ internal sealed partial class ObjectSearchService
         var byProject = new Dictionary<string, List<SavedUnit>>(StringComparer.Ordinal);
         // Marks made after this are DDL the listed files may predate.
         var since = Store.StaleSeq;
+        if (EvictionEnabled)
+        {
+            LoadSavedTiered(state, owner, scope, billing, starred, allProjects, since, byProject, token);
+            return byProject;
+        }
         var units = Store.List(scope, out var unreadable, token);
         // Startup's names reservation: each unit's share goes back as its load begins, and what no load took goes at the end.
         using var names = IndexStore.Holding(units);
@@ -177,6 +183,424 @@ internal sealed partial class ObjectSearchService
             }
         }
         return byProject;
+    }
+
+    /// <summary>
+    /// Two-step tiered BigQuery startup reload (docs/index-tiering-plan.md, Startup): loads ONLY the <c>Names</c> tier up to the
+    /// global Names cap (leaving <c>Children</c> and <c>Definitions</c> cold on disk), ordering billing project -&gt; starred projects -&gt;
+    /// discovered projects and <c>UsedAt</c> desc when the scope exceeds remaining Names cap room. Units past the fitting prefix stay
+    /// stub-only (never decrypted, unpacked, or pooled), eliminating the pre-tiering discovered-dataset reload cliff.
+    /// </summary>
+    private void LoadSavedTiered(State state, CancellationTokenSource owner, IndexStoreScope scope, string billing, IReadOnlySet<string> starred,
+        bool allProjects, long since, Dictionary<string, List<SavedUnit>> byProject, CancellationToken token)
+    {
+        var units = Store.List(scope, out var unreadable, out var overCap, token, tiered: true);
+        using var names = IndexStore.Holding(units);
+        Interlocked.Add(ref savedRefused, unreadable);
+        int Rank(string project) => project == billing ? 0 : starred.Contains(project) ? 1 : 2;
+        var wanted = new List<SavedUnit>();
+        foreach (var unit in units)
+        {
+            if (unit is { Kind: IndexUnitKind.Dataset, Dataset: { } dataset } && BqNames.IsProject(unit.Database) && BqNames.IsDataset(dataset)
+                && (allProjects || Rank(unit.Database) < 2))
+            {
+                wanted.Add(unit);
+            }
+            else
+            {
+                unit.Hold?.Release();
+            }
+        }
+        wanted.Sort((a, b) =>
+        {
+            var cmp = Rank(a.Database).CompareTo(Rank(b.Database));
+            if (cmp != 0) return cmp;
+            cmp = b.UsedAt.CompareTo(a.UsedAt);
+            if (cmp != 0) return cmp;
+            cmp = string.CompareOrdinal(a.Database, b.Database);
+            return cmp != 0 ? cmp : string.CompareOrdinal(a.Dataset, b.Dataset);
+        });
+        foreach (var unit in wanted)
+        {
+            if (!byProject.TryGetValue(unit.Database, out var list)) byProject[unit.Database] = list = [];
+            list.Add(unit);
+        }
+
+        bool StandingLocked(SavedUnit currentUnit, string key, string project, string dataset) =>
+            ReferenceEquals(state.Build, owner) && state.Index.Get(key) is null && !state.Stale.ContainsKey((project, dataset))
+            && Store.Settled(currentUnit, scope, since);
+
+        var loadedHotInOrder = new List<DatabaseIndex>();
+        void HoldLoaded(SavedUnit currentUnit, DatabaseIndex read, string key, string project, string dataset)
+        {
+            read.Sync = currentUnit.Sync;
+            read.StaleSeen = since;
+            read.BuiltByNumber = currentUnit.Listing;
+            read.AppliedNumber = Math.Max(currentUnit.Applied, MaxDetailFetch(read.Facts));
+            Store.SetCopyBuiltBy(read, read.BuiltByNumber);
+            Store.RaiseCopyApplied(read, read.AppliedNumber);
+            read.RefreshStub();
+            var held = false;
+            lock (state.Gate)
+            {
+                if (StandingLocked(currentUnit, key, project, dataset))
+                {
+                    state.Index.Put(read);
+                    var ticks = Utc(read.ReadAt).Ticks;
+                    state.Saved[key] = (new WeakReference<DatabaseIndex>(read), currentUnit, ticks);
+                    state.SavedOrder.Add((ticks, key));
+                    state.DetailsAt[key] = ticks;
+                    SavedAtLocked(state);
+                    held = true;
+                }
+            }
+            if (held)
+            {
+                Interlocked.Increment(ref savedLoaded);
+                if (read.StubOnly) Interlocked.Increment(ref savedStubs);
+                else loadedHotInOrder.Add(read);
+            }
+            else
+            {
+                state.Index.Abandon(read);
+                Interlocked.Increment(ref savedStale);
+                token.ThrowIfCancellationRequested();
+            }
+        }
+
+        // Stamp recency in reverse priority order after startup so billing -> starred -> most-recent discovered units
+        // hold the newest ledger stamps (if NamesCap ever trims later, lowest-priority datasets evict first).
+        void StampPriorityRecency()
+        {
+            for (var i = loadedHotInOrder.Count - 1; i >= 0; i--)
+                ledger.Touch(loadedHotInOrder[i], IndexLedgerTier.Names);
+        }
+
+        void LoadAndHoldStub(SavedUnit currentUnit, string key, string project, string dataset)
+        {
+            currentUnit.Hold?.Release();
+            var loadedStub = Store.LoadStub(currentUnit, state.Index);
+            if (loadedStub.Value is null && loadedStub.Problem == IndexFileProblem.Budget)
+            {
+                EvictLowerTiersForStartup(IndexStub.Bytes, token);
+                loadedStub = Store.LoadStub(currentUnit, state.Index);
+            }
+            if (loadedStub.Value is not { } stubRead)
+            {
+                if (loadedStub.Problem == IndexFileProblem.Cancelled) throw new OperationCanceledException(token);
+                if (loadedStub.Problem == IndexFileProblem.Budget) Interlocked.Increment(ref savedBudget);
+                else Interlocked.Increment(ref savedRefused);
+                return;
+            }
+            HoldLoaded(currentUnit, stubRead, key, project, dataset);
+        }
+
+        void LoadAndHoldNames(SavedUnit currentUnit, string key, string project, string dataset, bool discovered, bool allowReRead = false)
+        {
+            var cost = IndexUnitCodec.StartupNamesEstimate(currentUnit.Summary);
+            var targetFree = cost + (BigQueryFloorsActive ? Limits.BigQueryNamesFloorBytes : 0);
+            var loaded = Store.LoadNames(currentUnit, state.Index, Limits, pool, discovered: discovered, token: token, applyBigQueryFloors: BigQueryFloorsActive);
+            if (loaded.Value is null && loaded.Problem == IndexFileProblem.Budget)
+            {
+                EvictLowerTiersForStartup(targetFree, token);
+                loaded = Store.LoadNames(currentUnit, state.Index, Limits, pool, discovered: discovered, token: token, applyBigQueryFloors: BigQueryFloorsActive);
+                if (loaded.Value is null && loaded.Problem == IndexFileProblem.Budget)
+                {
+                    LoadAndHoldStub(currentUnit, key, project, dataset);
+                    return;
+                }
+            }
+            if (loaded.Value is not { } read)
+            {
+                switch (loaded.Problem)
+                {
+                    case IndexFileProblem.Cancelled: throw new OperationCanceledException(token);
+                    case IndexFileProblem.Budget: Interlocked.Increment(ref savedBudget); break;
+                    case IndexFileProblem.Io when !Store.Current(currentUnit):
+                        if (allowReRead && SavedLoading is null)
+                        {
+                            var fresh = Store.ReReadRow(currentUnit);
+                            if (fresh is not null && BigQuerySync.From(fresh.Sync) is not null && Store.Settled(fresh, scope, since))
+                            {
+                                var freshCost = IndexUnitCodec.StartupNamesEstimate(fresh.Summary);
+                                if (freshCost <= namesCap.RemainingRoom)
+                                    LoadAndHoldNames(fresh, key, project, dataset, discovered, allowReRead: false);
+                                else
+                                    LoadAndHoldStub(fresh, key, project, dataset);
+                                return;
+                            }
+                        }
+                        Interlocked.Increment(ref savedStale);
+                        break;
+                    default: Interlocked.Increment(ref savedRefused); break;
+                }
+                return;
+            }
+            if (loaded.Header is not { } header || header.ReadAt != currentUnit.Header.ReadAt || header.Objects != currentUnit.Header.Objects)
+            {
+                state.Index.Abandon(read);
+                Interlocked.Increment(ref savedStale);
+                return;
+            }
+            HoldLoaded(currentUnit, read, key, project, dataset);
+        }
+
+        if (!overCap)
+        {
+            // Fast path: Store.List reserved startup room and read inline unit_names for every unit in the scope.
+            // Pre-decide the fitting priority prefix using total available room (including all wanted units' reservations)
+            // and release non-fitting lower-priority holds upfront so lower-priority datasets never starve higher-priority ones.
+            var fastEligible = new List<(SavedUnit Unit, string Key, string Project, string Dataset, bool Discovered)>(wanted.Count);
+            foreach (var unit in wanted)
+            {
+                token.ThrowIfCancellationRequested();
+                var (project, dataset) = (unit.Database, unit.Dataset!);
+                var key = project + "\u0001" + dataset;
+                if (BigQuerySync.From(unit.Sync) is null)
+                {
+                    unit.Hold?.Release();
+                    unit.TakeNamesBlock();
+                    Interlocked.Increment(ref savedRefused);
+                    continue;
+                }
+                lock (state.Gate)
+                {
+                    if (!ReferenceEquals(state.Build, owner)) throw new OperationCanceledException(token);
+                    if (state.Index.Get(key) is not null) { unit.Hold?.Release(); unit.TakeNamesBlock(); continue; }
+                    if (!StandingLocked(unit, key, project, dataset)) { unit.Hold?.Release(); unit.TakeNamesBlock(); Interlocked.Increment(ref savedStale); continue; }
+                }
+                fastEligible.Add((unit, key, project, dataset, Rank(project) == 2));
+            }
+            long totalReserved = 0;
+            foreach (var item in fastEligible) totalReserved += item.Unit.Hold?.CapBytes ?? 0;
+            var available = namesCap.RemainingRoom + totalReserved;
+            var loadFlags = new bool[fastEligible.Count];
+            var planPrefixOpen = true;
+            for (var i = 0; i < fastEligible.Count; i++)
+            {
+                var unit = fastEligible[i].Unit;
+                var cost = IndexUnitCodec.StartupNamesEstimate(unit.Summary);
+                var reservedForUnit = unit.Hold?.CapBytes ?? 0;
+                if (planPrefixOpen && cost <= available)
+                {
+                    available -= cost;
+                    loadFlags[i] = true;
+                }
+                else
+                {
+                    // A mid-listing replacement with no reservation (reservedForUnit == 0) stays stub-only without
+                    // cascading into already-reserved fast-path units.
+                    if (reservedForUnit > 0) planPrefixOpen = false;
+                    unit.Hold?.Release();
+                    unit.TakeNamesBlock();
+                }
+            }
+            var fastRuntimeOpen = true;
+            for (var i = 0; i < fastEligible.Count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var (unit, key, project, dataset, discovered) = fastEligible[i];
+                if (!loadFlags[i])
+                {
+                    LoadAndHoldStub(unit, key, project, dataset);
+                    continue;
+                }
+                var cost = IndexUnitCodec.StartupNamesEstimate(unit.Summary);
+                var reservedForUnit = unit.Hold?.CapBytes ?? 0;
+                if (fastRuntimeOpen && cost <= namesCap.RemainingRoom + reservedForUnit)
+                {
+                    SavedLoading?.Invoke(project, dataset);
+                    if (SavedLoading is not null && !Store.Current(unit))
+                    {
+                        unit.Hold?.Release();
+                        unit.TakeNamesBlock();
+                        Interlocked.Increment(ref savedStale);
+                        continue;
+                    }
+                    LoadAndHoldNames(unit, key, project, dataset, discovered);
+                }
+                else
+                {
+                    if (reservedForUnit > 0) fastRuntimeOpen = false;
+                    LoadAndHoldStub(unit, key, project, dataset);
+                }
+            }
+            StampPriorityRecency();
+            return;
+        }
+
+        // Over-cap path: headers alone were read; filter eligible units, select the fitting prefix in billing -> starred ->
+        // discovered, UsedAt desc order, fetch unit_names in batches of 256 (unpacking each batch as it arrives), and hold the
+        // tail as stubs without ever reading or decrypting their unit_names.
+        var eligible = new List<SavedUnit>(wanted.Count);
+        foreach (var unit in wanted)
+        {
+            token.ThrowIfCancellationRequested();
+            var (project, dataset) = (unit.Database, unit.Dataset!);
+            var key = project + "\u0001" + dataset;
+            if (BigQuerySync.From(unit.Sync) is null)
+            {
+                Interlocked.Increment(ref savedRefused);
+                continue;
+            }
+            lock (state.Gate)
+            {
+                if (!ReferenceEquals(state.Build, owner)) throw new OperationCanceledException(token);
+                if (state.Index.Get(key) is not null) continue;
+                if (!StandingLocked(unit, key, project, dataset)) { Interlocked.Increment(ref savedStale); continue; }
+            }
+            eligible.Add(unit);
+        }
+        var stubsCost = (long)eligible.Count * IndexStub.Bytes;
+        var remaining = Math.Max(0, namesCap.RemainingRoom - stubsCost);
+        var prefix = new List<(SavedUnit Unit, long Cost)>();
+        var tail = new List<SavedUnit>();
+        var overCapPrefixOpen = true;
+        foreach (var unit in eligible)
+        {
+            var cost = IndexUnitCodec.StartupNamesEstimate(unit.Summary);
+            if (overCapPrefixOpen && cost <= remaining)
+            {
+                remaining -= cost;
+                prefix.Add((unit, cost));
+            }
+            else
+            {
+                overCapPrefixOpen = false;
+                tail.Add(unit);
+            }
+        }
+
+        const int BatchSize = 256;
+        if (prefix.Count > 0) BeforeStartupNamesFetchForChecks?.Invoke(scope);
+        var runtimePrefixOpen = true;
+        var pendingToHold = eligible.Count;
+        for (var start = 0; start < prefix.Count; start += BatchSize)
+        {
+            token.ThrowIfCancellationRequested();
+            var count = Math.Min(BatchSize, prefix.Count - start);
+            var batch = new List<SavedUnit>(count);
+            HashSet<SavedUnit>? batchDamaged = null;
+            if (runtimePrefixOpen)
+            {
+                for (var i = 0; i < count; i++)
+                {
+                    var u = prefix[start + i].Unit;
+                    if (u.Summary.Blocks[(int)IndexSection.Names] == 1) batch.Add(u);
+                }
+                if (batch.Count > 0)
+                {
+                    var (_, dmg) = Store.FetchNamesBlocks(batch, token);
+                    if (dmg.Count > 0)
+                    {
+                        batchDamaged = new HashSet<SavedUnit>(ReferenceEqualityComparer.Instance);
+                        foreach (var bi in dmg) batchDamaged.Add(batch[bi]);
+                    }
+                }
+            }
+
+            for (var i = 0; i < count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var (unit, cost) = prefix[start + i];
+                var (project, dataset) = (unit.Database, unit.Dataset!);
+                var key = project + "\u0001" + dataset;
+                var discovered = Rank(project) == 2;
+                var reservedForRemainingStubs = Math.Max(0, pendingToHold) * IndexStub.Bytes;
+                pendingToHold--;
+                if (batchDamaged is not null && batchDamaged.Contains(unit))
+                {
+                    remaining += cost;
+                    Interlocked.Increment(ref savedRefused);
+                    continue;
+                }
+                if (!runtimePrefixOpen || cost + reservedForRemainingStubs > namesCap.RemainingRoom)
+                {
+                    runtimePrefixOpen = false;
+                    tail.Add(unit);
+                    continue;
+                }
+                if (unit.Summary.Blocks[(int)IndexSection.Names] == 1 && unit.NamesBlock is null)
+                {
+                    // Generation was replaced between header listing and unit_names query: re-read the units row.
+                    var fresh = Store.ReReadRow(unit);
+                    if (fresh is null || BigQuerySync.From(fresh.Sync) is null || !Store.Settled(fresh, scope, since))
+                    {
+                        remaining += cost;
+                        Interlocked.Increment(ref savedStale);
+                        continue;
+                    }
+                    var newCost = IndexUnitCodec.StartupNamesEstimate(fresh.Summary);
+                    if (newCost <= remaining + cost && newCost + reservedForRemainingStubs <= namesCap.RemainingRoom)
+                    {
+                        remaining = remaining + cost - newCost;
+                        if (fresh.Summary.Blocks[(int)IndexSection.Names] == 1)
+                        {
+                            var (_, retryDmg) = Store.FetchNamesBlocks([fresh], token);
+                            if (retryDmg.Count > 0)
+                            {
+                                remaining += newCost;
+                                Interlocked.Increment(ref savedRefused);
+                                continue;
+                            }
+                            if (fresh.NamesBlock is null)
+                            {
+                                remaining += newCost;
+                                Interlocked.Increment(ref savedStale);
+                                continue;
+                            }
+                        }
+                        SavedLoading?.Invoke(project, dataset);
+                        if (SavedLoading is not null && !Store.Current(fresh))
+                        {
+                            Interlocked.Increment(ref savedStale);
+                            continue;
+                        }
+                        LoadAndHoldNames(fresh, key, project, dataset, discovered, allowReRead: true);
+                    }
+                    else
+                    {
+                        remaining += cost;
+                        LoadAndHoldStub(fresh, key, project, dataset);
+                    }
+                    continue;
+                }
+                SavedLoading?.Invoke(project, dataset);
+                if (SavedLoading is not null && !Store.Current(unit))
+                {
+                    Interlocked.Increment(ref savedStale);
+                    continue;
+                }
+                LoadAndHoldNames(unit, key, project, dataset, discovered, allowReRead: true);
+            }
+        }
+
+        // Units past the Names cap prefix stay stub-only: never fetch unit_names, decrypt, unpack, or pool.
+        foreach (var unit in tail)
+        {
+            token.ThrowIfCancellationRequested();
+            var (project, dataset) = (unit.Database, unit.Dataset!);
+            var key = project + "\u0001" + dataset;
+            var currentUnit = unit;
+            if (!Store.Current(currentUnit))
+            {
+                var fresh = Store.ReReadRow(currentUnit);
+                if (fresh is null || BigQuerySync.From(fresh.Sync) is null || !Store.Settled(fresh, scope, since))
+                {
+                    Interlocked.Increment(ref savedStale);
+                    continue;
+                }
+                currentUnit = fresh;
+            }
+            lock (state.Gate)
+            {
+                if (!ReferenceEquals(state.Build, owner)) throw new OperationCanceledException(token);
+                if (state.Index.Get(key) is not null) continue;
+                if (!StandingLocked(currentUnit, key, project, dataset)) { Interlocked.Increment(ref savedStale); continue; }
+            }
+            LoadAndHoldStub(currentUnit, key, project, dataset);
+        }
+        StampPriorityRecency();
     }
 
     /// <summary>

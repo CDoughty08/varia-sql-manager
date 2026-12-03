@@ -37,6 +37,8 @@ internal sealed class DatabaseIndex
     private IndexStub? stub;
     private int diskCopy;
     private long generation = -1;
+    private bool stubOnlyHeader;
+    private bool countsNeedChildren;
     /// <summary>The hot tiers' holds, null once the tier is evicted (or for a read whose texts are not laid out by tier, but Names).</summary>
     private IndexTierHold? namesHold, childrenHold, definitionsHold, listingHold;
 
@@ -84,8 +86,8 @@ internal sealed class DatabaseIndex
             PooledCount = PooledChildEnd + definitions.Count;
             Tiered = true;
             namesHold = new(gate, IndexLedgerTier.Names, [.. names], names.Count);
-            childrenHold = new(gate, IndexLedgerTier.Children, [.. children], 0);
-            definitionsHold = new(gate, IndexLedgerTier.Definitions, [.. definitions], 0);
+            childrenHold = table.ChildrenCold ? null : new(gate, IndexLedgerTier.Children, [.. children], 0);
+            definitionsHold = table.DefinitionsCold ? null : new(gate, IndexLedgerTier.Definitions, [.. definitions], 0);
             return;
         }
         else
@@ -100,6 +102,45 @@ internal sealed class DatabaseIndex
 
     /// <summary>An index of <paramref name="objects"/> as they are, holding no pool references (checks and benchmarks).</summary>
     public DatabaseIndex(string database, IndexedObject[] objects, long bytes, int modules, int cut) : this(database, ObjectTable.Of(objects), bytes, modules, cut) { }
+
+    /// <summary>A stub-only unit created directly from its sealed store header without decrypting, unpacking, or pooling any
+    /// section (T-4 startup over-cap path).</summary>
+    private DatabaseIndex(SavedUnit unit, long stubBytes)
+    {
+        Database = unit.Database;
+        Dataset = unit.Dataset;
+        table = ObjectTable.Empty;
+        Bytes = stubBytes;
+        ReadAt = unit.Header.ReadAt;
+        recency = new IndexRecencyStamp(unit.Database);
+        Tiered = true;
+        holdsDetached = 1;
+        stubOnlyHeader = true;
+        SavedSummary = unit.Summary;
+        SaveWhenHeld = false;
+        Loaded = true;
+        Sync = unit.Sync;
+        ChildrenLeftOut = !unit.Summary.Children;
+        DefinitionsLeftOut = !unit.Summary.Definitions;
+        Detailed = (unit.Summary.Flags & IndexUnitSummary.Flag.Detailed) != 0;
+        FailedPart = (unit.Summary.Flags & IndexUnitSummary.Flag.FailedPart) != 0;
+        CaseSensitive = unit.Summary.CaseSensitive;
+        DottedI = (unit.Summary.Flags & IndexUnitSummary.Flag.DottedI) != 0;
+        LeftOut = (unit.Summary.Flags & IndexUnitSummary.Flag.LeftOut) != 0 ? 1 : 0;
+        Modules = (unit.Summary.Flags & IndexUnitSummary.Flag.HasDefinitions) != 0 ? 1 : 0;
+        NeededBytes = unit.Summary.NeededBytes;
+        LastBytes = unit.FileBytes;
+    }
+
+    /// <summary>Creates a cold stub-only <see cref="DatabaseIndex"/> from a saved unit's sealed header (zero blocks read).</summary>
+    internal static DatabaseIndex FromStub(SavedUnit unit, long stubBytes) => new(unit, stubBytes);
+
+    /// <summary>The saved unit's sealed header summary when loaded with cold tiers (Names-only or stub-only), so
+    /// <see cref="IndexStub"/> preserves exact kind mask, child/FK counts, and wholeness across <see cref="RefreshStub"/>.</summary>
+    internal IndexUnitSummary? SavedSummary { get; init; }
+    /// <summary>True when <see cref="IndexUnitCodec.Decode"/> dropped one or more definitions during decode for memory pressure,
+    /// so <see cref="Attach"/> and generation adoption never commit a definition-stripped copy (even on a stub with <c>Flag.LeftOut</c>).</summary>
+    internal bool DecodeDroppedDefinitions { get; init; }
 
     /// <summary>The database; for BigQuery, the project.</summary>
     public string Database { get; }
@@ -147,12 +188,12 @@ internal sealed class DatabaseIndex
         }
     }
     /// <summary>How many slots the read took (every tier's), whatever has been evicted since.</summary>
-    public int PooledCount { get; }
+    public int PooledCount { get; private set; }
     /// <summary>How many leading slots of <see cref="Pooled"/> belong to the Names tier (counted in <see cref="StringPool.NamesTextBytes"/>).</summary>
-    public int PooledNamesCount { get; }
+    public int PooledNamesCount { get; private set; }
     /// <summary>Where the Children tier's slots of <see cref="Pooled"/> end (the Definitions tier's follow): its slots are
     /// <c>[PooledNamesCount, PooledChildEnd)</c>. For a read whose texts are not laid out by tier, <see cref="Pooled"/>'s length.</summary>
-    public int PooledChildEnd { get; }
+    public int PooledChildEnd { get; private set; }
     /// <summary>Whether its pool references split by tier, so Children and Definitions can be evicted on their own. A read whose texts
     /// are not laid out by tier (a development build's file) is evicted only whole, to its stub.</summary>
     public bool Tiered { get; }
@@ -163,7 +204,7 @@ internal sealed class DatabaseIndex
     private BaseCharges BaseTierChargesLocked()
     {
         if (baseTierCharges is { } cached) return cached;
-        var (names, children, defs) = table.ComputeTierStructuralBytes(facts, PooledCount > 0);
+        var (names, children, defs) = table.ComputeTierStructuralBytes(facts, PooledCount > 0 || namesHold is { Pooled.Length: > 0 });
         var created = new BaseCharges(names, children, defs);
         Volatile.Write(ref baseTierCharges, created);
         return created;
@@ -290,12 +331,12 @@ internal sealed class DatabaseIndex
             return take;
         }
     }
-    public int Modules { get; }
+    public int Modules { get; private set; }
     /// <summary>Definitions cut at the per-module limit, or left out once the budget was spent.</summary>
-    public int Cut { get; }
+    public int Cut { get; private set; }
     /// <summary>The part of <see cref="Cut"/> left out whole because the index's memory ran out (the names' reserve, or
     /// BigQuery's floor), which the status reports apart: a search inside definitions cannot find these.</summary>
-    public int LeftOut { get; init; }
+    public int LeftOut { get; internal set; }
     /// <summary>Read without its children (CHILDREN_LEFT_OUT) because with them it did not fit: set before it is held, and kept
     /// with it however later builds end, for the Memory panel's Nerd metrics.</summary>
     public bool ChildrenLeftOut { get; set; }
@@ -305,7 +346,7 @@ internal sealed class DatabaseIndex
     public bool Detailed { get; init; }
     /// <summary>BigQuery: the part of <see cref="Bytes"/> its names hold (records, facts, text slots). A read that replaces this
     /// one charges its names to that part and its details to the rest, so neither pushes the other out of the share.</summary>
-    public long NameBytes { get; init; }
+    public long NameBytes { get; internal set; }
     /// <summary>Whether the database's object names tell case apart (<see cref="ObjectSearchSql.CaseSensitive"/>); null where the
     /// read did not reach it (a batch that failed part way).</summary>
     public bool? CaseSensitive { get; set; }
@@ -832,28 +873,41 @@ internal sealed class DatabaseIndex
             if (namesHold is null && !takeNames) return false;
             var current = table;
             var oldBases = BaseTierChargesLocked();
+            var (namesBase, childrenBase, definitionsBase) = loaded.Table.ComputeTierStructuralBytes(loaded.Facts, loaded.PooledCount > 0);
             bool childrenAfter = (childrenHold is not null && !current.ChildrenCold) || (tiers & IndexLedgerTier.Children) != 0;
             bool definitionsAfter = (definitionsHold is not null && !current.DefinitionsCold) || (tiers & IndexLedgerTier.Definitions) != 0;
+            // When waking a stub-only unit for Names, preserve non-cold empty Children/Definitions tiers (0 blocks on disk)
+            // so the woke unit matches a Names-only startup load and never marks an empty section cold (never promoting a
+            // children:false load of a unit whose disk copy has children).
+            if (takeNames)
+            {
+                if (!childrenAfter && !loaded.Table.ChildrenCold && !(loaded.ChildrenLeftOut && !ChildrenLeftOut) && childrenBase == 0 && loaded.Table.ChildTextEnd == loaded.Table.NameTextCount)
+                    childrenAfter = true;
+                if (!definitionsAfter && !loaded.Table.DefinitionsCold && !(loaded.DefinitionsLeftOut && !DefinitionsLeftOut) && definitionsBase == 0 && loaded.Table.Texts.Count == loaded.Table.ChildTextEnd)
+                    definitionsAfter = true;
+            }
             var takeChildren = childrenAfter && (childrenHold is null || current.ChildrenCold);
             var takeDefinitions = definitionsAfter && (definitionsHold is null || current.DefinitionsCold);
             if (!takeNames && !takeChildren && !takeDefinitions) return false;
             if (childrenAfter && (loaded.Table.ChildrenCold || (loaded.ChildrenLeftOut && !ChildrenLeftOut)
                 || (!takeChildren && (loaded.Table.Count < current.Count || (current.Details is not null && loaded.Table.Details is null)))))
                 return false;
-            if (definitionsAfter && (loaded.Table.DefinitionsCold || (loaded.DefinitionsLeftOut && !DefinitionsLeftOut) || loaded.LeftOut > LeftOut))
+            if (definitionsAfter && (loaded.Table.DefinitionsCold || loaded.DecodeDroppedDefinitions || (loaded.DefinitionsLeftOut && !DefinitionsLeftOut)
+                || (!stubOnlyHeader && !countsNeedChildren && loaded.LeftOut > LeftOut) || (stubOnlyHeader && LeftOut == 0 && loaded.LeftOut > 0)))
                 return false;
             var next = loaded.Table.Without(children: !childrenAfter, definitions: !definitionsAfter);
-            var (namesBase, childrenBase, definitionsBase) = loaded.Table.ComputeTierStructuralBytes(loaded.Facts, loaded.PooledCount > 0);
             var listing = Extra.IsEmpty ? ListingCharge : Extra.Length;
             var nonListingBytes = Math.Max(0, Bytes - listing);
             long taken = 0;
             long detachedOldStructural = 0;
+            var upgradedNames = false;
             lock (loaded.gate)
             {
                 if (loaded.dropped) return false;
                 var upgradeNames = !takeNames && namesHold is not null
                     && (loaded.Table.NameTextCount != current.NameTextCount
                         || (loaded.namesHold is not null && loaded.namesHold.Pooled.Length != namesHold.Pooled.Length));
+                upgradedNames = upgradeNames;
                 var upgradeDefinitions = definitionsAfter && !takeDefinitions && definitionsHold is not null
                     && ((next.Texts.Count - next.ChildTextEnd) != (current.Texts.Count - current.ChildTextEnd)
                         || (loaded.definitionsHold is not null && loaded.definitionsHold.Pooled.Length != definitionsHold.Pooled.Length));
@@ -909,7 +963,28 @@ internal sealed class DatabaseIndex
                 var stubCharge = Math.Min(Math.Max(0, Bytes - listing), IndexStub.Bytes);
                 Bytes -= stubCharge;
                 release += stubCharge;
+                if (stubOnlyHeader)
+                {
+                    Modules = loaded.Modules;
+                    Cut = loaded.Cut;
+                    LeftOut = loaded.LeftOut;
+                    NameBytes = loaded.NameBytes;
+                    stubOnlyHeader = false;
+                    // If a FromStub unit whose disk copy has children was woken by a children:false load (e.g. LoadPartAsync(Definitions)),
+                    // its Modules/Cut/LeftOut exclude child definitions until Children attaches.
+                    if (loaded.ChildrenLeftOut && !ChildrenLeftOut) countsNeedChildren = true;
+                }
             }
+            if ((takeNames || takeChildren) && countsNeedChildren && !loaded.ChildrenLeftOut)
+            {
+                Modules = loaded.Modules;
+                Cut = loaded.Cut;
+                LeftOut = loaded.LeftOut;
+                countsNeedChildren = false;
+            }
+            if (takeNames || upgradedNames) PooledNamesCount = loaded.PooledNamesCount;
+            if (takeNames || upgradedNames || takeChildren) PooledChildEnd = loaded.PooledChildEnd;
+            if (loaded.PooledCount > PooledCount) PooledCount = loaded.PooledCount;
             Bytes += taken;
             if (Credited > Bytes) Credited = Bytes;
             Volatile.Write(ref table, next);
@@ -1320,6 +1395,7 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
     private DatabaseIndex? server;
     private DatabaseIndex? agent;
     private IndexStoreSink? sink;
+    internal IndexBudget Budget => budget;
     public bool Disposed { get; private set; }
     /// <summary>Told of every read this index holds and of every unit it drops as gone (<see cref="IndexStoreSink"/>), under the
     /// index's gate so the store hears of a unit's reads in the order they were held; null while nothing is saved for the

@@ -106,6 +106,34 @@ internal sealed partial class ObjectSearchService
         return freed;
     }
 
+    /// <summary>Evicts only lower tiers (children, definitions, listings) in strict LRU order until <see cref="IndexBudget.Free"/>
+    /// reaches <paramref name="targetFree"/> (accounting for negative <c>budget.Free</c> and bytes absorbed by admission) or nothing
+    /// evictable remains, without evicting other connections' hot Names (startup's Names-cap check already bounds Names).</summary>
+    internal long EvictLowerTiersForStartup(long targetFree, CancellationToken token = default)
+    {
+        if (!EvictionEnabled || targetFree <= 0) return 0;
+        long freed = 0;
+        while (true)
+        {
+            var deficit = targetFree - budget.Free;
+            if (deficit <= 0) break;
+            token.ThrowIfCancellationRequested();
+            var victims = ledger.PickVictims(deficit, IndexLedgerTier.LowerTiers, CanEvict, maxVictims: 256);
+            if (victims.Count == 0) break;
+            var progress = false;
+            foreach (var victim in victims)
+            {
+                token.ThrowIfCancellationRequested();
+                var (got, did) = EvictOne(victim.Entry, victim.Tier);
+                freed += got;
+                progress |= did;
+                if (budget.Free >= targetFree) break;
+            }
+            if (!progress) break;
+        }
+        return freed;
+    }
+
     /// <summary>Whether a ledger candidate may be evicted now: hot, not leased, not a rebuild's pinned predecessor, not a pass-1 dataset
     /// whose pass 2 saves it; and either with a saved copy (while the store is saving) or one whose disk copy is gone (all evictable),
     /// or a hydrated-only dataset (evicted whole). A part with no saved copy is never dropped (Tiers, No key store, or saving off).</summary>

@@ -512,11 +512,13 @@ internal sealed partial class ObjectSearchService
         return result is { Unchecked: true };
     }
 
-    /// <summary>Test seam: invokes <see cref="ReadOnceAsync"/> directly for concurrency/deadlock regression tests.</summary>
-    internal async Task<ObjectIndexSkip?> ReadOnceForTestsAsync(string connectionId, string database, CancellationToken token, bool readAlone = false)
+    /// <summary>Test seam: invokes <see cref="ReadOnceAsync"/> directly for concurrency/deadlock/recovery regression tests.</summary>
+    internal async Task<ObjectIndexSkip?> ReadOnceForTestsAsync(string connectionId, string database, CancellationToken token, bool readAlone = false,
+        long recoverReserveBytes = 0, long recoverKeepFree = 0)
     {
         var state = GetOrAddState(connectionId);
-        var (skip, _) = await ReadOnceAsync(connectionId, state, database, IndexRender(host.Profile(connectionId)), definitions: true, perDatabase: false, children: true, token, readAlone);
+        var (skip, _) = await ReadOnceAsync(connectionId, state, database, IndexRender(host.Profile(connectionId)), definitions: true, perDatabase: false, children: true, token, readAlone,
+            recoverReserveBytes: recoverReserveBytes, recoverKeepFree: recoverKeepFree);
         return skip;
     }
 
@@ -535,6 +537,8 @@ internal sealed partial class ObjectSearchService
         }
         // Pinned with the lookup: the selective re-read takes its share as credit, which a listing that drops it meanwhile holds back.
         var held = state.Index.GetAndPin(database);
+        long recoverReserveBytes = 0;
+        long recoverKeepFree = 0;
         try
         {
             if (held is not null && SqlSync.From(held.Sync.Span) is { } saved && saved.Definitions == definitions && saved.Children == !held.ChildrenLeftOut)
@@ -544,7 +548,7 @@ internal sealed partial class ObjectSearchService
                 {
                     // Strict global wait order: coordinator -> total (matches ReadOnceAsync; never holds total while waiting on coordinator).
                     using (var lease = readAlone
-                        ? await coordinator.EnterReadAloneAsync(held.Bytes, token)
+                        ? await coordinator.EnterReadAloneAsync(held.Bytes, token, creditUnit: held)
                         : await coordinator.EnterNormalAsync(held.Bytes, token))
                     {
                         using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -630,6 +634,11 @@ internal sealed partial class ObjectSearchService
                 if (outcome == "failed") return new(null, Unchecked: true);
                 // A permissions change reads the database whole, as "whole" does, on the pools it cleared.
                 if (outcome is not ("whole" or "permissions")) return new(null);
+                if (EvictionEnabled && outcome == "whole" && (held.LeftOut > 0 || held.ChildrenLeftOut || held.Stub.ChildrenLeftOut))
+                {
+                    recoverReserveBytes = EstimateSqlRecoveryReserveBytes(held.SavedSummary, held, recordedNeed: 0);
+                    recoverKeepFree = held.LeftOut > 0 ? Limits.NamesReserveBytes : 0L;
+                }
             }
             else
             {
@@ -638,7 +647,8 @@ internal sealed partial class ObjectSearchService
             }
         }
         finally { state.Index.Unpin(held); }
-        return new(await ReadAsync(connectionId, state, database, render, definitions, perDatabase, token, readAlone: readAlone, forceSave: forced));
+        return new(await ReadAsync(connectionId, state, database, render, definitions, perDatabase, token, readAlone: readAlone, forceSave: forced,
+            recoverReserveBytes: recoverReserveBytes, recoverKeepFree: recoverKeepFree));
     }
 
     /// <summary>
@@ -661,7 +671,11 @@ internal sealed partial class ObjectSearchService
                 if (needed > Limits.MemoryBytes / 2) return false;
                 return FreeRetryRoomBytes(Limits.NamesReserveBytes, unit) > needed;
             }
-            return budget.Free >= Limits.NamesReserveBytes + unit.Bytes;
+            if (!EvictionEnabled) return budget.Free >= Limits.NamesReserveBytes + unit.Bytes;
+            var size = Math.Max(unit.Bytes, Math.Max(unit.Stub.LastBytes, unit.SavedSummary?.MemoryBytes ?? 0));
+            if (size >= Limits.MemoryBytes / 2) return false;
+            var required = Math.Min(Limits.MemoryBytes / 2, size + Math.Max(size, 4096L));
+            return FreeRetryRoomBytes(Limits.NamesReserveBytes, unit) >= required;
         }
         if (unit.ChildrenLeftOut || unit.Stub.ChildrenLeftOut)
         {
@@ -670,6 +684,67 @@ internal sealed partial class ObjectSearchService
             return FreeRetryRoomBytes(0, unit) > needed;
         }
         return false;
+    }
+
+    /// <summary>Whether an unchanged saved SQL Server unit (evaluated from its sealed header before unpacking Names) that left
+    /// definitions or children out for memory now has enough room under the admission rule to read whole again.</summary>
+    internal bool ShouldRecoverUnchanged(IndexUnitSummary summary, long recordedNeed)
+    {
+        var needed = Math.Max(recordedNeed, summary.NeededBytes);
+        if ((summary.Flags & IndexUnitSummary.Flag.LeftOut) != 0)
+        {
+            if (needed > 0)
+            {
+                if (needed > Limits.MemoryBytes / 2) return false;
+                return FreeRetryRoomBytes(Limits.NamesReserveBytes) > needed;
+            }
+            if (!EvictionEnabled) return budget.Free >= Limits.NamesReserveBytes + summary.MemoryBytes;
+            var size = Math.Max(summary.MemoryBytes, IndexStub.Bytes);
+            if (size >= Limits.MemoryBytes / 2) return false;
+            var required = Math.Min(Limits.MemoryBytes / 2, size + Math.Max(size, 4096L));
+            return FreeRetryRoomBytes(Limits.NamesReserveBytes) >= required;
+        }
+        if (!summary.Children)
+        {
+            if (needed == 0) return true;
+            if (needed > Limits.MemoryBytes / 2) return false;
+            return FreeRetryRoomBytes(0) > needed;
+        }
+        return false;
+    }
+
+    /// <summary>Estimates the total recovery reservation bytes for a SQL Server left-out database recovery, aligned with
+    /// <see cref="ShouldRecoverUnchanged"/>: includes unpooled <see cref="StringPool"/> text bytes on cold/stub/cold-children
+    /// units and uses the 2x size baseline when legacy <c>NeededBytes == 0</c>.</summary>
+    private long EstimateSqlRecoveryReserveBytes(IndexUnitSummary? summary, DatabaseIndex? held, long recordedNeed)
+    {
+        var maxHalf = Math.Max(4096L, Limits.MemoryBytes / 2);
+        long unpooledTexts = 0;
+        if (summary is not null)
+        {
+            if (held is null || held.StubOnly)
+                unpooledTexts += Math.Max(0, IndexUnitCodec.PureNamesBytes(summary) - (long)summary.NamesEntries * IndexMemory.RecordBytes)
+                    + (long)summary.NamesEntries * StringPool.EntryBytes;
+            if (held is null || !held.IsHot(IndexLedgerTier.Children))
+                unpooledTexts += Math.Max(0, summary.RawBytes[(int)IndexSection.ChildNames]);
+        }
+        else if (held is { StubOnly: true })
+        {
+            unpooledTexts += Math.Max(0, held.Stub.LastBytes);
+        }
+        var needed = Math.Max(recordedNeed, Math.Max(summary?.NeededBytes ?? 0, held is not null ? Math.Max(held.NeededBytes, held.Stub.NeededBytes) : 0));
+        long recover;
+        if (needed > 0)
+        {
+            recover = Math.Min(maxHalf, Math.Max(needed + unpooledTexts, summary?.MemoryBytes ?? 0));
+        }
+        else
+        {
+            var size = Math.Max(held?.Bytes ?? 0, Math.Max(held?.Stub.LastBytes ?? 0, Math.Max(summary?.MemoryBytes ?? 0, IndexStub.Bytes)));
+            var required = Math.Min(maxHalf, size + Math.Max(size, 4096L));
+            recover = Math.Min(maxHalf, required + unpooledTexts);
+        }
+        return Math.Max(recover, 4096L);
     }
 
     private async Task<string> RecheckAsync(SqlConnection connection, State state, string database, DatabaseIndex held, SqlRender render, bool definitions, bool perDatabase, bool children,
