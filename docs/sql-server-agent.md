@@ -87,7 +87,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   and a tone per row (last run failed, running, disabled). Slim KPI tiles count Running, Last run failed, Between retries and
   Disabled, and pressing one filters to those jobs; a single grouped toolbar holds the filter box (matching the
   job's own columns, never the last run), Clear filters, selection count, Start, Stop, Enable / Disable ▾, More actions ▾
-  (Change owner…, Attach schedule…, View history, Create Job Like This…) and the right-pinned Last run drawer toggle. The Last run drawer
+  (Change owner…, Attach schedule…, Change category…, View history, Create Job Like This…) and the right-pinned Last run drawer toggle. The Last run drawer
   shows the selected job's last run in a resizable split pane (`agent.jam.lastRunMessage`, persisted in localStorage) with the steps grid beside an inline step message preview (fetching full truncated messages via `agent.historyMessage`, with Copy, Open Job, and Log File Viewer shortcuts; `args.expand` reads the job outcome and step rows from the newest
   `lastRunRows` rows of `sp_help_jobhistory`; when that read stops inside the run, the panel says only its newest steps
   show, or that no finished run is among those rows; a job that left the list says so).
@@ -114,6 +114,26 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   (a new query window, through Object Explorer's Script As) on one job, Start Job, Stop Job, Enable Job and Disable Job as the
   bar runs them, View History, and Refresh. The row menu replaces Query Output's, but the grid keeps Query Output's keys
   (Ctrl+C, Ctrl+Shift+C, Ctrl+A, Ctrl+S, and Alt+Down for a column's filter).
+- **Job categories** (`src/shared/agent/categories.ts`, `src/renderer/src/agent/job-categories.ts`). The `agentJobCategories`
+  describe (`AgentSql.JobCategoryCounts`) lists every job category from `msdb.dbo.syscategories` with how many jobs the login may
+  see in each (`sysjobs_view` filters by role; SQLAgentUserRole may read both). Job Activity Monitor's toolbar has a
+  **Category** button after Clear filters that opens the Category column's funnel (the same filter as Alt+Down on that column)
+  and shows the category filtered on. **Change category…** (More actions ▾, the row menu, or the palette's Change Job
+  Category…) opens a form below the bulk bar for the selected jobs: a category picker with each category's job count and a
+  preview that lists every job with its current category → the new one, so nothing is sent until Change N jobs is pressed. A
+  job already in the chosen category shows "Already in this category" and gets no request; the others get one
+  `changeJobCategory` each: AG-2's identity guard, then `sp_update_job @category_name` as a parameter (`AgentSql.ChangeCategory`,
+  under the write lint), with one result line per job as for Change owner. Unlike the other bulk verbs (`startJobs`), Change
+  category takes every job selected, up to the list's own cap (`listRows`); past `startJobs` the bar says only Change category
+  takes them, and the preview scrolls. In Object Explorer, **Change Category…** on a job row opens the same form in Job
+  Activity Monitor for that job; several jobs change from the monitor. The Jobs folder's filter has a Category property (Equals,
+  Contains, Does not contain on `syscategories.name`), and its menu's **Filter by category ›** lists All categories and each
+  category with its job count, the filtered one checked; choosing one sets the folder's Category filter (Equals) and keeps
+  its other filter properties, and All categories removes it. A Contains or Does not contain filter from Filter Settings
+  checks no item. The categories are read once as a connection's Jobs folder first shows in the tree (an open menu is not
+  resolved again), again when the folder is selected or the menu opens and the last read is stale, and after a Change
+  category run, which also reloads a listed Jobs folder. A failed read keeps the last categories and says why. On macOS, whose native context menus cannot list items when they open, the folder's menu
+  has **Filter by Category…**, a picker with the same choices.
 - **Agent overview** (AG-15; `agent.overview`, docs/live.md; the rules in `src/shared/agent/overview.ts`, `AgentOverviewService`
   and `AgentOverview.tsx` in the renderer). Agent Overview on the Agent node's menu, or the palette's SQL Server Agent: Agent
   Overview (Ctrl+Q finds it as a command), opens one document per connection ("Agent Overview - server"). Its header shows
@@ -188,8 +208,20 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   system's ANSI code page) up to one step's 100,000 characters, and returns only its text, never its path
   (`openAgentStepScript`, the page names only the step type); the text replaces the command, with CRLF line endings if the file has any (LF otherwise), as one edit Undo takes back, and a
   refused file (too long, holding NUL bytes, a folder) says why under the command; SSIS on one scroll, with
-  the package picked inline from SSISDB's folders, projects and packages (or SQL Server and file system sources), its
-  parameters, environment, 32-bit runtime and logging; Analysis Services Command and Query with the Server they run on. On success and On failure choose next step, quit with success, quit
+  the package in one Package field (a combobox, `SsisPackagePicker`) that holds its `\SSISDB\Folder\Project\Package` path,
+  its parameters, environment, 32-bit runtime and logging. The field searches every package in SSISDB, read once per tab in one
+  bounded `ssis.describe` read (the `packages` view: the first 5,000 by folder, project and name; past that a note says the list is
+  cut and a pasted path is taken as written); the list's Refresh button reads it again. Every word typed (split on spaces and
+  backslashes) must appear in the folder, project or package name, so a word that names a folder or project keeps all its
+  packages. Results list packages with their folder › project, ranked by how much of the query is in the package name (a prefix
+  counts most), then the shorter path; Tree shows only the matching branches, opened. The list draws at most 300 rows and says
+  how many more there are. Matches are marked, and a cut name shows its full path on hover. An empty field lists the packages
+  picked on the server this session (Recent), then every folder, closed but opened to the current package; Browse or Alt+↓
+  shows the folders while typing. A search's first package is ready for Enter; ↑/↓ move, and ←/→ fold the folder or project
+  the keys moved to (until then they move the caret). Click or Enter writes the package into the field; Enter on an unedited or empty
+  field, Esc or leaving the field keeps the current one. Enter on a full path uses the listed package it names (names compared
+  without case), or else takes the path as written, unless the keys moved to a row. A package that is not an entry point is tagged and can still be
+  picked, and the field says when the current package is not in SSISDB; Analysis Services Command and Query with the Server they run on. On success and On failure choose next step, quit with success, quit
   with failure or go to a named step (on the last step, Go to the next step makes Agent fail the job, "JobManager tried to run a
   non-existent step", even when the step succeeds, though msdb accepts it: so Add step gives a step added last Quit reporting success, the
   new step it follows goes to the next step if it still quits reporting success, a step read from the job keeps its action, and the list shows
@@ -459,7 +491,17 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   their start, so a run Agent never finished stays Unknown in any window; a run that started before the read (one longer than
   about a day) has its outcome row outside it, so its later steps read Unknown too, with a message that says so and that a wider
   window reads it; steps of a run that spans a daylight-saving fall-back
-  can read as an Unknown run, as msdb stores local times. A single-row filter bar (`Window` segmented control, `Outcome` select, `Message contains`, `Step #`, `Clear`) regroups the last read in backend memory, without SQL; only the
+  can read as an Unknown run, as msdb stores local times. SQL Server Agent deletes the oldest history rows past Maximum job history log
+  size or Maximum rows per job whenever any job writes history, and history purges delete rows too, but neither touches the job's last run
+  (`sysjobservers`, which Job Activity Monitor shows). So on a server with many jobs a run from today can be gone from msdb. The runs grid
+  lists such a **removed last run** as a row whose outcome is tagged `· history deleted`, with the start and outcome `sp_help_job` reports,
+  blank duration and steps, and a message that says its history is gone: for a checked local job whose last run falls in the window, whose
+  history the read holds back to it, and with no job outcome row of that start. It passes the outcome filter by that outcome and the text by
+  the job's name or "history deleted", never a step filter; selecting it shows Message details explaining it instead of steps. A warning line
+  under the filters counts the ones the grid shows, with **Agent Properties…** (the limits in its tooltip), which opens SQL Server Agent
+  Properties on History. Delete History leaves each job's last run too, so a job whose history it deleted shows its last run this way. A cut every-job read, a checked job's last run older than its oldest row of a cut read, a
+  window whose server clock was not read, and multi-server jobs (whose history lives on their targets) list none, and the job document's
+  History lists none. A single-row filter bar (`Window` segmented control, `Outcome` select, `Job, step or message` text, `Step #`, `Clear`) regroups the last read in backend memory, without SQL; the text keeps runs whose job name, a step name or any row's message contains it (case-insensitive), so typing a job's name finds its runs; only the
   sources and the window read msdb again. Selecting a run shows its steps in a persisted resizable split beside the selected row's message in
   **Message details** with monospace timestamps and `Copy`; the grids cut messages at `gridMessageChars`, so the details pane reads the whole message
   with `agent.historyMessage` (`sysjobhistory` by instance in msdb, or, when msdb refuses that table, the job's
@@ -475,7 +517,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   parsed by `ErrorLogTime` from `xp_enumerrorlogs`' text; `xp_enumerrorlogs 2`, archive order, Current alone where the server
   lists none, as on Linux). View Agent Log on the Error Logs folder (Current) or a log opens the server's viewer with that log
   checked and no job. The checked logs' rows show in their own grid (Agent log: date, log, type, message), newest first across
-  logs, with the window and Message contains filters shared with the runs: the window reads the server's clock, and the text is
+  logs, with the window and text filters shared with the runs: the window reads the server's clock, and the text is
   `xp_readerrorlog`'s search argument (`sp_readmierrorlog` on Managed Instance, which reads oldest first, so its truncation note
   says the oldest rows were kept). A read holds at most `logRows` rows; the selected row's whole message shows in **Log row
   details** with Copy. The rows are a separate grid from the runs rather than the same one because their columns differ (no
@@ -692,6 +734,9 @@ Escape closing its form), Attach schedule on three jobs with one already on the 
 `tests/agent-job-bulk.test.ts` covers the two forms' requests, the skipped and unsent jobs, a refusal failing one line, a
 login below sysadmin and a read that fails or answers after its form closed; `AgentActionChecks.ChangeOwner` covers the
 backend's validation and write.
+`tests/agent-job-categories.test.ts` covers Change category's request, plan and preview form, Filter by category's items
+and filter rules and the categories read; `AgentActionChecks.ChangeCategory` covers the backend's validation, write and
+read, and `ExplorerChecks` the Jobs folder's Category filter fragment.
 
 `AgentJobDocumentChecks` checks the job document's planner offline: the save lint and its near misses, each save's batch, the
 validation, the error mapping onto fields and the script's shape, and the steps' planner shapes (renumbered, New Job's, the

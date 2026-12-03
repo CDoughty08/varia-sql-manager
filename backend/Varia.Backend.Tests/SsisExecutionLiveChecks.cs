@@ -7,7 +7,7 @@ namespace Varia.Backend.Tests;
 /// <summary>Live checks of ssis.execution (the run page) and ssis.packageRuns (the package step) against the fake SSIS catalog
 /// (VARIA_TEST_SQL_SCRATCH=1), reached through the internal SsisOptions.CatalogDatabase: an execution's overview, its messages counted
 /// by type, the type and task filters, newest first, the task timeline with its statistics summed and its usual durations, the
-/// parameters used (a sensitive value never read), the run strip and the next run, the package's runs with their counts, a message
+/// parameters used (a sensitive value never read), the run history (with each run's caller and counts) and the next run, the package's runs with their counts, a message
 /// cut at its bound, the row bound with `truncated`, and as values a purged execution (NOT_FOUND), a missing catalog
 /// (CATALOG_MISSING), and a login that may not open or read the catalog (NO_DB_ACCESS, PERMISSION_DENIED). It only reads, and runs on
 /// SQL Server on Linux too (IgnoreLinuxHost). Nothing here claims real SSIS behaviour: the fake's rows are inserted.</summary>
@@ -105,8 +105,9 @@ internal static class SsisExecutionLiveChecks
             check(batch is { ObjectType: 30, DataType: "Int32", Value: "5000", Sensitive: false, ValueSet: true, RuntimeOverride: true }
                 && secret is { ObjectType: 20, Value: null, Sensitive: true, Required: true } && !Dump(model).Contains("hunter2", StringComparison.Ordinal),
                 "the parameters used carry each value as text, and a sensitive parameter's value is never read: " + Dump(model.Parameters));
-            check(model.Runs.Select(run => run.Id).SequenceEqual([id, earlier[1], earlier[0]]) && model.Runs[1].Status == 7 && model.Runs[1].Started is not null && model.Newer == later,
-                "the run strip holds this run and the package's runs before it, newest first, and the package's next run: " + Dump(model.Runs) + " " + model.Newer);
+            check(model.Runs.Select(run => run.Id).SequenceEqual([id, earlier[1], earlier[0]]) && model.Runs[1].Status == 7 && model.Runs[1].Started is not null && model.Newer == later
+                && model.Runs[0] is { Errors: 1, Warnings: 1 } && model.Runs[0].Caller is not null,
+                "the run history holds this run and the package's runs before it, newest first, with each run's caller and error and warning counts, and the package's next run: " + Dump(model.Runs) + " " + model.Newer);
             var packageRuns = await service.Ssis.PackageRunsAsync(new(info.Id, Guid.NewGuid().ToString(), Folder, "Loads", "Daily.dtsx"), CancellationToken.None);
             var none = await service.Ssis.PackageRunsAsync(new(info.Id, Guid.NewGuid().ToString(), Folder, "Loads", "Missing.dtsx"), CancellationToken.None);
             check(packageRuns.Error is null && packageRuns.Model is { Truncated: false } && packageRuns.Model.Runs.Select(run => run.Id).SequenceEqual([later, id, earlier[1], earlier[0]])

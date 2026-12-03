@@ -64,4 +64,19 @@ describe('parseStoredSettings', () => {
     expect(Object.keys(stored.values)).toEqual(['environment.fonts.editorFontSize', 'future.flag', 'textEditor.sql.tabSize'])
     expect(stored.version).toBe(1)
   })
+  it('clamps stored objectExplorer.search.memoryLimitMiB integers in [64, 511] to 512 without salvaging, and keeps bad values on the invalid path', () => {
+    for (const storedValue of [64, 128, 256, 511]) {
+      const parsed = parseStoredSettings({ version: 1, values: { 'objectExplorer.search.memoryLimitMiB': storedValue } })
+      expect(parsed, String(storedValue)).toEqual({ overrides: {}, unknown: {}, invalidKeys: [] })
+      expect(withDefaults(parsed!.overrides)['objectExplorer.search.memoryLimitMiB']).toBe(512)
+    }
+    expect(parseStoredSettings({ version: 1, values: { 'objectExplorer.search.memoryLimitMiB': 512 } }))
+      .toEqual({ overrides: {}, unknown: {}, invalidKeys: [] })
+    expect(parseStoredSettings({ version: 1, values: { 'objectExplorer.search.memoryLimitMiB': 1024 } }))
+      .toEqual({ overrides: { 'objectExplorer.search.memoryLimitMiB': 1024 }, unknown: {}, invalidKeys: [] })
+    for (const bad of [0, -1, -512, 63, 64.5, 511.5, 16_385, '128', null, true, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const parsed = parseStoredSettings({ version: 1, values: { 'objectExplorer.search.memoryLimitMiB': bad } })
+      expect(parsed, String(bad)).toEqual({ overrides: {}, unknown: {}, invalidKeys: ['objectExplorer.search.memoryLimitMiB'] })
+    }
+  })
 })

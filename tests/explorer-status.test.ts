@@ -440,9 +440,10 @@ describe('ExplorerStatusService', () => {
   })
 
   it('takes only background slots, so the documents a user opens always find one', () => {
-    for (let at = 0; at < 10; at++) connections.add(info(`00000000-0000-4000-8000-00000000000${at.toString(16)}`), { server: 's' + at } as never)
+    const count = liveServiceLimits.background + 2
+    for (let at = 0; at < count; at++) connections.add(info(`00000000-0000-4000-8000-${at.toString(16).padStart(12, '0')}`), { server: 's' + at } as never)
     expect(client.streams).toHaveLength(liveServiceLimits.background)
-    expect(live.getSnapshot().handles).toHaveLength(10)
+    expect(live.getSnapshot().handles).toHaveLength(count)
   })
 
   it('keeps status separate for distinct targets even when their server and login look equivalent', async () => {

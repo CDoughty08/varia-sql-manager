@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (473)
+## Commands (484)
 
 ### File
 
@@ -307,6 +307,8 @@ keys it uses are listed below.
 | New Database… | `explorer.newDatabase` | — | — | — | `backendReady && (explorerSelectionFolder == 'databases' \|\| explorerSelectionKind == 'database') && explorerSelectionServerEngine == 'box'` | Object Explorer context menu › New Database… |
 | New Database… (not in the palette) | `explorer.newDatabaseOnDatabase` | — | — | — | `backendReady && (explorerSelectionFolder == 'databases' \|\| explorerSelectionKind == 'database') && explorerSelectionServerEngine == 'box'` | Object Explorer context menu › New Database… |
 | New Table… | `explorer.newTable` | — | — | — | `backendReady && explorerSelectionFolder == 'tables' && !documentBusy` | Object Explorer context menu › New › Table… |
+| Filter Jobs by Category (not in the palette) | `explorer.setJobCategoryFilter` | — | — | — | `hasConnection` | — |
+| Filter Jobs by Category… | `explorer.filterJobsByCategory` | — | — | — | `hasConnection` | Object Explorer context menu › Filter by Category… (macOS only) |
 | New Credential… | `agent.newCredential` | — | — | — | `backendReady && (explorerSelectionFolder == 'credentials' \|\| explorerSelectionKind == 'credential')` | Object Explorer context menu › New Credential… |
 | Save Credential | `credential.save` | — | — | — | `backendReady && activeDocumentIsCredential` | — |
 | Reload Credential | `credential.reload` | — | — | — | `backendReady && activeDocumentIsCredential` | — |
@@ -434,6 +436,13 @@ keys it uses are listed below.
 | Package Properties | `ssis.packageProperties` | — | — | — | `backendReady && ssisVerbPackageProperties == 'enabled'` | Object Explorer context menu › Properties |
 | Environment Properties | `ssis.environmentProperties` | — | — | — | `backendReady && ssisVerbEnvironmentProperties == 'enabled'` | Object Explorer context menu › Properties |
 | Refresh Properties | `ssis.refreshProperties` | F5 (`activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && activeDocumentIsSsis` | — |
+| Add Reference | `ssis.addReference` | — | — | — | `backendReady && activeDocumentIsSsis` | Query Output context menu › Add Reference… |
+| Remove Reference | `ssis.removeReference` | — | — | — | `backendReady && activeDocumentIsSsis` | Query Output context menu › Remove Reference… |
+| Catalog Properties | `ssis.catalogProperties` | — | — | — | `backendReady && explorerSelectionKind == 'ssisCatalog'` | Object Explorer context menu › Properties |
+| Apply Catalog Properties | `ssisCatalogProperties.apply` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
+| Discard Catalog Property Changes | `ssisCatalogProperties.discard` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
+| Refresh Catalog Properties | `ssisCatalogProperties.refresh` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
+| Stop Applying Catalog Properties | `ssisCatalogProperties.stop` | — | — | — | `activeDocumentIsSsisCatalog` | — |
 
 ### Tools
 
@@ -471,6 +480,8 @@ keys it uses are listed below.
 | Script Job as CREATE | `agent.scriptJob` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Script Job as CREATE |
 | Change Job Owner… | `agent.changeJobOwner` | — | — | — | `backendReady && activeDocumentIsJobActivity` | — |
 | Attach Schedule to Jobs… | `agent.attachJobSchedule` | — | — | — | `backendReady && activeDocumentIsJobActivity` | — |
+| Change Job Category… | `agent.changeJobCategory` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Change Category… |
+| Change Category… (not in the palette) | `explorer.changeJobCategory` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Change Category… |
 | Open Job… | `agent.openJob` | Enter (`activeDocumentIsJobActivity && liveGridFocus`) | Enter (`activeDocumentIsJobActivity && liveGridFocus`) | ↩ (`activeDocumentIsJobActivity && liveGridFocus`) | `backendReady && hasConnection` | Job Activity Monitor context menu › Open |
 | New Job… | `agent.newJob` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › New Job… |
 | Save Job | `agentJob.save` | — | — | — | `backendReady && activeDocumentIsAgentJob` | — |
@@ -869,12 +880,15 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `1_query` | **N**ew Cross-Engine SELECT… | `explorer.newCrossEngineQuery` | `explorerNode == 'server' && !explorerServerLost` |
 | `2_job` | S**t**art Job at Step… | `explorer.startJob` | `explorerActionStartJob != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_job` | Stop **J**ob | `explorer.stopJob` | `explorerActionStopJob != '' && explorerNode != 'background' && !explorerMultiSelected` |
+| `2_job` | Chan**g**e Category… | `explorer.changeJobCategory` | `explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_script` | View **D**ependencies | `explorer.viewDependencies` | `explorerNodeDependencies && !explorerServerLost` |
 | `2_service` | **S**tart | `explorer.startAgent` | `explorerActionStartAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_service` | S**t**op | `explorer.stopAgent` | `explorerActionStopAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_service` | R**e**start | `explorer.restartAgent` | `explorerActionRestartAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `3_filter` | F**i**lter Settings… | `explorer.filter` | `explorerFolderFilterable` |
+| `3_filter` | Filter by **c**ategory › | Submenu: Object Explorer context menu › Filter by category | Windows, Linux only; `explorerNode == 'folder' && explorerFolder == 'agentJobs' && !explorerServerLost && !explorerMultiSelected` |
+| `3_filter` | Filter by Category… | `explorer.filterJobsByCategory` | macOS only; `explorerNode == 'folder' && explorerFolder == 'agentJobs' && !explorerServerLost && !explorerMultiSelected` |
 | `3_filter` | Remove Fi**l**ter | `explorer.removeFilter` | `explorerFolderFiltered` |
 | `4_tasks` | **T**asks › | Submenu: Object Explorer context menu › Tasks | `explorerNode == 'database' && !explorerServerLost` |
 | `5_copy` | Copy N**a**me | `explorer.copyName` | `((explorerNode != 'background' && explorerNode != 'folder' && !explorerNodeNameless && !explorerServerLost) \|\| explorerFolderInsertable) && !explorerMultiSelected` |
@@ -896,6 +910,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `9_properties` | **P**roperties | `ssis.projectProperties` | `explorerNode == 'ssisProject' && ssisVerbProjectProperties != ''` |
 | `9_properties` | **P**roperties | `ssis.packageProperties` | `explorerNode == 'ssisPackage' && ssisVerbPackageProperties != ''` |
 | `9_properties` | **P**roperties | `ssis.environmentProperties` | `explorerNode == 'ssisEnvironment' && ssisVerbEnvironmentProperties != ''` |
+| `9_properties` | P**r**operties | `ssis.catalogProperties` | `explorerNode == 'ssisCatalog' && !explorerServerLost` |
 | `9_properties` | P**r**operties | `explorer.bigQueryProperties` | `(explorerNode == 'bqTable' \|\| explorerNode == 'bqView' \|\| explorerNode == 'bqMaterializedView' \|\| explorerNode == 'bqExternalTable' \|\| explorerNode == 'bqRoutine' \|\| explorerNode == 'bqDataset') && !explorerServerLost` |
 
 #### Object Explorer context menu › New
@@ -925,6 +940,14 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | --- | --- | --- | --- |
 | `1_restore` | **D**atabase… | `explorer.tasks.restoreDatabase` | `explorerActionRestore != '' && explorerNode != 'folder' && explorerNode != 'background' && !explorerMultiSelected` |
 | `1_restore` | **F**iles and Filegroups… | `explorer.tasks.restoreFiles` | `explorerActionRestoreFiles != '' && explorerNode != 'folder' && explorerNode != 'background' && !explorerMultiSelected` |
+
+#### Object Explorer context menu › Filter by category
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| categories | All categories, with every job counted; checked while no category filter is on | `explorer.setJobCategoryFilter` | Always |
+| categories | One item per job category with the jobs the login may see in it; the filtered one checked | `explorer.setJobCategoryFilter` | Always |
+| categories | Reading categories… or why they could not be read (disabled), until the read answers | `explorer.setJobCategoryFilter` | Always |
 
 #### Object Explorer context menu › Script … as
 
@@ -1067,6 +1090,8 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
+| `0_reference` | Add Re**f**erence… | `ssis.addReference` | `outputView == 'live' && outputLiveRows == 'ssisReference'` |
+| `0_reference` | Re**m**ove Reference… | `ssis.removeReference` | `outputView == 'live' && outputLiveRows == 'ssisReference'` |
 | `0_session` | Detai**l**s… | `activity.sessionDetails` | `outputView == 'live' && outputLiveRows == 'session'` |
 | `0_session` | **K**ill Process… | `activity.killProcess` | `outputView == 'live' && outputLiveRows == 'session'` |
 | `0_session` | Open **J**ob | `activity.openJob` | `outputView == 'live' && outputLiveRows == 'session'` |
@@ -1320,6 +1345,7 @@ Right-click a job in Job Activity Monitor's list (a right-click outside the sele
 | `2_run` | S**t**op Job | `agent.stopJobs` | Always |
 | `3_state` | **E**nable Job | `agent.enableJobs` | Always |
 | `3_state` | **D**isable Job | `agent.disableJobs` | Always |
+| `3_state` | Chan**g**e Category… | `agent.changeJobCategory` | Always |
 | `4_script` | Sc**r**ipt Job as CREATE | `agent.scriptJob` | Always |
 | `5_history` | View **H**istory | `agent.viewHistory` | Always |
 | `9_view` | Re**f**resh | `agent.refreshJobs` | Always |
@@ -1365,7 +1391,7 @@ Right-click a step in a job document's Steps › Flow view, which selects it, or
 | --- | --- | --- | --- |
 | step types | One item per step type the server offers (T-SQL, PowerShell, CmdExec, SSIS…) | `agentJob.addStepAfter` | Always |
 
-## Context keys (215)
+## Context keys (216)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1409,6 +1435,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `activeDocumentProvider` | `''`, `'sqlserver'`, `'bigquery'` | state | The engine of the active document (`src/shared/providers.ts`): 'sqlserver' or 'bigquery', or '' with no document open. A command's `providers` is checked against it, except an Object Explorer command's, one run on an Object Explorer node or search result, and one that finds its own object (`commandProviderKey`). |
 | `activeDocumentIsText` | boolean | state | The active document has text in the editor: a query or a value opened from the results, not a table designer, Database Properties, SSIS properties or an Activity Monitor. |
 | `activeDocumentIsDesigner` | boolean | state | The active document is a table designer. |
+| `activeDocumentIsSsisCatalog` | boolean | state | The active document is Catalog Properties (SSISDB › Properties). |
 | `activeDocumentIsSsis` | boolean | state | The active document is the properties of an SSIS Catalog folder, project, package or environment. |
 | `activeDocumentIsSsisOperations` | boolean | state | The active document is Integration Services: the catalog's operations, a package's runs or a run's page. |
 | `ssisPlace` | `'list'`, `'package'`, `'execution'`, `''` | state | What the active Integration Services document shows: list, package or execution (empty outside it). |
@@ -1573,7 +1600,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `outputGridTransposable` | boolean | target | The menu is for a results grid that can be drawn transposed: a query's rows or a pivot, not a comparison or a plan set. |
 | `outputGridBare` | boolean | target | The menu is for a results grid drawn bare (Peek's rows): Pivot, Compare and the close commands are not offered for it. |
 | `outputLiveFilterable` | boolean | target | The live view's grid the menu is for filters some columns by value at its source (its headers have funnels). |
-| `outputLiveRows` | `'session'`, `''` | target | What the rows of the live view's grid the menu is for are: 'session' for an Activity Monitor pane of sessions (Details and Kill Process act on its active row), else ''. |
+| `outputLiveRows` | `'session'`, `'ssisReference'`, `''` | target | What the rows of the live view's grid the menu is for are: 'session' for an Activity Monitor pane of sessions (Details and Kill Process act on its active row), 'ssisReference' for Project Properties' References (Add Reference and Remove Reference), else ''. |
 | `outputLiveSortable` | boolean | target | The live view's grid the menu is for sorts (its table is a snapshot, not a log that keeps arrival order). |
 | `pane` | `'explorer'`, `'editor'`, `'results'`, `'messages'`, `'plan'`, `'statistics'`, `''` | target | The panel the menu is for (from its tab or its ⋯ button): Object Explorer, the query editor, Results, Messages, Execution plan, or Client Statistics. |
 | `panePopout` | boolean | target | The panel the menu is for is in a window of its own (Move into New Window). |

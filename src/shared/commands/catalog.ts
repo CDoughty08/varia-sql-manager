@@ -7,6 +7,7 @@ import { scriptCommandEntries, scriptUnavailableHint } from '../scripting/catalo
 import { operationsCommandEntries } from '../ssis/operations.ts'
 import { executionCommandEntries } from '../ssis/execution.ts'
 import { jobActivityCommandEntries } from '../agent/jobs.ts'
+import { jobCategoryCommandEntries } from '../agent/categories.ts'
 import { agentJobCommandEntries } from '../actions/agent-job.ts'
 import { agentAlertCommandEntries } from '../actions/agent-alert.ts'
 import { agentOperatorCommandEntries } from '../actions/agent-operator.ts'
@@ -19,6 +20,7 @@ import { agentOverviewCommandEntries } from '../agent/overview.ts'
 import { jobHistoryCommandEntries } from '../bigquery/history-catalog.ts'
 import type { IconId } from '../icons.ts'
 import { ssisCommandEntries } from '../ssis/catalog.ts'
+import { catalogPropertiesCommandEntries } from '../ssis/catalog-properties.ts'
 import { bothProviders, providerAllows, providersOf, type ProviderContext, type ProviderId } from '../providers.ts'
 import type { BackendMethod } from '../contracts'
 
@@ -447,7 +449,7 @@ export const commandCatalog = {
     title: 'Remove Filter', category: 'Object Explorer', icon: 'clear-all', keywords: ['filter', 'clear'], precondition: 'hasConnection', unavailableHint: 'This folder has no filter.',
     // 'l', not 'v': the menu's mnemonics are checked across every placement at once, and Activity Monitor's 't' leaves
     // Environment… only its 'v' (tests/command-catalog.test.ts).
-    menus: [{ menu: 'explorer.context', group: '3_filter', order: 2, mnemonic: 'l', when: 'explorerFolderFiltered' }]
+    menus: [{ menu: 'explorer.context', group: '3_filter', order: 3, mnemonic: 'l', when: 'explorerFolderFiltered' }]
   },
   // SSMS: right-click Integration Services Catalogs › Create Catalog… (S9a). The dialog says why a server cannot have one.
   'explorer.createCatalog': {
@@ -561,6 +563,8 @@ export const commandCatalog = {
   ...executionCommandEntries(),
   // SQL Server Agent's Job Activity Monitor (AG-3): the monitor and its verbs, generated from src/shared/agent/jobs.ts.
   ...jobActivityCommandEntries(),
+  // Job categories: Change Category… and Object Explorer's Filter by category, from src/shared/agent/categories.ts.
+  ...jobCategoryCommandEntries(),
   // The SQL Server Agent job document (AG-6a): Open Job, New Job and the document's verbs, from src/shared/actions/agent-job.ts.
   ...agentJobCommandEntries(),
   // The alert and operator documents and the Operators and notifications grid (AG-7): from src/shared/actions/agent-alert.ts and agent-operator.ts.
@@ -586,6 +590,8 @@ export const commandCatalog = {
   // The SSIS Catalog's verbs on its tree nodes (Properties) and the properties documents' Refresh: generated from
   // src/shared/ssis/catalog.ts. Each verb acts on its menu's node, else the selection.
   ...ssisCommandEntries(),
+  // SSISDB's Properties (Catalog Properties) and its document's Refresh, Discard Changes and Apply: src/shared/ssis/catalog-properties.ts.
+  ...catalogPropertiesCommandEntries(),
   // The palette's way in: a quick pick of the enabled verbs and destinations for the selected node.
   'explorer.scriptAs': {
     title: 'Script As…', category: 'Object Explorer', icon: 'file-code', keywords: ['script', 'create', 'alter', 'drop', 'select', 'insert', 'update', 'delete', 'execute'], methods: ['scripting.script'], providers: both,

@@ -19,7 +19,7 @@ import type { ErrorCode, ErrorReason } from './ipc/wire/protocol'
 import type { AuthenticationMode, BigQueryAuthenticationMode } from './auth'
 import type { ProviderId } from './providers'
 import type { ExplorerChildrenParams, ExplorerNodeRef } from './explorer/refs.ts'
-import type { BigQueryIndexEstimateRequest, BigQueryIndexEstimateResult, ObjectIndexParams, ObjectIndexProgress, ObjectIndexResult, ObjectIndexStatusParams, ObjectSearchParams, ObjectSearchResult } from './explorer/search.ts'
+import type { BigQueryIndexEstimateRequest, BigQueryIndexEstimateResult, ObjectIndexParams, ObjectIndexProgress, ObjectIndexResult, ObjectIndexStatusParams, ObjectSearchCloseParams, ObjectSearchCloseResult, ObjectSearchMoreParams, ObjectSearchMoreResult, ObjectSearchParams, ObjectSearchResult } from './explorer/search.ts'
 import type { LanguageHydrateRequest, LanguageHydrateResult, LanguageLookupRequest, LanguageLookupResult } from './language-lookup.ts'
 import type { ExplorerIcon, NodeStatus, NodeSubtype } from './explorer/catalog.ts'
 import type { PeekDefinitionParams, PeekDefinitionResult, PeekDependenciesParams, PeekDependenciesResult, PeekParams, PeekResult } from './explorer/peek.ts'
@@ -47,7 +47,7 @@ import type { ActivityDetailsRequest, ActivityDetailsResult, ActivityKillRequest
 import type { PlanDocument } from './plans'
 import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
-import type { LanguageRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
+import type { LanguageRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
 
 /** The longest text `writeClipboardText` takes (main checks it): 8 Mi characters. */
 export const maxClipboardText = 8_388_608
@@ -513,13 +513,33 @@ export interface IndexMemoryDetail {
 }
 /** How the saved Search Objects index stands (docs/object-search.md, Saved index): encrypted under the key main holds,
  *  unencrypted by the user's choice where the system has no key store, turned off in Options, off because there is no key
- *  store, or unavailable because its folder cannot be used. */
-export type IndexStoreMode = 'encrypted' | 'clearText' | 'disabled' | 'noKeyStore' | 'unavailable'
-/** The saved index as the Memory panel shows it: the files its folder holds, their bytes, and the disk limit, and keyReset
+ *  store, unavailable because its folder cannot be used, paused while another process holds the store, off for the
+ *  session after a second damaged file, or off because the store's SQLite engine could not load on this system. */
+export type IndexStoreMode = IndexStoreConfigureMode | 'unavailable' | 'heldElsewhere' | 'damaged' | 'noEngine'
+/** The modes main configures the store in (explorer.indexStore.configure); the rest of IndexStoreMode are states the store reports. */
+export const indexStoreConfigureModes = ['encrypted', 'clearText', 'disabled', 'noKeyStore'] as const
+export type IndexStoreConfigureMode = typeof indexStoreConfigureModes[number]
+/** The saved index as the Memory panel shows it: the units it holds (files, a name kept from the file-per-unit store), their
+ *  bytes, and the disk limit, and keyReset
  *  when the saved indexes were reset this run because their key could no longer be read. Never a path, a key or a name. */
-export interface IndexStoreStatus { mode: IndexStoreMode; files: number; bytes: number; limitBytes: number; keyReset?: true }
-/** explorer.indexStore.clear: the files deleted, their bytes, and the files that could not be deleted. */
+export interface IndexStoreStatus { mode: IndexStoreMode; files: number; bytes: number; limitBytes: number; keyReset?: true; pagesBytes?: number; fileBytes?: number }
+/** explorer.indexStore.clear: the units the cleared store held, their bytes, and kept (always 0: a file that can't be deleted
+ *  goes at the next open). */
 export interface IndexStoreCleared { files: number; bytes: number; kept: number }
+/** The most databases, datasets or targets one explorer.index.changed event names (the backend's IndexChangedNotifier.MaxItems). */
+export const indexChangedMaxItems = 64
+export const indexChangedReasons = ['attached', 'evicted', 'invalidated'] as const
+export type IndexChangedReason = typeof indexChangedReasons[number]
+/** The global explorer.index.changed event as main sends it to the page (`varia:index-changed`; docs/ipc.md, Global index
+ *  events), stamped with the backend generation it came from. `attached` names the SQL Server databases, or the BigQuery
+ *  datasets, whose tier attached; `evicted` the hydrated targets that left memory; `invalidated` says the index starts over
+ *  (Clear, a new key, a mode change, or turning saving off). `sequence` is the connection's attach sequence. A list holds at most
+ *  `indexChangedMaxItems` names: `truncated` says there were more (a truncated `evicted` means every target). */
+export type IndexChangedEvent = { connectionId: string; generation: number; sequence: number } & (
+  | { reason: 'attached'; databases?: string[]; datasets?: { project: string; dataset: string }[]; truncated?: true }
+  | { reason: 'evicted'; targets: { project: string; dataset: string; name: string }[]; truncated?: true }
+  | { reason: 'invalidated' }
+)
 /** Rows read so far for one result set of a running script, and why it stopped storing them once it has. */
 export interface ResultProgress { resultId: number; rowsRead: number; rowsStored: number; rowsAvailable: number; bytesStored: number; truncated?: TruncationReason }
 /** Pushed while a script runs (EVENT frames, then the results port). The summary is authoritative once it arrives. */
@@ -800,6 +820,8 @@ export interface ExplorerNode {
   readonly created?: string
   /** The immutable msdb identifier of a SQL Server Agent job. */
   readonly jobId?: string
+  /** A SQL Server Agent job's category, as msdb names it (Change Category… shows it as the current one). */
+  readonly jobCategory?: string
   readonly database?: DatabaseRuntime
   readonly connectDenied?: boolean
 }
@@ -829,8 +851,8 @@ export interface IntegratedIdentity { principal?: string }
 export interface RpcMethods {
   'language.status': { params: Record<string, never>; result: LanguageStatus }
   'language.complete': { params: LanguageRequest; result: LanguageCompletions }
-  'language.hover': { params: LanguageRequest; result: LanguageHover }
-  'language.diagnostics': { params: LanguageRefreshRequest; result: LanguageDiagnosticResult }
+  'language.hover': { params: LanguageHoverRequest; result: LanguageHover }
+  'language.diagnostics': { params: LanguageDiagnosticsRequest; result: LanguageDiagnosticResult }
   'language.refresh': { params: LanguageRefreshRequest; result: LanguageRefreshResult }
   'language.close': { params: { documentId: string }; result: { closed: boolean } }
   'language.definition': { params: LanguageRequest; result: LanguageDefinition }
@@ -879,8 +901,12 @@ export interface RpcMethods {
   /** (Re)builds the connection's object index in backend memory; progress EVENTs, and Stop is varia:explorer-cancel. */
   'explorer.index': { params: ObjectIndexParams; result: ObjectIndexResult }
   'explorer.indexStatus': { params: ObjectIndexStatusParams; result: ObjectIndexResult }
-  /** Searches the connection's object index (names and module definitions), in backend memory. */
+  /** Searches the connection's object index (names and module definitions), in backend memory; a `tab:` surface may start a live on-disk scan. */
   'explorer.search': { params: ObjectSearchParams; result: ObjectSearchResult }
+  /** Continues a live Search Objects on-disk scan by its `searchId`, returning the next bounded batch of hits, patches and progress. */
+  'explorer.search.more': { params: ObjectSearchMoreParams; result: ObjectSearchMoreResult }
+  /** Cancels any slice in flight and releases a live Search Objects on-disk scan on the control lane. */
+  'explorer.search.close': { params: ObjectSearchCloseParams; result: ObjectSearchCloseResult }
   /** Peek: a table's, view's or module's properties (and a module's text), on the Object Explorer pool; Stop is varia:explorer-cancel. */
   'explorer.peek': { params: PeekParams; result: PeekResult }
   /** Peek's Dependencies: what the object uses and what uses it (sys.sql_expression_dependencies and foreign keys), read apart from the facts when the tab is chosen, on Peek's slot; Stop is varia:explorer-cancel. */
@@ -979,10 +1005,12 @@ export interface ResultMemoryMethods {
  *  `explorer.indexStore.configure` tells each backend where the store is (a folder main names under the user-data
  *  directory), how it is protected (`key`: 32 bytes in base64, the files' key when encrypted, a value that only names files
  *  in clear text) and its disk limit; the request is sensitive. `explorer.indexStore.clear` deletes every saved file
- *  (Clear Saved Search Indexes). */
+ *  (Clear Saved Search Indexes). `explorer.index.setMemoryLimit` applies Tools › Options' `objectExplorer.search.memoryLimitMiB`
+ *  (512 to 16,384 MiB) to the running backend immediately. */
 export interface IndexStoreMethods {
-  'explorer.indexStore.configure': { params: { mode: Exclude<IndexStoreMode, 'unavailable'>; folder: string; limitMiB: number; key?: string; keyReset?: true }; result: IndexStoreStatus }
+  'explorer.indexStore.configure': { params: { mode: IndexStoreConfigureMode; folder: string; limitMiB: number; key?: string; keyReset?: true }; result: IndexStoreStatus }
   'explorer.indexStore.clear': { params: Record<string, never>; result: IndexStoreCleared }
+  'explorer.index.setMemoryLimit': { params: { limitMiB: number }; result: { limitBytes: number } }
 }
 /** BigQuery's pre-connect methods as main sends them: the renderer's parameters with the credential material main read. */
 export interface BigQueryMainMethods {
@@ -1091,10 +1119,11 @@ export interface ShortcutsApi {
 export interface VariaApi {
   languageStatus(): Promise<ApiResult<LanguageStatus>>
   languageComplete(request: LanguageRequest): Promise<ApiResult<LanguageCompletions>>
-  languageHover(request: LanguageRequest): Promise<ApiResult<LanguageHover>>
-  languageDiagnostics(request: LanguageRefreshRequest): Promise<ApiResult<LanguageDiagnosticResult>>
+  languageHover(request: LanguageHoverRequest): Promise<ApiResult<LanguageHover>>
+  languageDiagnostics(request: LanguageDiagnosticsRequest): Promise<ApiResult<LanguageDiagnosticResult>>
   languageRefresh(request: LanguageRefreshRequest): Promise<ApiResult<LanguageRefreshResult>>
   languageDefinition(request: LanguageRequest): Promise<ApiResult<LanguageDefinition>>
+  languageCancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   languageClose(documentId: string): Promise<ApiResult<{ closed: boolean }>>
   parsePlan(xml: string): Promise<ApiResult<PlanDocument>>
   /** Compile only, on a bounded isolated connection; cancel with cancel(requestId). */
@@ -1127,8 +1156,9 @@ export interface VariaApi {
   onConnectionBindingsChanged(callback: (event: ConnectionBindingsChanged) => void): () => void
   /** Help › Clear Entra ID Token Cache: main asks first; resolves to false when the user cancels. */
   clearEntraTokenCache(): Promise<ApiResult<boolean>>
-  /** Clear Saved Search Indexes: main has the backend delete every file of the saved index. */
-  clearSavedSearchIndexes(): Promise<ApiResult<IndexStoreCleared>>
+  /** Clear Saved Search Indexes: main asks first, then has the backend delete every file of the saved index; null when the
+   *  user cancels. */
+  clearSavedSearchIndexes(): Promise<ApiResult<IndexStoreCleared | null>>
   /** Whether the system has a key store to encrypt the saved Search Objects index with (Options says so when it has none). */
   searchIndexStorage(): Promise<ApiResult<SecretStorageState>>
   discoverServers(scope: 'local' | 'network'): Promise<ApiResult<{ servers: DiscoveredServer[]; warning?: string }>>
@@ -1186,6 +1216,10 @@ export interface VariaApi {
   explorerIndexStatus(params: ObjectIndexStatusParams): Promise<ApiResult<ObjectIndexResult>>
   /** Searches a connection's object index; a search replaced by a newer one is cancelled with explorerCancel. */
   explorerSearch(params: ObjectSearchParams): Promise<ApiResult<ObjectSearchResult>>
+  /** Fetches the next batch of on-disk hits and patches for a live Search Objects cold scan. */
+  explorerSearchMore(params: ObjectSearchMoreParams): Promise<ApiResult<ObjectSearchMoreResult>>
+  /** Cancels and releases a live Search Objects cold scan on the control lane. */
+  explorerSearchClose(params: ObjectSearchCloseParams): Promise<ApiResult<ObjectSearchCloseResult>>
   /** Peek's read of one object; a card closed before it answers cancels it with explorerCancel. */
   explorerPeek(params: PeekParams): Promise<ApiResult<PeekResult>>
   explorerPeekDependencies(params: PeekDependenciesParams): Promise<ApiResult<PeekDependenciesResult>>
@@ -1266,6 +1300,8 @@ export interface VariaApi {
   setResultVisibility(params: ResultsVisibilityParams): Promise<ApiResult<ResultsVisibilityResult>>
   getBackendState(): Promise<ApiResult<BackendState>>
   onBackendState(callback: (state: BackendState) => void): () => void
+  /** The backend's explorer.index.changed events, validated by main; returns the unsubscribe. */
+  onIndexChanged(callback: (event: IndexChangedEvent) => void): () => void
   /** Ends the current backend generation and starts the next one; main asks first when servers are connected.
    *  Resolves to false when the user cancels. */
   restartBackend(): Promise<ApiResult<boolean>>

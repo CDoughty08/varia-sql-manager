@@ -41,13 +41,13 @@ static class OfflineSuites
         ["View"] = 22.0, ["BigQuerySession"] = 20.0, ["PageFilter"] = 19.0, ["IdlePacker"] = 19.0,
         ["FusedWhole.Faults"] = 15.0, ["Explorer"] = 13.0, ["FusedWhole.MixedServices"] = 12.0, ["SealPacking"] = 11.0,
         ["LoginDelete"] = 11.0, ["Profile"] = 10.0, ["Store"] = 9.0, ["Ssis"] = 9.0, ["LiveScheduler"] = 8.5,
-        ["Search"] = 8.4, ["IndexDb"] = 22, ["IndexFile"] = 8.0, ["BigQueryReload"] = 8.0, ["Live"] = 7.8, ["AgentActions"] = 7.1, ["SqlLanguage"] = 6.2,
+        ["Search"] = 8.4, ["IndexDb"] = 22, ["IndexFile"] = 8.0, ["IndexUnitCodec"] = 8.0, ["BigQueryReload"] = 8.0, ["Live"] = 7.8, ["AgentActions"] = 7.1, ["SqlLanguage"] = 6.2,
         ["BigQueryExecution.ViewsCopySave"] = 6.0, ["Packer"] = 5.8, ["RoomPool"] = 5.6, ["Restore"] = 5.5, ["Page"] = 5.5,
-        ["Seam"] = 5.1, ["LiveTable"] = 5.0, ["MultiQuerySql"] = 5.0, ["Plan"] = 4.8, ["ActionProgress"] = 4.6, ["ServerFiles"] = 4.2,
+        ["Seam"] = 5.1, ["IndexAccountingAdmission"] = 5.2, ["LiveTable"] = 5.0, ["MultiQuerySql"] = 5.0, ["Plan"] = 4.8, ["ActionProgress"] = 4.6, ["ServerFiles"] = 4.2,
         ["SqlLanguageDiagnostics"] = 4.2, ["BigQueryExecution.Core"] = 4.0, ["ActivityAction"] = 4.0, ["Agent"] = 3.9,
         ["BigQueryIndex"] = 3.9, ["TypedForm"] = 3.7, ["Login"] = 3.0, ["Entra"] = 2.5,
         ["ResultSearch"] = 2.3, ["Peek"] = 2.2, ["TransposedText"] = 2.1, ["Action"] = 1.7, ["Diff"] = 1.6, ["Scripting"] = 1.6,
-        ["SqlCompletion"] = 1.0, ["MultiQueryBigQuery"] = 1.0, ["Unlock"] = 0.7, ["LoginAction"] = 0.7, ["OperationProgress"] = 0.5, ["ActivitySource"] = 0.4,
+        ["SqlCompletion"] = 1.0, ["MultiQueryBigQuery"] = 1.0, ["IndexCacheCore"] = 4.0, ["ColdSearch"] = 2.0, ["IndexEditorLookup"] = 0.5, ["IndexStoreCopies"] = 2.0, ["IndexK19"] = 1.5, ["IndexRebuilds"] = 1.2, ["IndexStubLookup"] = 0.8, ["IndexChanged"] = 0.6, ["Unlock"] = 0.7, ["LoginAction"] = 0.7, ["OperationProgress"] = 0.5, ["ActivitySource"] = 0.4,
     };
 
     // Six lanes. The lanes mostly wait, so more lanes than CI's 3 to 4 vCPUs still help: locally, 1 lane took 65 s, 4 took

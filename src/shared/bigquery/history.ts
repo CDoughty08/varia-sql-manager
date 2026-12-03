@@ -5,7 +5,7 @@
 import { z } from 'zod'
 import { jobIdSchema, jobLimits, jobLocationSchema, jobProjectSchema } from './jobs'
 import {
-  jobHistoryDefaultHours, jobHistoryLimits, jobHistoryRanges, jobHistoryStates, jobHistoryTypes, type JobHistoryState, type JobHistoryType
+  jobHistoryDefaultHours, jobHistoryLimits, jobHistoryRanges, jobHistoryStates, jobHistoryTypes, type JobHistoryHours, type JobHistoryState, type JobHistoryType
 } from './history-catalog'
 
 export * from './history-catalog'
@@ -17,14 +17,16 @@ const statementSchema = z.string().min(1).max(jobHistoryLimits.statementChars).r
 const epochMs = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
 const unique = <T>(key: (item: T) => string) => (items: readonly T[]) => new Set(items.map(key)).size === items.length
 const retentionMs = jobHistoryLimits.retentionDays * 24 * 60 * 60 * 1000
+const rangeMs = jobHistoryLimits.rangeDays * 24 * 60 * 60 * 1000
 
 /**
  * `bigquery.jobs`'s args, the document's scope and filters. `scope` mine lists the principal's jobs; all lists the project's
- * (`allUsers`). The time range is `hours` back from now or a custom `from`/`to` (epoch ms, at most 180 days apart; the backend
- * also keeps `from` within BigQuery's 180-day retention). `states`, `types` and `statements` keep only those (absent: all);
+ * (`allUsers`). The time range is `hours` back from now or a custom `from`/`to` (epoch ms, at most 14 days apart; the backend
+ * also keeps `from` within BigQuery's 180-day retention). `states`, `types` and `statements` keep only those (absent: all), applied to
+ * the jobs the backend holds, so changing them never lists again;
  * `varia` keeps jobs Varia started; `jobs` pins the view to named jobs (a Messages link, records without a tab), read whatever
  * their age; `expand` lists the scripts whose children the grid shows under them; `prices` writes the Cost column (Show cost
- * as Bytes only leaves it empty). Each args replaces the last whole; a change of scope or filters lists again from scratch.
+ * as Bytes only leaves it empty). Each args replaces the last whole; a change of scope or range lists again (a wider live range lists only the part it adds).
  */
 export const jobHistoryArgsSchema = z.object({
   scope: z.enum(['mine', 'all']),
@@ -40,7 +42,7 @@ export const jobHistoryArgsSchema = z.object({
 }).strict()
   .refine(args => !(args.hours !== undefined && (args.from !== undefined || args.to !== undefined)), 'A range is hours or from and to, not both.')
   .refine(args => (args.from === undefined) === (args.to === undefined), 'A custom range names from and to.')
-  .refine(args => args.from === undefined || args.to === undefined || args.from < args.to && args.to - args.from <= retentionMs, 'A custom range is at most 180 days.')
+  .refine(args => args.from === undefined || args.to === undefined || args.from < args.to && args.to - args.from <= rangeMs, 'A custom range is at most 14 days.')
 export type JobHistoryArgs = z.infer<typeof jobHistoryArgsSchema>
 
 /** bigquery.jobs.get and bigquery.jobs.cancel: one job of the connection's billing project. */
@@ -116,7 +118,7 @@ export function consoleTableLink(billingProject: string, project: string, datase
 /** The document's filters as it holds them, and the args they send. */
 export interface JobHistoryFilters {
   readonly scope: 'mine' | 'all'
-  readonly hours?: 1 | 24 | 168 | 720
+  readonly hours?: JobHistoryHours
   readonly custom?: { readonly from: number; readonly to: number }
   readonly states: readonly JobHistoryState[]
   readonly types: readonly JobHistoryType[]
@@ -154,12 +156,49 @@ export function parseStatements(text: string): string[] {
   return [...kept]
 }
 
-/** A custom range as the schema takes it: from before to, at most 180 days long and starting no earlier than BigQuery's
+/** A custom range as the schema takes it: from before to, at most 14 days long and starting no earlier than BigQuery's
  *  retention; undefined when it cannot be one (the field keeps the range that applies). */
 export function customRange(from: number, to: number, now: number): { from: number; to: number } | undefined {
   if (!Number.isFinite(from) || !Number.isFinite(to)) return undefined
   const start = Math.max(Math.round(from), now - retentionMs, 0), end = Math.min(Math.round(to), Number.MAX_SAFE_INTEGER)
-  return start < end && end - start <= retentionMs ? { from: start, to: end } : undefined
+  return start < end && end - start <= rangeMs ? { from: start, to: end } : undefined
+}
+
+/** A custom range with a new start (`edge` from) or end (to): the other edge moves too when the range would pass 14 days, so a
+ *  start chosen months back keeps a 14-day window rather than being refused. Undefined when no range fits. */
+export function moveCustomRange(range: { readonly from: number; readonly to: number }, edge: 'from' | 'to', at: number, now: number): { from: number; to: number } | undefined {
+  if (!Number.isFinite(at)) return undefined
+  // A start before the retention starts at its edge; an edge moved past the other keeps the range's length.
+  const span = Math.min(rangeMs, Math.max(1, range.to - range.from))
+  if (edge === 'from') {
+    const start = Math.max(at, now - retentionMs)
+    return customRange(start, range.to > start ? Math.min(range.to, start + rangeMs) : start + span, now)
+  }
+  return customRange(range.from < at ? Math.max(range.from, at - rangeMs) : at - span, at, now)
+}
+
+/** What the probe's status says (the counts and how far the range has loaded), as the document holds it. */
+export interface JobHistoryStatus {
+  readonly held: number
+  readonly more: boolean
+  readonly loading: boolean
+  readonly unreachable: string
+  readonly open: number
+  /** How much of the range is loaded, 0 to 100. */
+  readonly progress: number
+  /** The creation time (epoch ms) back to which every job of the range is loaded; 0 before any is. */
+  readonly reached: number
+}
+
+/** The status line's parts: how many jobs, how many are open, that the range holds more than the view keeps, how far a range
+ *  still loading has come (back to when, and its share), and the locations BigQuery could not read. */
+export function jobHistoryStatusParts(status: JobHistoryStatus, time: (ms: number) => string): string[] {
+  const parts = [`${status.held.toLocaleString('en-US')} ${status.held === 1 ? 'job' : 'jobs'}`]
+  if (status.open) parts.push(`${status.open} running or pending`)
+  if (status.more) parts.push(`the range holds more than ${jobHistoryLimits.jobs.toLocaleString('en-US')} jobs: choose a shorter one`)
+  if (status.loading) parts.push(status.progress < 100 && status.reached > 0 ? `loading, back to ${time(status.reached)} (${status.progress}% of the range)` : 'still loading')
+  if (status.unreachable) parts.push(`not read from ${status.unreachable}`)
+  return parts
 }
 
 /** How many filters Clear Filters resets: the range (from its default), states, types, statements, Varia only and pinned jobs. */

@@ -14,7 +14,7 @@ import type { AgentTreeLive } from '../agent/AgentTreeLive'
 import { chartColor, type ChartLabels, type ChartStyle, type ChartView } from './ChartView'
 import type { LiveChartProps } from './LiveChart'
 import type { LiveGridSnapshot, LiveGridState } from './LiveGrid'
-import { documentOwner, type LiveHandle, type LiveService } from './LiveService'
+import { documentOwner, type LiveHandle, type LiveService, type LiveSpec } from './LiveService'
 import type { TestGrid } from './test-grid'
 
 /** A view's probes when the test names none: the metrics, rows and status probes the smoke suite checks, which the fake
@@ -136,6 +136,13 @@ export function liveTestHooks(live: LiveService, documents: DocumentService, pan
           ...o.logRows !== undefined ? { logRows: o.logRows } : {}, ...o.logLevel !== undefined ? { logLevel: o.logLevel } : {}
         }
       }, documentOwner(tabId, documents, panes))
+      handles.set(created.id, created)
+      return created.id
+    },
+    /** A view of any production source, owned by a tab (the active one by default): tests that need real views on a real
+     *  server, such as several views sharing one server's turns. */
+    subscribe: (spec: LiveSpec, tabId?: string): string => {
+      const created = live.open(spec, documentOwner(tabId ?? documents.getSnapshot().activeId, documents, panes))
       handles.set(created.id, created)
       return created.id
     },

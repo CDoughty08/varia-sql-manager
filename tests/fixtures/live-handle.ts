@@ -47,5 +47,6 @@ export function fakeLiveHandle(spec: LiveSpec, owner: LiveOwner): FakeLiveHandle
 /** `LiveService.open` for a service under test: every handle it made, newest last. */
 export function fakeLive() {
   const handles: FakeLiveHandle[] = []
-  return { handles, open: vi.fn((spec: LiveSpec, owner: LiveOwner) => { const handle = fakeLiveHandle(spec, owner); handles.push(handle); return handle as LiveHandle }) }
+  // getSnapshot, subscribe and get: what Object Explorer's footer reads (explorer-live.ts), with no views of its own.
+  return { handles, getSnapshot: () => ({ handles: [] }), subscribe: () => () => {}, get: () => undefined, open: vi.fn((spec: LiveSpec, owner: LiveOwner) => { const handle = fakeLiveHandle(spec, owner); handles.push(handle); return handle as LiveHandle }) }
 }

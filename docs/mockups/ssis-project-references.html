@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Varia mock · SSIS project references</title>
+<!-- Design mock: editing a project's environment references inside Project Properties (no modal). Self-contained: no
+     network, no build step. Not production code. Data is fictional. -->
+<style>
+/* Palette: src/shared/theme/palette.ts (Varia Dark, Varia Light). Metrics: src/shared/theme/metrics.ts (Compact). */
+:root {
+  --font-ui: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, Ubuntu, Cantarell, 'Noto Sans', sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, 'SF Mono', Menlo, 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+  --size-xs: 11px; --size-sm: 12px; --size-md: 13px; --size-lg: 15px;
+  --radius-sm: 4px; --radius-lg: 8px; --radius-pill: 999px;
+}
+html[data-theme='dark'] {
+  color-scheme: dark;
+  --canvas: #16181d; --chrome: #111317; --raised: #1c1f25; --overlay: #1d2026; --input: #101216;
+  --accentSurface: #232842; --hover: #262a32; --active: #30343e; --selection: #21273b; --selectionStrong: #29314f;
+  --text: #d9dce3; --textStrong: #f5f6f8; --textSecondary: #bcc1cb; --textTertiary: #a3a9b5; --textMuted: #9298a4; --textAccent: #bcc5ff;
+  --border: #262a31; --borderSubtle: #1f2228; --borderStrong: #2e323a; --controlBorder: #6b7286; --inputBorder: #6a7184;
+  --accent: #8f9cff; --accentHover: #a8b2ff; --onAccent: #0e1230;
+  --error: #f39a9a; --warning: #e4bb6a; --success: #74d19c;
+  --errorSurface: #3a1d22; --errorSurfaceText: #f6bcc1; --warningSurface: #33291a; --warningSurfaceText: #f0d49e; --successSurface: #18301f;
+  --icon: #a3a9b5; --shadow: #00000085;
+}
+html[data-theme='light'] {
+  color-scheme: light;
+  --canvas: #ffffff; --chrome: #f7f8fa; --raised: #f1f3f6; --overlay: #ffffff; --input: #ffffff;
+  --accentSurface: #dde1f9; --hover: #dfe2e7; --active: #d6dae0; --selection: #e7ebfc; --selectionStrong: #d9e0fb;
+  --text: #1c1f26; --textStrong: #0a0c10; --textSecondary: #3a404b; --textTertiary: #4d5461; --textMuted: #5c6370; --textAccent: #3240b0;
+  --border: #e3e6eb; --borderSubtle: #eceef2; --borderStrong: #d4d8df; --controlBorder: #878e9b; --inputBorder: #878e9b;
+  --accent: #4453d0; --accentHover: #3744b8; --onAccent: #ffffff;
+  --error: #b42229; --warning: #875800; --success: #146f3b;
+  --errorSurface: #fdecec; --errorSurfaceText: #8f1d24; --warningSurface: #fff5dc; --warningSurfaceText: #6b4400; --successSurface: #e6f4ea;
+  --icon: #4d5461; --shadow: #10182830;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; background: var(--chrome); color: var(--text); font: var(--size-md)/20px var(--font-ui); }
+[hidden] { display: none !important; }
+button { font: inherit; color: inherit; background: none; border: 1px solid transparent; border-radius: var(--radius-sm); padding: 0; cursor: default; }
+button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+input { font: inherit; color: var(--text); background: var(--input); border: 1px solid var(--inputBorder); border-radius: var(--radius-sm); height: 24px; padding: 0 8px; }
+.mono { font-family: var(--font-mono); font-size: var(--size-sm); }
+
+/* ---- Mock controls ---- */
+.mock-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 12px; border-bottom: 1px dashed var(--controlBorder); background: var(--raised); font-size: var(--size-sm); }
+.mock-bar h1 { margin: 0; font-size: var(--size-md); font-weight: 600; color: var(--textStrong); }
+.mock-bar .tag { padding: 0 6px; border: 1px dashed var(--controlBorder); border-radius: var(--radius-pill); color: var(--textMuted); font-size: var(--size-xs); }
+.seg { display: inline-flex; gap: 1px; padding: 1px; border: 1px solid var(--border); border-radius: var(--radius-sm); flex: none; }
+.seg button { height: 22px; padding: 0 9px; color: var(--textMuted); font-size: var(--size-sm); white-space: nowrap; }
+.seg button:hover:not(:disabled) { background: var(--hover); }
+.seg button[aria-pressed='true'] { background: var(--selection); color: var(--textStrong); font-weight: 600; }
+.seg button:disabled { opacity: .4; }
+.mock-note { margin: 0; padding: 8px 12px; color: var(--textMuted); font-size: var(--size-sm); line-height: 18px; border-bottom: 1px dashed var(--border); background: var(--raised); }
+.mock-note b { color: var(--textSecondary); }
+.mock-note ol { margin: 4px 0 0; padding-left: 18px; }
+
+/* ---- Document frame (DocumentFrame) ---- */
+.tabs { display: flex; height: 34px; background: var(--chrome); border-bottom: 1px solid var(--border); }
+.tab { display: flex; align-items: center; gap: 6px; padding: 0 12px; color: var(--textMuted); border-right: 1px solid var(--border); }
+.tab.on { color: var(--textStrong); background: var(--canvas); box-shadow: inset 0 2px var(--accent); }
+.doc { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--canvas); }
+.dhead { display: flex; align-items: center; gap: 10px; padding: 10px 16px 2px; }
+.crumbs { color: var(--textMuted); font-size: var(--size-sm); padding: 8px 16px 0; }
+.title { font-size: var(--size-lg); font-weight: 600; color: var(--textStrong); }
+.sub { color: var(--textMuted); font-size: var(--size-sm); }
+.grow { flex: 1; }
+.updated { color: var(--textMuted); font-size: var(--size-xs); }
+.btn { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; color: var(--textSecondary); font-size: var(--size-sm); white-space: nowrap; }
+.btn:hover:not(:disabled) { background: var(--hover); color: var(--textStrong); }
+.btn:disabled { opacity: .4; }
+.btn.primary { background: var(--accent); color: var(--onAccent); font-weight: 600; }
+.btn.primary:hover:not(:disabled) { background: var(--accentHover); color: var(--onAccent); }
+.btn.danger { background: var(--errorSurface); color: var(--errorSurfaceText); font-weight: 600; }
+.btn.outline { border-color: var(--controlBorder); }
+.facts { display: flex; gap: 16px; padding: 2px 16px 10px; color: var(--textMuted); font-size: var(--size-sm); border-bottom: 1px solid var(--border); }
+.facts b { color: var(--text); font-weight: 400; }
+.frame { flex: 1; min-height: 0; display: grid; grid-template-columns: 170px minmax(0, 1fr); }
+.sections { border-right: 1px solid var(--border); padding: 8px 6px; display: flex; flex-direction: column; gap: 1px; }
+.sections button { display: flex; align-items: center; height: 26px; padding: 0 10px; text-align: left; color: var(--textSecondary); }
+.sections button:hover { background: var(--hover); }
+.sections button[aria-current='true'] { background: var(--selection); color: var(--textStrong); font-weight: 600; }
+.sections .count { margin-left: auto; color: var(--textMuted); font-size: var(--size-xs); font-weight: 400; }
+.sections .count.warn { color: var(--warning); }
+.content { overflow: auto; padding: 12px 18px 24px; }
+h2 { margin: 0 0 8px; font-size: var(--size-md); font-weight: 600; color: var(--textStrong); }
+h2 .n { color: var(--textMuted); font-weight: 400; }
+.section { margin-bottom: 26px; }
+
+/* ---- Section toolbar, grid ---- */
+.bar { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
+.bar .sep { width: 1px; height: 16px; background: var(--border); margin: 0 4px; }
+.hint { color: var(--textMuted); font-size: var(--size-xs); }
+table.grid { width: 100%; border-collapse: collapse; font-size: var(--size-md); }
+.grid th { height: 22px; padding: 0 8px; text-align: left; font-weight: 600; font-size: var(--size-sm); color: var(--textSecondary); background: var(--raised); border-bottom: 1px solid var(--border); white-space: nowrap; }
+.grid td { height: 20px; padding: 0 8px; border-bottom: 1px solid var(--borderSubtle); white-space: nowrap; }
+.grid tr.row:hover td { background: var(--hover); }
+.grid tr.sel td { background: var(--selectionStrong); color: var(--textStrong); }
+.grid tr.busy td { opacity: .55; }
+.grid td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.grid td .warn { color: var(--warning); }
+.grid td .muted, .muted { color: var(--textMuted); }
+.empty { padding: 10px; color: var(--textMuted); border: 1px dashed var(--border); border-radius: var(--radius-sm); }
+
+/* ---- Inline panels ---- */
+.panel { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--borderStrong); border-radius: var(--radius-lg); background: var(--raised); }
+.panel.warnp { border-color: var(--warning); background: var(--warningSurface); color: var(--warningSurfaceText); }
+.panel h3 { margin: 0 0 8px; font-size: var(--size-md); font-weight: 600; color: var(--textStrong); }
+.panel.warnp h3 { color: var(--warningSurfaceText); }
+.panel .actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 10px; }
+.field { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: start; gap: 8px; margin-bottom: 8px; }
+.field > label { color: var(--textMuted); font-size: var(--size-sm); padding-top: 3px; }
+.picker { border: 1px solid var(--inputBorder); border-radius: var(--radius-sm); background: var(--input); max-height: 178px; overflow: auto; }
+.picker input { width: 100%; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }
+.picker .group { padding: 4px 8px 0; color: var(--textMuted); font-size: var(--size-xs); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.picker .opt { display: flex; gap: 8px; align-items: center; height: 22px; padding: 0 8px 0 16px; }
+.picker .opt:hover { background: var(--hover); }
+.picker .opt[aria-selected='true'] { background: var(--selectionStrong); color: var(--textStrong); }
+.picker .opt[aria-disabled='true'] { color: var(--textMuted); }
+.picker .opt .r { margin-left: auto; color: var(--textMuted); font-size: var(--size-xs); }
+.impact { font-size: var(--size-sm); line-height: 18px; }
+.impact ul { margin: 2px 0 0; padding-left: 18px; }
+.chipline { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.vchip { padding: 0 6px; border-radius: var(--radius-pill); font-family: var(--font-mono); font-size: var(--size-xs); background: var(--accentSurface); color: var(--textAccent); }
+.vchip.miss { background: var(--warningSurface); color: var(--warningSurfaceText); }
+.vchip.off { background: var(--hover); color: var(--textMuted); }
+.status { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; padding: 6px 10px; border-radius: var(--radius-sm); font-size: var(--size-sm); }
+.status.ok { background: var(--successSurface); color: var(--success); }
+.status.err { background: var(--errorSurface); color: var(--errorSurfaceText); }
+.status.run { background: var(--accentSurface); color: var(--textAccent); }
+.status .grow { flex: 1; }
+.summary { display: flex; gap: 18px; margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius-lg); font-size: var(--size-sm); color: var(--textMuted); }
+.summary b { color: var(--textStrong); font-weight: 600; }
+.summary .warn b, .summary .warn { color: var(--warning); }
+.menu { position: fixed; z-index: 9; min-width: 210px; padding: 4px; background: var(--overlay); border: 1px solid var(--borderStrong); border-radius: var(--radius-lg); box-shadow: 0 8px 24px var(--shadow); }
+.menu button { display: flex; width: 100%; height: 24px; align-items: center; padding: 0 10px; text-align: left; }
+.menu button:hover:not(:disabled) { background: var(--selectionStrong); }
+.menu button:disabled { opacity: .4; }
+.menu .k { margin-left: auto; color: var(--textMuted); font-size: var(--size-xs); }
+.menu .sep { height: 1px; margin: 4px 6px; background: var(--border); }
+</style>
+</head>
+<body>
+<div class="mock-bar">
+  <h1>SSIS · Project Properties · References</h1><span class="tag">mock · fictional data</span>
+  <span>Theme</span><span class="seg" id="theme"><button aria-pressed="true" data-v="dark">Dark</button><button aria-pressed="false" data-v="light">Light</button></span>
+  <span>Sign-in</span><span class="seg" id="auth"><button aria-pressed="true" data-v="win">Windows</button><button aria-pressed="false" data-v="sql">SQL login (box server)</button></span>
+  <span>Scene</span><span class="seg" id="scene"><button aria-pressed="true" data-v="normal">References</button><button aria-pressed="false" data-v="none">No references</button><button aria-pressed="false" data-v="fail">Write fails</button></span>
+</div>
+<p class="mock-note">
+  <b>What this proposes.</b> Project Properties' References section becomes editable in place; no modal. Try: select a row, then
+  use the toolbar, right-click, <b>Delete</b>, or <b>Insert</b>.
+  <ol>
+    <li><b>Add reference</b> opens an inline panel above the list with SSMS's Browse Environments tree: <b>Local folder (Finance)</b> first, then
+      <b>SSISDB › each folder</b>. As in SSMS, where you pick it decides the reference: from Local folder it follows the project to whatever folder it is
+      deployed in (Environment folder shows "."), from SSISDB it always names that folder. A preview says which bound parameters it would supply.</li>
+    <li>No type switch, as in SSMS: to change one, remove it and add it again from the other place in the tree.</li>
+    <li><b>Remove</b> asks inline first, naming the parameters that would be left with no variable from any remaining reference
+      (they keep their binding: SSISDB doesn't unbind them, so runs with no reference that supplies the name fail validation).</li>
+    <li>Each change is one write through the existing <span class="mono">ssis.execute</span> verbs, applied at once like SSMS's Configure, then the
+      document re-reads. No pending edits, no Apply/OK. A SQL Server login on a box server sees the buttons disabled with SSISDB's reason (error 27123).</li>
+    <li>New list columns: <b>Variables</b> (in the environment) and <b>Supplies</b> (bound parameters it provides). A summary line flags bindings no reference provides.
+      Parameters' <b>Source</b> column already shows "Environment variable"; editing those bindings (SSMS's Configure) is out of scope here.</li>
+  </ol>
+</p>
+<div class="tabs"><div class="tab">SQLQuery1.sql</div><div class="tab on">Project Properties - Loads</div></div>
+<div class="doc">
+  <div class="crumbs">ETL-PROD01 › Integration Services Catalogs › SSISDB › Finance</div>
+  <div class="dhead"><span class="title">Loads</span><span class="sub">Project Properties</span><span class="grow"></span><span class="updated" id="updated">Updated just now</span><button class="btn outline">Refresh</button></div>
+  <div class="facts"><span>Folder <b class="mono">Finance</b></span><span>Last deployed <b>2026-11-27 09:14:02 +00:00</b></span><span>Validation <b>Not validated</b></span></div>
+  <div class="frame">
+    <nav class="sections">
+      <button>General</button>
+      <button>Packages <span class="count">6</span></button>
+      <button>Parameters <span class="count">9</span></button>
+      <button aria-current="true">References <span class="count" id="navCount">3</span></button>
+    </nav>
+    <div class="content">
+      <div class="section">
+        <h2>References <span class="n" id="hCount">3</span></h2>
+        <div id="status"></div>
+        <div class="summary" id="summary"></div>
+        <div class="bar">
+          <button class="btn outline" id="addBtn" title="Add an environment reference (Insert)">＋ Add reference</button>
+          <span class="sep"></span>
+          <button class="btn" id="removeBtn" disabled title="Remove the selected reference (Delete)">Remove</button>
+          <span class="grow"></span>
+          <span class="hint" id="authHint" hidden>Changing references needs Windows authentication on this server (SSISDB refuses SQL Server logins, error 27123).</span>
+        </div>
+        <div id="addPanel" hidden></div>
+        <div id="removePanel" hidden></div>
+        <div id="list"></div>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="menu" id="menu" hidden></div>
+<script>
+'use strict'
+const projectFolder = 'Finance'
+// Environments the login can read, with their variables.
+const environments = [
+  { folder: 'Finance', name: 'Prod', vars: ['SourceConn', 'TargetConn', 'BatchSize', 'Timeout', 'ArchivePath'] },
+  { folder: 'Finance', name: 'Test', vars: ['SourceConn', 'TargetConn', 'BatchSize'] },
+  { folder: 'Finance', name: 'Month-end', vars: ['CloseDate', 'BatchSize'] },
+  { folder: 'Shared', name: 'Connections', vars: ['SourceConn', 'TargetConn', 'SmtpServer'] },
+  { folder: 'Shared', name: 'Paths', vars: ['ArchivePath', 'DropPath'] },
+  { folder: 'HR', name: 'Prod', vars: ['PayrollConn'] }
+]
+// Parameters of the project and its packages bound to an environment variable (value_type R): parameter -> variable name.
+const bindings = [
+  { param: 'SourceConn', variable: 'SourceConn' }, { param: 'TargetConn', variable: 'TargetConn' }, { param: 'BatchSize', variable: 'BatchSize' },
+  { param: 'Daily.dtsx · Timeout', variable: 'Timeout' }, { param: 'Archive.dtsx · ArchiveRoot', variable: 'ArchivePath' }, { param: 'MonthEnd.dtsx · CloseDate', variable: 'CloseDate' }
+]
+const initial = () => [
+  { id: 11, type: 'R', folder: 'Finance', name: 'Prod' },
+  { id: 12, type: 'R', folder: 'Finance', name: 'Test' },
+  { id: 15, type: 'A', folder: 'Shared', name: 'Paths' }
+]
+let refs = initial(), selected = 11, nextId = 20, auth = 'win', scene = 'normal', addChoice = null, filter = '', status = null, removing = null
+
+const env = (folder, name) => environments.find(e => e.folder === folder && e.name === name)
+const supplies = r => { const e = env(r.folder, r.name); return bindings.filter(b => e && e.vars.includes(b.variable)) }
+const orphans = list => bindings.filter(b => !list.some(r => env(r.folder, r.name)?.vars.includes(b.variable)))
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+const readOnly = () => auth === 'sql'
+const label = r => `${r.type === 'R' ? '.' : r.folder}\\${r.name}`
+
+function render() {
+  document.getElementById('navCount').textContent = refs.length
+  document.getElementById('hCount').textContent = refs.length
+  const missing = orphans(refs)
+  document.getElementById('navCount').className = 'count' + (missing.length ? ' warn' : '')
+  const bound = bindings.length
+  document.getElementById('summary').innerHTML = `<span><b>${bound}</b> parameters bound to environment variables</span>`
+    + (missing.length ? `<span class="warn"><b>${missing.length}</b> with no variable in any reference: ${missing.map(m => `<span class="vchip miss">${esc(m.variable)}</span>`).join(' ')}</span>` : '<span>Every binding has a variable in at least one reference.</span>')
+  const st = document.getElementById('status')
+  st.innerHTML = status ? `<div class="status ${status.tone}" role="status"><span>${status.text}</span><span class="grow"></span>${status.tone !== 'run' ? '<button class="btn" data-dismiss>Dismiss</button>' : ''}</div>` : ''
+  const list = document.getElementById('list')
+  if (!refs.length) list.innerHTML = '<div class="empty">This project references no environments. Add one to run its packages with an environment\'s variables.</div>'
+  else list.innerHTML = `<table class="grid" role="grid" aria-label="References"><thead><tr><th>Environment</th><th>Environment folder</th><th class="num">Variables</th><th>Supplies</th><th>Validation status</th></tr></thead><tbody>`
+    + refs.map(r => {
+      const e = env(r.folder, r.name), s = supplies(r)
+      return `<tr class="row${r.id === selected ? ' sel' : ''}${r.busy ? ' busy' : ''}" data-id="${r.id}" tabindex="-1"><td>${esc(r.name)}</td><td class="mono"${r.type === 'R' ? ` title="The project's own folder (now ${projectFolder}): the reference follows the project if it is deployed to another folder."` : ''}>${r.type === 'R' ? '.' : esc(r.folder)}</td>`
+        + `<td class="num">${e ? e.vars.length : '<span class="warn">missing</span>'}</td>`
+        + `<td>${s.length ? `${s.length} parameter${s.length === 1 ? '' : 's'} <span class="muted">(${s.map(b => esc(b.variable)).join(', ')})</span>` : '<span class="muted">none</span>'}</td><td>${r.busy ? 'Saving…' : 'Not validated'}</td></tr>`
+    }).join('') + '</tbody></table>'
+  const sel = refs.find(r => r.id === selected)
+  const removeBtn = document.getElementById('removeBtn'), addBtn = document.getElementById('addBtn')
+  removeBtn.disabled = readOnly() || !sel
+  addBtn.disabled = readOnly()
+  document.getElementById('authHint').hidden = !readOnly()
+  renderAdd(); renderRemove()
+}
+
+function renderAdd() {
+  const panel = document.getElementById('addPanel')
+  if (panel.hidden) return
+  const q = filter.toLowerCase()
+  const already = (type, e) => refs.some(r => r.type === type && r.folder === e.folder && r.name === e.name)
+  const opt = (type, e, indent) => {
+    if (!(`${e.folder}\\${e.name}`).toLowerCase().includes(q)) return ''
+    const on = addChoice && addChoice.type === type && addChoice.folder === e.folder && addChoice.name === e.name, taken = already(type, e)
+    return `<div class="opt" role="treeitem" style="padding-left:${indent}px" aria-selected="${on}" aria-disabled="${taken}" data-t="${type}" data-f="${esc(e.folder)}" data-n="${esc(e.name)}">${esc(e.name)}<span class="r">${taken ? 'already referenced' : e.vars.length + ' variables'}</span></div>`
+  }
+  const local = environments.filter(e => e.folder === projectFolder).map(e => opt('R', e, 28)).join('')
+  const folders = [...new Set(environments.map(e => e.folder))].sort()
+  const catalog = folders.map(f => { const items = environments.filter(e => e.folder === f).map(e => opt('A', e, 44)).join(''); return items ? `<div class="group" style="padding-left:28px">${esc(f)}</div>` + items : '' }).join('')
+  const opts = (local ? `<div class="group">Local folder (${esc(projectFolder)})</div>` + local : '') + (catalog ? '<div class="group">SSISDB</div>' + catalog : '') || '<div class="opt" aria-disabled="true">No environment matches.</div>'
+  let impact = '<span class="muted">Pick an environment to see which bound parameters it supplies.</span>'
+  if (addChoice) {
+    const e = env(addChoice.folder, addChoice.name), gives = bindings.filter(b => e.vars.includes(b.variable))
+    const newly = orphans(refs).filter(b => e.vars.includes(b.variable))
+    impact = `<div>Variables: <span class="chipline">${e.vars.map(v => `<span class="vchip${bindings.some(b => b.variable === v) ? '' : ' off'}">${esc(v)}</span>`).join('')}</span></div>`
+      + `<div style="margin-top:6px">${gives.length ? `Supplies <b>${gives.length}</b> bound parameter${gives.length === 1 ? '' : 's'}: ${gives.map(b => esc(b.param)).join(', ')}.` : 'Supplies none of this project\'s bound parameters.'}`
+      + `${newly.length ? ` Covers ${newly.length} binding${newly.length === 1 ? '' : 's'} no reference provides now (${newly.map(b => esc(b.variable)).join(', ')}).` : ''}</div>`
+  }
+  panel.innerHTML = `<div class="panel" role="group" aria-label="Add reference"><h3>Add reference</h3>
+    <div class="field"><label for="envFilter">Environment</label><div class="picker" role="tree" aria-label="Environments"><input id="envFilter" placeholder="Filter environments" value="${esc(filter)}">${opts}</div></div>
+    <div class="field"><label>Reference</label><div class="impact">${!addChoice ? '<span class="muted">—</span>' : addChoice.type === 'R' ? `<span class="mono">.\\${esc(addChoice.name)}</span>: the environment named ${esc(addChoice.name)} in the project's own folder, wherever the project is deployed.` : `<span class="mono">${esc(addChoice.folder)}\\${esc(addChoice.name)}</span>: always this folder's environment.`}</div></div>
+    <div class="field"><label>Effect</label><div class="impact">${impact}</div></div>
+    <div class="actions"><button class="btn" data-cancel-add>Cancel</button><button class="btn primary" data-confirm-add ${addChoice ? '' : 'disabled'}>Add reference</button></div></div>`
+  const input = document.getElementById('envFilter')
+  input.oninput = () => { filter = input.value; renderAdd(); const i = document.getElementById('envFilter'); i.focus(); i.setSelectionRange(i.value.length, i.value.length) }
+}
+
+function renderRemove() {
+  const panel = document.getElementById('removePanel')
+  if (!removing) { panel.hidden = true; return }
+  const r = refs.find(x => x.id === removing)
+  const after = refs.filter(x => x.id !== removing), lost = orphans(after).filter(b => !orphans(refs).includes(b))
+  panel.hidden = false
+  panel.innerHTML = `<div class="panel${lost.length ? ' warnp' : ''}" role="alertdialog" aria-label="Remove reference"><h3>Remove the reference to ${esc(label(r))}?</h3>
+    <div class="impact">${lost.length ? `${lost.length} parameter${lost.length === 1 ? '' : 's'} would be left bound to a variable no remaining reference provides:<ul>${lost.map(b => `<li><b>${esc(b.param)}</b> → <span class="mono">${esc(b.variable)}</span></li>`).join('')}</ul>They keep the binding; a run or validation without a reference that supplies it fails. SQL Agent job steps that name this reference stop working.`
+      : 'Every parameter it supplies is also supplied by another reference. SQL Agent job steps that name this reference stop working.'}</div>
+    <div class="actions"><button class="btn" data-cancel-remove>Cancel</button><button class="btn danger" data-confirm-remove>Remove reference</button></div></div>`
+  panel.querySelector('[data-confirm-remove]').focus()
+}
+
+function write(text, apply, rowId) {
+  const row = refs.find(r => r.id === rowId)
+  if (row) row.busy = true
+  status = { tone: 'run', text: text + '…' }
+  render()
+  setTimeout(() => {
+    if (row) row.busy = false
+    if (scene === 'fail') status = { tone: 'err', text: 'Could not ' + text.toLowerCase() + ': the reference was changed by another session since this page read it (it was refreshed). <span class="mono">NOT_FOUND</span>' }
+    else { apply(); status = { tone: 'ok', text: text + ': done. The project was read again.' } }
+    document.getElementById('updated').textContent = 'Updated just now'
+    render()
+  }, 700)
+}
+
+document.addEventListener('click', ev => {
+  const t = ev.target.closest('button, tr.row, .opt')
+  document.getElementById('menu').hidden = true
+  if (!t) return
+  if (t.matches('tr.row')) { selected = +t.dataset.id; render(); return }
+  if (t.matches('.opt') && t.dataset.f && t.getAttribute('aria-disabled') !== 'true') { addChoice = { type: t.dataset.t, folder: t.dataset.f, name: t.dataset.n }; renderAdd(); return }
+  if (t.closest('#theme')) { document.documentElement.dataset.theme = t.dataset.v; t.parentElement.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b === t)); return }
+  if (t.closest('#auth')) { auth = t.dataset.v; t.parentElement.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b === t)); closePanels(); render(); return }
+  if (t.closest('#scene')) { scene = t.dataset.v; t.parentElement.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b === t)); refs = scene === 'none' ? [] : initial(); selected = refs[0]?.id; status = null; closePanels(); render(); return }
+  if (t.id === 'addBtn' || t.dataset.menu === 'add') openAdd()
+  else if (t.id === 'removeBtn' || t.dataset.menu === 'remove') askRemove()
+  else if (t.hasAttribute('data-cancel-add')) { closePanels(); render(); document.getElementById('addBtn').focus() }
+  else if (t.hasAttribute('data-confirm-add')) {
+    const c = addChoice, type = c.type, id = nextId++
+    closePanels()
+    write(`Add the reference to ${type === 'R' ? '.' : c.folder}\\${c.name}`, () => { refs.push({ id, type, folder: c.folder, name: c.name }); selected = id })
+  }
+  else if (t.hasAttribute('data-cancel-remove')) { removing = null; render() }
+  else if (t.hasAttribute('data-confirm-remove')) {
+    const id = removing, r = refs.find(x => x.id === id); removing = null
+    write(`Remove the reference to ${label(r)}`, () => { refs = refs.filter(x => x.id !== id); selected = refs[0]?.id }, id)
+  }
+  else if (t.hasAttribute('data-dismiss')) { status = null; render() }
+})
+function closePanels() { document.getElementById('addPanel').hidden = true; addChoice = null; filter = ''; removing = null }
+function openAdd() { if (readOnly()) return; removing = null; const p = document.getElementById('addPanel'); p.hidden = false; render(); document.getElementById('envFilter').focus() }
+function askRemove() { if (readOnly() || selected === undefined) return; document.getElementById('addPanel').hidden = true; removing = selected; render() }
+document.addEventListener('contextmenu', ev => {
+  const row = ev.target.closest('tr.row')
+  if (!row) return
+  ev.preventDefault(); selected = +row.dataset.id; render()
+  const r = refs.find(x => x.id === selected), menu = document.getElementById('menu'), dis = readOnly() ? 'disabled' : ''
+  menu.innerHTML = `<button data-menu="add" ${dis}>Add reference…<span class="k">Insert</span></button><div class="sep"></div>`
+    + `<button data-menu="remove" ${dis}>Remove reference<span class="k">Delete</span></button><div class="sep"></div><button>Copy<span class="k">Ctrl+C</span></button><button>Open environment properties</button>`
+  menu.style.left = ev.clientX + 'px'; menu.style.top = ev.clientY + 'px'; menu.hidden = false
+})
+document.addEventListener('keydown', ev => {
+  if (ev.target.matches('input')) { if (ev.key === 'Escape') { closePanels(); render() } return }
+  if (ev.key === 'Delete') askRemove()
+  else if (ev.key === 'Insert') openAdd()
+  else if (ev.key === 'Escape') { closePanels(); document.getElementById('menu').hidden = true; render() }
+  else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    const i = refs.findIndex(r => r.id === selected), j = Math.max(0, Math.min(refs.length - 1, i + (ev.key === 'ArrowDown' ? 1 : -1)))
+    if (refs[j]) { selected = refs[j].id; render(); ev.preventDefault() }
+  }
+})
+render()
+</script>
+</body>
+</html>

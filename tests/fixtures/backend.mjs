@@ -31,7 +31,8 @@
 //   wide-session-ids    session IDs start at 10000, exercising five-digit SQL session badges
 //   ssis/missing        ssis.describe answers NOT_FOUND, as for an object deleted elsewhere
 //   ssis/fail           ssis.describe answers a retryable TIMEOUT
-//   ssis/many           ssis.describe gives the project as many packages, parameters and references as one read returns
+//   ssis/many           ssis.describe gives the project as many packages, parameters and references as one read returns, and the
+//                       packages view its 5,000-package cap as a truncated list
 //   silent-<generation> that generation stops answering PING, as a hung backend would
 //   ignore-eof          stdin EOF does not end the process, as with a backend too wedged to read it; only a kill does
 //   ignore-eof-<generation>  the same for that generation only
@@ -525,10 +526,17 @@ const explorerRows = {
   agentOperators: () => agentOperatorRows.map(operator => explorerObject({ kind: 'agentOperator', name: operator.name }, operator.name, { ...operator.enabled ? {} : { status: 'disabled' } })),
   credentials: () => fakeCredentials.map(credential => explorerObject({ kind: 'credential', name: credential.name }, credential.name)),
   // The Jobs folder in name order, with each job's id and a disabled job's status, as CatalogSql lists them (AG-12's chips).
-  agentJobs: (_, listedEnabled = !!controlDirectory && existsSync(join(controlDirectory, 'agent-listed-enabled'))) => agentTreeJobs().sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+  agentJobs: (_, listedEnabled = !!controlDirectory && existsSync(join(controlDirectory, 'agent-listed-enabled')), filter = undefined) => agentTreeJobs().filter(job => jobCategoryKept(job, filter)).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
     // With agent-listed-enabled the folder lists every job enabled, as if listed before one was disabled elsewhere, so only the
     // live read can dim it.
-    .map(job => explorerObject({ kind: 'agentJob', name: job.name }, job.name, { jobId: job.id.toUpperCase(), ...job.enabled || listedEnabled ? {} : { status: 'disabled' } }))
+    .map(job => explorerObject({ kind: 'agentJob', name: job.name }, job.name, { jobId: job.id.toUpperCase(), ...job.category ? { jobCategory: job.category } : {}, ...job.enabled || listedEnabled ? {} : { status: 'disabled' } }))
+}
+/** The Jobs folder's Category filter (Filter by category), as CatalogSql compares syscategories.name. */
+function jobCategoryKept(job, filter) {
+  const category = filter?.category
+  if (!category) return true
+  const name = job.category ?? ''
+  return category.op === 'equals' ? name === category.value : category.op === 'contains' ? name.includes(category.value) : !name.includes(category.value)
 }
 const agentListings = new Set(['agentProxies', 'agentAlerts', 'agentOperators', 'credentials', 'agentJobs'])
 // The control file agent-extra-job: a job created elsewhere (another session's sp_add_job), which only the Jobs folder lists.
@@ -574,7 +582,7 @@ function fixtureLogin([name, principalId, type, state]) {
   return explorerObject({ kind: 'login', name }, name, { subtype: loginSubtypeOf(principalId, type, name), detail: loginDetail(type, facts), ...status ? { status } : {}, ...facts.connectDenied ? { connectDenied: true } : {} })
 }
 function explorerObject(object, label, fields = {}) { return { ref: { type: 'object', object }, label, icon: kindSpecs[object.kind].icon, hasChildren: false, ...fields } }
-async function explorerChildren({ node, subtype }) {
+async function explorerChildren({ node, subtype, filter }) {
   const owner = node.type === 'object' ? node.object : node.owner
   const statics = staticChildren(node.type === 'object' ? { kind: node.object.kind, subtype } : { folder: node.folder }, explorerProfile)
     .map(folder => ({ ref: { type: 'folder', owner, folder }, label: folderSpecs[folder].label, icon: 'folder', hasChildren: true }))
@@ -589,7 +597,7 @@ async function explorerChildren({ node, subtype }) {
   const singleton = kind => explorerObject({ kind }, kindSpecs[kind].title, { hasChildren: kind === 'agent' })
   const agent = node.type !== 'object' || !await controlled('agent-node') ? [] : node.object.kind === 'server' ? [singleton('agent')] : node.object.kind === 'agent' ? [singleton('agentJobActivity')] : []
   // Proxies and credentials (AG-8b) list only for the Agent suites too.
-  const rows = list && (!agentListings.has(list) || await controlled('agent-node')) ? explorerRows[list]?.(owner) ?? [] : []
+  const rows = list && (!agentListings.has(list) || await controlled('agent-node')) ? (list === 'agentJobs' ? explorerRows.agentJobs(owner, undefined, filter) : explorerRows[list]?.(owner)) ?? [] : []
   const nodes = [...node.type === 'object' && node.object.kind === 'agent' ? [...statics.slice(0, 1), ...agent, ...statics.slice(1)] : [...statics, ...agent], ...rows, ...extra]
   return { nodes, total: nodes.length, elapsedMs: 1 }
 }
@@ -647,6 +655,7 @@ function memoryDetail(used) {
 const indexedConnections = new Set()
 let lastIndexBytes = -1
 let indexMemorySeq = 0
+let indexLimitBytes = 512 * 1024 * 1024
 /** The saved index as main configured it (explorer.indexStore.configure): a store that saves holds 12 files of 3 MiB for
  *  each indexed connection, until explorer.indexStore.clear. */
 let indexStore
@@ -661,7 +670,7 @@ function reportIndexMemory(force = false) {
   if (lastIndexBytes === usedBytes && !force) return
   lastIndexBytes = usedBytes
   const store = indexStoreStatus()
-  write(FrameKind.EVENT, 0, 0, { type: 'explorer.index.memory', usedBytes, globalBytes: 512 * 1024 * 1024, seq: ++indexMemorySeq, detail: indexMemoryDetail(indexedConnections.size), ...store ? { store } : {} })
+  write(FrameKind.EVENT, 0, 0, { type: 'explorer.index.memory', usedBytes, globalBytes: indexLimitBytes, seq: ++indexMemorySeq, detail: indexMemoryDetail(indexedConnections.size), ...store ? { store } : {} })
 }
 /** What the index holds (IndexMemoryReport), per connection: 16 MiB of 2 records, 5 names and 9 definitions, its 1,200 packed
  *  definitions 42 MiB of text in 6 MiB of frames. */
@@ -1912,6 +1921,17 @@ function ssisSample(live, probe, n) {
 }
 /** ssis.execute's stopOperation against the fake catalog, as SsisActionService's preflight and the catalog answer. */
 function ssisExecute(params) {
+  const action = params.action
+  if (action.verb === 'addReference') {
+    ssisReferences.push({ id: Math.max(0, ...ssisReferences.map(item => item.id)) + 1, type: action.type, ...action.type === 'A' ? { folder: action.environmentFolder } : {}, environment: action.environment, validationStatus: 'N' })
+    return { steps: [{ status: 'done', title: 'Add the environment reference' }], elapsedMs: 1 }
+  }
+  if (action.verb === 'removeReference') {
+    const at = ssisReferences.findIndex(item => item.id === action.referenceId)
+    if (at < 0) return { steps: [], elapsedMs: 1, error: { code: 'NOT_FOUND', message: 'The reference no longer exists.', retryable: false } }
+    ssisReferences.splice(at, 1)
+    return { steps: [{ status: 'done', title: 'Remove the environment reference' }], elapsedMs: 1 }
+  }
   const operationId = params.action.operationId, subject = `Operation ${operationId}`
   const error = (code, message) => ({ steps: [], elapsedMs: 1, error: { code, message, retryable: false } })
   const catalog = ssisCatalogOf(params.connectionId)
@@ -1958,6 +1978,8 @@ function liveUpdate(id, params) {
 // follow the catalogue's columns; the views, the tiles' counts, the expanded job's last run and the watched slots are built
 // as AgentJobsReader builds them.
 const agentTextColumns = table => liveProbes['agent.jobs.list'].tables[table].columns.map(spec => ({ name: spec.name, dataType: spec.dataType, wire: 'text', nullable: true, ...spec.role ? { role: spec.role } : {} }))
+/** msdb's job categories (class 1) the fake server holds, in name order. */
+const agentJobCategoryNames = () => ['Data Collector', 'Database Maintenance', 'ETL', 'Report Server', '[Uncategorized (Local)]']
 const agentJobs = [
   { id: 'a1b2c3d4-0000-4000-8000-000000000001', name: 'Nightly', enabled: true, created: '2026-01-02T03:04:05', outcome: 0, lastRun: '2026-11-15 02:30:00', steps: 3, category: 'Database Maintenance' },
   { id: 'a1b2c3d4-0000-4000-8000-000000000002', name: 'Backup', enabled: true, created: '2026-01-03T03:04:05', outcome: 1, lastRun: '2026-11-15 01:00:00', steps: 2, category: 'Database Maintenance' },
@@ -1984,6 +2006,8 @@ function agentJobsSample(live, probe) {
     const [agentXps, serviceState, startupType, clustered = 0] = explorerStatus()?.agent ?? [1, 4, 2]
     return { status: [{ id: 'agentXps', value: agentXps }, { id: 'serviceState', value: serviceState }, { id: 'startupType', value: startupType }, { id: 'clustered', value: clustered }] }
   }
+  // Agent's session runs Nightly whichever source reads it first (the Jobs folder's chips read it with Activity Monitor closed).
+  holdAgentSessionRun()
   agentAdvance(probe.probe)
   if (probe.probe === 'agent.jobs.watched') {
     const metrics = liveProbes['agent.jobs.watched'].series.map(() => null)
@@ -2012,9 +2036,19 @@ function agentJobsSample(live, probe) {
   // Where the rows the grid follows (by Job ID) are in this revision, so its selection stays on the same jobs.
   const shown = agentJobs.filter(kept), track = probe.tracks.get(0)
   const tracked = track && { seq: track.seq, rows: track.keys.map(key => shown.findIndex(job => job.id.toUpperCase() === key.toUpperCase())) }
+  // The jobs table's facets (status, last outcome, category), sent when their values change, as LiveTables.cs sends them.
+  const facets = [['status', 2], ['lastOutcome', 4], ['category', 8]].map(([column, at]) => {
+    const counts = new Map()
+    for (const cells of shown.map(row)) counts.set(cells[at] ?? '', (counts.get(cells[at] ?? '') ?? 0) + 1)
+    return { column, values: [...counts].sort((a, b) => b[1] - a[1]).map(([text, count]) => ({ text, count })) }
+  })
+  const sentFacets = live.sentFacets ?? new Map()
+  live.sentFacets = sentFacets
+  const changed = facets.filter(facet => JSON.stringify(facet) !== sentFacets.get(facet.column))
+  for (const facet of changed) sentFacets.set(facet.column, JSON.stringify(facet))
   return {
     metrics: [agentJobs.filter(agentRunning).length, agentJobs.filter(job => job.outcome === 0).length, 0, agentJobs.filter(job => !job.enabled).length],
-    tables: [{ table: 0, descriptor: describe(jobs), revision: n, ...(retired.length ? { retired } : {}), ...(tracked ? { tracked } : {}) }, { table: 1, descriptor: describe(runs), revision: n }]
+    tables: [{ table: 0, descriptor: describe(jobs), revision: n, ...(retired.length ? { retired } : {}), ...(tracked ? { tracked } : {}), ...(changed.length ? { facets: changed } : {}) }, { table: 1, descriptor: describe(runs), revision: n }]
   }
 }
 // The job document (AG-6a) on the fake jobs: each job's General and Notifications, its version (the STALE guard's), three steps and
@@ -2276,8 +2310,23 @@ const agentHistory = [
 ]
 const historyOutcomeIds = { 0: 'failed', 1: 'succeeded', 2: 'retry', 3: 'canceled' }
 const historyTones = { 0: 'error', 2: 'warning', 3: 'muted' }
+// With the control file agent-history-retention, SQL Server Agent's history limits have deleted Backup's run, so Backup's and Purge's last
+// runs (as sp_help_job reports them) are in no history row: the runs table lists them as AgentHistoryReader's removed last runs, inside
+// the window counted back from this fixture's clock.
+const retentionClock = '2026-11-15 10:00:00'
+const retentionOn = () => !!controlDirectory && existsSync(join(controlDirectory, 'agent-history-retention'))
+const historyRuns = () => retentionOn() ? agentHistory.filter(run => run.job !== agentJobs[1].id) : agentHistory
+const removedMessage = "History deleted: SQL Server Agent's history limits or a history purge removed this run from msdb. Its start and outcome are what Agent keeps as the job's last run."
+function removedRuns(args, named, text) {
+  if (!retentionOn() || args.usual || args.step !== undefined) return []
+  const since = args.days === undefined ? undefined : new Date(Date.parse(retentionClock.replace(' ', 'T') + 'Z') - args.days * 86_400_000).toISOString().slice(0, 19).replace('T', ' ')
+  return agentJobs.filter(job => job.lastRun && named({ job: job.id }) && (since === undefined || job.lastRun >= since)
+    && !historyRuns().some(run => run.job === job.id && !run.inProgress && run.date === job.lastRun)
+    && (!args.outcome || historyOutcomeIds[job.outcome] === args.outcome) && (!text || job.name.toLowerCase().includes(text) || 'history deleted'.includes(text)))
+}
 function agentHistorySample(live, probe) {
   flowRunsSetup()
+  const agentHistory = historyRuns()
   const args = live.args ?? {}
   const checked = args.jobs?.map(id => id.toLowerCase())
   const named = run => checked === undefined || checked.includes(run.job)
@@ -2285,13 +2334,18 @@ function agentHistorySample(live, probe) {
   // An in-progress run is listed once a step row is written, keyed by its first step row as AgentHistoryRun.Key keys it.
   const runKey = run => run.inProgress ? Math.min(...run.steps.map(step => step.instance)) : run.instance
   const kept = agentHistory.filter(run => named(run) && (!run.inProgress || run.steps.length) && (!args.outcome || historyOutcomeIds[run.outcome] === args.outcome)
-    && (!text || [run.message, ...run.steps.map(step => step.message)].some(message => message.toLowerCase().includes(text)))
+    && (!text || [agentJobs.find(job => job.id === run.job)?.name ?? '', run.message, ...run.steps.flatMap(step => [step.name, step.message])].some(value => value.toLowerCase().includes(text)))
     && (args.step === undefined || args.step === 0 || run.steps.some(step => step.id === args.step)))
     // Newest first, as AgentHistoryReader orders them.
     .sort((a, b) => b.date.localeCompare(a.date) || b.instance - a.instance)
   const jobName = id => agentJobs.find(job => job.id === id)?.name ?? id
   const key = run => `${run.job}:${runKey(run)}`
-  const runs = storeResult({ columns: historyColumns(0), rows: kept.map(run => [run.date, jobName(run.job), run.inProgress ? 'In progress' : agentOutcomes[run.outcome], run.inProgress ? null : run.duration ?? '00:00:02', String(run.steps.length), run.message, key(run), run.job.toUpperCase(), run.inProgress ? 'running' : historyTones[run.outcome] ?? null]) }, 0)
+  const removed = removedRuns(args, named, text)
+  const runRows = [
+    ...kept.map(run => ({ date: run.date, row: [run.date, jobName(run.job), run.inProgress ? 'In progress' : agentOutcomes[run.outcome], run.inProgress ? null : run.duration ?? '00:00:02', String(run.steps.length), run.message, key(run), run.job.toUpperCase(), run.inProgress ? 'running' : historyTones[run.outcome] ?? null] })),
+    ...removed.map(job => ({ date: job.lastRun, row: [job.lastRun, job.name, `${agentOutcomes[job.outcome] ?? 'Unknown'} · history deleted`, '', '', removedMessage, `${job.id}:0`, job.id.toUpperCase(), null] }))
+  ].sort((a, b) => b.date.localeCompare(a.date))
+  const runs = storeResult({ columns: historyColumns(0), rows: runRows.map(item => item.row) }, 0)
   const selected = args.run && agentHistory.find(run => run.job === args.run.job.toLowerCase() && (!run.inProgress || run.steps.length) && runKey(run) === args.run.instance && named(run))
   const stepRow = (step, run) => [String(step.id), step.name, step.outcome === 2 ? 'Retry' : agentOutcomes[step.outcome], step.started ?? run.date, step.seconds !== undefined ? flowDuration(step.seconds) : '00:00:01', '0', '0', String(step.retries ?? 0), step.message, String(step.instance), run.job.toUpperCase(), historyTones[step.outcome] ?? null]
   const outcomeRow = run => run.inProgress ? [] : [stepRow({ id: 0, name: '(Job outcome)', outcome: run.outcome, message: run.message, instance: run.instance, ...run.seconds !== undefined ? { seconds: run.seconds } : {} }, run)]
@@ -2315,9 +2369,9 @@ function agentHistorySample(live, probe) {
     return gone
   })
   const n = probe.samples, track = probe.tracks.get(0)
-  const tracked = track && { seq: track.seq, rows: track.keys.map(wanted => kept.findIndex(run => key(run) === wanted.toLowerCase())) }
+  const tracked = track && { seq: track.seq, rows: track.keys.map(wanted => runRows.findIndex(item => item.row[6] === wanted.toLowerCase())) }
   return {
-    status: [{ id: 'historyMaxRows', value: 1000 }, { id: 'historyMaxRowsPerJob', value: 100 }],
+    status: [{ id: 'historyMaxRows', value: 1000 }, { id: 'historyMaxRowsPerJob', value: 100 }, ...removed.length ? [{ id: 'historyRemovedRuns', value: removed.length }] : []],
     tables: [runs, steps, jobs, usual].map((result, table) => ({ table, descriptor: describe(result), revision: n, ...(retiredOf[table].length ? { retired: retiredOf[table] } : {}), ...(table === 0 && tracked ? { tracked } : {}) }))
   }
 }
@@ -2475,7 +2529,12 @@ function agentJobVerb(params) {
     if (params.jobOwner === 'Nobody') return refused('NOT_FOUND', `The specified @owner_login_name ('${params.jobOwner}') does not exist.`)
     agentJobDoc(job).owner = params.jobOwner
   }
-  return { steps: [{ status: 'done', title: { startJob: 'Start the job', stopJob: 'Stop the job', enable: 'Enable the job', disable: 'Disable the job', changeJobOwner: "Change the job's owner" }[params.action] ?? 'Done' }], messages: [], elapsedMs: 1 }
+  // Change category: msdb's 14262 for a category it does not know.
+  if (params.action === 'changeJobCategory') {
+    if (!agentJobCategoryNames().includes(params.jobCategory)) return refused('NOT_FOUND', `The specified @category_name ('${params.jobCategory}') does not exist.`)
+    job.category = params.jobCategory
+  }
+  return { steps: [{ status: 'done', title: { startJob: 'Start the job', stopJob: 'Stop the job', enable: 'Enable the job', disable: 'Disable the job', changeJobOwner: "Change the job's owner", changeJobCategory: "Change the job's category" }[params.action] ?? 'Done' }], messages: [], elapsedMs: 1 }
 }
 
 // The SSIS Catalog's objects in the explorer fixture, as ssis.describe reads them: the folder Finance, its project Loads (the
@@ -2486,6 +2545,8 @@ function agentJobVerb(params) {
 // holds a read until the file goes or a CANCEL frame ends it (logged to cancels.jsonl).
 const ssisTime = '2026-10-21T14:05:06.1234567+02:00'
 const ssisParameter = (name, fields = {}) => ({ name, dataType: 'String', required: false, sensitive: false, valueType: 'V', valueSet: false, ...fields })
+/** The project's environment references, which Add Reference and Remove Reference (ssis.execute) change for the process's life. */
+const ssisReferences = [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }]
 const ssisModels = {
   folder: target => ({ view: 'folder', id: 1, name: target.name, description: 'Nightly finance loads', createdBy: 'CONTOSO\\etl', created: ssisTime, projects: 1, environments: 1 }),
   project: target => ({
@@ -2493,11 +2554,24 @@ const ssisModels = {
     versionLsn: 42, validationStatus: 'N', packages: [{ name: 'Daily.dtsx', entryPoint: true, version: '1.0.7' }, { name: 'Child.dtsx', entryPoint: false, version: '1.0.2', description: 'Called by Daily' }],
     parameters: [ssisParameter('Server', { required: true, designDefault: 'localhost', value: 'sql01', valueSet: true }), ssisParameter('Password', { sensitive: true, valueSet: true }),
       ssisParameter('Port', { dataType: 'Int32', valueType: 'R', valueSet: true, variable: 'Port' })],
-    references: [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }], truncated: false
+    references: ssisReferences.map(reference => ({ ...reference })),
+    environments: [{ folder: target.ssisFolder, name: 'Test', variables: 2 }, { folder: 'Shared', name: 'Prod', variables: 1 }],
+    bindings: [{ parameter: 'Port', variable: 'Port' }], bindingVariables: [{ folder: target.ssisFolder, environment: 'Test', variable: 'Port' }], truncated: false
   }),
   package: target => ({
     view: 'package', id: 11, folder: target.ssisFolder, project: target.ssisProject, name: target.name, formatVersion: 8, version: '1.0.7', versionComments: 'Adds the ledger step',
     entryPoint: target.name !== 'Child.dtsx', validationStatus: 'N', parameters: [ssisParameter('Rows', { dataType: 'Int64', designDefault: '9000000000' })], truncated: false
+  }),
+  // Every package across the catalog (the Agent SSIS step's picker): the explorer's Finance › Loads and a few more folders to search.
+  packages: () => ({
+    view: 'packages', truncated: false,
+    packages: [
+      ['Finance', 'ETL', 'Helpers_Lookup.dtsx', false], ['Finance', 'ETL', 'LoadStaging.dtsx'], ['Finance', 'ETL', 'LoadStagingHR.dtsx'], ['Finance', 'ETL', 'LoadStagingSales.dtsx'],
+      ['Finance', 'Loads', 'Child.dtsx', false], ['Finance', 'Loads', 'Daily.dtsx'], ['Finance', 'Reporting', 'ExportMonthEnd.dtsx'], ['Finance', 'Reporting', 'RefreshCubes.dtsx'],
+      ['HR', 'Payroll', 'ExportPayrollFile.dtsx'], ['HR', 'Payroll', 'LoadStagingPayroll.dtsx'],
+      ['Operations', 'Logistics', 'ReconcileCarrierInvoicesAgainstWarehouseShipmentManifestsEveryNight.dtsx'], ['Operations', 'Logistics', 'SalesShipments.dtsx'],
+      ['Sales', 'CRMSync', 'PullAccounts.dtsx'], ['Sales', 'CRMSync', 'PushLeads.dtsx'], ['Sales', 'Forecast', 'LoadTargets.dtsx']
+    ].map(([folder, project, name, entryPoint = true]) => ({ folder, project, name, entryPoint }))
   }),
   environment: target => ({
     view: 'environment', id: 5, folder: target.ssisFolder, name: target.name, description: 'Test servers', createdBy: 'CONTOSO\\etl', created: ssisTime,
@@ -2511,6 +2585,11 @@ const ssisMany = (model, rows = 2048) => ({
   parameters: Array.from({ length: rows }, (_, index) => ssisParameter(`Parameter ${index + 1}`, { valueSet: true, ...index % 5 === 0 ? { sensitive: true } : { value: `Value ${index + 1} `.padEnd(200, 'v') } })),
   references: Array.from({ length: rows }, (_, index) => ({ id: index + 1, type: index % 2 ? 'A' : 'R', ...index % 2 ? { folder: 'Shared' } : {}, environment: `Environment ${index + 1}`, validationStatus: 'N' }))
 })
+/** The packages view at its cap (ssisLimits.packageIndexRows): 5,000 packages over 50 folders of 10 projects, as a truncated answer. */
+const ssisManyPackages = (rows = 5000) => ({
+  view: 'packages', truncated: true,
+  packages: Array.from({ length: rows }, (_, index) => ({ folder: `Folder ${String(Math.floor(index / 100) + 1).padStart(2, '0')}`, project: `Project ${Math.floor(index / 10) % 10 + 1}`, name: `Package ${index + 1}.dtsx`, entryPoint: index % 7 !== 0 }))
+})
 async function ssisDescribe(id, { view, target }) {
   while (await controlled(join('hold', 'ssis.describe'))) {
     if (cancelled.delete(id)) {
@@ -2522,7 +2601,8 @@ async function ssisDescribe(id, { view, target }) {
   if (await controlled(join('ssis', 'fail'))) return respond(id, { elapsedMs: 1, error: { code: 'TIMEOUT', message: 'The SSIS Catalog did not answer in time.', retryable: true } })
   if (await controlled(join('ssis', 'missing'))) return respond(id, { elapsedMs: 1, error: { code: 'NOT_FOUND', message: `The ${view} ${target.name} no longer exists in the SSIS Catalog.`, retryable: false } })
   const model = ssisModels[view](target)
-  return respond(id, { model: view === 'project' && await controlled(join('ssis', 'many')) ? ssisMany(model) : model, revision: 'a'.repeat(64), elapsedMs: 1 })
+  const many = (view === 'project' || view === 'packages') && await controlled(join('ssis', 'many'))
+  return respond(id, { model: !many ? model : view === 'project' ? ssisMany(model) : ssisManyPackages(), ...view === 'packages' ? {} : { revision: 'a'.repeat(64) }, elapsedMs: 1 })
 }
 
 /** ssis.execution: one failed execution's run page (its overview, messages newest first filtered by the requested message types and
@@ -2548,7 +2628,7 @@ async function ssisExecution(id, { executionId, types, source }) {
   const keep = message => (!types || types.includes(message.type)) && (!source || message.source === source)
   const counts = [...new Set(ssisExecutionMessages.map(message => message.type))].sort((a, b) => a - b).map(type => ({ type, count: ssisExecutionMessages.filter(message => message.type === type).length }))
   const run = ssisPackageRuns.find(item => item.id === executionId)
-  const runs = [run ?? { id: executionId, status: 4, started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z' }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 16)
+  const runs = [run ?? { id: executionId, status: 4, started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z' }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 30)
   const newer = ssisPackageRuns.filter(item => item.id > executionId).at(-1)?.id
   return respond(id, {
     model: {
@@ -2768,6 +2848,11 @@ async function workbench(id, method, params, credit) {
       indexStoreSaved = new Set()
       reportIndexMemory(true)
       return respond(id, { files: before.files, bytes: before.bytes, kept: 0 })
+    }
+    case 'explorer.index.setMemoryLimit': {
+      indexLimitBytes = params.limitMiB * 1024 * 1024
+      reportIndexMemory(true)
+      return respond(id, { limitBytes: indexLimitBytes })
     }
     case 'results.setMemoryLimit': return respond(id, { applied: false, globalBytes: 256 * 1024 * 1024, queryBytes: 128 * 1024 * 1024 })
     case 'live.subscribe': return liveSubscribe(id, credit, params)
@@ -3017,6 +3102,8 @@ async function workbench(id, method, params, credit) {
         case 'agentAlert': return respond(id, agentAlertDocument(params))
         case 'agentOperator': return respond(id, agentOperatorDocument(params))
         case 'agentOperators': return respond(id, agentOperatorsGrid())
+        // Job categories with how many jobs each holds (Filter by category, Change category).
+        case 'agentJobCategories': return respond(id, { agentJobCategories: { categories: agentJobCategoryNames().map(name => ({ name, jobs: agentTreeJobs().filter(job => job.category === name).length })) }, elapsedMs: 1 })
         // The Schedules document and the job document's Schedules section (AG-6c).
         case 'agentSchedules': return respond(id, agentSchedulesDescribe(params))
         case 'agentProxy': return respond(id, agentProxyDocument(params))
@@ -3101,6 +3188,8 @@ GO
       return respond(id, { status: indexStatus(params.definitions !== false), elapsedMs: 2 })
     }
     case 'explorer.search': return respond(id, searchFixture(params))
+    case 'explorer.search.more': return respond(id, { hits: [], patches: [], totalAdded: 0, partial: false, done: true, elapsedMs: 0, unitsDone: 0, unitsTotal: 0 })
+    case 'explorer.search.close': return respond(id, { closed: false })
     case 'ssis.describe': return ssisDescribe(id, params)
     case 'ssis.execution': return ssisExecution(id, params)
     case 'ssis.packageRuns': return ssisPackageRunsOf(id, params)

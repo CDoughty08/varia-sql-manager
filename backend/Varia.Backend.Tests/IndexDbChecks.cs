@@ -26,6 +26,7 @@ internal static class IndexDbChecks
         await Readers(check);
         await Checkpoints(check);
         await Damage(check);
+        await Replacing(check);
         await Shutdown(check);
         await ServiceShutdown(check);
     }
@@ -178,8 +179,13 @@ internal static class IndexDbChecks
             var plans = new List<string>();
             foreach (var query in IndexDbSql.PartialIndexQueries)
                 plans.Add(await db.ReadAsync(IndexDbPool.Interactive, slice => Plan(slice.Command("EXPLAIN QUERY PLAN " + query))));
-            check(plans.Count > 0 && plans.All(plan => plan.Contains("USING COVERING INDEX units_scope", StringComparison.Ordinal)),
-                "each partial-index query's plan reads only the covering index units_scope: " + string.Join(" | ", plans));
+            // The size query reads the index alone; startup's batches search it in its own order and read each row for its header.
+            check(plans.Count == 3 && plans[0].Contains("USING COVERING INDEX units_scope", StringComparison.Ordinal)
+                && plans.Skip(1).All(plan => plan.StartsWith("SEARCH u USING INDEX units_scope (scope_hmac=? AND (names_bytes,generation)>(?,?))", StringComparison.Ordinal) && !plan.Contains("TEMP B-TREE", StringComparison.Ordinal)),
+                "each partial-index query's plan searches units_scope (the size query reads only it, the batches need no sort): " + string.Join(" | ", plans));
+            var scopeChildPlan = await db.ReadAsync(IndexDbPool.Interactive, slice => Plan(slice.Command("EXPLAIN QUERY PLAN " + IndexDbSql.SelectScopeChildNames)));
+            check(scopeChildPlan.Contains("USING INDEX unit_child_names_scope", StringComparison.Ordinal) && !scopeChildPlan.Contains("TEMP B-TREE", StringComparison.Ordinal),
+                "SelectScopeChildNames walks unit_child_names_scope in index order without a temp B-tree: " + scopeChildPlan);
             // The check would catch a query that passes the condition as a parameter: SQLite then can't use the partial index.
             var parameterized = await db.ReadAsync(IndexDbPool.Interactive, slice =>
             {
@@ -193,9 +199,74 @@ internal static class IndexDbChecks
                 using var command = slice.Command(IndexDbSql.ScopeNamesBytes);
                 command.Parameters.AddWithValue("@scope", Scope);
                 command.Parameters.AddWithValue("@bound", 1_000L);
+                command.Parameters.AddWithValue("@integer", IndexDbSql.IntegerType);
                 return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
             });
             check(sum == 1_300, "startup's size counts rows with a generation, each clamped to the bound (300 + min(5,000, 1,000)), never a hint row: " + sum);
+
+            // EXPLAIN QUERY PLAN on the T-1c sweep queries joining temp.sweep_held and unit_use (PK lookups, never full scans of unit_use or temp.sweep_held).
+            var sweepPlans = await db.WriteAsync(IndexDbWork.Sweep, writer =>
+            {
+                using (var create = writer.Command(IndexDbSql.CreateHeldTemp)) create.ExecuteNonQuery();
+                var list = new List<string>();
+                foreach (var q in new[] { IndexDbSql.SweepExpired, IndexDbSql.SweepUnheld, IndexDbSql.SweepHeld })
+                {
+                    var cmd = writer.Command("EXPLAIN QUERY PLAN " + q);
+                    cmd.Parameters.AddWithValue("@cutoff", 0L);
+                    cmd.Parameters.AddWithValue("@integer", IndexDbSql.IntegerType);
+                    cmd.Parameters.AddWithValue("@mostId", 32L);
+                    list.Add(Plan(cmd));
+                }
+                return list;
+            });
+            check(sweepPlans.Count == 3
+                && sweepPlans.All(p => p.Contains("SEARCH s USING PRIMARY KEY", StringComparison.Ordinal))
+                && sweepPlans[0].Contains("SEARCH h USING PRIMARY KEY", StringComparison.Ordinal)
+                && sweepPlans[1].Contains("SEARCH h USING PRIMARY KEY", StringComparison.Ordinal)
+                && (sweepPlans[2].Contains("SEARCH u USING PRIMARY KEY", StringComparison.Ordinal) || sweepPlans[2].Contains("SEARCH h USING PRIMARY KEY", StringComparison.Ordinal)),
+                "every sweep query joins unit_use and temp.sweep_held by primary key: " + string.Join(" | ", sweepPlans));
+
+            // PageStats, IncrementalVacuumStep, and RequestTruncate / Truncated callback.
+            var truncated = 0;
+            db.Truncated = () => Interlocked.Increment(ref truncated);
+            var (pagesBefore, freeBefore) = await db.ReadAsync(IndexDbPool.Background, slice => slice.PageStats());
+            check(pagesBefore > 0 && freeBefore >= 0, $"PageStats reads page_count ({pagesBefore}) and freelist_count ({freeBefore})");
+            var payload = new byte[128 * 1024];
+            Array.Fill(payload, (byte)0x5a);
+            await db.WriteAsync(IndexDbWork.Blocks, writer => writer.Transaction(() =>
+            {
+                for (var i = 0; i < 8; i++)
+                {
+                    using var insert = writer.Command(IndexDbSql.InsertPart);
+                    insert.Parameters.AddWithValue("@unit", Enumerable.Repeat((byte)9, 32).ToArray());
+                    insert.Parameters.AddWithValue("@generation", 10L);
+                    insert.Parameters.AddWithValue("@section", 4L);
+                    insert.Parameters.AddWithValue("@number", (long)i);
+                    insert.Parameters.AddWithValue("@block", payload);
+                    insert.ExecuteNonQuery();
+                }
+                return true;
+            }));
+            await db.WriteAsync(IndexDbWork.Delete, writer => writer.Transaction(() =>
+            {
+                using var del = writer.Command(IndexDbSql.DeleteParts);
+                del.Parameters.AddWithValue("@unit", Enumerable.Repeat((byte)9, 32).ToArray());
+                del.Parameters.AddWithValue("@generation", 10L);
+                del.Parameters.AddWithValue("@count", 256L);
+                del.ExecuteNonQuery();
+                return true;
+            }));
+            var (pagesAfterDel, freeAfterDel) = await db.ReadAsync(IndexDbPool.Background, slice => slice.PageStats());
+            await db.WriteAsync(IndexDbWork.Vacuum, writer =>
+            {
+                using var vac = writer.Command(IndexDbSql.IncrementalVacuumStep);
+                vac.ExecuteNonQuery();
+                return true;
+            });
+            var (pagesAfterVac, freeAfterVac) = await db.ReadAsync(IndexDbPool.Background, slice => slice.PageStats());
+            db.RequestTruncate();
+            check(freeAfterDel > 0 && freeAfterVac < freeAfterDel && pagesAfterVac < pagesAfterDel && Until(() => Volatile.Read(ref truncated) > 0),
+                $"incremental_vacuum returns freed pages ({freeAfterDel} -> {freeAfterVac}, pages {pagesAfterDel} -> {pagesAfterVac}) and RequestTruncate fires Truncated ({truncated})");
         }
         finally { db.Shutdown(Settle); }
 
@@ -869,6 +940,228 @@ internal static class IndexDbChecks
 
     // ---- Shutdown ----
 
+    // ---- The host's replacements (T-1b: Clear, a key reset, a mode change, a damaged file) ----
+
+    private static long Units(IndexDb db) => db.Read(IndexDbPool.Interactive, slice =>
+    {
+        using var command = slice.Command("SELECT COUNT(*) FROM units");
+        return (long)command.ExecuteScalar()!;
+    });
+
+    private static async Task<IndexDbHost> Hosted(Folder folder, IndexDbOptions? options = null)
+    {
+        var host = new IndexDbHost(new IndexCounter());
+        host.Configure(folder.Path, options ?? new IndexDbOptions());
+        if (await host.WaitAsync().WaitAsync(TimeSpan.FromSeconds(20)) is null) throw new InvalidOperationException("open: " + host.State);
+        return host;
+    }
+
+    private static async Task Replacing(Action<bool, string> check)
+    {
+        // Delete: the old file goes with its sidecars, and the next number opens empty.
+        using (var folder = new Folder())
+        {
+            using var host = await Hosted(folder);
+            await InsertUnitAsync(host.Db!, 1, 1, 10);
+            var state = host.Replace(new IndexDbOptions(), IndexDbClose.Delete);
+            check(state == IndexDbHostState.Open && host.Db is { Number: 1 } db && Units(db) == 0 && !folder.Files.Any(name => name.StartsWith("index-0.db", StringComparison.Ordinal))
+                && host.Lock?.Held == true && !host.ReplacedDamaged,
+                "a replace that deletes closes the store under the lock it keeps, deletes its file and sidecars, and opens the next number empty");
+        }
+        // Keep: the same file opens again, as it was.
+        using (var folder = new Folder())
+        {
+            using var host = await Hosted(folder);
+            await InsertUnitAsync(host.Db!, 1, 1, 10);
+            var state = host.Replace(new IndexDbOptions(), IndexDbClose.Keep);
+            check(state == IndexDbHostState.Open && host.Db is { Number: 0 } db && Units(db) == 1, "a replace that keeps the file opens the same file again with what it held");
+        }
+        // Move aside: the file becomes the damaged copy and the next number opens; a second damaged file gives the store up.
+        using (var folder = new Folder())
+        {
+            using var host = await Hosted(folder);
+            await InsertUnitAsync(host.Db!, 1, 1, 10);
+            var state = host.Replace(new IndexDbOptions(), IndexDbClose.MoveAside);
+            check(state == IndexDbHostState.Open && host.Db is { Number: 1 } db && Units(db) == 0 && File.Exists(folder.File(IndexDbFiles.Damaged)) && host.ReplacedDamaged
+                && !File.Exists(folder.File("index-0.db")),
+                "a damaged file is moved aside as the damaged copy and the next number opens");
+            // A Clear, a key reset or a mode change deletes the damaged copy with the file: no old text outlives them.
+            File.WriteAllBytes(folder.File(IndexDbFiles.Damaged + "-wal"), [1, 2, 3]);
+            var cleared = host.Replace(new IndexDbOptions(), IndexDbClose.Delete);
+            check(cleared == IndexDbHostState.Open && host.Db is { Number: 2 } && !folder.Files.Any(name => name.StartsWith(IndexDbFiles.Damaged, StringComparison.Ordinal)),
+                "a replace that deletes the file deletes the damaged copy and its sidecars too");
+            var second = host.Replace(new IndexDbOptions(), IndexDbClose.MoveAside);
+            using var other = new IndexDbLock(folder.Path);
+            check(second == IndexDbHostState.Damaged && host.Db is null && host.Terminal && File.Exists(folder.File(IndexDbFiles.Damaged)) && !other.TryAcquire(),
+                "a second damaged file in a session gives the store up, store-less, and the backend keeps the lock");
+            var reconfigured = host.Configure(folder.Path, new IndexDbOptions { Mode = IndexDb.ClearTextMode });
+            var retried = await host.WaitAsync();
+            check(reconfigured == IndexDbHostState.Damaged && retried is null && host.Db is null && !folder.Files.Any(name => name.StartsWith("index-", StringComparison.Ordinal))
+                && File.Exists(folder.File(IndexDbFiles.Damaged)) && !other.TryAcquire(),
+                "a configure after that opens no file, and the lock stays held");
+            check(host.Replace(new IndexDbOptions(), IndexDbClose.Delete) == IndexDbHostState.Damaged && host.Db is null && !File.Exists(folder.File(IndexDbFiles.Damaged))
+                && !folder.Files.Any(name => name.StartsWith("index-", StringComparison.Ordinal)) && !other.TryAcquire(),
+                "a Clear after that deletes the damaged copy, makes no new file and keeps the lock");
+            check(host.BeginShutdown() && other.TryAcquire(), "the lock goes only at shutdown");
+        }
+        // A damaged file met at open is moved aside once; the next number opens.
+        using (var folder = new Folder())
+        {
+            File.WriteAllBytes(folder.File("index-0.db"), [.. Enumerable.Range(0, 8192).Select(at => (byte)(at * 7))]);
+            using var host = await Hosted(folder);
+            check(host.State == IndexDbHostState.Open && host.Db is { Number: 1 } && File.Exists(folder.File(IndexDbFiles.Damaged)) && host.ReplacedDamaged,
+                "a damaged file met at open is moved aside and the store starts over at the next number");
+            var again = host.Replace(new IndexDbOptions(), IndexDbClose.MoveAside);
+            check(again == IndexDbHostState.Damaged && host.Db is null && host.Lock?.Held == true, "and the session's second damaged file gives the store up, keeping the lock");
+        }
+        // A store id or key check that is not a blob of its size (a flipped serial type, a crafted file) is damage, replaced once,
+        // rather than an open that fails the same way at every configure. One longer than it can be is never loaded (its bytes are
+        // read first, so a text value that starts with a NUL, which length() counts as empty, is no way past).
+        foreach (var (what, change) in new[]
+        {
+            ("a key check stored as text", "UPDATE meta SET key_check = 'not a blob'"), ("a short store id", "UPDATE meta SET store_id = x'0102'"),
+            ("a 64 MiB key check", "UPDATE meta SET key_check = zeroblob(67108864)"), ("a 64 MiB store id stored as text from a NUL", "UPDATE meta SET store_id = CAST(zeroblob(67108864) AS TEXT)"),
+            // The counter floor's numbers: SQLite sorts text and blobs above every integer, so a mistyped one would win the MAX.
+            ("a counter stored as text", "UPDATE meta SET counter = 'x'"), ("a counter stored as a blob", "UPDATE meta SET counter = x'01'"),
+            ("a counter stored as a fraction", "UPDATE meta SET counter = 1.5"), ("a counter near the top of its range", "UPDATE meta SET counter = 9223372036854775000"),
+            ("a listing number stored as text", "UPDATE units SET listing_seq = 'x' || listing_seq"), ("a generation stored as a blob", "UPDATE units SET generation = x'01'"),
+            ("a mark's number stored as a fraction", "UPDATE units SET last_mark = 0.5"), ("a dropped number near the top of its range", "UPDATE units SET dropped_at = 9223372036854775000")
+        })
+            using (var folder = new Folder())
+            {
+                var keyed = new IndexDbOptions { Mode = IndexDb.EncryptedMode, KeyCheckFor = id => [.. id] };
+                using (var host = await Hosted(folder, keyed)) await InsertUnitAsync(host.Db!, 1, 1, 10);
+                using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = folder.File("index-0.db"), Pooling = false }.ToString()))
+                {
+                    connection.Open();
+                    using var command = connection.CreateCommand();
+                    command.CommandText = change;
+                    command.ExecuteNonQuery();
+                }
+                using var lockForOpen = new IndexDbLock(folder.Path);
+                lockForOpen.TryAcquire();
+                // The open runs on this thread: its managed allocations and SQLite's peak are measured, and reading the 64 MiB value
+                // in either takes 64 MiB, so a bound of half that sits far from both it and the open's own few hundred KiB.
+                IndexDbOpenResult direct = null!;
+                var allocated = IndexStoreChecks.Allocated(() => direct = IndexDb.Open(folder.Path, lockForOpen, new IndexCounter(), keyed));
+                direct.Db?.Shutdown();
+                lockForOpen.Release();
+                using var reopened = await Hosted(folder, keyed);
+                check(direct.Problem == IndexDbOpenProblem.Damaged && allocated.Managed < 32L * 1024 * 1024 && allocated.Native < 32L * 1024 * 1024 && reopened.Db is { Number: 1 } db && Units(db) == 0 && File.Exists(folder.File(IndexDbFiles.Damaged)),
+                    "a meta row with " + what + " is damage, never loaded or read by SQLite: the file is moved aside and the next number opens (" + direct.Problem + ", " + allocated.Managed / 1024 + " KiB managed, " + allocated.Native / 1024 + " KiB in SQLite)");
+            }
+        // Under no key store, a native library that did not load can't read the file's mode: the file is kept, encrypted or not.
+        foreach (var mode in new[] { IndexDb.EncryptedMode, IndexDb.ClearTextMode })
+            using (var folder = new Folder())
+            {
+                using (var host = await Hosted(folder, new IndexDbOptions { Mode = mode, KeyCheckFor = id => [.. id] })) await InsertUnitAsync(host.Db!, 1, 1, 10);
+                using var heldLock = new IndexDbLock(folder.Path);
+                heldLock.TryAcquire();
+                var noNative = IndexDb.Cleanup(folder.Path, heldLock, IndexDbPurpose.DeleteClearText, nativeReady: false);
+                var keptWithout = File.Exists(folder.File("index-0.db"));
+                var withNative = IndexDb.Cleanup(folder.Path, heldLock, IndexDbPurpose.DeleteClearText, nativeReady: true);
+                check(noNative.Problem == IndexDbOpenProblem.None && keptWithout && withNative.Problem == IndexDbOpenProblem.None
+                    && File.Exists(folder.File("index-0.db")) == (mode == IndexDb.EncryptedMode),
+                    "under no key store with no native library the " + (mode == IndexDb.EncryptedMode ? "encrypted" : "clear-text") + " file is kept; with one, only a clear-text file goes");
+            }
+        // A configure that came in while a replacement was reopening is applied once that open settles: the file opened under
+        // the old options is replaced under the new ones (a new key or mode), never kept under stale options.
+        foreach (var savingOff in new[] { false, true })
+            using (var folder = new Folder())
+            {
+                var encrypted = new IndexDbOptions { Mode = IndexDb.EncryptedMode, KeyCheckFor = id => [.. id] };
+                using var host = await Hosted(folder, encrypted);
+                var inOpen = new ManualResetEventSlim();
+                var proceed = new ManualResetEventSlim();
+                var opens = 0;
+                host.WalAnswer = journal =>
+                {
+                    if (Interlocked.Increment(ref opens) == 1)
+                    {
+                        inOpen.Set();
+                        proceed.Wait(TimeSpan.FromSeconds(30));
+                    }
+                    return journal;
+                };
+                var replacing = Task.Run(() => host.Replace(encrypted, IndexDbClose.MoveAside));
+                var reached = inOpen.Wait(TimeSpan.FromSeconds(20));
+                var wanted = savingOff ? new IndexDbOptions { Purpose = IndexDbPurpose.DeleteAll } : new IndexDbOptions { Mode = IndexDb.ClearTextMode, KeyCheckFor = id => [.. id, 1] };
+                var during = host.Configure(folder.Path, wanted);
+                proceed.Set();
+                var after = await replacing.WaitAsync(TimeSpan.FromSeconds(20));
+                if (savingOff)
+                {
+                    using var other = new IndexDbLock(folder.Path);
+                    check(reached && during == IndexDbHostState.Replacing && after == IndexDbHostState.Off && host.Db is null
+                        && !folder.Files.Any(name => name.StartsWith("index-", StringComparison.Ordinal) || name.StartsWith(IndexDbFiles.Damaged, StringComparison.Ordinal)) && other.TryAcquire(),
+                        "saving turned off while a replacement reopens deletes the file it opened and the damaged copy, and lets go of the lock");
+                }
+                else
+                {
+                    var mode = host.Db is { } db ? db.Read(IndexDbPool.Interactive, slice =>
+                    {
+                        using var command = slice.Command("SELECT mode FROM meta");
+                        return (long)command.ExecuteScalar()!;
+                    }) : -1;
+                    check(reached && during == IndexDbHostState.Replacing && after == IndexDbHostState.Open && mode == IndexDb.ClearTextMode,
+                        "a mode or key change while a replacement reopens is applied to the file that opens: " + mode);
+                }
+            }
+        // A file of another mode (or key) starts over at the next number, whose open deletes it.
+        using (var folder = new Folder())
+        {
+            using (var host = await Hosted(folder, new IndexDbOptions { Mode = IndexDb.ClearTextMode, KeyCheckFor = id => [.. id] }))
+                await InsertUnitAsync(host.Db!, 1, 1, 10);
+            using var other = await Hosted(folder, new IndexDbOptions { Mode = IndexDb.EncryptedMode, KeyCheckFor = id => [.. id] });
+            check(other.Db is { Number: 1 } db && Units(db) == 0 && !File.Exists(folder.File("index-0.db")) && !other.ReplacedDamaged,
+                "a file of another mode is not opened: the store starts over at the next number, and the old file goes");
+        }
+        // A file of another schema version starts over too.
+        using (var folder = new Folder())
+        {
+            using (var host = await Hosted(folder)) { }
+            using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = folder.File("index-0.db"), Pooling = false }.ToString()))
+            {
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = "UPDATE meta SET schema_version = schema_version + 50";
+                command.ExecuteNonQuery();
+            }
+            using var other = await Hosted(folder);
+            check(other.Db is { Number: 1 } && !File.Exists(folder.File("index-0.db")), "a file of another schema version starts over at the next number");
+        }
+        // A replace whose close passes its limit (a writer item still running): the store is given up for the session, a later
+        // configure opens nothing, and the stuck file keeps the lock (its writer may still run).
+        using (var folder = new Folder())
+        {
+            using var host = await Hosted(folder);
+            var heldLock = host.Lock;
+            using var hold = new ManualResetEventSlim();
+            using var running = new ManualResetEventSlim();
+            var stuck = host.Db!.WriteAsync(IndexDbWork.Swap, _ => { running.Set(); hold.Wait(TimeSpan.FromSeconds(30)); return true; });
+            running.Wait(TimeSpan.FromSeconds(10));
+            var state = host.Replace(new IndexDbOptions(), IndexDbClose.Delete);
+            var reconfigured = host.Configure(folder.Path, new IndexDbOptions());
+            var waited = await host.WaitAsync();
+            using var other = new IndexDbLock(folder.Path);
+            check(state == IndexDbHostState.GivenUp && host.Terminal && reconfigured == IndexDbHostState.GivenUp && waited is null && host.Db is null && !other.TryAcquire()
+                && !folder.Files.Any(name => name == "index-1.db"),
+                "a replace whose close passes its limit gives the store up: nothing opens, a later configure opens nothing, and the stuck file keeps the lock");
+            hold.Set();
+            await stuck;
+            heldLock?.Release();
+        }
+        // A cleanup purpose closes the store and lets go: the host is off, with no store file left.
+        using (var folder = new Folder())
+        {
+            using var host = await Hosted(folder);
+            await InsertUnitAsync(host.Db!, 1, 1, 10);
+            var state = host.Replace(new IndexDbOptions { Purpose = IndexDbPurpose.DeleteAll }, IndexDbClose.Delete);
+            check(state == IndexDbHostState.Off && host.Db is null && !folder.Files.Any(name => name.StartsWith("index-", StringComparison.Ordinal)) && host.Lock?.Held != true,
+                "a replace into a store-less mode deletes the file, lets go of the lock and leaves the host off");
+        }
+    }
+
     private static async Task Shutdown(Action<bool, string> check)
     {
         // Reader statements in flight are interrupted under their handle guards; queued marks commit; blocks queued after the
@@ -1007,6 +1300,62 @@ internal static class IndexDbChecks
             check(released && left.Contains(name) && left.Contains(name + "-wal") && left.Contains(IndexDbFiles.Database(db.Number + 1) + "-journal")
                 && reopened.Created && reopened.Number > db.Number + 1 && !File.Exists(folder.File(name)),
                 "a Clear that can't delete its database keeps its -wal, and the next open makes a new file above it and removes it: " + string.Join(",", left) + " -> " + reopened.Number);
+        }
+
+        // Saving turned off while that file is still held: the store-less cleanup can't delete it either, and must leave a marker
+        // above it, so turning saving back on starts a new file rather than adopting the one saving off was to delete.
+        if (OperatingSystem.IsWindows())
+        {
+            using var folder = new Folder();
+            var (_, result) = OpenIn(folder);
+            var db = Must(result);
+            await InsertUnitAsync(db, 5, generation: 1, namesBytes: 1);
+            var name = IndexDbFiles.Database(db.Number);
+            IndexDbOpenResult cleaned;
+            using var next = new IndexDbLock(folder.Path);
+            using (new FileStream(folder.File(name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                db.DeleteOnClose = true;
+                db.Shutdown();
+                next.TryAcquire();
+                cleaned = IndexDb.Cleanup(folder.Path, next, IndexDbPurpose.DeleteAll, nativeReady: true);
+            }
+            var left = folder.Files.ToList();
+            var reopened = IndexDb.Open(folder.Path, next, new IndexCounter(), new IndexDbOptions());
+            reopened.Db?.Shutdown();
+            check(cleaned.Problem == IndexDbOpenProblem.None && left.Contains(name) && reopened.Created && reopened.Number > db.Number,
+                "a saving-off cleanup that can't delete the store file leaves a marker above it, so the next open makes a new file: " + string.Join(",", left) + " -> " + reopened.Number);
+        }
+
+        // A lower file that can't be deleted at open is tried again while the store is open, not only at the next open.
+        if (OperatingSystem.IsWindows())
+        {
+            var every = IndexDb.LeftoversEvery;
+            IndexDb.LeftoversEvery = TimeSpan.FromMilliseconds(20);
+            try
+            {
+                using var folder = new Folder();
+                var (_, result) = OpenIn(folder);
+                var db = Must(result);
+                await InsertUnitAsync(db, 5, generation: 1, namesBytes: 1);
+                var name = IndexDbFiles.Database(db.Number);
+                using var next = new IndexDbLock(folder.Path);
+                IndexDbOpenResult reopened;
+                var stream = new FileStream(folder.File(name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                try
+                {
+                    db.DeleteOnClose = true;
+                    db.Shutdown();
+                    next.TryAcquire();
+                    reopened = IndexDb.Open(folder.Path, next, new IndexCounter(), new IndexDbOptions());
+                }
+                finally { stream.Dispose(); }
+                var gone = Until(() => !File.Exists(folder.File(name)));
+                reopened.Db?.Shutdown();
+                check(reopened.Db is not null && reopened.Number > db.Number && gone,
+                    "a lower file another program held at open is deleted by the open store's retry once it is let go");
+            }
+            finally { IndexDb.LeftoversEvery = every; }
         }
     }
 

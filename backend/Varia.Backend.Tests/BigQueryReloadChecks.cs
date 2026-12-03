@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Google.Apis.Bigquery.v2.Data;
+using Microsoft.Data.Sqlite;
 using Varia.Backend.Protocol;
 using Varia.Backend.Search;
 
@@ -10,7 +11,7 @@ namespace Varia.Backend.Tests;
 /// folder: each "start" is a new service on the same folder and key, as a new session is. A second start of an unchanged
 /// project makes no tables.get or routines.get call and saves nothing, and its search answers before any listing; a table
 /// created again, a routine changed, a dataset dropped and one added cost only their own calls; a file whose details were
-/// pending resumes them; a dataset DDL marked stale is never loaded; a corrupt file, a file under another key and a file that
+/// pending resumes them; a dataset DDL marked stale is never loaded; a corrupt unit, a unit under another key and a unit that
 /// does not fit fall back to the usual read. No check sleeps: each waits on the fake's own signals or the store's idle one.
 /// </summary>
 internal static class BigQueryReloadChecks
@@ -23,8 +24,10 @@ internal static class BigQueryReloadChecks
     public static async Task RunAsync(Action<bool, string> check)
     {
         await Sessions(check);
+        await Restarted(check);
         await StaleMarked(check);
         await MarkedElsewhere(check);
+        await MarkedElsewhereNoticeMidBuild(check);
         await StoppedWhileLoading(check);
         await Superseded(check);
         await Unchecked(check);
@@ -52,6 +55,7 @@ internal static class BigQueryReloadChecks
         public int RoutineCalls => Volatile.Read(ref routines);
         public readonly ConcurrentDictionary<string, int> TablesOf = new(StringComparer.Ordinal);
         public Func<string, CancellationToken, Task>? OnDatasets { get; set; }
+        public Func<string, string, CancellationToken, Task>? OnObjects { get; set; }
         public Func<string, string, string, CancellationToken, Task>? OnTable { get; set; }
         /// <summary>The error a dataset's listing throws, or null to list it (the checks fail a read whole with it).</summary>
         public Func<string, string, Exception?>? FailObjects { get; set; }
@@ -73,9 +77,10 @@ internal static class BigQueryReloadChecks
             if (OnDatasets is not null) await OnDatasets(project, token);
             return new([.. (Projects.TryGetValue(project, out var sets) ? sets.Keys : []).Order(StringComparer.Ordinal)], false);
         }
-        public Task<BigQueryListing> ObjectsAsync(string connectionId, string project, string dataset, CancellationToken token)
+        public async Task<BigQueryListing> ObjectsAsync(string connectionId, string project, string dataset, CancellationToken token)
         {
             Interlocked.Increment(ref objects);
+            if (OnObjects is not null) await OnObjects(project, dataset, token);
             if (FailObjects?.Invoke(project, dataset) is { } failure) throw failure;
             if (!Projects.TryGetValue(project, out var sets) || !sets.TryGetValue(dataset, out var items)) throw new RequestException("NOT_FOUND", "Not found.");
             var listed = items.Where(item => item.Kind is "TABLE" or "VIEW").Select(item => new TableList.TablesData
@@ -90,7 +95,7 @@ internal static class BigQueryReloadChecks
             {
                 ModelReference = new() { ProjectId = project, DatasetId = dataset, ModelId = item.Name }, CreationTime = item.Created, LastModifiedTime = item.Modified
             }).ToList();
-            return Task.FromResult(new BigQueryListing(listed, routinesListed, models, false));
+            return new BigQueryListing(listed, routinesListed, models, false);
         }
         public async Task<Table> TableAsync(string connectionId, string project, string dataset, string table, CancellationToken token)
         {
@@ -124,10 +129,44 @@ internal static class BigQueryReloadChecks
 
         public string Root { get; }
         public string Path { get; }
-        public string[] Units => Directory.Exists(Path) ? [.. Directory.GetFiles(Path).Select(System.IO.Path.GetFileName).OfType<string>().Where(name => IndexStoreNames.IsUnit(name))] : [];
+        /// <summary>The names of the units with a saved generation in the store's current file (hint rows are not units).</summary>
+        public string[] Units => Query(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT id FROM units WHERE generation IS NOT NULL ORDER BY id";
+            using var reader = command.ExecuteReader();
+            var names = new List<string>();
+            while (reader.Read()) names.Add(Convert.ToHexStringLower((byte[])reader.GetValue(0)));
+            return names.ToArray();
+        }) ?? [];
+
+        /// <summary>Runs <paramref name="act"/> on a connection of the check's own to the store's highest file (none: null).</summary>
+        public T? Query<T>(Func<SqliteConnection, T> act, bool write = false)
+        {
+            if (!Directory.Exists(Path)) return default;
+            var highest = Directory.GetFiles(Path, "index-*.db").Select(System.IO.Path.GetFileName).OfType<string>()
+                .Select(name => (Name: name, Number: int.TryParse(name[6..^3], System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : -1))
+                .Where(file => file.Number >= 0).OrderBy(file => file.Number).LastOrDefault().Name;
+            if (highest is null) return default;
+            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = System.IO.Path.Combine(Path, highest), Mode = write ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 30
+            }.ToString());
+            connection.Open();
+            return act(connection);
+        }
+
+        public int Execute(string sql, params (string Name, object Value)[] values) => Query(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            foreach (var (name, value) in values) command.Parameters.AddWithValue(name, value);
+            return command.ExecuteNonQuery();
+        }, write: true);
 
         public void Dispose()
         {
+            SqliteConnection.ClearAllPools();
             try { Directory.Delete(Root, recursive: true); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
@@ -171,6 +210,33 @@ internal static class BigQueryReloadChecks
         source.Add("proj-b", "ds1", new Item("TABLE", "t1", 1_700_000_000_000), new Item("TABLE", "t2", 1_700_000_000_000));
         source.Add("proj-b", "ds2", new Item("TABLE", "t3", 1_700_000_000_000));
         return source;
+    }
+
+    // ---- A restarted backend whose predecessor still holds the store ----
+
+    private static async Task Restarted(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var source = World();
+        using (var first = Session(folder))
+        {
+            await Build(first, source, Guid.NewGuid().ToString());
+            await first.Store.Idle();
+        }
+        source.Reset();
+        // The predecessor lets go only once the build waits for it: a build that did not wait would read every dataset again.
+        var holder = new IndexDbLock(folder.Path);
+        holder.TryAcquire();
+        using var search = new ObjectSearchService(new BigQueryIndexChecks.UnusedHost(), null);
+        search.Store.Db.Tune = storeLock => (storeLock.FirstBackoff, storeLock.MostBackoff) = (TimeSpan.FromMilliseconds(5), TimeSpan.FromMilliseconds(10));
+        search.Store.WaitingForStore = holder.Dispose;
+        search.Store.Configure(new("encrypted", folder.Path, IndexStoreLimits.DefaultDiskMiB, Convert.ToBase64String(Key)));
+        await Build(search, source, Guid.NewGuid().ToString());
+        await search.Store.Idle();
+        search.Store.WaitingForStore = null;
+        holder.Dispose();
+        check(search.SavedLoads.Loaded == 4 && source.TableCalls == 0 && source.RoutineCalls == 0,
+            $"a build while the predecessor still holds the store waits for it and loads what was saved, not reading the datasets again ({search.SavedLoads.Loaded}, {source.TableCalls})");
     }
 
     // ---- Sessions: unchanged, changed, pending details ----
@@ -286,22 +352,22 @@ internal static class BigQueryReloadChecks
         }
         using var search = Session(folder);
         await search.Store.Idle();
-        // DDL marks sales stale; its file's deletion is held on the writer, so the file is still there when the next build lists.
+        // DDL marks sales stale; its mark is held on the writer, so the unit is still saved when the next build lists.
         var deleting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var deleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        search.Store.DeleteFile = path =>
+        search.Store.Marking = _ =>
         {
             deleting.TrySetResult();
             deleted.Task.Wait();
-            File.Delete(path);
         };
         search.MarkSavedStale(Principal, Billing, "sales");
         await deleting.Task;
-        check(folder.Units.Length == 4, "the stale dataset's file is still on disk while its deletion runs");
+        check(folder.Units.Length == 4, "the stale dataset's unit is still saved while its mark is being written");
         source.Reset();
         var id = Guid.NewGuid().ToString();
         await Build(search, source, id);
         deleted.SetResult();
+        search.Store.Marking = null;
         await search.Store.Idle();
         check(search.SavedLoads is { Stale: 1, Loaded: 3 } && source.TablesOf.GetValueOrDefault(Billing + ".sales") == 3 && source.RoutineCalls == 1 && source.TableCalls == 3,
             "a dataset DDL marked stale is not loaded from its file: it is read again whole, and only it");
@@ -336,6 +402,103 @@ internal static class BigQueryReloadChecks
         check(search.SavedLoads is { Loaded: 4, Unchanged: 3 } && source.TablesOf.GetValueOrDefault(Billing + ".ops") == 2 && source.TableCalls == 2,
             "a loaded dataset that another connection's DDL marks stale is read whole by its listing, and only it");
         check(Unit(search, Billing, "ops") is { } saved && BigQuerySync.From(saved.Sync) is { Whole: true }, "and the read after the mark is saved");
+    }
+
+    private static async Task MarkedElsewhereNoticeMidBuild(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var source = World();
+        using (var first = Session(folder))
+        {
+            await Build(first, source, Guid.NewGuid().ToString());
+            await first.Store.Idle();
+        }
+        // Case A: remote store mark happens BEFORE Pass 1 begins, but OnUnitMarked runs asynchronously mid-build (after Seen, before Hold).
+        // Because storeSeen > notice.Mark, Hold must still save the post-mark read and Clear must clear the already-covered stale mark.
+        source.Reset();
+        using (var search = Session(folder))
+        {
+            var id = Guid.NewGuid().ToString();
+            var origUnitMarked = search.Store.UnitMarked!;
+            var noticeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowNotice = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var noticeDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            search.Store.UnitMarked = notice =>
+            {
+                if (notice.Project == Billing && notice.Dataset == "ops")
+                {
+                    noticeEntered.TrySetResult();
+                    allowNotice.Task.GetAwaiter().GetResult();
+                    origUnitMarked(notice);
+                    noticeDone.TrySetResult();
+                }
+                else origUnitMarked(notice);
+            };
+            var listing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            source.OnDatasets = async (project, token) =>
+            {
+                if (project != Billing) return;
+                listing.TrySetResult();
+                await release.Task.WaitAsync(token);
+            };
+            source.OnObjects = async (project, dataset, token) =>
+            {
+                if (project != Billing || dataset != "ops") return;
+                allowNotice.TrySetResult();
+                await noticeDone.Task.WaitAsync(token);
+            };
+            try
+            {
+                var build = Build(search, source, id);
+                await listing.Task;
+                search.MarkSavedStale(Principal, Billing, "ops");
+                await noticeEntered.Task;
+                release.SetResult();
+                await build;
+            }
+            finally
+            {
+                allowNotice.TrySetResult();
+                source.OnDatasets = null;
+                source.OnObjects = null;
+            }
+            await search.Store.Idle();
+            check(Unit(search, Billing, "ops") is { } savedA && BigQuerySync.From(savedA.Sync) is { Whole: true }
+                && !search.StaleOf(id).Contains((Billing, "ops")),
+                "a delayed OnUnitMarked notice from a remote mark older than storeSeen never suppresses SaveWhenHeld or leaves a stale mark behind");
+        }
+        // Case B: remote store mark happens AFTER Pass 1 begins (notice.Mark > storeSeen) and OnUnitMarked runs mid-build.
+        // Hold must still suppress SaveWhenHeld and keep the stale mark pending.
+        source.Reset();
+        using (var search = Session(folder))
+        {
+            var id = Guid.NewGuid().ToString();
+            var origUnitMarked = search.Store.UnitMarked!;
+            var noticeDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            search.Store.UnitMarked = notice =>
+            {
+                origUnitMarked(notice);
+                if (notice.Project == Billing && notice.Dataset == "ops") noticeDone.TrySetResult();
+            };
+            source.OnObjects = async (project, dataset, token) =>
+            {
+                if (project != Billing || dataset != "ops") return;
+                search.MarkSavedStale(Principal, Billing, "ops");
+                await noticeDone.Task.WaitAsync(token);
+            };
+            try
+            {
+                await Build(search, source, id);
+            }
+            finally
+            {
+                source.OnObjects = null;
+            }
+            await search.Store.Idle();
+            check(Unit(search, Billing, "ops") is null && search.StaleOf(id).Contains((Billing, "ops")),
+                "a remote mark landing after Pass 1 begins still suppresses SaveWhenHeld and keeps the dataset marked stale");
+        }
     }
 
     // ---- A build stopped while it loads leaves the rest to the next ----
@@ -435,7 +598,6 @@ internal static class BigQueryReloadChecks
             await Build(first, source, Guid.NewGuid().ToString());
             await first.Store.Idle();
         }
-        var before = folder.Units.ToDictionary(name => name, name => File.ReadAllBytes(Path.Combine(folder.Path, name)), StringComparer.Ordinal);
         var sales = source.Projects[Billing]["sales"];
         source.Projects[Billing]["sales"] = [.. sales.Select(item => item.Name == "orders" ? item with { Created = item.Created + 1 } : item)];
         using (var second = Session(folder))
@@ -443,18 +605,20 @@ internal static class BigQueryReloadChecks
             await Build(second, source, Guid.NewGuid().ToString());
             await second.Store.Idle();
         }
-        var salesFile = folder.Units.Single(name => !before[name].AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(folder.Path, name))));
         source.Reset();
         using var search = Session(folder);
         var id = Guid.NewGuid().ToString();
-        // Between the listing (which read the newer header) and the load, the file holds another read of the dataset (as another
-        // connection's save would leave it): the older read stands here for any other.
-        search.SavedLoading = (_, dataset) => { if (dataset == "sales") File.WriteAllBytes(Path.Combine(folder.Path, salesFile), before[salesFile]); };
+        // Between the listing and the load, the row holds another generation of the dataset (as a newer save would leave it).
+        search.SavedLoading = (_, dataset) =>
+        {
+            if (dataset == "sales" && Unit(search, Billing, "sales") is { } unit)
+                folder.Execute("UPDATE units SET generation = generation + 1000 WHERE id = @id", ("@id", Convert.FromHexString(unit.Name)));
+        };
         await Build(search, source, id);
         search.SavedLoading = null;
         await search.Store.Idle();
         check(search.SavedLoads is { Loaded: 3, Stale: 1 } && source.TablesOf.GetValueOrDefault(Billing + ".sales") == 3 && source.TableCalls == 3,
-            "a file written again between the listing and its load is not held with the listed one's sync bytes: the dataset is read whole");
+            "a unit saved again between the listing and its load is not held with the listed one's sync bytes: the dataset is read whole");
     }
 
     // ---- A file deleted between the listing and its load ----
@@ -519,15 +683,15 @@ internal static class BigQueryReloadChecks
         {
             await Build(first, source, Guid.NewGuid().ToString());
             await first.Store.Idle();
+            // Every block of both units changed in place: each fails its tag.
             foreach (var dataset in new[] { "ds1", "ds2" })
             {
-                var path = Path.Combine(folder.Path, Unit(first, "proj-b", dataset)!.Name);
-                var bytes = File.ReadAllBytes(path);
-                for (var at = bytes.Length - 24; at < bytes.Length; at++) bytes[at] ^= 0x5A;
-                File.WriteAllBytes(path, bytes);
+                var id = Convert.FromHexString(Unit(first, "proj-b", dataset)!.Name);
+                folder.Execute("UPDATE parts SET block = randomblob(length(block)) WHERE unit = @id; UPDATE unit_names SET block = randomblob(length(block)) WHERE unit = @id; "
+                    + "UPDATE unit_child_names SET block = randomblob(length(block)) WHERE unit = @id", ("@id", id));
             }
         }
-        // ds1 is still listed and is read as if nothing were saved; ds2 is gone, and so goes its file, which never loaded.
+        // ds1 is still listed and is read as if nothing were saved; ds2 is gone, and so goes its unit, which never loaded.
         source.Projects["proj-b"].TryRemove("ds2", out _);
         source.Reset();
         using (var second = Session(folder))
@@ -536,13 +700,13 @@ internal static class BigQueryReloadChecks
             await Build(second, source, id);
             await second.Store.Idle();
             check(second.SavedLoads is { Refused: 2, Loaded: 2, Pruned: 1 } && source.TableCalls == 2 && source.TablesOf.GetValueOrDefault("proj-b.ds1") == 2 && Hits(second, id, "t1") == 1,
-                "a corrupt file is counted and its dataset read as if nothing were saved");
+                "a corrupt unit is counted and its dataset read as if nothing were saved");
             check(Unit(second, "proj-b", "ds2") is null && folder.Units.Length == 3 && Unit(second, "proj-b", "ds1") is { } again
                 && Loads(second, again),
-                "the file of a dataset no longer listed goes though it never loaded, and the corrupt file of a listed one is saved anew");
+                "the unit of a dataset no longer listed goes though it never loaded, and the corrupt unit of a listed one is saved anew");
         }
 
-        // A file under another key, where this key's file of the dataset belongs.
+        // A header sealed under another key and store, where this key's unit of the dataset belongs.
         using var other = new Folder();
         var lone = new Source();
         lone.Add(Billing, "sales", new Item("TABLE", "orders", 1_700_000_000_000));
@@ -557,17 +721,23 @@ internal static class BigQueryReloadChecks
             await Build(c, lone, Guid.NewGuid().ToString());
             await c.Store.Idle();
         }
-        var targetUnit = Path.Combine(b.Path, b.Units.Single());
+        var targetUnit = Convert.FromHexString(b.Units.Single());
+        var foreign = other.Query(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT header FROM units WHERE generation IS NOT NULL";
+            return (byte[])command.ExecuteScalar()!;
+        })!;
         lone.Reset();
         using (var d = Session(b))
         {
-            // Let the opening sweep finish before replacing the file under another key, so the sweep does not remove it before Build lists.
+            // Let the opening pass finish before replacing the header, so nothing of the open races the change.
             await d.Store.Idle();
-            File.Copy(Path.Combine(other.Path, other.Units.Single()), targetUnit, overwrite: true);
+            b.Execute("UPDATE units SET header = @header WHERE id = @id", ("@header", foreign), ("@id", targetUnit));
             var id = Guid.NewGuid().ToString();
             await Build(d, lone, id);
             await d.Store.Idle();
-            check(d.SavedLoads is { Refused: 1, Loaded: 0 } && lone.TableCalls == 1 && Hits(d, id, "orders") == 1, "a file under another key is counted and its dataset read as usual");
+            check(d.SavedLoads is { Refused: 1, Loaded: 0 } && lone.TableCalls == 1 && Hits(d, id, "orders") == 1, "a unit under another key is counted and its dataset read as usual");
         }
     }
 
@@ -600,17 +770,21 @@ internal static class BigQueryReloadChecks
         }
         var refresh = await DropOnPin(() => search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Scope: new(Billing, "sales")), source, CancellationToken.None));
         check(refresh is (true, true) && search.Budget.CreditForced == 0, "a scoped refresh whose dataset a listing dropped as it was pinned forces nothing, and unpins it");
-        var applied = await DropOnPin(() =>
+        var applied = await DropOnPin(async () =>
         {
             search.TableRead(id, Billing, "sales", "orders", new Google.Apis.Bigquery.v2.Data.Table { Type = "TABLE", Description = "Orders, as read by Properties." });
-            return Task.CompletedTask;
+            await search.FlushPendingApplyAsync();
         });
         // The read it would replace is gone: the properties read is not applied to anything, so it settles no credit.
         check(applied is (true, true) && index.Get(Sales) is null && search.Budget.CreditForced == 0, "a properties read on a dataset dropped as it was pinned is not applied, and unpins it");
         await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Scope: new(Billing, "sales")), source, CancellationToken.None);
         // A table created since, which the editor asks about before any listing has seen it.
         source.Projects[Billing]["sales"].Add(new Item("TABLE", "returns", 1_700_000_000_000));
-        var hydrated = await DropOnPin(() => search.HydrateBigQueryAsync(new LanguageHydrateArgs(id, [new LanguageHydrateTarget(Billing, "sales", "returns", "table")]), source, CancellationToken.None));
+        var hydrated = await DropOnPin(async () =>
+        {
+            await search.HydrateBigQueryAsync(new LanguageHydrateArgs(id, [new LanguageHydrateTarget(Billing, "sales", "returns", "table")]), source, CancellationToken.None);
+            await search.FlushPendingApplyAsync();
+        });
         // The merge it would make is abandoned with the read it would replace; the retry merges into nothing and is charged anew.
         check(hydrated is (true, true) && search.Budget.CreditForced == 0, "a hydrate whose dataset was dropped as it was pinned starts over, and unpins it");
         search.Forget(id);

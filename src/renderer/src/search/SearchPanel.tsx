@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react'
 import { folderSpecs, type FolderId } from '../../../shared/explorer/catalog.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
-import { childrenLeftOut, objectSearchLimits, searchHitLabel, searchKindBadge, type DefinitionMatch, type ObjectIndexSkip, type ObjectIndexStatus, type ObjectSearchHit } from '../../../shared/explorer/search.ts'
+import { childrenLeftOut, objectSearchLimits, searchHitLabel, searchKindBadge, type DefinitionMatch, type ObjectIndexSkip, type ObjectIndexStatus, type ObjectSearchHit, type ObjectSearchOnDiskKind } from '../../../shared/explorer/search.ts'
 import { pagePath, settingDef } from '../../../shared/settings/catalog.ts'
 import { onUnexpectedError } from '../core/errors'
 import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -21,6 +21,7 @@ import SearchPopover from './SearchPopover'
 import SearchDetails from './SearchDetails'
 import { detailsDrag, detailsKey, searchDetailsLimits } from './SearchDetailsService'
 import { paneBandDrag, paneBandKey, paneBandLimits } from './pane-band'
+import { applyScrollAnchor, captureScrollAnchor, type ScrollAnchor } from './scroll-anchor'
 
 const numbers = new Intl.NumberFormat('en-US')
 /** A stop's row in the list: a hit's list item, or a group header itself. */
@@ -139,7 +140,7 @@ export function indexMemoryShort(status: ObjectIndexStatus | undefined): boolean
   return !!status && status.state !== 'none' && (!!status.leftOut || !!status.namesOnly?.length || status.skipped.some(memorySkip))
 }
 
-/** What to do about it, below the index line and in the details: the limit is Options', and applies to the next build. */
+/** What to do about it, below the index line and in the details: raising the limit applies immediately; rebuilding picks up left-out parts. */
 export function indexMemoryNote(statuses: readonly (ObjectIndexStatus | undefined)[]): string | undefined {
   if (!statuses.some(indexMemoryShort)) return undefined
   const definitions = statuses.some(status => !!status?.leftOut)
@@ -317,6 +318,9 @@ export function allIndexesSummary(entries: readonly IndexEntry[], label: (connec
   return `Indexes: ${count(objects, 'object')} on ${count(entries.length, 'server')}${building ? ` · ${numbers.format(building)} indexing` : ''}${gaps.join('')}${reset}`
 }
 
+/** D15 note shown in Ctrl+Q and Object Explorer's search box when relevant index parts are on disk. */
+export const onDiskNote = (kind: ObjectSearchOnDiskKind): string => `Some ${kind} are on disk. Search Objects searches them.`
+
 /** A group's own note, beside its server's name: its results, or what kept them back, and whether its answer is on its way. */
 export function groupNote(group: ServerGroup, entry: IndexEntry | undefined): string {
   if (group.error) return group.error
@@ -327,8 +331,9 @@ export function groupNote(group: ServerGroup, entry: IndexEntry | undefined): st
       : entry.phase === 'estimate' ? 'estimating…'
       : `indexing ${numbers.format(entry.done)} of ${numbers.format(entry.total)}…`)
     : ''
+  const cold = group.coldScanning ? `scanning disk (${numbers.format(group.coldUnitsDone ?? 0)}/${numbers.format(group.coldUnitsTotal ?? 0)})…` : ''
   return [result && !result.problem ? count(result.total, 'result') : '', indexing,
-    group.pending ? 'searching…' : ''].filter(Boolean).join(' · ')
+    group.pending ? 'searching…' : '', cold].filter(Boolean).join(' · ')
 }
 
 /**
@@ -351,6 +356,7 @@ export function allServersSummary(document: SearchDocumentState, indexes: Readon
     }
     if (group.error) parts.push(`${group.label} could not be searched`)
   }
+  if (document.coldScanning) parts.push('scanning on disk…')
   if (result?.partial) parts.push('a search stopped early; narrow it to see everything')
   for (const label of document.left ?? []) parts.push(`${label} disconnected`)
   return parts.join(' · ')
@@ -468,18 +474,30 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const selectedServer = state && current !== undefined ? hitServer(state, current) : undefined
   const selectedKey = selectedHit && serverHitKey(selectedServer ?? '', selectedHit)
   const shownKey = useRef<string | undefined>(undefined)
+  // Scroll anchor: keeps the top visible row steady while On disk subgroups above the viewport grow.
+  const scrollAnchor = useRef<ScrollAnchor | null>(null)
+  const askedKey = state?.asked ? JSON.stringify(state.asked) : undefined
+  const askedKeyRef = useRef<string | undefined>(undefined)
+  const shownJumpSeq = useRef<number | undefined>(undefined)
   useLayoutEffect(() => {
     const hits = list.current, rows = [...hits?.querySelectorAll<HTMLElement>('[data-hit]') ?? []]
     // Rows are found by their hit's index: a collapsed group (All servers) leaves its hits out of the list.
     const rowOf = (index: number | undefined) => index === undefined ? undefined : rows.find(row => Number(row.dataset.index) === index)
     const focused = !!hits && hits.contains(hits.ownerDocument.activeElement)
-    if (current !== undefined && selectedKey !== shownKey.current) rowOf(current)?.scrollIntoView({ block: 'nearest' })
+    const queryChanged = askedKey !== askedKeyRef.current
+    askedKeyRef.current = askedKey
+    if (queryChanged) scrollAnchor.current = null
+    const selectionChanged = current !== undefined && (selectedKey !== shownKey.current || state?.jumpSeq !== shownJumpSeq.current)
+    if (selectionChanged) rowOf(current)?.scrollIntoView({ block: 'nearest' })
+    else if (!queryChanged) applyScrollAnchor(hits, scrollAnchor.current)
+    scrollAnchor.current = captureScrollAnchor(hits)
     shownKey.current = selectedKey
+    shownJumpSeq.current = state?.jumpSeq
     if (!focusInList.current || focused) return
     const row = rowOf(current) ?? rows[0]
     if (row) row.focus()
     else { focusInList.current = false; focusInput() }
-  }, [current, selectedKey, state?.result, state?.collapsed])
+  }, [current, selectedKey, askedKey, state?.jumpSeq, state?.result, state?.collapsed, state?.coldScanning, state?.servers])
   // The tab's details pane follows the selection (and reads it once the selection settles), on the hit's own server; Object
   // Explorer's band has none.
   useEffect(() => {
@@ -503,6 +521,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   /** Copy on a focused hit (its key, or Edit › Copy's copy event) copies the hit's name; hits have no text to select. */
   const copyName = (event: { preventDefault(): void }) => {
     event.preventDefault()
+    objectSearch.markInteracted(searchId)
     void commands.execute('search.copyName', undefined, 'keybinding')
   }
   const onInputKey = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -511,7 +530,10 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     // so Enter again goes on to the next one. The tab's Enter searches at once; its hits reveal with Enter or a double-click.
     if (event.key === 'Enter' && state.text.trim() && pane) void objectSearch.step(searchId, event.shiftKey ? -1 : 1).then(hit => { if (hit) reveal(hit) }, onUnexpectedError)
     else if (event.key === 'Enter' && state.text.trim()) void objectSearch.search(searchId)
-    else if (event.key === 'ArrowDown' && rows().length) (rows().find(row => Number(row.dataset.index) === current) ?? rows()[0])?.focus()
+    else if (event.key === 'ArrowDown' && rows().length) {
+      objectSearch.markInteracted(searchId)
+      ;(rows().find(row => Number(row.dataset.index) === current) ?? rows()[0])?.focus()
+    }
     else if (event.key === 'Escape' && state.text) set({ text: '' })
     else if (onLeave && (event.key === 'Escape' || event.key === 'ArrowDown' || event.key === 'Enter')) onLeave()
     else return
@@ -526,6 +548,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   /** Focuses a stop; a hit is selected too. */
   const moveTo = (stop: HTMLElement | undefined) => {
     if (!stop) return
+    objectSearch.markInteracted(searchId)
     if (stop.dataset.hit !== undefined) objectSearch.pick(searchId, Number(stop.dataset.index))
     stop.focus()
   }
@@ -601,7 +624,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     : state.error ? state.error
     : result?.problem ? result.problem
     : spanning && result && asked ? allServersSummary(state, snapshot.indexes)
-    : result && asked ? `${count(result.total, 'result')}${result.total > result.hits.length ? `, showing the first ${numbers.format(result.hits.length)}` : ''}${result.partial ? ' (the search stopped early; narrow it to see everything)' : ''} · ${numbers.format(result.elapsedMs)} ms`
+    : result && asked ? `${count(result.total, 'result')}${result.total > result.hits.length ? `, showing ${numbers.format(result.hits.length)}` : ''}${state.coldScanning ? ` · scanning on disk (${numbers.format(state.coldUnitsDone ?? 0)} of ${numbers.format(state.coldUnitsTotal ?? 0)})…` : ''}${result.partial ? ' (the search stopped early; narrow it to see everything)' : ''} · ${numbers.format(result.elapsedMs)} ms`
     : ''
   const index = entry?.status ?? result?.index
   const serverLabel = (connectionId: string) => {
@@ -688,10 +711,10 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const stop = shown ? listTabStop(groups.map(group => group.connectionId), shown, current, focusedHead) : { hit: current ?? 0 }
   const tabStop = stop.hit
   const hitRow = (hit: ObjectSearchHit, index: number, server: string) => {
-    const path = searchHitPath(hit), label = searchHitLabel(hit)
+    const path = searchHitPath(hit), label = searchHitLabel(hit), key = serverHitKey(server, hit)
     // A click selects; in the tab only a double-click (or Enter) reveals, so a click never takes focus away from the list.
     // Each hit is an option, the tab stop on the selected one, which a screen reader announces as selected.
-    return <li key={serverHitKey(server, hit)} role="presentation" className="object-search-hit">
+    return <li key={key} data-anchor-key={key} role="presentation" className="object-search-hit">
       <div ref={menuTarget} role="option" className="object-search-open" data-hit data-index={index} tabIndex={index === tabStop ? 0 : -1} aria-selected={index === current}
         title={`Reveal in Object Explorer: ${displayText(label.text)}`} onClick={() => { if (pane) open(index); else objectSearch.pick(searchId, index) }} onDoubleClick={pane ? undefined : () => open(index)}>
         <KindBadge kind={hit.object.kind} />
@@ -705,8 +728,21 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       </div>
     </li>
   }
+  const coldHead = (anchorKey: string, coldCount: number, scanning: boolean, done: number, total: number, subhead: boolean) =>
+    <li key={anchorKey} data-anchor-key={anchorKey} role="presentation" className={`object-search-cold-head${subhead ? ' object-search-cold-subhead' : ''}`}>
+      <Icon name="database" />
+      <span className="object-search-cold-title">On disk</span>
+      {coldCount > 0 && <span className="object-search-cold-count">{count(coldCount, 'result')}</span>}
+      {scanning && <span className="object-search-cold-progress">Scanning {numbers.format(done)} of {numbers.format(total)}…</span>}
+    </li>
   const listEvents = {
     onKeyDown: onListKey,
+    onScroll: () => {
+      const element = list.current
+      if (!element) return
+      if (element.scrollTop > 0) objectSearch.markInteracted(searchId)
+      scrollAnchor.current = captureScrollAnchor(element)
+    },
     onCopy: (event: { target: EventTarget; preventDefault(): void }) => { if (rows().some(row => row.contains(event.target as Node))) copyName(event) },
     onFocus: (event: { target: EventTarget }) => {
       focusInList.current = true
@@ -723,28 +759,47 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       queueMicrotask(() => { if (left.isConnected) { focusInList.current = false; objectSearch.listFocused(searchId, false) } })
     }
   }
-  const hitsView = asked && !result!.problem && result!.hits.length === 0 && !state.requestId
+  const singleColdStart = !spanning && !pane ? (state.coldStart ?? (result?.hits.length ?? 0)) : (result?.hits.length ?? 0)
+  const singleHotHits = result ? result.hits.slice(0, singleColdStart) : []
+  const singleColdHits = result ? result.hits.slice(singleColdStart) : []
+  const showSingleCold = !spanning && !pane && (singleColdHits.length > 0 || !!state.coldScanning)
+  const hitsView = asked && !result!.problem && result!.hits.length === 0 && !state.requestId && !state.coldScanning
     ? <EmptyState icon="search" title="No objects match" detail={(spanning ? Object.values(snapshot.indexes).some(item => item.requestId) : entry?.requestId) ? 'The index is still being built; results update when it finishes.' : `Try another spelling, turn off Match Case or Whole Word, or search names and definitions${state.types.length ? ' of every type' : ''}.`} />
     : spanning
       // Each server's hits are a list of their own, named by the server, below a header that collapses it; the arrows walk
-      // every shown hit, across the groups.
+      // every shown hit, across the groups. Each server keeps its own On disk subgroup below its hot hits.
       ? <div ref={element => { list.current = element }} data-search-hits className="object-search-hits object-search-groups" {...listEvents}>
         {groups.map(group => {
           const connection = connectionList.find(item => item.id === group.connectionId)
           const expanded = !collapsed.has(group.connectionId), controls = `${searchId}-group-${group.connectionId}`
-          return <section key={group.connectionId} className="object-search-group">
+          const gColdStart = group.coldStart ?? group.hits.length
+          const gHot = group.hits.slice(0, gColdStart)
+          const gCold = group.hits.slice(gColdStart)
+          const gShowCold = gCold.length > 0 || !!group.coldScanning
+          return <section key={group.connectionId} data-anchor-key={!expanded ? `group:${group.connectionId}` : undefined} className="object-search-group">
             <GroupHead group={group} color={connection?.color} environment={connection?.options.environment} note={groupNote(group, snapshot.indexes[group.connectionId])}
               expanded={expanded} controls={controls} tabbable={stop.head === group.connectionId} onToggle={() => objectSearch.toggleGroup(searchId, group.connectionId)} />
-            {expanded && group.hits.length > 0 && <ul id={controls} role="listbox" className="object-search-group-hits" aria-label={`Results on ${group.label}`}>
-              {group.hits.map((hit, offset) => hitRow(hit, group.start + offset, group.connectionId))}
+            {expanded && (gHot.length > 0 || gShowCold) && <ul id={controls} role="listbox" className="object-search-group-hits" aria-label={`Results on ${group.label}`}>
+              {gHot.map((hit, offset) => hitRow(hit, group.start + offset, group.connectionId))}
+              {gShowCold && coldHead(`cold-head:${group.connectionId}`, gCold.length, !!group.coldScanning, group.coldUnitsDone ?? 0, group.coldUnitsTotal ?? 0, true)}
+              {gCold.map((hit, offset) => hitRow(hit, group.start + gColdStart + offset, group.connectionId))}
             </ul>}
             {expanded && group.result && group.result.total > group.hits.length && <p className="object-search-group-more">… {numbers.format(group.result.total - group.hits.length)} more</p>}
           </section>
         })}
       </div>
       : <ul ref={element => { list.current = element }} role="listbox" data-search-hits className="object-search-hits" aria-label={pane ? 'Search results' : 'Results'} {...listEvents}>
-        {result?.hits.map((hit, index) => hitRow(hit, index, state.connectionId))}
+        {singleHotHits.map((hit, index) => hitRow(hit, index, state.connectionId))}
+        {showSingleCold && coldHead('cold-head', singleColdHits.length, !!state.coldScanning, state.coldUnitsDone ?? 0, state.coldUnitsTotal ?? 0, false)}
+        {singleColdHits.map((hit, offset) => hitRow(hit, singleColdStart + offset, state.connectionId))}
       </ul>
+  const openPaneInTab = () => {
+    try {
+      objectSearch.open(state.connectionId, state.text, false, undefined, state.fuzzy, {
+        scope: state.scope, types: state.types, caseSensitive: state.caseSensitive, wholeWord: state.wholeWord, regex: state.regex
+      })
+    } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Search Objects could not open.') }
+  }
   return <div ref={root} className={`object-search object-search-${layout}`} data-sized={sized ? '' : undefined} data-hits={pane && showHits ? '' : undefined} style={sized ? { height: `${snapshot.paneSize! * 100}%` } : undefined}>
     <div className="object-search-query">
       <div className="object-search-bar">
@@ -778,10 +833,17 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
           <p className="object-search-index" title={freshnessTitle(index)}>{indexText}</p>{memoryNote && <p className="object-search-index">{memoryNote}</p>}{summary && <p className="object-search-index">{summary}</p>}
         </SearchPopover>}
       </div> : <div className="object-search-tab-status">
-        <p className={`object-search-summary${state.error || result?.problem ? ' error' : ''}`} role="status">{showHits ? summary : ''}</p>
+        <p className={`object-search-summary${state.error || result?.problem ? ' error' : ''}`} role="status">
+          {showHits ? summary : ''}
+          {showHits && state.coldScanning && <> <button type="button" className="object-search-link" onClick={() => objectSearch.stopColdSearch(searchId)}>Stop</button></>}
+          {showHits && state.exactOnDisk && <> · <button type="button" className="object-search-link" onClick={() => objectSearch.jumpToHitKey(searchId, state.exactOnDisk!.key)}>Exact match on disk: {displayText(state.exactOnDisk.label)}</button></>}
+        </p>
         <button type="button" className="icon-button" aria-pressed={!detailsHidden} aria-label="Details pane" title={detailsHidden ? 'Show the details pane' : 'Hide the details pane'}
           onClick={() => searchDetails.setHidden(!detailsHidden)}><Icon name="split-horizontal" /></button>
       </div>}
+      {pane && showHits && !state.requestId && !state.error && result?.onDisk && !result.problem && <p className="object-search-on-disk">
+        Some {result.onDisk} are on disk. <button type="button" className="object-search-link" onClick={openPaneInTab}>Search Objects</button> searches them.
+      </p>}
     </div>
     {pane ? showHits && hitsView
       : <div ref={body} className="object-search-body">

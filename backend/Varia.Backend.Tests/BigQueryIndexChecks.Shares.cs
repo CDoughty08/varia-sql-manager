@@ -106,12 +106,22 @@ internal static partial class BigQueryIndexChecks
             check(afterGrowth is { ChildrenLeftOut: false, Table.Count: 303 } && grown.Status.Skipped.Count(skip => skip is { Project: "star-01", Database: "ds", Code: "TOO_LARGE", Details: true }) == 1
                 && grown.Status.Skipped.All(skip => skip.Code != ObjectSearchService.ChildrenLeftOut) && search.HeldOf(bigQuery).Where(read => read.Database is "star-02" or "star-03").All(read => read.Table.Count == 302),
                 $"a new table whose columns do not fit leaves the dataset the columns it held, its own left out as details missing ({afterGrowth.Table.Count} entries, {grown.Status.Skipped.Count} skips)");
+            // K19: releasing only squeeze still leaves free memory below the project's details floor (taken is still held), so
+            // the new table keeps its name only; once SQL Server frees room above the details floor, the new table's columns fit.
             search.Budget.Release(squeeze);
+            var stillBelow = await Rebuild();
+            check(Starred("star-01") is { ChildrenLeftOut: false, Table.Count: 303 } && search.Budget.Free < limits.BigQueryDetailsFloorBytes
+                && stillBelow.Status.Skipped.Count(skip => skip is { Project: "star-01", Database: "ds", Code: "TOO_LARGE", Details: true }) == 1,
+                $"below its project's details floor a new table in a held dataset still leaves its columns out ({Starred("star-01").Table.Count} entries, {search.Budget.Free} bytes free)");
+            search.Budget.Release(taken);
+            search.Forget(sql);
             var roomy = await Rebuild();
             // The dataset, the table held (300 columns, reused) and the new one (305).
             check(Starred("star-01") is { ChildrenLeftOut: false, Table.Count: 1 + 301 + 306 } && roomy.Status.Skipped.All(skip => skip.Project != "star-01"),
                 $"with room the next build reads the new table's columns and the skip goes ({Starred("star-01").Table.Count} entries)");
             // A Refresh whose detail read fails keeps nothing a later build would take for whole: the table is read again.
+            var belowDetails = search.Budget.Free - limits.BigQueryDetailsFloorBytes + 2_000;
+            search.Budget.Force(belowDetails);
             source.FailTableForProject = "star-02";
             var failing = await search.IndexBigQueryAsync(new ObjectIndexArgs(bigQuery, Guid.NewGuid().ToString(), StarredProjects: ShareStarred, Scope: new("star-02")), source, CancellationToken.None);
             var afterFailure = Starred("star-02");
@@ -138,7 +148,7 @@ internal static partial class BigQueryIndexChecks
                 && full.Status.Skipped.All(skip => skip.Code != ObjectSearchService.ChildrenLeftOut) && full.Status.Skipped.All(skip => skip is not { Project: "", Database: "" })
                 && search.HeldOf(bigQuery).Where(read => read.Database.StartsWith("star-", StringComparison.Ordinal)).All(read => !read.ChildrenLeftOut && read.Table.Count >= 302),
                 $"with nothing free above the names floor a dataset that gains a table is kept as it was, columns and all ({keptAsWas.Table.Count} entries, {full.Status.Skipped.Count} skips)");
-            search.Budget.Release(none + taken);
+            search.Budget.Release(none + belowDetails);
             search.Pool.Release([sibling]);
             var listed = await Rebuild();
             check(Starred("star-03") is { ChildrenLeftOut: false, Table.Count: 1 + 301 + 306 } && listed.Status.Skipped.All(skip => skip.Project != "star-03"),
@@ -478,16 +488,17 @@ internal static partial class BigQueryIndexChecks
             check(new[] { low, high, sqlLow, sqlHigh }.All(answer => answer == "INVALID_PARAMS: Invalid object search request: memoryLimitMiB.")
                 && search.Budget.Limit == ObjectIndexLimits.DefaultMemoryMiB * 1024L * 1024,
                 $"a memory limit outside {ObjectIndexLimits.MinMemoryMiB}..{ObjectIndexLimits.MaxMemoryMiB} MiB is refused on both engines and changes nothing: {low} / {sqlHigh}");
-            var built = await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), MemoryLimitMiB: ObjectIndexLimits.MinMemoryMiB), ShareSource(), CancellationToken.None);
+            var built = await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), MemoryLimitMiB: 1024), ShareSource(), CancellationToken.None);
             const long MiB = 1024 * 1024;
-            check(built.Status.State == "ready" && search.Budget.Limit == 64 * MiB && search.Limits is { MemoryBytes: 64 * MiB, NamesReserveBytes: 16 * MiB,
-                    BigQueryNamesFloorBytes: 24 * MiB, BigQueryDetailsFloorBytes: 28 * MiB, BigQueryDiscoveredFloorBytes: 32 * MiB },
+            check(built.Status.State == "ready" && search.Budget.Limit == 1024 * MiB && search.Limits is { MemoryBytes: 1024 * MiB, NamesReserveBytes: 256 * MiB,
+                    BigQueryNamesFloorBytes: 384 * MiB, BigQueryDetailsFloorBytes: 448 * MiB, BigQueryDiscoveredFloorBytes: 512 * MiB },
                 $"a build's memory limit reaches the budget, with the names' reserve and BigQuery's floors in proportion ({search.Budget.Limit}, {search.Limits.NamesReserveBytes})");
             await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString()), ShareSource(), CancellationToken.None);
-            check(search.Budget.Limit == 64 * MiB, "a build that names no limit leaves it as it is");
+            check(search.Budget.Limit == 1024 * MiB, "a build that names no limit leaves it as it is");
             var defaults = new ObjectIndexLimits();
-            check(defaults is { MemoryBytes: 512 * MiB, NamesReserveBytes: 128 * MiB, BigQueryNamesFloorBytes: 192 * MiB, BigQueryDetailsFloorBytes: 224 * MiB, BigQueryDiscoveredFloorBytes: 256 * MiB },
-                "the default limit keeps 128 MiB for names and 192, 224 and 256 MiB free of BigQuery's names, details and discovered details");
+            check(defaults is { MemoryBytes: 512 * MiB, NamesReserveBytes: 128 * MiB, BigQueryNamesFloorBytes: 192 * MiB, BigQueryDetailsFloorBytes: 224 * MiB, BigQueryDiscoveredFloorBytes: 256 * MiB }
+                && ObjectIndexLimits.MinMemoryMiB == 512,
+                "the default (and minimum) limit is 512 MiB, keeping 128 MiB for names and 192, 224 and 256 MiB free of BigQuery's names, details and discovered details");
         }
         {
             var limits = ShareLimits();

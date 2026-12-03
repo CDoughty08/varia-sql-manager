@@ -10,7 +10,8 @@ import {
   dependenciesDialog, dependenciesTree, dependencyNode, inspectorTab, localGrid, menuItemNames, messages, movePane, objectSearchBox, objectSearchGroup, objectSearchHits, objectSearchIndexLines, explorerSearchIndexLine, documentVerb, objectSearchSelected, objectSearchServer, objectSearchServerOptions, objectSearchSummary, outputView, paneMenuButton, part, peekDefinitionText, peekEditorWidgetHosts, dockPopoutBack, queryEditorText, primaryAction, quickInput, selectOpenDocument, serverRows, staleBadge, statusChips, submitConnect, toolbarButton as mainToolbarButton, expectEditorShown, dialogClosed
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
-import { activeDocument, emptyQueryStripPoint, queryDatabase, queryServer, serverDropCard, toasts } from './fixtures/ui.mjs'
+import { activeDocument, emptyQueryStripPoint, memoryIndicator, memorySaved, queryDatabase, queryServer, serverDropCard, toasts } from './fixtures/ui.mjs'
+import { databaseBytes, databaseFamily, databaseLook, databaseNumber, storeFile, storeFiles } from './fixtures/saved-index.mjs'
 
 // Same rules as the backend live checks: SQL authentication when a test login is supplied, otherwise Windows authentication.
 const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TEST_SQL_USER : undefined
@@ -2633,13 +2634,13 @@ try {
       expect(await (await explorerRow(page, server, 'Databases', name, wait)).getAttribute('id')).toBe(databaseRowId)
       console.log('Object Explorer checks: on a real server, F5 on Databases adds a new scratch database\'s row and keeps the others, F5 on the server shows a column added by a query below what stays expanded, and a database a query sets read-only shows its live chip, without a refresh, until it is set back.')
 
-      // The saved index (docs/object-search.md, Saved index): a real build writes its units to the profile's own folder,
-      // encrypted, under names and with content that hold no object's name; Clear Saved Search Indexes empties it.
+      // The saved index (docs/object-search.md, Saved index): a real build writes its units to one database in the profile's
+      // own folder, encrypted, whose file names and bytes hold no object's name; Clear Saved Search Indexes deletes it and
+      // starts the next number (which a connected indexed server repopulates per D6).
       const probe = randomBytes(6).toString('hex'), probeTable = `VariaStoreTable_${probe}`, probeProcedure = `VariaStoreProc_${probe}`, probeText = `VariaStoreText_${probe}`
       await run(`USE [${name}];\nCREATE TABLE dbo.[${probeTable}] (ProbeColumn_${probe} int);\nEXEC(N'CREATE PROCEDURE dbo.[${probeProcedure}] AS SELECT N''${probeText}'' AS marker');\nUSE master;`, 'probed')
       // The profile this launch runs on (step 13d moved to a fresh one).
       const home = env.VARIA_TEST_USER_DATA, storeFolder = join(home, 'SearchIndex')
-      const storeFiles = async () => (await readdir(storeFolder).catch(() => [])).filter(file => !file.startsWith('.'))
       const queryTab = await activeDocumentName(page)
       await select(server)
       await palette('Rebuild Search Index')
@@ -2650,43 +2651,76 @@ try {
       await expect(objectSearchHits(page).filter({ hasText: probeTable })).not.toHaveCount(0, { timeout: 120000 })
       await objectSearchBox(page).fill(probeText)
       await expect(objectSearchHits(page).filter({ hasText: probeProcedure })).not.toHaveCount(0, { timeout: 120000 })
-      // Saves trail the reads by a moment: wait until the folder has files and two looks a second apart agree.
-      let seen = -1
-      await expect.poll(async () => { const count = (await storeFiles()).length, settled = count > 0 && count === seen; seen = count; return settled }, { timeout: 120000, intervals: [1000] }).toBe(true)
-      const savedFiles = await storeFiles()
-      expect(savedFiles.every(file => /^[0-9a-f]{32}-[0-9a-f]{32}\.vidx$/.test(file)), savedFiles.join(' ')).toBe(true)
+      // Saves trail the reads by a moment: wait until the store's database and its -wal hold still for two looks a second apart.
+      let seen
+      await expect.poll(async () => { const now = await databaseLook(storeFolder), settled = now !== '' && now === seen; seen = now; return settled }, { timeout: 120000, intervals: [1000] }).toBe(true)
+      const savedFiles = await storeFiles(storeFolder)
+      // Only the store's own files: one database, with its -wal and -shm, and the lock.
+      const number = databaseNumber(savedFiles)
+      expect(savedFiles.every(file => storeFile.test(file)) && savedFiles.includes('store.lock') && savedFiles.filter(file => file.endsWith('.db')).length === 1, savedFiles.join(' ')).toBe(true)
       const distinctive = [name, probeTable, probeProcedure, probeText, `ProbeColumn_${probe}`, 'Orders', 'sp_who', 'spt_values']
-      let savedBytes = 0
-      for (const file of savedFiles) {
-        const content = await readFile(join(storeFolder, file))
-        savedBytes += content.length
-        expect(content.subarray(0, 8).toString('latin1')).toBe('VARIAIDX')
-        // Mode 1: AES-256-GCM, never clear text.
-        expect(content[10]).toBe(1)
-        for (const text of distinctive) {
-          expect(file.toLowerCase().includes(text.toLowerCase()), `${text} in a file name`).toBe(false)
-          expect(content.includes(Buffer.from(text, 'utf8')), `${text} as UTF-8 in ${file}`).toBe(false)
-          expect(content.includes(Buffer.from(text, 'utf16le')), `${text} as UTF-16 in ${file}`).toBe(false)
-        }
+      const { content, bytes: savedBytes } = await databaseBytes(storeFolder, number)
+      for (const text of distinctive) {
+        expect(savedFiles.some(file => file.toLowerCase().includes(text.toLowerCase())), `${text} in a file name`).toBe(false)
+        expect(content.includes(Buffer.from(text, 'utf8')), `${text} as UTF-8 in the saved index`).toBe(false)
+        expect(content.includes(Buffer.from(text, 'utf16le')), `${text} as UTF-16 in the saved index`).toBe(false)
       }
       // More than the server's own handful of bytes: databases with thousands of system objects were saved.
       expect(savedBytes).toBeGreaterThan(64 * 1024)
+      // The Memory panel's Saved on disk line counts the units saved, and says they are encrypted.
+      await memoryIndicator(page).click()
+      await expect(memorySaved(page)).toHaveText(/^Saved on disk[1-9][\d,]* units? · .+ \/ [\d,]+ MBEncryptedStored .+ · Pages in use .+ · File .+$/, wait)
+      const units = /^Saved on disk([\d,]+) unit/.exec(await memorySaved(page).textContent() ?? '')?.[1]
+      await page.keyboard.press('Escape')
       // The key is on disk only as the key store's ciphertext, in main's own file, and nowhere in the store's folder.
       const keyFile = JSON.parse(await readFile(join(home, 'search-index-key.json'), 'utf8'))
       expect(Object.keys(keyFile).sort()).toEqual(['key', 'version'])
+      // Clear asks first, in main's own message box, saying what the rebuild costs: answer Clear.
+      await application.evaluate(({ dialog }) => {
+        globalThis.clearPrompts = []
+        dialog.showMessageBox = async (_window, options) => { globalThis.clearPrompts.push(options.detail); return { response: options.title === 'Clear Saved Search Indexes' ? 0 : 1, checkboxChecked: false } }
+      })
       await palette('Clear Saved Search Indexes')
       // The toast itself: the polite live region repeats its sentence for screen readers.
-      await expect(toasts(page).filter({ hasText: /Saved search indexes cleared: [\d,]+ files?, / })).toBeVisible(wait)
-      expect(await storeFiles()).toEqual([])
+      await expect(toasts(page).filter({ hasText: /Saved search indexes cleared: [\d,]+ units?, / })).toBeVisible(wait)
+      expect(await application.evaluate(() => globalThis.clearPrompts)).toEqual(['Saved indexes are deleted. Indexes in memory are rebuilt from the server, as on a first connect; a large BigQuery project makes many calls.'])
+      await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
+      // The cleared database and its sidecars are gone, and the next number holds the store; the lock stays.
+      // Per D6, Clear re-announces fully hot units and triggers invalidated rebuilds for connected indexed sources, so
+      // the live server's index repopulates the new encrypted store file rather than staying at 0 units.
+      let nextNumber = 0
+      await expect.poll(async () => {
+        const files = await storeFiles(storeFolder)
+        nextNumber = databaseNumber(files)
+        return databaseFamily(files, number).length === 0 && nextNumber > number && files.includes('store.lock') && files.every(file => storeFile.test(file)) || files.join(' ')
+      }, wait).toBe(true)
+      // Wait for the D6 re-announce and invalidated rebuild to finish writing into index-<nextNumber>.db before dropping
+      // the scratch database in finally (prevents SQL Server error 3702 if SearchPool is still reading it) and verify real bytes.
+      let afterClearSeen
+      await expect.poll(async () => {
+        const { bytes: nextBytes } = await databaseBytes(storeFolder, nextNumber)
+        const now = await databaseLook(storeFolder)
+        const settled = nextBytes > 64 * 1024 && now !== '' && now === afterClearSeen
+        afterClearSeen = now
+        return settled
+      }, { timeout: 120000, intervals: [1000] }).toBe(true)
+      // Also wait for D6's invalidated rebuild (explorer.index) to finish querying [${name}] on SearchPool before DROP DATABASE.
+      const indexStatus = page.getByRole('status').filter({ has: page.getByRole('button', { name: 'Stop', exact: true }) })
+      await expect(indexStatus).toHaveCount(0, { timeout: 120000 })
+      await memoryIndicator(page).click()
+      await expect(memorySaved(page)).toHaveText(/^Saved on disk[1-9][\d,]* units? · .+ \/ [\d,]+ MBEncryptedStored .+ · Pages in use .+ · File .+$/, wait)
+      await page.keyboard.press('Escape')
       // Back to the query, which the cleanup below runs in.
       await documentTabs(page).getByRole('tab', { name: queryTab }).click()
-      console.log(`Object Explorer checks: a real index build saved ${savedFiles.length} encrypted files (${savedBytes} bytes) under hashed names with no object name in them, and Clear Saved Search Indexes emptied the folder.`)
+      console.log(`Object Explorer checks: a real index build saved ${units} encrypted units (${savedBytes} bytes in index-${number}.db) with no object name in the store's file names or bytes, and Clear Saved Search Indexes deleted it for index-${nextNumber}.db (repopulated by the connected server).`)
     } catch (error) {
       // The cleanup below needs the query's editor, which a failed step may have left behind another tab: say why first.
       console.log('The live slice failed: ' + (error instanceof Error ? error.message : String(error)))
       await documentTabs(page).getByRole('tab').first().click().catch(() => {})
       throw error
     } finally {
+      // Wait for any in-flight SearchPool index build (e.g. D6 invalidated rebuild after Clear) to finish before DROP DATABASE.
+      if (created) await expect(page.getByRole('status').filter({ has: page.getByRole('button', { name: 'Stop', exact: true }) })).toHaveCount(0, { timeout: 120000 }).catch(() => {})
       // Object Explorer's pool holds no database open, so nothing it did blocks the drop.
       if (created) await run(`USE master;\nIF DB_ID(N'${name}') IS NOT NULL\nBEGIN\n  ALTER DATABASE [${name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;\n  DROP DATABASE [${name}];\nEND`, 'dropped')
     }

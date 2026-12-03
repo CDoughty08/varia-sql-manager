@@ -35,16 +35,26 @@ internal sealed record IdentityArgs;
 /// 262,144. KeyReset, only true and only with encrypted, says main made a new key because the old one could no longer be read.
 /// The request is sensitive: its frame is zeroed once written.</summary>
 internal sealed record IndexStoreConfigureArgs(string Mode, string Folder, int? LimitMiB, string? Key = null, bool? KeyReset = null);
-/// <summary>The saved index as the Memory panel shows it: Mode is encrypted, clearText, disabled, noKeyStore or unavailable
-/// (the folder cannot be used); Files and Bytes are what the store's folder holds of its own; LimitBytes is the disk limit.
+/// <summary>The saved index as the Memory panel shows it: Mode is encrypted, clearText, disabled, noKeyStore, unavailable (the
+/// folder cannot be used), heldElsewhere, damaged or noEngine; Files is the units with a saved generation (a name kept from the
+/// file-per-unit store) and Bytes what they store; LimitBytes is the disk limit; PagesBytes is the database's pages in use
+/// ((page_count - freelist_count) * page_size) and FileBytes the database file's size, index-&lt;n&gt;.db alone (the -wal file is
+/// outside the limit); both present while the store saves.
 /// KeyReset is true, while the store is encrypted, when the saved indexes were reset this run (their key could no longer be
 /// read), and absent otherwise.</summary>
 internal sealed record IndexStoreStatus(string Mode, int Files, long Bytes, long LimitBytes,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? KeyReset = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? KeyReset = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? PagesBytes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? FileBytes = null);
 /// <summary>explorer.indexStore.clear takes no parameters; reading them into this record refuses unknown members.</summary>
 internal sealed record IndexStoreClearArgs;
-/// <summary>explorer.indexStore.clear: the files deleted, their bytes, and the files that could not be deleted.</summary>
+/// <summary>explorer.indexStore.clear: the units the cleared store held, their bytes, and Kept (always 0: a file that can't be
+/// deleted goes at the next open).</summary>
 internal sealed record IndexStoreClearResult(int Files, long Bytes, int Kept);
+/// <summary>explorer.index.setMemoryLimit (main only): Tools › Options' index memory limit in MiB, 512 to 16,384.</summary>
+internal sealed record IndexMemoryLimitArgs(int? LimitMiB);
+/// <summary>explorer.index.setMemoryLimit: the index budget's byte limit now.</summary>
+internal sealed record IndexMemoryLimitResult(long LimitBytes);
 /// <summary>entra.cache.clear (main only) takes no parameters; reading them into this record refuses unknown members.</summary>
 internal sealed record EntraCacheArgs;
 /// <summary>entra.cache.clear: every Microsoft Entra token and credential in this process is gone.</summary>
@@ -149,6 +159,20 @@ internal sealed record IndexMemoryEvent(long UsedBytes, long GlobalBytes, long S
 {
     [JsonPropertyOrder(-1)] public string Type => "explorer.index.memory";
 }
+/// <summary>The global explorer.index.changed EVENT (docs/ipc.md, Global index events; <see cref="Search.IndexChangedNotifier"/>):
+/// Reason is "attached" (Databases or Datasets name the units whose tier attached), "evicted" (Targets names the hydrated
+/// targets that left memory) or "invalidated" (the index starts over). Sequence is the connection's attach sequence. Each list
+/// holds at most 64 names; Truncated says there were more.</summary>
+internal sealed record IndexChangedEvent(string ConnectionId, string Reason, long Sequence,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Databases = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<IndexChangedDataset>? Datasets = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<IndexChangedTarget>? Targets = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Truncated = null)
+{
+    [JsonPropertyOrder(-1)] public string Type => "explorer.index.changed";
+}
+internal sealed record IndexChangedDataset(string Project, string Dataset);
+internal sealed record IndexChangedTarget(string Project, string Dataset, string Name);
 /// <summary>What every connection's index holds. Objects and definitions count each held table once (a shared resource set once);
 /// Definitions and PackedDefinitions are objects, DefinitionTexts and PackedTexts the distinct texts behind them. PackedBytes is
 /// what the packed texts cost and PackedTextBytes what they would as strings. Texts and References are the pool's distinct texts
@@ -442,13 +466,14 @@ internal sealed record NodeRefDto(string Type, ObjectRefDto? Object = null, Obje
 internal sealed record ObjectRefDto(string Kind, string? Database = null, string? Schema = null, string? Name = null, ParentRefDto? Parent = null, string? SsisFolder = null,
     string? SsisProject = null, string? Project = null, string? Dataset = null, string? Table = null);
 internal sealed record ParentRefDto(string Kind, string Schema, string Name);
-internal sealed record ExplorerFilterDto(TextFilterDto? Name = null, TextFilterDto? Schema = null, TextFilterDto? Owner = null, DateFilterDto? Created = null);
+internal sealed record ExplorerFilterDto(TextFilterDto? Name = null, TextFilterDto? Schema = null, TextFilterDto? Owner = null, DateFilterDto? Created = null, TextFilterDto? Category = null);
 internal sealed record TextFilterDto(string Op, string Value);
 internal sealed record DateFilterDto(string Op, string Value, string? Value2 = null);
 /// <summary>One tree node. Created is server local time, yyyy-MM-ddTHH:mm:ss. Database: a database node's runtime state.
 /// ConnectDenied: a login denied CONNECT SQL, sent only when true (Status says disabled when it is disabled too).</summary>
 internal sealed record ExplorerNode(NodeRefDto Ref, string Label, string Icon, bool HasChildren, string? Sublabel = null, string? Detail = null, string? Subtype = null,
-    string? Status = null, string? Created = null, ExplorerDatabase? Database = null, bool? ConnectDenied = null, string? JobId = null);
+    string? Status = null, string? Created = null, ExplorerDatabase? Database = null, bool? ConnectDenied = null, string? JobId = null,
+    string? JobCategory = null);
 /// <summary>A database's runtime state as the listing read it (sys.databases' state, user_access, is_read_only and
 /// is_in_standby), in the shape of the live status rows, so the renderer's action rules can take the newer of the two.</summary>
 internal sealed record ExplorerDatabase(int State, int UserAccess, bool ReadOnly, bool Standby);
@@ -504,9 +529,11 @@ internal sealed record DependenciesResult(List<PeekDependency> Items, long Elaps
 /// Refresh on a database, at most 128 characters) or CheckAll (on the server) checks that database or every one, whatever its age.</summary>
 /// <summary>MemoryLimitMiB (either engine): the memory every connection's index shares, as Options sets it
 /// (ObjectIndexLimits.MinMemoryMiB..MaxMemoryMiB); it applies from this build on, and absent leaves the limit as it is.</summary>
+/// <summary>Refresh (BigQuery, with Scope and without MissingOnly): the scoped read is one the user asked for (Ctrl+Shift+R, Object
+/// Explorer's Refresh), which may write again a dataset the saved index flagged too large; an automatic scoped read never does.</summary>
 internal sealed record ObjectIndexArgs(string ConnectionId, string RequestId, bool? Definitions = null, List<string>? StarredProjects = null, bool? AllProjects = null,
     BigQueryIndexScope? Scope = null, bool? Stale = null, BigQueryBulkArgs? Bulk = null, int? MaxProjects = null, bool? MissingOnly = null, int? MemoryLimitMiB = null,
-    string? Database = null, bool? CheckAll = null);
+    string? Database = null, bool? CheckAll = null, bool? Refresh = null);
 /// <summary>A BigQuery refresh's scope: a project, or one of its datasets.</summary>
 internal sealed record BigQueryIndexScope(string Project, string? Dataset = null);
 /// <summary>The bulk path's locations, as bigquery.indexEstimate answered them; the cap every job carries (a connection's own wins); and
@@ -548,9 +575,22 @@ internal sealed record ObjectIndexResult(ObjectIndexStatus Status, long ElapsedM
 /// <summary>explorer.indexStatus: what a connection's index holds now, without building or searching.</summary>
 internal sealed record ObjectIndexStatusArgs(string ConnectionId);
 /// <summary>explorer.search: In is names, definitions or all; Kinds and Database narrow it; Limit is at most 1000 hits; Match is
-/// exact (the default) or fuzzy, which adds approximate name matches and cannot go with Regex.</summary>
+/// exact (the default) or fuzzy, which adds approximate name matches and cannot go with Regex; Surface is quick, explorer or tab:&lt;id&gt;
+/// (at most 48 characters) and only tab: starts a live on-disk scan.</summary>
 internal sealed record ObjectSearchArgs(string ConnectionId, string RequestId, string Text, bool? CaseSensitive = null, bool? WholeWord = null, bool? Regex = null, string? In = null,
-    List<string>? Kinds = null, string? Database = null, int? Limit = null, string? Match = null, string? Project = null, string? Dataset = null);
+    List<string>? Kinds = null, string? Database = null, int? Limit = null, string? Match = null, string? Project = null, string? Dataset = null, string? Surface = null);
+/// <summary>Internal key identifying a sent hit for in-place cold definition patches: unit key, read stamp and entry index.</summary>
+internal sealed record SearchHitKey(string Unit, long Stamp, int Entry);
+/// <summary>A cold definition match patching an already-sent row in place; never adds to Total.</summary>
+internal sealed record ObjectSearchPatch(SearchHitKey Key, DefinitionMatch Definition);
+/// <summary>Live cold scan continuation state returned by explorer.search for a tab: surface.</summary>
+internal sealed record ObjectSearchColdState(string SearchId, int UnitsDone, int UnitsTotal, bool Done);
+/// <summary>explorer.search.more: fetches the next bounded batch of cold hits and patches for a live search.</summary>
+internal sealed record ObjectSearchMoreArgs(string ConnectionId, string SearchId);
+internal sealed record ObjectSearchMoreResult(List<ObjectSearchHit> Hits, List<ObjectSearchPatch> Patches, int TotalAdded, bool Partial, bool Done, long ElapsedMs, int UnitsDone, int UnitsTotal);
+/// <summary>explorer.search.close: cancels any slice in flight and releases a live cold search (control lane).</summary>
+internal sealed record ObjectSearchCloseArgs(string ConnectionId, string SearchId);
+internal sealed record ObjectSearchCloseResult(bool Closed);
 /// <summary>A definition's first match: its line and column (1-based), part of its line with the match's [start, length] in it,
 /// whether the line goes on before or after the part, the matches counted (at most 999), and whether the definition was cut.
 /// Uncounted (true or absent): the search's budget ran out before the count reached the definition's end, so Matches is only
@@ -560,15 +600,18 @@ internal sealed record DefinitionMatch(int Line, int Column, string Preview, int
 /// node's where the index knows it; ParentFolder is the folder that lists a child's parent (Tables › Graph Tables, say); Via is
 /// the table (in its database, in Folder) that shows a history table, or a history table's parent, as its history row;
 /// Approximate marks a Fuzzy Match name hit, whose Range spans its first to last matched word.
-/// Type is a BigQuery column's type (INT64, ARRAY&lt;STRING&gt;); Shards a date-sharded group the hit's table (its newest shard) stands for.</summary>
+/// Type is a BigQuery column's type (INT64, ARRAY&lt;STRING&gt;); Shards a date-sharded group the hit's table (its newest shard) stands for.
+/// PatchKey is the internal key for cold-scan definition patches; Exact marks an exact name match (rank 0) found on disk.</summary>
 internal sealed record ObjectSearchHit(ObjectRefDto Object, string Folder, string Label, int[]? Range, string? Modified, DefinitionMatch? Definition, string? Subtype = null,
-    string? ParentFolder = null, ViaRefDto? Via = null, bool? Approximate = null, string? Type = null, BigQueryShardsDto? Shards = null);
+    string? ParentFolder = null, ViaRefDto? Via = null, bool? Approximate = null, string? Type = null, BigQueryShardsDto? Shards = null, SearchHitKey? PatchKey = null, bool? Exact = null);
 /// <summary>A date-sharded table group (events_20260101, events_20260102, …): its prefix, how many shards, and the first and last date suffix.</summary>
 internal sealed record BigQueryShardsDto(string Prefix, int Count, string First, string Last);
 internal sealed record ViaRefDto(string Schema, string Name, string Folder);
 /// <summary>The best Limit hits of Total; Partial when the search stopped at its budget or candidate cap. Problem: why the
-/// pattern cannot be searched for (no hits then).</summary>
-internal sealed record ObjectSearchResult(List<ObjectSearchHit> Hits, int Total, bool Partial, long ElapsedMs, ObjectIndexStatus Index, string? Problem = null);
+/// pattern cannot be searched for (no hits then). Cold carries continuation state for tab: searches with on-disk tiers;
+/// OnDisk names what relevant items remain on disk ("objects", "columns", or "definitions") for Ctrl+Q and Object Explorer's box.</summary>
+internal sealed record ObjectSearchResult(List<ObjectSearchHit> Hits, int Total, bool Partial, long ElapsedMs, ObjectIndexStatus Index, string? Problem = null,
+    ObjectSearchColdState? Cold = null, string? OnDisk = null);
 
 /// <summary>scripting.script: one object for Script As (the wizard will send many), a verb of the catalogue, and every
 /// scripting option (src/shared/scripting/schema.ts). Cancellation is a CANCEL frame for the request.</summary>
@@ -718,7 +761,7 @@ internal sealed record ActionArgs(string Action, string ConnectionId, string Req
     AgentPropertiesChangesDto? AgentProperties = null, AgentHistoryPurgeDto? AgentPurge = null, AgentHistoryDeleteDto? AgentHistory = null, AgentJobSaveDto? AgentJob = null,
     AgentAlertSaveDto? AgentAlert = null, AgentOperatorSaveDto? AgentOperator = null, AgentRecommendedDto? AgentRecommended = null, int? AgentObjectId = null, string? ReassignTo = null,
     AgentScheduleSaveDto? AgentSchedule = null, AgentProxySaveDto? AgentProxy = null, CredentialSaveDto? Credential = null, int? ProxyId = null,
-    string? JobOwner = null);
+    string? JobOwner = null, string? JobCategory = null);
 /// <summary>The alert document's Save (AG-7, src/shared/actions/agent-alert.ts AgentAlertSave): an existing alert's changed arguments, New Alert's every one
 /// it sets. NewOperators are created first and Notifications applied last, each one msdb call.</summary>
 internal sealed record AgentAlertSaveDto(string? Name = null, bool? Enabled = null, int? MessageId = null, int? Severity = null, string? Database = null, string? Keyword = null,
@@ -773,11 +816,11 @@ internal sealed record LanguageParseArgs(string Text);
 /// [project, dataset] objects, [project, dataset, object] the object's facts and its columns with nested fields by path. Prefix
 /// keeps the names that start with it (case ignored); Exact keeps the one name it resolves to; Details adds columns' descriptions.
 /// </summary>
-internal sealed record LanguageLookupArgs(string ConnectionId, List<LanguageLookupPath> Requests);
+internal sealed record LanguageLookupArgs(string ConnectionId, List<LanguageLookupPath> Requests, bool? Wait = null, string? RequestId = null);
 internal sealed record LanguageLookupPath(List<string> Path, string? Prefix = null, bool? Exact = null, int? Limit = null, bool? Details = null, string? Mode = null, string? Dataset = null);
 /// <summary>Index is none (never built), building or ready; one answer per request, in order.</summary>
 internal sealed record LanguageLookupResult(string Index, List<LanguageLookupAnswer> Answers);
-/// <summary>State is ready, partial, building, skipped or absent. Path is the request's as the index names it (case resolved) as far
+/// <summary>State is ready, partial, loading, building, skipped or absent. Path is the request's as the index names it (case resolved) as far
 /// as it resolved. Object is the object a path to one names, when the index holds it. Truncated: more names matched than came back.</summary>
 internal sealed record LanguageLookupAnswer(string State, List<string> Path, List<LanguageLookupItem> Items, bool Truncated, LanguageLookupObject? Object = null, string? Skip = null);
 /// <summary>A name below the path: its kind and subtype as Object Explorer names them, a column's type and nullability, a routine's
@@ -1010,7 +1053,12 @@ internal sealed record ActionDescribeResult(DeleteTargetDto? DeleteTarget, long 
     LoginPropertiesDto? LoginProperties = null, EffectivePermissionsDto? EffectivePermissions = null, WindowsPrincipalDto? WindowsPrincipal = null,
     TablePropertiesDto? TableProperties = null, AgentJobFactsDto? AgentJob = null, AgentServiceFactsDto? AgentService = null, AgentPropertiesDto? AgentProperties = null,
     AgentJobDocumentDto? AgentJobDocument = null, AgentAlertDocumentDto? AgentAlertDocument = null, AgentOperatorDocumentDto? AgentOperatorDocument = null,
-    AgentOperatorsDto? AgentOperators = null, AgentSchedulesDto? AgentSchedules = null, AgentProxyDocumentDto? AgentProxyDocument = null, CredentialDocumentDto? CredentialDocument = null);
+    AgentOperatorsDto? AgentOperators = null, AgentSchedulesDto? AgentSchedules = null, AgentProxyDocumentDto? AgentProxyDocument = null, CredentialDocumentDto? CredentialDocument = null,
+    AgentJobCategoriesDto? AgentJobCategories = null);
+/// <summary>agentJobCategories (src/shared/agent/categories.ts AgentJobCategoriesModel): msdb's job categories by name, each with the jobs the
+/// login may see in it, and whether the list stopped at its cap.</summary>
+internal sealed record AgentJobCategoriesDto(List<AgentJobCategoryDto> Categories, bool? Truncated = null);
+internal sealed record AgentJobCategoryDto(string Name, int Jobs);
 /// <summary>The alert document's describe (AG-7, agent-alert.ts AgentAlertDocumentModel). Dates are yyyy-MM-ddTHH:mm:ss, server time.</summary>
 internal sealed record AgentAlertDocumentDto(AgentAlertRecordDto? Alert, string Login, bool Sysadmin, string Platform, List<AgentAlertNotifyDto> Notifications, List<string> Databases,
     AgentJobMailDto Mail, string? ReadOnly = null, List<AgentJobOperatorDto>? Operators = null, List<AgentAlertJobDto>? Jobs = null, List<AgentCounterDto>? Counters = null,
@@ -1193,28 +1241,40 @@ internal sealed record SsisRolesDto(bool Sysadmin, bool Admin, bool SsisAdmin, b
 internal sealed record SsisProfileDto(int Band, bool Cloud, string HostPlatform, string Auth, bool Rcsi, Dictionary<string, bool> Features, SsisRolesDto Roles);
 internal sealed record SsisPropertyDto(string Name, string Value);
 /// <summary>Times are datetimeoffset in ISO 8601 with their offset (never converted to datetime).</summary>
-internal sealed record SsisCatalogModel(string View, string Name, SsisProfileDto Profile, long Folders, List<SsisPropertyDto>? Properties, bool Truncated);
+/// <summary>CustomizedLevels: catalog.customized_logging_levels' names, read with the properties (an admin's, on a catalog that has them).</summary>
+internal sealed record SsisCatalogModel(string View, string Name, SsisProfileDto Profile, long Folders, List<SsisPropertyDto>? Properties, bool Truncated, List<string>? CustomizedLevels = null);
 internal sealed record SsisFolderModel(string View, long Id, string Name, string? Description, string CreatedBy, string Created, long Projects, long Environments);
 /// <summary>A sensitive parameter never carries a value.</summary>
 internal sealed record SsisParameterDto(string Name, string DataType, bool Required, bool Sensitive, string? Description, string? DesignDefault, string? Value, string ValueType, bool ValueSet,
     string? Variable);
 internal sealed record SsisPackageRowDto(string Name, bool EntryPoint, string? Description, string Version);
 internal sealed record SsisReferenceDto(long Id, string Type, string? Folder, string Environment, string ValidationStatus);
+/// <summary>An environment Add reference offers: its folder, name and variable count.</summary>
+internal sealed record SsisEnvironmentChoiceDto(string Folder, string Name, long Variables);
+/// <summary>A parameter bound to an environment variable: Object is its package, null for a project parameter.</summary>
+internal sealed record SsisBindingDto(string? Object, string Parameter, string Variable);
+/// <summary>An environment holding a variable named as a binding's.</summary>
+internal sealed record SsisBindingVariableDto(string Folder, string Environment, string Variable);
 internal sealed record SsisProjectModel(string View, long Id, string Folder, string Name, string? Description, int? FormatVersion, string DeployedBy, string Deployed, string Created,
-    long VersionLsn, string ValidationStatus, string? Validated, List<SsisPackageRowDto> Packages, List<SsisParameterDto> Parameters, List<SsisReferenceDto> References, bool Truncated);
+    long VersionLsn, string ValidationStatus, string? Validated, List<SsisPackageRowDto> Packages, List<SsisParameterDto> Parameters, List<SsisReferenceDto> References,
+    List<SsisEnvironmentChoiceDto> Environments, List<SsisBindingDto> Bindings, List<SsisBindingVariableDto> BindingVariables, bool Truncated);
 internal sealed record SsisPackageModel(string View, long Id, string Folder, string Project, string Name, string? Description, int FormatVersion, string Version, string? VersionComments,
     bool EntryPoint, string ValidationStatus, string? Validated, List<SsisParameterDto> Parameters, bool Truncated);
 internal sealed record SsisVariableDto(string Name, string Type, string? Description, bool Sensitive, string? Value);
+internal sealed record SsisPackageIndexRowDto(string Folder, string Project, string Name, bool EntryPoint);
+/// <summary>The packages view: every package the login may read, in path order. It has no revision.</summary>
+internal sealed record SsisPackagesModel(string View, List<SsisPackageIndexRowDto> Packages, bool Truncated);
 internal sealed record SsisEnvironmentModel(string View, long Id, string Folder, string Name, string? Description, string CreatedBy, string Created, List<SsisVariableDto> Variables, bool Truncated);
 /// <summary>ssis.execute's action (src/shared/ssis/schema.ts SsisAction): the verb and its own members, null for other verbs'.
 /// SsisActionService.Validate refuses a member its verb does not take.
 /// Create Catalog's Password is the catalog's encryption password: the request is sensitive, and the record never prints it.</summary>
-internal sealed record SsisActionDto(string Verb, long? OperationId = null, string? Password = null, bool? EnableClr = null, bool? StartupProcedure = null)
+internal sealed record SsisActionDto(string Verb, long? OperationId = null, string? Password = null, bool? EnableClr = null, bool? StartupProcedure = null,
+    string? Folder = null, string? Project = null, string? Type = null, string? EnvironmentFolder = null, string? Environment = null, long? ReferenceId = null, List<SsisPropertyDto>? Properties = null)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
         builder.Append("Verb = ").Append(Verb).Append(", OperationId = ").Append(OperationId).Append(", Password = ").Append(Password is null ? "null" : "<redacted>")
-            .Append(", EnableClr = ").Append(EnableClr).Append(", StartupProcedure = ").Append(StartupProcedure);
+            .Append(", EnableClr = ").Append(EnableClr).Append(", StartupProcedure = ").Append(StartupProcedure).Append(", ReferenceId = ").Append(ReferenceId).Append(", Properties = ").Append(Properties is null ? "null" : Properties.Count + " properties");
         return true;
     }
 }
