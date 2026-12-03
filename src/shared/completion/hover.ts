@@ -23,6 +23,7 @@ const sqlRelationLimit = 6
 export interface ObjectMarkdownOptions {
   readonly tier?: LanguageLookupProjectTier
   readonly namesOnly?: boolean
+  readonly loading?: boolean
   readonly maxColumns?: number
 }
 
@@ -79,6 +80,7 @@ export function objectMarkdown(
   if (facts.length) lines.push('', facts.join(' · '))
   if (object.description) lines.push('', escapeMarkdown(object.description))
   const top = childrenOf(columns, [])
+  const hasRealColumns = top.some(column => !column.pseudo)
   const maxCols = options.maxColumns ?? hoverColumns
   if (top.length) {
     lines.push('', '| Column | Type |', '| --- | --- |')
@@ -89,10 +91,23 @@ export function objectMarkdown(
     }
     const more = top.length - Math.min(top.length, maxCols)
     if (more || truncated || object.columnsCut) lines.push('', more ? `and ${more.toLocaleString('en-US')} more columns` : 'and more columns')
+    if (options.loading && !hasRealColumns) {
+      lines.push('', 'The Search Objects index is still loading this dataset. Try again in a moment.')
+    }
+  } else if (options.loading) {
+    lines.push('', 'The Search Objects index is still loading this dataset. Try again in a moment.')
   } else if (!object.detailed) {
     lines.push('', options.namesOnly ? 'Columns not indexed yet (names only — memory cap or Wave 3 pending).' : 'Its columns are not indexed yet.')
   }
   return lines.join('\n')
+}
+
+/** Loading summary for a BigQuery object when its dataset tier is still loading from disk and no object stub is hot yet. */
+export function loadingObjectMarkdown(dialect: CompletionDialect, path: readonly string[], tier?: LanguageLookupProjectTier): string {
+  const name = path[path.length - 1] ?? ''
+  const tierLabel = projectTierLabel(tier)
+  const heading = tierLabel ? `**${escapeMarkdown(name)}** · ${escapeMarkdown(tierLabel)}` : `**${escapeMarkdown(name)}**`
+  return [heading, '', escapeMarkdown(dialect.pathText(path)), '', 'The Search Objects index is still loading this dataset. Try again in a moment.'].join('\n')
 }
 
 /** A BigQuery project's summary for 3-level hover and the lazy details drawer: PR #738 tier, dataset counts, and refresh/star hint. */
@@ -112,7 +127,8 @@ export function projectMarkdown(
     facts.push(`${datasets.length.toLocaleString('en-US')}${truncated ? '+' : ''} ${datasets.length === 1 ? 'dataset' : 'datasets'}`)
   }
   const namesOnly = info?.namesOnly === true || info?.detail === 'names'
-  if (namesOnly) facts.push('Names only (memory cap)')
+  if (state === 'loading') facts.push('Loading from disk…')
+  else if (namesOnly) facts.push('Names only (memory cap)')
   else if (info?.partial || state === 'partial') facts.push('Partially indexed')
   else if (state === 'building') facts.push('Indexing…')
   else if (state === 'skipped') facts.push('Skipped')
@@ -163,11 +179,12 @@ export function datasetMarkdown(
   if (routines) counts.push(`${routines.toLocaleString('en-US')} ${routines === 1 ? 'routine' : 'routines'}`)
   if (models) counts.push(`${models.toLocaleString('en-US')} ${models === 1 ? 'model' : 'models'}`)
   if (truncated) counts.push('more indexed…')
-  if (state === 'building') counts.push('Indexing…')
+  if (state === 'loading') counts.push('Loading from disk…')
+  else if (state === 'building') counts.push('Indexing…')
   else if (state === 'partial' || info?.partial) counts.push('Partial')
   else if (state === 'skipped') counts.push('Skipped')
   if (counts.length) lines.push('', counts.join(' · '))
-  else lines.push('', 'No indexed objects in this dataset yet.')
+  else lines.push('', state === 'loading' ? 'The Search Objects index is still loading this dataset.' : 'No indexed objects in this dataset yet.')
   if (info?.description) lines.push('', escapeMarkdown(info.description))
   if (objects.length) {
     const sample = objects.slice(0, sampleNamesLimit).map(item => escapeMarkdown(item.name)).join(', ')
@@ -193,7 +210,8 @@ export function sqlObjectMarkdown(
   object: LanguageLookupObject,
   items: readonly LanguageLookupItem[],
   truncated: boolean,
-  maxColumns = hoverColumns
+  maxColumns = hoverColumns,
+  loading = false
 ): string {
   const schema = path.length >= 2 ? path[path.length - 2] : undefined
   const titleName = schema ? `${schema}.${object.name}` : object.name
@@ -238,6 +256,11 @@ export function sqlObjectMarkdown(
       if (parameter.detail) parts.push(escapeMarkdown(parameter.detail))
       lines.push(`| ${escapeMarkdown(parameter.name)} | ${parts.join(' · ')} |`)
     }
+  } else if (loading) {
+    const dbName = path[0]
+    lines.push('', dbName
+      ? `The Search Objects index is still loading ${escapeMarkdown(dbName)}. Try again in a moment.`
+      : 'The Search Objects index is still loading this database. Try again in a moment.')
   } else if (!object.detailed) {
     lines.push('', 'Columns were left out by the Search Objects memory budget.')
   }
@@ -261,6 +284,24 @@ export function sqlObjectMarkdown(
     if (fkList.length > sqlRelationLimit) lines.push(`- and ${(fkList.length - sqlRelationLimit).toLocaleString('en-US')} more`)
   }
   return lines.join('\n')
+}
+
+/** Loading summary for a SQL Server object preview drawer when its database's Names or Children tier is still loading. */
+export function sqlLoadingMarkdown(path: readonly string[], kind?: string): string {
+  const name = path[path.length - 1] ?? ''
+  const rawSchema = path.length >= 2 ? path[path.length - 2] : undefined
+  const schema = rawSchema && rawSchema !== '*' ? rawSchema : undefined
+  const titleName = schema ? `${schema}.${name}` : name
+  const kindLabel = kind ? sqlKindLabels[kind] ?? kind : undefined
+  const heading = kindLabel ? `**${escapeMarkdown(titleName)}** · ${escapeMarkdown(kindLabel)}` : `**${escapeMarkdown(titleName)}**`
+  const dbName = path[0]
+  const displayPath = rawSchema === '*' && dbName
+    ? `[${dbName.replace(/\]/g, ']]')}]..[${name.replace(/\]/g, ']]')}]`
+    : sqlBracketPath(path)
+  const note = dbName
+    ? `The Search Objects index is still loading ${escapeMarkdown(dbName)}. Try again in a moment.`
+    : 'The Search Objects index is still loading this database. Try again in a moment.'
+  return [heading, '', escapeMarkdown(displayPath), '', note].join('\n')
 }
 
 function columnMarkdown(column: ScopeColumn, owner?: string): string {
@@ -341,8 +382,11 @@ export async function hoverFromIndex(read: HoverRead, dialect: CompletionDialect
       { path: [...path], limit: languageLookupLimits.items, details: true },
       { path: [], prefix: path[0], exact: true, limit: 1 }
     ])
-    if (!answer?.object) return
     const proj = projectInfo?.items[0]
+    if (!answer?.object) {
+      if (answer?.state === 'loading') return { span, markdown: loadingObjectMarkdown(dialect, path, proj?.tier) }
+      return
+    }
     return {
       span,
       markdown: objectMarkdown(
@@ -351,7 +395,7 @@ export async function hoverFromIndex(read: HoverRead, dialect: CompletionDialect
         answer.object,
         answer.items.map(item => ({ path: item.name, type: item.type, nullable: item.nullable, description: item.description })),
         answer.truncated,
-        { tier: proj?.tier, namesOnly: proj?.namesOnly === true || proj?.detail === 'names' }
+        { tier: proj?.tier, namesOnly: proj?.namesOnly === true || proj?.detail === 'names', loading: answer.state === 'loading' }
       )
     }
   }
@@ -374,9 +418,12 @@ export async function hoverFromIndex(read: HoverRead, dialect: CompletionDialect
             field.columns.object,
             field.columns.columns,
             field.columns.truncated,
-            { tier: proj?.tier, namesOnly: proj?.namesOnly === true || proj?.detail === 'names' }
+            { tier: proj?.tier, namesOnly: proj?.namesOnly === true || proj?.detail === 'names', loading: field.columns.loading === true }
           )
         }
+      }
+      if (field.source.kind === 'object' && field.columns.path && field.columns.loading) {
+        return { span, markdown: loadingObjectMarkdown(dialect, field.columns.path) }
       }
       const allTop = childrenOf(field.columns.columns, [])
       if (!allTop.length) return undefined
@@ -388,10 +435,21 @@ export async function hoverFromIndex(read: HoverRead, dialect: CompletionDialect
     }
     const column = columnAt(field.columns.columns, field.path)
     if (column) return { span, markdown: columnMarkdown(column, owner) }
+    if (field.source.kind === 'object') {
+      return field.columns.loading
+        ? { span, markdown: `**${escapeMarkdown(upTo.join('.'))}**\n\nThe Search Objects index is still loading this dataset. Try again in a moment.` }
+        : undefined
+    }
+    if (resolver.loading) {
+      return { span, markdown: `**${escapeMarkdown(upTo.join('.'))}**\n\nThe Search Objects index is still loading this dataset. Try again in a moment.` }
+    }
   }
   const call = dialect.functionNamed(upTo.join('.'))
   if (call && at === parts.length - 1) {
     return { span, markdown: [`**${escapeMarkdown(call.name)}**`, '', escapeMarkdown(call.summary), '', ...call.signatures.map(signature => `- ${escapeMarkdown(signature)}`)].join('\n') }
+  }
+  if (resolver.loading) {
+    return { span, markdown: `**${escapeMarkdown(upTo.join('.'))}**\n\nThe Search Objects index is still loading this dataset. Try again in a moment.` }
   }
   return undefined
 }

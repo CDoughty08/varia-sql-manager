@@ -120,8 +120,16 @@ internal static class SearchLiveChecks
             check(inFiles.Count == 0,
                 "no saved file holds an object's, the database's, the server's or the login's name, or a definition's text, in UTF-8 or UTF-16 ("
                 + distinctive.Count + " needles; found: " + (inFiles.Count == 0 ? "none" : string.Join(", ", inFiles)) + ")");
-            check((await service.Search.Store.ClearAsync()) is { Kept: 0 } cleared && cleared.Files == units && IndexStoreFolder.Units(storeFolder) == 0 && service.Search.Store.Status is { Files: 0 },
-                "a clear deletes every unit the build saved (the store starts over in a new file)");
+            var beforeNumbers = IndexStoreFolder.DatabaseNumbers(storeFolder);
+            var cleared = await service.Search.Store.ClearAsync();
+            await service.Search.Store.Idle();
+            var afterNumbers = IndexStoreFolder.DatabaseNumbers(storeFolder);
+            // Per D6, Clear deletes the old file (starting over in index-<n+1>.db) and re-announces the held fully hot units
+            // (and shared resource set) into the new file while the connection remains open.
+            check(cleared is { Kept: 0 } && cleared.Files == units
+                && beforeNumbers is [var oldNumber] && afterNumbers is [var newNumber] && newNumber > oldNumber
+                && IndexStoreFolder.Units(storeFolder) == units && service.Search.Store.Status is { Files: var afterFiles } && afterFiles == units,
+                $"a clear deletes the old store file ({string.Join(",", beforeNumbers)}) and starts over in a new file ({string.Join(",", afterNumbers)}) with the held fully hot units re-announced (cleared={cleared.Files}/{units}, afterUnits={IndexStoreFolder.Units(storeFolder)})");
         }
         finally
         {

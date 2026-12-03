@@ -159,6 +159,20 @@ internal sealed record IndexMemoryEvent(long UsedBytes, long GlobalBytes, long S
 {
     [JsonPropertyOrder(-1)] public string Type => "explorer.index.memory";
 }
+/// <summary>The global explorer.index.changed EVENT (docs/ipc.md, Global index events; <see cref="Search.IndexChangedNotifier"/>):
+/// Reason is "attached" (Databases or Datasets name the units whose tier attached), "evicted" (Targets names the hydrated
+/// targets that left memory) or "invalidated" (the index starts over). Sequence is the connection's attach sequence. Each list
+/// holds at most 64 names; Truncated says there were more.</summary>
+internal sealed record IndexChangedEvent(string ConnectionId, string Reason, long Sequence,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Databases = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<IndexChangedDataset>? Datasets = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<IndexChangedTarget>? Targets = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Truncated = null)
+{
+    [JsonPropertyOrder(-1)] public string Type => "explorer.index.changed";
+}
+internal sealed record IndexChangedDataset(string Project, string Dataset);
+internal sealed record IndexChangedTarget(string Project, string Dataset, string Name);
 /// <summary>What every connection's index holds. Objects and definitions count each held table once (a shared resource set once);
 /// Definitions and PackedDefinitions are objects, DefinitionTexts and PackedTexts the distinct texts behind them. PackedBytes is
 /// what the packed texts cost and PackedTextBytes what they would as strings. Texts and References are the pool's distinct texts
@@ -786,11 +800,11 @@ internal sealed record LanguageParseArgs(string Text);
 /// [project, dataset] objects, [project, dataset, object] the object's facts and its columns with nested fields by path. Prefix
 /// keeps the names that start with it (case ignored); Exact keeps the one name it resolves to; Details adds columns' descriptions.
 /// </summary>
-internal sealed record LanguageLookupArgs(string ConnectionId, List<LanguageLookupPath> Requests);
+internal sealed record LanguageLookupArgs(string ConnectionId, List<LanguageLookupPath> Requests, bool? Wait = null, string? RequestId = null);
 internal sealed record LanguageLookupPath(List<string> Path, string? Prefix = null, bool? Exact = null, int? Limit = null, bool? Details = null, string? Mode = null, string? Dataset = null);
 /// <summary>Index is none (never built), building or ready; one answer per request, in order.</summary>
 internal sealed record LanguageLookupResult(string Index, List<LanguageLookupAnswer> Answers);
-/// <summary>State is ready, partial, building, skipped or absent. Path is the request's as the index names it (case resolved) as far
+/// <summary>State is ready, partial, loading, building, skipped or absent. Path is the request's as the index names it (case resolved) as far
 /// as it resolved. Object is the object a path to one names, when the index holds it. Truncated: more names matched than came back.</summary>
 internal sealed record LanguageLookupAnswer(string State, List<string> Path, List<LanguageLookupItem> Items, bool Truncated, LanguageLookupObject? Object = null, string? Skip = null);
 /// <summary>A name below the path: its kind and subtype as Object Explorer names them, a column's type and nullability, a routine's
@@ -1211,7 +1225,8 @@ internal sealed record SsisRolesDto(bool Sysadmin, bool Admin, bool SsisAdmin, b
 internal sealed record SsisProfileDto(int Band, bool Cloud, string HostPlatform, string Auth, bool Rcsi, Dictionary<string, bool> Features, SsisRolesDto Roles);
 internal sealed record SsisPropertyDto(string Name, string Value);
 /// <summary>Times are datetimeoffset in ISO 8601 with their offset (never converted to datetime).</summary>
-internal sealed record SsisCatalogModel(string View, string Name, SsisProfileDto Profile, long Folders, List<SsisPropertyDto>? Properties, bool Truncated);
+/// <summary>CustomizedLevels: catalog.customized_logging_levels' names, read with the properties (an admin's, on a catalog that has them).</summary>
+internal sealed record SsisCatalogModel(string View, string Name, SsisProfileDto Profile, long Folders, List<SsisPropertyDto>? Properties, bool Truncated, List<string>? CustomizedLevels = null);
 internal sealed record SsisFolderModel(string View, long Id, string Name, string? Description, string CreatedBy, string Created, long Projects, long Environments);
 /// <summary>A sensitive parameter never carries a value.</summary>
 internal sealed record SsisParameterDto(string Name, string DataType, bool Required, bool Sensitive, string? Description, string? DesignDefault, string? Value, string ValueType, bool ValueSet,
@@ -1235,12 +1250,12 @@ internal sealed record SsisEnvironmentModel(string View, long Id, string Folder,
 /// SsisActionService.Validate refuses a member its verb does not take.
 /// Create Catalog's Password is the catalog's encryption password: the request is sensitive, and the record never prints it.</summary>
 internal sealed record SsisActionDto(string Verb, long? OperationId = null, string? Password = null, bool? EnableClr = null, bool? StartupProcedure = null,
-    string? Folder = null, string? Project = null, string? Type = null, string? EnvironmentFolder = null, string? Environment = null, long? ReferenceId = null)
+    string? Folder = null, string? Project = null, string? Type = null, string? EnvironmentFolder = null, string? Environment = null, long? ReferenceId = null, List<SsisPropertyDto>? Properties = null)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
         builder.Append("Verb = ").Append(Verb).Append(", OperationId = ").Append(OperationId).Append(", Password = ").Append(Password is null ? "null" : "<redacted>")
-            .Append(", EnableClr = ").Append(EnableClr).Append(", StartupProcedure = ").Append(StartupProcedure).Append(", ReferenceId = ").Append(ReferenceId);
+            .Append(", EnableClr = ").Append(EnableClr).Append(", StartupProcedure = ").Append(StartupProcedure).Append(", ReferenceId = ").Append(ReferenceId).Append(", Properties = ").Append(Properties is null ? "null" : Properties.Count + " properties");
         return true;
     }
 }

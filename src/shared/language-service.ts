@@ -3,7 +3,7 @@ import { z } from 'zod'
 /** Provider IDs describe a dialect, not a transport. Only sqlserver is implemented initially. */
 export const databaseProviderIdSchema = z.enum(['sqlserver', 'postgresql', 'bigquery'])
 export type DatabaseProviderId = z.infer<typeof databaseProviderIdSchema>
-export const languageLimits = { documentCharacters: 250_000, completionItems: 2_000, diagnostics: 1_000, diagnosticMessageCharacters: 4_096 } as const
+export const languageLimits = { documentCharacters: 250_000, completionItems: 2_000, diagnostics: 1_000, diagnosticMessageCharacters: 4_096, coldDatabases: 16, cancelIds: 32 } as const
 const identifier = z.string().min(1).max(128)
 export const languageContextSchema = z.object({
   providerId: databaseProviderIdSchema,
@@ -23,8 +23,15 @@ export const languageRequestSchema = z.object({
   text: z.string().max(languageLimits.documentCharacters), context: languageContextSchema, position: languagePositionSchema
 }).strict()
 export type LanguageRequest = z.infer<typeof languageRequestSchema>
+export const languageHoverRequestSchema = languageRequestSchema.extend({ requestId: z.uuid().optional() }).strict()
+export type LanguageHoverRequest = z.infer<typeof languageHoverRequestSchema>
 export const languageRefreshRequestSchema = languageRequestSchema.omit({ position: true })
 export type LanguageRefreshRequest = z.infer<typeof languageRefreshRequestSchema>
+export const languageDiagnosticsRequestSchema = languageRefreshRequestSchema.extend({ active: z.boolean().optional() }).strict()
+export type LanguageDiagnosticsRequest = z.infer<typeof languageDiagnosticsRequestSchema>
+export const languageCancelSchema = z.object({
+  requestIds: z.array(z.uuid()).min(1).max(languageLimits.cancelIds).refine(ids => new Set(ids).size === ids.length, 'Duplicate request id.')
+}).strict()
 export const languageRefreshResultSchema = z.object({ refreshed: z.boolean() }).strict()
 export type LanguageRefreshResult = z.infer<typeof languageRefreshResultSchema>
 export const languageCloseSchema = z.object({ documentId: z.uuid() }).strict()
@@ -46,7 +53,11 @@ export const languageDiagnosticSchema = z.object({
 }).strict()
 export type LanguageDiagnostic = z.infer<typeof languageDiagnosticSchema>
 export const languageDiagnosticResultSchema = z.object({
-  version: z.number().int().min(1).max(2 ** 31 - 1), items: z.array(languageDiagnosticSchema).max(languageLimits.diagnostics), isIncomplete: z.boolean()
+  version: z.number().int().min(1).max(2 ** 31 - 1), items: z.array(languageDiagnosticSchema).max(languageLimits.diagnostics), isIncomplete: z.boolean(),
+  coldDatabases: z.array(identifier).max(languageLimits.coldDatabases).optional(),
+  coldTruncated: z.boolean().optional(),
+  coldCount: z.number().int().min(0).max(1_000_000).optional(),
+  attachSequence: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional()
 }).strict()
 export type LanguageDiagnosticResult = z.infer<typeof languageDiagnosticResultSchema>
 export const languageStatusSchema = z.object({ providers: z.array(z.object({

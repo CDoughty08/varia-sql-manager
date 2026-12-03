@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (479)
+## Commands (484)
 
 ### File
 
@@ -438,6 +438,11 @@ keys it uses are listed below.
 | Refresh Properties | `ssis.refreshProperties` | F5 (`activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && activeDocumentIsSsis` | — |
 | Add Reference | `ssis.addReference` | — | — | — | `backendReady && activeDocumentIsSsis` | Query Output context menu › Add Reference… |
 | Remove Reference | `ssis.removeReference` | — | — | — | `backendReady && activeDocumentIsSsis` | Query Output context menu › Remove Reference… |
+| Catalog Properties | `ssis.catalogProperties` | — | — | — | `backendReady && explorerSelectionKind == 'ssisCatalog'` | Object Explorer context menu › Properties |
+| Apply Catalog Properties | `ssisCatalogProperties.apply` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
+| Discard Catalog Property Changes | `ssisCatalogProperties.discard` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
+| Refresh Catalog Properties | `ssisCatalogProperties.refresh` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
+| Stop Applying Catalog Properties | `ssisCatalogProperties.stop` | — | — | — | `activeDocumentIsSsisCatalog` | — |
 
 ### Tools
 
@@ -905,6 +910,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `9_properties` | **P**roperties | `ssis.projectProperties` | `explorerNode == 'ssisProject' && ssisVerbProjectProperties != ''` |
 | `9_properties` | **P**roperties | `ssis.packageProperties` | `explorerNode == 'ssisPackage' && ssisVerbPackageProperties != ''` |
 | `9_properties` | **P**roperties | `ssis.environmentProperties` | `explorerNode == 'ssisEnvironment' && ssisVerbEnvironmentProperties != ''` |
+| `9_properties` | P**r**operties | `ssis.catalogProperties` | `explorerNode == 'ssisCatalog' && !explorerServerLost` |
 | `9_properties` | P**r**operties | `explorer.bigQueryProperties` | `(explorerNode == 'bqTable' \|\| explorerNode == 'bqView' \|\| explorerNode == 'bqMaterializedView' \|\| explorerNode == 'bqExternalTable' \|\| explorerNode == 'bqRoutine' \|\| explorerNode == 'bqDataset') && !explorerServerLost` |
 
 #### Object Explorer context menu › New
@@ -1385,7 +1391,7 @@ Right-click a step in a job document's Steps › Flow view, which selects it, or
 | --- | --- | --- | --- |
 | step types | One item per step type the server offers (T-SQL, PowerShell, CmdExec, SSIS…) | `agentJob.addStepAfter` | Always |
 
-## Context keys (215)
+## Context keys (216)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1429,6 +1435,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `activeDocumentProvider` | `''`, `'sqlserver'`, `'bigquery'` | state | The engine of the active document (`src/shared/providers.ts`): 'sqlserver' or 'bigquery', or '' with no document open. A command's `providers` is checked against it, except an Object Explorer command's, one run on an Object Explorer node or search result, and one that finds its own object (`commandProviderKey`). |
 | `activeDocumentIsText` | boolean | state | The active document has text in the editor: a query or a value opened from the results, not a table designer, Database Properties, SSIS properties or an Activity Monitor. |
 | `activeDocumentIsDesigner` | boolean | state | The active document is a table designer. |
+| `activeDocumentIsSsisCatalog` | boolean | state | The active document is Catalog Properties (SSISDB › Properties). |
 | `activeDocumentIsSsis` | boolean | state | The active document is the properties of an SSIS Catalog folder, project, package or environment. |
 | `activeDocumentIsSsisOperations` | boolean | state | The active document is Integration Services: the catalog's operations, a package's runs or a run's page. |
 | `ssisPlace` | `'list'`, `'package'`, `'execution'`, `''` | state | What the active Integration Services document shows: list, package or execution (empty outside it). |

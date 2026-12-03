@@ -317,6 +317,17 @@ internal sealed partial class ObjectSearchService
                 || state.Index.Databases.Any(read => read.Dataset is not null && read.Database == project));
     }
 
+    /// <summary>Whether BigQuery's memory floors are active: when saving AND eviction are both enabled, the floors fold into the
+    /// cache (admission and eviction decide instead); with saving off (or no store) or eviction off, today's floors stay (K19).</summary>
+    internal bool BigQueryFloorsActive => !(EvictionEnabled && Store.Saves);
+
+    internal long BigQueryNamesFloor => BigQueryFloorsActive ? Limits.BigQueryNamesFloorBytes : 0;
+
+    internal long BigQueryDetailsFloor(bool discovered, bool holds) =>
+        BigQueryFloorsActive ? Limits.BigQueryDetailsFloor(discovered, holds) : 0;
+
+    internal long BigQueryDiscoveredFloor => BigQueryFloorsActive ? Limits.BigQueryDiscoveredFloorBytes : 0;
+
     /// <summary>The editor's lookup into a BigQuery connection's index (<see cref="BigQueryLookup"/>): a snapshot of its build's state
     /// and the reads held now. A connection with no index yet still answers its billing project.</summary>
     internal BigQueryLookup LookupBigQuery(string connectionId, string billing, IndexReservation? reservation = null)
@@ -339,7 +350,7 @@ internal sealed partial class ObjectSearchService
             var recent = state.RecentProjects.OrderByDescending(pair => pair.Value).Select(pair => pair.Key).ToList();
             return new(billing, others, databases, state.NamesOnly, state.Skipped.ToList(), state.Building, state.Built, budget, Changed,
                 [.. state.PartialProjects], new Dictionary<string, ObjectIndexSkip>(state.ProjectListingSkips, StringComparer.Ordinal),
-                new Dictionary<(string Project, string Dataset), ObjectIndexSkip>(state.DatasetSkips), Limits.BigQueryNamesFloorBytes,
+                new Dictionary<(string Project, string Dataset), ObjectIndexSkip>(state.DatasetSkips), BigQueryNamesFloor,
                 starredProjects: [.. state.StarredProjects], recentProjects: recent, phase: state.FullBuild ? state.Phase : null,
                 externalHydratedProjects: [.. externalOnly], hydratedOnlyDatasets: [.. state.HydratedOnlyDatasets],
                 ledger: ledger, reservation: reservation, onUsed: state.Index.Sink is { } sink ? sink.Used : null);
@@ -407,6 +418,7 @@ internal sealed partial class ObjectSearchService
         var definitions = args.Definitions ?? true;
         SetMemoryLimit(args.MemoryLimitMiB);
         var state = GetOrAddState(args.ConnectionId);
+        CaptureBigQuerySource(args.ConnectionId, source);
         // A dataset's file is its verified principal's, whatever project the connection bills.
         state.Index.Sink ??= Store.Sink(IndexStoreScope.BigQuery(source.Principal(args.ConnectionId)));
         // Discovered projects' details keep the most free, so they give way before the billing and starred projects' do. A
@@ -1805,7 +1817,7 @@ internal sealed partial class ObjectSearchService
                     var wave3Fresh = wave3DiscoveredPending.Where(pair => !wave3HoldingKeys.Contains(pair.Key)).ToList();
                     if (wave3Fresh.Count > 0 && wave3BudgetTight == 0)
                     {
-                        var reserveFloor = Limits.BigQueryDiscoveredFloorBytes;
+                        var reserveFloor = BigQueryDiscoveredFloor;
                         using var wave3DiscoveredStop = CancellationTokenSource.CreateLinkedTokenSource(stop);
                         var deferred = new ConcurrentQueue<KeyValuePair<(string, string), (List<BigQueryEntry> Listed, int[] Read, bool Cut, bool ForceSave)>>();
                         try
@@ -1959,8 +1971,12 @@ internal sealed partial class ObjectSearchService
     private ObjectIndexSkip? Hold(State state, CancellationTokenSource owner, string project, string dataset, IReadOnlyList<BigQueryEntry> entries, bool definitions, bool discovered,
         CancellationToken token, BigQuerySaved saved, IReadOnlyList<int>? details, DatabaseIndex? old, IndexBuildLease? lease = null, bool willPass2 = false)
     {
-        var (namesFloor, detailsFloor) = (Limits.BigQueryNamesFloorBytes, Limits.BigQueryDetailsFloor(discovered, old is { Detailed: true }));
-        var reader = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor, lease);
+        var holdsDetails = old is { Detailed: true };
+        var namesFloor = BigQueryNamesFloor;
+        var detailsFloor = BigQueryDetailsFloor(discovered, holdsDetails);
+        var newDetailsFloor = BigQueryDetailsFloor(discovered, holds: false);
+        var heldDetailKeys = holdsDetails && newDetailsFloor > detailsFloor ? BigQueryEntries.HeldDetailKeys(old) : null;
+        var reader = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor, lease, newDetailsFloor, heldDetailKeys);
         var built = reader.Read(project, dataset, entries, true, definitions);
         var failedNeed = reader.NeededBytes;
         var childrenLeftOut = false;
@@ -1995,7 +2011,7 @@ internal sealed partial class ObjectSearchService
                 if (!changed) return false;
                 token.ThrowIfCancellationRequested();
                 changed = false;
-                reader = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor, lease);
+                reader = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor, lease, newDetailsFloor, heldDetailKeys);
                 built = reader.Read(project, dataset, attempt, true, definitions);
                 return built is not null;
             }
@@ -2034,7 +2050,7 @@ internal sealed partial class ObjectSearchService
         }
         if (built is null)
         {
-            reader = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor, lease);
+            reader = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor, lease, newDetailsFloor, heldDetailKeys);
             built = reader.Read(project, dataset, entries, false, definitions);
             childrenLeftOut = built is not null;
             // When children: false also fails (unheld TOO_LARGE), record only the names-only fallback's own need
@@ -2374,7 +2390,7 @@ internal sealed partial class ObjectSearchService
     private LanguageHydrateOutcome MergeHydratedEntry(State state, string project, string dataset, BigQueryEntry freshEntry, bool tracked)
     {
         var key = project + "\u0001" + dataset;
-        var namesFloor = Limits.BigQueryNamesFloorBytes;
+        var namesFloor = BigQueryNamesFloor;
         var isFreshRoutine = freshEntry.Kind == "bqRoutine";
         const int maxRetries = 3;
         for (var attempt = 0; attempt < maxRetries; attempt++)
@@ -2392,7 +2408,10 @@ internal sealed partial class ObjectSearchService
             try
             {
                 // Build and allocate outside state.Gate so concurrent lookups and searches never stall on BigQueryReader.Read.
-                var detailsFloor = Limits.BigQueryDetailsFloor(false, old is { Detailed: true });
+                var holdsDetails = old is { Detailed: true };
+                var detailsFloor = BigQueryDetailsFloor(false, holdsDetails);
+                var newDetailsFloor = BigQueryDetailsFloor(false, holds: false);
+                var heldDetailKeys = holdsDetails && newDetailsFloor > detailsFloor ? BigQueryEntries.HeldDetailKeys(old) : null;
                 var entries = new List<BigQueryEntry>();
                 var replaced = false;
                 if (old is not null)
@@ -2418,11 +2437,13 @@ internal sealed partial class ObjectSearchService
                     }
                 }
                 if (!replaced) entries.Add(freshEntry);
-                var built = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor).Read(project, dataset, entries, children: true, definitions: definitions);
+                var built = new BigQueryReader(Limits, pool, old, namesFloor, detailsFloor, newDetailsFloor: newDetailsFloor, heldDetailKeys: heldDetailKeys).Read(project, dataset, entries, children: true, definitions: definitions);
                 if (built is null)
                     return new(project, dataset, freshEntry.Name, "budget", "TOO_LARGE");
                 // Individual JIT merges stay in memory only and never overwrite full saved dataset snapshots on disk.
                 built.SaveWhenHeld = false;
+                // A dataset outside the index, never saved: evictable as a whole unit (Tiers, Hydrated-only datasets).
+                built.HydratedOnly = old is null || old.HydratedOnly;
                 var committed = false;
                 var closed = false;
                 lock (state.Gate)

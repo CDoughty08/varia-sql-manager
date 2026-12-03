@@ -33,8 +33,7 @@ internal enum IndexLedgerTier : byte
 /// </summary>
 internal readonly record struct TierStructuralCharges(long Names, long Children, long Definitions, long Listing, long Lookup, long Residual)
 {
-    public long ChildrenWithoutLookup => Children - Lookup;
-    public long BaseTotal => Names + ChildrenWithoutLookup + Definitions + Listing + Residual;
+    public long BaseTotal => Total - Lookup;
     public long Total => Names + Children + Definitions + Listing + Residual;
 
     public long BytesFor(IndexLedgerTier tier) => tier switch

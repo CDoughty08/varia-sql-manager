@@ -78,6 +78,7 @@ import { actionsContribution } from '../../src/renderer/src/contributions/action
 import { designerContribution } from '../../src/renderer/src/contributions/designer'
 import { TableDesignerService } from '../../src/renderer/src/designer/TableDesignerService'
 import { SsisPropertiesService } from '../../src/renderer/src/ssis/SsisPropertiesService'
+import { CatalogPropertiesService } from '../../src/renderer/src/ssis/CatalogPropertiesService'
 import { SsisPlacesService } from '../../src/renderer/src/ssis/SsisPlacesService'
 import { ssisContribution } from '../../src/renderer/src/contributions/ssis'
 import { DatabasePropertiesService } from '../../src/renderer/src/properties/DatabasePropertiesService'
@@ -144,6 +145,7 @@ export function backendApi(initial: BackendState = { status: 'starting', generat
   return {
     getBackendState: vi.fn<VariaApi['getBackendState']>(async () => { await Promise.resolve(); return { ok: true, value: current } }),
     onBackendState: vi.fn<VariaApi['onBackendState']>(callback => { listeners.add(callback); return () => { listeners.delete(callback) } }),
+    onIndexChanged: vi.fn<VariaApi['onIndexChanged']>(() => () => {}),
     restartBackend: vi.fn<VariaApi['restartBackend']>(async () => ({ ok: true, value: true })),
     push: (state: BackendState) => { current = state; listeners.forEach(listener => listener(state)) },
     listeners
@@ -463,6 +465,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const ssisCatalog = new CreateCatalogService({ api, connections, explorer, longRuns })
   const designers = new TableDesignerService({ api, documents, files, connections, explorer, targetIdOf })
   const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf })
+  const ssisCatalogProperties = new CatalogPropertiesService({ api, documents, files, connections, targetIdOf, focusEditor })
   const properties = new DatabasePropertiesService({ api, documents, files, connections, explorer, targetIdOf, focusEditor, close: id => { void files.close(id) }, ...(options.timers ? { timers: options.timers } : {}) })
   const tableProperties = new TablePropertiesService({ api, documents, files, connections, targetIdOf, scriptingOptions, results, focusEditor, ...(options.timers ? { timers: options.timers } : {}) })
   const newDatabase = new NewDatabaseService({ api, documents, files, connections, explorer, longRuns, focusEditor, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
@@ -487,7 +490,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
   const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
   const logViewerRecycled = vi.fn<(connectionId: string) => void>()
-  const logViewer = new LogViewerService({ api, documents, panes, live, connections, targetIdOf, recycled: logViewerRecycled })
+  const logViewerAgentProperties = vi.fn<(connectionId: string) => void>()
+  const logViewer = new LogViewerService({ api, documents, panes, live, connections, targetIdOf, recycled: logViewerRecycled, agentProperties: logViewerAgentProperties })
   const overviewFixes = {
     failedJobs: vi.fn<AgentOverviewFixes['failedJobs']>(), jobsView: vi.fn<NonNullable<AgentOverviewFixes['jobsView']>>(),
     alerts: vi.fn<NonNullable<AgentOverviewFixes['alerts']>>(), changeOwner: vi.fn<AgentOverviewFixes['changeOwner']>(),
@@ -621,6 +625,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     longRuns,
     designers,
     ssisProperties,
+    ssisCatalogProperties,
     ssisPlaces,
     properties,
     tableProperties,
@@ -740,6 +745,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     longRuns.dispose()
     designers.dispose()
     ssisProperties.dispose()
+    ssisCatalogProperties.dispose()
     activity.dispose()
     properties.dispose()
     tableProperties.dispose()
@@ -805,6 +811,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     longRuns,
     designers,
     ssisProperties,
+    ssisCatalogProperties,
     ssisPlaces,
     properties,
     tableProperties,
@@ -825,6 +832,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     credentialDocuments,
     logViewer,
     logViewerRecycled,
+    logViewerAgentProperties,
     overviewFixes,
     agentOverview,
     agentJobs,

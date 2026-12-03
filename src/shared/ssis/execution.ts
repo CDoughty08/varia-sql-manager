@@ -64,10 +64,15 @@ export const typeChipLabel = (type: number, count: number): string => `${message
 /** The earliest error the read holds (messages come newest first): the run page pins it above the list. */
 export const firstError = (messages: readonly SsisExecutionMessage[]): SsisExecutionMessage | undefined => messages.findLast(message => message.type === 120)
 
-/** The median of the package's earlier succeeded runs in the run strip (this run left out), in seconds: the usual duration. */
+/** catalog.executions.status of a completed run, which the run history counts as succeeded. */
+const completedStatus = 9
+/** The median of the package's earlier succeeded (or completed) runs in the run history (this run left out), in seconds: the
+ *  usual duration and the run history's dashed line, which agree on a run page. Between two middle runs, their mean. */
 export function usualSeconds(runs: readonly { readonly id: number; readonly status: number; readonly started?: string; readonly ended?: string }[], except?: number): number | undefined {
-  const seconds = runs.filter(run => run.id !== except && run.status === succeededStatus).map(run => secondsBetween(run.started, run.ended)).filter((value): value is number => value !== undefined).sort((a, b) => a - b)
-  return seconds.length === 0 ? undefined : seconds[Math.floor((seconds.length - 1) / 2)]
+  const seconds = runs.filter(run => run.id !== except && (run.status === succeededStatus || run.status === completedStatus)).map(run => secondsBetween(run.started, run.ended)).filter((value): value is number => value !== undefined).sort((a, b) => a - b)
+  if (seconds.length === 0) return undefined
+  const middle = (seconds.length - 1) / 2
+  return Math.round((seconds[Math.floor(middle)] + seconds[Math.ceil(middle)]) / 2)
 }
 
 const instant = (iso: string | undefined): number | undefined => {

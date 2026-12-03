@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { planParseSchema, planDocumentSchema } from '../shared/plans'
 import { estimatedPlanRequestSchema, estimatedPlanResultSchema } from '../shared/estimated-plans'
-import { indexStoreConfigureModes, type RpcMethod } from '../shared/contracts'
+import { indexChangedMaxItems, indexStoreConfigureModes, type RpcMethod } from '../shared/contracts'
 import { bigQueryDryRunRequestSchema, bigQueryDryRunResultSchema } from '../shared/bigquery/dry-run'
 import { resultsRemoteQuerySchema } from '../shared/bigquery/remote-view'
 import { bigQueryPreviewTargetSchema, bigQueryPropertiesRequestSchema, bigQueryPropertiesSchema } from '../shared/bigquery/objects'
@@ -25,7 +25,7 @@ import { agentHistoryMessageResultSchema, agentHistoryMessageSchema } from '../s
 import { agentCounterValuesResultSchema, agentCounterValuesSchema } from '../shared/actions/agent-alert.ts'
 import { agentErrorLogsResultSchema, agentErrorLogsSchema } from '../shared/agent/error-log.ts'
 import { languageParseResultSchema, languageParseSchema } from '../shared/agent/parse.ts'
-import { languageCloseSchema, languageRequestSchema, languageCompletionsSchema, languageHoverSchema, languageStatusSchema, languageRefreshRequestSchema, languageRefreshResultSchema, languageDiagnosticResultSchema, languageDefinitionSchema } from '../shared/language-service'
+import { languageCloseSchema, languageRequestSchema, languageHoverRequestSchema, languageDiagnosticsRequestSchema, languageCompletionsSchema, languageHoverSchema, languageStatusSchema, languageRefreshRequestSchema, languageRefreshResultSchema, languageDiagnosticResultSchema, languageDefinitionSchema } from '../shared/language-service'
 
 // Identifiers are used verbatim by the backend, so they are never trimmed here (a database may be named ' x').
 const name = z.string().min(1).max(128).refine(value => value.trim().length > 0)
@@ -94,8 +94,8 @@ const queryExecuteMultiSchema = z.object({
 export const requestSchemas = {
   'language.status': z.object({}).strict(),
   'language.complete': languageRequestSchema,
-  'language.hover': languageRequestSchema,
-  'language.diagnostics': languageRefreshRequestSchema,
+  'language.hover': languageHoverRequestSchema,
+  'language.diagnostics': languageDiagnosticsRequestSchema,
   'language.refresh': languageRefreshRequestSchema,
   'language.close': languageCloseSchema,
   'language.definition': languageRequestSchema,
@@ -278,6 +278,27 @@ export const indexStoreConfigureSchema = z.object({
 export const secretStorageStateSchema = z.object({ available: z.boolean(), reason: z.enum(['no-keyring', 'unknown-backend', 'unavailable']).optional() }).strict()
 /** explorer.indexStore.clear's answer as main hands it to the page: three counts, nothing else. */
 export const indexStoreClearedSchema = z.object({ files: z.number().int().min(0), bytes: z.number().int().min(0), kept: z.number().int().min(0) }).strict()
+// Names as the backend's index holds them, bounded as the backend's IndexChangedNotifier bounds them (a name past them is not
+// sent, and the event says truncated): no stricter rule, so a name the index holds can never make main drop a whole edge.
+const changedDatabase = z.string().min(1).max(128)
+const changedProject = z.string().min(1).max(128)
+const changedDataset = z.string().min(1).max(1024)
+const changedHead = { type: z.literal('explorer.index.changed'), connectionId, sequence: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) }
+/** The global explorer.index.changed EVENT (id 0) as the backend sends it (docs/ipc.md, Global index events). */
+export const indexChangedEventSchema = z.discriminatedUnion('reason', [
+  z.object({
+    ...changedHead, reason: z.literal('attached'),
+    databases: z.array(changedDatabase).max(indexChangedMaxItems).optional(),
+    datasets: z.array(z.object({ project: changedProject, dataset: changedDataset }).strict()).max(indexChangedMaxItems).optional(),
+    truncated: z.literal(true).optional()
+  }).strict(),
+  z.object({
+    ...changedHead, reason: z.literal('evicted'),
+    targets: z.array(z.object({ project: changedProject, dataset: changedDataset, name: z.string().min(1).max(1024) }).strict()).max(indexChangedMaxItems),
+    truncated: z.literal(true).optional()
+  }).strict(),
+  z.object({ ...changedHead, reason: z.literal('invalidated') }).strict()
+])
 /** varia:results-save. The name only suggests the file; the path comes from main's save dialog. `suggestedSuffix`, the end
  *  of the name that tells results apart ('-Result2-Pivot'), is kept whole when main shortens the name. */
 export const resultsSaveRequestSchema = z.object({ jobId: z.uuid(), generation: u31, resultId: u32, format: z.enum(['csv', 'tsv', 'json']).optional(), suggestedName: z.string().min(1).max(limits.jobs.suggestedName), suggestedSuffix: z.string().min(1).max(limits.jobs.suggestedName).optional(), viewId: u32.optional(), ...turned }).strict().refine(...turnedRule)

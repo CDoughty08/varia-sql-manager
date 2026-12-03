@@ -21,8 +21,11 @@ import { ScriptingRequests } from './backend/scripting-requests'
 import { ActionRequests } from './backend/action-requests'
 import { actionProgressRelay } from './action-progress'
 import { indexProgressRelay } from './index-progress'
+import { forwardIndexChanged } from './index-changed'
+import { clearSavedIndexes, clearSavedIndexesPrompt } from './index-store-clear'
 import { SsisRequests } from './backend/ssis-requests'
 import { ActivityRequests } from './backend/activity-requests'
+import { LanguageRequests } from './backend/language-requests'
 import { cancellableRequests, connectionRequestLimits, RendererRequests } from './backend/renderer-requests'
 import { dialogQueue } from './dialog-queue'
 import { saveDefaultPath } from './file-names'
@@ -91,6 +94,7 @@ import { scriptCancelSchema } from '../shared/scripting/schema.ts'
 import { actionCancelSchema } from '../shared/actions/schema.ts'
 import { ssisCancelSchema } from '../shared/ssis/schema.ts'
 import { activityCancelSchema } from '../shared/activity/schema.ts'
+import { languageCancelSchema } from '../shared/language-service'
 import type { CommandId } from '../shared/commands/catalog'
 import { sanitizeLabel } from '../shared/theme/format'
 import type { ResolvedTheme, ThemeState } from '../shared/theme/types'
@@ -1046,6 +1050,8 @@ app.whenReady().then(async () => {
     trace: !app.isPackaged && process.env.VARIA_IPC_TRACE === '1' ? line => console.error(line) : undefined,
     power: powerMonitor,
     onGlobalEvent: (event, generation) => {
+      // An edge, not a sample: its own channel to the main window, never the results port's keep-latest memory replay.
+      if (forwardIndexChanged(event, generation, { state: () => backend.state, send: changed => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:index-changed', changed) } })) return
       const memory = memoryEventSchema.safeParse(event)
       if (!memory.success) return
       const { feature, report } = memoryReport(memory.data, generation)
@@ -1114,6 +1120,7 @@ app.whenReady().then(async () => {
   const actionRequests = new ActionRequests(backend)
   const ssisRequests = new SsisRequests(backend)
   const activityRequests = new ActivityRequests(backend)
+  const languageRequests = new LanguageRequests(backend)
   // The Connect dialog's connect and Load databases, which its Stop cancels (a Microsoft Entra sign-in waits for the browser).
   const connectionRequests = new RendererRequests(backend, connectionRequestLimits, 'connection')
   backend.onState(state => {
@@ -1514,10 +1521,12 @@ app.whenReady().then(async () => {
       const jobs = jobKey === undefined ? undefined : method === 'query.executeMulti'
         ? multiJobRecorder(effectiveQueryId!, jobKey, (validated as RpcMethods['query.executeMulti']['params']).targets)
         : jobRecorder(queryId!, jobKey, profileOf((validated as { connectionId?: string }).connectionId ?? ''), (validated as { connectionId?: string }).connectionId, method === 'query.attach' ? (validated as { jobId?: string }).jobId : undefined)
-      // An Object Explorer load, a script, an object action, an SSIS Catalog read or write, a session's Details or a connect
-      // with a requestId is registered before it is sent, so its cancel channel can always find it.
-      const cancellable = cancellableRequests(method, { explorer: explorerRequests, scripting: scriptingRequests, actions: actionRequests, ssis: ssisRequests, activity: activityRequests, connections: connectionRequests }, prepared.context?.requestId)
-      const load = cancellable?.begin(prepared.context?.requestId ?? (validated as RpcMethods['explorer.children' | 'explorer.index' | 'explorer.search' | 'explorer.peek' | 'explorer.peekDependencies' | 'explorer.peekDefinition' | 'explorer.dependencies' | 'scripting.script' | 'actions.describe' | 'actions.script' | 'actions.execute' | 'ssis.describe' | 'ssis.execute' | 'ssis.catalogSetup' | 'ssis.execution' | 'ssis.packageRuns' | 'activity.details']['params']).requestId)
+      // An Object Explorer load, a script, an object action, an SSIS Catalog read or write, a session's Details, a waiting
+      // language lookup/hover with a requestId, or a connect with a requestId is registered before it is sent, so its cancel
+      // channel can always find it.
+      const languageRequestId = method === 'language.hover' || method === 'language.lookup' ? (validated as { requestId?: string }).requestId : undefined
+      const cancellable = cancellableRequests(method, { explorer: explorerRequests, scripting: scriptingRequests, actions: actionRequests, ssis: ssisRequests, activity: activityRequests, connections: connectionRequests, language: languageRequests }, prepared.context?.requestId, languageRequestId)
+      const load = cancellable?.begin(prepared.context?.requestId ?? languageRequestId ?? (validated as RpcMethods['explorer.children' | 'explorer.index' | 'explorer.search' | 'explorer.peek' | 'explorer.peekDependencies' | 'explorer.peekDefinition' | 'explorer.dependencies' | 'scripting.script' | 'actions.describe' | 'actions.script' | 'actions.execute' | 'ssis.describe' | 'ssis.execute' | 'ssis.catalogSetup' | 'ssis.execution' | 'ssis.packageRuns' | 'activity.details']['params']).requestId)
       // A long action's STATS progress goes back only to the window that sent it (varia:actions-progress).
       const progress = method === 'actions.execute' ? actionProgressRelay((validated as RpcMethods['actions.execute']['params']).requestId, event.sender) : undefined
       // An object index build's progress goes back only to the window that started it (varia:explorer-index-progress).
@@ -1576,6 +1585,8 @@ app.whenReady().then(async () => {
   handle('varia:ssis-cancel', value => ({ cancelled: ssisRequests.cancel(ssisCancelSchema.parse(value).requestIds) }))
   // Closing an Activity Monitor session's Details: its read stops in SQL Server (an attention) and answers CANCELLED.
   handle('varia:activity-cancel', value => ({ cancelled: activityRequests.cancel(activityCancelSchema.parse(value).requestIds) }))
+  // Cancelling a waiting language hover or lookup stops its backend wait at once while any cold load in flight continues.
+  handle('varia:language-cancel', value => ({ cancelled: languageRequests.cancel(languageCancelSchema.parse(value).requestIds) }))
   // The Connect dialog's Stop: a connect waiting for SQL Server or for a Microsoft Entra sign-in in the browser ends at once.
   handle('varia:connections-cancel', async value => {
     const ids = connectionCancelSchema.parse(value).requestIds
@@ -1596,7 +1607,10 @@ app.whenReady().then(async () => {
     clear: () => backend.request('entra.cache.clear', {})
   }))
   // The page learns only the counts and whether a key store exists: never the key, its ciphertext or the folder.
-  handle('varia:index-store-clear', async () => indexStoreClearedSchema.parse(await backend.request('explorer.indexStore.clear', {})))
+  handle('varia:index-store-clear', () => clearSavedIndexes({
+    confirm: async () => (await pageDialog((window, signal) => dialog.showMessageBox(window, { ...clearSavedIndexesPrompt, buttons: [...clearSavedIndexesPrompt.buttons], signal }), { response: 1, checkboxChecked: false }, true)).response === 0,
+    clear: async () => indexStoreClearedSchema.parse(await backend.request('explorer.indexStore.clear', {}))
+  }))
   handle('varia:index-store-storage', async () => secretStorageStateSchema.parse(await searchIndexKeys.storage()))
   handle('varia:files-open', async () => {
     const selected = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Open SQL query', filters: [{ name: 'SQL files', extensions: ['sql'] }, ...fileKinds.sqlplan.filters, { name: 'Text files', extensions: ['txt'] }], properties: ['openFile', 'multiSelections'] }), { canceled: true, filePaths: [] })

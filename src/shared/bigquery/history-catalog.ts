@@ -6,15 +6,20 @@ export const jobHistorySource = 'bigquery.jobs' as const
 export const jobHistoryProbe = 'bigquery.jobs.list' as const
 
 export const jobHistoryLimits = {
-  /** The newest top-level jobs one view holds; the status says when more exist in the range. */
-  jobs: 1000,
-  /** jobs.list's page size (maxResults). */
-  pageJobs: 100,
+  /** The top-level jobs one view holds, newest first: a safety bound sized by memory (each job is a few KB in the backend). A
+   *  range holding more keeps the newest and the status says so. */
+  jobs: 35_000,
+  /** jobs.list's page size (maxResults); a page too large or too slow for its budget asks for a quarter as many. */
+  pageJobs: 1000,
+  /** The longest range, preset or custom (a custom one may lie anywhere within BigQuery's retention). */
+  rangeDays: 14,
+  /** The range is listed in slices of this many hours, newest first, up to `slices` of them at once. */
+  sliceHours: 24, slices: 4,
   /** One refresh's response bytes; the next refresh goes on from where it stopped. */
   responseBytes: 10 * 1024 * 1024,
   /** A grid cell's SQL preview, in characters (one line). */
   previewChars: 200,
-  /** BigQuery keeps jobs for 180 days: the widest range, and how far back a custom range may start. */
+  /** BigQuery keeps jobs for 180 days: how far back a custom range may start. */
   retentionDays: 180,
   /** A script's children listed under it, in statement order. */
   children: 1000,
@@ -33,9 +38,10 @@ export const jobHistoryLimits = {
 } as const
 
 /** The time ranges the header offers, in hours back from now; Custom names its own start and end. */
-export const jobHistoryRanges: readonly { readonly hours: 1 | 24 | 168 | 720; readonly label: string }[] = [
-  { hours: 1, label: 'Last hour' }, { hours: 24, label: 'Last 24 hours' }, { hours: 168, label: 'Last 7 days' }, { hours: 720, label: 'Last 30 days' }
+export const jobHistoryRanges: readonly { readonly hours: JobHistoryHours; readonly label: string }[] = [
+  { hours: 1, label: 'Last hour' }, { hours: 24, label: 'Last 24 hours' }, { hours: 168, label: 'Last 7 days' }, { hours: 336, label: 'Last 14 days' }
 ]
+export type JobHistoryHours = 1 | 24 | 168 | 336
 export const jobHistoryDefaultHours = 24
 
 /** A job's state as the grid shows it. BigQuery has only PENDING, RUNNING and DONE: failed and cancelled are DONE jobs with an
@@ -80,10 +86,10 @@ export const jobHistoryColumns = [
 export type JobHistoryColumn = typeof jobHistoryColumns[number]['id']
 /** The column the filter box searches: job id, user, destination and the SQL preview. */
 export const jobHistoryTextColumns = ['job', 'user', 'destination', 'sql'] as const satisfies readonly JobHistoryColumn[]
-/** What the probe's status reports: jobs held, whether more exist in the range (1), whether the list is still loading after a
- *  refresh stopped at its budget (1), the locations BigQuery could not read (comma separated), open jobs, and whether the
- *  All users listing was refused (1). */
-export const jobHistoryStatus = ['held', 'more', 'loading', 'unreachable', 'open', 'allUsersDenied'] as const
+/** What the probe's status reports: jobs shown, whether the range holds more than the view keeps (1), whether the range is
+ *  still loading (1), the locations BigQuery could not read (comma separated), open jobs, whether the All users listing was
+ *  refused (1), how much of the range is loaded (0 to 100) and the creation time (epoch ms) back to which every job is loaded. */
+export const jobHistoryStatus = ['held', 'more', 'loading', 'unreachable', 'open', 'allUsersDenied', 'progress', 'reached'] as const
 
 /** The document's title, and its tab: the history and the connection it lists. */
 export const jobHistoryTitle = 'Job History'

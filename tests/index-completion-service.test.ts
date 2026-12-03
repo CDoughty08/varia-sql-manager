@@ -5,7 +5,8 @@ import type { BigQueryIndexScope, ObjectIndexProgress, ObjectIndexResult, Object
 import { languageHydrateLimits, type LanguageHydrateRequest, type LanguageHydrateResult, type LanguageLookupAnswer, type LanguageLookupPath, type LanguageLookupResult } from '../src/shared/language-lookup'
 import type { SettingKey, SettingValue } from '../src/shared/settings/catalog'
 import { googleSqlLanguageId } from '../src/renderer/src/languages/googlesql'
-import { extractBigQueryRefreshScopes, formatBigQueryProjectDetail, hydrateTableCommandId, IndexCompletionService, starProjectCommandId } from '../src/renderer/src/languages/IndexCompletionService'
+import { extractBigQueryRefreshScopes, formatBigQueryProjectDetail, hydrateTableCommandId, indexCompletionLimits, IndexCompletionService, starProjectCommandId } from '../src/renderer/src/languages/IndexCompletionService'
+import { definitionErrors } from '../src/renderer/src/languages/definition'
 import { ObjectSearchService } from '../src/renderer/src/search/ObjectSearchService'
 import { ConnectionService } from '../src/renderer/src/services/connections'
 import { deferred, documentFixture } from './fixtures/documents'
@@ -147,7 +148,8 @@ function createFixture(options: {
     }
   })
 
-  const languageLookup = vi.fn(async (params: { connectionId: string; requests: LanguageLookupPath[] }) => (options.lookup ?? defaultLookup)(params.requests))
+  const languageLookup = vi.fn(async (params: { connectionId: string; requests: LanguageLookupPath[]; wait?: boolean; requestId?: string }) => (options.lookup ?? defaultLookup)(params.requests))
+  const languageCancel = vi.fn<VariaApi['languageCancel']>(async () => ({ ok: true, value: { cancelled: 1 } }))
   const languageHydrate = options.hydrate ? vi.fn(options.hydrate) : undefined
   const ensureIndex = vi.fn()
   const progressListeners = new Set<(progress: ObjectIndexProgress) => void>()
@@ -186,7 +188,7 @@ function createFixture(options: {
 
   const service = new IndexCompletionService(
     monaco as never,
-    { languageLookup, ...languageHydrate ? { languageHydrate } : {} },
+    { languageLookup, languageCancel, ...languageHydrate ? { languageHydrate } : {} },
     documents,
     connections,
     {
@@ -217,13 +219,13 @@ function createFixture(options: {
     return result as Monaco.languages.CompletionList
   }
 
-  async function hoverAt(docId: string, sourceWithCaret: string) {
+  async function hoverAt(docId: string, sourceWithCaret: string, cancelToken?: Monaco.CancellationToken) {
     const caret = sourceWithCaret.indexOf('|')
     const text = sourceWithCaret.slice(0, caret) + sourceWithCaret.slice(caret + 1)
     const m = model(docId)
     m.edit(text)
     const pos = m.getPositionAt(caret) as Monaco.Position
-    return hoverProvider!.provideHover(m.asModel(), pos, token())
+    return hoverProvider!.provideHover(m.asModel(), pos, cancelToken ?? token())
   }
 
   return {
@@ -233,6 +235,7 @@ function createFixture(options: {
     events,
     model,
     languageLookup,
+    languageCancel,
     languageHydrate,
     ensureIndex,
     objectSearch,
@@ -1228,6 +1231,56 @@ describe('IndexCompletionService', () => {
     expect(f.languageHydrate).toHaveBeenCalledTimes(2 + cap)
   })
 
+  it('un-records the targets explorer.index.changed says were evicted (all when truncated) and drops the caches when the index is invalidated', async () => {
+    const f = createFixture({
+      lookup: async requests => ({
+        ok: true,
+        value: {
+          index: 'ready',
+          answers: requests.map((req): LanguageLookupAnswer =>
+            req.path.length === 3
+              ? { state: 'partial', path: [...req.path], truncated: false, object: { name: req.path[2], kind: 'bqTable', detailed: false }, items: [] }
+              : { state: 'ready', path: [...req.path], truncated: false, items: [] }
+          )
+        }
+      }),
+      hydrate: async params => ({
+        ok: true,
+        value: { outcomes: params.targets.map(t => ({ project: t.project, dataset: t.dataset, name: t.name, status: 'notFound' as const, code: 'NOT_FOUND' })) }
+      }),
+      jitHydrateEnabled: () => true
+    })
+    const tab = f.documents.create('evicted.sql', '', 'sales', bqConnId)
+    const ask = (table: string) => f.completeAt(tab.id, `SELECT t.| FROM \`discovered-proj.ds.${table}\` t`)
+    await ask('tbl_0')
+    await ask('tbl_1')
+    await ask('tbl_0')
+    expect(f.languageHydrate).toHaveBeenCalledTimes(2)
+    // An eviction names tbl_0 (even in canonical/different casing): only it hydrates again.
+    f.service.forgetHydrated(bqConnId, 1, [{ project: 'DISCOVERED-PROJ', dataset: 'DS', name: 'TBL_0' }])
+    await ask('tbl_0')
+    await ask('tbl_1')
+    expect(f.languageHydrate).toHaveBeenCalledTimes(3)
+    // Another generation's event (a connection since reconnected) changes nothing.
+    f.service.forgetHydrated(bqConnId, 2, 'all')
+    await ask('tbl_1')
+    expect(f.languageHydrate).toHaveBeenCalledTimes(3)
+    // A truncated eviction forgets every target of the connection.
+    f.service.forgetHydrated(bqConnId, 1, 'all')
+    await ask('tbl_0')
+    await ask('tbl_1')
+    expect(f.languageHydrate).toHaveBeenCalledTimes(5)
+    // Invalidated: the lookup cache goes (a repeated completion asks the backend again), and nothing is hydrated again.
+    await ask('tbl_1')
+    const cached = f.languageLookup.mock.calls.length
+    await ask('tbl_1')
+    expect(f.languageLookup.mock.calls.length).toBe(cached)
+    f.service.indexInvalidated(bqConnId, 1)
+    await ask('tbl_1')
+    expect(f.languageLookup.mock.calls.length).toBeGreaterThan(cached)
+    expect(f.languageHydrate).toHaveBeenCalledTimes(5)
+  })
+
   it('reports user-visible errors via reportError when one-click hydrateExternal fails (#11)', async () => {
     const reportError = vi.fn()
     const responses: Array<ApiResult<LanguageHydrateResult>> = [
@@ -1455,5 +1508,263 @@ describe('IndexCompletionService', () => {
     const wideItem = cteList.suggestions.find(s => labelText(s.label) === 'wide')!
     const resolvedCte = (await f.completionProvider().resolveCompletionItem!(wideItem, token()))!
     expect((resolvedCte.documentation as Monaco.IMarkdownString).value).toContain('and 5 more columns')
+  })
+
+  it('T-3c: suppresses auto-hydrate while loading, un-records error/throttled/whole-failure hydrates, and never caches loading', async () => {
+    let hydrateMode: 'throttled' | 'error' | 'failWhole' | 'ok' = 'throttled'
+    let lookupState: 'loading' | 'partial' = 'loading'
+    const f = createFixture({
+      lookup: async requests => ({
+        ok: true,
+        value: {
+          index: 'ready',
+          answers: requests.map((req): LanguageLookupAnswer => {
+            if (req.path.join('.') === 'discovered-proj.web.sessions') {
+              return {
+                state: lookupState,
+                path: ['discovered-proj', 'web', 'sessions'],
+                truncated: false,
+                object: { name: 'sessions', kind: 'bqTable', detailed: false },
+                items: []
+              }
+            }
+            return { state: 'ready', path: [...req.path], truncated: false, items: [] }
+          })
+        }
+      }),
+      hydrate: async params => {
+        if (hydrateMode === 'failWhole') return { ok: false, code: 'BACKEND_ERROR', error: 'Transient failure' }
+        if (hydrateMode === 'throttled' || hydrateMode === 'error') {
+          return {
+            ok: true,
+            value: { outcomes: params.targets.map(t => ({ project: t.project, dataset: t.dataset, name: t.name, status: hydrateMode as 'throttled' | 'error' })) }
+          }
+        }
+        return {
+          ok: true,
+          value: { outcomes: params.targets.map(t => ({ project: t.project, dataset: t.dataset, name: t.name, status: 'hydrated' as const })) }
+        }
+      },
+      jitHydrateEnabled: () => true
+    })
+    const tab = f.documents.create('loading-hydrate.sql', '', 'sales', bqConnId)
+
+    // 1. loading with detailed: false MUST NOT fire language.hydrate (checked BEFORE detailed === false), and stays incomplete.
+    const loadingList = await f.completeAt(tab.id, 'SELECT p.| FROM `discovered-proj.web.sessions` p')
+    expect(loadingList.incomplete).toBe(true)
+    expect(f.languageHydrate).not.toHaveBeenCalled()
+
+    // 2. Switch to partial (unhydrated): throttled -> un-recorded -> error -> un-recorded -> whole-request failure -> un-recorded -> ok succeeds!
+    lookupState = 'partial'
+    await f.completeAt(tab.id, 'SELECT p.| FROM `discovered-proj.web.sessions` p')
+    expect(f.languageHydrate).toHaveBeenCalledTimes(1)
+    hydrateMode = 'error'
+    await f.completeAt(tab.id, 'SELECT p.| FROM `discovered-proj.web.sessions` p')
+    expect(f.languageHydrate).toHaveBeenCalledTimes(2)
+    hydrateMode = 'failWhole'
+    await f.completeAt(tab.id, 'SELECT p.| FROM `discovered-proj.web.sessions` p')
+    expect(f.languageHydrate).toHaveBeenCalledTimes(3)
+    hydrateMode = 'ok'
+    await f.completeAt(tab.id, 'SELECT p.| FROM `discovered-proj.web.sessions` p')
+    expect(f.languageHydrate).toHaveBeenCalledTimes(4)
+  })
+
+  it('T-3c: waiting lookups use dedicated counter (max 2), send wait+requestId, cancel on token, never steal batchedJump, guard jump cacheEpoch, and report datasetLoading on F12', async () => {
+    const waiters: ReturnType<typeof deferred<ApiResult<LanguageLookupResult>>>[] = []
+    let blockWaits = true
+    const f = createFixture({
+      lookup: async requests => {
+        if (blockWaits && requests.some(r => r.details)) {
+          const d = deferred<ApiResult<LanguageLookupResult>>()
+          waiters.push(d)
+          return d.promise
+        }
+        return {
+          ok: true,
+          value: {
+            index: 'ready',
+            answers: requests.map((req): LanguageLookupAnswer => {
+              if (req.mode === 'jump') {
+                return { state: 'ready', path: [], truncated: false, items: [{ name: 'daily_rev', kind: 'bqTable', tier: 'billing', project: 'varia-alpha', dataset: 'sales' }] }
+              }
+              return { state: 'loading', path: [...req.path], truncated: false, items: [] }
+            })
+          }
+        }
+      }
+    })
+    const tab = f.documents.create('wait.sql', 'SELECT * FROM sales.orders', 'sales', bqConnId)
+
+    // 1. Two waiting hovers occupy waitingInFlight (2), send wait+requestId, and DO NOT block completion's 4 slots!
+    const c1 = cancellationSource(), c2 = cancellationSource()
+    const h1 = f.hoverAt(tab.id, 'SELECT * FROM sales.ord|ers', c1.token)
+    const h2 = f.hoverAt(tab.id, 'SELECT * FROM sales.ord|ers', c2.token)
+    await vi.waitFor(() => expect(waiters).toHaveLength(indexCompletionLimits.waitingInFlight))
+    expect(f.languageLookup.mock.calls[0][0]).toMatchObject({ wait: true, requestId: expect.any(String) })
+
+    // 3rd waiting hover is refused by waitingInFlight cap (2), while non-waiting completion STILL succeeds!
+    const h3 = await f.hoverAt(tab.id, 'SELECT * FROM sales.ord|ers')
+    expect(h3).toBeNull()
+    expect(waiters).toHaveLength(2)
+    const compWhileWaiting = await f.completeAt(tab.id, 'SELECT * FROM daily_re|')
+    expect(compWhileWaiting.suggestions.some(s => labelText(s.label) === 'daily_rev')).toBe(true)
+
+    // Cancelling h1 sends languageCancel with its requestId.
+    const req1Id = f.languageLookup.mock.calls[0][0].requestId!
+    c1.cancel()
+    expect(f.languageCancel).toHaveBeenCalledWith([req1Id])
+    c2.cancel()
+    for (const w of waiters) w.resolve({ ok: true, value: { index: 'ready', answers: [{ state: 'loading', path: ['varia-alpha', 'sales', 'orders'], items: [], truncated: false }] } })
+    await Promise.all([h1, h2])
+
+    // 2. BigQuery preview drawer sends wait+requestId, renders loading note for loading, and never caches loading.
+    blockWaits = false
+    const list = await f.completeAt(tab.id, 'SELECT * FROM daily_re|')
+    const hit = list.suggestions.find(s => labelText(s.label) === 'daily_rev')!
+    const callsBeforeDrawer = f.languageLookup.mock.calls.length
+    const resolvedLoading = (await f.completionProvider().resolveCompletionItem!(hit, token()))!
+    expect(f.languageLookup.mock.calls[callsBeforeDrawer][0]).toMatchObject({ wait: true, requestId: expect.any(String) })
+    expect((resolvedLoading.documentation as Monaco.IMarkdownString).value).toContain('still loading this dataset')
+    // Second resolve asks backend again because loading is never cached.
+    await f.completionProvider().resolveCompletionItem!(hit, token())
+    expect(f.languageLookup.mock.calls.length).toBe(callsBeforeDrawer + 2)
+
+    // 3. Go To Definition reports datasetLoading (never "No definition found") when answer is loading.
+    const m = f.model(tab.id)
+    m.edit('SELECT * FROM sales.orders')
+    await expect(f.service.definition(m.asModel(), m.getPositionAt(22) as Monaco.Position)).rejects.toThrow(definitionErrors.datasetLoading)
+
+    // 4. keepJumpCache checks cacheEpoch: an in-flight jump that settles AFTER indexAttached is NOT kept in jumpCache.
+    const jumpDeferred = deferred<ApiResult<LanguageLookupResult>>()
+    f.languageLookup.mockImplementationOnce(async () => jumpDeferred.promise)
+    const tabJump = f.documents.create('jump-epoch.sql', '', '', bqConnId)
+    const pendingJump = f.completeAt(tabJump.id, 'SELECT * FROM alpha_ta|')
+    await vi.waitFor(() => expect(f.languageLookup.mock.calls.at(-1)![0].requests.some(r => r.mode === 'jump')).toBe(true))
+    // Attached clears caches & increments cacheEpoch while jump is in flight.
+    f.service.indexAttached(bqConnId, 1)
+    jumpDeferred.resolve({
+      ok: true,
+      value: {
+        index: 'ready',
+        answers: f.languageLookup.mock.calls.at(-1)![0].requests.map(r => r.mode === 'jump'
+          ? { state: 'ready', path: [], truncated: false, items: [{ name: 'alpha_table', kind: 'bqTable', tier: 'billing', project: 'varia-alpha', dataset: 'sales' }] }
+          : { state: 'ready', path: [...r.path], truncated: false, items: [] })
+      }
+    })
+    await pendingJump
+    // Next completion for the same prefix must ask backend again (stale jump was NOT cached across cacheEpoch bump).
+    const callsAfterEpoch = f.languageLookup.mock.calls.length
+    await f.completeAt(tabJump.id, 'SELECT * FROM alpha_ta|')
+    expect(f.languageLookup.mock.calls.length).toBeGreaterThan(callsAfterEpoch)
+  })
+
+  it('T-3c R1 #3/#6/#7: cancelled waiting lookups free waitingInFlight immediately, disconnect leaves no orphan jumpCache, and stale hydrate failures do not un-record post-refresh sets', async () => {
+    // 1. R1 #3: Rapidly cancelling 2 stalled preview drawers frees waitingInFlight immediately so item 3 resolves without hitting the 2-slot cap; already-cancelled token never calls languageCancel.
+    const stalled: ReturnType<typeof deferred<ApiResult<LanguageLookupResult>>>[] = []
+    let stallCount = 0
+    const f = createFixture({
+      lookup: async requests => {
+        if (requests.some(r => r.details) && stallCount < 2) {
+          stallCount++
+          const d = deferred<ApiResult<LanguageLookupResult>>()
+          stalled.push(d)
+          return d.promise
+        }
+        return {
+          ok: true,
+          value: {
+            index: 'ready',
+            answers: requests.map((r): LanguageLookupAnswer => {
+              if (r.path.length === 2) {
+                return {
+                  state: 'ready', path: [...r.path], truncated: false,
+                  items: [{ name: 't1', kind: 'bqTable' }, { name: 't2', kind: 'bqTable' }, { name: 't3', kind: 'bqTable' }]
+                }
+              }
+              if (r.path.length === 3) {
+                return {
+                  state: 'ready', path: [...r.path], truncated: false,
+                  object: { name: r.path[2], kind: 'bqTable', detailed: true },
+                  items: [{ name: 'id', kind: 'bqColumn', type: 'INT64' }]
+                }
+              }
+              return { state: 'ready', path: [...r.path], truncated: false, items: [] }
+            })
+          }
+        }
+      }
+    })
+    const tab = f.documents.create('rapid-drawer.sql', '', 'sales', bqConnId)
+    const list = await f.completeAt(tab.id, 'SELECT * FROM sales.|')
+    const [t1, t2, t3] = ['t1', 't2', 't3'].map(name => list.suggestions.find(s => labelText(s.label) === name)!)
+    const provider = f.completionProvider()
+
+    const c1 = cancellationSource(), c2 = cancellationSource(), preCancelled = cancellationSource()
+    preCancelled.cancel()
+    expect(await provider.resolveCompletionItem!(t1, preCancelled.token)).toBe(t1)
+    expect(f.languageCancel).not.toHaveBeenCalled()
+
+    const p1 = provider.resolveCompletionItem!(t1, c1.token)
+    const p2 = provider.resolveCompletionItem!(t2, c2.token)
+    await vi.waitFor(() => expect(stalled).toHaveLength(2))
+    c1.cancel()
+    c2.cancel()
+    // Cancelled resolves settle immediately without waiting on stalled IPC!
+    expect(await p1).toBe(t1)
+    expect(await p2).toBe(t2)
+    expect(f.languageCancel).toHaveBeenCalledTimes(2)
+    // Item 3 immediately acquires a waiting slot and resolves while stalled[0]/stalled[1] are still unsettled!
+    const r3 = (await provider.resolveCompletionItem!(t3, token()))!
+    expect((r3.documentation as Monaco.IMarkdownString).value).toContain('**t3**')
+    for (const d of stalled) d.resolve({ ok: true, value: { index: 'ready', answers: [] } })
+
+    // 2. R1 #6: Disconnecting a connection while jump is in flight (cacheEpoch === 0) leaves NO orphan jumpCaches entry.
+    const jumpGate = deferred<ApiResult<LanguageLookupResult>>()
+    f.languageLookup.mockImplementationOnce(async () => jumpGate.promise)
+    const jumpTab = f.documents.create('disc-jump.sql', '', '', bqConnId)
+    const jumpPending = f.completeAt(jumpTab.id, 'SELECT * FROM orphan_ta|')
+    await vi.waitFor(() => expect(f.languageLookup.mock.calls.at(-1)![0].requests.some(r => r.mode === 'jump')).toBe(true))
+    f.connections.remove(bqConnId)
+    jumpGate.resolve({
+      ok: true,
+      value: {
+        index: 'ready',
+        answers: f.languageLookup.mock.calls.at(-1)![0].requests.map(r => r.mode === 'jump'
+          ? { state: 'ready', path: [], truncated: false, items: [{ name: 'orphan_table', kind: 'bqTable', tier: 'billing', project: 'varia-alpha', dataset: 'sales' }] }
+          : { state: 'ready', path: [...r.path], truncated: false, items: [] })
+      }
+    })
+    await jumpPending
+    expect((f.service as unknown as { jumpCaches: Map<string, unknown> }).jumpCaches.size).toBe(0)
+
+    // 3. R1 #7: Stale hydrate failure settling after clearConnectionCaches(key, true) does NOT delete from the post-refresh attempted set.
+    const firstHydrate = deferred<ApiResult<LanguageHydrateResult>>()
+    const secondHydrate = deferred<ApiResult<LanguageHydrateResult>>()
+    let hydCall = 0
+    const f2 = createFixture({
+      lookup: async requests => ({
+        ok: true,
+        value: {
+          index: 'ready',
+          answers: requests.map((r): LanguageLookupAnswer => r.path.length === 3
+            ? { state: 'partial', path: [...r.path], truncated: false, object: { name: r.path[2], kind: 'bqTable', detailed: false }, items: [] }
+            : { state: 'ready', path: [...r.path], truncated: false, items: [] })
+        }
+      }),
+      hydrate: async () => (++hydCall === 1 ? firstHydrate.promise : secondHydrate.promise),
+      jitHydrateEnabled: () => true
+    })
+    const hydTab = f2.documents.create('stale-hyd.sql', '', 'sales', bqConnId)
+    const run1 = f2.completeAt(hydTab.id, 'SELECT p.| FROM `discovered-proj.web.sessions` p')
+    await vi.waitFor(() => expect(f2.languageHydrate).toHaveBeenCalledTimes(1))
+    // Simulate index refresh resetting hydrateAttempted while run1's hydrate is still in flight, and a post-refresh attempt populating a new Set.
+    ;(f2.service as unknown as { clearConnectionCaches(key: string, reset: boolean): void }).clearConnectionCaches(`${bqConnId}:1`, true)
+    const freshSet = new Set(['discovered-proj\u0000web\u0000sessions'])
+    ;(f2.service as unknown as { hydrateAttempted: Map<string, Set<string>> }).hydrateAttempted.set(`${bqConnId}:1`, freshSet)
+    // Now run1 fails -> MUST NOT un-record the entry in the post-refresh hydrateAttempted Set!
+    firstHydrate.resolve({ ok: false, code: 'BACKEND_ERROR', error: 'stale failure' })
+    await run1
+    expect(freshSet.has('discovered-proj\u0000web\u0000sessions')).toBe(true)
+    void secondHydrate
   })
 })

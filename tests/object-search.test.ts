@@ -318,6 +318,30 @@ const bigQueryConnection = (id: string) => ({ ...connection(id), providerId: 'bi
 const bigQueryHit: ObjectSearchHit = { object: { kind: 'bqModel', project: 'varia-alpha', dataset: 'sales', name: 'orders_forecast' }, folder: 'bqModels', label: 'sales.orders_forecast', range: [6, 6] }
 
 describe('ObjectSearchService', () => {
+  it('rebuilds, on an invalidated index, only the connections that had an index or were building one', async () => {
+    const { service, calls, pendingIndex, connections } = harness({ indexOnConnect: false })
+    connections.set([connection('a'), connection('b'), connection('c'), connection('d')])
+    expect(calls.index).toEqual([])
+    service.build('a')
+    pendingIndex[0]({ ok: true, value: { status: status(), elapsedMs: 1 } })
+    service.build('d')
+    pendingIndex[1]({ ok: true, value: { status: status({ state: 'none', databases: 0, indexed: 0, objects: 0 }), elapsedMs: 1 } })
+    await settle()
+    service.build('b')
+    const before = calls.index.length
+    expect(service.rebuildInvalidated('a')).toBe(true)
+    expect(service.rebuildInvalidated('b')).toBe(true)
+    // Never built (Index objects when a server connects is off), or built to nothing: left unindexed.
+    expect(service.rebuildInvalidated('c')).toBe(false)
+    expect(service.rebuildInvalidated('d')).toBe(false)
+    expect(calls.index.slice(before).map(call => call.connectionId)).toEqual(['a', 'b'])
+    // A connection gone has nothing to rebuild.
+    connections.set([connection('b')])
+    expect(service.rebuildInvalidated('a')).toBe(false)
+    expect(calls.index.length).toBe(before + 2)
+    service.dispose()
+  })
+
   it('carries a database scope through searches and rebuilds, clears it explicitly, and drops it when the server changes', async () => {
     const { service, calls, pendingIndex, connections, timers } = harness()
     connections.set([connection('a'), connection('b')])
