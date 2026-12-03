@@ -4,13 +4,14 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { formatSlotTime } from '../src/shared/bigquery/cost'
 import { consoleJobLink, consoleTableLink } from '../src/shared/bigquery/history'
-import type { BigQueryJobSummary } from '../src/shared/contracts'
+import type { BigQueryJobSummary, MultiQueryTargetPhase } from '../src/shared/contracts'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { BigQueryPropertiesService } from '../src/renderer/src/explorer/BigQueryPropertiesService'
 import {
   abbreviateSegment, destinationQuerySql, destinationSqlRef, jobDetailFacts, shortDestinationDisplay, tempTableExpiry
 } from '../src/renderer/src/results/bigquery-job-card'
+import BigQueryJobCard, { jobLinkConnection, type JobCardStatus } from '../src/renderer/src/results/BigQueryJobCard'
 import MessagesView from '../src/renderer/src/results/MessagesView'
 import { summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
@@ -29,7 +30,7 @@ const nowMs = Date.UTC(2026, 11, 2, 21, 10, 0)
 
 function sampleJob(overrides: Partial<BigQueryJobSummary> = {}): BigQueryJobSummary {
   return {
-    project: 'varia-289ed',
+    project: 'example-project',
     jobId: 'varia_7f3c91a4b2d84e109c5a2b8e1f4d6a90',
     location: 'US',
     statementType: 'SELECT',
@@ -37,16 +38,17 @@ function sampleJob(overrides: Partial<BigQueryJobSummary> = {}): BigQueryJobSumm
     bytesBilled: 1_331_439_861,
     cacheHit: false,
     slotMs: 4820,
-    user: 'CDoughty08@gmail.com',
+    user: 'analyst@example.com',
     createdAt: nowMs - 2_000,
     startedAt: nowMs - 1_500,
     endedAt: nowMs - 80,
     priority: 'INTERACTIVE',
+    useLegacySql: false,
     maximumBytesBilled: 10_737_418_240,
     session: true,
     labels: [{ key: 'varia_client', value: 'varia' }],
     destination: {
-      project: 'varia-289ed',
+      project: 'example-project',
       dataset: '_7e4a9b2c1d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a',
       table: 'anon_f8b2c4d6_1234_4a9b_8c7d_9e0f1a2b3c4d',
       temporary: true
@@ -59,65 +61,99 @@ describe('BigQuery job card helpers', () => {
   it('formats slot time identically to BigQueryCost.SlotTime and builds console table links', () => {
     expect(formatSlotTime(0)).toBe('0 ms')
     expect(formatSlotTime(250)).toBe('250 ms')
+    expect(formatSlotTime(1150)).toBe('1.2 s')
     expect(formatSlotTime(1250)).toBe('1.3 s')
     expect(formatSlotTime(184_000)).toBe('3 min 4 s')
     expect(formatSlotTime(7_500_000)).toBe('2 h 5 min')
-    expect(consoleTableLink('varia-289ed', 'varia-289ed', '_anon_1', 'anon_t')).toBe(
-      'https://console.cloud.google.com/bigquery?project=varia-289ed&p=varia-289ed&d=_anon_1&t=anon_t&page=table'
+    expect(consoleTableLink('example-project', 'example-project', '_anon_1', 'anon_t')).toBe(
+      'https://console.cloud.google.com/bigquery?project=example-project&p=example-project&d=_anon_1&t=anon_t&page=table'
     )
   })
 
-  it('quotes, abbreviates, and generates ready-to-run SELECT SQL for destination tables', () => {
+  it('quotes, abbreviates without splitting surrogate pairs, and generates sanitized SELECT SQL', () => {
     const job = sampleJob()
     const dest = job.destination!
-    expect(destinationSqlRef(dest)).toBe('`varia-289ed._7e4a9b2c1d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a.anon_f8b2c4d6_1234_4a9b_8c7d_9e0f1a2b3c4d`')
+    expect(destinationSqlRef(dest)).toBe('`example-project._7e4a9b2c1d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a.anon_f8b2c4d6_1234_4a9b_8c7d_9e0f1a2b3c4d`')
     expect(abbreviateSegment('orders', 18)).toBe('orders')
-    expect(shortDestinationDisplay(dest)).toContain('varia-289ed._7e4a')
+    // Non-BMP code points (surrogate pairs) must never be sliced into lone surrogates.
+    const emojiName = '🔥'.repeat(24)
+    const abbreviated = abbreviateSegment(emojiName, 12)
+    expect([...abbreviated].length).toBe(12)
+    expect(/[\uD800-\uDFFF]/.test(abbreviated.replace(/\p{Extended_Pictographic}/gu, ''))).toBe(false)
+    expect(shortDestinationDisplay(dest)).toContain('example-project._7e4a')
     expect(shortDestinationDisplay(dest)).toContain('…')
     expect(destinationQuerySql(dest, job)).toBe(
-      '-- Temporary result table from BigQuery job varia-289ed:US.varia_7f3c91a4b2d84e109c5a2b8e1f4d6a90\n'
-      + 'SELECT *\nFROM `varia-289ed._7e4a9b2c1d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a.anon_f8b2c4d6_1234_4a9b_8c7d_9e0f1a2b3c4d`\nLIMIT 1000;\n'
+      '-- Temporary result table from BigQuery job example-project:US.varia_7f3c91a4b2d84e109c5a2b8e1f4d6a90\n'
+      + 'SELECT *\nFROM `example-project._7e4a9b2c1d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a.anon_f8b2c4d6_1234_4a9b_8c7d_9e0f1a2b3c4d`\nLIMIT 1000;\n'
     )
+    // Newlines/control characters in label or jobId must never break out of the SQL comment header.
+    const injected = destinationQuerySql(dest, { ...job, jobId: 'job_1\nDROP TABLE ds.t; --' }, 'Top\r\nDELETE FROM ds.t')
+    const headerLine = injected.split('\n')[0]!
+    expect(headerLine.startsWith('-- ')).toBe(true)
+    expect(injected.split('\n')[1]).toBe('SELECT *')
   })
 
-  it('computes ~24h expiry for real timestamps and ignores synthetic emulator stubs', () => {
+  it('computes ~24h expiry for real timestamps, marks cache hits explicitly, and ignores synthetic stubs', () => {
     const fresh = tempTableExpiry({ endedAt: nowMs - 60_000, cacheHit: false }, nowMs)
     expect(fresh).toMatchObject({ expired: false, label: 'Expires in ~23h 59m' })
     const cached = tempTableExpiry({ endedAt: nowMs - 2 * 60 * 60_000, cacheHit: true }, nowMs)
-    expect(cached).toMatchObject({ expired: false, label: '~22h 0m (cached)' })
+    expect(cached).toMatchObject({ expired: false, label: 'Cached · may expire sooner' })
     const expired = tempTableExpiry({ endedAt: nowMs - 30 * 60 * 60_000, cacheHit: false }, nowMs)
     expect(expired).toMatchObject({ expired: true, label: 'Expired 6h ago' })
     expect(tempTableExpiry({ endedAt: 2, createdAt: 1 }, nowMs)).toBeUndefined()
   })
 
-  it('builds Console-parity job detail facts respecting Show cost as Bytes only', () => {
+  it('builds Console-parity job detail facts respecting Show cost as Bytes only and omits unknown useLegacySql', () => {
     const job = sampleJob()
     const priced = jobDetailFacts(job, true, 1420)
-    expect(priced.find(f => f.label === 'Job ID')?.value).toBe('varia-289ed:US.varia_7f3c91a4b2d84e109c5a2b8e1f4d6a90')
-    expect(priced.find(f => f.label === 'User')?.value).toBe('CDoughty08@gmail.com')
+    expect(priced.find(f => f.label === 'Job ID')?.value).toBe('example-project:US.varia_7f3c91a4b2d84e109c5a2b8e1f4d6a90')
+    expect(priced.find(f => f.label === 'User')?.value).toBe('analyst@example.com')
     expect(priced.find(f => f.label === 'Bytes billed')?.value).toContain('$')
     expect(priced.find(f => f.label === 'Use legacy SQL')?.value).toBe('false (GoogleSQL)')
     expect(priced.find(f => f.label === 'Job priority')?.value).toBe('INTERACTIVE')
     expect(priced.find(f => f.label === 'Session')?.value).toBe('Active tab session')
     const bytesOnly = jobDetailFacts(job, false, 1420)
     expect(bytesOnly.find(f => f.label === 'Bytes billed')?.value).not.toContain('$')
+    const noLegacyFlag = jobDetailFacts(sampleJob({ useLegacySql: undefined }), true, 1420)
+    expect(noLegacyFlag.find(f => f.label === 'Use legacy SQL')).toBeUndefined()
+  })
+
+  it('refuses lost or disconnecting connections in jobLinkConnection', () => {
+    const live = {
+      id: 'bq-1',
+      providerId: 'bigquery' as const,
+      server: 'example-project',
+      database: 'analytics_prod',
+      serverVersion: 'BigQuery',
+      generation: 1,
+      options: { provider: 'bigquery' as const, project: 'example-project', authentication: 'gcloud' as const }
+    }
+    expect(jobLinkConnection('example-project', 'bq-1', [live])).toBe('bq-1')
+    expect(jobLinkConnection('example-project', 'bq-1', [{ ...live, lost: true }])).toBeUndefined()
+    expect(jobLinkConnection('example-project', 'bq-1', [{ ...live, lifecycle: { state: 'disconnecting', handle: { id: 'bq-1', generation: 1 }, attemptId: 'a-1' } }])).toBeUndefined()
+    expect(jobLinkConnection('other-project', 'bq-1', [live])).toBeUndefined()
   })
 })
 
 describe('BigQueryJobCard in MessagesView', () => {
-  function setup(job: BigQueryJobSummary, options?: { compact?: boolean; connected?: boolean }) {
+  function setup(job: BigQueryJobSummary, options?: {
+    compact?: boolean
+    connected?: boolean
+    finishStatus?: 'completed' | 'failed' | 'cancelled' | 'timedOut' | 'detached' | 'superseded' | 'completedWithErrors'
+    closed?: boolean
+  }) {
     const f = workbenchFixture()
     cleanups.add(f.dispose)
     const writeClipboardText = vi.fn().mockResolvedValue({ ok: true })
     ;(window as unknown as { varia: { writeClipboardText: typeof writeClipboardText } }).varia = { writeClipboardText }
     const bigQueryProperties = { openObject: vi.fn(() => 'props-doc-1') }
-    const bqOptions = { provider: 'bigquery' as const, project: 'varia-289ed', authentication: 'gcloud' as const, dataset: 'analytics_prod' }
+    const bqOptions = { provider: 'bigquery' as const, project: 'example-project', authentication: 'gcloud' as const, dataset: 'analytics_prod' }
     const bqConn = {
       id: 'bq-1',
-      server: 'varia-289ed',
+      server: 'example-project',
       database: 'analytics_prod',
       serverVersion: 'BigQuery',
-      login: 'CDoughty08@gmail.com',
+      login: 'analyst@example.com',
       providerId: 'bigquery' as const,
       generation: 1
     }
@@ -128,10 +164,13 @@ describe('BigQueryJobCard in MessagesView', () => {
     f.results.begin(doc.id, 'q1')
     void f.results.finish(doc.id, 'q1', {
       summary: {
-        ...summaryOf([], { messages: [{ text: '(42 rows affected)', kind: 'info' }] }),
+        ...summaryOf([], { status: options?.finishStatus ?? 'completed', messages: [{ text: '(42 rows affected)', kind: 'info' }] }),
         job
       }
     })
+    if (options?.closed) {
+      f.results.closeResults(doc.id)
+    }
     const host = document.body.appendChild(document.createElement('div'))
     const root: Root = createRoot(host)
     cleanups.add(() => { act(() => root.unmount()); host.remove() })
@@ -164,10 +203,11 @@ describe('BigQueryJobCard in MessagesView', () => {
       name: job.destination!.table
     })
 
-    // Copy SQL Ref writes the backticked path.
+    // Copy SQL Ref writes the backticked path and announces to screen readers.
     const copyRefBtn = [...card.querySelectorAll('button')].find(b => b.textContent?.includes('Copy SQL Ref'))!
     await act(async () => { copyRefBtn.click() })
     expect(writeClipboardText).toHaveBeenCalledWith(destinationSqlRef(job.destination!))
+    expect(card.querySelector('[role="status"]')?.textContent).toContain('Copied table SQL reference')
 
     // Console Link writes the BigQuery console job URL.
     const consoleBtn = [...card.querySelectorAll('button')].find(b => b.textContent?.includes('Console Link'))!
@@ -194,10 +234,42 @@ describe('BigQueryJobCard in MessagesView', () => {
     act(() => { detailsBtn.click() })
     const details = card.querySelector('.bq-job-details')!
     expect(details).not.toBeNull()
-    expect(details.textContent).toContain('CDoughty08@gmail.com')
+    expect(details.textContent).toContain('analyst@example.com')
     expect(details.textContent).toContain('INTERACTIVE')
     expect(details.textContent).toContain('false (GoogleSQL)')
     expect(details.textContent).toContain('varia_client=varia')
+  })
+
+  it('inserts into the secondary GoogleSQL model in Cross-Engine Split mode without mutating the primary T-SQL model', () => {
+    const f = workbenchFixture()
+    cleanups.add(f.dispose)
+    const sqlConn = { id: 'sql-1', server: 'sql-host', database: 'Sales', serverVersion: '16.0', login: 'sa', providerId: 'sqlserver' as const, generation: 1 }
+    const bqConn = { id: 'bq-1', server: 'example-project', database: 'analytics_prod', serverVersion: 'BigQuery', login: 'analyst@example.com', providerId: 'bigquery' as const, generation: 1 }
+    f.connections.add(sqlConn, { provider: 'sqlserver', server: 'sql-host', database: 'Sales', authentication: 'sql', trustServerCertificate: true })
+    f.connections.add(bqConn, { provider: 'bigquery', project: 'example-project', authentication: 'gcloud', dataset: 'analytics_prod' })
+    const doc = f.documents.openMultiQuery({
+      mode: 'cross',
+      sql: 'SELECT 1 -- tsql',
+      bigQuerySql: 'SELECT 2 -- googlesql',
+      targets: [
+        { targetId: 't-sql', connectionId: sqlConn.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: 't-bq', connectionId: bqConn.id, database: 'analytics_prod', enabled: true, provider: 'bigquery' }
+      ]
+    })
+    const job = sampleJob({ endedAt: Date.now() - 60_000 })
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f as unknown as Workbench,
+        children: createElement(BigQueryJobCard, { job, tabId: doc.id, connectionId: bqConn.id, status: 'completed' })
+      }))
+    })
+    const insertBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Insert')!
+    act(() => { insertBtn.click() })
+    expect(f.documents.getModel(doc.id)?.getValue()).toBe('SELECT 1 -- tsql')
+    expect(f.documents.getSecondaryModel(doc.id)?.getValue()).toContain(destinationSqlRef(job.destination!))
   })
 
   it('maps multi-statement script child temporary tables to their result index and #Name label', () => {
@@ -213,7 +285,7 @@ describe('BigQueryJobCard in MessagesView', () => {
           location: 'US',
           rows: 50,
           bytesProcessed: 2_000_000,
-          destination: { project: 'varia-289ed', dataset: '_script_1', table: 'anon_1', temporary: true }
+          destination: { project: 'example-project', dataset: '_script_1', table: 'anon_1', temporary: true }
         },
         {
           resultIndex: 2,
@@ -222,7 +294,7 @@ describe('BigQueryJobCard in MessagesView', () => {
           location: 'US',
           rows: 6,
           bytesProcessed: 500_000,
-          destination: { project: 'varia-289ed', dataset: '_script_1', table: 'anon_2', temporary: true }
+          destination: { project: 'example-project', dataset: '_script_1', table: 'anon_2', temporary: true }
         }
       ]
     })
@@ -235,30 +307,109 @@ describe('BigQueryJobCard in MessagesView', () => {
     const secondLink = rows[1].querySelector<HTMLButtonElement>('.bq-job-table-link')!
     act(() => { secondLink.click() })
     expect(bigQueryProperties.openObject).toHaveBeenCalledWith('bq-1', {
-      kind: 'bqTable', project: 'varia-289ed', dataset: '_script_1', name: 'anon_2'
+      kind: 'bqTable', project: 'example-project', dataset: '_script_1', name: 'anon_2'
     })
   })
 
-  it('disables table actions when a temporary table has expired after 24 hours', () => {
+  it('disables expired temporary tables while keeping named permanent tables enabled in mixed scripts', () => {
     const oldMs = Date.now() - 30 * 60 * 60_000
-    const job = sampleJob({ createdAt: oldMs, startedAt: oldMs, endedAt: oldMs })
-    const { host } = setup(job)
-    const card = host.querySelector('[data-bq-job-card]')!
+    const singleJob = sampleJob({ createdAt: oldMs, startedAt: oldMs, endedAt: oldMs })
+    const { host: singleHost } = setup(singleJob)
+    const card = singleHost.querySelector('[data-bq-job-card]')!
     expect(card.textContent).toContain('Expired')
     expect(card.querySelector<HTMLButtonElement>('.bq-job-table-link')?.disabled).toBe(true)
     const inspectBtn = [...card.querySelectorAll('button')].find(b => b.textContent?.includes('Inspect Properties')) as HTMLButtonElement
     expect(inspectBtn.disabled).toBe(true)
+    const consoleTableBtn = card.querySelector<HTMLButtonElement>('button[aria-label="Copy BigQuery Console table link"]')!
+    expect(consoleTableBtn.disabled).toBe(true)
+
+    const mixedScript = sampleJob({
+      statementType: 'SCRIPT',
+      destination: undefined,
+      createdAt: oldMs,
+      startedAt: oldMs,
+      endedAt: oldMs,
+      childTables: [
+        {
+          resultIndex: 1,
+          name: 'Temp Slice',
+          jobId: 'child_1',
+          destination: { project: 'example-project', dataset: '_script_1', table: 'anon_1', temporary: true }
+        },
+        {
+          resultIndex: 2,
+          name: 'Permanent Summary',
+          jobId: 'child_2',
+          destination: { project: 'example-project', dataset: 'analytics_prod', table: 'daily_summary', temporary: false }
+        }
+      ]
+    })
+    const { host: mixedHost } = setup(mixedScript)
+    const childRows = mixedHost.querySelectorAll('.bq-job-child-row')
+    expect(childRows[0].querySelector<HTMLButtonElement>('.bq-job-table-link')?.disabled).toBe(true)
+    expect(childRows[1].querySelector<HTMLButtonElement>('.bq-job-table-link')?.disabled).toBe(false)
   })
 
-  it('degrades to compact inline rows inside the Results pane MessagesStrip', () => {
+  it('maps every terminal job status and multi-server phase accurately including closed-from-failed', () => {
+    const cases: readonly [JobCardStatus, string][] = [
+      ['failed', 'Job failed'],
+      ['timedOut', 'Job timed out'],
+      ['commitInDoubt', 'Commit in doubt'],
+      ['lost', 'Backend stopped'],
+      ['cancelled', 'Job cancelled'],
+      ['rolledBack', 'Rolled back'],
+      ['completedWithErrors', 'Completed with errors'],
+      ['detached', 'Left running'],
+      ['superseded', 'Re-attached elsewhere'],
+      ['succeeded' as MultiQueryTargetPhase, 'Job completed']
+    ]
+    const f = workbenchFixture()
+    cleanups.add(f.dispose)
+    const job = sampleJob({ endedAt: Date.now() - 60_000 })
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+    for (const [status, expectedLabel] of cases) {
+      act(() => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: f as unknown as Workbench,
+          children: createElement(BigQueryJobCard, { job, tabId: 'tab-1', status })
+        }))
+      })
+      expect(host.querySelector('.bq-job-card-identity .bq-job-pill')?.textContent, status).toContain(expectedLabel)
+    }
+
+    // Closing a failed tab in MessagesView must preserve 'Job failed' via closedFrom.
+    const { host: closedFailedHost } = setup(job, { finishStatus: 'failed', closed: true })
+    expect(closedFailedHost.querySelector('.bq-job-card-identity .bq-job-pill')?.textContent).toContain('Job failed')
+  })
+
+  it('degrades to compact inline rows inside the Results pane MessagesStrip for single queries and multi-statement scripts', () => {
     const job = sampleJob({ endedAt: Date.now() - 60_000 })
     const { host } = setup(job, { compact: true })
     expect(host.querySelector('[data-bq-job-card]')).toBeNull()
-    expect(host.textContent).toContain('Job ID: varia-289ed:US.varia_7f3c91a4b2d84e109c5a2b8e1f4d6a90')
+    expect(host.textContent).toContain('Job ID: example-project:US.varia_7f3c91a4b2d84e109c5a2b8e1f4d6a90')
     expect(host.textContent).toContain('Temporary table:')
+
+    const scriptJob = sampleJob({
+      statementType: 'SCRIPT',
+      destination: undefined,
+      endedAt: Date.now() - 60_000,
+      childTables: Array.from({ length: 7 }, (_, i) => ({
+        resultIndex: i + 1,
+        name: `Slice ${i + 1}`,
+        jobId: `child_${i + 1}`,
+        destination: { project: 'example-project', dataset: '_script_1', table: `anon_${i + 1}`, temporary: true }
+      }))
+    })
+    const { host: scriptHost } = setup(scriptJob, { compact: true })
+    expect(scriptHost.textContent).toContain('Slice 1:')
+    expect(scriptHost.textContent).toContain('Slice 5:')
+    expect(scriptHost.textContent).not.toContain('Slice 6:')
+    expect(scriptHost.textContent).toContain('+2 more')
   })
 
-  it('opens and deduplicates an anonymous temporary table via BigQueryPropertiesService.openObject', () => {
+  it('opens and deduplicates an anonymous temporary table via BigQueryPropertiesService.openObject without leaking _-dataset or DDL', () => {
     const f = workbenchFixture()
     cleanups.add(f.dispose)
     const bigQueryProperties = vi.fn().mockResolvedValue({ ok: true, value: { name: 'anon_1', type: 'table', groups: [], elapsedMs: 5 } })
@@ -267,11 +418,18 @@ describe('BigQueryJobCard in MessagesView', () => {
       documents: f.documents
     })
     cleanups.add(() => service.dispose())
-    const id1 = service.openObject('bq-1', { kind: 'bqTable', project: 'varia-289ed', dataset: '_anon_1', name: 'anon_1' })
-    const id2 = service.openObject('bq-1', { kind: 'bqTable', project: 'varia-289ed', dataset: '_anon_1', name: 'anon_1' })
+    const id1 = service.openObject('bq-1', { kind: 'bqTable', project: 'example-project', dataset: '_anon_1', name: 'anon_1' }, 'definition')
+    const id2 = service.openObject('bq-1', { kind: 'bqTable', project: 'example-project', dataset: '_anon_1', name: 'anon_1' })
     expect(id1).toBeTruthy()
     expect(id2).toBe(id1)
-    expect(f.documents.get(id1!)?.name).toBe('Temporary table · anon_1')
+    const doc = f.documents.get(id1!)!
+    expect(doc.name).toBe('Temporary table · anon_1')
+    expect(doc.database).toBe('')
+    const view = service.getSnapshot().views[id1!]!
+    expect(view.activeTab).toBe('overview')
+    expect(service.canLoadDdl(id1!)).toBe(false)
+    service.selectTab(id1!, 'definition')
+    expect(service.getSnapshot().views[id1!]!.activeTab).toBe('overview')
     expect(bigQueryProperties).toHaveBeenCalledTimes(1)
   })
 })

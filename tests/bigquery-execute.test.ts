@@ -39,7 +39,7 @@ describe('BigQuery query.execute', () => {
     }
     const job = {
       project: 'example-project', jobId: 'varia_0123', location: 'US', statementType: 'SELECT', bytesProcessed: 1024, bytesBilled: 10485760, cacheHit: false, slotMs: 250,
-      user: 'analyst@example.com', createdAt: 1_700_000_000_000, startedAt: 1_700_000_000_100, endedAt: 1_700_000_000_500, priority: 'INTERACTIVE', maximumBytesBilled: 10_000_000, session: true,
+      user: 'analyst@example.com', createdAt: 1_700_000_000_000, startedAt: 1_700_000_000_100, endedAt: 1_700_000_000_500, priority: 'INTERACTIVE', useLegacySql: false, maximumBytesBilled: 10_000_000, session: true,
       labels: [{ key: 'varia_client', value: 'varia' }],
       destination: { project: 'example-project', dataset: '_anon_ds', table: 'anon_tbl', temporary: true }
     }
@@ -52,7 +52,13 @@ describe('BigQuery query.execute', () => {
     expect(queryResultSchema.safeParse({ ...summary, job: { project: 'p', jobId: 'j' } }).success).toBe(true)
     expect(queryResultSchema.safeParse({ ...summary, job: { ...job, extra: 1 } }).success).toBe(false)
     expect(queryResultSchema.safeParse({ ...summary, job: { ...job, bytesProcessed: -1 } }).success).toBe(false)
+    expect(queryResultSchema.safeParse({ ...summary, job: { ...job, user: 'bad\u200B@example.com' } }).success).toBe(false)
+    expect(queryResultSchema.safeParse({ ...summary, job: { ...job, labels: [{ key: '', value: 'v' }] } }).success).toBe(false)
     expect(queryResultSchema.safeParse({ ...summary, job: { ...job, destination: { ...job.destination, extra: 1 } } }).success).toBe(false)
+    expect(queryResultSchema.safeParse({ ...summary, job: { ...job, destination: { ...job.destination, dataset: 'bad-dataset' } } }).success).toBe(false)
     expect(queryResultSchema.safeParse({ ...summary, job: { ...scriptJob, childTables: [{ ...scriptJob.childTables[0], resultIndex: 0 }] } }).success).toBe(false)
+    expect(queryResultSchema.safeParse({ ...summary, job: { ...scriptJob, childTables: [{ ...scriptJob.childTables[0], jobId: 'bad/id' }] } }).success).toBe(false)
+    expect(queryResultSchema.safeParse({ ...summary, job: { ...scriptJob, childTables: [{ ...scriptJob.childTables[0], name: 'a'.repeat(129) }] } }).success).toBe(false)
+    expect(queryResultSchema.safeParse({ ...summary, job: { ...scriptJob, childTables: [{ ...scriptJob.childTables[0], name: 'bad\u2028name' }] } }).success).toBe(false)
   })
 })

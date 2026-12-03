@@ -164,13 +164,17 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
       this.o.focus?.(existingId)
       return existingId
     }
+    const anonymous = identity.dataset.startsWith('_')
+    const allowsDefinition = !anonymous && hasDefinitionTab(identity.kind)
     const initialTab: BigQueryPropertiesTabId = tab !== undefined
-      && (tab !== 'definition' || hasDefinitionTab(identity.kind))
+      && (tab !== 'definition' || allowsDefinition)
       && (tab !== 'preview' || supportsPreviewTab(identity.kind))
       ? tab
       : 'overview'
-    const tabTitle = identity.dataset.startsWith('_') ? `Temporary table · ${identity.name.length > 28 ? identity.name.slice(0, 27) + '…' : identity.name}` : identity.name
-    const document = this.o.documents.openCustom('bigQueryProperties', tabTitle, connectionId, identity.dataset)
+    const namePoints = [...identity.name]
+    const shortName = namePoints.length > 28 ? `${namePoints.slice(0, 27).join('')}…` : identity.name
+    const tabTitle = anonymous ? `Temporary table · ${shortName}` : identity.name
+    const document = this.o.documents.openCustom('bigQueryProperties', tabTitle, connectionId, anonymous ? '' : identity.dataset)
     this.set(document.id, {
       connectionId,
       kind: identity.kind,
@@ -193,10 +197,10 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     return this.o.connections.getSnapshot().some(connection => connection.id === connectionId && isLiveConnection(connection))
   }
 
-  /** Whether on-demand billed CREATE DDL can be loaded for `id` right now. */
+  /** Whether on-demand billed CREATE DDL can be loaded for `id` right now. Anonymous `_`-prefixed temporary tables have no INFORMATION_SCHEMA.TABLES DDL. */
   canLoadDdl(id: string): boolean {
     const view = this.view(id)
-    return !this.disposed && !!view && hasDefinitionTab(view.kind) && !view.loading && !!view.value && view.value.definition === undefined && view.ddl?.status !== 'loading'
+    return !this.disposed && !!view && !view.dataset.startsWith('_') && hasDefinitionTab(view.kind) && !view.loading && !!view.value && view.value.definition === undefined && view.ddl?.status !== 'loading'
       && !!this.o.api.scriptObjects && !!this.o.billedGate && this.isLive(view.connectionId)
   }
 
@@ -207,7 +211,7 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
   selectTab(id: string, tab: BigQueryPropertiesTabId): void {
     const view = this.view(id)
     if (!view || this.disposed) return
-    if (tab === 'definition' && !hasDefinitionTab(view.kind)) return
+    if (tab === 'definition' && (view.dataset.startsWith('_') || !hasDefinitionTab(view.kind))) return
     if (tab === 'preview' && !supportsPreviewTab(view.kind)) return
     if (view.value && !isBigQueryTabAvailable(tab, view.kind, view.value)) return
     if (view.activeTab !== tab) this.set(id, { ...view, activeTab: tab })

@@ -131,7 +131,7 @@ internal sealed record BigQueryChildTable(int ResultIndex, string? Name, string 
 /// </summary>
 internal sealed record BigQueryJobSummary(string Project, string JobId, string? Location = null, string? StatementType = null, long? BytesProcessed = null,
     long? BytesBilled = null, bool? CacheHit = null, long? SlotMs = null, string? User = null, long? CreatedAt = null, long? StartedAt = null, long? EndedAt = null,
-    string? Priority = null, long? MaximumBytesBilled = null, bool? Session = null, List<BigQueryJobLabel>? Labels = null, BigQueryDestinationTable? Destination = null,
+    string? Priority = null, bool? UseLegacySql = null, long? MaximumBytesBilled = null, bool? Session = null, List<BigQueryJobLabel>? Labels = null, BigQueryDestinationTable? Destination = null,
     List<BigQueryChildTable>? ChildTables = null);
 
 /// <summary>bigquery.dryRun's parameters (src/shared/bigquery/dry-run.ts): a connected handle, GoogleSQL text (the editor's,

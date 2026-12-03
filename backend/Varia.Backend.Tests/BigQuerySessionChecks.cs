@@ -69,6 +69,8 @@ internal static partial class BigQuerySessionChecks
         public bool KeepRunningAfterCancel;
         /// <summary>jobs.list answers 403, as for a principal with the Job User role only.</summary>
         public bool ListDenied;
+        /// <summary>When true, child SELECT jobs emit an anonymous destinationTable for ChildTables tests.</summary>
+        public bool EmitChildDestinations;
         public int PollsBeforeDone;
         /// <summary>How many more of a script's children each poll of a running script lists.</summary>
         public int ReleaseStep = 1;
@@ -190,12 +192,15 @@ internal static partial class BigQuerySessionChecks
             if (job.Session is not null) statistics["sessionInfo"] = new JsonObject { ["sessionId"] = job.Session };
             if (job.Parent is not null) statistics["parentJobId"] = job.Parent;
             if (job.Children.Count > 0) statistics["numChildJobs"] = job.Children.Count.ToString(CultureInfo.InvariantCulture);
+            var configQuery = new JsonObject { ["useLegacySql"] = false };
+            if (EmitChildDestinations && job.Parent is not null && job.Statement == "SELECT")
+                configQuery["destinationTable"] = new JsonObject { ["projectId"] = "varia-alpha", ["datasetId"] = "_script_anon", ["tableId"] = "anon_" + job.Id };
             return new JsonObject
             {
                 ["kind"] = "bigquery#job", ["id"] = "varia-alpha:US." + job.Id, ["state"] = job.State,
                 ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = job.Id, ["location"] = "US" },
                 ["status"] = status, ["statistics"] = statistics,
-                ["configuration"] = new JsonObject { ["jobType"] = "QUERY", ["query"] = new JsonObject { ["useLegacySql"] = false } }
+                ["configuration"] = new JsonObject { ["jobType"] = "QUERY", ["query"] = configQuery }
             };
         }
 

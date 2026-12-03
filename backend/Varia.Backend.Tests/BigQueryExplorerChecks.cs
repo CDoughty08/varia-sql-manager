@@ -762,6 +762,12 @@ internal static class BigQueryExplorerChecks
         harness.Fake.On("GET", Sales + "/tables/orders", BigQueryFake.Fixture("error-not-found", 404));
         var gone = await harness.Script("select", (JsonObject)orders.DeepClone());
         check(estimateDrop.Code == "INVALID_PARAMS" && gone.Result?.Error?.Code == "NOT_FOUND", $"only CREATE has an estimate, and a vanished table is the script's NOT_FOUND: {estimateDrop.Code} {gone.Result?.Error?.Code}");
+
+        // Scripting an anonymous _-prefixed temporary table never leaks the anonymous dataset as default Database.
+        harness.Fake.On("GET", Base + "/datasets/_anon_tmp/tables/anon_1", request => TableSchema(request, "table-orders"));
+        var anonSelect = await harness.Script("select", (JsonObject)Object("bqTable", "anon_1", dataset: "_anon_tmp")["object"]!.DeepClone());
+        check(anonSelect is { Code: "ok", Result: { Error: null, Database: "" } } && anonSelect.Result.Text!.Contains("`_anon_tmp`.`anon_1`", StringComparison.Ordinal),
+            $"Script As SELECT on an anonymous temp table clears default Database: db='{anonSelect.Result?.Database}'");
     }
 
     /// <summary>The billed CREATE run: the job's query, parameter, location and cap; polling until its results are ready; zero rows
@@ -1045,6 +1051,15 @@ internal static class BigQueryExplorerChecks
             $"bigquery.properties answers a dataset's metadata from one free datasets.get and validates dataset names: {datasetCode} {mismatchedDataset} {hostileDataset}");
         harness.Fake.On("GET", Sales + "/tables/orders", BigQueryFake.Fixture("error-not-found", 404));
         var (gone, _, _) = await harness.Call("bigquery.properties", Args("bqTable", "orders"));
+        // Anonymous temporary table (_-prefixed dataset): succeeds via free tables.get without polluting the Search Objects index.
+        harness.Fake.On("GET", Base + "/datasets/_anon_tmp/tables/anon_tbl_1", request => TableSchema(request, "table-orders"));
+        var anonArgs = Args("bqTable", "anon_tbl_1");
+        anonArgs["dataset"] = "_anon_tmp";
+        var (anonCode, anonResult, _) = await harness.Call("bigquery.properties", anonArgs);
+        var anonProps = anonResult as BigQueryProperties;
+        check(anonCode == "ok" && anonProps is { Name: "anon_tbl_1", Type: "table", Columns.Count: 8 }
+            && harness.Service.Search.StaleOf(harness.ConnectionId).Count == 0,
+            $"bigquery.properties inspects an anonymous _-prefixed temporary table via free tables.get without indexing it: {anonCode}");
         check(code == "ok" && properties is { Name: "orders", Type: "table" } && properties.Groups.Count == 4 && model == "INVALID_PARAMS" && badRoutine == "INVALID_PARAMS" && gone == "NOT_FOUND",
             $"bigquery.properties answers tables.get's facts for table-like kinds and routines.get's for routines, and NOT_FOUND for a vanished table: {code} {model} {badRoutine} {gone}");
         check(harness.Fake.Seen.Skip(connected).All(request => !request.Uri.AbsolutePath.EndsWith("/queries", StringComparison.Ordinal) && !request.Uri.AbsolutePath.EndsWith("/jobs", StringComparison.Ordinal)),

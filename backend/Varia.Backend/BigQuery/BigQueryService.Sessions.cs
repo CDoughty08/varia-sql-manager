@@ -238,15 +238,16 @@ internal sealed partial class BigQueryService
         static List<BigQueryChild> Order(List<BigQueryChild> list) => [.. list.OrderBy(child => child.Created).ThenBy(child => child.Id, StringComparer.Ordinal)];
     }
 
-    /// <summary>One jobs.list item as a child of <paramref name="parentId"/>: its id, location, creation time, state, error, and
-    /// statistics.query's statement type, rows affected and DDL target. Null when it names no usable id or another parent. Its
-    /// configuration (the statement's SQL) is never read.</summary>
+    /// <summary>One jobs.list item as a child of <paramref name="parentId"/>: its id, location, creation time, state, error,
+    /// destinationTable, and statistics.query's statement type, bytes processed, rows affected and DDL target. Null when it
+    /// names no usable id or another parent. Only <c>configuration.query.destinationTable</c> is read from configuration;
+    /// the statement's SQL text is never read or kept.</summary>
     internal static BigQueryChild? Child(JsonElement item, string parentId)
     {
         if (item.ValueKind != JsonValueKind.Object) return null;
         var reference = BigQueryJobHistory.Member(item, "jobReference");
         var statistics = BigQueryJobHistory.Member(item, "statistics");
-        if (BigQueryJobHistory.Text(reference, "jobId") is not { Length: > 0 and <= 1024 } id || BigQueryJobHistory.Text(statistics, "parentJobId") != parentId) return null;
+        if (BigQueryJobHistory.Text(reference, "jobId") is not { } id || !BigQueryJobLimits.IsJobId(id) || BigQueryJobHistory.Text(statistics, "parentJobId") != parentId) return null;
         var status = BigQueryJobHistory.Member(item, "status");
         var done = BigQueryJobHistory.Text(item, "state") == "DONE" || BigQueryJobHistory.Text(status, "state") == "DONE";
         var query = BigQueryJobHistory.Member(statistics, "query");

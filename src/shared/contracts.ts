@@ -468,6 +468,8 @@ export interface BigQueryJobSummary {
   startedAt?: number
   endedAt?: number
   priority?: string
+  /** Whether the job ran with Legacy SQL (`false` for GoogleSQL; absent when unknown). */
+  useLegacySql?: boolean
   maximumBytesBilled?: number
   /** Whether the job ran inside a BigQuery session (the session id itself stays in the backend). */
   session?: boolean

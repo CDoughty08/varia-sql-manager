@@ -211,7 +211,8 @@ not re-attached yet only attaches, so that job's session and results come back f
   a DDL statement's completion, and the job's statistics: bytes processed and billed with their price, slot time and
   cache hit. The summary's `job` carries those figures plus the finished job's destination table (an anonymous temporary
   result table in a `_`-prefixed dataset, or a named destination table; for multi-statement scripts, `childTables` maps
-  each `SELECT` child's temporary table to its result set index and `#Name` label) and Console-parity metadata (user,
+  each `SELECT` child's temporary table to its result set index and `#Name` label, including when results are discarded)
+  and Console-parity metadata (user,
   creation/start/end timestamps, priority, maximum bytes billed, session flag, and labels) with no extra BigQuery API
   calls. In the Messages tab, finished BigQuery runs render a collapsible **Job Summary Card** with the status pill,
   copyable Job ID, **Show in Job History**, **Copy Console Link**, an expandable **Job details** grid, and a

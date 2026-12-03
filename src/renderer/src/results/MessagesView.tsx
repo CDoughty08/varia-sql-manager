@@ -5,6 +5,7 @@ import { useWorkbench } from '../core/WorkbenchContext'
 import type { Workbench } from '../core/workbench'
 import Icon from '../Icon'
 import BigQueryJobCard, { jobLinkConnection } from './BigQueryJobCard'
+import { endedStatus } from './status'
 
 export { jobLinkConnection }
 
@@ -116,8 +117,9 @@ export default function MessagesView({ id, tabId, tab, firstError }: { id?: stri
       return
     }
     if (atBottom.current) element.scrollTop = element.scrollHeight
-  }, [filtered, tail.length, firstError, runKey, validFilter])
+  }, [filtered, tail.length, tab.summary?.job, multiJobs.length, firstError, runKey, validFilter])
 
+  const resolvedStatus = endedStatus(tab.status, tab.closedFrom)
   const log = <div ref={ref} id={id} className="messages" role="log" aria-label="Messages" tabIndex={0} data-output-view="messages" data-tab-id={tabId} data-pane-focus="messages"
     onScroll={event => { const element = event.currentTarget; atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 4 }}>
     {filtered.map(({ entry, originalIndex }) => <Message key={originalIndex} entry={entry} index={originalIndex} tabId={tabId} queryId={tab.queryId}
@@ -126,9 +128,9 @@ export default function MessagesView({ id, tabId, tab, firstError }: { id?: stri
       canReveal={entry.kind === 'error' && queries.sourceLine(tabId, tab.queryId, entry.line, entry.dialect) !== undefined} />)}
     {tail.map((line, index) => <pre key={'tail' + index} className="msg">{line || ' '}</pre>)}
     {tab.status !== 'running' && tab.summary?.job && <BigQueryJobCard job={tab.summary.job} tabId={tabId} connectionId={documents.get(tabId)?.connectionId}
-      status={tab.status} elapsedMs={tab.summary.elapsedMs} compact={!!firstError} />}
+      status={resolvedStatus} elapsedMs={tab.summary.elapsedMs} compact={!!firstError} />}
     {multiJobs.map(target => <BigQueryJobCard key={target.targetKey} job={target.job!} tabId={tabId} connectionId={target.connectionId || undefined}
-      targetLabel={validFilter === 'all' ? target.label : undefined} status={target.phase === 'failed' ? 'failed' : target.phase === 'cancelled' ? 'cancelled' : target.phase === 'timedOut' ? 'timedOut' : 'completed'}
+      targetLabel={validFilter === 'all' ? target.label : undefined} status={target.phase}
       elapsedMs={target.elapsedMs} compact={!!firstError} />)}
   </div>
 

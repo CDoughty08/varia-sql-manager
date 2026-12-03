@@ -1788,7 +1788,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .bq-job-id-prefix { color: var(--varia-descriptionForeground); flex-shrink: 0; white-space: pre; }
 .bq-job-id-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bq-job-meta { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.bq-job-pill { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 1px var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); line-height: 16px; font-weight: 500; white-space: nowrap; }
+.bq-job-pill { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 1px var(--varia-space-2); border: 1px solid transparent; border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); line-height: 16px; font-weight: 500; white-space: nowrap; }
 .bq-job-pill[data-tone="success"] { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
 .bq-job-pill[data-tone="warning"] { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .bq-job-pill[data-tone="critical"] { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); }
@@ -1808,7 +1808,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .bq-job-dest-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
 .bq-job-dest-kind { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-foreground); white-space: nowrap; }
 .bq-job-dest-kind > .codicon, .bq-job-dest-kind > .icon { color: var(--varia-resultsGrid-linkForeground); }
-.bq-job-table-link { display: inline; max-width: 100%; padding: 1px var(--varia-space-1); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-resultsGrid-linkForeground); font: var(--varia-size-xs)/1.45 var(--varia-font-mono); text-decoration: underline; text-underline-offset: 2px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; user-select: text; }
+.bq-job-table-link { display: inline-block; vertical-align: bottom; max-width: 100%; padding: 1px var(--varia-space-1); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-resultsGrid-linkForeground); font: var(--varia-size-xs)/1.45 var(--varia-font-mono); text-decoration: underline; text-underline-offset: 2px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; user-select: text; }
 .bq-job-table-link:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .bq-job-table-link:disabled { opacity: 0.6; cursor: default; text-decoration: none; }
 .bq-job-dest-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
@@ -1834,7 +1834,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 
 @media (forced-colors: active) {
   .bq-job-card, .bq-job-btn-outline, .bq-job-children-list, .bq-job-label-chip, .bq-job-pill { border-color: CanvasText; }
-  .bq-job-btn-primary { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .bq-job-btn-primary:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
 }
 /* A batch has one canvas and one camera. Only the independent outline and properties can scroll. */
 .plan-viewer { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); }

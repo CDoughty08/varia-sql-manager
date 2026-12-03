@@ -36,11 +36,12 @@ export function formatDollars(bytes: number): string {
   return `$${whole}.${String(cents % 100).padStart(2, '0')}`
 }
 
-/** Slot time as BigQuery reports it, in milliseconds: "250 ms", "1.2 s", "3 min 4 s", "2 h 5 min" (BigQueryCost.SlotTime). */
+/** Slot time as BigQuery reports it, in milliseconds: "250 ms", "1.2 s", "3 min 4 s", "2 h 5 min" (BigQueryCost.SlotTime).
+ *  Uses integer tenths rounding (half away from zero) to match C#'s decimal `(ms / 1000m).ToString("0.0")`. */
 export function formatSlotTime(milliseconds: number): string {
   const ms = Math.max(0, Math.trunc(milliseconds || 0))
   if (ms < 1000) return `${ms} ms`
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`
+  if (ms < 60_000) return `${(Math.floor((ms + 50) / 100) / 10).toFixed(1)} s`
   const seconds = Math.floor(ms / 1000)
   if (seconds < 3600) return `${Math.floor(seconds / 60)} min ${seconds % 60} s`
   return `${Math.floor(seconds / 3600)} h ${Math.floor((seconds % 3600) / 60)} min`

@@ -8,17 +8,20 @@ import { formatDuration } from './status'
 /** Earliest real-world epoch ms (2000-01-01 UTC) treated as a wall-clock timestamp; synthetic test stubs like `1` are ignored. */
 const minWallEpochMs = 946_684_800_000
 
+const singleLineCommentText = (text: string): string => text.replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim()
+
 /** Backtick-quoted GoogleSQL reference for a destination table: `` `project.dataset.table` ``. */
 export function destinationSqlRef(destination: BigQueryDestinationTable): string {
   return bigQueryPath(destination.project, destination.dataset, destination.table)
 }
 
-/** Middle-ellipsizes long anonymous BigQuery hashes while leaving readable names intact. */
+/** Middle-ellipsizes long anonymous BigQuery hashes by Unicode code points while leaving readable names intact. */
 export function abbreviateSegment(value: string, max = 18): string {
-  if (value.length <= max) return value
+  const points = [...value]
+  if (points.length <= max) return value
   const head = Math.max(4, Math.ceil((max - 1) * 0.55))
   const tail = Math.max(4, max - 1 - head)
-  return `${value.slice(0, head)}…${value.slice(-tail)}`
+  return `${points.slice(0, head).join('')}…${points.slice(-tail).join('')}`
 }
 
 /** Compact display of `project.dataset.table` for inline and narrow spaces (full SQL ref stays in tooltip/copy). */
@@ -29,8 +32,9 @@ export function shortDestinationDisplay(destination: BigQueryDestinationTable): 
 /** Ready-to-run GoogleSQL SELECT statement targeting a job's destination or temporary result table. */
 export function destinationQuerySql(destination: BigQueryDestinationTable, job: Pick<BigQueryJobSummary, 'project' | 'jobId' | 'location'>, label?: string): string {
   const kind = destination.temporary ? 'Temporary result table' : 'Destination table'
-  const qualifier = label ? ` (${label})` : ''
-  const id = qualifiedJobId(job.project, job.jobId, job.location)
+  const safeLabel = label ? singleLineCommentText(label) : ''
+  const qualifier = safeLabel ? ` (${safeLabel})` : ''
+  const id = singleLineCommentText(qualifiedJobId(job.project, job.jobId, job.location))
   return `-- ${kind}${qualifier} from BigQuery job ${id}\nSELECT *\nFROM ${destinationSqlRef(destination)}\nLIMIT 1000;\n`
 }
 
@@ -56,16 +60,21 @@ export function tempTableExpiry(job: Pick<BigQueryJobSummary, 'endedAt' | 'creat
       title: `BigQuery keeps anonymous temporary result tables for about 24 hours (expired around ${expiryText}).`
     }
   }
+  if (job.cacheHit) {
+    return {
+      label: 'Cached · may expire sooner',
+      expired: false,
+      title: `Cached temporary result table (reused from an earlier job; expires no later than ${expiryText} and may expire sooner if source tables change).`
+    }
+  }
   const totalMinutes = Math.max(1, Math.floor(remaining / 60_000))
   const hours = Math.floor(totalMinutes / 60)
   const minutes = totalMinutes % 60
   const span = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`
   return {
-    label: job.cacheHit ? `~${span} (cached)` : `Expires in ~${span}`,
+    label: `Expires in ~${span}`,
     expired: false,
-    title: job.cacheHit
-      ? `Cached temporary result table (around ${expiryText}; cached results may expire sooner if underlying tables change).`
-      : `BigQuery keeps anonymous temporary result tables for about 24 hours (around ${expiryText}).`
+    title: `BigQuery keeps anonymous temporary result tables for about 24 hours (around ${expiryText}).`
   }
 }
 
@@ -99,7 +108,7 @@ export function jobDetailFacts(job: BigQueryJobSummary, prices: boolean, elapsed
   if (job.slotMs !== undefined) push('Slot time', `${job.slotMs.toLocaleString('en-US')} ms (${formatSlotTime(job.slotMs)})`, true)
   if (job.cacheHit !== undefined) push('Cache hit', job.cacheHit ? 'Yes' : 'No')
   push('Job priority', job.priority, true)
-  push('Use legacy SQL', 'false (GoogleSQL)')
+  if (job.useLegacySql !== undefined) push('Use legacy SQL', job.useLegacySql ? 'true (Legacy SQL)' : 'false (GoogleSQL)')
   if (job.maximumBytesBilled !== undefined) push('Maximum bytes billed', formatBytes(job.maximumBytesBilled), true)
   if (job.session) push('Session', 'Active tab session')
   if (job.destination) {

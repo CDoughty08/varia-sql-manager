@@ -234,7 +234,7 @@ function DefinitionPane({ controller, connection, live, inEditorPane, beforeOpen
   const openInNewQuery = () => {
     if (!sqlText || !live) return
     beforeOpenQuery?.()
-    const dataset = view.project === connection?.server ? view.dataset : (connection?.database ?? '')
+    const dataset = view.project === connection?.server && !view.dataset.startsWith('_') ? view.dataset : (connection?.database ?? '')
     documents.newQuery(sqlText, undefined, view.connectionId, dataset, false)
     requestFrame(() => documents.boundEditor?.focus())
   }
@@ -613,12 +613,13 @@ export function BigQueryInspectorBody({
     {pills.map(pill => <StatusPill key={pill.id} tone={pill.tone} size="small" icon={null} label={pill.label} title={pill.title} />)}
   </span>
 
+  const anonymousTemp = view.dataset.startsWith('_')
   const node = explorerNodeFor(view, live)
   const scriptArgs: CommandArgs = {
     target: { kind: 'explorer', node },
     state: selectionContextOf(live ? node : undefined, { insertable: insertTextFor(node.ref) !== undefined })
   }
-  const verbs: Verb[] | undefined = surface === 'full' && view.kind !== 'bqDataset'
+  const verbs: Verb[] | undefined = surface === 'full' && view.kind !== 'bqDataset' && !anonymousTemp
     ? [{ command: 'explorer.scriptAs', args: scriptArgs, label: 'Script As…' }]
     : undefined
   const leadingVerbs: HeaderVerb[] | undefined = surface === 'full' ? [{
@@ -640,7 +641,7 @@ export function BigQueryInspectorBody({
 
   const tabs: InspectorTab[] = [
     { id: 'overview', title: 'Overview', layout: 'flow', content: <OverviewPane key={objectKey} view={view} onFollow={live ? controller.onFollow : undefined} /> },
-    ...hasDefinitionTab(view.kind) ? [{
+    ...!anonymousTemp && hasDefinitionTab(view.kind) ? [{
       id: 'definition',
       title: 'Definition',
       layout: 'fill' as const,
