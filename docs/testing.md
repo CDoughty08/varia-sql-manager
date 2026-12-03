@@ -312,6 +312,8 @@ from start to exit:
     `VARIA_TEST_OFFLINE_SUITE_MS=<ms>` changes that). A new offline suite goes in Program.cs's `offlineSuites`, with its
     measured seconds in `OfflineSuites.Weights` if over 0.3 s, and in `OfflineSuites.Alone` if it changes or measures
     process-wide state (console, environment variables, a static override, GC measurements, lock contention counts).
+    Prefer a setting on the instance under check to a static override: the saved index's bounds and timers are properties
+    of its store, file options or host, and `IndexStoreChecks` fails if its namespace grows a settable static.
   - The result suites (`packedPass`) run a second time with `ResultStore.DefaultPacking` = `EveryComplete`, so every
     reader meets packed pages through the accessor. A new result suite joins `packedPass` unless it sets each store's
     packing itself (`FusedReadChecks` and its `FusedWhole` suite). In those checks: compare budget figures with
