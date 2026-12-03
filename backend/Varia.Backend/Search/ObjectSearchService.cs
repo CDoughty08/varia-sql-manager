@@ -119,8 +119,12 @@ internal sealed partial class ObjectSearchService : IDisposable
         public long StaleMarks;
         /// <summary>BigQuery projects whose DDL could have touched any dataset (a script whose statements could not all be read, DDL
         /// with no target and no default dataset), by project (under Gate): the next stale-only build lists the project again and
-        /// reads every dataset in it whole.</summary>
+        /// marks each dataset for re-listing (D13); refuses no saves, loads or Apply.</summary>
         public readonly Dictionary<string, long> StaleProjects = new(StringComparer.Ordinal);
+        /// <summary>BigQuery datasets marked for re-listing (D13: spread from a whole-project mark, a hydrated re-created table,
+        /// or a 3-try fallback), by project and dataset (under Gate): listed again without forcing whole reads, cleared once the
+        /// dataset's own listing finishes.</summary>
+        public readonly Dictionary<(string Project, string Dataset), long> Relist = [];
         /// <summary>BigQuery reads loaded from the saved index that no listing has checked yet, by key, with the file each came
         /// from (under Gate): the status says how old they are while the build that checks them runs.</summary>
         /// The read is held weakly: one replaced or dropped (its charge given back) is not kept alive here.
@@ -137,8 +141,9 @@ internal sealed partial class ObjectSearchService : IDisposable
         public readonly Dictionary<string, long> RecordedNeed = new(StringComparer.Ordinal);
         /// <summary>The newest stale mark not yet spent, or null: index status carries it so the renderer asks a stale-only
         /// build once per new mark (never again for a mark a failed read left).</summary>
-        public long? StaleMark => Stale.Count + StaleProjects.Count + SqlStale.Count + Due.Count == 0 ? null
-            : Math.Max(Math.Max(Stale.Count == 0 ? 0 : Stale.Values.Max(), StaleProjects.Count == 0 ? 0 : StaleProjects.Values.Max()),
+        public long? StaleMark => Stale.Count + StaleProjects.Count + Relist.Count + SqlStale.Count + Due.Count == 0 ? null
+            : Math.Max(Math.Max(Math.Max(Stale.Count == 0 ? 0 : Stale.Values.Max(), StaleProjects.Count == 0 ? 0 : StaleProjects.Values.Max()),
+                Relist.Count == 0 ? 0 : Relist.Values.Max()),
                 Math.Max(SqlStale.Count == 0 ? 0 : SqlStale.Values.Max(), Due.Count == 0 ? 0 : Due.Values.Max()));
     }
 
@@ -171,6 +176,8 @@ internal sealed partial class ObjectSearchService : IDisposable
         Store.Budget = budget;
         Store.WriteQueueChanged = coordinator.NotifyWriteQueueChanged;
         resources.Dropped = Store.ReleasedResource;
+        InitializeApplyCoordinator();
+        EvictionEnabled = true;
     }
 
     private readonly object reofferTimerGate = new();
@@ -214,7 +221,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         foreach (var state in states.Values)
             lock (state.Gate)
                 state.Index.Announce(read => read.FullyHot && !Store.IsCopyMarked(read)
-                    && (read.Dataset is not { } dataset || !state.Stale.ContainsKey((read.Database, dataset)) && !state.StaleProjects.ContainsKey(read.Database)));
+                    && (read.Dataset is not { } dataset || !state.Stale.ContainsKey((read.Database, dataset))));
     }
 
     /// <summary>Clear, key reset, mode change, or saving turned off (D6): after the store has ended its epoch and replaced (or
@@ -222,6 +229,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// hot units once when saving is on, and raises <see cref="IndexInvalidated"/> for every connection that had an index.</summary>
     private void OnStoreCleared()
     {
+        ClearPendingDetailsOnStoreClear();
         var invalidated = new List<string>();
         var droppedAny = false;
         foreach (var (connectionId, state) in states)
@@ -346,6 +354,8 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// records it stale for the connection's next check, and invokes <see cref="CopyMarked"/> outside every gate.</summary>
     private void OnUnitMarked(IndexMarkNotice notice)
     {
+        if (notice.Dataset is { } markedDataset)
+            OnUnitMarkedPending(notice.Scope, notice.Project, markedDataset, notice.Mark);
         List<(string ConnectionId, string Project, string Dataset, long Mark)>? told = null;
         var key = notice.Dataset is not null ? notice.Project + "\u0001" + notice.Dataset : null;
         foreach (var (connectionId, state) in states)
@@ -377,9 +387,10 @@ internal sealed partial class ObjectSearchService : IDisposable
                             state.Index.Evict(read, IndexLedgerTier.Listing);
                         }
                     }
-                    if (!projectMarked && !state.StaleProjects.ContainsKey(read.Database) && !state.Stale.ContainsKey((read.Database, dataset)))
+                    if (!projectMarked && !state.Stale.ContainsKey((read.Database, dataset)))
                     {
                         state.Stale[(read.Database, dataset)] = ++state.StaleMarks;
+                        state.Relist.Remove((read.Database, dataset));
                         state.Due.Remove(read.Key);
                     }
                     (told ??= []).Add((connectionId, read.Database, dataset, notice.Mark));
@@ -960,6 +971,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         CancellationTokenSource? singleUnitShutdown;
         lock (state.Gate) { state.Closed = true; state.Build = null; singleUnitShutdown = ClearPartReadStateLocked(state); PulseLocked(state); }
         CancelAndDispose(singleUnitShutdown);
+        CleanupPendingDetailsOnForget(connectionId, state);
         FlushPendingPass2For(state, clearFlushed: true);
         StopSweep(state);
         state.Index.Dispose();
@@ -971,6 +983,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     public void Dispose()
     {
         Volatile.Write(ref disposedService, 1);
+        DisposePendingDetails();
         Timer? timer;
         lock (reofferTimerGate) { timer = reofferTimer; reofferTimer = null; }
         timer?.Dispose();
@@ -1196,8 +1209,152 @@ internal sealed partial class ObjectSearchService : IDisposable
         }
     }
 
+    private void ReleasePreload(State state, ReloadPreload? preload)
+    {
+        if (preload is null) return;
+        if (preload.LoadedUnit is { Value: { } unconsumed } && !preload.ConsumedUnit)
+            state.Index.Abandon(unconsumed);
+        preload.LoadedUnit = null;
+        preload.ConsumedUnit = false;
+        if (preload.ListingCharged > 0)
+        {
+            budget.Release(preload.ListingCharged);
+            preload.ListingCharged = 0;
+        }
+        preload.ListingBytes = null;
+        preload.Unit = null;
+    }
+
     private async Task<(ObjectIndexSkip? Skip, long Need)> ReadOnceAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, bool children,
         CancellationToken token, bool readAlone = false, long carryNeed = 0, bool forceSave = false, bool saveWhenHeld = true, IndexLeftOutCause memoryOnlyCause = IndexLeftOutCause.None, bool skipReload = false)
+    {
+        ReloadPreload? preload = null;
+        var effectiveSkipReload = skipReload;
+        try
+        {
+            for (var reloadPass = 0; reloadPass < 3; reloadPass++)
+            {
+                var (skip, need, needLoad) = await ReadOnceInnerAsync(connectionId, state, database, render, definitions, perDatabase, children,
+                    token, readAlone, carryNeed, forceSave, saveWhenHeld, memoryOnlyCause, effectiveSkipReload, preload).ConfigureAwait(false);
+                if (needLoad is null) return (skip, need);
+
+                // Phase 2 outside coordinator/total/SqlConnection/listing charges: reserve via admission and load from store (no hold-and-wait).
+                preload ??= new ReloadPreload();
+                if (preload.Unit is not null && preload.Unit.Generation != needLoad.Unit.Generation)
+                    ReleasePreload(state, preload);
+                preload.Unit = needLoad.Unit;
+                if (needLoad.ListingEstimate > 0)
+                {
+                    using var listRes = await admission.ReserveAsync(needLoad.ListingEstimate, Limits.Shares.HeldBack, IndexAdmissionPriority.Background,
+                        TimeSpan.FromSeconds(5), token).ConfigureAwait(false);
+                    if (listRes is null)
+                    {
+                        ReleasePreload(state, preload);
+                        Interlocked.Increment(ref rebuildWholeFallbacks);
+                        RecordNeed(state, database, needLoad.ListingEstimate);
+                        RebuildFallbackForChecks?.Invoke(database, "listing-room");
+                        Count(ref reloadWhole, database, "whole");
+                        effectiveSkipReload = true;
+                        continue;
+                    }
+                    var listLoad = Store.LoadListing(needLoad.Unit, token);
+                    if (listLoad.Value is not { Length: > 0 } bytes)
+                    {
+                        ReleasePreload(state, preload);
+                        if (listLoad.Problem == IndexFileProblem.Cancelled) token.ThrowIfCancellationRequested();
+                        Count(ref reloadRefused, database, "refused:" + listLoad.Problem);
+                        effectiveSkipReload = true;
+                        continue;
+                    }
+                    var fromRes = listRes.TryConsumeUpTo(bytes.Length);
+                    var delta = bytes.Length - fromRes;
+                    if (delta > 0 && !budget.TryTake(delta, Limits.Shares.HeldBack))
+                    {
+                        if (fromRes > 0) listRes.Return(fromRes);
+                        ReleasePreload(state, preload);
+                        Interlocked.Increment(ref rebuildWholeFallbacks);
+                        RecordNeed(state, database, bytes.Length);
+                        RebuildFallbackForChecks?.Invoke(database, "listing-room");
+                        Count(ref reloadWhole, database, "whole");
+                        effectiveSkipReload = true;
+                        continue;
+                    }
+                    if (preload.ListingCharged > 0) budget.Release(preload.ListingCharged);
+                    preload.ListingBytes = bytes;
+                    preload.ListingCharged = bytes.Length;
+                    continue;
+                }
+
+                // Abandon any stale unconsumed preloaded unit BEFORE calling ReserveAsync so it never blocks admission for the new generation.
+                if (preload.LoadedUnit is { Value: { } staleUnconsumed } && !preload.ConsumedUnit)
+                {
+                    state.Index.Abandon(staleUnconsumed);
+                    preload.LoadedUnit = null;
+                    preload.ConsumedUnit = false;
+                }
+                var unitEstimate = Math.Max(needLoad.Unit.Summary.MemoryBytes, needLoad.Unit.Summary.NamesBytes)
+                    + (needLoad.Unit.Summary.Definitions ? Math.Max(needLoad.Unit.FileBytes / 2, 4096) : 0)
+                    + (needLoad.Unchanged ? Math.Max(0, needLoad.Unit.Summary.RawBytes[(int)IndexSection.Listing]) : 0);
+                var unitRes = unitEstimate > 0
+                    ? await admission.ReserveAsync(unitEstimate, Limits.Shares.HeldBack, IndexAdmissionPriority.Background,
+                        TimeSpan.FromSeconds(5), token).ConfigureAwait(false)
+                    : IndexReservation.Empty;
+                if (unitRes is null)
+                {
+                    ReleasePreload(state, preload);
+                    if (!needLoad.Unchanged)
+                    {
+                        Interlocked.Increment(ref rebuildWholeFallbacks);
+                        RecordNeed(state, database, unitEstimate);
+                        RebuildFallbackForChecks?.Invoke(database, "room");
+                        Count(ref reloadWhole, database, "whole");
+                    }
+                    else
+                    {
+                        Count(ref reloadRefused, database, "refused:Budget");
+                    }
+                    effectiveSkipReload = true;
+                    continue;
+                }
+                IndexLoad<DatabaseIndex> loaded;
+                try
+                {
+                    loaded = Store.Load(needLoad.Unit, state.Index, Limits, pool, children: children, token: token, reservation: unitRes);
+                }
+                finally
+                {
+                    unitRes.Dispose();
+                }
+                if (loaded.Value is null)
+                {
+                    ReleasePreload(state, preload);
+                    if (loaded.Problem == IndexFileProblem.Cancelled) token.ThrowIfCancellationRequested();
+                    if (loaded.Problem == IndexFileProblem.Budget && !needLoad.Unchanged)
+                    {
+                        Interlocked.Increment(ref rebuildWholeFallbacks);
+                        RecordNeed(state, database, unitEstimate);
+                        RebuildFallbackForChecks?.Invoke(database, "room");
+                    }
+                    Count(ref reloadRefused, database, "refused:" + loaded.Problem);
+                    effectiveSkipReload = true;
+                    continue;
+                }
+                preload.LoadedUnit = loaded;
+                preload.ConsumedUnit = false;
+            }
+            ReleasePreload(state, preload);
+            var (finalSkip, finalNeed, _) = await ReadOnceInnerAsync(connectionId, state, database, render, definitions, perDatabase, children,
+                token, readAlone, carryNeed, forceSave, saveWhenHeld, memoryOnlyCause, skipReload: true, preload: null).ConfigureAwait(false);
+            return (finalSkip, finalNeed);
+        }
+        finally
+        {
+            ReleasePreload(state, preload);
+        }
+    }
+
+    private async Task<(ObjectIndexSkip? Skip, long Need, ReloadLoadRequest? NeedLoad)> ReadOnceInnerAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, bool children,
+        CancellationToken token, bool readAlone, long carryNeed, bool forceSave, bool saveWhenHeld, IndexLeftOutCause memoryOnlyCause, bool skipReload, ReloadPreload? preload)
     {
         using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
         // Pinned with the lookup: a listing that drops it meanwhile leaves its share as this read's credit until the read ends.
@@ -1242,24 +1399,35 @@ internal sealed partial class ObjectSearchService : IDisposable
                 {
                     var need = reader.NeededBytes;
                     if (!children && need > 0) RecordNeed(state, database, need);
-                    return (new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."), need);
+                    return (new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."), need, null);
                 }
                 PutWithLease(fakeIndex);
-                return (null, fakeIndex.NeededBytes);
+                return (null, fakeIndex.NeededBytes, null);
             }
             connection = host.Connection(connectionId, perDatabase ? database : null);
             await host.OpenAsync(connection, readToken);
             // Nothing held yet (the connection's first build, or a database it could not read before): what was saved of it stands
             // in only once its fingerprint says it still may, or once what changed has been read again.
             // A read again without children (WithFallbackAsync) follows a reload that already answered for the database.
-            if (!skipReload && held is null && children && await ReloadAsync(connection, state, database, render, definitions, perDatabase, children, readToken, token, lease) is { } reloaded)
+            if (!skipReload && held is null && children)
             {
-                if (!reloaded.Reopen) return (reloaded.Skip, reloaded.NeededBytes);
-                // The login's permissions changed and its pools were cleared (by this build or check, or now): the whole read signs
-                // in again, with the token as it is now.
-                await connection.DisposeAsync();
-                connection = host.Connection(connectionId, perDatabase ? database : null);
-                await host.OpenAsync(connection, readToken);
+                if (await ReloadAsync(connection, state, database, render, definitions, perDatabase, children, readToken, token, lease, preload) is { } reloaded)
+                {
+                    if (reloaded.NeedLoad is { } needLoad) return (null, 0, needLoad);
+                    if (!reloaded.Reopen) return (reloaded.Skip, reloaded.NeededBytes, null);
+                    // Falling through to whole read after permissions change: release any unconsumed preload before opening whole read.
+                    ReleasePreload(state, preload);
+                    // The login's permissions changed and its pools were cleared (by this build or check, or now): the whole read signs
+                    // in again, with the token as it is now.
+                    await connection.DisposeAsync();
+                    connection = host.Connection(connectionId, perDatabase ? database : null);
+                    await host.OpenAsync(connection, readToken);
+                }
+                else
+                {
+                    // ReloadAsync returned null (falling through to whole read): release any unconsumed preload so the whole read has full room.
+                    ReleasePreload(state, preload);
+                }
             }
             // The fingerprint is taken before the batch, and again after it (HoldVerifiedAsync), only where a file would keep it; one
             // that fails leaves the read as it was, with nothing to compare next time.
@@ -1306,10 +1474,10 @@ internal sealed partial class ObjectSearchService : IDisposable
                 // rather than inheriting children: true's larger (> Limit / 2) carryNeed.
                 var need = reader.NeededBytes;
                 if (!children && need > 0) RecordNeed(state, database, need);
-                return (new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."), need);
+                return (new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."), need, null);
             }
             await HoldVerifiedAsync(connection, state, database, render, perDatabase, fingerprint, index, reader, definitions, children, null, PutWithLease, token);
-            return (null, index.NeededBytes);
+            return (null, index.NeededBytes, null);
         }
         catch (BuildOutgrownException)
         {
@@ -1324,7 +1492,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         catch (Exception error) when (error is OperationCanceledException or SqlException && budgetSource.IsCancellationRequested && !token.IsCancellationRequested)
         {
             reader?.Abandon();
-            return (new(database, "TIMEOUT", "Reading the database's objects took longer than " + Limits.DatabaseBudget.TotalSeconds.ToString(CultureInfo.InvariantCulture) + " seconds."), 0);
+            return (new(database, "TIMEOUT", "Reading the database's objects took longer than " + Limits.DatabaseBudget.TotalSeconds.ToString(CultureInfo.InvariantCulture) + " seconds."), 0, null);
         }
         catch (SqlException error) when (!token.IsCancellationRequested)
         {
@@ -1332,7 +1500,7 @@ internal sealed partial class ObjectSearchService : IDisposable
             // read the database whole.
             if (reader is not null) KeepPartial(reader, state.Index.Databases.Any(value => value.Database == database), Holding(state.Index, children));
             var value = ExplorerErrors.From(error, ErrorPhase.Scope, database, database);
-            return (new(database, value.Code is "NO_DB_ACCESS" or "DATABASE_UNAVAILABLE" ? value.Code : "CATALOG_ERROR", value.Message), 0);
+            return (new(database, value.Code is "NO_DB_ACCESS" or "DATABASE_UNAVAILABLE" ? value.Code : "CATALOG_ERROR", value.Message), 0, null);
         }
         catch
         {

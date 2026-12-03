@@ -479,25 +479,25 @@ internal static partial class BigQueryIndexChecks
         check(marked == 2 && harness.Gets(Sales + "/tables/daily") == daily + 1 && harness.Gets(PublicData + "/datasets/samples/tables/shakespeare") == shakespeareReads + 1
             && harness.Gets(Alpha + "/datasets") == datasets && harness.Service.Search.StaleOf(harness.ConnectionId).Count == 0,
             "a stale-only build re-reads marked billing and discovered datasets, lists nothing else, and spends the marks");
-        // DDL whose datasets cannot be known marks the project whole: a stale-only build lists the project again and reads each
-        // dataset whole, and the status numbers the mark until it is spent, so the renderer asks once per mark.
+        // D13: DDL whose datasets cannot be known marks the project whole: a stale-only build lists the project again, spreads
+        // into Relist (not Stale), re-lists each dataset without re-reading unchanged objects' details, and spends every mark.
         harness.Service.Search.MarkProjectStale(harness.ConnectionId, "varia-alpha");
         var projectMark = harness.Service.Search.StaleMarkOf(harness.ConnectionId);
         daily = harness.Gets(Sales + "/tables/daily");
         datasets = harness.Gets(Alpha + "/datasets");
         var wholeRead = await harness.Index(more => more["stale"] = true);
-        // The project's dataset listing is two pages.
-        check(projectMark > 0 && harness.Gets(Alpha + "/datasets") == datasets + 2 && harness.Gets(Sales + "/tables/daily") == daily + 1 && wholeRead.Status.StaleMark is null
-            && harness.Service.Search.StaleProjectsOf(harness.ConnectionId).Count == 0 && harness.Service.Search.StaleOf(harness.ConnectionId).Count == 0,
-            $"a project marked whole is listed again and each dataset read whole by a stale-only build, spending every mark (mark {projectMark}, status {wholeRead.Status.StaleMark}, datasets {harness.Gets(Alpha + "/datasets") - datasets}, daily {harness.Gets(Sales + "/tables/daily") - daily}, projects {harness.Service.Search.StaleProjectsOf(harness.ConnectionId).Count}, left {string.Join(",", harness.Service.Search.StaleOf(harness.ConnectionId))})");
-        // A dataset whose read fails keeps the project's mark (numbered the same), so the status keeps it and no new build is asked for it.
+        // The project's dataset listing is two pages; unchanged daily table is NOT re-fetched via tables.get under D13.
+        check(projectMark > 0 && harness.Gets(Alpha + "/datasets") == datasets + 2 && harness.Gets(Sales + "/tables/daily") == daily && wholeRead.Status.StaleMark is null
+            && harness.Service.Search.StaleProjectsOf(harness.ConnectionId).Count == 0 && harness.Service.Search.RelistOf(harness.ConnectionId).Count == 0 && harness.Service.Search.StaleOf(harness.ConnectionId).Count == 0,
+            $"a project marked whole is listed again and unchanged datasets skip detail re-reads via Relist, spending every mark (mark {projectMark}, status {wholeRead.Status.StaleMark}, datasets {harness.Gets(Alpha + "/datasets") - datasets}, daily {harness.Gets(Sales + "/tables/daily") - daily}, projects {harness.Service.Search.StaleProjectsOf(harness.ConnectionId).Count}, relist {string.Join(",", harness.Service.Search.RelistOf(harness.ConnectionId))}, left {string.Join(",", harness.Service.Search.StaleOf(harness.ConnectionId))})");
+        // A dataset whose listing fails keeps the project's mark in Relist (numbered the same), so the status keeps it and no new build is asked for it.
         harness.Service.Search.MarkProjectStale(harness.ConnectionId, "varia-alpha");
         var failingMark = harness.Service.Search.StaleMarkOf(harness.ConnectionId);
         harness.Fake.On("GET", Sales + "/tables", BigQueryFake.Fixture("error-access-denied", 403));
         var failedWhole = await harness.Index(more => more["stale"] = true);
         harness.Fake.On("GET", Sales + "/tables", new BigQueryFake.Reply(200, recreated));
-        check(failedWhole.Status.StaleMark == failingMark && harness.Service.Search.StaleOf(harness.ConnectionId).SequenceEqual([("varia-alpha", "sales")]) && harness.Service.Search.StaleProjectsOf(harness.ConnectionId).Count == 0,
-            "a dataset of a project marked whole whose read fails keeps the project's mark number; the project's own mark is spent");
+        check(failedWhole.Status.StaleMark == failingMark && harness.Service.Search.RelistOf(harness.ConnectionId).SequenceEqual([("varia-alpha", "sales")]) && harness.Service.Search.StaleProjectsOf(harness.ConnectionId).Count == 0,
+            "a dataset of a project marked whole whose listing fails keeps the project's mark number in Relist; the project's own mark is spent");
         await harness.Index(more => more["stale"] = true);
         // DDL that lands while a build reads the dataset keeps its mark: the build read the listing from before it.
         harness.Fake.On("GET", Sales + "/tables", _ =>
@@ -839,8 +839,9 @@ internal static partial class BigQueryIndexChecks
             var build1 = await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString()), source, CancellationToken.None);
             var hadNamesOnly = build1.Status.NamesOnly is { Count: > 0 } && build1.Status.NamesOnly.Contains("disc-02", StringComparer.Ordinal);
 
-            // Shrink tables so full details fit; fail DatasetsAsync on disc-02 so it stays NamesOnly while others clear.
+            // Shrink tables (with updated creation time so pass 1's room-gated unchanged check sees the schema change) so full details fit; fail DatasetsAsync on disc-02 so it stays NamesOnly while others clear.
             source.ColumnsPerTable = 2;
+            source.CreatedOf = _ => 1_750_000_000_000L;
             source.FailDatasetsForProject = ("disc-02", "TIMEOUT");
             var build2 = await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString()), source, CancellationToken.None);
             var retainedFailed = build2.Status.NamesOnly is ["disc-02"];

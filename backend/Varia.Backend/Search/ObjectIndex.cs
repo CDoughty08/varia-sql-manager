@@ -137,6 +137,7 @@ internal sealed class DatabaseIndex
     {
         lock (gate)
         {
+            if (dropped) return;
             if ((tiers & IndexLedgerTier.Names) != 0 && namesHold is not null)
                 foreach (var text in namesHold.Pooled) seen.Add(text);
             if ((tiers & IndexLedgerTier.Children) != 0 && childrenHold is not null)
@@ -353,6 +354,71 @@ internal sealed class DatabaseIndex
     /// <summary>The cell of the read this one was built on (a BigQuery pass 2 on its pass 1, a merge on the held copy): read when
     /// the store writes this read's save, so it sees the version its base was saved as by then. Null: <see cref="BuiltOnVersion"/>.</summary>
     public SavedVersion? BuiltOn { get; set; }
+    /// <summary>The lowest number of the pass that built this copy (pass 2's first batch, 4 h pass's first call, pass-1/SQL listing's;
+    /// merges, Apply, adoptions and announces preserve their predecessor's).</summary>
+    public long BuiltByNumber { get; set; }
+    /// <summary>The highest per-object <c>detailFetch</c> this copy holds (and reflects from in-memory merges).</summary>
+    public long AppliedNumber { get; set; }
+    /// <summary>The slot's <c>applied</c> that this build observed when it took its snapshot (for built-on-current-version checks).</summary>
+    public long BuiltOnApplied { get; set; }
+    /// <summary>True for a pass 2 or 4 h pass that answered every listed object (detailed, left out for memory, put-back, or failed/throttled
+    /// marked <c>Unconfirmed</c>), so its commit/refusal/put clears <c>droppedAt</c> when <see cref="BuiltByNumber"/> is above it.</summary>
+    public bool ClearsDroppedAt { get; set; }
+    /// <summary>True for a SQL Server whole read or a fresh BigQuery pass 2 whose every object with details was fetched by this read
+    /// (none carried, failed, throttled, left out or cut).</summary>
+    public bool FreshWholeRead { get; set; }
+    /// <summary>Monotonic change stamp incremented whenever in-memory merges update details on this copy (used by <c>Hold</c> to detect
+    /// entries moved between its pre-read merge and <c>Put</c>).</summary>
+    private long changeStamp;
+    public long ChangeStamp => Interlocked.Read(ref changeStamp);
+    internal long BumpChangeStamp() => Interlocked.Increment(ref changeStamp);
+    /// <summary>Details merged in-memory into this copy since it was created, keyed by (Kind, Name), for <c>Hold</c>'s race check.</summary>
+    private Dictionary<(string Kind, string Name), (BigQueryDetail Detail, bool IsHydrate, HashSet<string>? HydrateConnectionIds)>? movedDetails;
+    internal void RecordMovedDetail(string kind, string name, BigQueryDetail detail, bool isHydrate = false, IReadOnlyCollection<string>? hydrateConnectionIds = null)
+    {
+        lock (gate)
+        {
+            movedDetails ??= new();
+            if (movedDetails.TryGetValue((kind, name), out var prev))
+            {
+                var ids = prev.HydrateConnectionIds;
+                if (hydrateConnectionIds is { Count: > 0 })
+                {
+                    ids ??= new(StringComparer.Ordinal);
+                    foreach (var cid in hydrateConnectionIds) ids.Add(cid);
+                }
+                var bestDetail = detail.DetailFetch >= prev.Detail.DetailFetch ? detail : prev.Detail;
+                movedDetails[(kind, name)] = (bestDetail, isHydrate || prev.IsHydrate, ids);
+            }
+            else
+            {
+                HashSet<string>? ids = hydrateConnectionIds is { Count: > 0 } ? new(hydrateConnectionIds, StringComparer.Ordinal) : null;
+                movedDetails[(kind, name)] = (detail, isHydrate, ids);
+            }
+            Interlocked.Increment(ref changeStamp);
+        }
+    }
+    internal List<(string Kind, string Name, BigQueryDetail Detail, bool IsHydrate, string[]? HydrateConnectionIds)> SnapshotMovedDetails()
+    {
+        lock (gate)
+        {
+            if (movedDetails is null || movedDetails.Count == 0) return [];
+            var list = new List<(string, string, BigQueryDetail, bool, string[]?)>(movedDetails.Count);
+            foreach (var (k, v) in movedDetails)
+                list.Add((k.Kind, k.Name, v.Detail, v.IsHydrate, v.HydrateConnectionIds is { Count: > 0 } ids ? [.. ids] : null));
+            return list;
+        }
+    }
+    /// <summary>Recomputes <see cref="Stub"/> from current fields (after Sync, NeededBytes, or facts flags finalize).</summary>
+    internal void RefreshStub()
+    {
+        var fresh = new IndexStub(this);
+        var currentLast = LastBytes;
+        if (currentLast > 0) fresh.LastBytes = currentLast;
+        if (Volatile.Read(ref stub) is { } old)
+            fresh.Raise(old.LeftOutCause & ~IndexLeftOutCause.Memory);
+        Volatile.Write(ref stub, fresh);
+    }
     /// <summary>Room (in bytes) this unit needed when it came out cut (definitions left out, children left out, or details left
     /// out); 0 when read whole. Kept in the sealed header so due marks wait until free room grows past it.</summary>
     public long NeededBytes { get; set; }
@@ -601,14 +667,15 @@ internal sealed class DatabaseIndex
         lock (gate) return LeasedLocked(tier);
     }
 
-    private bool LeasedLocked(IndexLedgerTier tier) => tier switch
+    private bool LeasedLocked(IndexLedgerTier tier)
     {
-        IndexLedgerTier.Names => namesHold?.Leases > 0 || childrenHold?.Leases > 0 || definitionsHold?.Leases > 0 || listingHold?.Leases > 0,
-        IndexLedgerTier.Children => childrenHold?.Leases > 0,
-        IndexLedgerTier.Definitions => definitionsHold?.Leases > 0,
-        IndexLedgerTier.Listing => listingHold?.Leases > 0,
-        _ => false
-    };
+        if ((tier & IndexLedgerTier.Names) != 0 && (namesHold?.Leases > 0 || childrenHold?.Leases > 0 || definitionsHold?.Leases > 0 || listingHold?.Leases > 0))
+            return true;
+        if ((tier & IndexLedgerTier.Children) != 0 && childrenHold?.Leases > 0) return true;
+        if ((tier & IndexLedgerTier.Definitions) != 0 && definitionsHold?.Leases > 0) return true;
+        if ((tier & IndexLedgerTier.Listing) != 0 && listingHold?.Leases > 0) return true;
+        return false;
+    }
 
     private IndexTierHold? HoldLocked(IndexLedgerTier tier) => tier switch
     {
@@ -1594,6 +1661,7 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
                     sink?.Unhold(old);
                     sink?.Hold(value);
                 }
+                sink?.RegisterCopy(value);
                 if (!value.PendingPass2)
                 {
                     if (sink is not null) sink.Held(value);

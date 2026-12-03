@@ -71,7 +71,7 @@ internal sealed class IndexStub
         if (Provider == IndexProvider.BigQuery)
         {
             ListingDigest = BigQuerySync.From(unit.Sync.Span)?.Listing;
-            (AllWhole, RoomGatedWhole, var memory) = Wholeness(facts);
+            (AllWhole, RoomGatedWhole, var memory) = Wholeness(table, facts, unit.ChildrenLeftOut, unit.FailedPart);
             if (memory) leftOutCause = (int)IndexLeftOutCause.Memory;
         }
         else if (SqlSync.From(unit.Sync.Span) is { } sync)
@@ -134,18 +134,23 @@ internal sealed class IndexStub
     /// <summary>Whether a search filtered to <paramref name="kinds"/> could match anything the unit holds.</summary>
     public bool Holds(IReadOnlySet<string>? kinds) => (KindMask & IndexTiers.KindMask(kinds, Provider)) != 0 || kinds is null;
 
-    private static (bool All, bool RoomGated, bool Memory) Wholeness(BigQueryFacts? facts)
+    internal static (bool All, bool RoomGated, bool Memory) Wholeness(ObjectTable table, BigQueryFacts? facts, bool childrenLeftOut = false, bool failedPart = false)
     {
-        if (facts is null) return (false, false, false);
+        if (failedPart || facts is null) return (false, false, false);
+        if (childrenLeftOut) return (false, true, true);
         bool all = true, gated = true, memory = false;
-        foreach (ref readonly var slot in facts.Slots)
+        var slots = facts.Slots;
+        for (var at = 0; at < slots.Length; at++)
         {
+            ref readonly var slot = ref slots[at];
             if (!slot.Has(BigQueryFactFlags.Present)) continue;
+            // Models have no pass-2 details; they never make a dataset not whole.
+            if (at < table.NamesCount && table.Kind(at) == "bqModel") continue;
             var whole = slot.Has(BigQueryFactFlags.Detailed) && slot.Has(BigQueryFactFlags.Whole) && !slot.Has(BigQueryFactFlags.Stale) && !slot.Has(BigQueryFactFlags.Unconfirmed);
             if (whole) continue;
             all = false;
-            // An object left out for memory (columns cut, text left out) or put back waits for room; anything else is not whole.
-            var waits = slot.Has(BigQueryFactFlags.PutBack) || slot.Has(BigQueryFactFlags.ColumnsCut) || slot.Has(BigQueryFactFlags.TextLeftOut);
+            // An object left out for memory (text left out, not failed-get unconfirmed) or put back waits for room; anything else is not whole.
+            var waits = slot.Has(BigQueryFactFlags.PutBack) || (slot.Has(BigQueryFactFlags.TextLeftOut) && !slot.Has(BigQueryFactFlags.Unconfirmed));
             if (waits) memory = true;
             else gated = false;
         }
