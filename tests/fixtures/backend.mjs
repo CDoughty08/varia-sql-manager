@@ -1302,11 +1302,11 @@ function readResults(id, credit, { resultId, firstRow, maxRows, viewId }) {
   streamBodies(id, credit, pages.map(page => page.body), () => ({ nextRow: next, rowsAvailable: available(result), complete: result.complete && next >= result.read, pages: pages.length, rows: pages.reduce((sum, page) => sum + page.rows, 0) }))
 }
 /** results.copy: the text-writer.ts text in DATA chunks of 1 MiB within credit; TOO_LARGE before any DATA. */
-async function copyResults(id, credit, { resultId, parts, headers, eol, maxBytes, viewId, transposed, headerColumn }) {
+async function copyResults(id, credit, { resultId, parts, headers, eol, maxBytes, format, viewId, transposed, headerColumn }) {
   const result = sourceOf(id, resultId, viewId)
   if (!result) return
   let copied
-  try { copied = await copyText({ columns: result.columns, pageAt: decodedPageAt(result), available: available(result), parts, headers, crlf: eol === 'crlf', transposed, headerColumn }) }
+  try { copied = await copyText({ columns: result.columns, pageAt: decodedPageAt(result), available: available(result), parts, headers, crlf: eol === 'crlf', format, transposed, headerColumn }) }
   catch { return fail(id, 'INVALID_PARAMS', 'The copy request is invalid.') }
   if (copied.bytes > maxBytes) return fail(id, 'TOO_LARGE', `The selection is too large to copy (${Math.ceil(copied.bytes / 1048576)} MB; the limit is ${Math.floor(maxBytes / 1048576)} MB). Use Save Results As instead.`)
   const chunks = []

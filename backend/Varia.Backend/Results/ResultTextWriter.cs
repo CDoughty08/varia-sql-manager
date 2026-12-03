@@ -6,16 +6,33 @@ namespace Varia.Backend.Results;
 
 internal enum TextFormat { Tsv, Csv, Json }
 
-/// <summary>How text is laid out. Copy: tab-separated, NULL as "NULL", the platform's end of line between lines and none
-/// after the last, NUL as a space. Save: a header row, a BOM for CSV and TSV, CRLF after every line (LF for JSON).
-/// docs/ipc.md has the table; tests/fixtures/results-text/cases.json pins the bytes.</summary>
+internal enum TsvMode { Flatten, Raw, Quoted }
+
+/// <summary>How text is laid out. Copy: tab-separated (flattened, raw or spreadsheet-quoted), CSV or JSON, the platform's
+/// end of line between lines and none after the last, NUL as a space on the clipboard. Save: a header row, a BOM for CSV
+/// and TSV, CRLF after every line (LF for JSON). docs/ipc.md has the table; tests/fixtures/results-text/cases.json pins
+/// the bytes.</summary>
 internal sealed record TextOptions(TextFormat Format, bool Headers, bool NullAsEmpty, bool Crlf, bool TrailingEol, bool Bom)
 {
     /// <summary>Text for the clipboard, which Windows ends at the first NUL: each becomes a space, or the rest of the copy
     /// would be lost.</summary>
     public bool Clipboard { get; init; }
 
-    public static TextOptions Copy(bool headers, bool crlf) => new(TextFormat.Tsv, headers, false, crlf, false, false) { Clipboard = true };
+    /// <summary>How TSV cells handle tabs, line breaks and quotes: Flatten replaces them with spaces, Raw keeps them
+    /// verbatim, Quoted wraps fields that hold tabs, quotes or line breaks in RFC-style double quotes for spreadsheets.</summary>
+    public TsvMode TsvMode { get; init; }
+
+    public static TextOptions Copy(bool headers, bool crlf, string? format = null) => format switch
+    {
+        null or "tsv" => new(TextFormat.Tsv, headers, false, crlf, false, false) { Clipboard = true, TsvMode = TsvMode.Flatten },
+        "raw" => new(TextFormat.Tsv, headers, false, crlf, false, false) { Clipboard = true, TsvMode = TsvMode.Raw },
+        "quotedTsv" => new(TextFormat.Tsv, headers, false, crlf, false, false) { Clipboard = true, TsvMode = TsvMode.Quoted },
+        "csv" => new(TextFormat.Csv, headers, true, crlf, false, false) { Clipboard = true },
+        "json" => new(TextFormat.Json, false, false, false, false, false) { Clipboard = true },
+        _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Unknown copy format.")
+    };
+
+    public static bool IsCopyFormat(string? format) => format is null or "tsv" or "raw" or "quotedTsv" or "csv" or "json";
 
     /// <param name="nullText">"empty" or "NULL"; JSON always writes null.</param>
     public static TextOptions Export(TextFormat format, bool headers, string nullText) =>
@@ -38,7 +55,9 @@ internal sealed class ResultTextWriter
     public const int FieldNameChars = 128;
     private static readonly SearchValues<byte> TsvSpecial = SearchValues.Create("\t\n\r"u8);
     private static readonly SearchValues<byte> ClipboardSpecial = SearchValues.Create("\t\n\r\0"u8);
+    private static readonly SearchValues<byte> QuotedTsvSpecial = SearchValues.Create("\t\"\n\r"u8);
     private static readonly SearchValues<byte> CsvSpecial = SearchValues.Create(",\"\n\r"u8);
+    private static readonly SearchValues<byte> QuoteOrNul = SearchValues.Create("\"\0"u8);
     private static readonly SearchValues<byte> JsonSpecial = SearchValues.Create([.. Enumerable.Range(0, 0x20).Select(value => (byte)value), (byte)'"', (byte)'\\', 0xE2]);
     private static readonly byte[] Hex = "0123456789ABCDEF"u8.ToArray();
     internal enum ValueKind : byte { Text, Number, Bit, Binary }
@@ -176,7 +195,7 @@ internal sealed class ResultTextWriter
             var name = columns[selected[i]].Name;
             var bytes = Encoding.UTF8.GetBytes(string.IsNullOrEmpty(name) ? NoColumnName : name);
             if (options.Format == TextFormat.Csv) CsvField(bytes);
-            else TsvText(bytes);
+            else TsvHeaderText(bytes);
         }
         EndLine();
     }
@@ -303,7 +322,7 @@ internal sealed class ResultTextWriter
     private void Text(ReadOnlySpan<byte> text)
     {
         if (options.Format == TextFormat.Csv) CsvField(text);
-        else TsvText(text);
+        else TsvHeaderText(text);
     }
 
     private void BeginLine()
@@ -373,9 +392,27 @@ internal sealed class ResultTextWriter
         }
     }
 
+    /// <summary>Header names stay on one line in flattened and raw TSV, and quote as cells do in quoted TSV.</summary>
+    private void TsvHeaderText(ReadOnlySpan<byte> text)
+    {
+        if (options.TsvMode == TsvMode.Quoted) QuotedTsvField(text);
+        else FlattenedTsvText(text);
+    }
+
+    /// <summary>Writes a TSV cell according to <see cref="TextOptions.TsvMode"/>.</summary>
+    private void TsvText(ReadOnlySpan<byte> text)
+    {
+        switch (options.TsvMode)
+        {
+            case TsvMode.Raw: WriteClipboardSafe(text); break;
+            case TsvMode.Quoted: QuotedTsvField(text); break;
+            default: FlattenedTsvText(text); break;
+        }
+    }
+
     /// <summary>CRLF, CR, LF and TAB (and NUL on the clipboard) each become one space, so a value stays on its line and in
     /// its column.</summary>
-    private void TsvText(ReadOnlySpan<byte> text)
+    private void FlattenedTsvText(ReadOnlySpan<byte> text)
     {
         var special = options.Clipboard ? ClipboardSpecial : TsvSpecial;
         while (!text.IsEmpty)
@@ -389,18 +426,53 @@ internal sealed class ResultTextWriter
         }
     }
 
+    /// <summary>Writes text verbatim, replacing NUL with a space on the clipboard so Windows never truncates at NUL.</summary>
+    private void WriteClipboardSafe(ReadOnlySpan<byte> text)
+    {
+        if (!options.Clipboard) { Write(text); return; }
+        while (!text.IsEmpty)
+        {
+            var at = text.IndexOf((byte)0);
+            if (at < 0) { Write(text); return; }
+            Write(text[..at]);
+            Write(" "u8);
+            text = text[(at + 1)..];
+        }
+    }
+
+    /// <summary>Spreadsheet-safe TSV: quoted only when it holds a tab, quote, CR or LF; quotes are doubled and line breaks
+    /// kept so Excel and Google Sheets keep multiline values inside one cell.</summary>
+    private void QuotedTsvField(ReadOnlySpan<byte> text)
+    {
+        if (text.IndexOfAny(QuotedTsvSpecial) < 0) { WriteClipboardSafe(text); return; }
+        WriteQuoted(text);
+    }
+
     /// <summary>RFC 4180: quoted only when it holds a comma, quote, CR or LF, or is empty (so '' differs from NULL);
     /// quotes are doubled and line breaks kept.</summary>
     private void CsvField(ReadOnlySpan<byte> text)
     {
-        if (!text.IsEmpty && text.IndexOfAny(CsvSpecial) < 0) { Write(text); return; }
+        if (!text.IsEmpty && text.IndexOfAny(CsvSpecial) < 0) { WriteClipboardSafe(text); return; }
+        WriteQuoted(text);
+    }
+
+    private void WriteQuoted(ReadOnlySpan<byte> text)
+    {
         Write("\""u8);
         while (!text.IsEmpty)
         {
-            var at = text.IndexOf((byte)'"');
+            var at = options.Clipboard ? text.IndexOfAny(QuoteOrNul) : text.IndexOf((byte)'"');
             if (at < 0) { Write(text); break; }
-            Write(text[..(at + 1)]);
-            Write("\""u8);
+            if (text[at] == 0)
+            {
+                Write(text[..at]);
+                Write(" "u8);
+            }
+            else
+            {
+                Write(text[..(at + 1)]);
+                Write("\""u8);
+            }
             text = text[(at + 1)..];
         }
         Write("\""u8);

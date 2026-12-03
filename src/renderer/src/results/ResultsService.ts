@@ -1,13 +1,13 @@
 import { limits as wire, type ErrorCode } from '../../../shared/ipc/wire/protocol'
 import { cycleSortKeys, sortKeysBy, type SortDirection } from '../grid/sort-keys'
-import { multiQueryTargetStatuses, type DiffKindName, type MessageEntry, type QueryEvent, type QueryMultiResult, type QueryMultiStatus, type QueryResult, type QueryStatus, type ResolvedGroupsFilter, type ResolvedViewFilter, type ResultColumn, type ResultDescriptor, type ResultsJobProgress, type ResultsRemoteQueryParams, type VariaApi, type ViewFilter, type ViewSortKey, type ViewSortMode } from '../../../shared/contracts'
+import { multiQueryTargetStatuses, type CopyFormat, type DiffKindName, type MessageEntry, type QueryEvent, type QueryMultiResult, type QueryMultiStatus, type QueryResult, type QueryStatus, type ResolvedGroupsFilter, type ResolvedViewFilter, type ResultColumn, type ResultDescriptor, type ResultsJobProgress, type ResultsRemoteQueryParams, type VariaApi, type ViewFilter, type ViewSortKey, type ViewSortMode } from '../../../shared/contracts'
 import type { EventBus } from '../core/events'
 import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore } from '../core/types'
 import { requestFrame } from '../core/windows'
 import { gridLimits as g } from '../grid/constants'
-import { columnSelection, copyPlan, noColumnName, resolveBlocks, selectAll, transposedCopyPlan, type GridSelection } from '../grid/selection'
+import { columnSelection, copyPlan, isSingleCellSelection, noColumnName, resolveBlocks, selectAll, transposedCopyPlan, type GridSelection } from '../grid/selection'
 import { kindInfo } from '../documents'
 import type { DocumentService, TextDocument } from '../services/documents'
 import type { DistinctList, ResultClient, ResultHandle, ResultView } from './ResultClient'
@@ -1921,12 +1921,21 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     return copying && copying.tabId === tabId && this.runs.get(tabId)?.jobs.includes(copying.job) ? copying.job.entry : undefined
   }
 
+  /** Whether the grid's current selection resolves to a single cell. */
+  isSingleCell(tabId: string, key: EntryKey): boolean {
+    const run = this.runs.get(tabId), set = this.entry(run, key), selection = set && this.selection(tabId, set.key)
+    if (!run || !set || !selection) return false
+    const view = this.drawnView(run, set.key)
+    const rows = (view ?? set.handle).getSnapshot().rowsAvailable
+    return isSingleCellSelection(selection, rows, visibleColumnCount(set.descriptor))
+  }
+
   /**
    * Copies the grid's selection: the backend formats it (Copy's TSV, with headers on request) and main writes the
    * clipboard. One copy runs per window, so a new one cancels the last. Resolves to the sentence the error banner shows
    * when it fails; a cancelled copy is silent.
    */
-  async copy(tabId: string, key: EntryKey, headers: boolean): Promise<string | undefined> {
+  async copy(tabId: string, key: EntryKey, headers: boolean, format?: CopyFormat): Promise<string | undefined> {
     const run = this.runs.get(tabId), set = this.entry(run, key), selection = set && this.selection(tabId, set.key)
     if (!run || !set || !selection) return undefined
     const state = set.handle.getSnapshot().state
@@ -1945,7 +1954,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     let result
     // The view the selection's rows are positions in (a sort just built is not it until the grid has swapped to it).
     const view = this.drawnView(run, set.key)
-    try { result = await this.api.copyResults({ jobId, ...jobSource(set.handle, view), headers, parts, ...turned ? { transposed: true, ...turned } : {} }) }
+    try { result = await this.api.copyResults({ jobId, ...jobSource(set.handle, view), headers, parts, ...format && format !== 'tsv' ? { format } : {}, ...turned ? { transposed: true, ...turned } : {} }) }
     finally { this.endJob(running) }
     if (result.ok) {
       const { rows, partial, truncatedCells, capped } = result.value

@@ -157,6 +157,8 @@ export const contextKeys = {
   resultsWhitespaceAll: { type: 'boolean', scope: 'state', description: 'The results grid marks every white space character, line breaks included (Show All White Space in Results).' },
   resultsSortTextChars: { type: 'boolean', scope: 'state', description: 'Sorted results grids order text columns by their length in characters (Sort Text by Length in Characters).' },
   resultsSortTextBytes: { type: 'boolean', scope: 'state', description: 'Sorted results grids order text and binary columns by their length in bytes (Sort Text by Length in Bytes).' },
+  resultsCellPreview: { type: 'boolean', scope: 'state', description: 'The cell preview panel shows beside the results (Show Cell Preview).' },
+  resultsCellPreviewLeft: { type: 'boolean', scope: 'state', description: 'The cell preview docks on the left of the results (Cell Preview on Left).' },
   resultsColumnProfile: { type: 'boolean', scope: 'state', description: 'The column profile panel shows beside the results (Show Column Profile).' },
   resultsProfileLeft: { type: 'boolean', scope: 'state', description: 'The column profile docks on the left of the results (Column Profile on Left).' },
   resultsProfileSelectedOnly: { type: 'boolean', scope: 'state', description: 'The column profile lists only the selected columns (Column Profile: Selected Columns Only).' },

@@ -751,7 +751,9 @@ export type ResultsFormat = 'csv' | 'tsv' | 'json'
 /** `transposed` copies a grid drawn transposed as it is drawn: the parts still name the result's rows and columns, and each
  *  is written with a line per column and a field per row, for the rows such a grid draws (view positions under
  *  `limits.transpose.maxRows`). `headerColumn` (with `transposed` only) is the column whose values name the fields. */
-export interface ResultsCopyRequest { jobId: string; generation: number; resultId: number; headers: boolean; parts: readonly CopyPart[]; viewId?: number; transposed?: boolean; headerColumn?: number }
+/** Clipboard copy format: flattened TSV (default), verbatim raw (retains line breaks & tabs), spreadsheet-quoted TSV, CSV, or JSON. */
+export type CopyFormat = 'tsv' | 'raw' | 'quotedTsv' | 'csv' | 'json'
+export interface ResultsCopyRequest { jobId: string; generation: number; resultId: number; headers: boolean; parts: readonly CopyPart[]; format?: CopyFormat; viewId?: number; transposed?: boolean; headerColumn?: number }
 /** Save Results As: main shows the save dialog (the renderer never supplies a path) and runs results.export.
  *  `transposed` and `headerColumn` are as a copy's. */
 /** `suggestedSuffix` ends `suggestedName` and tells results apart ('-Result2-Pivot'): main never cuts it when it shortens the name. */
@@ -769,7 +771,7 @@ export interface SavedResults extends ResultsJobResult { fileName: string; forma
 /** Pushed on `varia:results-job` at most 4 times a second per job. A save reports once as soon as its file is chosen;
  *  its reports carry the file's name (never its path). */
 export interface ResultsJobProgress { jobId: string; kind: 'copy' | 'save'; rowsDone: number; rowsTotal: number; bytes: number; fileName?: string }
-export interface ResultsCopyParams { resultId: number; parts: readonly CopyPart[]; headers: boolean; eol: 'crlf' | 'lf'; maxBytes: number; viewId?: number; transposed?: boolean; headerColumn?: number }
+export interface ResultsCopyParams { resultId: number; parts: readonly CopyPart[]; headers: boolean; eol: 'crlf' | 'lf'; maxBytes: number; format?: CopyFormat; viewId?: number; transposed?: boolean; headerColumn?: number }
 /** `temporaryId` (32 hex digits) names the file written beside the target, `.varia-{temporaryId}.tmp`, which main removes
  *  if the backend dies before it does. */
 export interface ResultsExportParams { resultId: number; path: string; format: ResultsFormat; headers: boolean; nullText: 'empty' | 'NULL'; temporaryId: string; viewId?: number; transposed?: boolean; headerColumn?: number }

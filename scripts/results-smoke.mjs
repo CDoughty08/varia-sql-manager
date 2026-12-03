@@ -12,7 +12,7 @@ import { checkClientStatistics } from './fixtures/client-statistics.mjs'
 import { enlargeOutput, pinStackedResults, sizeResultStack } from './fixtures/results-pane.mjs'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  activeDocument, anyResultGrid, captionFits, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorMessages, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
+  activeDocument, anyResultGrid, captionFits, cellPreview, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorMessages, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
   jobProgress, kindIcon, localGrid, localGridFrame, moreResultsTools, operationAnnouncer, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
   outputPaneIds, outputPanel, outputToolbar, outputView, pane, paneTab, part, planViewer, planCanvas, queryBar, queryBarButton, queryFacts, queryPlanButton, clickQueryPlanOption, queryStatus, quickInput, quickInputActive, quickInputRows, resultClose, resultGrid, resultSplitters, resultsToolbar, resultsToolbarFit, resultsToolsMenu, resultToggle, statusBar,
   pivotFacts, pivotPanel, pivotSource, profileCard, resultEntryKey, profileFigures, resultsSearchAnnouncer, resultsSearchCount, statusSegment, toastAnnouncer, toastMessage, toasts, toolbarButton, transposedCell, transposedGridSelector, transposedName, unsavedMark, connectDialogWindow, dialogClosed, dialogWindow, pressToClose, submitConnect
@@ -1400,10 +1400,13 @@ try {
   await expect(matching(forXml, gridPart.linkCell)).toHaveCount(1)
   expect((await computed(forXml)).color).toBe(await tokenColor('resultsGrid.linkForeground'))
   await forXml.hover()
-  await expect(forXml).toHaveAttribute('title', 'Open in a new tab (Enter)')
+  await expect(forXml).toHaveAttribute('title', 'Preview cell (Enter)')
   const sessionCloses = await calls('query.session.close'), executes = await calls('query.execute')
-  // A double-click opens one tab: the value opens on the first click, and the second press opens nothing more.
-  await forXml.dblclick()
+  // Clicking an XML link opens Cell Preview beside the grid; Open Value in New Tab promotes it to a full XML tab.
+  await forXml.click()
+  await expect(cellPreview(page)).toBeVisible()
+  await expect(queryTabs()).toHaveCount(1)
+  await cellPreview(page).getByRole('button', { name: 'Open Value in New Tab', exact: true }).click()
   const forXmlName = 'XML_F52E2B61-18A1-11d1-B105-00805F49916B1.xml'
   await expect(valueTab(forXmlName)).toHaveAttribute('aria-selected', 'true')
   await page.waitForTimeout(300)
@@ -1441,6 +1444,8 @@ try {
   expect(await readFile(join(saveDir, 'objects.xml'), 'utf8')).toBe(forXmlText)
   await page.keyboard.press('Control+W')
   await expect(valueTab('objects.xml')).toHaveCount(0)
+  await cellPreview(page).getByRole('button', { name: 'Close Cell Preview', exact: true }).click()
+  await expect(cellPreview(page)).toHaveCount(0)
   expect(await calls('query.session.close')).toBe(sessionCloses)
   // Enter on a plan cell opens it as an execution plan, in XML.
   await run('SELECT 1 -- XML_PLAN_FIXTURE')
@@ -1529,9 +1534,11 @@ try {
   console.log('Results checks: actual plan capture keeps data grids separate, shows multiple plans on one canvas, and can be toggled off for the next run.')
   await checkClientStatistics(page, expect, run, false, application)
 
-  // A JSON value opens formatted, in JSON.
+  // A JSON value opens in Cell Preview first, and Open Value in New Tab opens it formatted in JSON.
   await run('-- varia-fake: sets=L1*3')
   await cell(0, 2).click()
+  await expect(cellPreview(page)).toBeVisible()
+  await cellPreview(page).getByRole('button', { name: 'Open Value in New Tab', exact: true }).click()
   await expect(valueTab('data1.json')).toHaveAttribute('aria-selected', 'true')
   expect(await editorLanguage()).toBe('json')
   await expect(queryStatus(page)).toHaveText('JSON document')
@@ -1543,12 +1550,16 @@ try {
   let opened = 0
   await measured('opening a 2 MB value', async () => {
     await cell(2, 1).click()
+    await expect(cellPreview(page)).toBeVisible()
+    await cellPreview(page).getByRole('button', { name: 'Open Value in New Tab', exact: true }).click()
     await expect(valueTab(`doc${++opened}.xml`)).toHaveAttribute('aria-selected', 'true', { timeout: 30000 })
     await expect.poll(async () => { await textbox().focus(); await page.keyboard.press('Control+End'); return lastLine() }, { timeout: 30000 }).toBe(2 + 4 * items)
     await expect(unsavedMark(activeDocument(page))).toHaveCount(0)
     await page.keyboard.press('Control+W')
     await expect(queryTabs()).toHaveCount(1)
   })
+  await cellPreview(page).getByRole('button', { name: 'Close Cell Preview', exact: true }).click()
+  await expect(cellPreview(page)).toHaveCount(0)
   expect(await calls('query.session.close')).toBe(sessionCloses)
   // macOS overlay scroll bars take no room: they lie over the cells, and a press on one targets the scroller itself.
   // Hidden bars in a small scroller give Linux that geometry. The press a scroll-bar drag sends there (at the edge, and
@@ -1872,7 +1883,7 @@ try {
   await page.keyboard.press('Shift+F10')
   const outputMenu = page.getByRole('menu', { name: 'Query output', exact: true })
   await expect(outputMenu).toBeVisible()
-  expect(await menuItemNames(outputMenu)).toEqual(['Copy', 'Copy with Headers', 'Copy Column Name', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pivot Results…', 'Update Pivot', 'Transpose', 'Fit Column', 'Save Results As…', 'Show Spaces and Tabs', 'Show All White Space', 'Column Profile', 'Show Row Size', 'Close Just This Result', 'Close Results'])
+  expect(await menuItemNames(outputMenu)).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pivot Results…', 'Update Pivot', 'Transpose', 'Fit Column', 'Save Results As…', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview', 'Column Profile', 'Show Row Size', 'Close Just This Result', 'Close Results'])
   await page.keyboard.press('Escape')
   // Shift+F10 right after a click opens at the cell just clicked, though the grid paints it as active only on its next
   // frame: below it (or above, when there is no room), from its left edge (or to its right edge, near the window's).
@@ -2030,6 +2041,38 @@ try {
   await show('Row size').click()
   await expect(rowNumber(0)).toHaveAttribute('title', /^Row 1: /)
   console.log('Results checks: the column profile panel shows the figures the backend computes for each column, docks left or right with one resizable width, and the row-size bar shows and hides with its bytes.')
+
+  // 13b1b. Cell Preview: double-clicking a data cell opens Cell Preview beside the grid; it docks left or right,
+  // resizes via its inner sash, and when sharing a side with Column Profile, Column Profile stays closest to the grid.
+  await cell(0, 1).dblclick()
+  await expect(cellPreview(page)).toBeVisible()
+  await expect(show('Cell Preview')).toHaveAttribute('aria-pressed', 'true')
+  await expect(cellPreview(page)).toContainText('Row 1')
+  // Both on right: grid < column profile < cell preview.
+  await show('Profile').click()
+  await expect(columnProfile(page)).toBeVisible()
+  const rightOrder = async () => {
+    const [gBox, pBox, cBox] = await Promise.all([grid().boundingBox(), columnProfile(page).boundingBox(), cellPreview(page).boundingBox()])
+    return gBox.x < pBox.x && pBox.x < cBox.x
+  }
+  await expect.poll(rightOrder).toBe(true)
+  // Both on left: cell preview < column profile < grid (Column Profile stays closest to the grid).
+  await columnProfile(page).getByRole('button', { name: 'Move to Left', exact: true }).click()
+  await cellPreview(page).getByRole('button', { name: 'Move to Left', exact: true }).click()
+  const leftOrder = async () => {
+    const [gBox, pBox, cBox] = await Promise.all([grid().boundingBox(), columnProfile(page).boundingBox(), cellPreview(page).boundingBox()])
+    return cBox.x < pBox.x && pBox.x < gBox.x
+  }
+  await expect.poll(leftOrder).toBe(true)
+  // Restore defaults and close both drawers cleanly before Pivot checks.
+  await columnProfile(page).getByRole('button', { name: 'Move to Right', exact: true }).click()
+  await cellPreview(page).getByRole('button', { name: 'Move to Right', exact: true }).click()
+  await expect.poll(rightOrder).toBe(true)
+  await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
+  await cellPreview(page).getByRole('button', { name: 'Close Cell Preview', exact: true }).click()
+  await expect(columnProfile(page)).toHaveCount(0)
+  await expect(cellPreview(page)).toHaveCount(0)
+  console.log('Results checks: Cell Preview opens on double-click, docks left or right, and keeps Column Profile closest to the grid on either side.')
 
   // 13b2. Pivot: the results toolbar's Pivot opens the builder on the grid's group; a row group (active: 1 for every third
   // id) with a Count of rows and a Max of id, built in the backend (results.pivot), shows as the group's Pivot, under its
@@ -3675,6 +3718,8 @@ try {
     await run(`SELECT TOP (200) name, object_id FROM sys.all_objects ORDER BY object_id FOR XML PATH('o'), ROOT('objects');`)
     await expect(matching(cell(0, 0), gridPart.linkCell)).toHaveCount(1)
     await cell(0, 0).click()
+    await expect(cellPreview(page)).toBeVisible()
+    await cellPreview(page).getByRole('button', { name: 'Open Value in New Tab', exact: true }).click()
     await expect(queryTabs().filter({ hasText: 'XML_F52E2B61-18A1-11d1-B105-00805F49916B1.xml' })).toHaveAttribute('aria-selected', 'true')
     const xml = await editorText()
     expect(xml.startsWith('<objects>\n  <o>\n    <name>')).toBe(true)

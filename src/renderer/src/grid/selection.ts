@@ -249,6 +249,12 @@ export function copyPlan(selection: GridSelection, columns: number): CopyPart[] 
   return spans.map(span => ({ rows: [span.rows], columns: [span.columns] }))
 }
 
+/** Whether the selection resolves to a single cell in a result of `rows` × `columns`. */
+export function isSingleCellSelection(selection: GridSelection | undefined, rows: number, columns: number): boolean {
+  if (!selection || rows <= 0 || columns <= 0) return false
+  const ranges = resolveBlocks(selection, rows, columns)
+  return ranges.length === 1 && ranges[0].top === ranges[0].bottom && ranges[0].left === ranges[0].right
+}
 /** What a screen reader hears after the selection changes. */
 export function describeRange(range: CellRange): string {
   if (isEmptyRange(range)) return 'No cells selected'

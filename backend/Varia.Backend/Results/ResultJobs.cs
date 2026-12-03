@@ -203,7 +203,7 @@ internal sealed class ResultJobs(ResultStore store)
     public async Task<ResultsJobResult> CopyAsync(ResultsCopyArgs args, RequestContext? context)
     {
         if (args.ResultId == 0 || args.Parts is not { Length: >= 1 and <= MaxParts } || args.Parts.Any(part => part is null) || args.Eol is not ("crlf" or "lf")
-            || args.MaxBytes is < 1 or > MaxCopyBytes || args.ViewId == 0 || !ValidTurn(args.Transposed, args.HeaderColumn))
+            || args.MaxBytes is < 1 or > MaxCopyBytes || !TextOptions.IsCopyFormat(args.Format) || args.ViewId == 0 || !ValidTurn(args.Transposed, args.HeaderColumn))
             throw new RequestException("INVALID_PARAMS", "The copy request is invalid.");
         if (context is not { IsStream: true }) throw new RequestException("INVALID_REQUEST", "Copied text is sent as a stream with credit.");
         var set = Lease(args.ResultId);
@@ -218,17 +218,20 @@ internal sealed class ResultJobs(ResultStore store)
             var partial = remote is null && (source.View is { } view ? !view.Complete : set.IsOpen);
             var plans = args.Parts.Select(part => Resolve(part, set.Columns, available)).ToList();
             var eolBytes = args.Eol == "crlf" ? 2 : 1;
+            var copyOptions = TextOptions.Copy(args.Headers, args.Eol == "crlf", args.Format);
+            var named = args.Headers || copyOptions.Format == TextFormat.Json;
             // Nothing is read of a windowed selection the limit refuses anyway: its rows' separators alone pass it.
             if (remote is not null && CopyFloor(plans, args.Transposed, eolBytes) is var floor && floor > args.MaxBytes) throw CopyTooLarge(floor, args.MaxBytes, exact: false);
             using var fetched = remote is not null && args.Transposed ? await TurnedRowsAsync(remote, set, plans, save: false, context.Token) : null;
-            using var turner = args.Transposed ? new Turner(source, args.HeaderColumn, args.Headers, context.Token, fetched?.Pages) : null;
+            using var turner = args.Transposed ? new Turner(source, args.HeaderColumn, named, context.Token, fetched?.Pages) : null;
             var turned = turner is null ? [] : plans.Select(turner.Plan).ToList();
-            // A windowed selection's text is measured as it is written (its rows are read once): past the limit, it stops
-            // before the chunk that passes it is sent.
-            var estimate = turner is not null ? turned.Sum(plan => turner.Estimate(plan, args.Headers, eolBytes)) : remote is null ? Estimate(source, plans, args.Headers, eolBytes) : 0;
+            // A windowed selection's text (and quoted/CSV/JSON copies whose size depends on quoting and escaping) is measured
+            // as it is written: past the limit, Drain stops before sending the chunk that passes it.
+            var exactEstimate = copyOptions.Format == TextFormat.Tsv && copyOptions.TsvMode != TsvMode.Quoted;
+            var estimate = !exactEstimate ? 0 : turner is not null ? turned.Sum(plan => turner.Estimate(plan, args.Headers, eolBytes)) : remote is null ? Estimate(source, plans, args.Headers, eolBytes) : 0;
             if (estimate > args.MaxBytes) throw CopyTooLarge(estimate, args.MaxBytes, exact: true);
             var output = new ChunkedBuffer();
-            var writer = new ResultTextWriter(output, TextOptions.Copy(args.Headers, args.Eol == "crlf"), set.Columns);
+            var writer = new ResultTextWriter(output, copyOptions, set.Columns);
             // Transposed, progress counts lines (source columns): no source row is finished before the last line.
             var total = turner is null ? plans.Sum(plan => plan.Rows.Sum(range => range.Last - range.First + 1)) : turned.Sum(plan => (long)plan.Columns.Length);
             var progress = new Progress(context, total, ProgressInterval);
@@ -250,7 +253,7 @@ internal sealed class ResultJobs(ResultStore store)
                 }
             }
             foreach (var plan in turned)
-                if (Turner.Written(plan, args.Headers)) await WriteColumnsAsync(turner!, writer, plan, output, Drain, context.Token);
+                if (Turner.Written(plan, named)) await WriteColumnsAsync(turner!, writer, plan, output, Drain, context.Token);
             writer.End();
             output.Seal();
             if (writer.Bytes > args.MaxBytes) throw CopyTooLarge(writer.Bytes, args.MaxBytes);

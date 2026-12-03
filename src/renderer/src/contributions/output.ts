@@ -1,4 +1,5 @@
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
+import { resolveCopyFormat } from '../../../shared/results/text-writer'
 import { beginCopy } from '../grid/copy-generation'
 import { outputPaneIds } from '../../../shared/layouts'
 import type { CommandArgs, Disposable } from '../core/types'
@@ -11,6 +12,7 @@ import { pendingFocusedWindow } from '../core/focus'
 import { jumpResult, pickerRequests, stackReveals, stepResult, stepView } from '../grid/result-picker'
 import { focusHeld } from '../core/modal'
 import { isHiddenColumn } from '../grid/hidden-columns'
+import { cellPreviewRequests } from '../results/cell-preview'
 
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
 
@@ -243,9 +245,14 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         const target = targetOf(args), cells = selected(target), live = liveOf(args)
         // Any copy supersedes a local grid's still formatting (copy-generation.ts); a local grid begins its own after this.
         beginCopy()
-        if (live) { if (live.hasSelection()) live.copy(settings.get('queryResults.grid.copyColumnHeaders')); return }
-        // Tools › Options › Query Results › Results to Grid decides the header row; Copy with Headers always has one.
-        if (cells) { const failure = await results.copy(cells.tabId, cells.key, settings.get('queryResults.grid.copyColumnHeaders')); if (failure) commands.reportError(failure) }
+        const headers = settings.get('queryResults.grid.copyColumnHeaders')
+        if (live) { if (live.hasSelection()) live.copy(headers); return }
+        // Tools › Options › Query Results › Results to Grid decides the header row; a single cell without headers copies raw.
+        if (cells) {
+          const format = resolveCopyFormat({ headers, singleCell: results.isSingleCell(cells.tabId, cells.key), multiline: settings.get('queryResults.grid.copyMultiline') })
+          const failure = await results.copy(cells.tabId, cells.key, headers, format)
+          if (failure) commands.reportError(failure)
+        }
         else if (target && target.view !== 'grid' && target.selectedText) unwrap(await api.writeClipboardText(target.selectedText))
       }
     }),
@@ -254,12 +261,38 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       run: async args => {
         const live = liveOf(args)
         beginCopy()
-        if (live) { if (live.hasSelection()) live.copy(true); return }
+        if (live) { if (live.hasSelection()) live.copy(true, 'tsv'); return }
         const cells = selected(targetOf(args))
-        const failure = cells && await results.copy(cells.tabId, cells.key, true)
+        const failure = cells && await results.copy(cells.tabId, cells.key, true, 'tsv')
         if (failure) commands.reportError(failure)
       }
     }),
+    commands.register('output.copyRaw', {
+      when: args => { const live = liveOf(args); return live ? live.hasSelection() : !!selected(targetOf(args)) },
+      run: async args => {
+        const live = liveOf(args)
+        beginCopy()
+        if (live) { if (live.hasSelection()) live.copy(false, 'raw'); return }
+        const cells = selected(targetOf(args))
+        const failure = cells && await results.copy(cells.tabId, cells.key, false, 'raw')
+        if (failure) commands.reportError(failure)
+      }
+    }),
+    ...([
+      ['output.copyAsQuotedTsv', 'quotedTsv', true],
+      ['output.copyAsCsv', 'csv', true],
+      ['output.copyAsJson', 'json', false]
+    ] as const).map(([id, format, useHeadersSetting]) => commands.register(id, {
+      when: args => { const live = liveOf(args); return live ? live.hasSelection() : !!selected(targetOf(args)) },
+      run: async args => {
+        const live = liveOf(args), headers = useHeadersSetting ? settings.get('queryResults.grid.copyColumnHeaders') : false
+        beginCopy()
+        if (live) { if (live.hasSelection()) live.copy(headers, format); return }
+        const cells = selected(targetOf(args))
+        const failure = cells && await results.copy(cells.tabId, cells.key, headers, format)
+        if (failure) commands.reportError(failure)
+      }
+    })),
     commands.register('output.copyColumnName', {
       when: args => { const live = liveColumn(args); return live ? live.live.columnName(live.column) !== undefined : !!sortTarget(args) },
       run: async args => {
@@ -308,6 +341,31 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         const name = documents.getSnapshot().documents.find(document => document.id === tabId)?.name ?? ''
         const failure = await results.saveAs(tabId, key, baseName(name))
         if (failure) commands.reportError(failure)
+      }
+    }),
+    commands.register('output.previewCell', {
+      when: args => {
+        const direct = valueCell(args)
+        if (direct) return true
+        const cells = selected(targetOf(args))
+        return !!cells
+      },
+      run: async args => {
+        const direct = valueCell(args)
+        const target = targetOf(args)
+        const cells = selected(target)
+        let preview: { tabId: string; entry: string; row: number; column: number } | undefined
+        if (direct) {
+          preview = { tabId: direct.tabId, entry: direct.entry, row: direct.row, column: direct.column }
+        } else if (cells) {
+          const selection = results.selection(cells.tabId, cells.key)
+          const row = target?.row ?? selection?.active.row ?? 0
+          const column = target?.column ?? selection?.active.column ?? 0
+          preview = { tabId: cells.tabId, entry: cells.key, row, column }
+        }
+        if (!preview) return
+        cellPreviewRequests.request(preview)
+        await settings.choose('queryResults.grid.cellPreview', true)
       }
     }),
     commands.register('output.openValue', {
@@ -391,6 +449,11 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     // Saved, or applied for this session when the save fails (SettingsService.choose); a choice already on turns the marks off.
     commands.register('output.showSpaces', { run: () => showWhitespace('spaces') }),
     commands.register('output.showAllWhitespace', { run: () => showWhitespace('all') }),
+    commands.register('output.toggleCellPreview', { run: () => settings.toggle('queryResults.grid.cellPreview') }),
+    commands.register('output.closeCellPreview', { run: () => settings.choose('queryResults.grid.cellPreview', false) }),
+    commands.register('output.toggleCellPreviewLeft', { run: () => settings.choose('queryResults.grid.cellPreviewPosition', settings.getSnapshot().values['queryResults.grid.cellPreviewPosition'] === 'left' ? 'right' : 'left') }),
+    commands.register('output.moveCellPreviewLeft', { run: () => settings.choose('queryResults.grid.cellPreviewPosition', 'left') }),
+    commands.register('output.moveCellPreviewRight', { run: () => settings.choose('queryResults.grid.cellPreviewPosition', 'right') }),
     commands.register('output.toggleColumnProfile', { run: () => settings.toggle('queryResults.grid.columnProfile') }),
     commands.register('output.toggleProfileSelectedColumns', { run: () => settings.toggle('queryResults.grid.columnProfileSelectedOnly') }),
     commands.register('output.closeColumnProfile', { run: () => settings.choose('queryResults.grid.columnProfile', false) }),

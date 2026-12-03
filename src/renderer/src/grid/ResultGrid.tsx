@@ -207,7 +207,15 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
       onCopy: () => { void commands.execute('output.copy', undefined, 'keybinding') },
       onEscape: () => results.cancelTabJob(tabId),
       onWide: wide => latest.current.onWide?.(key, wide),
-      onOpenValue: (row, column) => { void commands.execute('output.openValue', { tabId, cell: { entry: key, row, column } }, 'keybinding') },
+      onOpenValue: (row, column) => {
+        const role = entry.descriptor.columns[column]?.role
+        // Execution plans keep opening in the plan viewer; JSON, XML, structs and arrays open in Cell Preview on normal click.
+        const command = role === 'plan' ? 'output.openValue' : 'output.previewCell'
+        void commands.execute(command, { tabId, cell: { entry: key, row, column } }, 'keybinding')
+      },
+      onPreviewCell: (row, column) => {
+        void commands.execute('output.previewCell', { tabId, cell: { entry: key, row, column } }, 'keybinding')
+      },
       // Find Next onto a match in a row the transposed grid does not draw: the toolbar says so.
       onBeyondCap: row => results.beyondCap(tabId, row),
       // A comparison's active row and its tone: whether Go to Possible Match is offered (comparisonRowHasPartner).

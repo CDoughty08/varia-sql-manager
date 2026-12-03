@@ -206,6 +206,8 @@ export interface GridViewOptions {
   onError(error: unknown): void
   /** Opens an XML, JSON or plan value, or what a live table's link cell names; without it no cell is a link. */
   onOpenValue?(row: number, column: number): void
+  /** Previews any cell (double-click on a data cell) in the Cell Preview side panel. */
+  onPreviewCell?(row: number, column: number): void
   /** A live table's log (LiveGrid): when the view is at the last row as rows arrive, it stays at the last row. */
   readonly followTail?: boolean
   /** A fitted grid sized to all its rows inside an ancestor scroll container: virtualizes painted rows against the
@@ -1375,7 +1377,15 @@ export class GridView {
   private doubleClick(event: MouseEvent): void {
     if (event.button !== 0) return
     const point = this.point(event)
-    if (!point.inside || point.y >= g.headerHeight) return
+    if (!point.inside) return
+    if (point.y >= g.headerHeight) {
+      if (!this.o.onPreviewCell || this.gestures.hasModifier(event)) return
+      const hit = this.hitAt(point.x, point.y)
+      if (hit?.kind !== 'cell') return
+      const row = this.rotated ? hit.column : hit.row, column = this.rotated ? hit.row : hit.column
+      this.o.onPreviewCell(row, column)
+      return
+    }
     const hit = this.hitAt(point.x, point.y)
     if (hit?.kind !== 'resize' || !this.gestures.matches('grid.fitColumn', event)) return
     // Transposed, the corner's border fits the name column to its names, and a header's its drawn column, which is a row.
@@ -1510,7 +1520,10 @@ export class GridView {
       else if (bits & ERR) title = 'This value could not be read and is shown as NULL.'
       else if (bits & TRUNC) title = `This value was truncated at ${this.truncationLimit(this.rotated ? Math.max(0, slot.row?.row ?? 0) : slot.cell.column)}.`
       // A live table's link opens what it names (an Agent job, AG-16), which may be a tab already open.
-      else if (bits & LINK) title = this.descriptor.columns[this.rotated ? Math.max(0, slot.row?.row ?? 0) : slot.cell.column]?.role === 'link' ? 'Open (Enter)' : 'Open in a new tab (Enter)'
+      else if (bits & LINK) {
+        const linkRole = this.descriptor.columns[this.rotated ? Math.max(0, slot.row?.row ?? 0) : slot.cell.column]?.role
+        title = linkRole === 'link' ? 'Open (Enter)' : linkRole === 'plan' ? 'Open in a new tab (Enter)' : 'Preview cell (Enter)'
+      }
     } else if (this.rotated && slot?.row && slot.row.row >= 0) title = this.headerTitle(slot.row.row)
     if (title) element.title = title
   }
