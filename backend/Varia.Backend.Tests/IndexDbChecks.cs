@@ -945,7 +945,7 @@ internal static class IndexDbChecks
 
     private static async Task<IndexDbHost> Hosted(Folder folder, IndexDbOptions? options = null)
     {
-        var host = new IndexDbHost(new IndexCounter());
+        var host = new IndexDbHost(new IndexCounter()) { ShutdownLimit = Settle };
         host.Configure(folder.Path, options ?? new IndexDbOptions());
         if (await host.WaitAsync().WaitAsync(TimeSpan.FromSeconds(20)) is null) throw new InvalidOperationException("open: " + host.State);
         return host;
@@ -1039,7 +1039,7 @@ internal static class IndexDbChecks
                 // in either takes 64 MiB, so a bound of half that sits far from both it and the open's own few hundred KiB.
                 IndexDbOpenResult direct = null!;
                 var allocated = IndexStoreChecks.Allocated(() => direct = IndexDb.Open(folder.Path, lockForOpen, new IndexCounter(), keyed));
-                direct.Db?.Shutdown();
+                direct.Db?.Shutdown(Settle);
                 lockForOpen.Release();
                 using var reopened = await Hosted(folder, keyed);
                 check(direct.Problem == IndexDbOpenProblem.Damaged && allocated.Managed < 32L * 1024 * 1024 && allocated.Native < 32L * 1024 * 1024 && reopened.Db is { Number: 1 } db && Units(db) == 0 && File.Exists(folder.File(IndexDbFiles.Damaged)),
@@ -1216,7 +1216,7 @@ internal static class IndexDbChecks
                 return command.ExecuteNonQuery();
             }));
             started.Wait(TimeSpan.FromSeconds(10));
-            var released = db.Shutdown();
+            var released = db.Shutdown(Settle);
             IndexDbException? failure = null;
             try { await running.WaitAsync(TimeSpan.FromSeconds(10)); } catch (IndexDbException error) { failure = error; }
             var ran = watch.Elapsed;
@@ -1264,7 +1264,7 @@ internal static class IndexDbChecks
             running.Wait(TimeSpan.FromSeconds(10));
             var mark = db.WriteAsync(IndexDbWork.Mark, _ => true);
             db.DeleteOnClose = true;
-            var released = db.Shutdown();
+            var released = db.Shutdown(Settle);
             IndexDbException? skipped = null;
             try { await mark.WaitAsync(TimeSpan.FromSeconds(10)); } catch (IndexDbException error) { skipped = error; }
             await busy;
@@ -1285,7 +1285,7 @@ internal static class IndexDbChecks
             using (new FileStream(folder.File(name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             {
                 db.DeleteOnClose = true;
-                released = db.Shutdown();
+                released = db.Shutdown(Settle);
             }
             var left = folder.Files.ToList();
             using var next = new IndexDbLock(folder.Path);
@@ -1311,13 +1311,13 @@ internal static class IndexDbChecks
             using (new FileStream(folder.File(name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             {
                 db.DeleteOnClose = true;
-                db.Shutdown();
+                db.Shutdown(Settle);
                 next.TryAcquire();
                 cleaned = IndexDb.Cleanup(folder.Path, next, IndexDbPurpose.DeleteAll, nativeReady: true);
             }
             var left = folder.Files.ToList();
             var reopened = IndexDb.Open(folder.Path, next, new IndexCounter(), new IndexDbOptions());
-            reopened.Db?.Shutdown();
+            reopened.Db?.Shutdown(Settle);
             check(cleaned.Problem == IndexDbOpenProblem.None && left.Contains(name) && reopened.Created && reopened.Number > db.Number,
                 "a saving-off cleanup that can't delete the store file leaves a marker above it, so the next open makes a new file: " + string.Join(",", left) + " -> " + reopened.Number);
         }
@@ -1336,13 +1336,13 @@ internal static class IndexDbChecks
             try
             {
                 db.DeleteOnClose = true;
-                db.Shutdown();
+                db.Shutdown(Settle);
                 next.TryAcquire();
                 reopened = IndexDb.Open(folder.Path, next, new IndexCounter(), new IndexDbOptions { LeftoversEvery = TimeSpan.FromMilliseconds(20) });
             }
             finally { stream.Dispose(); }
             var gone = Until(() => !File.Exists(folder.File(name)));
-            reopened.Db?.Shutdown();
+            reopened.Db?.Shutdown(Settle);
             check(reopened.Db is not null && reopened.Number > db.Number && gone,
                 "a lower file another program held at open is deleted by the open store's retry once it is let go");
         }
