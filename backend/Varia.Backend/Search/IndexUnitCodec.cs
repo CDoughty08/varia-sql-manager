@@ -2040,6 +2040,7 @@ internal static class IndexUnitCodec
             }
         }
 
+        var holdHook = HoldHook.Value;
         var stated = new IndexFileUnit.Segments<byte>();
         void Hold(object value, byte use)
         {
@@ -2048,7 +2049,7 @@ internal static class IndexUnitCodec
             try
             {
                 copy = account.Text(value, (TextUse)(use & IndexFileUnit.OwnUses));
-                HoldHook?.Invoke(held.Count);
+                holdHook?.Invoke(held.Count);
                 held.Add(copy);
                 added = true;
             }
