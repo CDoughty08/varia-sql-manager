@@ -141,7 +141,8 @@ internal static class SearchLookupChecks
         lookup.Objects("Sales", "dbo", "Customers");
         check(budget.Used == before + bytes && ReferenceEquals(index.Lookup(budget), index.Lookup(budget)) && index.LookupBuilds == 1, "later lookups reuse the arrays, built once");
         var detail = IndexMemoryReport.Detail(budget, pool, [connection], []);
-        check(detail.RecordBytes == index.Bytes + bytes && detail.RecordBytes + detail.NameBytes + detail.DefinitionBytes == budget.Used && detail.ReadingBytes == 0,
+        check(detail.RecordBytes + detail.StubBytes + detail.ListingBytes == index.Bytes + bytes
+            && detail.RecordBytes + detail.StubBytes + detail.ListingBytes + detail.NameBytes + detail.DefinitionBytes + detail.LeasedEvictedBytes == budget.Used && detail.ReadingBytes == 0,
             "the memory report counts the lookup arrays with the records, so nothing shows as reading");
         var arrays = index.Lookup(budget)!;
         var tops = Enumerable.Range(0, table.Count).Where(at => table.Parent(at) < 0).Select(table.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();

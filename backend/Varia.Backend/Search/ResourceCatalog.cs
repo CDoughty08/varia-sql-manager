@@ -6,7 +6,7 @@ internal sealed record ResourceKey(string Version, int Edition, long Count, Date
 
 /// <summary>The resource database's objects for one key: the sys and INFORMATION_SCHEMA views, procedures and functions that
 /// every database of every server with that key shows. Search lists them once per connection, not once per database.</summary>
-internal sealed class ResourceSet(ResourceKey key, ObjectTable table, int modules, int cut, long bytes = 0, int leftOut = 0, bool[]? forcedTextMask = null)
+internal sealed class ResourceSet(ResourceKey key, ObjectTable table, int modules, int cut, long bytes = 0, int leftOut = 0, bool[]? forcedTextMask = null, long neededBytes = 0)
 {
     public ResourceKey Key { get; } = key;
     /// <summary>The memory its records hold, charged once whatever the connections that share it; its names and definitions are
@@ -19,13 +19,15 @@ internal sealed class ResourceSet(ResourceKey key, ObjectTable table, int module
     public int Cut { get; } = cut;
     /// <summary>The part of <see cref="Cut"/> left out whole because the index's memory ran out.</summary>
     public int LeftOut { get; } = leftOut;
+    /// <summary>Definition bytes that did not fit above the names reserve when this set was shared (0 when none were left out).</summary>
+    public long NeededBytes { get; } = neededBytes;
     /// <summary>When the set was shared (UTC), which is when its read finished: what its saved file states.</summary>
     public DateTime ReadAt { get; } = DateTime.UtcNow;
 }
 
 /// <summary>What a shared read answers: the objects, and for a set loaded from a file (<see cref="IndexFile.LoadResource"/>) how
-/// many definitions it had left out for memory when it was saved.</summary>
-internal readonly record struct SavedResource(ObjectTable Table, int LeftOut = 0);
+/// many definitions it had left out for memory when it was saved and its recorded definition need.</summary>
+internal readonly record struct SavedResource(ObjectTable Table, int LeftOut = 0, long NeededBytes = 0);
 
 /// <summary>
 /// The resource database's objects, shared by every connection whose server has the same key, reference counted and dropped
@@ -245,7 +247,7 @@ internal sealed class ResourceCatalog(
             lock (gate)
             {
                 if (entry.Abandoned) throw new OperationCanceledException(entry.Lifetime.Token);
-                var shared = Share(key, objects.Table, objects.LeftOut, reservation);
+                var shared = Share(key, objects.Table, objects.LeftOut, objects.NeededBytes, reservation);
                 entry.Shared = shared;
                 Interlocked.Add(ref forcedRecordBytes, shared.Bytes);
             }
@@ -404,7 +406,7 @@ internal sealed class ResourceCatalog(
     /// budget holds (counted in <see cref="StringPool.ForcedTextBytes"/> and never in <see cref="StringPool.NamesTextBytes"/>),
     /// and definitions consume from the pre-reserved <paramref name="reservation"/> (or non-blocking <see cref="IndexBudget.TryTake"/>
     /// above the reserve) and are left out and counted as cut if refused.</summary>
-    private ResourceSet Share(ResourceKey key, ObjectTable table, int alreadyLeftOut, IndexReservation? reservation = null)
+    private ResourceSet Share(ResourceKey key, ObjectTable table, int alreadyLeftOut, long alreadyNeededBytes = 0, IndexReservation? reservation = null)
     {
         var bytes = table.Count * IndexMemory.RecordBytes + (table.Details?.Bytes ?? 0);
         pool.Budget.Force(bytes);
@@ -412,13 +414,17 @@ internal sealed class ResourceCatalog(
         var texts = table.Texts;
         var copies = new object?[texts.Count];
         var reserve = keepFree?.Invoke() ?? 0;
+        long missingDefBytes = 0;
         for (var at = 0; at < copies.Length; at++)
         {
             if (texts[at] is not { } text) continue;
             if (names[at])
                 copies[at] = pool.TryAcquire(text, 0, out _, force: true, namesTier: false, forcedTier: true);
             else
+            {
                 copies[at] = pool.TryAcquire(text, reserve, out _, force: false, namesTier: false, reservation: reservation);
+                if (copies[at] is null) missingDefBytes += StringPool.Cost(text);
+            }
         }
         var shared = table.WithTexts(copies);
         var modules = 0;
@@ -430,6 +436,7 @@ internal sealed class ResourceCatalog(
             if (shared.HasDefinition(at)) { modules++; if (shared.DefinitionCut(at)) cut++; }
             else if (table.HasDefinition(at)) { cut++; leftOut++; }
         }
-        return new ResourceSet(key, shared, modules, cut, bytes, leftOut, names);
+        var needed = leftOut > 0 ? missingDefBytes + alreadyNeededBytes : 0;
+        return new ResourceSet(key, shared, modules, cut, bytes, leftOut, names, needed);
     }
 }

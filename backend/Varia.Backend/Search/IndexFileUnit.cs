@@ -40,12 +40,12 @@ internal sealed record IndexUnit(IndexUnitKind Kind, string Name, string? Datase
         read.ReadAt, read.ChildrenLeftOut, read.DefinitionsLeftOut, read.Detailed, read.FailedPart, read.CaseSensitive, read.DottedI, NeededBytes: read.NeededBytes);
 
     public static IndexUnit Of(ResourceSet set, DateTime readAt) => new(IndexUnitKind.Resource, set.Key.Version, null, set.Table, null, set.Modules, set.Cut, set.LeftOut, set.Bytes,
-        readAt, DefinitionsLeftOut: !set.Key.Definitions, Resource: set.Key);
+        readAt, DefinitionsLeftOut: !set.Key.Definitions, Resource: set.Key, NeededBytes: set.NeededBytes);
 }
 
 /// <summary>What a load made of a file's body, before it becomes a <see cref="DatabaseIndex"/> or a shared set.</summary>
 internal sealed record LoadedUnit(string Name, string? Dataset, ObjectTable Table, BigQueryFacts? Facts, int Modules, int Cut, int LeftOut, bool ChildrenLeftOut,
-    bool DefinitionsLeftOut, bool Detailed, bool FailedPart, bool? CaseSensitive, bool DottedI, ResourceKey? Resource, byte[] Extra);
+    bool DefinitionsLeftOut, bool Detailed, bool FailedPart, bool? CaseSensitive, bool DottedI, ResourceKey? Resource, byte[] Extra, bool ExtraLeftOut = false);
 
 /// <summary>
 /// An index file's content, inside the container's blocks (<see cref="IndexFileContainer"/>): the unit's own fields, the shapes

@@ -149,11 +149,27 @@ describe('Memory panel Nerd metrics', () => {
     expect([model.bar.label, model.bar.total / MB, model.bar.segments.map(part => [part.part, part.bytes / MB])]).toEqual(['Budget used', 16, [['records', 3], ['names', 4], ['definitions', 9]]])
     expect(model.bar.segments.reduce((sum, part) => sum + part.share, 0)).toBeCloseTo(1)
     expect(Object.fromEntries(model.counters.map(counter => [counter.label, counter.value]))).toEqual({
-      'Pooled texts': '31,000', 'Refs per text': '1.7', 'Defined objects': '9,400', 'Cut or left out': '12', 'Without children': '1 database', 'Being read': '—', 'Last build': '1.84 s', 'Last search': '23 ms'
+      'Pooled texts': '31,000', 'Refs per text': '1.7', 'Defined objects': '9,400', 'Cut or left out': '12', 'Without children': '1 database',
+      'Stubs': '—', 'Hot listings': '—', 'Leased evicted': '—', 'Scan scratch': '—', 'Pending writes': '—', 'Being read': '—',
+      'SQLite (outside limit)': '—', 'Last build': '1.84 s', 'Last search': '23 ms'
     })
     const reading = indexNerdMetrics({ ...indexed, readingBytes: 2 * MB, childrenLeftOut: 3 })
     expect([reading.bar.segments.at(-1)?.part, reading.bar.total / MB, reading.counters.find(counter => counter.label === 'Being read')?.value,
       reading.counters.find(counter => counter.label === 'Without children')?.value]).toEqual(['reading', 18, '2 MB', '3 databases'])
+    // New T-6 cache buckets: stubs, hot listings and leased evicted appear in the budget bar; scan scratch, pending writes and SQLite native show as counters only so the bar matches Budget used.
+    const tiered = indexNerdMetrics({
+      ...indexed, stubBytes: 1 * MB, listingBytes: 4 * MB, leasedEvictedBytes: 2 * MB, scratchBytes: 8 * MB,
+      pendingWriteBytes: 11 * MB, sqliteNativeBytes: 9 * MB, readingBytes: 2 * MB
+    })
+    expect(tiered.bar.segments.map(part => [part.part, part.bytes / MB])).toEqual([
+      ['records', 3], ['names', 4], ['definitions', 9], ['stubs', 1], ['listings', 4], ['leased', 2], ['reading', 2]
+    ])
+    expect(tiered.bar.total / MB).toBe(25)
+    expect(tiered.bar.segments.reduce((sum, part) => sum + part.share, 0)).toBeCloseTo(1)
+    expect(Object.fromEntries(tiered.counters.map(counter => [counter.label, counter.value]))).toMatchObject({
+      'Stubs': '1 MB', 'Hot listings': '4 MB', 'Leased evicted': '2 MB', 'Scan scratch': '8 MB',
+      'Pending writes': '11 MB', 'Being read': '2 MB', 'SQLite (outside limit)': '9 MB'
+    })
   })
 
   it('shows dashes, not invented figures, for an index that holds nothing yet', () => {
@@ -177,7 +193,10 @@ describe('Memory panel Nerd metrics', () => {
     expect(memoryEventSchema.safeParse(event).success).toBe(true)
     expect(memoryEventSchema.safeParse({ ...event, detail: undefined }).success).toBe(true)
     expect([indexMemoryDetailSchema.safeParse({ ...indexed, extra: 1 }).success, indexMemoryDetailSchema.safeParse({ ...indexed, objects: -1 }).success,
-      indexMemoryDetailSchema.safeParse({ ...indexed, cut: 1.5 }).success, memoryEventSchema.safeParse({ type: 'results.memory', usedBytes: 1, globalBytes: 2, seq: 1, detail: indexed }).success]).toEqual([false, false, false, false])
+      indexMemoryDetailSchema.safeParse({ ...indexed, cut: 1.5 }).success, memoryEventSchema.safeParse({ type: 'results.memory', usedBytes: 1, globalBytes: 2, seq: 1, detail: indexed }).success,
+      indexMemoryDetailSchema.safeParse({ ...indexed, stubBytes: 300, listingBytes: 4096, leasedEvictedBytes: 1024, scratchBytes: 8 * MB, pendingWriteBytes: 2048, sqliteNativeBytes: 9 * MB }).success,
+      indexMemoryDetailSchema.safeParse({ ...indexed, stubBytes: -1 }).success,
+      indexMemoryDetailSchema.safeParse({ ...indexed, sqliteNativeBytes: 1.5 }).success]).toEqual([false, false, false, false, true, false, false])
     const parsed = memoryEventSchema.parse(event)
     expect(memoryReport(parsed, 3)).toEqual({ feature: 'index', report: { usedBytes: 16 * MB, globalBytes: 512 * MB, seq: 4, generation: 3, index: indexed } })
     expect(memoryReport(memoryEventSchema.parse({ type: 'results.memory', usedBytes: 1, globalBytes: 2, seq: 1, detail: raw }), 3))

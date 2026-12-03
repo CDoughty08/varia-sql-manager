@@ -290,8 +290,24 @@ describe('the saved index in the Memory panel', () => {
     const rules = stylesheetRules().filter(rule => rule.selector.includes('.memory-store'))
     expect(rules.length).toBeGreaterThanOrEqual(3)
     for (const rule of rules) for (const { value } of rule.declarations) expect(value, rule.selector).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(|\d+px/i)
-    // Unencrypted and unavailable stand out as warnings; the other states are plain description text.
-    expect(rules.find(rule => rule.selector.includes('[data-store="clearText"]'))?.declarations).toEqual([{ property: 'color', value: 'var(--varia-warningForeground)' }])
+    // Unencrypted, unavailable, heldElsewhere and damaged stand out as warnings; the other states are plain description text.
+    const warnRule = rules.find(rule => rule.selector.includes('[data-store="clearText"]'))
+    expect(warnRule?.declarations).toEqual([{ property: 'color', value: 'var(--varia-warningForeground)' }])
+    expect(warnRule?.selector).toContain('[data-store="unavailable"]')
+    expect(warnRule?.selector).toContain('[data-store="heldElsewhere"]')
+    expect(warnRule?.selector).toContain('[data-store="damaged"]')
+  })
+  it('explains automatic disk eviction and immediate limit lowering while saving, and falls back to disconnect guidance when store-less', async () => {
+    const mounted = await mountIndicator({ indexBytes: 32 * MB, indexBudget: 512 * MB, resultBytes: 1 * MB, resultBudget: 256 * MB })
+    const rowText = () => mounted.panel().querySelector<HTMLElement>('.memory-row[data-feature="index"] p')!.textContent
+    expect(rowText()).toContain('Disconnect a server to release its index.')
+    await act(async () => { mounted.indexMemory.update({ usedBytes: 32 * MB, globalBytes: 512 * MB, generation: 1, seq: 2, store: store({ mode: 'encrypted' }) }) })
+    expect(rowText()).toContain('Less-used parts move to disk automatically; lowering Index memory limit frees memory at once.')
+    expect(rowText()).not.toContain('Disconnect a server')
+    await act(async () => { mounted.indexMemory.update({ usedBytes: 400 * MB, globalBytes: 512 * MB, generation: 1, seq: 3, store: store({ mode: 'clearText' }) }) })
+    expect(rowText()).toContain('Hot cache is filling.')
+    await act(async () => { mounted.indexMemory.update({ usedBytes: 32 * MB, globalBytes: 512 * MB, generation: 1, seq: 4, store: store({ mode: 'disabled', files: 0, bytes: 0 }) }) })
+    expect(rowText()).toContain('Disconnect a server to release its index.')
   })
 })
 

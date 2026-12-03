@@ -670,16 +670,19 @@ function reportIndexMemory(force = false) {
   if (lastIndexBytes === usedBytes && !force) return
   lastIndexBytes = usedBytes
   const store = indexStoreStatus()
-  write(FrameKind.EVENT, 0, 0, { type: 'explorer.index.memory', usedBytes, globalBytes: indexLimitBytes, seq: ++indexMemorySeq, detail: indexMemoryDetail(indexedConnections.size), ...store ? { store } : {} })
+  write(FrameKind.EVENT, 0, 0, { type: 'explorer.index.memory', usedBytes, globalBytes: indexLimitBytes, seq: ++indexMemorySeq, detail: indexMemoryDetail(indexedConnections.size, store), ...store ? { store } : {} })
 }
 /** What the index holds (IndexMemoryReport), per connection: 16 MiB of 2 records, 5 names and 9 definitions, its 1,200 packed
  *  definitions 42 MiB of text in 6 MiB of frames. */
-function indexMemoryDetail(connections) {
+function indexMemoryDetail(connections, store) {
   const MiB = 1024 * 1024
+  const saves = store && (store.mode === 'encrypted' || store.mode === 'clearText')
   return {
     connections, objects: 24105 * connections, texts: 15500 * connections, references: 26350 * connections, definitions: 4700 * connections, packedDefinitions: 1550 * connections,
     definitionTexts: 3000 * connections, packedTexts: 1200 * connections, packedBytes: 6 * MiB * connections, packedTextBytes: 42 * MiB * connections, cut: 0, childrenLeftOut: 0,
-    recordBytes: 2 * MiB * connections, nameBytes: 5 * MiB * connections, definitionBytes: 9 * MiB * connections, readingBytes: 0, ...connections > 0 ? { lastBuildMs: 920 } : {}
+    recordBytes: 2 * MiB * connections, nameBytes: 5 * MiB * connections, definitionBytes: 9 * MiB * connections, readingBytes: 0,
+    stubBytes: 0, listingBytes: 0, leasedEvictedBytes: 0, scratchBytes: 0, pendingWriteBytes: 0, sqliteNativeBytes: saves ? 9 * MiB : 0,
+    ...connections > 0 ? { lastBuildMs: 920 } : {}
   }
 }
 /** A summary's budget, which counts as reported (SqlService.SummaryBudget). */

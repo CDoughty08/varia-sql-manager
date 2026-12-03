@@ -1797,8 +1797,13 @@ try {
   await expect(indexMetrics).toContainText(/Packed40%.*Ratio7\.00×zstd frames.*Saved[1-9][\d,]*MB/)
   // No tile note, label or counter is cut short at the panel's width.
   expect(await indexMetrics.evaluate(region => [...region.querySelectorAll('*')].filter(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis').map(node => node.textContent))).toEqual([])
+  await expect(indexMetrics).toContainText('SQLite (outside limit)')
   await indexMetrics.scrollIntoViewIfNeeded()
-  await memoryDetails.screenshot({ path: resolve('artifacts', 'memory-nerd-metrics.png') })
+  for (const mode of ['light', 'dark']) {
+    await page.evaluate(value => window.varia.setThemePreference({ mode: value }), mode)
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe(mode)
+    await memoryDetails.screenshot({ path: resolve('artifacts', mode === 'dark' ? 'memory-nerd-metrics.png' : 'memory-nerd-metrics-light.png') })
+  }
   await page.keyboard.press('Space')
   await expect(nerd).toHaveAttribute('aria-expanded', 'false')
   await backendReady(page, 'fake').click()
@@ -1944,6 +1949,75 @@ try {
   await expect(anyResultGrid(page)).toHaveCount(1)
   await expect(columnProfile(page)).toHaveCount(1)
   await expect(columnProfile(page)).toContainText('100 rows')
+  // Its side and width (queryResults.grid.columnProfilePosition, columnProfileWidth): the palette docks it on the left of the
+  // grid, its sash widens it from the keyboard, its right-click menu moves it back to the right, and its head's Move button
+  // goes both ways. A move keeps the panel's element (its cards are not profiled again) and the grid's focus and scroll, and
+  // puts the sash first in Tab order docked right, last docked left. A wide window gives the panel room to grow past its
+  // 300 px default whatever the runner's display.
+  await resize(1280, 800)
+  const sideOf = async () => {
+    const [panel, grid] = await Promise.all([columnProfile(page).boundingBox(), anyResultGrid(page).boundingBox()])
+    return panel.x < grid.x ? 'left' : 'right'
+  }
+  const sashAt = () => columnProfile(page).evaluate(element => element.firstElementChild?.getAttribute('role') === 'separator' ? 'first' : element.lastElementChild?.getAttribute('role') === 'separator' ? 'last' : 'elsewhere')
+  const panelKept = () => columnProfile(page).evaluate(element => element.dataset.smokeProbe === 'kept')
+  expect(await sideOf()).toBe('right')
+  expect(await sashAt()).toBe('first')
+  await columnProfile(page).evaluate(element => { element.dataset.smokeProbe = 'kept' })
+  await cell(0, 1).click()
+  await expect(grid()).toBeFocused()
+  await scroller().evaluate(element => { element.scrollTop = Math.round(element.scrollHeight / 3) })
+  const scrolledTo = await scroller().evaluate(element => element.scrollTop)
+  expect(scrolledTo).toBeGreaterThan(0)
+  await page.keyboard.press('F1')
+  await page.keyboard.type('column profile dock on left')
+  await expect(quickInputActive(page)).toContainText('Column Profile: Dock on Left')
+  await page.keyboard.press('Enter')
+  await expect.poll(sideOf).toBe('left')
+  expect(await panelKept()).toBe(true)
+  expect(await sashAt()).toBe('last')
+  await expect(grid()).toBeFocused()
+  expect(await scroller().evaluate(element => element.scrollTop)).toBe(scrolledTo)
+  await expect(columnProfile(page)).toContainText('100 rows')
+  const sash = columnProfile(page).getByRole('separator', { name: 'Resize column profile', exact: true })
+  await expect(sash).toHaveAttribute('aria-valuenow', '300')
+  const narrower = (await columnProfile(page).boundingBox()).width
+  await sash.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(sash).toHaveAttribute('aria-valuenow', '316')
+  await expect.poll(async () => (await columnProfile(page).boundingBox()).width).toBeGreaterThan(narrower)
+  await columnProfile(page).getByText('Column profile', { exact: true }).click({ button: 'right' })
+  const profileMenu = page.getByRole('menu', { name: 'Column profile', exact: true })
+  await expect(profileMenu).toBeVisible()
+  expect(await menuItemNames(profileMenu)).toEqual(['Move to Right', 'Selected Columns Only', 'Close Column Profile'])
+  await profileMenu.getByRole('menuitem', { name: 'Move to Right' }).click()
+  await expect.poll(sideOf).toBe('right')
+  expect(await panelKept()).toBe(true)
+  expect(await sashAt()).toBe('first')
+  // The head's button: its name says where it goes, and it keeps the focus as the panel moves.
+  await columnProfile(page).getByRole('button', { name: 'Move to Left', exact: true }).click()
+  await expect.poll(sideOf).toBe('left')
+  await expect(columnProfile(page).getByRole('button', { name: 'Move to Right', exact: true })).toBeFocused()
+  await columnProfile(page).getByRole('button', { name: 'Move to Right', exact: true }).click()
+  await expect.poll(sideOf).toBe('right')
+  await expect(columnProfile(page).getByRole('button', { name: 'Move to Left', exact: true })).toBeFocused()
+  expect(await panelKept()).toBe(true)
+  // The width is one for both sides, and the panel kept its cards through the move.
+  await expect(sash).toHaveAttribute('aria-valuenow', '316')
+  await expect(columnProfile(page)).toContainText('100 rows')
+  // Remembered: closed and opened again, it has the width (a width still waiting to be saved when it closes is saved then,
+  // tests/column-profile-panel.test.ts); a double-click on the sash
+  // goes back to 300 px, so later steps see the default.
+  await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
+  await expect(columnProfile(page)).toHaveCount(0)
+  await show('Profile').click()
+  await expect(sash).toHaveAttribute('aria-valuenow', '316')
+  await sash.dblclick()
+  await expect(sash).toHaveAttribute('aria-valuenow', '300')
+  await expect(columnProfile(page)).toContainText('100 rows')
+  // Back to the grid's first rows for the row-size checks below.
+  await scroller().evaluate(element => { element.scrollTop = 0 })
+  await resize(...fullSize)
   await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
   await expect(columnProfile(page)).toHaveCount(0)
   await expect(show('Profile')).toHaveAttribute('aria-pressed', 'false')
@@ -1955,7 +2029,7 @@ try {
   await expect(rowNumber(0)).not.toHaveAttribute('title', /bytes/)
   await show('Row size').click()
   await expect(rowNumber(0)).toHaveAttribute('title', /^Row 1: /)
-  console.log('Results checks: the column profile panel shows the figures the backend computes for each column, and the row-size bar shows and hides with its bytes.')
+  console.log('Results checks: the column profile panel shows the figures the backend computes for each column, docks left or right with one resizable width, and the row-size bar shows and hides with its bytes.')
 
   // 13b2. Pivot: the results toolbar's Pivot opens the builder on the grid's group; a row group (active: 1 for every third
   // id) with a Count of rows and a Max of id, built in the backend (results.pivot), shows as the group's Pivot, under its

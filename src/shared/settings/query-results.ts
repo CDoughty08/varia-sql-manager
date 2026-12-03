@@ -36,6 +36,17 @@ export const queryResultsSettings = [
     description: 'A panel beside the results describes each column of the result set that last had focus: its NULLs, distinct values (by the column\'s collation), lowest and highest values, lengths in characters and bytes, and a histogram. It describes the rows as the grid shows them, sorted or filtered, and is computed in the SQL backend. The results toolbar changes this too.'
   },
   {
+    key: 'queryResults.grid.columnProfilePosition', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Column profile position', type: 'enum', varia: true,
+    values: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], default: 'right',
+    keywords: ['profile', 'side', 'left', 'right', 'dock', 'position', 'move'],
+    description: 'Which side of the results the column profile panel docks on. The Move button in the panel\'s head, its right-click menu, the results toolbar\'s More results tools menu (Column Profile on Left) and the command palette change this too. Pivot stays on the right.'
+  },
+  {
+    key: 'queryResults.grid.columnProfileWidth', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Column profile width', type: 'integer', min: 200, max: 800, default: 300, unit: 'px', varia: true,
+    keywords: ['profile', 'width', 'size', 'resize', 'sash', 'splitter'],
+    description: 'Preferred width of the column profile panel, on either side. Drag the edge between the panel and the grid to change it, or double-click the edge to go back to 300 px. The panel takes at most half the room the results leave beside Pivot, and at least 200 px where the results have room for it, so the grid keeps room.'
+  },
+  {
     key: 'queryResults.grid.columnProfileSelectedOnly', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Show only the selected columns in the column profile', type: 'boolean', default: false, varia: true,
     keywords: ['profile', 'selected', 'selection', 'columns', 'filter', 'peek'],
     description: 'The column profile panel lists only the columns the grid\'s selection covers, following it as it changes, instead of every column. Either way the cards of the selected columns are highlighted, and holding Ctrl (⌘ on macOS) with the pointer over the panel shows the other list for as long as it is held. The panel\'s Selected Columns Only button changes this too.'

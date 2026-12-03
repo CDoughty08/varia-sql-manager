@@ -707,8 +707,8 @@ internal static class StoreChecks
         var last = pool.TryAcquire("dbo.Payments");
         service.ReportIndexMemory();
         check(service.Search.DetailWalks == grown + 1, "once the interval has passed, a growing budget walks the index again");
-        // A fall that stays at or above the last walk's figure is brought up to date; one below it waits for the next walk, so
-        // the parts never claim more than the budget holds.
+        // A fall that stays at or above the last walk's figure is brought up to date without walking; any fall below it
+        // (eviction, lowered limit, released lease) walks and publishes immediately rather than waiting for the walk interval.
         var extra = pool.TryAcquire("dbo.Credits");
         service.ReportIndexMemory();
         pool.Release([extra]);
@@ -719,11 +719,12 @@ internal static class StoreChecks
         pool.Release([read, more, last]);
         service.ReportIndexMemory();
         lock (reports)
-            check(service.Search.DetailWalks == grown + 1 && reports.Count == reported, "a fall below the last walk's figure waits for the next walk");
-        Interlocked.Add(ref clock, SqlService.IndexDetailWalkMs);
+            check(service.Search.DetailWalks == grown + 2 && reports.Count == reported + 1 && details[^1] == (0, 0L, 0L) && reports[^1].Used == 0,
+                "a fall below the last walk's figure walks and publishes immediately without waiting for the walk interval");
+        // A second check after the immediate shrink walk changes nothing and walks nothing.
         service.ReportIndexMemory();
         lock (reports)
-            check(service.Search.DetailWalks == grown + 2 && details[^1] == (0, 0L, 0L) && reports[^1].Used == 0, "the next walk reports the fall");
+            check(service.Search.DetailWalks == grown + 2 && reports.Count == reported + 1, "a repeat check after a shrink walk sends nothing");
         // A build stopped or failed part way keeps no time, but its end walks the index again so no read is left showing as running.
         var held = pool.TryAcquire("dbo.Refunds");
         service.ReportIndexMemory();
@@ -820,6 +821,54 @@ internal static class StoreChecks
         check(service.Search.MemoryDetail().Objects == 64 && service.Search.WalkSetCapacity < 16,
             "with no build running, a walk gives back its set's arrays, which no budget charges: " + service.Search.WalkSetCapacity);
         service.Search.Forget(wideConnection);
+        service.ReportIndexMemory();
+        // Live counters outside the walked index (scan scratch) publish immediately going up and returning to 0 without walking,
+        // while a leased eviction (which moves bytes out of ListingBytes into LeasedEvictedBytes with unchanged Budget.Used)
+        // forces an immediate re-walk so nothing is double-counted.
+        var scratchBefore = (Walks: service.Search.DetailWalks, Reports: reports.Count);
+        using (var slot = service.Search.ColdSearches.Pool.AcquireAsync(TimeSpan.FromSeconds(1), CancellationToken.None).GetAwaiter().GetResult())
+        {
+            service.ReportIndexMemory();
+            lock (reports)
+                check(slot is not null && service.Search.DetailWalks == scratchBefore.Walks
+                    && reports.Count == scratchBefore.Reports + 1 && sent[^1].ScratchBytes == ColdSearchPool.SlotScratchBytes,
+                    $"acquiring a cold-scan scratch slot publishes ScratchBytes immediately without walking (walks={service.Search.DetailWalks - scratchBefore.Walks}, scratch={sent[^1].ScratchBytes})");
+        }
+        service.ReportIndexMemory();
+        lock (reports)
+            check(service.Search.DetailWalks == scratchBefore.Walks
+                && reports.Count == scratchBefore.Reports + 2 && sent[^1].ScratchBytes == 0,
+                $"releasing a cold-scan scratch slot publishes ScratchBytes=0 immediately without walking (scratch={sent[^1].ScratchBytes})");
+
+        var leasedConnection = Guid.NewGuid().ToString();
+        var listingBytes = new byte[4096];
+        var leasedDb = new DatabaseIndex("Leased", Array.Empty<IndexedObject>(), IndexStub.Bytes, 0, 0);
+        service.Search.Budget.Force(IndexStub.Bytes + listingBytes.Length);
+        service.Search.Held(leasedConnection).Put(leasedDb);
+        leasedDb.AttachListing(listingBytes);
+        leasedDb.ListingCharge = listingBytes.Length;
+        service.ReportIndexMemory();
+        var beforeLeasedEvict = (Walks: service.Search.DetailWalks, Reports: reports.Count);
+        using (var lease = leasedDb.Lease(IndexLedgerTier.Listing))
+        {
+            var (_, evicted) = leasedDb.Evict(IndexLedgerTier.Listing, pool, service.Search.Budget, null, skipLeased: false, requireEvictable: false);
+            service.ReportIndexMemory();
+            lock (reports)
+            {
+                var d = sent[^1];
+                var used = reports[^1].Used;
+                check(evicted && service.Search.DetailWalks == beforeLeasedEvict.Walks + 1
+                    && reports.Count == beforeLeasedEvict.Reports + 1
+                    && d.ListingBytes == 0 && d.LeasedEvictedBytes == listingBytes.Length
+                    && d.RecordBytes + d.StubBytes + d.ListingBytes + d.LeasedEvictedBytes + d.NameBytes + d.DefinitionBytes + d.ReadingBytes == used,
+                    $"evicting a leased tier forces an immediate re-walk with zero double-counting (listing={d.ListingBytes}, leased={d.LeasedEvictedBytes}, used={used})");
+            }
+        }
+        service.ReportIndexMemory();
+        lock (reports)
+            check(sent[^1].LeasedEvictedBytes == 0 && reports[^1].Used == IndexStub.Bytes,
+                $"disposing the evicted lease shrinks and publishes LeasedEvictedBytes=0 immediately (leased={sent[^1].LeasedEvictedBytes}, used={reports[^1].Used})");
+        service.Search.Forget(leasedConnection);
         service.ReportIndexMemory();
     }
 

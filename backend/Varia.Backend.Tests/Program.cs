@@ -278,6 +278,12 @@ if (args is [IndexEditorLookupChecks.Argument])
     Console.WriteLine("Passed " + passed + " index editor lookup checks.");
     return;
 }
+if (args is [IndexReloadTierChecks.Argument])
+{
+    await IndexReloadTierChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index reload tier checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.BenchArgument])
 {
     await IndexBuildLimitChecks.BenchBatchAsync();
@@ -789,7 +795,8 @@ if (liveGroup is null)
         ("MultiQuerySql", () => MultiQuerySqlChecks.RunAsync(Check)),
         ("MultiQueryBigQuery", () => MultiQueryBigQueryChecks.RunAsync(Check)),
         ("ResultCombiner", () => ResultCombinerChecks.RunAsync(Check)),
-        ("IndexRebuilds", () => IndexRebuildsChecks.RunAsync(Check))
+        ("IndexRebuilds", () => IndexRebuildsChecks.RunAsync(Check)),
+        ("IndexReloadTier", () => IndexReloadTierChecks.RunAsync(Check))
     ];
     var suiteNames = offlineSuites.Select(suite => suite.Name).ToArray();
     Check(suiteNames.Distinct().Count() == suiteNames.Length && OfflineSuites.Alone.All(suiteNames.Contains) && OfflineSuites.Weights.Keys.All(suiteNames.Contains)

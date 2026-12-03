@@ -844,6 +844,7 @@ export class EditorAreaController implements EditorGroupHost {
       chooseFocusedTabs(root, id => { if (documents.getSnapshot().activeId !== id) api.getPanel(id)?.api.setActive() }),
       bindServerDrop(root, this.workbench.serverDrop, {
         insertHeld: event => this.workbench.gestures.matches('explorer.dropServerName', event),
+        addHeld: event => this.workbench.gestures.matches('explorer.dropServersAdd', event),
         activateGroupOf: element => api.groups.find(group => group.element.contains(element))?.api.setActive(),
         openInGroupOf: (element, run) => {
           const group = api.groups.find(item => item.element.contains(element))

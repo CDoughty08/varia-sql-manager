@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
-import { dropVerdict, ServerDropService, verdicts, type ServerDrag } from '../src/renderer/src/editor-groups/server-drop'
+import { dropVerdict, listNames, mergeTargets, planDrop, ServerDropService, verdicts, type IncomingTarget, type ServerDrag } from '../src/renderer/src/editor-groups/server-drop'
+import type { MultiDocumentTarget } from '../src/renderer/src/documents'
 import ServerDropLayer, { placeOf } from '../src/renderer/src/editor-groups/ServerDropLayer'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -82,6 +83,156 @@ describe('dropVerdict', () => {
     }
     expect(dropVerdict(thirtyTwoEnabled, drag, idle, { dragProvider: 'sqlserver' })).toBe(verdicts.targetLimit)
     expect(dropVerdict(thirtyTwoEnabled, drag, idle, { dragProvider: 'sqlserver', dragTargetId: 'target-rep' })).toBe(verdicts.addTarget)
+  })
+})
+
+// Three selected servers dragged together, REPORTING-SQL (the row under the pointer) first.
+const selection: ServerDrag = {
+  ...drag, label: '3 SQL Servers',
+  members: [{ connectionId: 'reporting', server: 'REPORTING-SQL' }, { connectionId: 'sales', server: 'SALES' }, { connectionId: 'audit', server: 'AUDIT' }]
+}
+const sqlTarget = (connectionId: string, more: Partial<MultiDocumentTarget> = {}): MultiDocumentTarget => ({ connectionId, database: 'master', enabled: true, provider: 'sqlserver', ...more })
+const incoming = (connectionId: string, more: Partial<IncomingTarget> = {}): IncomingTarget => ({ connectionId, provider: 'sqlserver', defaultDatabase: 'master', ...more })
+
+describe('mergeTargets', () => {
+  it('adds new servers, skips ones already targeted, and enables an unchecked one again', () => {
+    const merge = mergeTargets([sqlTarget('sales'), sqlTarget('audit', { enabled: false, database: 'Audit' })], [incoming('reporting', { server: 'REPORTING-SQL' }), incoming('sales'), incoming('audit')])
+    expect(merge.added).toEqual(['reporting', 'audit'])
+    expect(merge.duplicate).toEqual(['sales'])
+    expect(merge.targets).toEqual([sqlTarget('sales'), sqlTarget('audit', { database: 'Audit' }), sqlTarget('reporting', { lastServer: 'REPORTING-SQL' })])
+  })
+  it('matches a detached target by its durable identity, and takes a dragged database', () => {
+    const merge = mergeTargets([{ targetId: 't-rep', database: 'Old', enabled: true, provider: 'sqlserver' }, sqlTarget('sales')],
+      [incoming('reporting', { targetId: 't-rep' }), incoming('sales', { database: 'Sales' })])
+    expect(merge.added).toEqual(['reporting'])
+    expect(merge.updated).toEqual(['sales'])
+    expect(merge.targets).toEqual([{ targetId: 't-rep', attachWanted: true, connectionId: 'reporting', database: 'Old', enabled: true, provider: 'sqlserver' }, sqlTarget('sales', { database: 'Sales' })])
+  })
+  it('never adds the same dropped server twice', () => {
+    expect(mergeTargets([], [incoming('sales'), incoming('sales')])).toMatchObject({ added: ['sales'], duplicate: ['sales'] })
+  })
+  it('adds up to 32 enabled targets, unchecked ones making room, and lists the rest as over the limit', () => {
+    const thirty = Array.from({ length: 30 }, (_, i) => sqlTarget(`sql-${i}`))
+    const merge = mergeTargets([...thirty, sqlTarget('off', { enabled: false }), sqlTarget('off-2', { enabled: false })], [incoming('a'), incoming('b'), incoming('c')])
+    expect(merge.added).toEqual(['a', 'b'])
+    expect(merge.overLimit).toEqual(['c'])
+    expect(merge.targets).toHaveLength(32)
+    expect(merge.targets.every(target => target.enabled)).toBe(true)
+  })
+})
+
+describe('planDrop with several servers', () => {
+  const query = { connectionId: 'sales', database: 'Sales' }
+  it('replaces a single-server query\'s server with the dragged ones, in the order dragged', () => {
+    const plan = planDrop(query, selection, idle, { databaseOf: () => 'master' })
+    expect(plan.verdict).toBe(verdicts.replace)
+    expect(plan.merge!.targets.map(target => target.connectionId)).toEqual(['reporting', 'sales', 'audit'])
+    expect(plan.merge!.targets.find(target => target.connectionId === 'sales')!.database).toBe('master')
+  })
+  it('keeps the query\'s server and adds the dragged ones with Shift', () => {
+    const plan = planDrop({ ...query, targetId: 't-sales' }, selection, idle, { shift: true })
+    expect(plan.verdict).toBe(verdicts.upgrade)
+    expect(plan.merge!.targets.map(target => target.connectionId)).toEqual(['sales', 'reporting', 'audit'])
+    expect(plan.merge!.targets[0]).toEqual({ targetId: 't-sales', attachWanted: true, connectionId: 'sales', database: 'Sales', enabled: true, provider: 'sqlserver' })
+    expect(plan.merge!.duplicate).toEqual(['sales'])
+  })
+  it('makes a 2-server query from one server dropped with Shift, and does a plain drop\'s work for the query\'s own server', () => {
+    expect(planDrop(query, drag, idle, { shift: true }).verdict).toBe(verdicts.upgrade)
+    expect(planDrop(query, drag, idle).verdict).toBe(verdicts.move)
+    expect(planDrop({ connectionId: 'reporting', database: 'master' }, drag, idle, { shift: true }).verdict).toBe(verdicts.same)
+    expect(planDrop({ connectionId: 'reporting', database: 'master' }, databaseDrag, idle, { shift: true }).verdict).toBe(verdicts.database)
+    // A disconnected query has no server to keep: Shift moves it as a plain drop does.
+    expect(planDrop({ database: 'Sales' }, drag, idle, { shift: true }).verdict).toBe(verdicts.move)
+  })
+  it('merges the dragged servers into a multi-server query, refusing only when none would be added', () => {
+    const multi = { database: '', multiMode: 'same' as const, multiTargets: [sqlTarget('sales')] }
+    const plan = planDrop(multi, selection, idle)
+    expect(plan.verdict).toBe(verdicts.addTarget)
+    expect(plan.merge).toMatchObject({ added: ['reporting', 'audit'], duplicate: ['sales'] })
+    // Shift changes nothing on a multi-server query.
+    expect(planDrop(multi, selection, idle, { shift: true }).verdict).toBe(verdicts.addTarget)
+    const all = { ...multi, multiTargets: [sqlTarget('sales'), sqlTarget('reporting'), sqlTarget('audit')] }
+    expect(planDrop(all, selection, idle).verdict).toBe(verdicts.same)
+    const full = { ...multi, multiTargets: Array.from({ length: 32 }, (_, i) => sqlTarget(`sql-${i}`)) }
+    expect(planDrop(full, selection, idle).verdict).toBe(verdicts.targetLimit)
+  })
+  it('refuses a running query, another engine\'s multi-server query, and keeping a server of the other engine', () => {
+    expect(planDrop(query, selection, { ...idle, running: true }).verdict).toBe(verdicts.running)
+    expect(planDrop({ database: '', multiMode: 'same', provider: 'bigquery', multiTargets: [] }, selection, idle).verdict).toBe(verdicts.wrongEngine)
+    expect(planDrop({ connectionId: 'bq', database: 'events', provider: 'bigquery' }, selection, idle, { shift: true }).verdict).toBe(verdicts.wrongEngine)
+    // Replacing moves the query to the dragged engine, as Change Connection does.
+    expect(planDrop({ connectionId: 'bq', database: 'events', provider: 'bigquery' }, selection, idle).verdict).toBe(verdicts.replace)
+  })
+  it('names up to three servers', () => {
+    expect([listNames(['A']), listNames(['A', 'B']), listNames(['A', 'B', 'C']), listNames(['A', 'B', 'C', 'D', 'E'])]).toEqual(['A', 'A and B', 'A, B and C', 'A, B, C and 2 more'])
+  })
+})
+
+describe('ServerDropService with several servers', () => {
+  function multiSetup(options: { converted?: boolean; multi?: boolean } = {}) {
+    const docs = new Map<string, Record<string, unknown>>([['q1', options.multi
+      ? { id: 'q1', name: 'Fleet.sql', database: '', multiMode: 'same', multiTargets: [sqlTarget('sales')] }
+      : { id: 'q1', name: 'Orders.sql', connectionId: 'sales', database: 'Sales' }]])
+    const connections = new Map(['sales', 'reporting', 'audit'].map(id => [id, { id, server: id.toUpperCase(), database: 'master' }]))
+    const order: string[] = []
+    const results = { getSnapshot: () => ({ q1: {} }), release: vi.fn(() => { order.push('release') }), addMessage: vi.fn() }
+    const documents = {
+      get: (id: string) => docs.get(id), activate: vi.fn(), newQuery: vi.fn(), openMultiQuery: vi.fn(), getSnapshot: () => ({ busy: false }),
+      setMultiTargets: vi.fn((id: string, multiTargets: MultiDocumentTarget[]) => { docs.set(id, { ...docs.get(id), multiTargets }) })
+    }
+    const targets = {
+      changeConnection: vi.fn(), changeDatabase: vi.fn(),
+      toMultiServer: vi.fn(async (id: string, multiTargets: readonly MultiDocumentTarget[], ended?: () => void) => {
+        if (options.converted === false) return false
+        ended?.()
+        order.push('switch')
+        docs.set(id, { ...docs.get(id), connectionId: undefined, multiMode: 'same', multiTargets })
+        return true
+      })
+    }
+    const notify = vi.fn()
+    const service = new ServerDropService({ documents, queries: { isRunning: () => false }, targets, connections: { get: (id: string) => connections.get(id) }, results, notify } as never)
+    return { service, docs, documents, targets, results, order, notify }
+  }
+  it('makes the query multi-server, releasing its results once its session has ended, then plays the landing', async () => {
+    const { service, targets, results, order, documents } = multiSetup()
+    service.start(selection)
+    expect(await service.moveQuery('q1', rect)).toBe(true)
+    expect(targets.toMultiServer.mock.calls[0]![1].map((target: MultiDocumentTarget) => target.connectionId)).toEqual(['reporting', 'sales', 'audit'])
+    expect(order).toEqual(['release', 'switch'])
+    expect(results.addMessage).toHaveBeenCalledWith('q1', 'Orders.sql now targets 3 SQL Servers. Its session on SALES ended and its results were closed.')
+    expect(documents.activate).toHaveBeenCalledWith('q1')
+    expect(service.getSnapshot().landing).toMatchObject({ arrived: true, label: '3 SQL Servers' })
+  })
+  it('keeps the query\'s server with Shift', async () => {
+    const { service, targets } = multiSetup()
+    service.start(selection)
+    expect(await service.moveQuery('q1', rect, undefined, undefined, undefined, true)).toBe(true)
+    expect(targets.toMultiServer.mock.calls[0]![1].map((target: MultiDocumentTarget) => target.connectionId)).toEqual(['sales', 'reporting', 'audit'])
+  })
+  it('leaves the query and its results as they were when the transaction prompt is cancelled', async () => {
+    const { service, results } = multiSetup({ converted: false })
+    service.start(selection)
+    expect(await service.moveQuery('q1', rect)).toBe(false)
+    expect(results.release).not.toHaveBeenCalled()
+    expect(service.getSnapshot().landing).toBeUndefined()
+  })
+  it('adds the new servers to a multi-server query and says which were already there', async () => {
+    const { service, docs, targets, notify } = multiSetup({ multi: true })
+    service.start(selection)
+    expect(await service.moveQuery('q1', rect)).toBe(true)
+    expect((docs.get('q1')!.multiTargets as MultiDocumentTarget[]).map(target => target.connectionId)).toEqual(['sales', 'reporting', 'audit'])
+    expect(targets.toMultiServer).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledWith('Added 2 of 3 servers to Fleet.sql: SALES was already targeted.')
+  })
+  it('opens a new multi-server query on a tab strip', () => {
+    const { service, documents } = multiSetup()
+    service.start(selection)
+    expect(service.openQuery()).toBe(true)
+    expect(documents.newQuery).not.toHaveBeenCalled()
+    expect(documents.openMultiQuery).toHaveBeenCalledWith({ mode: 'same', provider: 'sqlserver', targets: [
+      sqlTarget('reporting', { lastServer: 'REPORTING-SQL' }), sqlTarget('sales', { lastServer: 'SALES' }), sqlTarget('audit', { lastServer: 'AUDIT' })
+    ] })
   })
 })
 
