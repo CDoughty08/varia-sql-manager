@@ -161,6 +161,7 @@ internal static class IndexRebuildsChecks
         await CtrlShiftRK14AndD13RelistChecksAsync(check);
         await Round1RegressionChecksAsync(check);
         await Round2RegressionChecksAsync(check);
+        await MergeIntegrationRegressionChecksAsync(check);
     }
 
     // ---- 1. DetailsDigest ----
@@ -727,7 +728,9 @@ internal static class IndexRebuildsChecks
         await search.HydrateBigQueryAsync(new LanguageHydrateArgs(id, [new(Billing, "sales", "orders", "table")]), source, CancellationToken.None);
         await search.FlushPendingApplyAsync();
         search.AfterApplyJobForChecks = null;
-        var recAns = EditorLookup.Answer(search.LookupBigQuery(id, Billing), new LanguageLookupArgs(id, [new([Billing, "sales", "orders"])]));
+        var recAns = await search.LookupBigQueryAsync(
+            new LanguageLookupArgs(id, [new([Billing, "sales", "orders"])], Wait: true),
+            Billing, search.HoverWaitBudget, CancellationToken.None);
         var scopeCheck = index.Sink?.Scope;
         var foundUnit = scopeCheck is not null ? search.Store.Find(scopeCheck, IndexUnitKind.Dataset, Billing, "sales") : null;
         check(search.PendingHydrateCount >= 1 && search.RelistOf(id).Contains((Billing, "sales")) && evictedOnRecreate == 0
@@ -1517,6 +1520,248 @@ internal static class IndexRebuildsChecks
             await search.Store.Idle();
             check(search.Budget.Used == 0 && search.Pool.Stats.Texts == 0,
                 $"T-3b R2 (14d): budget and pool drain to zero (used={search.Budget.Used}, texts={search.Pool.Stats.Texts})");
+        }
+    }
+
+    // ---- 15. Merge integration regressions (T-3b x T-3c x EvictionEnabled = true) ----
+
+    private static async Task MergeIntegrationRegressionChecksAsync(Action<bool, string> check)
+    {
+        // 15a. FreeRetryRoomBytes(floor, creditUnit) agrees between Pins == 0 (DueOnUseLocked) and Pins == 1 (ShouldRecoverUnchanged)
+        //      when creditUnit is saved & evictable with pooled texts and LookupBytes > 0, and treats partially-leased HydratedOnly as unevictable.
+        using (var folder = new TempFolder())
+        {
+            const long limit = 2 * 1024 * 1024;
+            using var search = Session(folder, memoryBytes: limit);
+            var sqlId = Guid.NewGuid().ToString();
+            var sqlScope = IndexStoreScope.SqlServer("srv-merge", "sa")!;
+            var sqlIdx = search.IndexForChecks(sqlId, sqlScope);
+            var builder = new ObjectTable.Builder();
+            builder.Text("dbo");
+            for (var i = 0; i < 40; i++)
+            {
+                var name = $"PooledTable_{i:D2}_" + new string('X', 200);
+                var def = $"CREATE VIEW dbo.{name} AS SELECT '" + new string((char)('A' + (i % 26)), 600) + "'";
+                builder.Text(name);
+                builder.Text(def);
+                var vAt = builder.Add("view", "Views", null, "dbo", name, null, false);
+                builder.SetDefinition(vAt, def, false);
+            }
+            var rawTbl = builder.Build();
+            var pooled = new object?[rawTbl.Texts.Count];
+            for (var i = 0; i < pooled.Length; i++)
+                if (rawTbl.Texts[i] is { } txt)
+                    pooled[i] = search.Pool.TryAcquire(txt, 0, out _, force: true, namesTier: i < rawTbl.NameTextCount);
+            var tbl = rawTbl.WithTexts(pooled);
+            var (nb, cb, dbBytes) = tbl.ComputeTierStructuralBytes(null, true);
+            var unitBytes = nb + cb + dbBytes;
+            search.Budget.Force(unitBytes);
+            var savedUnit = new DatabaseIndex("CreditDb", tbl, unitBytes, 40, 1, pooled: true)
+            {
+                Sync = new SqlSync(true, true, 1, DateTime.UtcNow.Ticks, Guid.NewGuid(), 1, new byte[SqlSync.DigestBytes], 0, new byte[SqlSync.DigestBytes]).ToBytes(),
+                LeftOut = 1,
+                Number = search.Store.ReadNumber(),
+                SaveWhenHeld = true
+            };
+            savedUnit.RefreshStub();
+            sqlIdx.Put(savedUnit);
+            await search.Store.Idle();
+            // Force lookup array build so LookupBytes > 0 as well.
+            _ = search.Lookup(sqlId)!.Objects("CreditDb", "dbo", $"PooledTable_00_" + new string('X', 200));
+            check(savedUnit.DiskCopy == IndexDiskCopy.Saved && savedUnit.LookupBytes > 0 && search.Pool.Stats.Bytes > 20_000,
+                $"T-3b merge (15a): fixture saved with DiskCopy={savedUnit.DiskCopy}, LookupBytes={savedUnit.LookupBytes}, pooledBytes={search.Pool.Stats.Bytes}");
+
+            var roomUnpinned = search.FreeRetryRoomBytes(search.Limits.NamesReserveBytes, savedUnit);
+            var pinned = sqlIdx.GetAndPin("CreditDb");
+            long roomPinned;
+            try
+            {
+                roomPinned = search.FreeRetryRoomBytes(search.Limits.NamesReserveBytes, savedUnit);
+            }
+            finally
+            {
+                sqlIdx.Unpin(pinned);
+            }
+            check(roomUnpinned == roomPinned,
+                $"T-3b merge (15a): FreeRetryRoomBytes agrees between Pins==0 and Pins==1 for evictable creditUnit with pooled texts & lookup arrays (unpinned={roomUnpinned}, pinned={roomPinned})");
+
+            search.Forget(sqlId);
+            await search.Store.Idle();
+
+            // Partially-leased HydratedOnly unit (Children leased, Names unleased): EvictHydrated skips it, so FreeRetryRoomBytes must not count it as evictable.
+            var bqId = Guid.NewGuid().ToString();
+            search.HydratedOnlyForChecks(bqId, "ext-proj", "ext_ds");
+            var bqIdx = search.IndexForChecks(bqId);
+            var hBuilder = new ObjectTable.Builder();
+            hBuilder.Text("ext_ds");
+            hBuilder.Text("h_tbl");
+            hBuilder.Text("h_col");
+            hBuilder.Add("bqDataset", "bqDatasets", null, null, "ext_ds", null, false);
+            var hTblAt = hBuilder.Add("bqTable", "bqTables", null, null, "h_tbl", null, false);
+            hBuilder.Attach(hBuilder.Add("bqColumn", "bqColumns", null, null, "h_col", null, false), hTblAt, false);
+            var hRaw = hBuilder.Build();
+            var hTexts = new object?[hRaw.Texts.Count];
+            for (var i = 0; i < hTexts.Length; i++)
+                if (hRaw.Texts[i] is { } txt)
+                    hTexts[i] = search.Pool.TryAcquire(txt, 0, out _, force: true, namesTier: i < hRaw.NameTextCount);
+            var hTbl = hRaw.WithTexts(hTexts);
+            var (hnb, hcb, hdb) = hTbl.ComputeTierStructuralBytes(null, true);
+            var hBytes = hnb + hcb + hdb + 16_384;
+            search.Budget.Force(hBytes);
+            var hydrated = new DatabaseIndex("ext-proj", hTbl, hBytes, 0, 0, pooled: true) { Dataset = "ext_ds", HydratedOnly = true };
+            bqIdx.Put(hydrated);
+            // Push free room below Limit / 2 so evictable bytes directly change FreeRetryRoomBytes.
+            const long pad = 900 * 1024;
+            search.Budget.Force(pad);
+            var roomHydratedUnleased = search.FreeRetryRoomBytes();
+            long roomHydratedPartialLease;
+            long freedDuringPartialLease;
+            using (hydrated.Lease(IndexLedgerTier.Children))
+            {
+                roomHydratedPartialLease = search.FreeRetryRoomBytes();
+                freedDuringPartialLease = search.EvictBytes(1024 * 1024);
+            }
+            search.Budget.Release(pad);
+            check(roomHydratedPartialLease < roomHydratedUnleased && freedDuringPartialLease == 0,
+                $"T-3b merge (15a): partially-leased HydratedOnly unit is unevictable in FreeRetryRoomBytes (unleased={roomHydratedUnleased}, partialLease={roomHydratedPartialLease}, freed={freedDuringPartialLease})");
+
+            search.Forget(bqId);
+            await search.Store.Idle();
+        }
+
+        // 15b. BigQueryReload.Unchanged (RoomGatedWhole) uses NamesReserveBytes floor + creditUnit (matching DueOnUseLocked)
+        //      so Pass 1 does not loop rebuilding a LeftOut > 0 dataset when room above NamesReserveBytes <= NeededBytes.
+        using (var folder = new TempFolder())
+        {
+            const long limit = 200_000; // NamesReserveBytes = 50_000; HeldBack + PendingDetailsHoldBack = 43_750 (gap = 6_250)
+            using var search = Session(folder, memoryBytes: limit);
+            var rng = new Random(42);
+            var rawDef = new byte[1200];
+            rng.NextBytes(rawDef);
+            var viewDef = "SELECT '" + Convert.ToHexString(rawDef) + "'";
+            var source = new Source();
+            source.Add(Billing, "rg_ds", new Item("VIEW", "v1", 1_700_000_000_000, Columns: 1, Definition: viewDef));
+            var id = Guid.NewGuid().ToString();
+
+            // Hold budget so Free is ~51_500 (above NamesReserveBytes=50_000 for names/columns, below 50_000 + ~2_500 viewDef -> LeftOut = 1, RoomGatedWhole = true).
+            const long initialPressure = 148_500;
+            search.Budget.Force(initialPressure);
+            await Build(search, source, id);
+            await search.Store.Idle();
+            search.Budget.Release(initialPressure);
+
+            var idx = search.Held(id);
+            var cutCopy = idx.Get(Billing + "\u0001rg_ds")!;
+            check(cutCopy.LeftOut == 1 && cutCopy.Stub.RoomGatedWhole && cutCopy.NeededBytes > 0,
+                $"T-3b merge (15b): fixture built as RoomGatedWhole with LeftOut={cutCopy.LeftOut}, RoomGatedWhole={cutCopy.Stub.RoomGatedWhole}, NeededBytes={cutCopy.NeededBytes}");
+
+            // Choose pressure so FreeRetryRoomBytes(0, cutCopy) > NeededBytes (old buggy floor=0 would rebuild!)
+            // while FreeRetryRoomBytes(NamesReserveBytes, cutCopy) <= NeededBytes (fixed floor=NamesReserveBytes skips rebuild!).
+            var targetPressure = limit - search.Limits.NamesReserveBytes - cutCopy.NeededBytes + 200;
+            search.Budget.Force(targetPressure);
+            var roomNoFloor = search.FreeRetryRoomBytes(0, cutCopy);
+            var roomNamesFloor = search.FreeRetryRoomBytes(search.Limits.NamesReserveBytes, cutCopy);
+            source.TableCalls = 0;
+            await Build(search, source, id);
+            search.Budget.Release(targetPressure);
+            check(roomNoFloor > cutCopy.NeededBytes && roomNamesFloor <= cutCopy.NeededBytes && source.TableCalls == 0,
+                $"T-3b merge (15b): BigQueryReload.Unchanged uses NamesReserveBytes floor + creditUnit (roomNoFloor={roomNoFloor}, roomNamesFloor={roomNamesFloor}, need={cutCopy.NeededBytes}, tableCalls={source.TableCalls})");
+
+            // Once pressure is released, room above NamesReserveBytes > NeededBytes -> Pass 1 rebuilds and recovers definitions!
+            await Build(search, source, id);
+            await search.Store.Idle();
+            var recovered = idx.Get(Billing + "\u0001rg_ds")!;
+            check(source.TableCalls > 0 && recovered.LeftOut == 0 && recovered.Stub.AllWhole,
+                $"T-3b merge (15b): once room exceeds NeededBytes above NamesReserveBytes, Pass 1 recovers definitions (tableCalls={source.TableCalls}, leftOut={recovered.LeftOut}, allWhole={recovered.Stub.AllWhole})");
+
+            search.Forget(id);
+            await search.Store.Idle();
+        }
+
+        // 15c. Stub-only BigQuery dataset (Names cold) with stale/older-Created pending overlay MUST return "loading"
+        //      (never stale overlay / "partial") while Names loads, then reject the stale overlay once Names attaches.
+        using (var folder = new TempFolder())
+        {
+            using var search = Session(folder);
+            search.ApplyDelay = TimeSpan.FromMinutes(1);
+            search.ApplyMaxDelay = TimeSpan.FromMinutes(1);
+            var source = new Source();
+            source.Add(Billing, "stub_ov", new Item("TABLE", "orders", 2_000_000_000_000, Columns: 2, Description: "New table", ColPrefix: "new_col_"));
+            var id = Guid.NewGuid().ToString();
+            await Build(search, source, id);
+            await search.Store.Idle();
+
+            var idx = search.Held(id);
+            var unit = idx.Get(Billing + "\u0001stub_ov")!;
+            // Queue an older-Created (deleted/re-created) TableRead into pending overlay with a newer fetch number than slot listing.
+            var staleFetch = search.Store.NextFetchNumber() + 5;
+            search.TableRead(id, Billing, "stub_ov", "orders", MakeTable("orders", 1_000_000_000_000, "stale_deleted_col"), detailFetch: staleFetch);
+            // Evict dataset to stub-only (Names + Children cold).
+            idx.Evict(unit, IndexLedgerTier.Children);
+            idx.Evict(unit, IndexLedgerTier.Names);
+            check(unit.StubOnly, "T-3b merge (15c): dataset evicted to stub-only before lookup");
+
+            // Hold part load so Wait: false returns while Names is loading.
+            var holdGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var loadEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            search.BeforePartLoadForChecks = async (_, _, _, ct) => { loadEntered.TrySetResult(); await holdGate.Task.WaitAsync(ct); };
+
+            var res3Loading = await search.LookupBigQueryAsync(
+                new LanguageLookupArgs(id, [new LanguageLookupPath([Billing, "stub_ov", "orders"], Details: true)], Wait: false),
+                Billing, search.HoverWaitBudget, CancellationToken.None);
+            check(res3Loading.Answers[0].State == "loading" && res3Loading.Answers[0].Object is null && res3Loading.Answers[0].Items.Count == 0,
+                $"T-3b merge (15c): stub-only 3-part lookup returns loading (never stale overlay) (state={res3Loading.Answers[0].State}, obj={res3Loading.Answers[0].Object?.Name}, items={res3Loading.Answers[0].Items.Count})");
+
+            var res2Loading = await search.LookupBigQueryAsync(
+                new LanguageLookupArgs(id, [new LanguageLookupPath([Billing, "stub_ov"], Prefix: "orders", Exact: true, Details: true)], Wait: false),
+                Billing, search.HoverWaitBudget, CancellationToken.None);
+            check(res2Loading.Answers[0].State == "loading" && res2Loading.Answers[0].Items.Count == 0,
+                $"T-3b merge (15c): stub-only exact 2-part lookup returns loading (never unlisted stale overlay) (state={res2Loading.Answers[0].State}, items={res2Loading.Answers[0].Items.Count})");
+
+            await loadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            holdGate.TrySetResult();
+            var res3Ready = await search.LookupBigQueryAsync(
+                new LanguageLookupArgs(id, [new LanguageLookupPath([Billing, "stub_ov", "orders"], Details: true)], Wait: true),
+                Billing, search.HoverWaitBudget, CancellationToken.None);
+            search.BeforePartLoadForChecks = null;
+            check(res3Ready.Answers[0].State == "ready"
+                && res3Ready.Answers[0].Items.Any(i => i.Name == "new_col_0")
+                && !res3Ready.Answers[0].Items.Any(i => i.Name == "stale_deleted_col"),
+                $"T-3b merge (15c): after Names loads, Created check rejects stale overlay and returns real held table (state={res3Ready.Answers[0].State}, cols={string.Join(',', res3Ready.Answers[0].Items.Select(i => i.Name))})");
+
+            // 15d. Hot-Names + cold-Children with a winning pending overlay answers exact 2-part and 3-part WITHOUT loading cold Children
+            //      and returns State == "ready" (not "partial" or "loading").
+            var winTable = MakeTable("orders", 2_000_000_000_000, "overlay_col_a", "overlay_col_b");
+            winTable.Description = "Overlay fresh desc";
+            search.TableRead(id, Billing, "stub_ov", "orders", winTable, detailFetch: search.Store.NextFetchNumber() + 10);
+            idx.Evict(unit, IndexLedgerTier.Children);
+            check(unit.IsHot(IndexLedgerTier.Names) && !unit.IsHot(IndexLedgerTier.Children),
+                "T-3b merge (15d): Names hot and Children cold with winning overlay");
+
+            var loadStarts = 0;
+            search.BeforePartLoadForChecks = (_, _, _, _) => { Interlocked.Increment(ref loadStarts); return Task.CompletedTask; };
+            var ov2 = await search.LookupBigQueryAsync(
+                new LanguageLookupArgs(id, [new LanguageLookupPath([Billing, "stub_ov"], Prefix: "orders", Exact: true, Details: true)], Wait: false),
+                Billing, search.HoverWaitBudget, CancellationToken.None);
+            var ov3 = await search.LookupBigQueryAsync(
+                new LanguageLookupArgs(id, [new LanguageLookupPath([Billing, "stub_ov", "orders"], Details: true)], Wait: true),
+                Billing, search.HoverWaitBudget, CancellationToken.None);
+            search.BeforePartLoadForChecks = null;
+            check(loadStarts == 0 && !unit.IsHot(IndexLedgerTier.Children)
+                && ov2.Answers[0].State == "ready" && ov2.Answers[0].Items.Any(i => i.Name == "orders" && i.Description == "Overlay fresh desc")
+                && ov3.Answers[0].State == "ready" && ov3.Answers[0].Object?.Detailed == true
+                && ov3.Answers[0].Items.Any(i => i.Name == "overlay_col_a"),
+                $"T-3b merge (15d): winning overlay on hot-Names/cold-Children skips Children load and returns ready (loads={loadStarts}, childHot={unit.IsHot(IndexLedgerTier.Children)}, s2={ov2.Answers[0].State}, s3={ov3.Answers[0].State})");
+
+            // Non-exact 2-part list with details: true still loads cold Children for other objects in the dataset.
+            var listAll = await search.LookupBigQueryAsync(
+                new LanguageLookupArgs(id, [new LanguageLookupPath([Billing, "stub_ov"], Details: true)], Wait: true),
+                Billing, search.HoverWaitBudget, CancellationToken.None);
+            check(unit.IsHot(IndexLedgerTier.Children) && listAll.Answers[0].State == "ready",
+                $"T-3b merge (15d): non-exact 2-part details list still loads cold Children (childHot={unit.IsHot(IndexLedgerTier.Children)}, state={listAll.Answers[0].State})");
+
+            search.Forget(id);
+            await search.Store.Idle();
         }
     }
 }

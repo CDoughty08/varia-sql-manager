@@ -743,6 +743,26 @@ internal sealed class BigQueryLookup
         return lease.Facts?.Description(entry.At);
     }
 
+    /// <summary>Whether <paramref name="dataset"/> has any pending overlay entries in this snapshot.</summary>
+    internal bool HasPendingOverlay(string project, string dataset) =>
+        pendingOverlay is not null && pendingOverlay.TryGetValue((project, dataset), out var list) && list.Count > 0;
+
+    /// <summary>Dataset state ignoring <c>ChildrenCold</c> alone: used when <c>Names</c> is hot and a winning pending overlay
+    /// answers the target completely, while still preserving <see cref="LookupState.Partial"/> for cold Names, <c>ChildrenLeftOut</c>,
+    /// names-only projects, hydrated-only datasets, or skips.</summary>
+    internal LookupState DatasetStateWithoutChildrenCold(BigQueryLookupDataset dataset)
+    {
+        if (dataset.Held is not { } read || dataset.State != LookupState.Partial) return dataset.State;
+        bool namesCold;
+        if (leases.TryGetScoped(read, out var leased))
+            namesCold = (leased.Hot & IndexLedgerTier.Names) == 0;
+        else
+            (_, namesCold) = read.SnapshotTable();
+        return namesCold || read.ChildrenLeftOut || namesOnly.Contains(dataset.Project) || hydratedOnlyDatasets.Contains((dataset.Project, dataset.Dataset)) || dataset.Skip is not null
+            ? LookupState.Partial
+            : LookupState.Ready;
+    }
+
     /// <summary>Returns the pending-detail overlay entry that wins over <paramref name="held"/> (or answers alone when
     /// <paramref name="held"/> is null and the slot listing predates the detail fetch), or null if none applies.</summary>
     internal PendingBigQueryObject? OverlayFor(string project, string dataset, string name, LookupObject? held, BigQueryObjectFacts? heldFacts)

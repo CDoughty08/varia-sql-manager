@@ -146,9 +146,22 @@ internal static class EditorLookup
             if (request is null || request.Mode == "jump" || request.Path.Count < 2) continue;
             var ds = lookup.Dataset(request.Path[0], request.Path[1]);
             if (ds.Held is not { } read) continue;
+            ds = lookup.LeaseDataset(ds, IndexLedgerTier.Names);
             if (request.Path.Count == 2)
             {
                 var needed = request.Details == true ? IndexLedgerTier.Names | IndexLedgerTier.Children : IndexLedgerTier.Names;
+                if (request.Details == true && request.Exact == true && !string.IsNullOrEmpty(request.Prefix)
+                    && lookup.HasPendingOverlay(ds.Project, ds.Dataset))
+                {
+                    var (_, stubOnly) = read.SnapshotTable();
+                    if (!stubOnly)
+                    {
+                        var entry = lookup.Object(ds, request.Prefix);
+                        var facts = entry is { } e ? lookup.FactsOf(e) : null;
+                        if (lookup.OverlayFor(ds.Project, ds.Dataset, entry?.Name ?? request.Prefix, entry, facts) is not null)
+                            needed = IndexLedgerTier.Names;
+                    }
+                }
                 Add(read, ObjectSearchService.ColdTiers(read, needed));
             }
             else
@@ -159,10 +172,17 @@ internal static class EditorLookup
                     var needed = read.ChildrenLeftOut ? IndexLedgerTier.Names : IndexLedgerTier.Names | IndexLedgerTier.Children;
                     Add(read, ObjectSearchService.ColdTiers(read, needed));
                 }
-                else if (lookup.Object(ds, request.Path[2]) is { } entry
-                    && (request.Details == true || entry.Kind is not ("bqRoutine" or "bqModel")))
+                else
                 {
-                    Add(read, ObjectSearchService.ColdTiers(read, IndexLedgerTier.Names | IndexLedgerTier.Children));
+                    var entry = lookup.Object(ds, request.Path[2]);
+                    if (lookup.HasPendingOverlay(ds.Project, ds.Dataset))
+                    {
+                        var facts = entry is { } e ? lookup.FactsOf(e) : null;
+                        if (lookup.OverlayFor(ds.Project, ds.Dataset, entry?.Name ?? request.Path[2], entry, facts) is not null)
+                            continue;
+                    }
+                    if (entry is { } found && (request.Details == true || found.Kind is not ("bqRoutine" or "bqModel")))
+                        Add(read, ObjectSearchService.ColdTiers(read, IndexLedgerTier.Names | IndexLedgerTier.Children));
                 }
             }
         }
@@ -569,32 +589,46 @@ internal static class EditorLookup
                 var details = request.Details == true;
                 var needed = details ? IndexLedgerTier.Names | IndexLedgerTier.Children : IndexLedgerTier.Names;
                 var dataset = lookup.LeaseDataset(lookup.Dataset(path[0], path[1]), needed);
+                var namesCold = dataset.Held is { } heldRead && ObjectSearchService.ColdTiers(heldRead, IndexLedgerTier.Names) != IndexLedgerTier.None;
                 var resolved = dataset.State == LookupState.Absent && lookup.Project(path[0]) is null ? [.. path] : new List<string> { dataset.Project, dataset.Dataset };
-                var objectList = exact
-                    ? (lookup.Object(dataset, prefix) is { } one ? [one] : new List<LookupObject>())
-                    : lookup.Objects(dataset).Where(entry => Keeps(entry.Name)).OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).ThenBy(entry => entry.Name, StringComparer.Ordinal).ToList();
+                var objectList = namesCold
+                    ? new List<LookupObject>()
+                    : exact
+                        ? (lookup.Object(dataset, prefix) is { } one ? [one] : new List<LookupObject>())
+                        : lookup.Objects(dataset).Where(entry => Keeps(entry.Name)).OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).ThenBy(entry => entry.Name, StringComparer.Ordinal).ToList();
                 var seenNames = new HashSet<string>(objectList.Select(e => e.Name), StringComparer.Ordinal);
-                var mapped = objectList.Select(entry =>
+                var exactOverlayHit = false;
+                var mapped = new List<LanguageLookupItem>(objectList.Count);
+                foreach (var entry in objectList)
                 {
                     var facts = lookup.FactsOf(entry);
                     var overlay = lookup.OverlayFor(dataset.Project, dataset.Dataset, entry.Name, entry, facts);
                     if (overlay is not null)
                     {
+                        if (exact) exactOverlayHit = true;
                         var d = overlay.Detail;
-                        return new LanguageLookupItem(entry.Name, overlay.Kind, overlay.Subtype ?? entry.Subtype, Detail: d.Signature,
+                        mapped.Add(new LanguageLookupItem(entry.Name, overlay.Kind, overlay.Subtype ?? entry.Subtype, Detail: d.Signature,
                             Description: details ? d.Description : null, Shards: lookup.ShardsOf(entry),
                             Partial: d.ColumnsCut ? true : null,
                             Rows: SafeCount(d.Rows), Bytes: SafeCount(d.Bytes),
-                            Partitioning: d.Partitioning, Clustering: d.Clustering);
+                            Partitioning: d.Partitioning, Clustering: d.Clustering));
                     }
-                    return new LanguageLookupItem(entry.Name, entry.Kind, entry.Subtype, Detail: facts?.Signature,
-                        Description: details ? lookup.DescriptionOf(entry) : null, Shards: lookup.ShardsOf(entry),
-                        Partial: !IsDetailed(lookup, dataset, entry, facts) || facts?.ColumnsCut == true ? true : null,
-                        Rows: SafeCount(facts?.Rows), Bytes: SafeCount(facts?.Bytes),
-                        Partitioning: facts?.Partitioning, Clustering: facts?.Clustering);
-                });
+                    else
+                    {
+                        mapped.Add(new LanguageLookupItem(entry.Name, entry.Kind, entry.Subtype, Detail: facts?.Signature,
+                            Description: details ? lookup.DescriptionOf(entry) : null, Shards: lookup.ShardsOf(entry),
+                            Partial: !IsDetailed(lookup, dataset, entry, facts) || facts?.ColumnsCut == true ? true : null,
+                            Rows: SafeCount(facts?.Rows), Bytes: SafeCount(facts?.Bytes),
+                            Partitioning: facts?.Partitioning, Clustering: facts?.Clustering));
+                    }
+                }
                 IEnumerable<LanguageLookupItem> unlisted;
-                if (exact)
+                if (namesCold)
+                {
+                    // Do not expose unlisted overlay objects before Names loads to compare Created/DetailFetch against held entries.
+                    unlisted = [];
+                }
+                else if (exact)
                 {
                     if (objectList.Count > 0)
                     {
@@ -611,13 +645,19 @@ internal static class EditorLookup
                             if (string.Equals(item.Name, prefix, StringComparison.OrdinalIgnoreCase)) { ciMatch = item; ciMatches++; }
                         }
                         var chosen = exactMatch ?? (ciMatches == 1 ? ciMatch : null);
-                        unlisted = chosen is { } c
-                            ? [new LanguageLookupItem(c.Name, c.Kind, c.Subtype, Detail: c.Detail.Signature,
+                        if (chosen is { } c)
+                        {
+                            exactOverlayHit = true;
+                            unlisted = [new LanguageLookupItem(c.Name, c.Kind, c.Subtype, Detail: c.Detail.Signature,
                                 Description: details ? c.Detail.Description : null,
                                 Partial: c.Detail.ColumnsCut ? true : null,
                                 Rows: SafeCount(c.Detail.Rows), Bytes: SafeCount(c.Detail.Bytes),
-                                Partitioning: c.Detail.Partitioning, Clustering: c.Detail.Clustering)]
-                            : [];
+                                Partitioning: c.Detail.Partitioning, Clustering: c.Detail.Clustering)];
+                        }
+                        else
+                        {
+                            unlisted = [];
+                        }
                     }
                 }
                 else
@@ -635,14 +675,19 @@ internal static class EditorLookup
                         });
                 }
                 var (items, truncated) = Take(mapped.Concat(unlisted), ref left, ref bytesLeft, AnswerOverheadBytes(resolved, dataset.Skip?.Code));
-                return new(IsLoading(dataset, needed) ? "loading" : State(dataset.State), resolved, items, truncated, Skip: dataset.Skip?.Code);
+                var case2State = !namesCold && exactOverlayHit
+                    ? State(lookup.DatasetStateWithoutChildrenCold(dataset))
+                    : IsLoading(dataset, needed) ? "loading" : State(dataset.State);
+                return new(case2State, resolved, items, truncated, Skip: dataset.Skip?.Code);
             }
             default:
             {
                 var dataset = lookup.LeaseDataset(lookup.Dataset(path[0], path[1]), IndexLedgerTier.Names | IndexLedgerTier.Children);
-                var owner = lookup.Object(dataset, path[2]);
+                var namesCold = dataset.Held is { } heldRead && ObjectSearchService.ColdTiers(heldRead, IndexLedgerTier.Names) != IndexLedgerTier.None;
+                var owner = namesCold ? null : lookup.Object(dataset, path[2]);
                 var heldFacts = owner is { } heldEntry ? lookup.FactsOf(heldEntry) : null;
-                var overlay = lookup.OverlayFor(dataset.Project, dataset.Dataset, owner?.Name ?? path[2], owner, heldFacts);
+                // On a stub-only dataset (Names cold), wait for Names before comparing overlay Created/DetailFetch against held facts.
+                var overlay = namesCold ? null : lookup.OverlayFor(dataset.Project, dataset.Dataset, owner?.Name ?? path[2], owner, heldFacts);
                 if (owner is null && overlay is null)
                 {
                     var earlyPath = lookup.Project(path[0]) is null ? [.. path] : new List<string> { dataset.Project, dataset.Dataset };
@@ -665,18 +710,19 @@ internal static class EditorLookup
                         owner is { } ow ? lookup.ShardsOf(ow) : null, d.ColumnsCut ? true : null,
                         overlayMod, d.Description);
                     var resolvedOverlayPath = new List<string> { dataset.Project, dataset.Dataset, resolvedName };
+                    var overlayState = State(lookup.DatasetStateWithoutChildrenCold(dataset));
                     var overlayOverhead = AnswerOverheadBytes(resolvedOverlayPath, dataset.Skip?.Code);
                     var availOverlay = Math.Max(0, bytesLeft - reserveForLater - overlayOverhead);
                     if (ObjectBytes(shownOverlay) > availOverlay)
                     {
                         bytesLeft = Math.Max(0, bytesLeft - overlayOverhead);
-                        return new(State(dataset.State), resolvedOverlayPath, [], true, null, dataset.Skip?.Code);
+                        return new(overlayState, resolvedOverlayPath, [], true, null, dataset.Skip?.Code);
                     }
                     var overlayCols = d.Columns.Where(c => Keeps(c.Path))
                         .Select(c => new LanguageLookupItem(c.Path, "bqColumn", Type: c.Type, Nullable: c.Nullable,
                             Description: details ? c.Description : null));
                     var (overlayItems, overlayTruncated) = Take(overlayCols, ref left, ref bytesLeft, overlayOverhead + ObjectBytes(shownOverlay));
-                    return new(State(dataset.State), resolvedOverlayPath, overlayItems, overlayTruncated, shownOverlay, dataset.Skip?.Code);
+                    return new(overlayState, resolvedOverlayPath, overlayItems, overlayTruncated, shownOverlay, dataset.Skip?.Code);
                 }
                 var entry = owner!.Value;
                 var facts = heldFacts;

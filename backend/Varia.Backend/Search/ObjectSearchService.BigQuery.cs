@@ -974,11 +974,15 @@ internal sealed partial class ObjectSearchService
                     {
                         if (earlier.ChildrenLeftOut)
                         {
-                            var cloSkip = new ObjectIndexSkip(dataset, ChildrenLeftOut, "The dataset's columns were left out: " + BigQueryPart + ", and the rest does not hold them.", Project: project);
-                            Skip(cloSkip);
-                            datasetSkip = cloSkip;
                             onChildrenLeftOut?.Invoke(project);
                             onIncomplete?.Invoke(project);
+                            // Match Wave 3's early-stop rule: a discovered project below its discovered floor reports in NamesOnly, not as a CHILDREN_LEFT_OUT skip.
+                            if (!(Discovered(project) && BigQueryDiscoveredFloor > 0 && budget.Free < BigQueryDiscoveredFloor))
+                            {
+                                var cloSkip = new ObjectIndexSkip(dataset, ChildrenLeftOut, "The dataset's columns were left out: " + BigQueryPart + ", and the rest does not hold them.", Project: project);
+                                Skip(cloSkip);
+                                datasetSkip = cloSkip;
+                            }
                         }
                         else if (BigQuerySync.From(earlier.Sync.Span) is { LeftOut: not 0 } prevSync)
                         {

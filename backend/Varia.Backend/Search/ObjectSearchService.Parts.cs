@@ -237,21 +237,26 @@ internal sealed partial class ObjectSearchService
             var unit = entry.Unit;
             var isCredit = ReferenceEquals(unit, creditUnit);
             if (isCredit) creditSeenInLedger = true;
+            if (isCredit)
+            {
+                // Dedicated branch for the unit being retried: always gives the exact same room whether Pins == 0
+                // (DueOnUseLocked) or Pins == 1 (ShouldRecoverUnchanged). Its structural Bytes are credited on rebuild,
+                // its LookupBytes cannot be evicted while pinned (and are not credited to the reader), and its hot
+                // pooled texts stay in StringPool (reused for free, matching RecordHeldNeed — never counted as evictable).
+                creditUnevictable += Math.Max(0, unit.Bytes);
+                unevictable += Math.Max(0, unit.LookupBytes);
+                unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
+                    unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
+                continue;
+            }
             stubs += IndexStub.Bytes;
             var unitUnevictable = unit.PendingPass2 || unit.Pins > 0
                 || (unit.DiskCopy == IndexDiskCopy.None && !unit.HydratedOnly)
-                || (!unit.HydratedOnly && Store.Configured && !Store.Saves && (!Store.Db.Terminal || unit.DiskCopy == IndexDiskCopy.Saved));
+                || (!unit.HydratedOnly && Store.Configured && !Store.Saves && (!Store.Db.Terminal || unit.DiskCopy == IndexDiskCopy.Saved))
+                || (unit.HydratedOnly && unit.Leased(IndexLedgerTier.All));
             if (unitUnevictable)
             {
-                if (isCredit)
-                {
-                    creditUnevictable += Math.Max(0, unit.Bytes);
-                    unevictable += Math.Max(0, unit.LookupBytes - IndexStub.Bytes);
-                }
-                else
-                {
-                    unevictable += Math.Max(0, unit.Bytes + unit.LookupBytes - IndexStub.Bytes);
-                }
+                unevictable += Math.Max(0, unit.Bytes + unit.LookupBytes - IndexStub.Bytes);
                 unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
                     unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
                 continue;
@@ -284,18 +289,20 @@ internal sealed partial class ObjectSearchService
                 if (unit.Leased(IndexLedgerTier.Listing)) unevictable += listBytes;
                 else unitEvictable += listBytes;
             }
-            if (unit.HydratedOnly && !unit.Leased(IndexLedgerTier.Names))
+            if (unit.HydratedOnly)
                 unitEvictable += IndexStub.Bytes + Math.Max(0, charges.Residual);
             evictable += unitEvictable;
-            if (isCredit)
-                creditUnevictable += Math.Max(0, unit.Bytes - unitEvictable);
             if (leasedTiers != IndexLedgerTier.None)
                 unit.AddPooledTexts(leasedTiers, unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
             if (evictableTiers != IndexLedgerTier.None)
                 unit.AddPooledTexts(evictableTiers, evictableTexts ??= new(ReferenceEqualityComparer.Instance));
         }
         if (creditUnit is not null && !creditSeenInLedger)
+        {
             creditUnevictable += Math.Max(0, creditUnit.Bytes);
+            creditUnit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
+                unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
+        }
         if (unevictableTexts is { Count: > 0 })
         {
             // Exclude texts already pinned by forced resource sets (counted in `forced`) so shared strings are never double-counted.
@@ -428,7 +435,7 @@ internal sealed partial class ObjectSearchService
         // SqlListing (entry indices for the newer ObjectTable) onto an older generation's DatabaseIndex.
         var adoptingNewer = expectedGen >= 0 && saved.Generation != expectedGen;
         if (tiers == IndexLedgerTier.Listing && !adoptingNewer)
-            return await LoadListingPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, saved, epochBefore, readerPool, priority, reserveTimeout, token, allowDeletedReload, onRoomDenied).ConfigureAwait(false);
+            return await LoadListingPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, saved, epochBefore, readerPool, priority, reserveTimeout, token, allowDeletedReload, onRoomDenied, keepFreeOverride, onTicket).ConfigureAwait(false);
 
         for (var attempt = 0; attempt < 2; attempt++)
         {
@@ -524,7 +531,7 @@ internal sealed partial class ObjectSearchService
                 }
                 var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);
                 if (retry is not null && retry.Generation != saved.Generation)
-                    return await AdoptNewerGenerationAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, retry, tiers, epochBefore, readerPool, priority, reserveTimeout, token, allowDeletedReload, onRoomDenied).ConfigureAwait(false);
+                    return await AdoptNewerGenerationAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, retry, tiers, epochBefore, readerPool, priority, reserveTimeout, token, allowDeletedReload, onRoomDenied, keepFreeOverride, onTicket).ConfigureAwait(false);
                 unit.MarkDiskGone(IndexLeftOutCause.DiskSpace);
                 return allowDeletedReload
                     ? await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false)
@@ -574,14 +581,23 @@ internal sealed partial class ObjectSearchService
 
     private async Task<PartLoadOutcome> AdoptNewerGenerationAsync(string connectionId, State state, DatabaseIndex unit, IndexUnitKind kind,
         IndexStoreScope scope, bool storeGivenUp, long stamp, SavedUnit newer, IndexLedgerTier tiers, long epochBefore,
-        IndexDbPool readerPool, IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token, bool allowDeletedReload = true, Action? onRoomDenied = null)
+        IndexDbPool readerPool, IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token,
+        bool allowDeletedReload = true, Action? onRoomDenied = null, long? keepFreeOverride = null, Action<IndexAdmissionTicket>? onTicket = null)
     {
         var needChildren = newer.Summary.Children;
         var estimate = EstimateLoadBytes(newer, unit.Stub, tiers | IndexLedgerTier.Names | (needChildren ? IndexLedgerTier.Children : IndexLedgerTier.None), adoptingNewer: true);
-        var keepFree = priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack;
-        IndexReservation? reservation = estimate > 0
-            ? await admission.ReserveAsync(estimate, keepFree, priority, reserveTimeout ?? TimeSpan.FromSeconds(5), token).ConfigureAwait(false)
-            : IndexReservation.Empty;
+        var keepFree = keepFreeOverride ?? (priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack);
+        IndexReservation? reservation;
+        if (estimate > 0)
+        {
+            var ticket = admission.Enqueue(estimate, keepFree, priority, reserveTimeout ?? TimeSpan.FromSeconds(5), token);
+            onTicket?.Invoke(ticket);
+            reservation = await ticket.Task.ConfigureAwait(false);
+        }
+        else
+        {
+            reservation = IndexReservation.Empty;
+        }
         if (reservation is null)
         {
             state.Index.Evict(unit, IndexLedgerTier.Names);
@@ -690,13 +706,23 @@ internal sealed partial class ObjectSearchService
 
     private async Task<PartLoadOutcome> LoadListingPartAsync(string connectionId, State state, DatabaseIndex unit, IndexUnitKind kind,
         IndexStoreScope scope, bool storeGivenUp, long stamp, SavedUnit saved, long epochBefore,
-        IndexDbPool readerPool, IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token, bool allowDeletedReload = true, Action? onRoomDenied = null)
+        IndexDbPool readerPool, IndexAdmissionPriority priority, TimeSpan? reserveTimeout, CancellationToken token,
+        bool allowDeletedReload = true, Action? onRoomDenied = null, long? keepFreeOverride = null, Action<IndexAdmissionTicket>? onTicket = null)
     {
         var estimate = Math.Max(0, saved.Summary.RawBytes[(int)IndexSection.Listing]);
-        var keepFree = priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack;
-        using var reservation = estimate > 0
-            ? await admission.ReserveAsync(estimate, keepFree, priority, reserveTimeout ?? TimeSpan.FromSeconds(5), token).ConfigureAwait(false)
-            : IndexReservation.Empty;
+        var keepFree = keepFreeOverride ?? (priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack);
+        IndexReservation? reservation;
+        if (estimate > 0)
+        {
+            var ticket = admission.Enqueue(estimate, keepFree, priority, reserveTimeout ?? TimeSpan.FromSeconds(5), token);
+            onTicket?.Invoke(ticket);
+            reservation = await ticket.Task.ConfigureAwait(false);
+        }
+        else
+        {
+            reservation = IndexReservation.Empty;
+        }
+        using var ownedReservation = reservation;
         if (reservation is null) { onRoomDenied?.Invoke(); return PartLoadOutcome.Partial; }
 
         var loaded = Store.LoadListing(saved, token, readerPool);
@@ -715,7 +741,7 @@ internal sealed partial class ObjectSearchService
             var retry = Store.Find(scope, kind, unit.Database, unit.Dataset, readerPool);
             if (retry is not null && retry.Generation != saved.Generation)
                 return await AdoptNewerGenerationAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, retry, IndexLedgerTier.Listing,
-                    epochBefore, readerPool, priority, reserveTimeout, token, allowDeletedReload, onRoomDenied).ConfigureAwait(false);
+                    epochBefore, readerPool, priority, reserveTimeout, token, allowDeletedReload, onRoomDenied, keepFreeOverride, onTicket).ConfigureAwait(false);
             return PartLoadOutcome.Partial;
         }
         if (loaded.Value is not { Length: > 0 } bytes) return PartLoadOutcome.Partial;

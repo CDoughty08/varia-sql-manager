@@ -202,7 +202,11 @@ internal sealed partial class ObjectSearchService
         else if (stub.RoomGatedWhole)
         {
             var needed = Math.Max(earlier.NeededBytes, stub.NeededBytes);
-            if (needed <= 0 || (needed <= Limits.MemoryBytes / 2 && FreeRetryRoomBytes() > needed))
+            bool discovered;
+            lock (state.Gate) discovered = state.DiscoveredProjects.Contains(project, StringComparer.Ordinal);
+            var floor = BigQueryDetailsFloor(discovered, earlier.Detailed);
+            if (earlier.LeftOut > 0) floor = Math.Max(floor, Limits.NamesReserveBytes);
+            if (needed <= 0 || (needed <= Limits.MemoryBytes / 2 && FreeRetryRoomBytes(floor, earlier) > needed))
                 return false;
             roomGatedSkip = true;
         }
