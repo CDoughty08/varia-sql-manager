@@ -20,7 +20,7 @@ import { explorerSearchId, hitServer, mergeAnswers, ObjectSearchService, quickSe
 import { searchHitTarget } from '../src/renderer/src/search/hit-actions'
 import { insertTextFor } from '../src/shared/explorer/refs'
 import { indexSummary, searchHitPath, unindexedServers } from '../src/renderer/src/search/ObjectSearch'
-import { allIndexesSummary, allServersSummary, bigQueryIndexSummary, BigQueryScope, DatabaseScope, freshnessText, freshnessTitle, groupNote, indexGap, indexIncomplete, indexMemoryNote, indexMemoryShort, indexedCount, KindBadge, listTabStop, moreMatches, searchHitLabel, searchProviders, stopForKey } from '../src/renderer/src/search/SearchPanel'
+import { allIndexesSummary, allServersSummary, bigQueryIndexSummary, BigQueryScope, DatabaseScope, freshnessText, freshnessTitle, groupNote, indexDiskNote, indexDiskShort, indexGap, indexIncomplete, indexMemoryNote, indexMemoryShort, indexedCount, KindBadge, listTabStop, moreMatches, searchHitLabel, searchProviders, stopForKey } from '../src/renderer/src/search/SearchPanel'
 import { indexStatusText } from '../src/renderer/src/search/IndexStatus'
 import { settingDef } from '../src/shared/settings/catalog'
 import { kindSpecs, nodeKinds } from '../src/shared/explorer/catalog'
@@ -1608,9 +1608,14 @@ describe('ObjectSearchService', () => {
     const unverified = status({ readAt: '2026-11-26T09:05:09Z', checkedAt: '2026-11-26T09:05:09Z', unverified: 1 })
     expect(freshnessText(undefined, unverified, now)).toBe('read 1 h ago · checked 1 h ago · 1 database not verified')
     expect(indexGap({ connectionId: 'a', done: 2, total: 2, objects: 40, status: unverified }, now)).toBe('1 database not verified')
-    // BigQuery counts datasets; its loaded and unlisted datasets say "not checked" (savedIndexText) rather than "not verified".
-    const bq = status({ provider: 'bigquery', indexed: 4, readAt: '2026-11-26T08:05:09Z', saved: true, savedAt: '2026-11-26T08:05:09Z', unverified: 4, stale: 1 })
+    // BigQuery counts datasets; loaded-unchecked datasets say "not checked" (savedIndexText) without inflating unverified,
+    // while flagged too_large / names_too_large datasets count in unverified and appear on the index line.
+    const bq = status({ provider: 'bigquery', indexed: 4, readAt: '2026-11-26T08:05:09Z', saved: true, savedAt: '2026-11-26T08:05:09Z', stale: 1 })
     expect(bigQueryIndexSummary(undefined, bq, now)).toBe('Index: 40 objects, 5 definitions in 4 datasets · saved 2 h ago, not checked · 1 dataset may have changed')
+    const bqFlagged = status({ provider: 'bigquery', indexed: 4, readAt: '2026-11-26T08:05:09Z', unverified: 2 })
+    expect(freshnessText(undefined, bqFlagged, now)).toBe('read 2 h ago · 2 datasets not verified')
+    expect(bigQueryIndexSummary(undefined, bqFlagged, now)).toBe('Index: 40 objects, 5 definitions in 4 datasets · read 2 h ago · 2 datasets not verified')
+    expect(indexGap({ connectionId: 'bq', done: 4, total: 4, objects: 40, status: bqFlagged }, now)).toBe('2 datasets not verified')
     // Nothing to say: no index, or a status with no times; a malformed time says nothing rather than "NaN".
     expect(freshnessText(undefined, status({ state: 'none' }), now)).toBe('')
     expect(freshnessText(undefined, status({ readAt: 'soon' }), now)).toBe('')
@@ -1630,6 +1635,64 @@ describe('ObjectSearchService', () => {
     const entries = ['a', 'b'].map(connectionId => ({ connectionId, done: 2, total: 2, objects: 40, status: reset }))
     expect(allIndexesSummary(entries)).toBe('Indexes: 80 objects on 2 servers · saved indexes were reset because their key could no longer be read')
     expect(allIndexesSummary(entries.map(entry => ({ ...entry, status: { ...reset, keyReset: undefined } })))).not.toMatch(/reset/)
+  })
+
+  it('reports on-disk stub units, left-out causes, disk-limit suggestion, and store states on the index line', () => {
+    const now = Date.parse('2026-11-26T10:05:09Z')
+    const onDisk = status({ indexed: 12, onDiskUnits: 4, readAt: '2026-11-26T10:05:09Z' })
+    expect(indexSummary(undefined, onDisk, now)).toBe('Index: 40 objects, 5 definitions in 12 databases · 4 databases searched on disk · read just now')
+    expect(indexGap({ connectionId: 'a', done: 12, total: 12, objects: 40, status: onDisk }, now)).toBe('4 databases searched on disk')
+    const bqOnDisk = status({ provider: 'bigquery', indexed: 20, onDiskUnits: 1, readAt: '2026-11-26T10:05:09Z' })
+    expect(bigQueryIndexSummary(undefined, bqOnDisk, now)).toBe('Index: 40 objects, 5 definitions in 20 datasets · 1 dataset searched on disk · read just now')
+    // Left-out units with causes and disk-limit suggestion.
+    const diskLeftOut = status({ leftOutUnits: 2, leftOutCauses: ['diskSpace', 'diskLimit'], readAt: '2026-11-26T10:05:09Z' })
+    expect(indexSummary(undefined, diskLeftOut, now)).toBe('Index: 40 objects, 5 definitions in 2 databases · 2 databases have parts left out (disk space, larger than saved index disk limit) · read just now')
+    expect(indexIncomplete(undefined, diskLeftOut)).toBe(true)
+    expect(indexDiskShort(diskLeftOut)).toBe(true)
+    expect(indexDiskNote([diskLeftOut])).toContain('Saved index disk limit')
+    // Refused for disk space while still hot in memory (no leftOutUnits yet) still surfaces cause and disk note.
+    const hotRefused = status({ leftOutCauses: ['diskSpace'] })
+    expect(indexSummary(undefined, hotRefused, now)).toBe('Index: 40 objects, 5 definitions in 2 databases · not saved (disk space)')
+    expect(indexIncomplete(undefined, hotRefused)).toBe(true)
+    expect(indexDiskShort(hotRefused)).toBe(true)
+    expect(indexDiskNote([hotRefused])).toContain('Saved index disk limit')
+    // Damage or namesBound alone does not trigger the disk limit suggestion.
+    const damagedUnit = status({ leftOutUnits: 1, leftOutCauses: ['damage', 'namesBound'] })
+    expect(indexSummary(undefined, damagedUnit, now)).toBe('Index: 40 objects, 5 definitions in 2 databases · 1 database has parts left out (saved index damaged, names too large)')
+    expect(indexDiskShort(damagedUnit)).toBe(false)
+    expect(indexDiskNote([damagedUnit])).toBeUndefined()
+    // Store-level states appear on single-server lines, keep the band line visible, and appear once across All servers.
+    for (const [storeState, phrase] of [
+      ['heldElsewhere', 'saved index is in use elsewhere'],
+      ['damaged', 'saved index is damaged'],
+      ['unavailable', 'saved index folder cannot hold it']
+    ] as const) {
+      const st = status({ storeState, readAt: '2026-11-26T10:05:09Z' })
+      expect(indexSummary(undefined, st, now)).toContain(` · ${phrase}`)
+      expect(bigQueryIndexSummary(undefined, { ...st, provider: 'bigquery' }, now)).toContain(` · ${phrase}`)
+      expect(indexIncomplete(undefined, st)).toBe(true)
+      const entries = ['a', 'b'].map(connectionId => ({ connectionId, done: 2, total: 2, objects: 40, status: st }))
+      expect(allIndexesSummary(entries)).toBe(`Indexes: 80 objects on 2 servers · ${phrase}`)
+    }
+    // Store states and key reset remain visible even before any index is built (state === 'none').
+    const unbuiltDamaged = status({ state: 'none', indexed: 0, databases: 0, objects: 0, definitions: false, modules: 0, storeState: 'damaged', keyReset: true })
+    expect(indexSummary(undefined, unbuiltDamaged, now)).toBe('This server has no index yet. · saved index is damaged · saved indexes were reset because their key could no longer be read')
+    expect(bigQueryIndexSummary(undefined, { ...unbuiltDamaged, provider: 'bigquery' }, now)).toBe('This connection has no index yet. · saved index is damaged · saved indexes were reset because their key could no longer be read')
+    // All servers prioritizes severe store states (damaged > unavailable > heldElsewhere) regardless of connection order,
+    // and unknown runtime enum values do not render "undefined".
+    const mixed = [
+      { connectionId: 'a', done: 2, total: 2, objects: 40, status: status({ storeState: 'heldElsewhere' }) },
+      { connectionId: 'b', done: 2, total: 2, objects: 40, status: status({ storeState: 'damaged' }) },
+      { connectionId: 'c', done: 2, total: 2, objects: 40, status: status({ storeState: 'unavailable' }) }
+    ]
+    expect(allIndexesSummary(mixed)).toBe('Indexes: 120 objects on 3 servers · saved index is damaged')
+    expect(allIndexesSummary([mixed[0]!, mixed[2]!])).toBe('Indexes: 80 objects on 2 servers · saved index folder cannot hold it')
+    const unknownValues = status({
+      leftOutUnits: 1,
+      leftOutCauses: ['unknownCause' as unknown as 'diskSpace', 'diskSpace'],
+      storeState: 'unknownState' as unknown as 'damaged'
+    })
+    expect(indexSummary(undefined, unknownValues, now)).toBe('Index: 40 objects, 5 definitions in 2 databases · 1 database has parts left out (disk space)')
   })
 
   it('takes a check database or checkAll only with stale, never both, and a database name an identifier long', () => {

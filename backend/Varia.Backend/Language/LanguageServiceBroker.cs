@@ -71,6 +71,29 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
     }
 
     internal LanguageStatus Status() => new([.. providers.Values.Select(provider => provider.Status())]);
+
+    /// <summary>Distinct database names currently selected in open non-closing query tabs on <paramref name="connectionId"/>,
+    /// ordered most-recently-used first (for SQL Server startup Names-cap prioritization).</summary>
+    internal IReadOnlyList<string> ActiveDatabases(string connectionId)
+    {
+        List<(string Database, long LastUsed)> found = [];
+        lock (gate)
+        {
+            foreach (var binding in documents.Values)
+            {
+                if (binding.Closing || binding.ConnectionId != connectionId) continue;
+                var db = binding.Context?.Database;
+                if (!string.IsNullOrEmpty(db)) found.Add((db, binding.LastUsed));
+            }
+        }
+        if (found.Count == 0) return [];
+        found.Sort((a, b) => b.LastUsed.CompareTo(a.LastUsed));
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>(found.Count);
+        foreach (var (db, _) in found)
+            if (seen.Add(db)) result.Add(db);
+        return result;
+    }
     internal Task<LanguageCompletionResult> CompleteAsync(LanguageRequest request, CancellationToken token) =>
         RequestAsync(request, token, (provider, prepass, requestToken) => provider.CompleteAsync(request, requestToken, prepass),
             prepassKind: LanguagePrepassKind.Completion);

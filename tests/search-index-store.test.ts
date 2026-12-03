@@ -488,7 +488,7 @@ describe('the saved index\'s inputs and what the renderer may see', () => {
     expect(settingDef('objectExplorer.search.saveIndex')).toMatchObject({ type: 'boolean', default: true })
     expect(settingDef('objectExplorer.search.saveUnencrypted')).toMatchObject({ type: 'boolean', default: false, enabledBy: 'objectExplorer.search.saveIndex' })
     expect(settingDef('objectExplorer.search.saveUnencrypted').description).toMatch(/readable by any program or person that can read your files/)
-    expect(settingDef('objectExplorer.search.saveIndex').description).toMatch(/While it is False nothing is saved, and the indexes already saved are deleted/)
+    expect(settingDef('objectExplorer.search.saveIndex').description).toMatch(/Turning it off deletes the store and rebuilds units that had parts on disk from the server under memory-only rules/)
   })
   it('keeps both methods to main: no renderer or port schema accepts them, and the one with the key is sensitive', () => {
     for (const method of ['explorer.indexStore.configure', 'explorer.indexStore.clear'] as const) {

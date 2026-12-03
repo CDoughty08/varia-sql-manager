@@ -521,9 +521,10 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
             // Fast-fail before charging/outgrowing when the dataset's bare records alone cannot fit even alone
             // (past limit / 2 or past the budget above the floor plus this dataset's own credit and any sibling normal readers).
             var otherActive = lease is { ReadAlone: false } ? lease.OtherActiveBuildBytes : 0;
+            var reserved = lease?.ReservedRemaining ?? 0;
             var minNameBytes = BigQueryFacts.ArrayHeaderBytes + ((long)entries.Count + 1) * (IndexMemory.RecordBytes + BigQueryFacts.SlotBytes);
             var effectiveNamesFloor = lease is not null ? lease.BuildKeepFree(namesFloor) : namesFloor;
-            var maxNamesRoom = nameCredit + detailCredit + Math.Max(0, budget.Free + otherActive - effectiveNamesFloor);
+            var maxNamesRoom = nameCredit + detailCredit + Math.Max(0, budget.Free + reserved + otherActive - effectiveNamesFloor);
             if (minNameBytes > maxNamesRoom || (lease is not null && minNameBytes > limits.MemoryBytes / 2))
             {
                 RecordNeed(minNameBytes);
@@ -544,7 +545,7 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
                     var minDetailSlots = Math.Max(0, widestTable - entries.Count - 1) * IndexMemory.SlotBytes;
                     var minTotalBytes = minNameBytes + totalColumns * (IndexMemory.RecordBytes + IndexMemory.TypedBytes) + minDetailSlots;
                     var effectiveDetailsFloor = lease is not null ? lease.BuildKeepFree(detailsFloor) : detailsFloor;
-                    var maxDetailsRoom = nameCredit + detailCredit + Math.Max(0, budget.Free + otherActive - effectiveDetailsFloor);
+                    var maxDetailsRoom = nameCredit + detailCredit + Math.Max(0, budget.Free + reserved + otherActive - effectiveDetailsFloor);
                     if (minTotalBytes > maxDetailsRoom || (lease is not null && minTotalBytes > limits.MemoryBytes / 2))
                     {
                         RecordNeed(minTotalBytes);
@@ -736,7 +737,7 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
         // In a build the details' floor is above the names' reserve; a read given no floor still leaves the reserve.
         var floor = Math.Max(entryDetailsFloor, limits.NamesReserveBytes);
         var held = DefinitionText.Hold(kept);
-        var allowOutgrow = lease is { ReadAlone: false } && budget.Free + lease.OtherActiveBuildBytes >= floor;
+        var allowOutgrow = lease is { ReadAlone: false } && budget.Free + lease.ReservedRemaining + lease.OtherActiveBuildBytes >= floor;
         if (Pooled(held, floor, allowOutgrow: allowOutgrow, recordNeed: false, requireFloorOnCredit: requireFloorOnCredit) is not { } copy) { cut++; leftOut++; leftOutDefBytes += StringPool.Cost(held) + IndexMemory.SlotBytes; return false; }
         objects.SetDefinition(at, copy, longer);
         modules++;
@@ -760,6 +761,18 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
         var bytes = Described(detail.Description);
         foreach (var column in detail.Columns)
             bytes += IndexMemory.RecordBytes + IndexMemory.TypedBytes + Described(column.Description);
+        return bytes;
+    }
+
+    /// <summary>Conservative transient byte estimate for a fetched <see cref="BigQueryDetail"/> held during Pass 2 before
+    /// <c>Hold</c> builds the final <see cref="DatabaseIndex"/>, so concurrent Pass 2 readers share and outgrow the build allowance.</summary>
+    internal static long DetailTransientBytes(BigQueryDetail detail, bool definitions, int definitionChars)
+    {
+        var bytes = Weight(detail) + Clipped(detail.Signature) + Clipped(detail.Partitioning) + Clipped(detail.Clustering);
+        foreach (var column in detail.Columns)
+            bytes += IndexMemory.StringBytes(column.Path.Length) + IndexMemory.StringBytes(column.Type.Length);
+        if (definitions && detail.Definition is { Length: > 0 } def)
+            bytes += IndexMemory.StringBytes(Math.Min(def.Length, definitionChars));
         return bytes;
     }
 
@@ -952,17 +965,18 @@ internal static partial class BigQueryEntries
         !read.ChildrenLeftOut && read.DefinitionsLeftOut != definitions && fact is { Detailed: true, Whole: true, Stale: false, Unconfirmed: false }
             && fact.Digest != 0 && fact.Digest == freshDigest;
 
+    /// <summary>Checks only: counts calls to <see cref="Known"/> made in the async flow that set it (offline checks verify an
+    /// unchanged pass 1 never calls Known). Per flow, so the builds of suites running beside the check never count.</summary>
+    internal static readonly AsyncLocal<System.Runtime.CompilerServices.StrongBox<long>?> KnownCalls = new();
+
     /// <summary>What an earlier read of the dataset knows, by kind and name, for the objects it read details of whole: nothing from a
     /// read that left its columns out, or its text when this build keeps <paramref name="definitions"/>, which pass 2 then reads again.
     /// With <paramref name="carry"/>, also the details that were not whole (a bulk read's, one whose text was left out, a read
     /// without the definitions this build wants), marked <see cref="BigQueryDetail.Carried"/>: pass 1 holds them until pass 2
     /// has read the object again, so the dataset keeps the memory its columns hold between the two passes.</summary>
-    /// <summary>Total calls to <see cref="Known"/> across the process (used by offline checks to verify unchanged pass 1 never calls Known).</summary>
-    internal static long KnownCalls;
-
     public static Dictionary<(string Kind, string Name), (long Created, long? Modified, BigQueryDetail Detail)> Known(DatabaseIndex? read, bool definitions, bool carry = false)
     {
-        Interlocked.Increment(ref KnownCalls);
+        if (KnownCalls.Value is { } calls) Interlocked.Increment(ref calls.Value);
         var known = new Dictionary<(string, string), (long, long?, BigQueryDetail)>();
         if (read?.Facts is not { } facts || read.ChildrenLeftOut) return known;
         var bare = definitions && read.DefinitionsLeftOut;

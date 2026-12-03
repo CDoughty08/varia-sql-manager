@@ -174,20 +174,22 @@ export type MenuTarget =
   | PeekPropertiesTarget
   | PlanOutlineTarget
   | PlanPropertiesTarget
+  /** The column profile panel beside the results: Move to Left or Right, Selected Columns Only, and Close. */
+  | { readonly kind: 'columnProfile'; readonly tabId: string }
   /** A step in a job document's Steps › Flow view (its node, or its item in the graph's accessible tree); its menu acts on that step. */
   | { readonly kind: 'agentStep'; readonly tabId: string; readonly key: string }
 
 export const menuForTarget: Readonly<Record<MenuTarget['kind'], ContextMenuId>> = {
   editor: 'editor.context', explorer: 'explorer.context', explorerTools: 'explorer.tools', tableDesigner: 'tableDesigner.context', documentTab: 'documentTab.context', output: 'output.context', dockTab: 'dockTab.context', input: 'input.context',
   ssisOperations: 'ssis.operation.context', jobHistory: 'bigquery.jobs.context', searchHit: 'search.hit.context', resultsTools: 'output.tools', peekProperties: 'peek.properties.context',
-  planOutline: 'plan.outline.context', planProperties: 'plan.properties.context', jobActivity: 'agent.jobs.context', agentStep: 'agent.steps.context'
+  planOutline: 'plan.outline.context', planProperties: 'plan.properties.context', jobActivity: 'agent.jobs.context', agentStep: 'agent.steps.context', columnProfile: 'output.profile.context'
 }
 /** Each context menu's accessible name. */
 export const contextMenuLabels: Readonly<Record<ContextMenuId, string>> = {
   'editor.context': 'Query editor', 'explorer.context': 'Object Explorer', 'explorer.tools': 'Object Explorer menu', 'tableDesigner.context': 'Table Designer', 'documentTab.context': 'Query tab', 'output.context': 'Query output',
   'dockTab.context': 'Panel tab', 'input.context': 'Text field', 'ssis.operation.context': 'Integration Services Operations', 'bigquery.jobs.context': 'Job History',
   'search.hit.context': 'Search result', 'output.tools': 'More results tools', 'peek.properties.context': 'Peek properties',
-  'plan.outline.context': 'Plan outline', 'plan.properties.context': 'Plan properties', 'agent.jobs.context': 'Job Activity Monitor', 'agent.steps.context': 'Step actions'
+  'plan.outline.context': 'Plan outline', 'plan.properties.context': 'Plan properties', 'agent.jobs.context': 'Job Activity Monitor', 'agent.steps.context': 'Step actions', 'output.profile.context': 'Column profile'
 }
 
 /** A folder whose objects Filter Settings can narrow (Tables, Views, Databases, Logins…). */

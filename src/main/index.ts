@@ -215,6 +215,7 @@ const popouts = new PopoutWindows<BrowserWindow>({
   setZoomLevel: level => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setZoomLevel(level) },
   changed: open => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setBackgroundThrottling(open === 0 && process.env.VARIA_SMOKE_TEST !== '1') },
   parent: () => mainWindow ?? undefined,
+  parentFocusSeq: () => mainFocusSeq,
   holdClose: () => closePending && !closeApproved && !!mainWindow && !mainWindow.isDestroyed() && rendererCanConfirm(mainWindow)
 })
 /** The window the user is working in: a popout or main with newer trusted input (e.g. background right-click on macOS), else the focused window. */

@@ -75,6 +75,10 @@ internal enum IndexDbOpenProblem
 /// <c>meta</c> when it makes a file and compares them when it opens one.</summary>
 internal sealed record IndexDbOptions
 {
+    /// <summary>How long an idle TRUNCATE that failed or a reader blocked waits before the next try (the checks shorten it for their own file).</summary>
+    internal TimeSpan TruncateBackoff { get; init; } = TimeSpan.FromSeconds(30);
+    /// <summary>How often lower-numbered files whose delete was refused are tried again while the store is open (the checks shorten it for their own file).</summary>
+    internal TimeSpan LeftoversEvery { get; init; } = TimeSpan.FromMinutes(1);
     /// <summary>One of 4, 8, 16 or 32 KiB. Fixed when a file is made; 16 KiB ships (`--index-page-size-bench`: 4 and 8 KiB write and read slower, 32 KiB gains a few percent, and `unit_use` batches write the same at each).</summary>
     public int PageSize { get; init; } = DefaultPageSize;
     public int Mode { get; init; }
@@ -123,10 +127,12 @@ internal sealed record IndexDbOpenResult(IndexDb? Db, IndexDbOpenProblem Problem
 internal sealed class IndexDb : IDisposable
 {
     public const int ReadersPerPool = 2;
+    /// <summary>Pinned SQLite native memory outside the index budget: 1 writer (2 MiB cache) + 3 reader pools × 2 (1 MiB each) + ~1 MiB overhead (9 MiB).</summary>
+    public const long PinnedNativeMemoryBytes = (2L + 3 * ReadersPerPool + 1) * 1024 * 1024;
     public const int StoreIdBytes = 16;
     public const int CheckpointPages = 1000;
     /// <summary>How long an idle TRUNCATE that failed or a reader blocked waits before the next try, so the writer never spins on it.</summary>
-    internal static TimeSpan TruncateBackoff { get; set; } = TimeSpan.FromSeconds(30);
+    internal TimeSpan TruncateBackoff { get; private init; } = TimeSpan.FromSeconds(30);
     /// <summary>The idle TRUNCATE's busy wait (ms): it is opportunistic, and a shutdown can't interrupt a busy wait.</summary>
     private const int TruncateBusyMs = 100;
     public const int BusyRetries = 3;
@@ -320,7 +326,7 @@ internal sealed class IndexDb : IDisposable
                 }
                 readers.Add(set);
             }
-            var db = made = new IndexDb(folder, number, storeLock, counter, writer, [.. readers], options.PageSize, storeId) { Mode = mode, KeyCheck = keyCheck };
+            var db = made = new IndexDb(folder, number, storeLock, counter, writer, [.. readers], options.PageSize, storeId) { Mode = mode, KeyCheck = keyCheck, TruncateBackoff = options.TruncateBackoff };
             // The counter becomes the highest of the store's numbers and its own, and that range's ceiling is committed now,
             // so a file made after a Clear never starts below the numbers of units announced to it again.
             var floor = CounterFloor(writer);
@@ -336,7 +342,7 @@ internal sealed class IndexDb : IDisposable
             // and at the next open; a folder error here must not close a writer that already runs.
             int leftovers;
             try { leftovers = IndexDbFiles.DeleteBelow(folder, number); } catch (Exception error) when (IndexDbFiles.IsIo(error)) { leftovers = 1; }
-            if (leftovers > 0) db.leftoverRetry = new Timer(_ => db.SweepLeftovers(), null, LeftoversEvery, LeftoversEvery);
+            if (leftovers > 0) db.leftoverRetry = new Timer(_ => db.SweepLeftovers(), null, options.LeftoversEvery, options.LeftoversEvery);
             return new(db, IndexDbOpenProblem.None, number, created);
         }
         // Anything else a bad file can throw (a meta value of the wrong type) closes what was opened too.
@@ -996,8 +1002,6 @@ internal sealed class IndexDb : IDisposable
     /// <summary>Set with <see cref="DeleteOnClose"/>: the file and its sidecars become the damaged copy rather than being deleted.</summary>
     public bool MoveAsideOnClose { get; set; }
 
-    /// <summary>How often lower-numbered files whose delete was refused are tried again while the store is open (the checks shorten it).</summary>
-    internal static TimeSpan LeftoversEvery { get; set; } = TimeSpan.FromMinutes(1);
     private volatile Timer? leftoverRetry;
 
     /// <summary>The retry of refused deletes: every store file below this one, each link-checked, under the shutdown gate so no close

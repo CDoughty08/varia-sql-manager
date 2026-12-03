@@ -336,6 +336,76 @@ internal sealed partial class ObjectSearchService
         return Math.Max(0, Math.Min(shares.Limit / 2, Math.Min(planFree, budgetFree)));
     }
 
+    /// <summary>Total currently evictable bytes across all ledgered units (0 when eviction is disabled), used by
+    /// <see cref="IndexBuildCoordinator.EnterReadAloneAsync"/> so evictable hot tiers are not treated as unevictable.
+    /// Excludes <paramref name="excludeUnit"/> (the predecessor already accounted for in <c>creditBytes</c>) so its bytes
+    /// are never subtracted twice.</summary>
+    internal long EvictableLedgerBytes(DatabaseIndex? excludeUnit = null)
+    {
+        if (!EvictionEnabled) return 0;
+        long evictable = 0;
+        HashSet<object>? unevictableTexts = null;
+        HashSet<object>? evictableTexts = null;
+        foreach (var entry in ledger.Snapshot())
+        {
+            var unit = entry.Unit;
+            var unitUnevictable = ReferenceEquals(unit, excludeUnit) || unit.PendingPass2 || unit.Pins > 0
+                || (unit.DiskCopy == IndexDiskCopy.None && !unit.HydratedOnly)
+                || (!unit.HydratedOnly && Store.Configured && !Store.Saves && (!Store.Db.Terminal || unit.DiskCopy == IndexDiskCopy.Saved))
+                || (unit.HydratedOnly && unit.Leased(IndexLedgerTier.All));
+            if (unitUnevictable)
+            {
+                unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
+                    unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
+                continue;
+            }
+            if (unit.HydratedOnly)
+            {
+                evictable += Math.Max(0, unit.Bytes + unit.LookupBytes);
+                unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
+                    evictableTexts ??= new(ReferenceEqualityComparer.Instance));
+                continue;
+            }
+            var charges = unit.TierCharges;
+            var leasedTiers = IndexLedgerTier.None;
+            var evictableTiers = IndexLedgerTier.None;
+            if (unit.IsHot(IndexLedgerTier.Names))
+            {
+                var namesBytes = Math.Max(0, charges.Names - IndexStub.Bytes);
+                if (unit.Leased(IndexLedgerTier.Names)) leasedTiers |= IndexLedgerTier.Names;
+                else { evictable += namesBytes; evictableTiers |= IndexLedgerTier.Names; }
+            }
+            if (unit.IsHot(IndexLedgerTier.Children))
+            {
+                var childBytes = Math.Max(0, charges.Children);
+                if (unit.Leased(IndexLedgerTier.Children)) leasedTiers |= IndexLedgerTier.Children;
+                else { evictable += childBytes; evictableTiers |= IndexLedgerTier.Children; }
+            }
+            if (unit.IsHot(IndexLedgerTier.Definitions))
+            {
+                var defBytes = Math.Max(0, charges.Definitions);
+                if (unit.Leased(IndexLedgerTier.Definitions)) leasedTiers |= IndexLedgerTier.Definitions;
+                else { evictable += defBytes; evictableTiers |= IndexLedgerTier.Definitions; }
+            }
+            if (unit.IsHot(IndexLedgerTier.Listing) && !unit.Leased(IndexLedgerTier.Listing))
+                evictable += Math.Max(0, charges.Listing);
+            if (leasedTiers != IndexLedgerTier.None)
+                unit.AddPooledTexts(leasedTiers, unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
+            if (evictableTiers != IndexLedgerTier.None)
+                unit.AddPooledTexts(evictableTiers, evictableTexts ??= new(ReferenceEqualityComparer.Instance));
+        }
+        if (evictableTexts is { Count: > 0 })
+        {
+            foreach (var text in evictableTexts)
+            {
+                if (unevictableTexts is not null && unevictableTexts.Contains(text)) continue;
+                var (_, _, forcedRefs) = pool.AllRefCounts(text);
+                if (forcedRefs == 0) evictable += StringPool.Cost(text);
+            }
+        }
+        return evictable;
+    }
+
     /// <summary>
     /// Loads <paramref name="tiers"/> of <paramref name="unitKey"/> on <paramref name="connectionId"/> from the store by generation
     /// (through the charged load path, <c>SaveWhenHeld = false</c>), attaching only if the unit's read stamp still matches.
@@ -430,6 +500,7 @@ internal sealed partial class ObjectSearchService
                 return PartLoadOutcome.Partial;
             // Row is gone or became a hint row (pushed out, expired, damaged): deleted-cold-part rule.
             unit.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+            if (!unit.FullyHot) unit.Stub.Raise(IndexLeftOutCause.DiskSpace);
             if (!allowDeletedReload) return PartLoadOutcome.Partial;
             if (preReserved is not null)
             {
@@ -449,10 +520,16 @@ internal sealed partial class ObjectSearchService
         {
             if (tiers != IndexLedgerTier.Listing && !unit.IsHot(IndexLedgerTier.Names))
                 tiers |= IndexLedgerTier.Names;
-            // When adopting a newer generation, load children if the saved generation has them so Put materializes the true
-            // ChildrenLeftOut/Detailed flags and IndexStub before CompleteAdoption evicts any unrequested lower tiers.
+            // When adopting a newer generation, load children and definitions if the saved generation has them so Put materializes
+            // the true ChildrenLeftOut/Detailed/LeftOut flags and IndexStub before CompleteAdoption evicts any unrequested lower tiers.
+            // On same-generation part loads, only decode Definitions when Definitions is requested or already hot so unrequested
+            // definitions are never pooled, charged, or dropped under budget pressure (preserving Modules/Cut/LeftOut and BigQueryFacts).
             var needChildren = adoptingNewer ? saved.Summary.Children : ((tiers | unit.HotTiers) & IndexLedgerTier.Children) != 0;
-            var estimate = EstimateLoadBytes(saved, stub, tiers | (needChildren ? IndexLedgerTier.Children : IndexLedgerTier.None), adoptingNewer);
+            var needDefinitions = adoptingNewer || ((tiers | unit.HotTiers) & IndexLedgerTier.Definitions) != 0;
+            var estimateTiers = tiers
+                | (needChildren ? IndexLedgerTier.Children : IndexLedgerTier.None)
+                | (needDefinitions && saved.Summary.Blocks[(int)IndexSection.Definitions] > 0 ? IndexLedgerTier.Definitions : IndexLedgerTier.None);
+            var estimate = EstimateLoadBytes(saved, stub, estimateTiers, adoptingNewer);
             var keepFree = keepFreeOverride ?? (priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack);
 
             // Reserve room through the single admission queue BEFORE acquiring any gate or loading blocks (no hold and wait).
@@ -488,8 +565,13 @@ internal sealed partial class ObjectSearchService
             IndexLoad<DatabaseIndex> loaded;
             try
             {
-                loaded = Store.Load(saved, state.Index, Limits, pool, credit: null, children: needChildren, discovered: false, childrenFallback: false,
-                    token: token, readerPool: readerPool, reservation: reservation, applyBigQueryFloors: BigQueryFloorsActive);
+                var namesOnlyLoad = tiers == IndexLedgerTier.Names && !adoptingNewer
+                    && !unit.IsHot(IndexLedgerTier.Children) && !unit.IsHot(IndexLedgerTier.Definitions);
+                loaded = namesOnlyLoad
+                    ? Store.LoadNames(saved, state.Index, Limits, pool, discovered: false,
+                        token: token, readerPool: readerPool, reservation: reservation, applyBigQueryFloors: BigQueryFloorsActive)
+                    : Store.Load(saved, state.Index, Limits, pool, credit: null, children: needChildren, discovered: false, childrenFallback: false,
+                        token: token, readerPool: readerPool, reservation: reservation, applyBigQueryFloors: BigQueryFloorsActive, definitions: needDefinitions);
             }
             finally
             {
@@ -541,6 +623,7 @@ internal sealed partial class ObjectSearchService
                 if (retry is not null && retry.Generation != saved.Generation)
                     return await AdoptNewerGenerationAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, retry, tiers, epochBefore, readerPool, priority, reserveTimeout, token, allowDeletedReload, onRoomDenied, keepFreeOverride, onTicket).ConfigureAwait(false);
                 unit.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+                if (!unit.FullyHot) unit.Stub.Raise(IndexLeftOutCause.DiskSpace);
                 return allowDeletedReload
                     ? await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false)
                     : PartLoadOutcome.Partial;
@@ -550,8 +633,8 @@ internal sealed partial class ObjectSearchService
             read.SaveWhenHeld = false;
             if (adoptingNewer)
             {
-                // Never commit a definition-stripped adoption when the saved generation itself had no definitions left out.
-                if ((saved.Summary.Flags & IndexUnitSummary.Flag.LeftOut) == 0 && read.LeftOut > 0)
+                // Never commit a definition-stripped adoption when decode dropped definitions for budget pressure.
+                if (read.DecodeDroppedDefinitions || ((saved.Summary.Flags & IndexUnitSummary.Flag.LeftOut) == 0 && read.LeftOut > 0))
                 {
                     state.Index.Abandon(read);
                     state.Index.Evict(unit, IndexLedgerTier.Names);
@@ -559,6 +642,13 @@ internal sealed partial class ObjectSearchService
                     return PartLoadOutcome.Partial;
                 }
                 return CompleteAdoption(connectionId, state, unit, stamp, saved, read, loaded.Extra, tiers);
+            }
+
+            if (needDefinitions && read.DecodeDroppedDefinitions)
+            {
+                state.Index.Abandon(read);
+                onRoomDenied?.Invoke();
+                return PartLoadOutcome.Partial;
             }
 
             if (state.Index.Attach(unit, stamp, read, tiers))
@@ -576,11 +666,12 @@ internal sealed partial class ObjectSearchService
                 ledger.Touch(unit, tiers);
                 return PartLoadOutcome.Attached;
             }
-            // Retry once if Children attached concurrently while we loaded with children: false, or if Names was evicted concurrently mid-load.
+            // Retry once if Children or Definitions attached concurrently while we loaded without them, or if Names was evicted concurrently mid-load.
             var retryForConcurrentChild = !needChildren && unit.IsHot(IndexLedgerTier.Children);
+            var retryForConcurrentDefs = !needDefinitions && unit.IsHot(IndexLedgerTier.Definitions);
             var retryForEvictedNames = (tiers & IndexLedgerTier.Names) == 0 && !unit.IsHot(IndexLedgerTier.Names);
             if (attempt == 0 && ReferenceEquals(state.Index.Get(unitKey), unit) && unit.Stamp == stamp
-                && (retryForConcurrentChild || retryForEvictedNames))
+                && (retryForConcurrentChild || retryForConcurrentDefs || retryForEvictedNames))
                 continue;
             return PartLoadOutcome.Partial;
         }
@@ -647,7 +738,7 @@ internal sealed partial class ObjectSearchService
             return PartLoadOutcome.Partial;
         }
         read.SaveWhenHeld = false;
-        if ((newer.Summary.Flags & IndexUnitSummary.Flag.LeftOut) == 0 && read.LeftOut > 0)
+        if (read.DecodeDroppedDefinitions || ((newer.Summary.Flags & IndexUnitSummary.Flag.LeftOut) == 0 && read.LeftOut > 0))
         {
             state.Index.Abandon(read);
             state.Index.Evict(unit, IndexLedgerTier.Names);
@@ -807,7 +898,7 @@ internal sealed partial class ObjectSearchService
         }
         long bytes = 0;
         if ((tiers & IndexLedgerTier.Names) != 0)
-            bytes += Math.Max(saved.Summary.NamesBytes, IndexStub.Bytes);
+            bytes += Math.Max(IndexUnitCodec.PureNamesBytes(saved.Summary), IndexStub.Bytes);
         if ((tiers & IndexLedgerTier.Children) != 0)
             bytes += Math.Max(stub.ChildEntries * IndexMemory.RecordBytes, 4096);
         if ((tiers & IndexLedgerTier.Definitions) != 0)

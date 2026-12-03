@@ -42,8 +42,11 @@ internal sealed record SavedUnit(IndexUnitKind Kind, string Database, string? Da
     /// it, so no ciphertext outlives its charge (the unit itself stays listed and remembered).</summary>
     internal byte[]? NamesBlock { get => Volatile.Read(ref namesBlock); init => namesBlock = value; }
     internal byte[]? TakeNamesBlock() => Interlocked.Exchange(ref namesBlock, null);
+    internal void SetNamesBlock(byte[]? block) => Volatile.Write(ref namesBlock, block);
+    private IndexStore.NamesHold? hold;
     /// <summary>The share of startup's names reservation this unit holds until its load begins.</summary>
-    internal IndexStore.NamesHold? Hold { get; init; }
+    internal IndexStore.NamesHold? Hold { get => Volatile.Read(ref hold); init => hold = value; }
+    internal void SetHold(IndexStore.NamesHold? next) => Volatile.Write(ref hold, next);
 }
 
 /// <summary>What the store's work has come to (the checks read it): never a name or a path.</summary>
@@ -191,14 +194,24 @@ internal sealed partial class IndexStore : IDisposable
     private sealed record Pending(byte[] UnitId, long Generation, long Bytes);
 
     /// <summary>Startup's names reservation for one unit, given back once its load begins (or by <see cref="ReleaseNames"/>).</summary>
-    internal sealed class NamesHold(IndexBudget budget, long bytes)
+    internal sealed class NamesHold(IndexBudget budget, long bytes, IndexNamesCapTracker? namesCap = null, long? capBytes = null)
     {
         private long left = bytes;
+        private long capLeft = namesCap is not null ? (capBytes ?? bytes) : 0;
         public long Bytes => Interlocked.Read(ref left);
+        public long CapBytes => Interlocked.Read(ref capLeft);
+        internal IndexBudget Budget => budget;
+        internal long TakeBudgetBytes() => Interlocked.Exchange(ref left, 0);
+        internal void ReleaseCap()
+        {
+            var cap = Interlocked.Exchange(ref capLeft, 0);
+            if (cap > 0) namesCap?.ReleaseStartup(cap);
+        }
         public void Release()
         {
-            var bytes = Interlocked.Exchange(ref left, 0);
-            if (bytes > 0) budget.Release(bytes);
+            var budgetBytes = Interlocked.Exchange(ref left, 0);
+            if (budgetBytes > 0) budget.Release(budgetBytes);
+            ReleaseCap();
         }
     }
 
@@ -211,11 +224,11 @@ internal sealed partial class IndexStore : IDisposable
     /// <summary>How many rows a deferred delete removes from each table per transaction.</summary>
     internal const int DeleteRows = 256;
     /// <summary>How often the use times are written (one batch of upserts).</summary>
-    internal static TimeSpan UseEvery { get; set; } = TimeSpan.FromSeconds(30);
+    internal static TimeSpan UseEvery { get; } = TimeSpan.FromSeconds(30);
     /// <summary>Unheld units unused for this long are removed outright (with their <c>unit_use</c> rows).</summary>
-    internal static TimeSpan UnusedAfter { get; set; } = TimeSpan.FromDays(IndexStoreLimits.UnusedDays);
+    internal static TimeSpan UnusedAfter { get; } = TimeSpan.FromDays(IndexStoreLimits.UnusedDays);
     /// <summary>Held units used within this window are never pushed out for disk space.</summary>
-    internal static TimeSpan HeldGrace { get; set; } = TimeSpan.FromMinutes(10);
+    internal static TimeSpan HeldGrace { get; } = TimeSpan.FromMinutes(10);
     /// <summary>How many sweep passes admission runs when page-in-use fragmentation requires another pass after deferred deletes finish.</summary>
     private const int MaxSweepPasses = 4;
     /// <summary>How many times a mark whose write failed (or a project mark whose read failed) is queued again before the store is
@@ -466,6 +479,8 @@ internal sealed partial class IndexStore : IDisposable
     internal IndexDbHost Db { get; }
     /// <summary>The index budget startup's names reservation is taken from; none: startup reads headers alone.</summary>
     internal IndexBudget? Budget { get; set; }
+    /// <summary>The names cap tracker startup checks before reserving a scope's names on the fast path.</summary>
+    internal IndexNamesCapTracker? NamesCap { get; set; }
     /// <summary>Memory held by queued and in-flight non-read-alone saves (counted against the write-queue cap).</summary>
     internal long QueuedWriteBytes => Math.Max(0, Interlocked.Read(ref queuedWriteBytes));
     /// <summary>Called outside the store's lock when <see cref="QueuedWriteBytes"/> drops (wakes waiting build readers).</summary>
@@ -528,6 +543,8 @@ internal sealed partial class IndexStore : IDisposable
     internal Action? WaitingForStore { get; set; }
     /// <summary>A check's hook: called with each sealed block's length as it is handed to authentication.</summary>
     internal Action<int>? BlockOpening { get; set; }
+    /// <summary>Checks: called when a unit's block is opened with <c>(unitName, section, blockNumber)</c>.</summary>
+    internal Action<string, IndexSection, int>? UnitBlockOpening { get; set; }
     /// <summary>The time saves and uses are stamped with (the checks move it).</summary>
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
 
@@ -582,6 +599,8 @@ internal sealed partial class IndexStore : IDisposable
     internal IndexStoreMode? Mode { get { lock (gate) return open?.Mode; } }
     /// <summary>Whether the store saves and reads now (encrypted, or clear text by choice, with the database open).</summary>
     public bool Saves => Active() is not null;
+    /// <summary>Pinned SQLite native memory outside the index budget while the store's database is open, else 0.</summary>
+    public long NativeMemoryBytes => Saves ? IndexDb.PinnedNativeMemoryBytes : 0;
     public bool Configured { get { lock (gate) return open is not null && !disposed; } }
     internal bool Stopped { get { lock (gate) return disposed; } }
 
@@ -4429,12 +4448,16 @@ internal sealed partial class IndexStore : IDisposable
 
     public List<SavedUnit> List(IndexStoreScope scope, CancellationToken token = default) => List(scope, out _, token);
 
+    public List<SavedUnit> List(IndexStoreScope scope, out int unreadable, CancellationToken token = default) =>
+        List(scope, out unreadable, out _, token, tiered: false);
+
     /// <summary>
     /// A scope's saved units by their headers (startup): first the size (the scope's clear names figures, each clamped to the
-    /// bound, from the scope index alone); when that fits the budget's free room it is reserved at once and the rows are read
+    /// bound, from the scope index alone); when that fits the names cap's remaining room (when <paramref name="tiered"/> is true)
+    /// and the budget's free room, it is reserved at once and the rows are read
     /// in keyset-paged batches of 256 with their one-block Names, each unit holding its share until its load begins (a row's
-    /// block is read only when its share is taken, and that share is never less than the block); otherwise the rows and headers
-    /// alone. A row whose header fails, or whose clear figure its header contradicts, is damaged: it becomes a hint row, and is
+    /// block is read only when its share is taken, and that share is never less than the block); otherwise <paramref name="overCap"/>
+    /// is set and only the rows and headers are read (the two-step over-cap path). A row whose header fails, or whose clear figure its header contradicts, is damaged: it becomes a hint row, and is
     /// counted in <paramref name="unreadable"/>; one whose clear figures are not integers is never read (it would move the
     /// keyset). A save that commits while the batches run (another connection of the principal, D17) moves its row in the
     /// index's order, so the rows at or above the lowest generation such a save can have are read again, at most
@@ -4442,19 +4465,22 @@ internal sealed partial class IndexStore : IDisposable
     /// listing's own: the caller gives back what no load took (<see cref="Holding"/>), and another listing of the scope leaves
     /// them alone.
     /// </summary>
-    public List<SavedUnit> List(IndexStoreScope scope, out int unreadable, CancellationToken token = default)
+    public List<SavedUnit> List(IndexStoreScope scope, out int unreadable, out bool overCap, CancellationToken token = default, bool tiered = false)
     {
         unreadable = 0;
+        overCap = false;
         if (Current() is not var (at, db)) return [];
         var scopeId = IndexStoreNames.ScopeId(at.Keys!.Names, scope);
         var units = new List<SavedUnit?>();
         // Each row read, by rowid: where its unit is in the list (-1: damaged, or not a unit that is listed), and its generation.
         var seen = new Dictionary<long, (int At, long Generation)>();
         var budget = Budget;
+        var cap = tiered ? NamesCap : null;
         var mine = new List<NamesHold>();
         var left = 0L;
         var damagedRows = 0;
         var batches = 0;
+        var capReserved = false;
         try
         {
             var sum = db.Read(IndexDbPool.Interactive, slice =>
@@ -4465,7 +4491,30 @@ internal sealed partial class IndexStore : IDisposable
                 command.Parameters.AddWithValue("@integer", IndexDbSql.IntegerType);
                 return (long)command.ExecuteScalar()!;
             }, token);
-            var withNames = budget is not null && sum > 0 && budget.TryTake(sum);
+            var withNames = false;
+            if (budget is not null && sum > 0)
+            {
+                if (cap is not null)
+                {
+                    if (cap.TryReserveStartup(sum))
+                    {
+                        if (budget.TryTake(sum))
+                        {
+                            withNames = true;
+                            capReserved = true;
+                        }
+                        else
+                        {
+                            cap.ReleaseStartup(sum);
+                        }
+                    }
+                }
+                else
+                {
+                    withNames = budget.TryTake(sum);
+                }
+            }
+            overCap = sum > 0 && !withNames;
             left = withNames ? sum : 0;
             void Pass(long since)
             {
@@ -4507,7 +4556,7 @@ internal sealed partial class IndexStore : IDisposable
                                 var share = Math.Max(names, length);
                                 if (share <= left && length <= MostSealedNamesBlock)
                                 {
-                                    hold = new NamesHold(budget!, share);
+                                    hold = new NamesHold(budget!, share, capReserved ? cap : null);
                                     left -= share;
                                     mine.Add(hold);
                                     block = Blob(row, 12, lengthColumn: 14, MostSealedNamesBlock);
@@ -4590,13 +4639,21 @@ internal sealed partial class IndexStore : IDisposable
         catch (Exception error)
         {
             foreach (var hold in mine) hold.Release();
-            if (left > 0) budget!.Release(left);
+            if (left > 0)
+            {
+                budget!.Release(left);
+                if (capReserved) cap!.ReleaseStartup(left);
+            }
             foreach (var unit in units) unit?.TakeNamesBlock();
             if (error is OperationCanceledException or OutOfMemoryException) throw;
             return [];
         }
         // What the figures reserved beyond what the units took goes back at once.
-        if (left > 0) budget!.Release(left);
+        if (left > 0)
+        {
+            budget!.Release(left);
+            if (capReserved) cap!.ReleaseStartup(left);
+        }
         unreadable = damagedRows;
         // Every reservation not attached to a listed unit was given back as its row was passed over.
         List<SavedUnit> listed = [.. units.OfType<SavedUnit>()];
@@ -4769,7 +4826,7 @@ internal sealed partial class IndexStore : IDisposable
 
     /// <summary>A generation's blocks as the codec asks for them, a few at a time through reader slices, each opened (its tag or
     /// hash checked) as it is handed over.</summary>
-    private sealed class BlockSource(IndexDb db, SavedUnit unit, IndexStoreKeys.Generation seal, CancellationToken token, byte[]? inline = null, IndexDbPool readerPool = IndexDbPool.Interactive, Action<int>? blockOpening = null) : IIndexBlockSource
+    private sealed class BlockSource(IndexDb db, SavedUnit unit, IndexStoreKeys.Generation seal, CancellationToken token, byte[]? inline = null, IndexDbPool readerPool = IndexDbPool.Interactive, Action<int>? blockOpening = null, Action<string, IndexSection, int>? unitBlockOpening = null) : IIndexBlockSource
     {
         private const int Run = 4;
         private readonly Dictionary<(IndexSection, int), byte[]> cache = [];
@@ -4791,6 +4848,7 @@ internal sealed partial class IndexStore : IDisposable
                 }
             }
             blockOpening?.Invoke(sealedBlock.Length);
+            unitBlockOpening?.Invoke(unit.Name, section, number);
             if (seal.OpenBlock(section, number, sealedBlock) is not { } plain)
             {
                 Damaged = true;
@@ -4855,7 +4913,7 @@ internal sealed partial class IndexStore : IDisposable
     /// Corrupt and turns the row into a hint row; a block that is gone (the generation was replaced meanwhile) answers Io.</summary>
     public IndexLoad<DatabaseIndex> Load(SavedUnit unit, ConnectionIndex index, ObjectIndexLimits limits, StringPool pool, DatabaseIndex? credit = null, bool children = true,
         bool discovered = true, bool childrenFallback = false, CancellationToken token = default, IndexDbPool readerPool = IndexDbPool.Interactive, IndexReservation? reservation = null,
-        bool applyBigQueryFloors = true)
+        bool applyBigQueryFloors = true, bool definitions = true)
     {
         unit.Hold?.Release();
         // The inline block is this load's alone, whatever comes of it: nothing keeps it once its charge is given back.
@@ -4863,9 +4921,9 @@ internal sealed partial class IndexStore : IDisposable
         if (unit.Kind == IndexUnitKind.Resource || Current() is not var (at, db) || at.Epoch != unit.Epoch) return new(null, IndexFileProblem.Io);
         // A row deleted or saved again since it was listed is not the listed one: its blocks may already be gone.
         if (CurrentGeneration(db, unit.Identity, readerPool) != unit.Generation) return new(null, IndexFileProblem.Io);
-        var loaded = LoadOnce(at, db, unit, limits, pool, credit, children, discovered, token, inline, readerPool, reservation, applyBigQueryFloors);
+        var loaded = LoadOnce(at, db, unit, limits, pool, credit, children, definitions, discovered, token, inline, readerPool, reservation, applyBigQueryFloors);
         if (loaded.Problem == IndexFileProblem.Budget && childrenFallback && children)
-            loaded = LoadOnce(at, db, unit, limits, pool, credit, false, discovered, token, inline: null, readerPool: readerPool, reservation: reservation, applyBigQueryFloors: applyBigQueryFloors);
+            loaded = LoadOnce(at, db, unit, limits, pool, credit, false, definitions, discovered, token, inline: null, readerPool: readerPool, reservation: reservation, applyBigQueryFloors: applyBigQueryFloors);
         if (loaded.Value is not { } read) return loaded;
         // Swapped while it loaded: what was read may mix nothing (blocks are per generation), but it is no longer the row's.
         if (CurrentGeneration(db, unit.Identity, readerPool) != unit.Generation)
@@ -4898,12 +4956,12 @@ internal sealed partial class IndexStore : IDisposable
         return loaded;
     }
 
-    private IndexLoad<DatabaseIndex> LoadOnce(Open at, IndexDb db, SavedUnit unit, ObjectIndexLimits limits, StringPool pool, DatabaseIndex? credit, bool children, bool discovered,
+    private IndexLoad<DatabaseIndex> LoadOnce(Open at, IndexDb db, SavedUnit unit, ObjectIndexLimits limits, StringPool pool, DatabaseIndex? credit, bool children, bool definitions, bool discovered,
         CancellationToken token, byte[]? inline = null, IndexDbPool readerPool = IndexDbPool.Interactive, IndexReservation? reservation = null, bool applyBigQueryFloors = true)
     {
         var held = new IndexFileUnit.Segments<object?>();
         IndexFileUnit.PooledAccount? account = null;
-        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unit.Identity, unit.Generation, unit.Salt), token, inline, readerPool, BlockOpening);
+        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unit.Identity, unit.Generation, unit.Salt), token, inline, readerPool, BlockOpening, UnitBlockOpening);
         try
         {
             token.ThrowIfCancellationRequested();
@@ -4911,13 +4969,13 @@ internal sealed partial class IndexStore : IDisposable
             var enforceFloors = bigQuery && applyBigQueryFloors;
             account = new(limits, pool, credit, bigQuery, enforceFloors ? limits.BigQueryNamesFloorBytes : 0,
                 enforceFloors ? limits.BigQueryDetailsFloor(discovered, credit is { Detailed: true }) : 0, reservation);
-            var loaded = IndexUnitCodec.Decode(unit.Summary, source, account, children, held, token);
+            var loaded = IndexUnitCodec.Decode(unit.Summary, source, account, children, held, token, definitions);
             var read = new DatabaseIndex(loaded.Name, loaded.Table, account.Taken + account.Credited, loaded.Modules, loaded.Cut, account.Credited,
                 account.Credited > 0 ? account.Credit : null, pooled: true, readAt: unit.Header.ReadAt)
             {
                 Dataset = loaded.Dataset, Facts = loaded.Facts, LeftOut = loaded.LeftOut, ChildrenLeftOut = loaded.ChildrenLeftOut, DefinitionsLeftOut = loaded.DefinitionsLeftOut,
                 Detailed = loaded.Detailed, FailedPart = loaded.FailedPart, CaseSensitive = loaded.CaseSensitive, DottedI = loaded.DottedI, NameBytes = account.NameBytes, Loaded = true,
-                NeededBytes = unit.Summary.NeededBytes, ListingCharge = loaded.Extra.Length
+                NeededBytes = unit.Summary.NeededBytes, ListingCharge = loaded.Extra.Length, DecodeDroppedDefinitions = loaded.ExtraLeftOut
             };
             return new(read, IndexFileProblem.None, unit.Header, loaded.Extra);
         }
@@ -4931,13 +4989,203 @@ internal sealed partial class IndexStore : IDisposable
         }
     }
 
+    private long namesBlockBatchQueries;
+    /// <summary>How many second-step batch <c>unit_names</c> queries ran on the startup over-cap path (for checks).</summary>
+    internal long NamesBlockBatchQueries => Interlocked.Read(ref namesBlockBatchQueries);
+
+    /// <summary>Re-reads the <c>units</c> row for a previously listed unit whose generation was replaced between startup's header
+    /// query and its <c>unit_names</c> / Names load (T-4 two-step startup).</summary>
+    public SavedUnit? ReReadRow(SavedUnit unit, IndexDbPool readerPool = IndexDbPool.Interactive)
+    {
+        if (unit.Kind == IndexUnitKind.Resource || Current() is not var (at, db) || at.Epoch != unit.Epoch) return null;
+        return Row(at, db, unit.ScopeId, unit.Identity, readerPool) is { } found
+            && found.Kind == unit.Kind && found.Database == unit.Database && found.Dataset == unit.Dataset ? found : null;
+    }
+
+    /// <summary>Over-cap startup step 2 (docs/index-tiering-plan.md, Startup): fetches the inline <c>unit_names</c> blocks for a
+    /// batch of single-block units in one read transaction by <c>(unit, generation)</c>. Returns the indices in
+    /// <paramref name="batch"/> whose row was missing (replaced or deleted since the header query) and those whose
+    /// <c>unit_names.block</c> was oversized or non-blob damage (for which <see cref="DamageWork"/> is queued).</summary>
+    public (HashSet<int> Missing, HashSet<int> Damaged) FetchNamesBlocks(IReadOnlyList<SavedUnit> batch, CancellationToken token = default, IndexDbPool readerPool = IndexDbPool.Interactive)
+    {
+        var missing = new HashSet<int>();
+        var damaged = new HashSet<int>();
+        if (batch.Count == 0 || Current() is not var (at, db)) return (missing, damaged);
+        var epoch = batch[0].Epoch;
+        if (at.Epoch != epoch) return (missing, damaged);
+        var hasSingleBlock = false;
+        for (var i = 0; i < batch.Count; i++)
+        {
+            if (batch[i].Epoch == epoch && batch[i].Summary.Blocks[(int)IndexSection.Names] == 1 && batch[i].NamesBlock is null)
+            {
+                hasSingleBlock = true;
+                break;
+            }
+        }
+        if (!hasSingleBlock) return (missing, damaged);
+        Interlocked.Increment(ref namesBlockBatchQueries);
+        try
+        {
+            db.Read(readerPool, slice =>
+            {
+                using var command = slice.Command(IndexDbSql.SelectNamesBlock);
+                var pUnit = command.Parameters.Add("@unit", SqliteType.Blob);
+                var pGen = command.Parameters.Add("@generation", SqliteType.Integer);
+                command.Parameters.AddWithValue("@most", MostSealedNamesBlock);
+                for (var i = 0; i < batch.Count; i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var unit = batch[i];
+                    if (unit.Epoch != epoch || unit.Summary.Blocks[(int)IndexSection.Names] != 1 || unit.NamesBlock is not null) continue;
+                    pUnit.Value = unit.Identity;
+                    pGen.Value = unit.Generation;
+                    using var reader = command.ExecuteReader();
+                    if (!reader.Read())
+                    {
+                        missing.Add(i);
+                        continue;
+                    }
+                    var found = Blob(reader, 0, lengthColumn: 1, MostSealedNamesBlock);
+                    if (found is not null) unit.SetNamesBlock(found);
+                    else damaged.Add(i);
+                }
+                return 0;
+            }, token);
+        }
+        catch (IndexDbException) { }
+        finally
+        {
+            foreach (var i in damaged)
+            {
+                var unit = batch[i];
+                Queue(at, unit.Name, new DamageWork(at.Epoch, unit.Name, unit.Identity, unit.ScopeId, unit.Generation));
+            }
+        }
+        return (missing, damaged);
+    }
+
+    /// <summary>Loads ONLY the <see cref="IndexSection.Names"/> tier of a saved unit (T-4 startup reload by tier), leaving
+    /// Children, Definitions, and Listing cold on disk. Transfers any startup <see cref="SavedUnit.Hold"/> budget bytes into a
+    /// local reservation with zero race window, returning all unused bytes when finished.</summary>
+    public IndexLoad<DatabaseIndex> LoadNames(SavedUnit unit, ConnectionIndex index, ObjectIndexLimits limits, StringPool pool,
+        bool discovered = true, CancellationToken token = default, IndexDbPool readerPool = IndexDbPool.Interactive, IndexReservation? reservation = null,
+        bool applyBigQueryFloors = true, bool markUsed = false)
+    {
+        var hold = unit.Hold;
+        var heldBudget = hold?.TakeBudgetBytes() ?? 0;
+        var inline = unit.TakeNamesBlock();
+        IndexReservation? ownedReservation = null;
+        if (heldBudget > 0)
+        {
+            if (reservation is null) ownedReservation = new IndexReservation(hold!.Budget, heldBudget);
+            else hold!.Budget.Release(heldBudget);
+        }
+        try
+        {
+            if (unit.Kind == IndexUnitKind.Resource || Current() is not var (at, db) || at.Epoch != unit.Epoch) return new(null, IndexFileProblem.Io);
+            if (CurrentGeneration(db, unit.Identity, readerPool) != unit.Generation) return new(null, IndexFileProblem.Io);
+            var effectiveReservation = reservation ?? ownedReservation;
+            var loaded = LoadNamesOnce(at, db, unit, limits, pool, discovered, token, inline, readerPool, effectiveReservation, applyBigQueryFloors);
+            if (loaded.Value is not { } read) return loaded;
+            if (CurrentGeneration(db, unit.Identity, readerPool) != unit.Generation)
+            {
+                index.Abandon(read);
+                return new(null, IndexFileProblem.Io);
+            }
+            if (read.Database != unit.Database || read.Dataset != unit.Dataset)
+            {
+                index.Abandon(read);
+                return new(null, IndexFileProblem.Identity, loaded.Header);
+            }
+            read.SaveWhenHeld = false;
+            read.Sync = unit.Sync;
+            if (unit.Listing > 0)
+            {
+                if (unit.Kind == IndexUnitKind.Dataset) read.StaleSeen = unit.Listing;
+                else read.Number = unit.Listing;
+            }
+            read.MarkStored(unit.Generation);
+            if (unit.FileBytes > 0) read.LastBytes = unit.FileBytes;
+            lock (gate)
+            {
+                read.Version = !slots.TryGetValue(unit.Name, out var slot) ? versionFloor
+                    : !slot.Seeded || slot.Generation == unit.Generation ? slot.Version : -1;
+                SetCopyKeyGen(read, keyGen);
+            }
+            if (markUsed) Used(at, unit.Name, unit.Identity);
+            return loaded;
+        }
+        finally
+        {
+            ownedReservation?.Dispose();
+            hold?.ReleaseCap();
+        }
+    }
+
+    private IndexLoad<DatabaseIndex> LoadNamesOnce(Open at, IndexDb db, SavedUnit unit, ObjectIndexLimits limits, StringPool pool, bool discovered,
+        CancellationToken token, byte[]? inline = null, IndexDbPool readerPool = IndexDbPool.Interactive, IndexReservation? reservation = null, bool applyBigQueryFloors = true)
+    {
+        var held = new IndexFileUnit.Segments<object?>();
+        IndexFileUnit.PooledAccount? account = null;
+        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unit.Identity, unit.Generation, unit.Salt), token, inline, readerPool, BlockOpening, UnitBlockOpening);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            var bigQuery = unit.Header.Provider == IndexProvider.BigQuery;
+            var enforceFloors = bigQuery && applyBigQueryFloors;
+            account = new(limits, pool, credit: null, bigQuery, enforceFloors ? limits.BigQueryNamesFloorBytes : 0, 0, reservation);
+            var loaded = IndexUnitCodec.DecodeNames(unit.Summary, source, account, held, token);
+            var read = new DatabaseIndex(loaded.Name, loaded.Table, account.Taken + account.Credited, loaded.Modules, loaded.Cut, account.Credited,
+                creditFrom: null, pooled: true, readAt: unit.Header.ReadAt)
+            {
+                Dataset = loaded.Dataset, Facts = loaded.Facts, LeftOut = loaded.LeftOut, ChildrenLeftOut = loaded.ChildrenLeftOut, DefinitionsLeftOut = loaded.DefinitionsLeftOut,
+                Detailed = loaded.Detailed, FailedPart = loaded.FailedPart, CaseSensitive = loaded.CaseSensitive, DottedI = loaded.DottedI, NameBytes = account.NameBytes, Loaded = true,
+                NeededBytes = unit.Summary.NeededBytes, ListingCharge = 0, SavedSummary = unit.Summary
+            };
+            return new(read, IndexFileProblem.None, unit.Header);
+        }
+        catch (Exception error)
+        {
+            account?.Abandon(held);
+            var problem = LoadProblem(error, source);
+            if (problem == IndexFileProblem.Corrupt) Queue(at, unit.Name, new DamageWork(at.Epoch, unit.Name, unit.Identity, unit.ScopeId, unit.Generation));
+            return new(null, problem, unit.Header);
+        }
+    }
+
+    /// <summary>Creates a cold stub-only <see cref="DatabaseIndex"/> directly from <paramref name="unit"/>'s sealed header (T-4
+    /// startup over-cap path): never reads, decrypts, unpacks, or pools any section block. Charges <see cref="IndexStub.Bytes"/>
+    /// to <paramref name="index"/>'s budget.</summary>
+    public IndexLoad<DatabaseIndex> LoadStub(SavedUnit unit, ConnectionIndex index, IndexDbPool readerPool = IndexDbPool.Interactive)
+    {
+        unit.Hold?.Release();
+        unit.TakeNamesBlock();
+        if (unit.Kind == IndexUnitKind.Resource || Current() is not var (at, db) || at.Epoch != unit.Epoch) return new(null, IndexFileProblem.Io);
+        if (CurrentGeneration(db, unit.Identity, readerPool) != unit.Generation) return new(null, IndexFileProblem.Io);
+        if (!index.Budget.TryTake(IndexStub.Bytes)) return new(null, IndexFileProblem.Budget, unit.Header);
+        var read = DatabaseIndex.FromStub(unit, IndexStub.Bytes);
+        if (unit.Listing > 0)
+        {
+            if (unit.Kind == IndexUnitKind.Dataset) read.StaleSeen = unit.Listing;
+            else read.Number = unit.Listing;
+        }
+        read.MarkStored(unit.Generation);
+        lock (gate)
+        {
+            read.Version = !slots.TryGetValue(unit.Name, out var slot) ? versionFloor
+                : !slot.Seeded || slot.Generation == unit.Generation ? slot.Version : -1;
+            SetCopyKeyGen(read, keyGen);
+        }
+        return new(read, IndexFileProblem.None, unit.Header);
+    }
+
     /// <summary>Loads only a saved unit's <see cref="IndexSection.Listing"/> blocks (K22) without decoding Names, Children, or
     /// Definitions, so a selective re-read can merge listings and check <see cref="SqlReloadPlan.Worth"/> first.</summary>
     public IndexLoad<byte[]> LoadListing(SavedUnit unit, CancellationToken token = default, IndexDbPool readerPool = IndexDbPool.Interactive)
     {
         if (unit.Kind == IndexUnitKind.Resource || Current() is not var (at, db) || at.Epoch != unit.Epoch) return new(null, IndexFileProblem.Io);
         if (CurrentGeneration(db, unit.Identity, readerPool) != unit.Generation) return new(null, IndexFileProblem.Io);
-        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unit.Identity, unit.Generation, unit.Salt), token, readerPool: readerPool, blockOpening: BlockOpening);
+        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unit.Identity, unit.Generation, unit.Salt), token, readerPool: readerPool, blockOpening: BlockOpening, unitBlockOpening: UnitBlockOpening);
         try
         {
             token.ThrowIfCancellationRequested();
@@ -4969,14 +5217,14 @@ internal sealed partial class IndexStore : IDisposable
         if (Current() is not var (at, db)) return new(null, IndexFileProblem.Io);
         var (scopeId, unitId) = Ids(at, key);
         if (Row(at, db, scopeId, unitId) is not { Kind: IndexUnitKind.Resource } unit) return new(null, IndexFileProblem.Io);
-        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unitId, unit.Generation, unit.Salt), token, blockOpening: BlockOpening);
+        var source = new BlockSource(db, unit, at.Keys!.For(db.StoreId, unitId, unit.Generation, unit.Salt), token, blockOpening: BlockOpening, unitBlockOpening: UnitBlockOpening);
         try
         {
             var loaded = IndexUnitCodec.Decode(unit.Summary, source, new IndexFileUnit.PlainAccount(mostBytes), true, new IndexFileUnit.Segments<object?>(), token);
             if (loaded.LeftOut > loaded.Table.Count || loaded.Resource is not { } resource) return new(null, IndexFileProblem.Corrupt, unit.Header);
             if (resource != key) return new(null, IndexFileProblem.Identity, unit.Header);
             Used(at, unit.Name, unitId);
-            return new(new(resource, new SavedResource(loaded.Table, loaded.LeftOut)), IndexFileProblem.None, unit.Header, loaded.Extra);
+            return new(new(resource, new SavedResource(loaded.Table, loaded.LeftOut, unit.Summary.NeededBytes)), IndexFileProblem.None, unit.Header, loaded.Extra);
         }
         catch (Exception error)
         {
@@ -5022,7 +5270,7 @@ internal sealed partial class IndexStore : IDisposable
     }
 
     /// <summary>How long shutdown spends turning queued project marks into unit marks before the store closes.</summary>
-    internal static TimeSpan ShutdownMarksLimit { get; set; } = TimeSpan.FromMilliseconds(250);
+    internal static TimeSpan ShutdownMarksLimit { get; } = TimeSpan.FromMilliseconds(250);
 
     /// <summary>The old backend lets go of the store first (D18): the deletions, marks and damage hint rows queued are handed to the
     /// closing store as items it still commits within its second (a unit a later session must not load), then the store closes. A whole

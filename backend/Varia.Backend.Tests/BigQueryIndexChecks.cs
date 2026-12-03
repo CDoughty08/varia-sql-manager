@@ -1175,24 +1175,31 @@ internal static partial class BigQueryIndexChecks
             var buildTask = streamSearch.IndexBigQueryAsync(new ObjectIndexArgs(streamId, Guid.NewGuid().ToString(), StarredProjects: ["star-slow", "star-fast"]), streamSource, CancellationToken.None);
             await slowStarted.Task;
             // star-fast must complete ObjectsAsync BEFORE star-slow finishes DatasetsAsync!
-            var fastFinishedFirst = await Task.WhenAny(fastIndexed.Task, Task.Delay(5_000)) == fastIndexed.Task;
+            var fastFinishedFirst = await Task.WhenAny(fastIndexed.Task, Task.Delay(60_000)) == fastIndexed.Task;
             slowCanFinish.TrySetResult();
             await buildTask;
 
             // Wave 2b memory early-stop cancels remaining discovered DatasetsAsync calls instead of listing every project up front.
             var manyDisc = Enumerable.Range(1, 48).Select(i => $"disc-{i:D2}").ToList();
+            var namesStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var stopSource = new FakeBudgetSource(discoveredProjects: manyDisc, tablesPerDiscovered: 80, columnsPerTable: 0)
             {
                 OnDatasetsAsync = async (project, token) =>
                 {
-                    if (project.StartsWith("disc-", StringComparison.Ordinal)) await Task.Delay(5, token);
+                    // The first few list at once and fill the budget; the rest list only once the memory stop has been called (a
+                    // generous bound returns early), so a starved runner can't finish all 48 before the stop as it could when
+                    // each took 5 ms.
+                    if (project.StartsWith("disc-", StringComparison.Ordinal) && string.CompareOrdinal(project, "disc-04") > 0)
+                        try { await namesStopped.Task.WaitAsync(TimeSpan.FromSeconds(60), token).ConfigureAwait(false); }
+                        catch (TimeoutException) { }
                 }
             };
             using var stopSearch = new ObjectSearchService(new UnusedHost(), new ObjectIndexLimits { MemoryBytes = 6_000, NamesReserveBytes = 0 });
+            stopSearch.NamesStopped = () => namesStopped.TrySetResult();
             var stopId = Guid.NewGuid().ToString();
             await stopSearch.IndexBigQueryAsync(new ObjectIndexArgs(stopId, Guid.NewGuid().ToString()), stopSource, CancellationToken.None);
-            check(fastFinishedFirst && stopSource.DiscoveredDatasetCalls < manyDisc.Count,
-                $"streaming Wave 2 indexes ready starred project before slow sibling finishes listing ({fastFinishedFirst}) and cancels remaining discovered DatasetsAsync on memory stop ({stopSource.DiscoveredDatasetCalls}/{manyDisc.Count})");
+            check(fastFinishedFirst && namesStopped.Task.IsCompleted && stopSource.DiscoveredDatasetCalls < manyDisc.Count,
+                $"streaming Wave 2 indexes ready starred project before slow sibling finishes listing ({fastFinishedFirst}) and cancels remaining discovered DatasetsAsync on memory stop (stopped={namesStopped.Task.IsCompleted}, {stopSource.DiscoveredDatasetCalls}/{manyDisc.Count})");
         }
 
         // 17. missingOnly scoped refresh skips all REST calls when already cleanly covered by discovery, and reads when missing or previously skipped.

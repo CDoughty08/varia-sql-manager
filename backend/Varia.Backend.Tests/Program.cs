@@ -140,6 +140,10 @@ if (args is [ResultWorkBench.Argument, ..])
     return;
 }
 
+// A store's close waits up to a second in the product; a starved runner passes that, and the file then keeps its lock or the
+// store is given up under whichever check is running. Every host the checks make waits longer; a stuck-close check sets the
+// product's limit on its own host. Set once here, before any suite runs beside another.
+Varia.Backend.Search.IndexDbHost.LengthenCloseLimitForChecks(TimeSpan.FromSeconds(30));
 var passed = 0;
 // Every check reads result pages as the product must: through ResultSetBuffer.Body, with the set pinned or leased. A reader
 // that forgets the pin fails whichever check reaches it.
@@ -272,6 +276,12 @@ if (args is [IndexEditorLookupChecks.Argument])
 {
     await IndexEditorLookupChecks.RunAsync(Check);
     Console.WriteLine("Passed " + passed + " index editor lookup checks.");
+    return;
+}
+if (args is [IndexReloadTierChecks.Argument])
+{
+    await IndexReloadTierChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index reload tier checks.");
     return;
 }
 if (args is [IndexBuildLimitChecks.BenchArgument])
@@ -785,7 +795,8 @@ if (liveGroup is null)
         ("MultiQuerySql", () => MultiQuerySqlChecks.RunAsync(Check)),
         ("MultiQueryBigQuery", () => MultiQueryBigQueryChecks.RunAsync(Check)),
         ("ResultCombiner", () => ResultCombinerChecks.RunAsync(Check)),
-        ("IndexRebuilds", () => IndexRebuildsChecks.RunAsync(Check))
+        ("IndexRebuilds", () => IndexRebuildsChecks.RunAsync(Check)),
+        ("IndexReloadTier", () => IndexReloadTierChecks.RunAsync(Check))
     ];
     var suiteNames = offlineSuites.Select(suite => suite.Name).ToArray();
     Check(suiteNames.Distinct().Count() == suiteNames.Length && OfflineSuites.Alone.All(suiteNames.Contains) && OfflineSuites.Weights.Keys.All(suiteNames.Contains)

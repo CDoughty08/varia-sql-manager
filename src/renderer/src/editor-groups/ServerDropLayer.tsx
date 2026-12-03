@@ -10,7 +10,7 @@ import type { Disposable } from '../core/types'
 import { isBigQueryConnection } from '../services/connection-availability'
 import Icon from '../Icon'
 import EnvironmentTag from '../EnvironmentTag'
-import { explorerTargetDragType, type DropHover, type DropLanding, type DropPlace, type DropRect, type DropVerdict, type ServerDrag, type ServerDropService } from './server-drop'
+import { dragMembers, explorerTargetDragType, listNames, type DropHover, type DropLanding, type DropPlace, type DropRect, type DropVerdict, type ServerDrag, type ServerDropService } from './server-drop'
 
 /** Whether motion is reduced (the Options setting that follows the system, when it is on). */
 const reducedMotion = (doc: Document = document): boolean => doc.documentElement.classList.contains('varia-reduced-motion')
@@ -42,6 +42,8 @@ export function placeOf(root: HTMLElement, target: EventTarget | null): Place | 
 export interface ServerDropBindings {
   /** Whether the drag holds the modifier that inserts the name instead (the explorer.dropServerName gesture). */
   insertHeld(event: DragEvent): boolean
+  /** Whether the drag holds the modifier that keeps a single-server query's server and adds the dragged ones (explorer.dropServersAdd). */
+  addHeld?(event: DragEvent): boolean
   /** Makes the group a strip belongs to the active one, so a new query opens there. */
   activateGroupOf(element: Element): void
   /** Optional window/group-scoped wrapper when opening a new query onto a strip (routes into popout groups too). */
@@ -58,8 +60,9 @@ export function bindServerDrop(root: HTMLElement, service: ServerDropService, bi
   const resolve = (event: DragEvent): (DropHover & { element: HTMLElement }) | undefined => {
     const at = placeOf(root, event.target)
     if (!at) return undefined
-    const verdict: DropVerdict = at.place === 'strip' ? service.stripVerdict() : service.verdict(at.tabId, undefined, at.dialect)
-    return { place: at.place, tabId: at.tabId, ...at.dialect ? { dialect: at.dialect } : {}, verdict, insert: at.place === 'editor' && bindings.insertHeld(event), rect: rectOf(at.element), windowId, ownerDocument: root.ownerDocument, element: at.element }
+    const shift = bindings.addHeld?.(event) ?? false
+    const verdict: DropVerdict = at.place === 'strip' ? service.stripVerdict() : service.verdict(at.tabId, undefined, at.dialect, shift)
+    return { place: at.place, tabId: at.tabId, ...at.dialect ? { dialect: at.dialect } : {}, verdict, insert: at.place === 'editor' && bindings.insertHeld(event), shift, rect: rectOf(at.element), windowId, ownerDocument: root.ownerDocument, element: at.element }
   }
   const clearOwnHover = () => {
     const active = service.getSnapshot().hover
@@ -75,7 +78,7 @@ export function bindServerDrop(root: HTMLElement, service: ServerDropService, bi
     service.hover(hover)
     if (at.insert) return
     event.stopPropagation()
-    if (at.verdict.accept) { event.preventDefault(); event.dataTransfer!.dropEffect = at.verdict.action === 'addTarget' ? 'copy' : 'move' }
+    if (at.verdict.accept) { event.preventDefault(); event.dataTransfer!.dropEffect = at.verdict.action === 'addTarget' || at.verdict.action === 'upgrade' ? 'copy' : 'move' }
   }
   // Chromium's dragleave rarely names where the pointer went, so only a pointer outside the area clears what is shown.
   const leave = (event: DragEvent) => {
@@ -98,7 +101,7 @@ export function bindServerDrop(root: HTMLElement, service: ServerDropService, bi
     }
     const plate = at.place === 'editor' ? root.ownerDocument.querySelector('.server-drop-plate') : null
     focusWindowOf(root)
-    service.moveQuery(at.tabId!, plate ? rectOf(plate) : pointRect(event), drag, at.dialect, windowId).catch(bindings.reportError)
+    service.moveQuery(at.tabId!, plate ? rectOf(plate) : pointRect(event), drag, at.dialect, windowId, !!at.shift).catch(bindings.reportError)
   }
   root.addEventListener('dragover', over, true)
   root.addEventListener('dragleave', leave, true)
@@ -124,7 +127,7 @@ function useTabMarks(root: HTMLElement | null, dragging: boolean, hover: DropHov
 
 /** The card under a tab, the plate on an editor/pane and the line under a strip: what the drop will do. */
 function DropCard({ hover, drag, mode }: { hover: DropHover; drag: ServerDrag; mode: 'card' | 'plate' }) {
-  const { documents, connections, gestures } = useWorkbench()
+  const { documents, connections, gestures, serverDrop } = useWorkbench()
   const all = useServiceSnapshot(connections)
   const document = hover.tabId ? documents.get(hover.tabId) : undefined
   const from = all.find(connection => connection.id === document?.connectionId), to = all.find(connection => connection.id === drag.connectionId)
@@ -133,9 +136,26 @@ function DropCard({ hover, drag, mode }: { hover: DropHover; drag: ServerDrag; m
   const environment = to?.options.environment
   const docName = document?.name ?? 'this query'
   const isMulti = !!document?.multiMode
+  const members = dragMembers(drag), several = members.length > 1
+  const nameOf = (connectionId: string) => { const connection = all.find(item => item.id === connectionId); return connection ? connection.displayName ?? connection.server : connectionId }
+  const noun = (count: number) => dragProvider === 'bigquery' ? count === 1 ? 'BigQuery project' : 'BigQuery projects' : count === 1 ? 'SQL Server' : 'SQL Servers'
+  const servers = (count: number) => count === 1 ? 'server' : 'servers'
+  const plan = hover.place !== 'strip' && hover.verdict.accept && ((several && hover.verdict.action === 'addTarget') || hover.verdict.action === 'replace' || hover.verdict.action === 'upgrade')
+    ? serverDrop.plan(hover.tabId, drag, hover.dialect, !!hover.shift).merge : undefined
+  const added = plan?.added ?? []
+  const skippedNote = plan && (plan.duplicate.length || plan.overLimit.length) ? [
+    plan.duplicate.length ? `${listNames(plan.duplicate.map(nameOf))} ${plan.duplicate.length === 1 ? 'is' : 'are'} already targeted.` : '',
+    plan.overLimit.length ? `${listNames(plan.overLimit.map(nameOf))} would pass the limit of 32 servers.` : ''
+  ].filter(Boolean).join(' ') : ''
+  // Shift swaps what a drop on a single-server query does: keep its server and add (a plain drop moves or replaces).
+  const add = gestures.modifiers('explorer.dropServersAdd') ? gestures.phrase('explorer.dropServersAdd') : undefined
+  const shiftHint = add && !isMulti && hover.place !== 'strip' && from && document?.connectionId && (document.provider ?? 'sqlserver') === dragProvider && (several || document.connectionId !== drag.connectionId)
+    ? hover.shift ? `Release the key to ${several ? `replace ${fromName} with these` : `move the query to ${toName}`}.` : `${add[0]!.toUpperCase()}${add.slice(1)} to keep ${fromName} and add ${several ? 'these' : toName} instead.`
+    : undefined
   let title: string, body: React.ReactNode = null
   if (hover.place === 'strip') {
-    title = `Open a new query on ${toName}${drag.database ? ` · ${drag.database}` : ''}`
+    title = several ? `Open a new multi-server query on ${members.length} ${noun(members.length)}` : `Open a new query on ${toName}${drag.database ? ` · ${drag.database}` : ''}`
+    if (several) body = <div className="server-drop-note">{listNames(members.map(member => member.server))}</div>
   } else if (!hover.verdict.accept) {
     switch (hover.verdict.reason) {
       case 'notQuery':
@@ -145,9 +165,11 @@ function DropCard({ hover, drag, mode }: { hover: DropHover; drag: ServerDrag; m
         title = `${document?.name ?? 'This query'} is executing. Stop the query to change its servers.`
         break
       case 'same':
-        title = isMulti
-          ? `${toName} is already targeted by ${docName}.`
-          : `This query is already on ${toName}; its session is kept.`
+        title = several
+          ? `These ${noun(2)} are already targeted by ${docName}.`
+          : isMulti
+            ? `${toName} is already targeted by ${docName}.`
+            : `This query is already on ${toName}; its session is kept.`
         break
       case 'disconnected':
         title = `${toName} is not connected.`
@@ -156,7 +178,7 @@ function DropCard({ hover, drag, mode }: { hover: DropHover; drag: ServerDrag; m
         title = 'Wait for the current operation to finish.'
         break
       case 'wrongEngine':
-        title = `${toName} uses a different engine than ${docName}. Use New Cross-Engine SELECT… to combine SQL Server and BigQuery.`
+        title = `${several ? `These ${noun(2)} use` : `${toName} uses`} a different engine than ${docName}. Use New Cross-Engine SELECT… to combine SQL Server and BigQuery.`
         break
       case 'wrongDialectPane':
         title = `Drop ${dragProvider === 'bigquery' ? 'BigQuery' : 'SQL Server'} connections onto the ${dragProvider === 'bigquery' ? 'GoogleSQL' : 'Transact-SQL'} pane.`
@@ -169,19 +191,33 @@ function DropCard({ hover, drag, mode }: { hover: DropHover; drag: ServerDrag; m
     title = `Change ${docName}'s database to ${drag.database}`
   } else if (hover.verdict.action === 'updateTargetDatabase') {
     title = `Change ${toName}'s ${dragProvider === 'bigquery' ? 'dataset' : 'database'} to ${drag.database} in ${docName}`
+  } else if (hover.verdict.action === 'replace' || hover.verdict.action === 'upgrade') {
+    const count = plan?.targets.length ?? members.length
+    const replacing = hover.verdict.action === 'replace'
+    title = replacing
+      ? `Run ${docName} on ${added.length} ${servers(added.length)}${from ? ` instead of ${fromName}` : ''}`
+      : `Add ${several ? `${added.length} ${servers(added.length)}` : toName} to ${docName}`
+    body = <>
+      <div className="server-drop-move">
+        {replacing && from && <><span className="server-drop-from">{fromName}</span><Icon name="arrow-right" /></>}
+        {!replacing && <Icon name="add" />}
+        <span className="server-drop-to">{listNames(added.map(nameOf))}</span>
+      </div>
+      <div className="server-drop-note">{`Becomes a multi-server query on ${count} ${noun(count)}.${from ? ` Its session on ${fromName} ends and its results close.` : ''}${skippedNote ? ` ${skippedNote}` : ''}`}</div>
+    </>
   } else if (hover.verdict.action === 'addTarget') {
-    title = `Add ${toName} to ${docName}`
+    title = several ? `Add ${added.length} ${servers(added.length)} to ${docName}` : `Add ${toName} to ${docName}`
     const targets = document?.multiTargets ?? []
     const existing = targets.find(item => item.connectionId === drag.connectionId)
       ?? (to?.targetId ? targets.find(item => item.targetId === to.targetId) : undefined)
     const previewDb = drag.database ?? existing?.database ?? to?.database
-    const dbText = `${dragProvider === 'bigquery' ? 'Default dataset' : 'Database'}: ${previewDb || (dragProvider === 'bigquery' ? 'none' : 'master')}.`
+    const dbText = several ? '' : `${dragProvider === 'bigquery' ? 'Default dataset' : 'Database'}: ${previewDb || (dragProvider === 'bigquery' ? 'none' : 'master')}.`
     const paneNote = document?.multiMode === 'cross'
       ? ` Targets the ${dragProvider === 'bigquery' ? 'GoogleSQL' : 'Transact-SQL'} pane.`
       : ''
     body = <>
-      <div className="server-drop-move"><Icon name="add" /><span className="server-drop-to">{toName}</span>{environment && <EnvironmentTag environment={environment} place="list" />}</div>
-      <div className="server-drop-note">{`${dbText}${paneNote}`}</div>
+      <div className="server-drop-move"><Icon name="add" /><span className="server-drop-to">{several ? listNames(added.map(nameOf)) : toName}</span>{!several && environment && <EnvironmentTag environment={environment} place="list" />}</div>
+      <div className="server-drop-note">{[dbText, paneNote.trim(), skippedNote].filter(Boolean).join(' ')}</div>
     </>
   } else {
     title = `Move ${docName} to ${toName}`
@@ -191,12 +227,13 @@ function DropCard({ hover, drag, mode }: { hover: DropHover; drag: ServerDrag; m
     </>
   }
   const insert = gestures.modifiers('explorer.dropServerName') ? gestures.phrase('explorer.dropServerName') : undefined
-  const hint = mode === 'plate' && insert ? `${insert[0].toUpperCase()}${insert.slice(1)} to insert the name instead.` : undefined
+  const insertHint = mode === 'plate' && insert ? `${insert[0].toUpperCase()}${insert.slice(1)} to insert the name instead.` : undefined
+  const hints = [shiftHint, insertHint].filter(Boolean)
   return <div className={mode === 'plate' ? 'server-drop-plate' : 'server-drop-card'} role="status" aria-label="Server drop" data-refused={!hover.verdict.accept || undefined}>
     {mode === 'plate' && <span className="server-drop-plug" aria-hidden="true"><Icon name={!hover.verdict.accept ? 'circle-slash' : drag.database ? 'database' : dragProvider === 'bigquery' ? 'bigquery' : 'server'} /></span>}
     <div className="server-drop-title">{title}</div>
     {body}
-    {hint && <div className="server-drop-hint">{hint}</div>}
+    {hints.length > 0 && <div className="server-drop-hint">{hints.join(' ')}</div>}
   </div>
 }
 

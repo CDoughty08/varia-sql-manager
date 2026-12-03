@@ -234,13 +234,20 @@ export interface ObjectIndexParams {
   /** A full build only: pass 2 reads these locations with the billed bulk queries. */
   readonly bulk?: BigQueryBulkIndex
   /** Either engine: the memory every connection's index shares, in MiB (objectExplorer.search.memoryLimitMiB), from this build
-   *  on; absent leaves the limit as it is. Nothing held is dropped when it is lowered. */
+   *  on; absent leaves the limit as it is. Lowering it via explorer.index.setMemoryLimit evicts cold-backed tiers at once when
+   *  saving is on, and drops nothing held while running store-less. */
   readonly memoryLimitMiB?: number
 }
 /** `agent`: SQL Server Agent's objects were left out, not the database named (msdb, where they are read). `project`: a BigQuery
  *  dataset's project (`database` is the dataset, or empty when the project's listing failed). `details`: the dataset is indexed, but
  *  some of its objects' details (pass 2) could not be read. */
 export interface ObjectIndexSkip { readonly database: string; readonly code: string; readonly message: string; readonly agent?: boolean; readonly project?: string; readonly details?: boolean }
+/** Store-level problems reported on the index line across connections (mirrors IndexStoreMode's failure modes). */
+export const objectIndexStoreStates = ['heldElsewhere', 'damaged', 'unavailable'] as const
+export type ObjectIndexStoreState = typeof objectIndexStoreStates[number]
+/** Causes explaining why a unit has parts left out or could not be saved on disk (mirrors C# IndexLeftOutCause). */
+export const objectIndexLeftOutCauses = ['memory', 'diskSpace', 'diskLimit', 'damage', 'namesBound'] as const
+export type ObjectIndexLeftOutCause = typeof objectIndexLeftOutCauses[number]
 /** none: never built; building: a build is reading; ready: the last build ended. `indexed` counts the databases read so far. */
 export interface ObjectIndexStatus {
   readonly state: 'none' | 'building' | 'ready'
@@ -285,10 +292,18 @@ export interface ObjectIndexStatus {
   readonly checking?: true
   /** Units marked (by DDL, or due by age) and not yet checked. */
   readonly stale?: number
-  /** Units that cannot be checked yet: a SQL Server read with no fingerprint, a BigQuery dataset loaded and not yet listed. */
+  /** Units that cannot be checked yet: a SQL Server read with no fingerprint, or a unit flagged too_large / names_too_large on disk (SQL Server or BigQuery). */
   readonly unverified?: number
   /** The saved indexes were reset this run: their key could no longer be read (docs/object-search.md, Saved index). */
   readonly keyReset?: true
+  /** Units kept as stubs only (past the names cap) and searched on disk (absent when zero). */
+  readonly onDiskUnits?: number
+  /** Units whose disk copy was lost or refused and that have parts left out (distinct from memory-cut `leftOut` definitions; absent when zero). */
+  readonly leftOutUnits?: number
+  /** Distinct causes for left-out or disk-refused units (absent when empty). */
+  readonly leftOutCauses?: readonly ObjectIndexLeftOutCause[]
+  /** Store-level problem affecting the saved index across connections (absent when saving normally or off by choice/platform). */
+  readonly storeState?: ObjectIndexStoreState
 }
 export interface ObjectIndexResult { readonly status: ObjectIndexStatus; readonly elapsedMs: number }
 /** explorer.indexStatus: what a connection's index holds now, without building or searching. */

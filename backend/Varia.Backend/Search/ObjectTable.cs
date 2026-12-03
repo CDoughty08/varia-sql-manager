@@ -193,12 +193,12 @@ internal sealed class ObjectTable
     /// <summary>A table of parts <see cref="IndexUnitCodec"/> decoded and checked, whose texts are in their tiers' ranges
     /// (<see cref="TextsTiered"/>): Names' in <c>[0, nameTexts)</c>, those only Children names in <c>[nameTexts, childTextEnd)</c>.</summary>
     internal static ObjectTable FromParts(ObjectEntry[] entries, object?[] texts, ObjectShapes.Shape[] shapes, Dictionary<int, DateTime>? dates, ObjectDetails? details, int nameTexts,
-        int childTextEnd)
+        int childTextEnd, bool childrenCold = false, bool definitionsCold = false)
     {
         if (nameTexts < 0 || childTextEnd < nameTexts || childTextEnd > texts.Length) throw new ArgumentOutOfRangeException(nameof(nameTexts));
         var names = 0;
         while (names < entries.Length && !IndexTiers.IsDetail(entries[names], shapes)) names++;
-        return new(entries, texts, shapes, dates, details, names, nameTexts, childTextEnd);
+        return new(entries, texts, shapes, dates, details, names, nameTexts, childTextEnd, childrenCold, definitionsCold);
     }
 
     /// <summary>The type of the column, parameter or scalar function at <paramref name="at"/>, or null.</summary>

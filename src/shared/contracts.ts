@@ -503,13 +503,17 @@ export interface ResultMemoryDetail {
  *  metrics). Objects and definitions count each held table once (a shared resource set once): `definitions` and
  *  `packedDefinitions` are objects, `definitionTexts` and `packedTexts` the distinct texts behind them. `packedBytes` is what
  *  the packed texts cost and `packedTextBytes` what they would as strings. `texts` and `references` are the shared pool's
- *  distinct texts and the references to them. `recordBytes`, `nameBytes`, `definitionBytes` and `readingBytes` (what reads
- *  still running added) add up to the budget's use. `cut` is definitions left out or cut short, `childrenLeftOut` databases
- *  indexed without their children. The times are absent before the first build or search. */
+ *  distinct texts and the references to them. `recordBytes`, `stubBytes`, `listingBytes`, `nameBytes`, `definitionBytes`,
+ *  `leasedEvictedBytes` and `readingBytes` (what reads still running added) add up to the budget's use. `scratchBytes` counts
+ *  active cold-scan and read-alone scratch (held back inside the limit); `pendingWriteBytes` counts queued saves and
+ *  pendingPass2 bytes (overlapping held units, counter only); `sqliteNativeBytes` reports SQLite's pinned connection caches
+ *  outside the budget (~9 MiB while open, 0 store-less). `cut` is definitions left out or cut short, `childrenLeftOut`
+ *  databases indexed without their children. The times are absent before the first build or search. */
 export interface IndexMemoryDetail {
   connections: number; objects: number; texts: number; references: number; definitions: number; packedDefinitions: number; definitionTexts: number; packedTexts: number
   packedBytes: number; packedTextBytes: number; cut: number; childrenLeftOut: number; recordBytes: number; nameBytes: number; definitionBytes: number; readingBytes: number
   lastBuildMs?: number; lastSearchMs?: number
+  stubBytes?: number; listingBytes?: number; leasedEvictedBytes?: number; scratchBytes?: number; pendingWriteBytes?: number; sqliteNativeBytes?: number
 }
 /** How the saved Search Objects index stands (docs/object-search.md, Saved index): encrypted under the key main holds,
  *  unencrypted by the user's choice where the system has no key store, turned off in Options, off because there is no key

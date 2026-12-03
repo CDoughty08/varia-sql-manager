@@ -8,7 +8,7 @@ matches; a gesture matches when all of its modifiers are held. "Modifier" gestur
 pointing; "Command" gestures run a command that the keyboard also reaches; "Fixed" gestures belong to the platform,
 Chromium, or a library and cannot be remapped. "Choices" are the modifiers the Shortcuts page will offer.
 
-## Gestures (27)
+## Gestures (28)
 
 ### Global
 
@@ -23,7 +23,8 @@ Chromium, or a library and cannot be remapped. "Choices" are the modifiers the S
 | Zoom Editor Text | `editor.wheelZoom` | Scroll up to enlarge editor text or down to shrink it for this session. | Fixed | Ctrl+Wheel editor text | Ctrl+Wheel editor text | ⌃ Wheel editor text | Locked: Monaco handles editor zoom. On macOS, Command+wheel and trackpad pinch also work. | — |
 | Peek Definition on Hover | `editor.peekHover` | Peeks the object whose name the pointer rests on (a table, view, procedure, function and so on) in a card beside it. | Modifier | Ctrl+Hover an object name | Ctrl+Hover an object name | ⌘ Hover an object name | Choose: Ctrl / ⌘, Shift / ⇧, Off | Peek Definition (`edit.peekDefinition`) |
 | Open Definition in Peek Tab | `editor.goToDefinition` | Opens Peek on the object whose name is clicked (a table, view, procedure, function and so on) in a document tab. | Command | Ctrl+Click an object name | Ctrl+Click an object name | ⌘ Click an object name | Choose: Ctrl / ⌘, Alt / ⌥ | Open Definition in Peek Tab (`edit.openPeekTab`) |
-| Insert Server Name | `explorer.dropServerName` | Holding the modifier while dropping a server or database on a query's editor inserts its name at the caret instead of moving the query. | Modifier | Ctrl+Drag a server or database | Ctrl+Drag a server or database | ⌥ Drag a server or database | Choose: Ctrl / ⌥, Alt / ⇧, Shift / ⌘, Off | Copy Name (`explorer.copyName`) |
+| Insert Server Name | `explorer.dropServerName` | Holding the modifier while dropping a server or database on a query's editor inserts its name at the caret instead of moving the query. | Modifier | Ctrl+Drag a server or database | Ctrl+Drag a server or database | ⌥ Drag a server or database | Choose: Ctrl / ⌥, Alt / ⌘, Off | Copy Name (`explorer.copyName`) |
+| Add Servers to Query | `explorer.dropServersAdd` | Holding the modifier while dropping servers on the tab or editor of a single-server query keeps its server and adds them beside it, making a multi-server query, instead of moving the query or replacing its server. | Modifier | Shift+Drag one or more servers | Shift+Drag one or more servers | ⇧ Drag one or more servers | Choose: Shift / ⇧, Alt / ⌘, Off | — |
 
 ### Results Grid
 
