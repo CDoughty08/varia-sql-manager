@@ -602,7 +602,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   in the hours); Up/Down step (minutes and seconds wrap without carrying, hours run through the day so 11 AM steps to 12 PM),
   Home/End go to a part's ends, Left/Right, `:` and Space move between parts, Backspace drops the last digit typed or clears the
   part, A and P set AM and PM, and a pasted time (14:30, 2:30 PM, 2:30:05 pm) fills the field. The clock button or Alt+Down opens
-  a picker of Hour, Min, Sec and AM/PM columns: a click or Up/Down sets the time at once, Left/Right change column, Set or Enter
+  a picker of Hour, Min, Sec and AM/PM columns: a click or Up/Down sets the time at once (each column wraps on itself, so in the
+  picker 11 steps down to 12 on the same AM or PM), Left/Right change column, Set or Enter
   keeps it, Cancel or Escape puts back the time it opened on, and a press elsewhere keeps it. The picker has no Now: Varia knows
   the server's clock only as of its last read. The parts are real inputs, so the workbench's keys treat them as text entry.
 - **Theme, focus, and selector invariants.** Zero literal `px`/`pt`/`em`/`rem` font sizes (`tests/theme-metrics.test.ts` + `src/shared/theme/metrics.ts`); token color/background pairs registered in `src/shared/theme/contrast-pairs.ts` (`tests/theme-contrast.test.ts`); `transition: none` on button/row state rules; Agent tab focus fallback includes `.inspector-tab[tabindex="0"]` (`src/renderer/src/core/workbench.ts`); and smoke selectors live only in `scripts/fixtures/ui.mjs` (`tests/smoke-selectors.test.ts`).

@@ -170,6 +170,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 @media (forced-colors: active) {
   .time-field-part:focus { background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .time-picker-option[aria-selected="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .time-picker-list:focus-visible { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .time-field-part[data-typing] { text-decoration: underline; }
 }
 @media (forced-colors: active) {
   .ui-field:focus-visible, .ui-button:focus-visible { outline-color: Highlight; }

@@ -1,5 +1,5 @@
-// Pure state for DraftInput: a native date or time input keeps its own typing state per segment (3 then 0 builds 30, then the caret
-// moves on), and any value written into the element resets it. So the text shown is the element's own text for as long as it still
+// Pure state for DraftInput: a native date input keeps its own typing state per segment (a year typed digit by digit), and any
+// value written into the element resets it. So the text shown is the element's own text for as long as it still
 // stands for the value the parent holds, and the parent's value is written only when it changed from outside.
 
 /** The element's last text and the value it stood for when typed. */

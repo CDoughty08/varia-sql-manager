@@ -49,8 +49,11 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
     input?.focus({ preventScroll: true })
     input?.select()
   }
+  // The last value the field itself sent: a value that differs came from outside (a reload, a preset).
+  const sent = useRef(value)
   const change = (next: number, keep?: Typing) => {
     setTyping(keep && { ...keep, base: next })
+    sent.current = next
     if (next !== value) onChange(next)
   }
 
@@ -108,8 +111,13 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
     const layer = field?.closest<HTMLElement>('.modal-backdrop') ?? field?.ownerDocument.body
     if (!layer) return
     setTyping(undefined)
+    sent.current = value
     setPicker({ saved: value, column: Math.min(index, columns.length - 1), layer })
   }
+  // A time set from outside while the picker is open is the one Cancel puts back, so Escape never undoes it.
+  useEffect(() => {
+    if (value !== sent.current) { sent.current = value; setPicker(state => state && state.saved !== value ? { ...state, saved: value } : state) }
+  }, [value])
   function close(keep: boolean, refocus: boolean) {
     if (!picker) return
     if (!keep && value !== picker.saved) onChange(picker.saved)
@@ -129,6 +137,9 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); focusColumn(column + (event.key === 'ArrowLeft' ? -1 : 1)) }
   }
   const popoverKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    // The picker owns its keys: React would bubble them through the portal to the field's parents, and a dialog behind it
+    // takes Enter as OK and Escape as Cancel.
+    event.stopPropagation()
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(false, true) }
     else if (event.key === 'Tab') {
       // Tab stays in the picker (its column and buttons), as in a dialog: Set, Cancel or Escape leave it.
@@ -203,6 +214,9 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
       <Icon name="watch" />
     </button>
     {picker && createPortal(<div ref={popover} id={`${ids}picker`} className="time-picker" role="dialog" aria-label="Choose a time" onKeyDown={popoverKey}
+      // A press on its headings, gaps or padding keeps the focus where it is, so the picker stays open (its columns take the
+      // focus themselves on a click).
+      onMouseDown={event => event.preventDefault()}
       style={place ? { top: `${place.top}px`, left: `${place.left}px` } : { visibility: 'hidden' }}>
       <div className="time-picker-columns">
         {columns.map((column, index) => {

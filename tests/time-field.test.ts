@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
 import ScheduleEditor from '../src/renderer/src/agent/ScheduleEditor'
 import { draftChange, draftText, type FieldDraft } from '../src/renderer/src/kit/draft-field'
+import DraftInput from '../src/renderer/src/kit/DraftInput'
 import TimeField from '../src/renderer/src/kit/TimeField'
 import {
   edgePart, eraseDigit, parseTimeText, partText, pickerColumns, pickerStep, stepPart, timeParts, timeWords, typeDigit, typeMeridiem, withPart, type TimeClock, type TimePart
@@ -120,6 +121,24 @@ describe('draft-field', () => {
     }
     expect(value).toBe(20270101)
     expect(draftText(draft, 20280101, formatDate)).toBe('2028-01-01')
+  })
+})
+
+describe('DraftInput', () => {
+  it('draws the date it still holds once a cleared field is left, not a blank the save would not send', async () => {
+    function Dated() {
+      const [value, setValue] = useState(20260101)
+      return createElement(DraftInput<number>, { type: 'date', 'aria-label': 'Start date', value, format: formatDate, parse: parseDate, onCommit: setValue })
+    }
+    const host = await mount(createElement(Dated))
+    const input = host.querySelector<HTMLInputElement>('input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(input.value).toBe('')
+    await act(async () => { input.focus(); input.blur() })
+    expect(input.value).toBe('2026-01-01')
   })
 })
 
@@ -281,6 +300,38 @@ describe('The time picker', () => {
     backdrop.append(dialog)
     await act(async () => { dialog.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
     expect(picker()!.parentElement).toBe(backdrop)
+  })
+
+  it('keeps its keys from a dialog behind it, so Enter sets the time without pressing the dialog’s OK', async () => {
+    const reached: string[] = []
+    const host = await mount(createElement('form', { onKeyDown: (event: { key: string }) => reached.push(event.key) }, createElement(Field, { seen: [] })))
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await key(document.activeElement!, 'ArrowDown')
+    await key(document.activeElement!, 'Enter')
+    expect(picker()).toBeNull()
+    expect(reached).toEqual([])
+  })
+
+  it('stays open on a press on its headings or padding', async () => {
+    const host = await mount(createElement(Field, { seen: [] }))
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    picker()!.querySelector('.time-picker-heading')!.dispatchEvent(press)
+    expect(press.defaultPrevented).toBe(true)
+  })
+
+  it('puts back a time set from outside while it was open, not the one it opened on', async () => {
+    let set: (value: number) => void = () => {}
+    function Outside() {
+      const [value, setValue] = useState(at(9, 15))
+      set = setValue
+      return createElement(TimeField, { label: 'When', value, onChange: setValue })
+    }
+    const host = await mount(createElement(Outside))
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    await act(async () => { set(at(18, 0)) })
+    await key(document.activeElement!, 'Escape')
+    expect(shown(host, 'When')).toBe('06 00 00 PM')
   })
 
   it('takes a pasted time and ignores text that is no time', async () => {
