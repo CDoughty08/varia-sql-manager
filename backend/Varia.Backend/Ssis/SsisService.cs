@@ -232,7 +232,9 @@ internal sealed class SsisService : IDisposable
             // The packages view backs no write, so nothing compares its revision.
             SsisPackagesModel => null,
             SsisCatalogModel { Truncated: true } or SsisProjectModel { Truncated: true } or SsisPackageModel { Truncated: true } or SsisEnvironmentModel { Truncated: true } => null,
-            SsisCatalogModel catalog => new object?[] { catalog.View, catalog.Name, catalog.Properties?.Select(item => new[] { item.Name, item.Value }).ToList() },
+            // Only the properties: Configure Catalog's preflight reads them again without the rest of the model (the name and the
+            // customized levels are not what it changes).
+            SsisCatalogModel catalog => CatalogBasis(catalog.Properties),
             SsisFolderModel folder => new object?[] { folder.View, folder.Id, folder.Name, folder.Description },
             SsisProjectModel project => new object?[] { project.View, project.Id, project.Folder, project.Name, project.Description, project.VersionLsn, project.Deployed, Parameters(project.Parameters),
                 project.References.Select(item => new object?[] { item.Id, item.Type, item.Folder, item.Environment }).ToList() },
@@ -246,6 +248,11 @@ internal sealed class SsisService : IDisposable
         static List<object?[]> Parameters(List<SsisParameterDto> parameters) =>
             [.. parameters.Select(item => new object?[] { item.Name, item.DataType, item.Required, item.Sensitive, item.DesignDefault, item.Value, item.ValueType, item.ValueSet, item.Variable })];
     }
+
+    private static object?[] CatalogBasis(IEnumerable<SsisPropertyDto>? properties) => ["catalog", properties?.Select(item => new[] { item.Name, item.Value }).ToList()];
+    /// <summary>The catalog describe's revision of these properties, as Configure Catalog's preflight reads them.</summary>
+    internal static string CatalogRevision(IEnumerable<SsisPropertyDto> properties) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(CatalogBasis(properties), RevisionJson))));
 
     private static RequestException Busy() => new("BUSY", "Other Integration Services requests are running on this server. Retry after they finish.");
 
@@ -380,7 +387,8 @@ internal sealed class SsisService : IDisposable
         }
         await reader.NextResultAsync(token);
         var runs = new List<SsisPackageRunDto>();
-        while (await reader.ReadAsync(token)) runs.Add(new(reader.GetInt64(0), reader.GetInt32(1), null, Time(reader, 2), Time(reader, 3)));
+        // Each run's caller and error and warning counts, as the package step reads them, for the run history's cards.
+        while (await reader.ReadAsync(token)) runs.Add(new(reader.GetInt64(0), reader.GetInt32(1), null, Time(reader, 2), Time(reader, 3), Text(reader, 4), reader.GetInt64(5), reader.GetInt64(6)));
         await reader.NextResultAsync(token);
         long? newer = await reader.ReadAsync(token) ? reader.GetInt64(0) : null;
         await reader.NextResultAsync(token);
@@ -600,7 +608,16 @@ internal sealed class SsisService : IDisposable
                         properties.Add(new(reader.GetString(0), value));
                     }
                 }
-                model = new SsisCatalogModel("catalog", target.Name!, profile.View(), folders, properties, budget.Truncated);
+                // Truncated covers the properties only: it voids the revision, and a long list of customized levels must not stop Apply
+                // (a level cut from the list is just not offered).
+                var truncated = budget.Truncated;
+                List<string>? levels = null;
+                if (!truncated && profile.Roles.Admin && profile.Features.CustomizedLoggingLevels && await reader.NextResultAsync(token))
+                {
+                    levels = [];
+                    while (await reader.ReadAsync(token) && budget.Take(levels.Count, rows, reader.GetString(0).Length)) levels.Add(reader.GetString(0));
+                }
+                model = new SsisCatalogModel("catalog", target.Name!, profile.View(), folders, properties, truncated, levels);
                 break;
             }
             case "folder":

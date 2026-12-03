@@ -156,6 +156,7 @@ internal static class SearchHardeningLiveChecks
             await Session(connectionId);
             check(outcomes.GetValueOrDefault(database) == "unverifiable" && Names(connectionId, marker + "_ghost").Count == 0 && Names(connectionId, "c1").Contains("column:hd.Child.c1"),
                 "and the next session reads it whole, as committed (" + outcomes.GetValueOrDefault(database) + ")");
+            service.Search.Forget(connectionId);
             await service.Search.Store.ClearAsync();
             await service.Search.Store.Idle();
             Uncommitted("CREATE TABLE hd." + marker + "_ghost (id int);");
@@ -163,6 +164,7 @@ internal static class SearchHardeningLiveChecks
             finally { Committed(); }
             check(unverified.GetValueOrDefault(database) == "objects" && Saved(scope, database) is null,
                 "a whole read that saw a table created and rolled back is saved unverified (" + unverified.GetValueOrDefault(database) + ")");
+            service.Search.Forget(connectionId);
             await service.Search.Store.ClearAsync();
             await service.Search.Store.Idle();
             Uncommitted("CREATE TYPE hd." + marker + "_tt AS TABLE (id int, note nvarchar(20));");

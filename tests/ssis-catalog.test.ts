@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { kindScope } from '../src/shared/explorer/refs'
 import { nodeKinds } from '../src/shared/explorer/catalog'
 import {
-  catalogDatabase, catalogProbeRetryMs, describeTargets, describeViews, executableResults, finalStatuses, loggingLevels, messageSourceTypes, messageTypes, openStatuses, operationStatuses, operationTypes,
+  catalogDatabase, catalogProbeRetryMs, catalogPropertySpecs, describeTargets, describeViews, executableResults, finalStatuses, loggingLevels, messageSourceTypes, messageTypes, openStatuses, operationStatuses, operationTypes,
   parameterObjectTypes, permissionTypes, securableTypes, ssisActions, ssisActionVerbs, ssisCatalogJson, ssisErrorCodes, ssisErrorRetryable, ssisFeatures, ssisFeatureSources, ssisLimits,
   stoppableOperationTypes, systemParameters, createCatalog, catalogBackupFile,
   isSsisDocumentKind, ssisCommandEntries, ssisDocumentKinds, ssisDocumentName, ssisDocumentSpecs, ssisVerbContextKey, ssisVerbContextValues, ssisVerbMenuState, ssisVerbs, ssisVerbSpecs, validationStatuses
@@ -91,7 +91,10 @@ describe('SSIS catalogue', () => {
     expect(ssisErrorRetryable).toMatchObject({ CATALOG_EXISTS: false, CLR_REQUIRED: false })
   })
   it('declares each ssis.execute verb with its steps, procedures and gates, Stop Operation first', () => {
-    expect(ssisActionVerbs).toEqual(['stopOperation', 'createCatalog', 'addReference', 'removeReference'])
+    expect(ssisActionVerbs).toEqual(['stopOperation', 'configureCatalog', 'createCatalog', 'addReference', 'removeReference'])
+    // Configure Catalog calls configure_catalog once per changed property: a step per writable property, compared with the describe's revision.
+    expect(ssisActions.configureCatalog).toMatchObject({ title: 'Configure Catalog', procedures: ['configure_catalog'], revision: true, windowsAuthOnBox: true, scope: 'catalog' })
+    expect(ssisActions.configureCatalog.steps).toEqual(catalogPropertySpecs.filter(spec => spec.writable).map(spec => `Set ${spec.label}`))
     expect(ssisActions.stopOperation).toEqual({ title: 'Stop Operation', steps: ['Stop the operation'], procedures: ['stop_operation'], revision: false, windowsAuthOnBox: true, scope: 'catalog' })
     // Create Catalog runs in master and calls none of the catalog's procedures (they do not exist yet); a sysadmin SQL Server
     // login may run it, as in SSMS.
@@ -106,7 +109,8 @@ describe('SSIS catalogue', () => {
       const spec = ssisActions[verb]
       expect(spec.steps.length, verb).toBeGreaterThan(0)
       for (const name of spec.procedures) expect(name, verb).toMatch(/^[a-z_]+$/)
-      if (spec.scope === 'catalog') expect(spec.procedures.length, verb).toBe(spec.steps.length)
+      // Each catalog step is one call of its verb's procedures (Configure Catalog's every step the same one).
+      if (spec.scope === 'catalog') expect(spec.procedures.length, verb).toBe(verb === 'configureCatalog' ? 1 : spec.steps.length)
     }
     // Executions and validations, by the code table's own types.
     expect([...stoppableOperationTypes]).toEqual([200, 300, 301])

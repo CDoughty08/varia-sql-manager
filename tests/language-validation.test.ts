@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { validateRequest, validateResult } from '../src/main/validation'
-import { languageLimits } from '../src/shared/language-service'
+import { methodPolicies } from '../src/shared/ipc/methods'
+import { languageCancelSchema, languageLimits } from '../src/shared/language-service'
+import { languageLookupResultSchema } from '../src/shared/language-lookup'
 
 const request = () => ({ documentId: crypto.randomUUID(), version: 1, text: 'SELECT N\'😀\';\r\nSELECT 1',
   context: { providerId: 'sqlserver', connectionId: crypto.randomUUID(), database: ' padded database ' }, position: { line: 1, character: 8 } })
@@ -50,5 +52,37 @@ describe('language-service IPC boundary', () => {
       expect(() => validateRequest('language.refresh', { ...refresh, ...patch })).toThrow('Invalid request')
     expect(validateResult('language.refresh', { refreshed: true })).toEqual({ refreshed: true })
     expect(() => validateResult('language.refresh', { refreshed: true, command: 'run' })).toThrow('invalid answer')
+  })
+  it('pins Lookup and Metadata lanes and validates T-3c wait, requestId, loading, coldDatabases and languageCancel', () => {
+    expect(methodPolicies['language.lookup'].lane).toBe('lookup')
+    expect(methodPolicies['language.complete'].lane).toBe('lookup')
+    expect(methodPolicies['language.hover'].lane).toBe('lookup')
+    expect(methodPolicies['language.hydrate'].lane).toBe('metadata')
+    expect(methodPolicies['language.diagnostics'].lane).toBe('metadata')
+
+    const reqId = crypto.randomUUID(), connId = crypto.randomUUID()
+    const lookupValid = { connectionId: connId, requests: [{ path: ['p', 'd', 't'], details: true }], wait: true, requestId: reqId }
+    expect(validateRequest('language.lookup', lookupValid)).toEqual(lookupValid)
+    expect(() => validateRequest('language.lookup', { ...lookupValid, requestId: 'not-a-uuid' })).toThrow('Invalid request')
+    expect(() => validateRequest('language.lookup', { ...lookupValid, wait: 'yes' })).toThrow('Invalid request')
+    expect(languageLookupResultSchema.safeParse({ index: 'ready', answers: [{ state: 'loading', path: ['p', 'd', 't'], items: [], truncated: false }] }).success).toBe(true)
+
+    const hoverValid = { ...request(), requestId: reqId }
+    expect(validateRequest('language.hover', hoverValid)).toEqual(hoverValid)
+    expect(() => validateRequest('language.hover', { ...hoverValid, requestId: 'bad' })).toThrow('Invalid request')
+
+    const { position: _pos, ...diagBase } = request()
+    expect(validateRequest('language.diagnostics', { ...diagBase, active: true })).toEqual({ ...diagBase, active: true })
+    expect(() => validateRequest('language.diagnostics', { ...diagBase, active: 'true' })).toThrow('Invalid request')
+    const coldOk = { version: 1, items: [], isIncomplete: true, coldDatabases: Array.from({ length: languageLimits.coldDatabases }, (_, i) => `Db${i}`), coldTruncated: true, coldCount: 20, attachSequence: 7 }
+    expect(validateResult('language.diagnostics', coldOk)).toEqual(coldOk)
+    expect(() => validateResult('language.diagnostics', { ...coldOk, coldDatabases: Array.from({ length: languageLimits.coldDatabases + 1 }, (_, i) => `Db${i}`) })).toThrow('invalid answer')
+    expect(() => validateResult('language.diagnostics', { ...coldOk, coldDatabases: ['x'.repeat(129)] })).toThrow('invalid answer')
+    expect(() => validateResult('language.diagnostics', { ...coldOk, coldCount: -1 })).toThrow('invalid answer')
+    expect(() => validateResult('language.diagnostics', { ...coldOk, attachSequence: -1 })).toThrow('invalid answer')
+
+    expect(languageCancelSchema.safeParse({ requestIds: [reqId] }).success).toBe(true)
+    for (const bad of [{ requestIds: [] }, { requestIds: [reqId, reqId] }, { requestIds: Array.from({ length: languageLimits.cancelIds + 1 }, () => crypto.randomUUID()) }, { requestIds: ['x'] }, { requestIds: [reqId], extra: 1 }])
+      expect(languageCancelSchema.safeParse(bad).success, JSON.stringify(bad).slice(0, 80)).toBe(false)
   })
 })

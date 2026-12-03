@@ -47,7 +47,7 @@ import type { ActivityDetailsRequest, ActivityDetailsResult, ActivityKillRequest
 import type { PlanDocument } from './plans'
 import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
-import type { LanguageRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
+import type { LanguageRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
 
 /** The longest text `writeClipboardText` takes (main checks it): 8 Mi characters. */
 export const maxClipboardText = 8_388_608
@@ -490,6 +490,20 @@ export interface IndexStoreStatus { mode: IndexStoreMode; files: number; bytes: 
 /** explorer.indexStore.clear: the units the cleared store held, their bytes, and kept (always 0: a file that can't be deleted
  *  goes at the next open). */
 export interface IndexStoreCleared { files: number; bytes: number; kept: number }
+/** The most databases, datasets or targets one explorer.index.changed event names (the backend's IndexChangedNotifier.MaxItems). */
+export const indexChangedMaxItems = 64
+export const indexChangedReasons = ['attached', 'evicted', 'invalidated'] as const
+export type IndexChangedReason = typeof indexChangedReasons[number]
+/** The global explorer.index.changed event as main sends it to the page (`varia:index-changed`; docs/ipc.md, Global index
+ *  events), stamped with the backend generation it came from. `attached` names the SQL Server databases, or the BigQuery
+ *  datasets, whose tier attached; `evicted` the hydrated targets that left memory; `invalidated` says the index starts over
+ *  (Clear, a new key, a mode change, or turning saving off). `sequence` is the connection's attach sequence. A list holds at most
+ *  `indexChangedMaxItems` names: `truncated` says there were more (a truncated `evicted` means every target). */
+export type IndexChangedEvent = { connectionId: string; generation: number; sequence: number } & (
+  | { reason: 'attached'; databases?: string[]; datasets?: { project: string; dataset: string }[]; truncated?: true }
+  | { reason: 'evicted'; targets: { project: string; dataset: string; name: string }[]; truncated?: true }
+  | { reason: 'invalidated' }
+)
 /** Rows read so far for one result set of a running script, and why it stopped storing them once it has. */
 export interface ResultProgress { resultId: number; rowsRead: number; rowsStored: number; rowsAvailable: number; bytesStored: number; truncated?: TruncationReason }
 /** Pushed while a script runs (EVENT frames, then the results port). The summary is authoritative once it arrives. */
@@ -799,8 +813,8 @@ export interface IntegratedIdentity { principal?: string }
 export interface RpcMethods {
   'language.status': { params: Record<string, never>; result: LanguageStatus }
   'language.complete': { params: LanguageRequest; result: LanguageCompletions }
-  'language.hover': { params: LanguageRequest; result: LanguageHover }
-  'language.diagnostics': { params: LanguageRefreshRequest; result: LanguageDiagnosticResult }
+  'language.hover': { params: LanguageHoverRequest; result: LanguageHover }
+  'language.diagnostics': { params: LanguageDiagnosticsRequest; result: LanguageDiagnosticResult }
   'language.refresh': { params: LanguageRefreshRequest; result: LanguageRefreshResult }
   'language.close': { params: { documentId: string }; result: { closed: boolean } }
   'language.definition': { params: LanguageRequest; result: LanguageDefinition }
@@ -1063,10 +1077,11 @@ export interface ShortcutsApi {
 export interface VariaApi {
   languageStatus(): Promise<ApiResult<LanguageStatus>>
   languageComplete(request: LanguageRequest): Promise<ApiResult<LanguageCompletions>>
-  languageHover(request: LanguageRequest): Promise<ApiResult<LanguageHover>>
-  languageDiagnostics(request: LanguageRefreshRequest): Promise<ApiResult<LanguageDiagnosticResult>>
+  languageHover(request: LanguageHoverRequest): Promise<ApiResult<LanguageHover>>
+  languageDiagnostics(request: LanguageDiagnosticsRequest): Promise<ApiResult<LanguageDiagnosticResult>>
   languageRefresh(request: LanguageRefreshRequest): Promise<ApiResult<LanguageRefreshResult>>
   languageDefinition(request: LanguageRequest): Promise<ApiResult<LanguageDefinition>>
+  languageCancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   languageClose(documentId: string): Promise<ApiResult<{ closed: boolean }>>
   parsePlan(xml: string): Promise<ApiResult<PlanDocument>>
   /** Compile only, on a bounded isolated connection; cancel with cancel(requestId). */
@@ -1099,8 +1114,9 @@ export interface VariaApi {
   onConnectionBindingsChanged(callback: (event: ConnectionBindingsChanged) => void): () => void
   /** Help › Clear Entra ID Token Cache: main asks first; resolves to false when the user cancels. */
   clearEntraTokenCache(): Promise<ApiResult<boolean>>
-  /** Clear Saved Search Indexes: main has the backend delete every file of the saved index. */
-  clearSavedSearchIndexes(): Promise<ApiResult<IndexStoreCleared>>
+  /** Clear Saved Search Indexes: main asks first, then has the backend delete every file of the saved index; null when the
+   *  user cancels. */
+  clearSavedSearchIndexes(): Promise<ApiResult<IndexStoreCleared | null>>
   /** Whether the system has a key store to encrypt the saved Search Objects index with (Options says so when it has none). */
   searchIndexStorage(): Promise<ApiResult<SecretStorageState>>
   discoverServers(scope: 'local' | 'network'): Promise<ApiResult<{ servers: DiscoveredServer[]; warning?: string }>>
@@ -1238,6 +1254,8 @@ export interface VariaApi {
   setResultVisibility(params: ResultsVisibilityParams): Promise<ApiResult<ResultsVisibilityResult>>
   getBackendState(): Promise<ApiResult<BackendState>>
   onBackendState(callback: (state: BackendState) => void): () => void
+  /** The backend's explorer.index.changed events, validated by main; returns the unsubscribe. */
+  onIndexChanged(callback: (event: IndexChangedEvent) => void): () => void
   /** Ends the current backend generation and starts the next one; main asks first when servers are connected.
    *  Resolves to false when the user cancels. */
   restartBackend(): Promise<ApiResult<boolean>>

@@ -33,7 +33,10 @@ internal sealed record IndexUnit(IndexUnitKind Kind, string Name, string? Datase
 {
     public IndexProvider Provider => IndexFileUnit.ProviderOf(Kind);
 
-    public static IndexUnit Of(DatabaseIndex read, IndexUnitKind kind) => new(kind, read.Database, read.Dataset, read.Table, read.Facts, read.Modules, read.Cut, read.LeftOut, read.Bytes,
+    public static IndexUnit Of(DatabaseIndex read, IndexUnitKind kind) => Of(read, kind, read.Table, read.Facts);
+
+    /// <summary>A held read as its lease saw it (the table and facts a store write encodes).</summary>
+    public static IndexUnit Of(DatabaseIndex read, IndexUnitKind kind, ObjectTable table, BigQueryFacts? facts) => new(kind, read.Database, read.Dataset, table, facts, read.Modules, read.Cut, read.LeftOut, read.Bytes,
         read.ReadAt, read.ChildrenLeftOut, read.DefinitionsLeftOut, read.Detailed, read.FailedPart, read.CaseSensitive, read.DottedI, NeededBytes: read.NeededBytes);
 
     public static IndexUnit Of(ResourceSet set, DateTime readAt) => new(IndexUnitKind.Resource, set.Key.Version, null, set.Table, null, set.Modules, set.Cut, set.LeftOut, set.Bytes,
@@ -625,7 +628,7 @@ internal static class IndexFileUnit
     /// (<see cref="ObjectIndexLimits.BigQueryNamesFloorBytes"/> for names, the details' floor for columns and text), with the
     /// replaced read's share in its two parts: its names' part pays for names and the rest for details.
     /// </summary>
-    internal sealed class PooledAccount(ObjectIndexLimits limits, StringPool pool, DatabaseIndex? credit, bool bigQuery, long namesFloor, long detailsFloor) : Account
+    internal sealed class PooledAccount(ObjectIndexLimits limits, StringPool pool, DatabaseIndex? credit, bool bigQuery, long namesFloor, long detailsFloor, IndexReservation? reservation = null) : Account
     {
         private readonly IndexBudget budget = pool.Budget;
         // SQL Server's reads use one share (what is left of it); BigQuery's is all of it, whatever kind each part paid for.
@@ -651,9 +654,20 @@ internal static class IndexFileUnit
         private object? Acquire(object value, long keepFree, bool name, bool namesTier)
         {
             if (bigQuery && !name && shareBytes > 0) keepFree = Math.Max(namesFloor, keepFree - namesOnBudget - namesPooled);
-            var acquired = pool.TryAcquire(value, keepFree, out var charged, namesTier: namesTier);
+            var acquired = pool.TryAcquire(value, keepFree, out var charged, namesTier: namesTier, reservation: reservation);
             if (bigQuery && name) namesPooled += charged;
             return acquired;
+        }
+
+        private bool TryTakeBudget(long need, long keepFree)
+        {
+            if (need <= 0) return true;
+            var fromRes = reservation?.TryConsumeUpTo(need) ?? 0;
+            var delta = need - fromRes;
+            if (delta == 0) return true;
+            if (budget.TryTake(delta, keepFree)) return true;
+            if (fromRes > 0) reservation!.Return(fromRes);
+            return false;
         }
 
         private object? RecordAcquired(object? acquired, bool namesTier)
@@ -682,7 +696,7 @@ internal static class IndexFileUnit
             if (!bigQuery)
             {
                 var fromShare = Math.Min(creditLeft, bytes);
-                if (bytes > fromShare && !budget.TryTake(bytes - fromShare, keepFree)) return false;
+                if (bytes > fromShare && !TryTakeBudget(bytes - fromShare, keepFree)) return false;
                 creditLeft -= fromShare;
                 Credited += fromShare;
                 Taken += bytes - fromShare;
@@ -697,7 +711,7 @@ internal static class IndexFileUnit
             // decides what the share pays for): details that grow it above their floor, with the names it holds for this load
             // counted as after them; names above theirs. A name never puts more details there.
             var keep = detailsOn > detailsOnBudget ? Math.Max(namesFloor, keepFree - (shareBytes > 0 ? namesOn + namesPooled : 0)) : name ? keepFree : namesFloor;
-            if (take > 0 && !budget.TryTake(take, keep)) return false;
+            if (take > 0 && !TryTakeBudget(take, keep)) return false;
             (namesCharged, detailsCharged, namesOnBudget, detailsOnBudget) = (names, details, namesOn, detailsOn);
             Taken = onBudget;
             Credited = names + details - onBudget;

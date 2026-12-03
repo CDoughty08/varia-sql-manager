@@ -32,6 +32,12 @@ if (args is [IndexCacheBench.Argument, ..])
     await IndexCacheBench.RunAsync(args);
     return;
 }
+// The cache core's eviction throughput/latency and D17 two-connection memory (docs/index-tiering-plan.md, T-3a-2), run by hand: measures only, no checks.
+if (args is [IndexCacheCoreBench.Argument, ..])
+{
+    await IndexCacheCoreBench.RunAsync(args);
+    return;
+}
 // What one large database read whole charges (docs/index-tiering-plan.md, D4), run by hand: measures only, no checks.
 if (args is [IndexAllowanceBench.Argument, var allowanceServer, var allowanceDatabase])
 {
@@ -202,10 +208,46 @@ if (args is [IndexBuildLimitChecks.Argument])
     Console.WriteLine("Passed " + passed + " index build limit checks.");
     return;
 }
+if (args is [IndexCacheCoreChecks.Argument])
+{
+    await IndexCacheCoreChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index cache core checks.");
+    return;
+}
+if (args is [IndexStubLookupChecks.Argument])
+{
+    await IndexStubLookupChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index stub lookup checks.");
+    return;
+}
+if (args is [IndexK19Checks.Argument])
+{
+    await IndexK19Checks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index K19 checks.");
+    return;
+}
+if (args is [IndexStoreCopiesChecks.Argument])
+{
+    await IndexStoreCopiesChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index store copies checks.");
+    return;
+}
 if (args is [IndexAccountingAdmissionChecks.Argument])
 {
     await IndexAccountingAdmissionChecks.RunAsync(Check);
     Console.WriteLine("Passed " + passed + " index accounting and admission checks.");
+    return;
+}
+if (args is [IndexChangedChecks.Argument])
+{
+    await IndexChangedChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " explorer.index.changed checks.");
+    return;
+}
+if (args is [IndexEditorLookupChecks.Argument])
+{
+    await IndexEditorLookupChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index editor lookup checks.");
     return;
 }
 if (args is [IndexBuildLimitChecks.BenchArgument])
@@ -666,6 +708,12 @@ if (liveGroup is null)
         ("IndexStore", () => IndexStoreChecks.RunAsync(Check)),
         ("IndexBuildLimit", () => IndexBuildLimitChecks.RunAsync(Check)),
         ("IndexAccountingAdmission", () => IndexAccountingAdmissionChecks.RunAsync(Check)),
+        ("IndexCacheCore", () => IndexCacheCoreChecks.RunAsync(Check)),
+        ("IndexChanged", () => IndexChangedChecks.RunAsync(Check)),
+        ("IndexEditorLookup", () => IndexEditorLookupChecks.RunAsync(Check)),
+        ("IndexStubLookup", () => IndexStubLookupChecks.RunAsync(Check)),
+        ("IndexK19", () => IndexK19Checks.RunAsync(Check)),
+        ("IndexStoreCopies", () => IndexStoreCopiesChecks.RunAsync(Check)),
         ("IndexDb", () => IndexDbChecks.RunAsync(Check)),
         ("BigQueryReload", () => BigQueryReloadChecks.RunAsync(Check)),
         ("Freshness", () => FreshnessChecks.RunAsync(Check)),

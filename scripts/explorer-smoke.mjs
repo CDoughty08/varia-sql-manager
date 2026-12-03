@@ -2636,7 +2636,7 @@ try {
 
       // The saved index (docs/object-search.md, Saved index): a real build writes its units to one database in the profile's
       // own folder, encrypted, whose file names and bytes hold no object's name; Clear Saved Search Indexes deletes it and
-      // starts the next number, empty.
+      // starts the next number (which a connected indexed server repopulates per D6).
       const probe = randomBytes(6).toString('hex'), probeTable = `VariaStoreTable_${probe}`, probeProcedure = `VariaStoreProc_${probe}`, probeText = `VariaStoreText_${probe}`
       await run(`USE [${name}];\nCREATE TABLE dbo.[${probeTable}] (ProbeColumn_${probe} int);\nEXEC(N'CREATE PROCEDURE dbo.[${probeProcedure}] AS SELECT N''${probeText}'' AS marker');\nUSE master;`, 'probed')
       // The profile this launch runs on (step 13d moved to a fresh one).
@@ -2675,26 +2675,52 @@ try {
       // The key is on disk only as the key store's ciphertext, in main's own file, and nowhere in the store's folder.
       const keyFile = JSON.parse(await readFile(join(home, 'search-index-key.json'), 'utf8'))
       expect(Object.keys(keyFile).sort()).toEqual(['key', 'version'])
+      // Clear asks first, in main's own message box, saying what the rebuild costs: answer Clear.
+      await application.evaluate(({ dialog }) => {
+        globalThis.clearPrompts = []
+        dialog.showMessageBox = async (_window, options) => { globalThis.clearPrompts.push(options.detail); return { response: options.title === 'Clear Saved Search Indexes' ? 0 : 1, checkboxChecked: false } }
+      })
       await palette('Clear Saved Search Indexes')
       // The toast itself: the polite live region repeats its sentence for screen readers.
       await expect(toasts(page).filter({ hasText: /Saved search indexes cleared: [\d,]+ units?, / })).toBeVisible(wait)
-      // The cleared database and its sidecars are gone, and the next number holds the store, with no unit; the lock stays.
+      expect(await application.evaluate(() => globalThis.clearPrompts)).toEqual(['Saved indexes are deleted. Indexes in memory are rebuilt from the server, as on a first connect; a large BigQuery project makes many calls.'])
+      await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
+      // The cleared database and its sidecars are gone, and the next number holds the store; the lock stays.
+      // Per D6, Clear re-announces fully hot units and triggers invalidated rebuilds for connected indexed sources, so
+      // the live server's index repopulates the new encrypted store file rather than staying at 0 units.
+      let nextNumber = 0
       await expect.poll(async () => {
         const files = await storeFiles(storeFolder)
-        return databaseFamily(files, number).length === 0 && databaseNumber(files) > number && files.includes('store.lock') && files.every(file => storeFile.test(file)) || files.join(' ')
+        nextNumber = databaseNumber(files)
+        return databaseFamily(files, number).length === 0 && nextNumber > number && files.includes('store.lock') && files.every(file => storeFile.test(file)) || files.join(' ')
       }, wait).toBe(true)
+      // Wait for the D6 re-announce and invalidated rebuild to finish writing into index-<nextNumber>.db before dropping
+      // the scratch database in finally (prevents SQL Server error 3702 if SearchPool is still reading it) and verify real bytes.
+      let afterClearSeen
+      await expect.poll(async () => {
+        const { bytes: nextBytes } = await databaseBytes(storeFolder, nextNumber)
+        const now = await databaseLook(storeFolder)
+        const settled = nextBytes > 64 * 1024 && now !== '' && now === afterClearSeen
+        afterClearSeen = now
+        return settled
+      }, { timeout: 120000, intervals: [1000] }).toBe(true)
+      // Also wait for D6's invalidated rebuild (explorer.index) to finish querying [${name}] on SearchPool before DROP DATABASE.
+      const indexStatus = page.getByRole('status').filter({ has: page.getByRole('button', { name: 'Stop', exact: true }) })
+      await expect(indexStatus).toHaveCount(0, { timeout: 120000 })
       await memoryIndicator(page).click()
-      await expect(memorySaved(page)).toHaveText(/^Saved on disk0 units · 0 MB \/ [\d,]+ MBEncryptedStored 0 MB · Pages in use .+ · File .+$/, wait)
+      await expect(memorySaved(page)).toHaveText(/^Saved on disk[1-9][\d,]* units? · .+ \/ [\d,]+ MBEncryptedStored .+ · Pages in use .+ · File .+$/, wait)
       await page.keyboard.press('Escape')
       // Back to the query, which the cleanup below runs in.
       await documentTabs(page).getByRole('tab', { name: queryTab }).click()
-      console.log(`Object Explorer checks: a real index build saved ${units} encrypted units (${savedBytes} bytes in index-${number}.db) with no object name in the store's file names or bytes, and Clear Saved Search Indexes deleted it for an empty index-${number + 1}.db or later.`)
+      console.log(`Object Explorer checks: a real index build saved ${units} encrypted units (${savedBytes} bytes in index-${number}.db) with no object name in the store's file names or bytes, and Clear Saved Search Indexes deleted it for index-${nextNumber}.db (repopulated by the connected server).`)
     } catch (error) {
       // The cleanup below needs the query's editor, which a failed step may have left behind another tab: say why first.
       console.log('The live slice failed: ' + (error instanceof Error ? error.message : String(error)))
       await documentTabs(page).getByRole('tab').first().click().catch(() => {})
       throw error
     } finally {
+      // Wait for any in-flight SearchPool index build (e.g. D6 invalidated rebuild after Clear) to finish before DROP DATABASE.
+      if (created) await expect(page.getByRole('status').filter({ has: page.getByRole('button', { name: 'Stop', exact: true }) })).toHaveCount(0, { timeout: 120000 }).catch(() => {})
       // Object Explorer's pool holds no database open, so nothing it did blocks the drop.
       if (created) await run(`USE master;\nIF DB_ID(N'${name}') IS NOT NULL\nBEGIN\n  ALTER DATABASE [${name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;\n  DROP DATABASE [${name}];\nEND`, 'dropped')
     }

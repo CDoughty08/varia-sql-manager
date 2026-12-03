@@ -108,6 +108,70 @@ export const loggingLevels: readonly (CodeLabel & { readonly since?: number })[]
   { code: 4, label: 'Runtime lineage', since: 13 },
   { code: 100, label: 'Custom', since: 13 }
 ]
+/**
+ * The catalog's properties (`catalog.catalog_properties`) as Catalog Properties shows them, in order: the section each sits in,
+ * SSMS's name for it, what it does, and how it is edited. `writable` ones change through `catalog.configure_catalog` (the
+ * configureCatalog verb), with the ranges that procedure enforces; the others are shown as they are (`locked` says why
+ * SSMS greys them too). SERVER_CUSTOMIZED_LOGGING_LEVEL has no row of its own: the logging level's list offers the catalog's
+ * customized levels, and choosing one sets it (the catalog then sets SERVER_LOGGING_LEVEL to 100 itself). A property a server
+ * has that this list does not name shows read-only under General; one it does not have (DEFAULT_EXECUTION_MODE before 2017)
+ * shows no row.
+ */
+export const catalogPropertySections = [
+  { id: 'general', title: 'General' },
+  { id: 'log', title: 'Operation Log' },
+  { id: 'versions', title: 'Project Versions' },
+  { id: 'execution', title: 'Execution' }
+] as const
+export type CatalogPropertySection = typeof catalogPropertySections[number]['id']
+export type CatalogPropertyEditor =
+  | { readonly kind: 'text' }
+  | { readonly kind: 'boolean' }
+  | { readonly kind: 'integer'; readonly min: number; readonly max: number; readonly unit?: string }
+  | { readonly kind: 'choice'; readonly choices: readonly CodeLabel[] }
+  | { readonly kind: 'loggingLevel' }
+  | { readonly kind: 'customizedLevel' }
+export interface CatalogPropertySpec {
+  readonly name: string
+  readonly label: string
+  readonly section: CatalogPropertySection
+  readonly description: string
+  readonly editor: CatalogPropertyEditor
+  readonly writable: boolean
+  readonly locked?: string
+  /** Folded into another row (the customized logging level, into the logging level's list). */
+  readonly hidden?: true
+}
+const singleUser = 'Changes only with SSISDB in single-user mode, as in SSMS.'
+export const catalogPropertySpecs: readonly CatalogPropertySpec[] = [
+  { name: 'ENCRYPTION_ALGORITHM', label: 'Encryption algorithm name', section: 'general', writable: false, locked: singleUser, editor: { kind: 'text' },
+    description: 'The algorithm that encrypts sensitive parameter and variable values in the catalog.' },
+  { name: 'SERVER_OPERATION_ENCRYPTION_LEVEL', label: 'Operation encryption level', section: 'general', writable: false, locked: singleUser,
+    editor: { kind: 'choice', choices: [{ code: 1, label: 'Per execution' }, { code: 2, label: 'Per project' }] },
+    description: 'Whether the catalog makes an encryption key and certificate for each execution, or one per project.' },
+  { name: 'SCHEMA_VERSION', label: 'Schema version', section: 'general', writable: false, editor: { kind: 'text' }, description: 'The version of the catalog\'s database schema.' },
+  { name: 'SCHEMA_BUILD', label: 'Schema build', section: 'general', writable: false, editor: { kind: 'text' }, description: 'The build of SQL Server that created or last upgraded the catalog.' },
+  { name: 'OPERATION_CLEANUP_ENABLED', label: 'Clean logs periodically', section: 'log', writable: true, editor: { kind: 'boolean' },
+    description: 'The SSIS Server Maintenance Job deletes operation records older than the retention period.' },
+  { name: 'RETENTION_WINDOW', label: 'Retention period (days)', section: 'log', writable: true, editor: { kind: 'integer', min: 1, max: 3_650, unit: 'days' },
+    description: 'How many days of operation history (executions, validations and their messages) the catalog keeps. A shorter period keeps SSISDB smaller.' },
+  { name: 'SERVER_LOGGING_LEVEL', label: 'Server-wide default logging level', section: 'log', writable: true, editor: { kind: 'loggingLevel' },
+    description: 'The logging level an execution uses when it does not set LOGGING_LEVEL: one of the catalog\'s levels, or one of its customized logging levels.' },
+  { name: 'SERVER_CUSTOMIZED_LOGGING_LEVEL', label: 'Customized logging level', section: 'log', writable: true, hidden: true, editor: { kind: 'customizedLevel' },
+    description: 'The customized logging level executions use by default.' },
+  { name: 'VERSION_CLEANUP_ENABLED', label: 'Periodically remove old versions', section: 'versions', writable: true, editor: { kind: 'boolean' },
+    description: 'The SSIS Server Maintenance Job keeps only the newest versions of each project.' },
+  { name: 'MAX_PROJECT_VERSIONS', label: 'Maximum number of versions per project', section: 'versions', writable: true, editor: { kind: 'integer', min: 1, max: 9_999 },
+    description: 'How many versions of each project the catalog keeps when it removes old versions.' },
+  { name: 'DEFAULT_EXECUTION_MODE', label: 'Server-wide default execution mode', section: 'execution', writable: true,
+    editor: { kind: 'choice', choices: [{ code: 0, label: 'Server' }, { code: 1, label: 'Scale Out' }] },
+    description: 'Where executions run unless they say otherwise: on this server, or on Scale Out Workers.' }
+]
+/** The properties configureCatalog may set: catalog.configure_catalog's own list, less the two that need single-user mode. */
+export const writableCatalogProperties = catalogPropertySpecs.filter(spec => spec.writable).map(spec => spec.name)
+/** configure_catalog's own bound: its parameters are nvarchar(255). */
+export const catalogPropertyValueChars = 255
+
 /** catalog.object_parameters.object_type (and execution parameters' 50). */
 export const parameterObjectTypes: readonly CodeLabel[] = [
   { code: 20, label: 'Project' },
@@ -329,6 +393,12 @@ export const ssisActions = {
   /** SSMS 22's Create Catalog (Catalog.Create): CLR when the user agreed to it, the restore of the Integration Services catalog
    *  backup, the master key, the ISSERVER assembly's trust and `sp_ssis_startup`, and the maintenance job. The catalog's own
    *  procedures do not exist yet, so it calls none; SQL Server logins that are sysadmin may run it, as in SSMS. */
+  /** catalog.configure_catalog, once per changed property in the request's order: each call is its own Configure catalog
+   *  operation. The revision is the catalog describe's, so a property another session changed since is not overwritten. */
+  configureCatalog: {
+    title: 'Configure Catalog', procedures: ['configure_catalog'], revision: true, windowsAuthOnBox: true, scope: 'catalog',
+    steps: catalogPropertySpecs.filter(spec => spec.writable).map(spec => `Set ${spec.label}`)
+  },
   createCatalog: {
     title: 'Create Catalog', procedures: [], revision: false, windowsAuthOnBox: false, scope: 'server',
     steps: ['Enable CLR integration', 'Restore the catalog database', 'Create the master key', 'Register the Integration Services assembly and startup procedure', 'Create the maintenance job']
@@ -449,6 +519,8 @@ export const ssisErrorRetryable = {
   /** Varia's Stop ended a write's request before it changed anything, or at the step the reply names (for Stop Operation, the
    *  catalog may then list its own Stop operation as Running until SQL Server restarts). */
   CANCELLED: true,
+  /** A write whose `revision` no longer matches what it would change (another session changed it since it was read). */
+  CONFLICT: false,
   /** Create Catalog on a server whose catalog database already exists: SSMS supports one catalog. */
   CATALOG_EXISTS: false,
   /** Create Catalog when CLR integration is off and the request did not agree to enable it. */
@@ -532,12 +604,16 @@ export const ssisLimits = {
   executionTasks: 1_000,
   /** The run page's parameters used. */
   executionParameters: 1_000,
-  /** The runs the run strip shows: this run and the package's runs before it. The usual durations are the median of the
-   *  package's last succeeded runs before this one, as many, read up to executionMessages task rows. */
-  executionRuns: 16,
+  /** The runs a run page's run history shows: this run and the package's runs before it. The usual durations are the median
+   *  of the package's last succeeded runs before this one, as many, read up to executionMessages task rows. */
+  executionRuns: 30,
   /** The package step (ssis.packageRuns): the newest runs of one package it lists (more set `truncated`). */
   packageRuns: 1_000
 } as const
+/** The package page's run history choices (Settings › integrationServices.runHistoryRuns, and the chart's Runs control): the
+ *  newest this many runs, or every run the page read. */
+export const ssisRunHistoryCounts = ['20', '50', '100', 'all'] as const
+export type SsisRunHistoryCount = typeof ssisRunHistoryCounts[number]
 
 // Compact sorted-key JSON, as in explorerCatalogJson(), so each entry diffs as one line.
 const sortKeys = (value: unknown): unknown => Array.isArray(value) ? value.map(sortKeys)
@@ -552,6 +628,7 @@ export function ssisCatalogJson(): string {
     '{',
     `  "actions": ${block(ssisActionVerbs.map(verb => ({ verb, ...ssisActions[verb] })))},`,
     `  "catalogDatabase": ${line(catalogDatabase)},`,
+    `  "catalogProperties": ${block(catalogPropertySpecs)},`,
     `  "createCatalog": ${line(createCatalog)},`,
     `  "errors": ${block(ssisErrorCodes.map(code => ({ code, retryable: ssisErrorRetryable[code] })))},`,
     `  "features": ${line(ssisFeatures)},`,

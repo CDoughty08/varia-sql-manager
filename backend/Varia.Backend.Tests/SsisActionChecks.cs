@@ -36,9 +36,9 @@ internal static class SsisActionChecks
     {
         var catalog = SsisCatalog.Current;
         var stop = catalog.Action("stopOperation");
-        check(catalog.Actions.Select(action => action.Verb).SequenceEqual(["stopOperation", "createCatalog", "addReference", "removeReference"]) && stop is { Title: "Stop Operation", Revision: false, WindowsAuthOnBox: true, Server: false }
+        check(catalog.Actions.Select(action => action.Verb).SequenceEqual(["stopOperation", "configureCatalog", "createCatalog", "addReference", "removeReference"]) && stop is { Title: "Stop Operation", Revision: false, WindowsAuthOnBox: true, Server: false }
             && stop.Steps.SequenceEqual(["Stop the operation"]) && stop.Procedures.SequenceEqual(["stop_operation"]) && catalog.Action("startExecution") is null,
-            "the embedded catalogue's ssis.execute verbs: Stop Operation, one step calling catalog.stop_operation, no revision, Windows authentication on a box server; then Create Catalog (SsisCreateChecks)");
+            "the embedded catalogue's ssis.execute verbs: Stop Operation, one step calling catalog.stop_operation, no revision, Windows authentication on a box server; then Configure Catalog (SsisConfigureChecks) and Create Catalog (SsisCreateChecks)");
         check(catalog.StoppableOperationTypes.Order().SequenceEqual([200, 300, 301]) && catalog.FinalStatuses.Order().SequenceEqual([3, 4, 6, 7, 9]) && catalog.OpenStatuses.Order().SequenceEqual([1, 2, 5, 8])
             && !catalog.Retryable("WINDOWS_AUTH_REQUIRED") && !catalog.Retryable("ALREADY_FINAL") && !catalog.Retryable("NOT_STARTED") && catalog.Retryable("NOT_RUNNING") && catalog.Retryable("CANCELLED"),
             "Stop Operation applies to executions and validations; the catalogue's open and final statuses and the write error codes come from the catalogue");
@@ -52,8 +52,8 @@ internal static class SsisActionChecks
     {
         var problems = SsisCatalog.Current.Actions.Where(spec => !spec.Server).SelectMany(spec => SsisSql.WriteTemplates(spec.Verb).SelectMany(text => SsisSql.LintWrite(text, spec.Procedures).Select(problem => spec.Verb + ": " + problem))).ToList();
         var templates = SsisCatalog.Current.Actions.Where(spec => !spec.Server).ToDictionary(spec => spec.Verb, spec => SsisSql.WriteTemplates(spec.Verb).Count);
-        check(problems.Count == 0 && templates.All(pair => pair.Value == SsisCatalog.Current.Action(pair.Key)!.Steps.Count),
-            "every verb's write templates pass the write lint, one per step: " + string.Join("; ", problems));
+        check(problems.Count == 0 && templates.All(pair => pair.Value == (pair.Key == "configureCatalog" ? 1 : SsisCatalog.Current.Action(pair.Key)!.Steps.Count)),
+            "every verb's write templates pass the write lint, one per step (Configure Catalog: one call made once per changed property): " + string.Join("; ", problems));
         check(SsisSql.All(SsisCatalog.Current.Views).Any(item => item.Id == "operationPreflight" && item.Text == SsisSql.OperationPreflight && SsisSql.Lint(item.Text, item.List).Count == 0)
             && SsisSql.OperationPreflight.StartsWith("SET LOCK_TIMEOUT 10000;\n", StringComparison.Ordinal) && SsisSql.WriteTemplates("stopOperation")[0].StartsWith("SET LOCK_TIMEOUT -1;\n", StringComparison.Ordinal)
             && SsisSql.ActionPrologue.Contains("READ COMMITTED;", StringComparison.Ordinal) && SsisSql.ActionPrologue.Contains("LOCK_TIMEOUT -1", StringComparison.Ordinal)

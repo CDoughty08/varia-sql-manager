@@ -66,6 +66,7 @@ Renderer (sandboxed)                          Main                              
  UI thread                                     BackendSupervisor (generations)               ProtocolHost
   services ─ window.varia.* ─ invoke ───────►  zod → methodPolicies → BackendConnection ═══►  reader thread ─ dispatch (Task)
   BackendStateService ◄─ varia:backend-state   lost registry, watchdog, stderr ring    ◄═══  writer thread: control lane │ bulk lane
+  listenIndexChanged ◄── varia:index-changed   indexChangedEventSchema (global EVENT)
   ResultClient ◄─ windows (transfer) ─┐        ResultsPortHost: portRequestSchema,           SqlService ─ ResultStore (budget)
  results worker: pages, LRU, text ◄═══╪═══════ MessagePort (one per renderer load) ═══►       PageBuilder, ColumnReaders
                                                DATA bodies forwarded opaque (exact size)
@@ -121,7 +122,7 @@ Every frame is a 16-byte little-endian header followed by its body.
 | 1 | HELLO | both; the first frame each way, exactly once | map, see [Handshake](#handshake) |
 | 2 | REQUEST | main → backend | `{ method: str ≤ 64, params: map, credit?: uint }`; `credit` only for stream methods (64 KiB – 16 MiB) |
 | 3 | RESPONSE | backend → main | `{ result: any }` or `{ error: { code: str, message: str ≤ 16,384, details?: map } }` ([details](#error-codes-and-fixed-sentences)); exactly one per REQUEST |
-| 4 | EVENT | backend → main | id of a `query.execute` request: a [query event](#query-events). id 0: `{ type: 'results.memory' or 'explorer.index.memory', usedBytes, globalBytes, seq, detail }` ([Global memory events](#global-memory-events)) |
+| 4 | EVENT | backend → main | id of a `query.execute` request: a [query event](#query-events). id 0: `{ type: 'results.memory' or 'explorer.index.memory', usedBytes, globalBytes, seq, detail }` ([Global memory events](#global-memory-events)), or `{ type: 'explorer.index.changed', connectionId, reason, sequence, … }` ([Global index events](#global-index-events)) |
 | 5 | DATA | backend → main | One [result page](#result-pages); id of a `results.read` request |
 | 6 | CANCEL | main → backend | Empty. arg: 1 user, 2 deadline backstop, 3 consumer gone, 4 shutdown |
 | 7 | CREDIT | main → backend | Empty. arg: bytes, 1 – 16,777,216 |
@@ -247,10 +248,11 @@ noted where it matters.
 | `databases.list` | invoke | unary | metadata | 45 s; for a BigQuery handle, the billing project's datasets |
 | `tables.columns` | invoke | unary | metadata | 45 s; the backend stops its own query after 30 s, answering with an envelope error (`TIMEOUT`, or `SQL_ERROR` when SqlClient reports the cancel), not a result `error` value. Tables and views, read through `QUOTENAME(@db) + '.sys.sp_executesql'` so no pooled connection stays in the database |
 | `language.status`, `language.close` | invoke | unary | control | 10 s |
-| `language.complete`, `language.hover`, `language.diagnostics` | invoke | unary | metadata | 30 s |
+| `language.complete`, `language.hover` | invoke; hover cancel via `varia:language-cancel` | unary | lookup | 30 s. Slotless `lookup` lane so cold-part waits never hold metadata slots. `language.hover` takes an optional UUID `requestId` (`LanguageRequests` registry in main; registered only when `requestId` is present) so Monaco token cancellation stops waiting hovers immediately |
+| `language.diagnostics` | invoke | unary | metadata | 30 s. Takes `LanguageDiagnosticsRequest` (`{ documentId, version, text, context, active?: boolean }`); answers `{ version, items, isIncomplete, coldDatabases?: string[≤16], coldTruncated?: boolean, coldCount?: int, attachSequence?: int }`. Only `active: true` triggers background cold loads; never waits |
 | `language.refresh` | invoke | unary | control | 30 s; on the control lane so it can cancel stale language work while the metadata slots are full |
 | `language.definition` | invoke (F12, Alt+F12, Ctrl+hover, Ctrl+click) | unary | metadata | 15 s, budget 10 s. Takes a `language.complete` request; answers `null` or `{ database, schema, name, kind, subtype?, range }`, read on the Object Explorer pool with constant `DefinitionSql.Lookup` (names as parameters, cross-database through `QUOTENAME(@db) + '.sys.sp_executesql'`) |
-| `language.lookup` | invoke | unary | metadata | 10 s, BigQuery only. The editor's read of the Search Objects index by path or cross-project jump: `{ connectionId, requests: { path: string[] ≤ 3 (each 1 – 1,024), prefix? ≤ 4,608, exact?, limit? 1 – 2,000 (default 500), details?, mode?: 'children' \| 'jump', dataset? ≤ 1,024 }[1..16] }` (`exact` needs `prefix`; `mode: 'jump'` requires empty `path`, `prefix` 2 – 128 chars, `limit` ≤ 50, no `exact`). Answers `{ index: 'none' \| 'building' \| 'ready', answers: { state, path, items, truncated, object?, skip? }[] }` (items may carry `tier`, `namesOnly`, `partial`, `recent`, `indexing`, `project`, `dataset`, `rows`, `bytes`, `partitioning`, `clustering`, and clipped `description`), at most 4,000 items or 12 MiB estimated UTF-8/MessagePack bytes in all, from memory: nothing reaches BigQuery ([Completion from the index](language-services.md#completion-from-the-index)) |
+| `language.lookup` | invoke; waiting cancel via `varia:language-cancel` | unary | lookup | 10 s, BigQuery and SQL Server. Slotless `lookup` lane. The editor's read of the Search Objects index by path or cross-project jump: `{ connectionId, requests: { path: string[] ≤ 3 (each 1 – 1,024), prefix? ≤ 4,608, exact?, limit? 1 – 2,000 (default 500), details?, mode?: 'children' \| 'jump', dataset? ≤ 1,024 }[1..16], wait?: boolean, requestId?: uuid }` (`exact` needs `prefix`; `mode: 'jump'` requires empty `path`, `prefix` 2 – 128 chars, `limit` ≤ 50, no `exact`; `requestId` routes to `LanguageRequests` only when present). Answers `{ index: 'none' \| 'building' \| 'ready', answers: { state: 'ready' \| 'partial' \| 'loading' \| 'building' \| 'skipped' \| 'absent', path, items, truncated, object?, skip? }[] }` (items may carry `tier`, `namesOnly`, `partial`, `recent`, `indexing`, `project`, `dataset`, `rows`, `bytes`, `partitioning`, `clustering`, and clipped `description`), at most 4,000 items or 12 MiB estimated UTF-8/MessagePack bytes in all, loading cold tiers from the disk cache when needed (up to 8 s when `wait: true`, coalesced per `(unit, tier)`, max 1 distinct cold load waited on per connection and 8 waiters across the backend; jumps with `details` never load or wait): nothing reaches BigQuery ([Completion from the index](language-services.md#completion-from-the-index)) |
 | `language.hydrate` | invoke | unary | metadata | 15 s, BigQuery only. Free on-demand REST `tables.get` / `routines.get` schema hydration for referenced BigQuery objects: `{ connectionId, targets: { project ≤ 128, dataset ≤ 1,024, name ≤ 1,024, kind?: 'table' \| 'routine', allowExternal? }[1..8] }`. Answers `{ outcomes: { project, dataset, name, status: 'hydrated' \| 'cached' \| 'notFound' \| 'forbidden' \| 'external' \| 'budget' \| 'throttled' \| 'error', code? }[] }`. Rate-limited per principal and sliding window, cached into `DatabaseIndex` under the shared memory budget, with a short negative cache for 404/403; never runs billed queries |
 | `plans.parse` | invoke | unary | metadata | 15 s; parses Showplan only, no SQL connection. Main compresses raw XML before the 4 MiB request bound ([Execution plan viewer](#execution-plan-viewer)) |
 | `plans.estimate` | invoke | unary | query | 35 s; 30 s acquisition budget (connection and compilation; a full gate of 2 answers `BUSY` at once); `mode: isolated \| session` (default isolated), two acquisitions, 64 documents / 2,097,152 XML characters in total; cancelled by `query.cancel(requestId)`; no query events or summary fields ([estimated plans](execution-plans.md#estimated-plans)) |
@@ -349,7 +351,8 @@ Notes:
    recovery from unresponsive or the next launch sends a new one.
 5. `explorer.indexStore.clear {}` (60 s): deletes every file of the saved index and answers `{ files, bytes, kept }`
    (deleted, their bytes, and files that could not be deleted). Main sends it for Clear Saved Search Indexes
-   (`varia:index-store-clear`) and hands the page only those three counts.
+   (`varia:index-store-clear`) once the user confirms its message box (`clearSavedIndexesPrompt`; Cancel answers the page
+   `null` and sends nothing), and hands the page only those three counts.
 6. `explorer.index.setMemoryLimit { limitMiB }`: a whole number 512 to 16,384 (`indexMemoryLimitSchema`, `ObjectIndexLimits`;
    else `INVALID_PARAMS`, `Providers.BothMethods`); answers `{ limitBytes }`. Updates the index budget and its shares
    immediately, and emits a changed `explorer.index.memory` event before answering (or within a second). Main sends it, one in
@@ -1033,6 +1036,34 @@ it to the page as the report's `index`.
 | `recordBytes`, `nameBytes`, `definitionBytes`, `readingBytes` | The budget's use by what holds it: records (with each read's slots for its texts, and the column types, keys and index columns the editor reads), names, definitions, and what reads still running have added (their records and pooled texts; a rebuild's records count against the table they replace until it is swapped in, so only growth beyond it shows). They add up to `usedBytes`. The walk behind them runs at once after a build's end (finished, stopped or failed) or a disconnect, else at the first check 5 s after the last: between walks a budget at or above the last walk's counts the change as reading, and a fall below it is sent with the next walk. A walk that still shows reading is repeated at the first check 5 s after it, though nothing moved (holding a read changes no byte), and sends an event only when the detail changed |
 | `cut`, `childrenLeftOut` | Definitions left out or cut short; held databases read without their children (`CHILDREN_LEFT_OUT`), whatever later builds reported |
 | `lastBuildMs`, `lastSearchMs` | The last finished build's and search's time; absent before the first |
+
+### Global index events
+
+`{ type: 'explorer.index.changed', connectionId, reason, sequence, databases?, datasets?, targets?, truncated? }` (id 0;
+`IndexChangedEvent`, sent by `IndexChangedNotifier`) tells the page that a connection's index changed under it:
+
+| `reason` | Sent | Carries |
+| --- | --- | --- |
+| `attached` | A unit's tier attached; at most one every 500 ms per connection, coalescing what attached meanwhile | `databases` (SQL Server) or `datasets` (`{ project, dataset }`, BigQuery) |
+| `evicted` | Hydrated targets left memory; at most one every 500 ms per connection | `targets`: `{ project, dataset, name }` |
+| `invalidated` | The index starts over (Clear Saved Search Indexes, a new key, a mode change, or turning saving off); at once, never coalesced | nothing |
+
+- `sequence` is the connection's attach sequence, raised by every attach; each list names at most 64, and `truncated: true`
+  says there were more (a truncated `evicted` means every target of the connection). A name past main's bounds (database
+  and project 128 characters, dataset and name 1,024) is left out and marks the event truncated.
+- An edge is never lost to the control lane. `Publish` refuses a droppable event while that lane is full, so the backend
+  keeps each connection's unsent state (a sticky invalidated flag, the pending attached and evicted sets), clears an edge
+  only once its frame is queued, and offers what was refused again on the 1 s memory timer. Publish runs outside the
+  notifier's lock, one sender at a time; a disconnect forgets the connection's state.
+- Main parses it with `indexChangedEventSchema` (strict, each reason with only its own lists) in `onGlobalEvent`, drops it
+  unless it comes from the generation main runs now, and sends the known fields, stamped with `generation`, to the main
+  window on `varia:index-changed` (`window.varia.onIndexChanged`, which returns its unsubscribe). It is not a results-port
+  message and has no keep-latest replay: an edge lost while the page loads is lost with the backend generation the reload
+  ends.
+- The renderer (`listenIndexChanged`) ignores an event for a connection gone or of another generation. On `evicted` it
+  un-records the targets in BigQuery completion's hydrate records (all of them when truncated), so the next hover hydrates
+  again; on `invalidated` it clears both engines' lookup caches and the jump cache, and runs `explorer.index` once for a
+  connection that had an index or was building one. `attached` changes nothing yet.
 
 ## Result pages
 

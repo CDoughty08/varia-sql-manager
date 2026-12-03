@@ -257,7 +257,7 @@ internal sealed partial class ObjectSearchService
                 if (state.BigQuery)
                 {
                     var discovered = state.DiscoveredProjects.Contains(read.Database, StringComparer.Ordinal);
-                    floor = Limits.BigQueryDetailsFloor(discovered, read.Detailed);
+                    floor = BigQueryDetailsFloor(discovered, read.Detailed);
                     if (read.LeftOut > 0) floor = Math.Max(floor, Limits.NamesReserveBytes);
                 }
                 else if (read.LeftOut > 0)
@@ -290,7 +290,7 @@ internal sealed partial class ObjectSearchService
                 if (project is not null && p != project || dataset is not null && d != dataset) continue;
                 if (state.Stale.ContainsKey((p, d)) || state.StaleProjects.ContainsKey(p)) continue;
             }
-            var unheldFloor = state.BigQuery ? Limits.BigQueryNamesFloorBytes : 0;
+            var unheldFloor = state.BigQuery ? BigQueryNamesFloor : 0;
             if (coordinator.AvailableRoomForRetry(0, unheldFloor) <= needed) continue;
             if (!Retry(needKey)) continue;
             if (!state.BigQuery && state.SqlStale.ContainsKey(needKey)) state.SqlStale[needKey] = ++state.StaleMarks;

@@ -30,6 +30,7 @@ internal static class SsisChecks
         await TreeAsync(check);
         await GatesAsync(check);
         await SsisActionChecks.RunAsync(check);
+        SsisConfigureChecks.Run(check);
         await SsisCreateChecks.RunAsync(check);
         await SsisExecutionChecks.RunAsync(check);
     }
@@ -67,9 +68,9 @@ internal static class SsisChecks
         var lists = SsisCatalog.Current.Views.ToDictionary(view => view, view => SsisSql.Statements(view, render).Count(statement => statement.List));
         var unmarked = SsisCatalog.Current.Views.SelectMany(view => SsisSql.Statements(view, render).Where(statement => !statement.List && statement.Text.Contains("ORDER BY", StringComparison.OrdinalIgnoreCase))
             .Select(statement => view + ": " + statement.Text)).ToList();
-        check(lists is { Count: 6 } && lists["catalog"] == 1 && lists["folder"] == 0 && lists["project"] == 6 && lists["package"] == 1 && lists["environment"] == 1 && lists["packages"] == 1 && unmarked.Count == 0
+        check(lists is { Count: 6 } && lists["catalog"] == 2 && lists["folder"] == 0 && lists["project"] == 6 && lists["package"] == 1 && lists["environment"] == 1 && lists["packages"] == 1 && unmarked.Count == 0
             && SsisSql.Describe("project", render) == string.Join("\n", SsisSql.Statements("project", render).Select(statement => statement.Text)),
-            "each describe view marks every statement that lists rows (the catalog's properties, a project's packages, parameters, references, environments, bindings and binding variables, a package's parameters, an environment's variables, the catalog's packages), so the lint bounds each one: "
+            "each describe view marks every statement that lists rows (the catalog's properties and customized logging levels, a project's packages, parameters, references, environments, bindings and binding variables, a package's parameters, an environment's variables, the catalog's packages), so the lint bounds each one: "
             + string.Join("; ", unmarked));
         // The tree's SSIS listings follow the same rules, in every filter shape they take.
         var tree = new List<string>();

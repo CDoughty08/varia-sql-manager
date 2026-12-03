@@ -1,7 +1,7 @@
 // Renders the generated part of docs/integration-services.md from the catalogue: everything after `generatedMarker`.
 // tests/ssis-catalog.test.ts keeps the file in sync and leaves the hand-written part above the marker as it is.
 import {
-  catalogDatabase, catalogFingerprints, catalogProbeFinalCodes, catalogProbeRetryMs,describeTargets, describeViews, executableResults, loggingLevels, messageSourceTypes, messageTypeOrder, messageTypes, problemMessageTypes, runCountTypes, succeededStatus, operationStatuses, operationTypes, openStatuses,
+  catalogDatabase, catalogFingerprints, catalogProbeFinalCodes, catalogProbeRetryMs, catalogPropertySections, catalogPropertySpecs, describeTargets, describeViews, executableResults, loggingLevels, messageSourceTypes, messageTypeOrder, messageTypes, problemMessageTypes, runCountTypes, succeededStatus, operationStatuses, operationTypes, openStatuses,
   parameterObjectTypes, permissionTypes, referenceTypes, securableTypes, ssisErrorCodes, ssisErrorRetryable, ssisFeatureSources, ssisFeatures, ssisLimits, systemParameters,
   valueTypes, finalStatuses, ssisActions, ssisActionVerbs, ssisCommandEntries, ssisDocumentKinds, ssisDocumentSpecs, ssisVerbContextKey, ssisVerbs, ssisVerbSpecs, stoppableOperationTypes, operationKinds, operationKindSpecs, groupedOperationTypes, validationStatuses, createCatalog, type CodeLabel, type SsisActionSpec
 } from './catalog.ts'
@@ -64,7 +64,7 @@ const limitNotes: Readonly<Record<keyof typeof ssisLimits, string>> = {
   executionMessageChars: 'Characters of one message, execution path, task name or parameter value an execution read keeps; a longer one ends in "…"',
   executionTasks: 'Executables one execution read holds for the task timeline; more set `tasksTruncated`',
   executionParameters: 'Parameter values one execution read holds',
-  executionRuns: 'Runs in the run strip (this one and those before it), and the succeeded runs the usual durations come from',
+  executionRuns: 'Runs in a run page\'s run history (this one and those before it), and the succeeded runs the usual durations come from',
   packageRuns: 'Runs the package step lists (`ssis.packageRuns`); more set `truncated`'
 }
 
@@ -202,6 +202,27 @@ export function renderSsisDocs(): string {
     'never reaches its error path, so Stop during `catalog.stop_operation` (waiting on a lock) rolls the stop back but may leave that',
     'Stop operation Running until SQL Server restarts and the catalog\'s startup procedure ends it; the `CANCELLED` reply says so.',
     '',
+    '#### Configure Catalog',
+    '',
+    'Catalog Properties (SSISDB › Properties) reads the catalog describe and sends only the properties that changed. Configure Catalog\'s',
+    'preflight reads `catalog.catalog_properties` again and compares them with the describe\'s revision: when another session changed one',
+    'since, it answers `CONFLICT` and changes nothing. Then it calls `catalog.configure_catalog` once per property, in the catalogue\'s order',
+    '(each call is its own Configure catalog operation, type 1000); the first refusal skips the rest, and those before it keep their new',
+    'values. Only ssis_admin and sysadmin may run it (27140, `PERMISSION_DENIED`). A customized logging level is set through',
+    '`SERVER_CUSTOMIZED_LOGGING_LEVEL` alone, which also sets `SERVER_LOGGING_LEVEL` to 100. Values are held to these editors in zod and C#:',
+    '',
+    table(['Property', 'Shown as', 'Section', 'Edited as'], catalogPropertySpecs.map(spec => [code(spec.name), spec.hidden ? 'In the logging level\'s list' : spec.label,
+      catalogPropertySections.find(section => section.id === spec.section)!.title,
+      !spec.writable ? `Read-only${spec.locked ? ' (single-user mode only)' : ''}`
+        : spec.editor.kind === 'integer' ? `Whole number, ${spec.editor.min} to ${spec.editor.max.toLocaleString('en-US')}`
+        : spec.editor.kind === 'boolean' ? '`TRUE` or `FALSE`'
+        : spec.editor.kind === 'choice' ? spec.editor.choices.map(choice => `${choice.code} (${choice.label})`).join(', ')
+        : spec.editor.kind === 'loggingLevel' ? loggingLevels.map(level => String(level.code)).join(', ')
+        : 'A customized logging level\'s name'])),
+    '',
+    'A property a catalog has that this list does not name shows read-only under General; one it lacks (`DEFAULT_EXECUTION_MODE`',
+    'before SQL Server 2017) shows no row.',
+    '',
     'Add Reference and Remove Reference come from Project Properties\' References section. A relative reference (`R`) passes no environment',
     'folder, so the catalog looks in the project\'s own folder; an absolute one (`A`) names it, and the request must name the project\'s',
     'folder for a relative one. Their preflight reads, in one statement, the project, whether the environment exists in that folder, and',
@@ -321,7 +342,8 @@ export function renderSsisDocs(): string {
     `- the newest messages of the chosen types, and of one task when \`source\` names it (\`message_source_name\`), from \`catalog.event_messages\`, newest first: at most ${ssisLimits.executionMessages.toLocaleString('en-US')}, and fewer past the answer\'s size estimate, which set \`truncated\`;`,
     `- the task timeline: each of \`catalog.executables\`, its \`catalog.executable_statistics\` rows summed (a task in a loop runs more than once), in the order they started, at most ${ssisLimits.executionTasks.toLocaleString('en-US')};`,
     `- the parameter values the run used (\`catalog.execution_parameter_values\`, at most ${ssisLimits.executionParameters.toLocaleString('en-US')}); a sensitive one\'s value is never read;`,
-    `- this run and the package\'s ${ssisLimits.executionRuns - 1} runs before it (the run strip), and the package\'s next run (Newer run);`,
+    `- this run and the package\'s ${ssisLimits.executionRuns - 1} runs before it (the run history), each with its caller and its error and warning message counts (one pass over`,
+    '  its `catalog.operation_messages`), and the package\'s next run (Newer run);',
     `- each task\'s usual duration: the median of its successful runs in the package\'s last ${ssisLimits.executionRuns} succeeded runs (status ${succeededStatus}) before this one.`,
     '',
     `A message, path, task name or parameter value keeps ${ssisLimits.executionMessageChars.toLocaleString('en-US')} characters (read one past, so a longer one ends in "…"). The type filter is one`,

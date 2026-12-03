@@ -4,9 +4,10 @@ import { z } from 'zod'
 import type { ObjectRef } from '../explorer/refs.ts'
 import { objectRefSchema } from '../explorer/schema.ts'
 import {
-  describeTargets, describeViews, messageTypes, operationKinds, operationStatuses, ssisActions, ssisLimits, type OperationKind, type SsisActionVerb, type SsisDescribeView, type SsisErrorCode, type SsisFeature
+  catalogPropertyValueChars, describeTargets, describeViews, messageTypes, operationKinds, operationStatuses, ssisActions, ssisLimits, writableCatalogProperties, type OperationKind, type SsisActionVerb, type SsisDescribeView, type SsisErrorCode, type SsisFeature
 } from './catalog.ts'
 import type { ActionStep } from '../actions/schema.ts'
+import { catalogPropertyAccepts } from './catalog-properties.ts'
 
 export interface SsisDescribeRequest { readonly connectionId: string; readonly requestId: string; readonly view: SsisDescribeView; readonly target: ObjectRef }
 export interface SsisCancelRequest { readonly requestIds: readonly string[] }
@@ -22,13 +23,16 @@ export interface SsisStopOperation { readonly verb: 'stopOperation'; readonly op
  *  whether the user agreed to enable CLR integration (needed only when it is off), and whether `sp_ssis_startup` runs at
  *  SQL Server startup (SSMS's "Enable automatic execution of Integration Services stored procedure at SQL Server startup"). */
 export interface SsisCreateCatalog { readonly verb: 'createCatalog'; readonly password: string; readonly enableClr: boolean; readonly startupProcedure: boolean }
+/** Configure Catalog: the catalog properties to set, in the order catalog.configure_catalog sets them (catalogPropertyChanges), each a
+ *  writable property named once with a value its editor takes (catalogPropertyAccepts). It always carries the catalog describe's revision. */
+export interface SsisConfigureCatalog { readonly verb: 'configureCatalog'; readonly properties: readonly { readonly name: string; readonly value: string }[] }
 /** Add Reference: the project (its folder and name) and the environment it references. `type` 'R' (relative) references the
  *  environment of that name in the project's own folder, which `environmentFolder` must then be; 'A' (absolute) names the folder. */
 export interface SsisAddReference { readonly verb: 'addReference'; readonly folder: string; readonly project: string; readonly type: 'R' | 'A'; readonly environmentFolder: string; readonly environment: string }
 /** Remove Reference: the reference's id (`catalog.environment_references.reference_id`) and the project it must belong to. */
 export interface SsisRemoveReference { readonly verb: 'removeReference'; readonly folder: string; readonly project: string; readonly referenceId: number }
 /** What ssis.execute runs, by verb (src/shared/ssis/catalog.ts `ssisActions`); later verbs join the union. */
-export type SsisAction = SsisStopOperation | SsisCreateCatalog | SsisAddReference | SsisRemoveReference
+export type SsisAction = SsisStopOperation | SsisCreateCatalog | SsisConfigureCatalog | SsisAddReference | SsisRemoveReference
 /** `revision` is a describe's, for a verb that changes what a document showed (`ssisActions[verb].revision`); others refuse it. */
 export interface SsisExecuteRequest { readonly connectionId: string; readonly requestId: string; readonly action: SsisAction; readonly revision?: string }
 
@@ -45,6 +49,12 @@ const catalogPassword = z.string().min(1).refine(value => value.length <= ssisLi
 export const ssisActionSchema = z.discriminatedUnion('verb', [
   z.object({ verb: z.literal('stopOperation'), operationId }).strict(),
   z.object({ verb: z.literal('createCatalog'), password: catalogPassword, enableClr: z.boolean(), startupProcedure: z.boolean() }).strict(),
+  z.object({
+    verb: z.literal('configureCatalog'),
+    properties: z.array(z.object({ name: z.enum(writableCatalogProperties as [string, ...string[]]), value: z.string().max(catalogPropertyValueChars) }).strict()
+      .refine(item => catalogPropertyAccepts(item.name, item.value), 'A value this property does not take.'))
+      .min(1).max(writableCatalogProperties.length).refine(items => new Set(items.map(item => item.name)).size === items.length, 'Each property may be named once.')
+  }).strict(),
   z.object({ verb: z.literal('addReference'), folder: catalogName, project: catalogName, type: z.enum(['R', 'A']), environmentFolder: catalogName, environment: catalogName }).strict()
     .refine(action => action.type === 'A' || action.environmentFolder === action.folder, { path: ['environmentFolder'], message: 'A relative reference is to an environment in the project\'s own folder.' }),
   z.object({ verb: z.literal('removeReference'), folder: catalogName, project: catalogName, referenceId: operationId }).strict()
@@ -54,6 +64,7 @@ export const ssisExecuteSchema = z.object({
 }).strict().superRefine((request, context) => {
   const verb: SsisActionVerb = request.action.verb
   if (request.revision !== undefined && !ssisActions[verb].revision) context.addIssue({ code: 'custom', path: ['revision'], message: `${ssisActions[verb].title} takes no revision.` })
+  if (request.revision === undefined && verb === 'configureCatalog') context.addIssue({ code: 'custom', path: ['revision'], message: 'Configure Catalog needs the catalog describe\'s revision.' })
 }) satisfies z.ZodType<SsisExecuteRequest>
 
 /** What the Create Catalog dialog reads before it opens (`ssis.catalogSetup`). */
@@ -148,6 +159,8 @@ export interface SsisCatalogModel {
   /** catalog_properties, read only for ssis_admin and sysadmin (others: absent). */
   readonly properties?: readonly { readonly name: string; readonly value: string }[]
   readonly truncated: boolean
+  /** catalog.customized_logging_levels' names, read with the properties (absent without them, or on a catalog without customized levels). */
+  readonly customizedLevels?: readonly string[]
 }
 export interface SsisFolderModel {
   readonly view: 'folder'
@@ -282,7 +295,7 @@ export interface SsisExecutionMessage {
   readonly message: string
 }
 /** One executable of the run (`catalog.executables`, with its `catalog.executable_statistics` rows summed): the task timeline. A task
- *  the run never reached has no times. `usualMs` is the median duration in the package's earlier succeeded runs (the run strip's). */
+ *  the run never reached has no times. `usualMs` is the median duration in the package's earlier succeeded runs (the run history's). */
 export interface SsisExecutionTask {
   /** `package_path`, such as `\Package\Load facts`; its depth places the task under its container. */
   readonly path: string
@@ -308,7 +321,7 @@ export interface SsisExecutionParameter {
   readonly valueSet: boolean
   readonly runtimeOverride: boolean
 }
-/** One run of a package: the run strip's bar, or the package step's row. */
+/** One run of a package: the run history's bar, or the package step's row. */
 export interface SsisPackageRun {
   readonly id: number
   readonly status: number

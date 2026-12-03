@@ -11,6 +11,7 @@ export const definitionErrors = {
   connectFirst: 'Connect this query to a SQL Server first.',
   connectBigQueryFirst: 'Connect this query to BigQuery first.',
   indexUnavailable: 'The Search Objects index could not answer just now. Try again in a moment.',
+  datasetLoading: 'The Search Objects index is still loading this dataset. Try again in a moment.',
   tooLarge: 'This query is too large to look up a definition in.'
 } as const
 const ownErrors: readonly string[] = Object.values(definitionErrors)
