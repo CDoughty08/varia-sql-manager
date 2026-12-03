@@ -35,6 +35,14 @@ internal static partial class SsisSql
     public static readonly string OperationPreflight = "SET LOCK_TIMEOUT " + SsisCatalog.Current.Limit("preflightLockTimeoutMs") + ";\n"
         + "SELECT o.operation_type, o.status FROM [catalog].[operations] AS o WHERE o.operation_id = @operation_id;";
 
+    /// <summary>Configure Catalog's preflight: the catalog's properties as the catalog describe reads them (one character past the
+    /// value bound), so the action compares the describe's revision with what it is about to change.</summary>
+    public static readonly string CatalogPropertiesPreflight = "SET LOCK_TIMEOUT " + SsisCatalog.Current.Limit("preflightLockTimeoutMs") + ";\n"
+        + "SELECT TOP (@take) cp.property_name, LEFT(cp.property_value, @chars + 1) FROM [catalog].[catalog_properties] AS cp ORDER BY cp.property_name;";
+
+    private static (string Text, bool List)[] CustomizedLevels(SsisRender render) => render.Features.CustomizedLoggingLevels
+        ? [("IF @admin = 1 SELECT TOP (@take) l.name FROM [catalog].[customized_logging_levels] AS l ORDER BY l.name;", true)]
+        : [];
     /// <summary>Add and Remove Reference's preflight: the project's id (absent when it does not exist or the login may not read it),
     /// whether the environment exists in the folder the reference names, and whether the project holds the reference (by its id, or
     /// one of the same type to the same environment).</summary>
@@ -50,6 +58,7 @@ internal static partial class SsisSql
     public static IReadOnlyList<string> WriteTemplates(string verb) => verb switch
     {
         "stopOperation" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[stop_operation] @operation_id = @operation_id;"],
+        "configureCatalog" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[configure_catalog] @property_name = @property_name, @property_value = @property_value;"],
         // A relative reference passes no folder: the catalog finds the environment in the project's own folder.
         "addReference" => ["SET LOCK_TIMEOUT -1;\nDECLARE @reference_id bigint;\nEXEC [catalog].[create_environment_reference] @folder_name = @folder_name, @project_name = @project_name, "
             + "@environment_name = @environment_name, @reference_type = @reference_type, @environment_folder_name = @environment_folder_name, @reference_id = @reference_id OUTPUT;"],
@@ -83,7 +92,9 @@ internal static partial class SsisSql
         [
             ("SELECT COUNT_BIG(*) FROM [catalog].[folders] AS f;", false),
             // One character past the bound, so the reader can tell a cut value from one exactly 4,000 characters long.
-            ("IF @admin = 1 SELECT TOP (@take) cp.property_name, LEFT(cp.property_value, @chars + 1) FROM [catalog].[catalog_properties] AS cp ORDER BY cp.property_name;", true)
+            ("IF @admin = 1 SELECT TOP (@take) cp.property_name, LEFT(cp.property_value, @chars + 1) FROM [catalog].[catalog_properties] AS cp ORDER BY cp.property_name;", true),
+            // The server-wide logging level's choices, on a catalog that has customized logging levels.
+            .. CustomizedLevels(render)
         ],
         "folder" =>
         [
@@ -284,6 +295,7 @@ internal static partial class SsisSql
         yield return ("profile", ProfilePrologue + Profile, false);
         yield return ("catalogState", CatalogState, false);
         yield return ("operationPreflight", OperationPreflight, false);
+        yield return ("catalogPropertiesPreflight", CatalogPropertiesPreflight, true);
         yield return ("referencePreflight", ReferencePreflight, false);
         foreach (var prologue in new[] { ReadPrologue(false), ReadPrologue(true) }) yield return ("readPrologue", prologue, false);
         foreach (var view in views)

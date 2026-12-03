@@ -230,7 +230,9 @@ internal sealed class SsisService : IDisposable
         object? basis = model switch
         {
             SsisCatalogModel { Truncated: true } or SsisProjectModel { Truncated: true } or SsisPackageModel { Truncated: true } or SsisEnvironmentModel { Truncated: true } => null,
-            SsisCatalogModel catalog => new object?[] { catalog.View, catalog.Name, catalog.Properties?.Select(item => new[] { item.Name, item.Value }).ToList() },
+            // Only the properties: Configure Catalog's preflight reads them again without the rest of the model (the name and the
+            // customized levels are not what it changes).
+            SsisCatalogModel catalog => CatalogBasis(catalog.Properties),
             SsisFolderModel folder => new object?[] { folder.View, folder.Id, folder.Name, folder.Description },
             SsisProjectModel project => new object?[] { project.View, project.Id, project.Folder, project.Name, project.Description, project.VersionLsn, project.Deployed, Parameters(project.Parameters),
                 project.References.Select(item => new object?[] { item.Id, item.Type, item.Folder, item.Environment }).ToList() },
@@ -244,6 +246,11 @@ internal sealed class SsisService : IDisposable
         static List<object?[]> Parameters(List<SsisParameterDto> parameters) =>
             [.. parameters.Select(item => new object?[] { item.Name, item.DataType, item.Required, item.Sensitive, item.DesignDefault, item.Value, item.ValueType, item.ValueSet, item.Variable })];
     }
+
+    private static object?[] CatalogBasis(IEnumerable<SsisPropertyDto>? properties) => ["catalog", properties?.Select(item => new[] { item.Name, item.Value }).ToList()];
+    /// <summary>The catalog describe's revision of these properties, as Configure Catalog's preflight reads them.</summary>
+    internal static string CatalogRevision(IEnumerable<SsisPropertyDto> properties) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(CatalogBasis(properties), RevisionJson))));
 
     private static RequestException Busy() => new("BUSY", "Other Integration Services requests are running on this server. Retry after they finish.");
 
@@ -599,7 +606,16 @@ internal sealed class SsisService : IDisposable
                         properties.Add(new(reader.GetString(0), value));
                     }
                 }
-                model = new SsisCatalogModel("catalog", target.Name!, profile.View(), folders, properties, budget.Truncated);
+                // Truncated covers the properties only: it voids the revision, and a long list of customized levels must not stop Apply
+                // (a level cut from the list is just not offered).
+                var truncated = budget.Truncated;
+                List<string>? levels = null;
+                if (!truncated && profile.Roles.Admin && profile.Features.CustomizedLoggingLevels && await reader.NextResultAsync(token))
+                {
+                    levels = [];
+                    while (await reader.ReadAsync(token) && budget.Take(levels.Count, rows, reader.GetString(0).Length)) levels.Add(reader.GetString(0));
+                }
+                model = new SsisCatalogModel("catalog", target.Name!, profile.View(), folders, properties, truncated, levels);
                 break;
             }
             case "folder":
