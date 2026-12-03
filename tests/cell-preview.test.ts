@@ -4,7 +4,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { ResultDescriptor } from '../src/shared/contracts'
 import { menuForTarget } from '../src/renderer/src/menus/targets'
-import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, countPreviewLines, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewDocumentBaseName } from '../src/renderer/src/results/cell-preview'
+import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, countPreviewLines, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText } from '../src/renderer/src/results/cell-preview'
 import CellPreviewPanel from '../src/renderer/src/results/CellPreviewPanel'
 import { settingDef } from '../src/shared/settings/catalog'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -49,6 +49,11 @@ describe('cell preview helpers', () => {
     expect(detectPreviewLanguage({ wire: 'text' }, '{not valid json}')).toBe('plaintext')
     expect(detectPreviewLanguage({ wire: 'text' }, '<root><child id="1">hi</child></root>')).toBe('xml')
     expect(detectPreviewLanguage({ wire: 'text' }, '-- header comment\nSELECT * FROM dbo.Orders')).toBe('sql')
+    // Ordinary English prose starting with common verbs must stay plaintext, not SQL.
+    expect(detectPreviewLanguage({ wire: 'text' }, 'Set up the account')).toBe('plaintext')
+    expect(detectPreviewLanguage({ wire: 'text' }, 'Use this code to sign in')).toBe('plaintext')
+    expect(detectPreviewLanguage({ wire: 'text' }, 'With regards to your order')).toBe('plaintext')
+    expect(detectPreviewLanguage({ wire: 'text' }, 'Update your profile settings')).toBe('plaintext')
     expect(detectPreviewLanguage({ wire: 'text' }, 'plain line 1\r\nplain line 2')).toBe('plaintext')
     expect(detectPreviewLanguage(undefined, '{"a":1}')).toBe('plaintext')
   })
@@ -64,8 +69,6 @@ describe('cell preview helpers', () => {
     expect(inspectPreviewText('😀\r\n日本語')).toEqual({ lines: 2, bytes: 15, eol: 'CRLF' })
     expect(countPreviewLines('')).toBe(0)
     expect(countPreviewLines('a\r\nb\nc\rd')).toBe(4)
-    expect(previewDocumentBaseName('..', 'json')).toBe('JSON')
-    expect(previewDocumentBaseName('payload', 'xml')).toBe('payload')
     expect(formatPreviewBytes(0)).toBe('0 B')
     expect(formatPreviewBytes(80)).toBe('80 B')
     expect(formatPreviewBytes(1536)).toBe('1.5 KB')

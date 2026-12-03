@@ -1115,7 +1115,7 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `1_copy` | Copy Raw | `output.copyRaw` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `1_copy` | Copy **S**pecial › | Submenu: Query Output context menu › Copy Special | `outputView == 'grid' \|\| outputView == 'live'` |
 | `1_copy` | Cop**y** Column Name | `output.copyColumnName` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `1_preview` | Preview Cell | `output.previewCell` | `outputView == 'grid'` |
+| `1_preview` | Preview Cell | `output.previewCell` | `outputView == 'grid' && !outputGridBare` |
 | `2_select` | Select **A**ll | `output.selectAll` | Always |
 | `2_sort` | S**o**rt Ascending | `output.sortAscending` | `outputView == 'grid' \|\| outputLiveSortable` |
 | `2_sort` | Sort **D**escending | `output.sortDescending` | `outputView == 'grid' \|\| outputLiveSortable` |
@@ -1136,7 +1136,7 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `3_save` | Sa**v**e Results As… | `output.saveResultsAs` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `4_view` | Show Spaces and Ta**b**s | `output.showSpaces` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `4_view` | Show All **W**hite Space | `output.showAllWhitespace` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `4_view` | Cell Preview | `output.toggleCellPreview` | `outputView == 'grid'` |
+| `4_view` | Cell Preview | `output.toggleCellPreview` | `outputView == 'grid' && !outputGridBare` |
 | `4_view` | Column Pro**f**ile | `output.toggleColumnProfile` | `outputView == 'grid'` |
 | `4_view` | Show Row Si**z**e | `output.toggleRowSize` | `outputView == 'grid'` |
 | `z_close` | Close **J**ust This Result | `output.closeResult` | `outputView == 'grid' && !outputGridBare` |

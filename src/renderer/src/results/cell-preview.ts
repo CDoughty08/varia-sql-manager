@@ -19,7 +19,7 @@ export const cellPreviewWidthBounds = { defaultWidth: 380, minWidth: 220, maxWid
 export const cellPreviewWidthIn = (width: number, results: number | undefined, beside = 0): number =>
   clampSplitWidth(width, cellPreviewWidthBounds, results === undefined ? undefined : Math.max(0, results - beside))
 
-const sqlStarter = /^\s*(?:--[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*(?:SELECT|WITH|INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|EXEC|EXECUTE|DECLARE|BEGIN|BACKUP|RESTORE|SET|USE|GRANT|REVOKE|TRUNCATE)\b/i
+const sqlStarter = /^\s*(?:--[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*(?:SELECT\b[\s\S]*\bFROM\b|SELECT\s+(?:TOP\b|DISTINCT\b|\*|@@|@\w|\d|N?')|WITH\s+(?:RECURSIVE\s+)?[\w[\]`"]+\s+(?:\([^)]*\)\s+)?AS\s*\(|INSERT\s+INTO\b|UPDATE\s+[\w.[\]`"]+\s+SET\b|DELETE\s+(?:FROM\b|TOP\b)|MERGE\s+INTO\b|(?:CREATE|ALTER|DROP|TRUNCATE)\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+)?(?:TABLE|VIEW|PROC(?:EDURE)?|FUNCTION|INDEX|DATABASE|SCHEMA|TRIGGER|TYPE|LOGIN|USER|ROLE|SYNONYM|SEQUENCE)\b|EXEC(?:UTE)?\s+(?:[\w.[\]`"]+\.[\w[\]`"]+|@\w|sp_|xp_)|DECLARE\s+@\w|BEGIN\s+(?:TRAN(?:SACTION)?|TRY|CATCH)\b|SET\s+(?:@\w|NOCOUNT|ANSI_|QUOTED_|TRANSACTION|IDENTITY_INSERT|ARITHABORT|XACT_ABORT|LOCK_TIMEOUT)\b)/i
 const xmlStarter = /^<(?:[A-Za-z_][\w:.-]*|\?xml\b|!--)/
 
 function isValidJson(text: string): boolean {
@@ -121,12 +121,6 @@ export function formatPreviewContent(text: string, language: ResolvedPreviewLang
 /** Sanitizes NUL bytes for clipboard writes (Windows CF_UNICODETEXT truncates at the first NUL), leaving every line break and tab verbatim. */
 export function clipboardRawText(text: string): string {
   return text.includes('\0') ? text.replace(/\0/g, ' ') : text
-}
-
-/** Sanitizes a column name into a safe document base name (avoiding dot-only names like "." or ".."). */
-export function previewDocumentBaseName(columnName: string, kind: 'json' | 'xml'): string {
-  const cleaned = columnName.replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, '_').trim().slice(0, 100)
-  return !cleaned || /^\.+$/.test(cleaned) ? (kind === 'xml' ? 'XML' : 'JSON') : cleaned
 }
 
 /** Request sent when a user clicks a structured cell, double-clicks a cell, or picks Preview Cell from the grid menu. */

@@ -1497,11 +1497,11 @@ export const commandCatalog = {
   // Cell preview panel (queryResults.grid.cellPreview, cellPreviewPosition): inspects strings, JSON, XML, structs and arrays in a read-only Monaco editor.
   'output.previewCell': {
     title: 'Preview Cell', category: 'Query', icon: 'eye', keywords: ['preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'multiline'], palette: false, providers: both,
-    menus: [{ menu: 'output.context', group: '1_preview', order: 1, title: 'Preview Cell', when: "outputView == 'grid'" }]
+    menus: [{ menu: 'output.context', group: '1_preview', order: 1, title: 'Preview Cell', when: "outputView == 'grid' && !outputGridBare" }]
   },
   'output.toggleCellPreview': {
     title: 'Show Cell Preview', category: 'Query', icon: 'eye', keywords: ['preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'panel'], providers: both,
-    toggled: 'resultsCellPreview', menus: [{ menu: 'output.context', group: '4_view', order: 3, title: 'Cell Preview', when: "outputView == 'grid'" }, { menu: 'output.tools', group: '3_show', order: 1, title: 'Cell Preview' }]
+    toggled: 'resultsCellPreview', menus: [{ menu: 'output.context', group: '4_view', order: 3, title: 'Cell Preview', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '3_show', order: 1, title: 'Cell Preview' }]
   },
   'output.closeCellPreview': {
     title: 'Close Cell Preview', category: 'Query', icon: 'close', keywords: ['preview', 'cell', 'close', 'hide', 'panel'], providers: both, palette: false,

@@ -1524,7 +1524,7 @@ export class GridView {
       // A live table's link opens what it names (an Agent job, AG-16), which may be a tab already open.
       else if (bits & LINK) {
         const linkRole = this.descriptor.columns[this.rotated ? Math.max(0, slot.row?.row ?? 0) : slot.cell.column]?.role
-        title = linkRole === 'link' ? 'Open (Enter)' : linkRole === 'plan' ? 'Open in a new tab (Enter)' : 'Preview cell (Enter)'
+        title = linkRole === 'link' ? 'Open (Enter)' : (linkRole === 'plan' || !this.o.onPreviewCell) ? 'Open in a new tab (Enter)' : 'Preview cell (Enter)'
       }
     } else if (this.rotated && slot?.row && slot.row.row >= 0) title = this.headerTitle(slot.row.row)
     if (title) element.title = title
