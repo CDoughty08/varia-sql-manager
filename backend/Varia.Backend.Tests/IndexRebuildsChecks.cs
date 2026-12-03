@@ -15,6 +15,9 @@ namespace Varia.Backend.Tests;
 /// </summary>
 internal static class IndexRebuildsChecks
 {
+    // Calls to BigQueryEntries.Known in this check's flow only: a process-wide count moved with every suite's builds beside it.
+    // A sync method's AsyncLocal write stays with its caller, so the first read installs the counter for the check's later builds.
+    private static long KnownCalls() => Volatile.Read(ref (BigQueryEntries.KnownCalls.Value ??= new()).Value);
     public const string Argument = "--index-rebuilds-checks";
     private const string Billing = "proj-billing";
     private static readonly string Key = Convert.ToBase64String(Enumerable.Range(11, 32).Select(i => (byte)i).ToArray());
@@ -287,20 +290,22 @@ internal static class IndexRebuildsChecks
         index.Evict(unit, IndexLedgerTier.Names);
         check(unit.StubOnly && unit.Stub.AllWhole, "T-3b pass1-stub: unit evicted to stub-only with AllWhole=true");
 
-        var knownBefore = Volatile.Read(ref BigQueryEntries.KnownCalls);
+        var knownBefore = KnownCalls();
         var tableBefore = source.TableCalls;
         await Build(search, source, id);
-        var knownDelta = Volatile.Read(ref BigQueryEntries.KnownCalls) - knownBefore;
+        var knownDelta = KnownCalls() - knownBefore;
         var tableDelta = source.TableCalls - tableBefore;
         var stillUnit = index.Get(Billing + "\u0001sales")!;
         check(knownDelta == 0 && tableDelta == 0 && stillUnit.StubOnly,
             $"T-3b pass1-stub: unchanged Pass 1 decides from stub without calling Known or loading cold parts (known={knownDelta}, tables={tableDelta}, stubOnly={stillUnit.StubOnly})");
 
         // Definitions setting mismatch -> treated as changed (not unchanged)!
+        var knownBeforeChange = KnownCalls();
         await Build(search, source, id, definitions: false);
         await search.Store.Idle();
         var noDefsUnit = index.Get(Billing + "\u0001sales")!;
-        check(noDefsUnit.DefinitionsLeftOut, "T-3b pass1-stub: definitions setting change causes rebuild instead of unchanged");
+        check(noDefsUnit.DefinitionsLeftOut && KnownCalls() > knownBeforeChange,
+            $"T-3b pass1-stub: definitions setting change causes rebuild instead of unchanged, and the check's count of Known sees it (known={KnownCalls() - knownBeforeChange})");
 
         // Restore with definitions=true, then verify droppedAt > 0 forces changed even with identical listing!
         await Build(search, source, id, definitions: true);
@@ -758,10 +763,10 @@ internal static class IndexRebuildsChecks
         var index = search.IndexOf(id)!;
         var unit = index.Get(Billing + "\u0001sales")!;
         index.Evict(unit, IndexLedgerTier.Children);
-        var knownBefore = Volatile.Read(ref BigQueryEntries.KnownCalls);
+        var knownBefore = KnownCalls();
         var rewritesBefore = search.BigQueryRefreshes.SweepRewrites;
         await search.SweepDatasetForTestsAsync(id, Billing, "sales", source, CancellationToken.None);
-        var knownAfter = Volatile.Read(ref BigQueryEntries.KnownCalls);
+        var knownAfter = KnownCalls();
         check(!unit.IsHot(IndexLedgerTier.Children) && knownAfter == knownBefore && search.BigQueryRefreshes.SweepRewrites == rewritesBefore,
             $"T-3b 4h-sweep: unchanged digest leaves Children cold without calling Known (hot={unit.IsHot(IndexLedgerTier.Children)}, known={knownAfter - knownBefore})");
 
@@ -845,10 +850,10 @@ internal static class IndexRebuildsChecks
             "T-3b D13: MarkProjectStale keeps stored rows and cold parts intact");
 
         var tablesBeforeRelist = source.TableCalls;
-        var knownBeforeRelist = Volatile.Read(ref BigQueryEntries.KnownCalls);
+        var knownBeforeRelist = KnownCalls();
         await Build(search, source, id, stale: true);
         check(source.TableCalls == tablesBeforeRelist
-            && Volatile.Read(ref BigQueryEntries.KnownCalls) == knownBeforeRelist
+            && KnownCalls() == knownBeforeRelist
             && search.StaleProjectsOf(id).Count == 0
             && search.RelistOf(id).Count == 0,
             "T-3b D13: Spread puts datasets in Relist (not Stale), unchanged cold/stub datasets skip details and Known");
