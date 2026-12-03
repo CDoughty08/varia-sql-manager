@@ -9,11 +9,13 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { BigQueryPropertiesService } from '../src/renderer/src/explorer/BigQueryPropertiesService'
 import {
-  abbreviateSegment, destinationQuerySql, destinationSqlRef, jobDetailFacts, shortDestinationDisplay, tempTableExpiry
+  abbreviateSegment, crossEngineBigQueryInsertEdit, destinationQuerySql, destinationSqlRef, jobDetailFacts, shortDestinationDisplay, tempTableExpiry
 } from '../src/renderer/src/results/bigquery-job-card'
+import { parseCrossEngineSql, serializeCrossEngineSql } from '../src/shared/multi-query'
 import BigQueryJobCard, { jobLinkConnection, type JobCardStatus } from '../src/renderer/src/results/BigQueryJobCard'
 import MessagesView from '../src/renderer/src/results/MessagesView'
 import { summaryOf } from './fixtures/results'
+import { type TestModel } from './fixtures/documents'
 import { workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -272,6 +274,130 @@ describe('BigQueryJobCard in MessagesView', () => {
     expect(f.documents.getSecondaryModel(doc.id)?.getValue()).toContain(destinationSqlRef(job.destination!))
   })
 
+  it('inserts strictly inside the BigQuery section in Cross-Engine File mode for both dialect orderings', () => {
+    const ref = '`example-project._anon.t1`'
+    const linesOf = (text: string) => {
+      const split = text.split('\n')
+      return { count: split.length, maxCol: (line: number) => (split[line - 1]?.length ?? 0) + 1 }
+    }
+
+    // 1. sqlserver first, bigquery second: caret in T-SQL (line 2) or on header (line 3) appends into BigQuery section (line 4).
+    const sqlFirst = serializeCrossEngineSql('SELECT 1 -- tsql', 'SELECT 2 -- bq')
+    const m1 = linesOf(sqlFirst)
+    expect(crossEngineBigQueryInsertEdit(sqlFirst, m1.count, m1.maxCol, ref, { startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 1 }))
+      .toEqual({ range: { startLineNumber: 4, startColumn: 15, endLineNumber: 4, endColumn: 15 }, text: '\n' + ref })
+    expect(crossEngineBigQueryInsertEdit(sqlFirst, m1.count, m1.maxCol, ref, { startLineNumber: 3, startColumn: 5, endLineNumber: 3, endColumn: 5 }))
+      .toEqual({ range: { startLineNumber: 4, startColumn: 15, endLineNumber: 4, endColumn: 15 }, text: '\n' + ref })
+    expect(crossEngineBigQueryInsertEdit(sqlFirst, m1.count, m1.maxCol, ref, { startLineNumber: 4, startColumn: 8, endLineNumber: 4, endColumn: 9 }))
+      .toEqual({ range: { startLineNumber: 4, startColumn: 8, endLineNumber: 4, endColumn: 9 }, text: ref })
+
+    // 2. bigquery first, sqlserver second: caret in T-SQL (line 4) appends at end of BigQuery section (line 2), never at EOF!
+    const bqFirst = '-- #Dialect="bigquery"\nSELECT 2 -- bq\n-- #Dialect="sqlserver"\nSELECT 1 -- tsql'
+    const m2 = linesOf(bqFirst)
+    expect(crossEngineBigQueryInsertEdit(bqFirst, m2.count, m2.maxCol, ref, { startLineNumber: 4, startColumn: 1, endLineNumber: 4, endColumn: 1 }))
+      .toEqual({ range: { startLineNumber: 2, startColumn: 15, endLineNumber: 2, endColumn: 15 }, text: '\n' + ref })
+
+    // 3. Empty bigquery section immediately before sqlserver header: inserts new line strictly between headers.
+    const emptyBqFirst = '-- #Dialect="bigquery"\n-- #Dialect="sqlserver"\nSELECT 1'
+    const m3 = linesOf(emptyBqFirst)
+    expect(crossEngineBigQueryInsertEdit(emptyBqFirst, m3.count, m3.maxCol, ref, { startLineNumber: 3, startColumn: 1, endLineNumber: 3, endColumn: 1 }))
+      .toEqual({ range: { startLineNumber: 1, startColumn: 23, endLineNumber: 1, endColumn: 23 }, text: '\n' + ref })
+
+    // 4. End-to-end click on Insert in Cross-Engine File mode keeps both dialect sections valid.
+    const f = workbenchFixture()
+    cleanups.add(f.dispose)
+    const sqlConn = { id: 'sql-1', server: 'sql-host', database: 'Sales', serverVersion: '16.0', login: 'sa', providerId: 'sqlserver' as const, generation: 1 }
+    const bqConn = { id: 'bq-1', server: 'example-project', database: 'analytics_prod', serverVersion: 'BigQuery', login: 'analyst@example.com', providerId: 'bigquery' as const, generation: 1 }
+    f.connections.add(sqlConn, { provider: 'sqlserver', server: 'sql-host', database: 'Sales', authentication: 'sql', trustServerCertificate: true })
+    f.connections.add(bqConn, { provider: 'bigquery', project: 'example-project', authentication: 'gcloud', dataset: 'analytics_prod' })
+    const doc = f.documents.openMultiQuery({
+      mode: 'cross',
+      sql: 'SELECT 1 -- tsql',
+      bigQuerySql: 'SELECT 2 -- bq',
+      targets: [
+        { targetId: 't-sql', connectionId: sqlConn.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: 't-bq', connectionId: bqConn.id, database: 'analytics_prod', enabled: true, provider: 'bigquery' }
+      ]
+    })
+    expect(f.documents.setCrossView(doc.id, 'file')).toEqual({ ok: true })
+    ;(f.documents.getModel(doc.id) as unknown as TestModel).edit(bqFirst)
+    const job = sampleJob({ endedAt: Date.now() - 60_000 })
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f as unknown as Workbench,
+        children: createElement(BigQueryJobCard, { job, tabId: doc.id, connectionId: bqConn.id, status: 'completed' })
+      }))
+    })
+    const insertBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Insert')!
+    act(() => { insertBtn.click() })
+    const parsed = parseCrossEngineSql(f.documents.getModel(doc.id)!.getValue())
+    expect(parsed.ok).toBe(true)
+    if (parsed.ok) {
+      expect(parsed.sqlserver).toBe('SELECT 1 -- tsql')
+      expect(parsed.bigquery).toContain(destinationSqlRef(job.destination!))
+    }
+  })
+
+  it('reactively updates BigQueryJobCard actions when a tab changes connection without editing SQL and resets card state across tab switches', async () => {
+    const f = workbenchFixture()
+    cleanups.add(f.dispose)
+    const writeClipboardText = vi.fn().mockResolvedValue({ ok: true })
+    ;(window as unknown as { varia: { writeClipboardText: typeof writeClipboardText } }).varia = { writeClipboardText }
+    const bigQueryProperties = { openObject: vi.fn(() => 'props-doc-1') }
+    const bqOptions = { provider: 'bigquery' as const, project: 'example-project', authentication: 'gcloud' as const, dataset: 'analytics_prod' }
+    const bqConn = { id: 'bq-1', server: 'example-project', database: 'analytics_prod', serverVersion: 'BigQuery', login: 'analyst@example.com', providerId: 'bigquery' as const, generation: 1 }
+    f.connections.add(bqConn, bqOptions)
+
+    // Start Tab 1 disconnected: Inspect Properties is disabled.
+    const doc1 = f.documents.create('tab1.sql', 'SELECT 1', 'analytics_prod', undefined)
+    const job1 = sampleJob({ jobId: 'job_tab_1', endedAt: Date.now() - 60_000 })
+    f.results.begin(doc1.id, 'q1')
+    void f.results.finish(doc1.id, 'q1', { summary: { ...summaryOf([]), job: job1 } })
+
+    const doc2 = f.documents.create('tab2.sql', 'SELECT 2', 'analytics_prod', bqConn.id)
+    const job2 = sampleJob({ jobId: 'job_tab_2', endedAt: Date.now() - 60_000 })
+    f.results.begin(doc2.id, 'q2')
+    void f.results.finish(doc2.id, 'q2', { summary: { ...summaryOf([]), job: job2 } })
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+    const wb = { ...f, bigQueryProperties } as unknown as Workbench
+
+    const renderTab = (tabId: string) => {
+      act(() => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: wb,
+          children: createElement(MessagesView, { tabId, tab: f.results.getSnapshot()[tabId] })
+        }))
+      })
+    }
+
+    renderTab(doc1.id)
+    expect(host.querySelector<HTMLButtonElement>('.bq-job-table-link')?.disabled).toBe(true)
+
+    // Reconnecting / Change Connection updates the mounted MessagesView immediately without any SQL edit.
+    act(() => { f.documents.update(doc1.id, { connectionId: bqConn.id, database: 'analytics_prod' }) })
+    expect(host.querySelector<HTMLButtonElement>('.bq-job-table-link')?.disabled).toBe(false)
+
+    // Expand Job details and click Copy SQL Ref on Tab 1.
+    const detailsBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Job details'))!
+    act(() => { detailsBtn.click() })
+    expect(host.querySelector('.bq-job-details')).not.toBeNull()
+    const copyRefBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Copy SQL Ref'))!
+    await act(async () => { copyRefBtn.click() })
+    expect(copyRefBtn.textContent).toContain('Copied')
+
+    // Switching to Tab 2 must reset expanded and copiedId state cleanly.
+    renderTab(doc2.id)
+    expect(host.querySelector('.bq-job-details')).toBeNull()
+    const copyRefTab2 = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Copy SQL Ref'))!
+    expect(copyRefTab2.textContent).not.toContain('Copied')
+  })
+
   it('maps multi-statement script child temporary tables to their result index and #Name label', () => {
     const job = sampleJob({
       statementType: 'SCRIPT',
@@ -409,12 +535,15 @@ describe('BigQueryJobCard in MessagesView', () => {
     expect(scriptHost.textContent).toContain('+2 more')
   })
 
-  it('opens and deduplicates an anonymous temporary table via BigQueryPropertiesService.openObject without leaking _-dataset or DDL', () => {
+  it('opens and deduplicates an anonymous temporary table via BigQueryPropertiesService.openObject without leaking _-dataset or DDL', async () => {
     const f = workbenchFixture()
     cleanups.add(f.dispose)
     const bigQueryProperties = vi.fn().mockResolvedValue({ ok: true, value: { name: 'anon_1', type: 'table', groups: [], elapsedMs: 5 } })
+    const scriptObjects = vi.fn()
+    const billedGate = vi.fn()
     const service = new BigQueryPropertiesService({
-      api: { bigQueryProperties },
+      api: { bigQueryProperties, scriptObjects },
+      billedGate,
       documents: f.documents
     })
     cleanups.add(() => service.dispose())
@@ -425,11 +554,14 @@ describe('BigQueryJobCard in MessagesView', () => {
     const doc = f.documents.get(id1!)!
     expect(doc.name).toBe('Temporary table · anon_1')
     expect(doc.database).toBe('')
+    await Promise.resolve()
     const view = service.getSnapshot().views[id1!]!
     expect(view.activeTab).toBe('overview')
     expect(service.canLoadDdl(id1!)).toBe(false)
     service.selectTab(id1!, 'definition')
     expect(service.getSnapshot().views[id1!]!.activeTab).toBe('overview')
+    await service.loadDdl(id1!)
+    expect(scriptObjects).not.toHaveBeenCalled()
     expect(bigQueryProperties).toHaveBeenCalledTimes(1)
   })
 })

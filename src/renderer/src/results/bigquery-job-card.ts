@@ -3,12 +3,63 @@ import { qualifiedJobId } from '../../../shared/bigquery/history'
 import { bigQueryPath } from '../../../shared/bigquery/names'
 import { jobLimits } from '../../../shared/bigquery/jobs'
 import type { BigQueryDestinationTable, BigQueryJobSummary } from '../../../shared/contracts'
+import { parseCrossEngineSql } from '../../../shared/multi-query'
 import { formatDuration } from './status'
 
 /** Earliest real-world epoch ms (2000-01-01 UTC) treated as a wall-clock timestamp; synthetic test stubs like `1` are ignored. */
 const minWallEpochMs = 946_684_800_000
 
-const singleLineCommentText = (text: string): string => text.replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim()
+const singleLineCommentText = (text: string): string => text.replace(/[\r\n\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim()
+
+export interface EditorLineRange {
+  readonly startLineNumber: number
+  readonly startColumn: number
+  readonly endLineNumber: number
+  readonly endColumn: number
+}
+
+/**
+ * Computes the safe insert edit for a Cross-Engine File tab (`-- #Dialect="sqlserver"` and `-- #Dialect="bigquery"`
+ * in one model) so a BigQuery table reference is only placed inside the BigQuery section, never in T-SQL or on a
+ * `-- #Dialect` directive line.
+ */
+export function crossEngineBigQueryInsertEdit(
+  fileText: string,
+  lineCount: number,
+  lineMaxColumn: (line: number) => number,
+  refText: string,
+  selection?: EditorLineRange | null
+): { readonly range: EditorLineRange; readonly text: string } {
+  const parsed = parseCrossEngineSql(fileText)
+  if (!parsed.ok) {
+    const endCol = lineMaxColumn(lineCount)
+    return {
+      range: { startLineNumber: lineCount, startColumn: endCol, endLineNumber: lineCount, endColumn: endCol },
+      text: (endCol > 1 ? '\n' : '') + refText
+    }
+  }
+  const bqStartLine = parsed.bigQueryStartLine
+  const bqEndLine = parsed.bigQueryStartLine < parsed.sqlServerStartLine
+    ? parsed.sqlServerStartLine - 2
+    : lineCount
+  if (bqStartLine <= bqEndLine) {
+    if (selection && selection.startLineNumber >= bqStartLine && selection.endLineNumber <= bqEndLine) {
+      return { range: selection, text: refText }
+    }
+    const endCol = lineMaxColumn(bqEndLine)
+    return {
+      range: { startLineNumber: bqEndLine, startColumn: endCol, endLineNumber: bqEndLine, endColumn: endCol },
+      text: (endCol > 1 ? '\n' : '') + refText
+    }
+  }
+  // Empty BigQuery section (header immediately followed by the other dialect's header or EOF with no newline).
+  const headerLine = Math.max(1, Math.min(lineCount, bqStartLine - 1))
+  const headerEndCol = lineMaxColumn(headerLine)
+  return {
+    range: { startLineNumber: headerLine, startColumn: headerEndCol, endLineNumber: headerLine, endColumn: headerEndCol },
+    text: '\n' + refText
+  }
+}
 
 /** Backtick-quoted GoogleSQL reference for a destination table: `` `project.dataset.table` ``. */
 export function destinationSqlRef(destination: BigQueryDestinationTable): string {

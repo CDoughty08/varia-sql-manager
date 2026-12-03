@@ -268,7 +268,7 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     const view = this.view(id)
     const scriptObjects = this.o.api.scriptObjects
     const gate = this.o.billedGate
-    if (this.disposed || !view || !hasDefinitionTab(view.kind) || view.loading || !view.value || view.value.definition !== undefined) return
+    if (this.disposed || !view || view.dataset.startsWith('_') || !hasDefinitionTab(view.kind) || view.loading || !view.value || view.value.definition !== undefined) return
     if (!scriptObjects || !gate) {
       this.set(id, { ...view, ddl: { status: 'error', message: ddlUnavailableMessage } })
       return

@@ -352,10 +352,10 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 var slot = statementSlot++;
                 if (target.DiscardResults)
                 {
-                    nameBinder?.TakeChild(child, incompleteListing, discarded: true);
+                    var discardedName = nameBinder?.TakeChild(child, incompleteListing);
                     discarded++;
                     target.Quota.RecordDiscarded();
-                    SqlService.TryAddChildTable(childTables, ref childTableBytes, sets.Count + discarded, null, child, location, rows: null);
+                    SqlService.TryAddChildTable(childTables, ref childTableBytes, sets.Count + discarded, discardedName, child, location, rows: null);
                     return;
                 }
                 var first = await service.ReadBigQueryChildFirstPageAsync(connection, project, child.Id, child.Location ?? location, token);

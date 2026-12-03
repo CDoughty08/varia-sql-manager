@@ -1,7 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { MessageEntry } from '../../../shared/contracts'
 import { hasMultiSummary, type TabResults } from './ResultsService'
-import { useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import type { Workbench } from '../core/workbench'
 import Icon from '../Icon'
 import BigQueryJobCard, { jobLinkConnection } from './BigQueryJobCard'
@@ -54,6 +54,7 @@ export default function MessagesView({ id, tabId, tab, firstError }: { id?: stri
   }, [documents, tabId])
   const revision = () => documents.revision(tabId)
   useSyncExternalStore(subscribe, revision, revision)
+  const tabConnectionId = useServiceSelector(documents, snapshot => snapshot.documents.find(doc => doc.id === tabId)?.connectionId)
 
   const multi = hasMultiSummary(tab)
   const targets = multi ? tab.multi!.targets : []
@@ -127,9 +128,11 @@ export default function MessagesView({ id, tabId, tab, firstError }: { id?: stri
       commands={commands} gestures={gestures}
       canReveal={entry.kind === 'error' && queries.sourceLine(tabId, tab.queryId, entry.line, entry.dialect) !== undefined} />)}
     {tail.map((line, index) => <pre key={'tail' + index} className="msg">{line || ' '}</pre>)}
-    {tab.status !== 'running' && tab.summary?.job && <BigQueryJobCard job={tab.summary.job} tabId={tabId} connectionId={documents.get(tabId)?.connectionId}
+    {tab.status !== 'running' && tab.summary?.job && <BigQueryJobCard key={`${tabId}:${tab.queryId}:${tab.summary.job.jobId}`}
+      job={tab.summary.job} tabId={tabId} connectionId={tabConnectionId}
       status={resolvedStatus} elapsedMs={tab.summary.elapsedMs} compact={!!firstError} />}
-    {multiJobs.map(target => <BigQueryJobCard key={target.targetKey} job={target.job!} tabId={tabId} connectionId={target.connectionId || undefined}
+    {multiJobs.map(target => <BigQueryJobCard key={`${tabId}:${tab.queryId}:${target.targetKey}:${target.job!.jobId}`}
+      job={target.job!} tabId={tabId} connectionId={target.connectionId || undefined}
       targetLabel={validFilter === 'all' ? target.label : undefined} status={target.phase}
       elapsedMs={target.elapsedMs} compact={!!firstError} />)}
   </div>

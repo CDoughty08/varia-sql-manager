@@ -1380,13 +1380,52 @@ internal static partial class BigQueryExecutionChecks
                 && childTables[1] is { ResultIndex: 2, Name: "Second", JobId: "child_2", Rows: 1, BytesProcessed: 4096, Destination: { Dataset: "_script_1", Table: "anon_second", Temporary: true } },
                 $"script execution reports ChildTables mapped to ResultIndex and #Name labels: {code} count={childTables?.Count}");
 
-            // Discarded script results still surface each SELECT child's temporary table (with Rows = null).
-            var (discCode, discResult, _) = await harness.Execute("SELECT 1;\nSELECT 2;", args => args["discardResults"] = true);
+            // Discarded script results skip EXPRESSION children (no ResultIndex shift) and preserve #Name labels with null rows.
+            harness.Fake.On("GET", Base + "/jobs", request =>
+            {
+                if (HttpUtility.ParseQueryString(request.Uri.Query)["parentJobId"] is not { } parent)
+                    return new(200, "{\"kind\":\"bigquery#jobList\"}");
+                return new(200, new JsonObject
+                {
+                    ["kind"] = "bigquery#jobList",
+                    ["jobs"] = new JsonArray(
+                        new JsonObject
+                        {
+                            ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = "child_expr", ["location"] = "US" },
+                            ["state"] = "DONE",
+                            ["status"] = new JsonObject { ["state"] = "DONE" },
+                            ["configuration"] = new JsonObject { ["query"] = new JsonObject { ["destinationTable"] = new JsonObject { ["projectId"] = "varia-emulator", ["datasetId"] = "_script_1", ["tableId"] = "anon_expr" } } },
+                            ["statistics"] = new JsonObject
+                            {
+                                ["parentJobId"] = parent, ["creationTime"] = "1000",
+                                ["query"] = new JsonObject { ["statementType"] = "SELECT" },
+                                ["scriptStatistics"] = new JsonObject { ["evaluationKind"] = "EXPRESSION" }
+                            }
+                        },
+                        new JsonObject
+                        {
+                            ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = "child_1", ["location"] = "US" },
+                            ["state"] = "DONE",
+                            ["status"] = new JsonObject { ["state"] = "DONE" },
+                            ["configuration"] = new JsonObject { ["query"] = new JsonObject { ["destinationTable"] = new JsonObject { ["projectId"] = "varia-emulator", ["datasetId"] = "_script_1", ["tableId"] = "anon_first" } } },
+                            ["statistics"] = new JsonObject { ["parentJobId"] = parent, ["creationTime"] = "1001", ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "2048" } }
+                        },
+                        new JsonObject
+                        {
+                            ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = "child_2", ["location"] = "US" },
+                            ["state"] = "DONE",
+                            ["status"] = new JsonObject { ["state"] = "DONE" },
+                            ["configuration"] = new JsonObject { ["query"] = new JsonObject { ["destinationTable"] = new JsonObject { ["projectId"] = "varia-emulator", ["datasetId"] = "_script_1", ["tableId"] = "anon_second" } } },
+                            ["statistics"] = new JsonObject { ["parentJobId"] = parent, ["creationTime"] = "1002", ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "4096" } }
+                        })
+                }.ToJsonString());
+            });
+            var (discCode, discResult, _) = await harness.Execute("-- #Name=\"First\"\nSELECT 1;\n-- #Name=\"Second\"\nSELECT 2;", args => args["discardResults"] = true);
             var discChildren = discResult?.Job?.ChildTables;
-            check(discCode == "ok" && discResult?.ResultSets.Count == 0 && discChildren is { Count: 2 }
-                && discChildren[0] is { ResultIndex: 1, Rows: null, Destination.Table: "anon_first" }
-                && discChildren[1] is { ResultIndex: 2, Rows: null, Destination.Table: "anon_second" },
-                $"discarded script results still expose ChildTables with null rows: {discCode} count={discChildren?.Count}");
+            check(discCode == "ok" && discResult?.ResultSets.Count == 0 && discResult?.DiscardedResultSets == 2 && discChildren is { Count: 2 }
+                && discChildren[0] is { ResultIndex: 1, Name: "First", Rows: null, Destination.Table: "anon_first" }
+                && discChildren[1] is { ResultIndex: 2, Name: "Second", Rows: null, Destination.Table: "anon_second" },
+                $"discarded script skips EXPRESSION child and preserves #Name labels on ChildTables with 1-based ResultIndex: {discCode} count={discChildren?.Count} first={discChildren?.FirstOrDefault()}");
         }
 
         // Partial-failure script retains ChildTables for statements that succeeded before the failing statement.

@@ -8,7 +8,7 @@ import { requestFrame } from '../core/windows'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { isLiveConnection, type ConnectionAvailability } from '../services/connection-availability'
-import { destinationQuerySql, destinationSqlRef, jobDetailFacts, shortDestinationDisplay, tempTableExpiry } from './bigquery-job-card'
+import { crossEngineBigQueryInsertEdit, destinationQuerySql, destinationSqlRef, jobDetailFacts, shortDestinationDisplay, tempTableExpiry } from './bigquery-job-card'
 import { entryNumber, type TabResults } from './ResultsService'
 import { formatCount, plural } from './status'
 
@@ -132,40 +132,48 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ job, tabId, connectionId
     const text = destinationSqlRef(target)
     const doc = documents.get(tabId)
     const crossSplit = doc?.multiMode === 'cross' && doc.crossView !== 'file'
+    const crossFile = doc?.multiMode === 'cross' && doc.crossView === 'file'
     const pane: 'primary' | 'secondary' = crossSplit ? 'secondary' : 'primary'
     const targetModel = documents.modelFor(tabId, 'bigquery') ?? documents.getModel(tabId)
+    if (!targetModel) return
     if (crossSplit) documents.setActivePane(tabId, 'secondary')
     const directEditor = documents.editorOf(tabId, pane)
     const fallbackBound = documents.boundEditor
     const editor = directEditor && directEditor.getModel() === targetModel
       ? directEditor
-      : fallbackBound && targetModel && fallbackBound.getModel() === targetModel && documents.ownsModel(tabId, fallbackBound.getModel())
+      : fallbackBound && fallbackBound.getModel() === targetModel && documents.ownsModel(tabId, fallbackBound.getModel())
         ? fallbackBound
         : undefined
-    if (editor && targetModel) {
-      const selection = editor.getSelection()
-      if (selection) {
-        editor.pushUndoStop()
-        editor.executeEdits('bigquery.insertTempTable', [{ range: selection, text, forceMoveMarkers: true }])
-        editor.pushUndoStop()
-        documents.activate(tabId)
-        documents.focusActive()
-        return
-      }
-    }
-    if (targetModel) {
-      const lastLine = targetModel.getLineCount()
-      const lastColumn = targetModel.getLineMaxColumn(lastLine)
-      const prefix = lastColumn > 1 ? '\n' : ''
-      targetModel.pushStackElement()
-      targetModel.pushEditOperations([], [{
-        range: { startLineNumber: lastLine, startColumn: lastColumn, endLineNumber: lastLine, endColumn: lastColumn },
-        text: prefix + text
-      }], () => null)
-      targetModel.pushStackElement()
+    const selection = editor?.getSelection() ?? undefined
+    const edit = crossFile
+      ? crossEngineBigQueryInsertEdit(targetModel.getValue(), targetModel.getLineCount(), line => targetModel.getLineMaxColumn(line), text, selection)
+      : selection
+        ? { range: selection, text }
+        : (() => {
+            const lastLine = targetModel.getLineCount()
+            const lastColumn = targetModel.getLineMaxColumn(lastLine)
+            return {
+              range: { startLineNumber: lastLine, startColumn: lastColumn, endLineNumber: lastLine, endColumn: lastColumn },
+              text: (lastColumn > 1 ? '\n' : '') + text
+            }
+          })()
+    if (editor) {
+      editor.pushUndoStop()
+      editor.executeEdits('bigquery.insertTempTable', [{ range: edit.range, text: edit.text, forceMoveMarkers: true }])
+      editor.pushUndoStop()
+      const movedLine = edit.text.startsWith('\n') ? edit.range.startLineNumber + 1 : edit.range.startLineNumber
+      const movedCol = edit.text.startsWith('\n') ? edit.text.length : edit.range.startColumn + edit.text.length
+      editor.setPosition({ lineNumber: movedLine, column: movedCol })
+      editor.revealPositionInCenterIfOutsideViewport?.({ lineNumber: movedLine, column: movedCol })
       documents.activate(tabId)
-      requestFrame(() => documents.focusActive())
+      documents.focusActive()
+      return
     }
+    targetModel.pushStackElement()
+    targetModel.pushEditOperations([], [{ range: edit.range, text: edit.text }], () => null)
+    targetModel.pushStackElement()
+    documents.activate(tabId)
+    requestFrame(() => documents.focusActive())
   }, [documents, tabId])
 
   const openJobHistory = useCallback(() => {

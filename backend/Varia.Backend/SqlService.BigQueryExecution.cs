@@ -229,10 +229,10 @@ internal sealed partial class SqlService
             {
                 if (args.DiscardResults)
                 {
-                    nameBinder?.TakeChild(child, incompleteListing, discarded: true);
+                    if (string.Equals(child.ScriptEvaluationKind, "EXPRESSION", StringComparison.OrdinalIgnoreCase)) return;
+                    var discardedName = nameBinder?.TakeChild(child, incompleteListing);
                     discarded++;
-                    if (!string.Equals(child.ScriptEvaluationKind, "EXPRESSION", StringComparison.OrdinalIgnoreCase))
-                        TryAddChildTable(childTables, ref childTableBytes, sets.Count + discarded, null, child, location, rows: null);
+                    TryAddChildTable(childTables, ref childTableBytes, sets.Count + discarded, discardedName, child, location, rows: null);
                     return;
                 }
                 if (sets.Count >= args.MaxResultSets) { nameBinder?.RefusedChild(child, incompleteListing, "the run kept no more result sets"); discarded++; return; }

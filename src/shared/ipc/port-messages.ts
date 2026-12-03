@@ -276,7 +276,7 @@ export const sessionCloseResultSchema = z.object({
     message: z.string().max(2001).optional(), jobId: z.string().min(1).max(1024).optional()
   }).strict().optional()
 }).strict()
-const noControlOrFormat = (value: string) => !/[\p{Cc}\p{Cf}]/u.test(value)
+const noControlOrFormat = (value: string) => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)
 const bigQueryDestinationTableSchema = z.object({
   project: z.string().min(1).max(128).refine(value => isBigQueryName('project', value), 'Invalid BigQuery project.'),
   dataset: z.string().min(1).max(1024).refine(value => isBigQueryName('dataset', value), 'Invalid BigQuery dataset.'),
