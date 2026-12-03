@@ -88,10 +88,11 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
         change(erased.value, erased.digits === undefined ? undefined : { part, digits: erased.digits, base: erased.value, before: erased.digits ? before : erased.value })
         return
       }
-      // Escape closes the picker first (putting its time back), then drops digits being typed; only then is it the dialog's.
+      // Escape closes the picker first (putting its time back), then undoes digits being typed (the part's value before them,
+      // as erasing them does); only then is it the dialog's.
       case 'Escape':
         if (picker) { event.preventDefault(); event.stopPropagation(); close(false, false) }
-        else if (current) { event.preventDefault(); event.stopPropagation(); setTyping(undefined) }
+        else if (current) { event.preventDefault(); event.stopPropagation(); change(current.before) }
         return
     }
     // Any other character would edit the text: the parts take only the keys above.
@@ -225,7 +226,7 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
           aria-valuenow={partNumber(value, part, clock)} aria-valuetext={partText(value, part, clock)} value={text} size={2} maxLength={2}
           tabIndex={index === active ? 0 : -1} disabled={disabled} spellCheck={false} autoComplete="off" data-typing={typed !== undefined || undefined}
           onChange={() => {}} onKeyDown={event => keyDown(event, index)} onPaste={paste}
-          onFocus={event => { setActive(index); event.currentTarget.select() }} onMouseUp={event => event.currentTarget.select()} />
+          onFocus={event => { setActive(index); if (current && current.part !== part) setTyping(undefined); event.currentTarget.select() }} onMouseUp={event => event.currentTarget.select()} />
       </Fragment>
     })}
     <button type="button" className="time-field-pick" tabIndex={-1} aria-label="Choose a time" aria-haspopup="dialog" aria-expanded={open}

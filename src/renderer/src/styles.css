@@ -158,7 +158,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .time-picker-columns { display: flex; gap: var(--varia-space-1); }
 .time-picker-column { display: flex; flex-direction: column; gap: var(--varia-space-0); }
 .time-picker-heading { height: var(--varia-line-xs); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); text-align: center; color: var(--varia-descriptionForeground); }
-.time-picker-list { width: calc(var(--varia-control) + var(--varia-space-4)); height: calc(7 * var(--varia-control)); overflow-y: auto; scrollbar-width: none; border-radius: var(--varia-radius-sm); outline: none; }
+.time-picker-list { position: relative; width: calc(var(--varia-control) + var(--varia-space-4)); height: calc(7 * var(--varia-control)); overflow-y: auto; scrollbar-width: none; border-radius: var(--varia-radius-sm); outline: none; }
 .time-picker-list::-webkit-scrollbar { display: none; }
 .time-picker-list:focus-visible { box-shadow: inset 0 0 0 1px var(--varia-focusBorder); }
 .time-picker-list::before, .time-picker-list::after { content: ''; display: block; height: calc(3 * var(--varia-control)); }

@@ -224,6 +224,18 @@ describe('The schedule editor\'s time field', () => {
     expect(seen.at(-1)).toBe(0)
     await act(async () => { minutes.blur() })
     expect(minutes.value).toBe('00')
+    // Escape undoes digits being typed, as erasing them does; a click to another part drops them, so the part starts again.
+    await act(async () => { minutes.focus() })
+    await key(minutes, '4')
+    await key(minutes, 'Escape')
+    expect(minutes.value).toBe('00')
+    expect(seen.at(-1)).toBe(0)
+    await key(minutes, '1')
+    await act(async () => { part(host, 'At', 'Hours').focus() })
+    expect(minutes.hasAttribute('data-typing')).toBe(false)
+    await act(async () => { minutes.focus() })
+    await key(minutes, '5')
+    expect(minutes.value).toBe('05')
     const meridiem = part(host, 'At', 'AM or PM')
     await act(async () => { meridiem.focus() })
     await key(meridiem, '5')
@@ -241,6 +253,8 @@ describe('The schedule editor\'s time field', () => {
     const base = rank(selector => selector.includes('time-field-part') && !selector.includes(':focus') && !selector.includes('meridiem') && !selector.includes('typing'))
     const focus = rank(selector => selector.includes('time-field-part') && selector.endsWith(':focus'))
     const forced = rank(selector => selector.includes('time-field-part') && selector.endsWith(':focus'), '@media (forced-colors: active)')
+    // The picker's lists are their options' offset parent, so centring the selected option measures from the list itself.
+    expect(rules.some(rule => !rule.at.length && rule.selector === '.time-picker-list' && rule.declarations.some(declaration => declaration.property === 'position' && declaration.value === 'relative'))).toBe(true)
     for (const rule of [focus, forced]) expect(compare(rule.specificity, base.specificity) > 0 || (compare(rule.specificity, base.specificity) === 0 && rule.index > base.index)).toBe(true)
   })
 
@@ -368,12 +382,19 @@ describe('The time picker', () => {
     expect(reached).toEqual([])
   })
 
-  it('stays open on a press on its headings or padding', async () => {
+  it('stays open on a press on its headings or padding, with the focus still in its column', async () => {
     const host = await mount(createElement(Field, { seen: [] }))
     await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    const heading = picker()!.querySelector('.time-picker-heading')!
     const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
-    picker()!.querySelector('.time-picker-heading')!.dispatchEvent(press)
+    await act(async () => {
+      heading.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true }))
+      heading.dispatchEvent(press)
+    })
+    // The browser moves no focus on a press it was told to leave alone, so the picker's blur handling never fires.
     expect(press.defaultPrevented).toBe(true)
+    expect(picker()).not.toBeNull()
+    expect(document.activeElement?.getAttribute('role')).toBe('listbox')
   })
 
   it('puts back a time set from outside while it was open, not the one it opened on', async () => {
