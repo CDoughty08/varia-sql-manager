@@ -534,7 +534,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   ]
   const resultSelection = new ResultSelectionService(results)
   const targets = new TargetService(documents, queries, connections, files, connectionTargets, (connectionId, dataset) => databaseList.get(connectionId).find(entry => entry.name === dataset)?.location)
-  const serverDrop = new ServerDropService({ documents, queries, targets, connections })
+  const serverDrop = new ServerDropService({ documents, queries, targets, connections, results, notify: message => notifications.notify({ severity: 'info', key: 'serverDrop.skipped', message }) })
   const targetIdOf = (connectionId: string) => targets.targetForConnection(connectionId)
   const focus = domFocusAdapter(documents)
   const quickInput = new QuickInputService(focus)
