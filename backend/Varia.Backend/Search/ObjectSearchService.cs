@@ -577,6 +577,9 @@ internal sealed partial class ObjectSearchService : IDisposable
         return (build < 0 ? null : build, search < 0 ? null : search);
     }
 
+    private long ActiveScratchBytes => (long)coldSearches.Pool.ActiveSlots * ColdSearchPool.SlotScratchBytes + coordinator.ReadAloneReservedScratch;
+    private long PendingWriteBytes => Store.QueuedWriteBytes + coordinator.PendingPass2Bytes;
+
     /// <summary>What every connection's index holds (<see cref="IndexMemoryReport"/>), for the Memory panel's Nerd metrics: read
     /// only when an explorer.index.memory event goes out, against the <paramref name="used"/> that event carries.</summary>
     internal IndexMemoryDetail MemoryDetail(long? used = null)
@@ -585,12 +588,33 @@ internal sealed partial class ObjectSearchService : IDisposable
         var (build, search) = Times();
         lock (walkSeen)
         {
-            var detail = IndexMemoryReport.Detail(budget, pool, [.. states.Values.Select(state => state.Index)], resources.Held, build, search, used, walkSeen);
+            var detail = IndexMemoryReport.Detail(budget, pool, [.. states.Values.Select(state => state.Index)], resources.Held, build, search, used, walkSeen,
+                ActiveScratchBytes, PendingWriteBytes, Store.NativeMemoryBytes);
             // The set's arrays, which no budget charges, are kept only while builds walk every few seconds; with none running,
             // walks are rare (a disconnect, a build's end), so it is given back.
             if (!states.Values.Any(state => Volatile.Read(ref state.Building))) walkSeen.TrimExcess();
             return detail;
         }
+    }
+
+    /// <summary>Refreshes live times and non-walked counters (leased evicted, scratch, pending writes, SQLite native bytes)
+    /// when the budget use has not changed since the last walk, returning <paramref name="walked"/> unchanged when nothing moved.</summary>
+    internal IndexMemoryDetail RefreshLiveCounters(IndexMemoryDetail walked, long used, long? build, long? search)
+    {
+        var leased = budget.LeasedEvictedBytes;
+        var scratch = ActiveScratchBytes;
+        var pending = PendingWriteBytes;
+        var sqlite = Store.NativeMemoryBytes;
+        var reading = Math.Max(0, used - walked.RecordBytes - walked.StubBytes - walked.ListingBytes - walked.NameBytes - walked.DefinitionBytes - leased);
+        if (walked.LastBuildMs == build && walked.LastSearchMs == search && walked.LeasedEvictedBytes == leased
+            && walked.ScratchBytes == scratch && walked.PendingWriteBytes == pending && walked.SqliteNativeBytes == sqlite
+            && walked.ReadingBytes == reading)
+            return walked;
+        return walked with
+        {
+            LastBuildMs = build, LastSearchMs = search, LeasedEvictedBytes = leased, ScratchBytes = scratch,
+            PendingWriteBytes = pending, SqliteNativeBytes = sqlite, ReadingBytes = reading
+        };
     }
 
     /// <summary>A memory detail from an earlier walk brought up to <paramref name="used"/> without walking: the pool's counts and the
@@ -599,10 +623,12 @@ internal sealed partial class ObjectSearchService : IDisposable
     {
         var (texts, references, _) = pool.Stats;
         var (build, search) = Times();
+        var leased = budget.LeasedEvictedBytes;
         return walked with
         {
             Texts = texts, References = references, LastBuildMs = build, LastSearchMs = search,
-            ReadingBytes = Math.Max(0, used - walked.RecordBytes - walked.NameBytes - walked.DefinitionBytes),
+            LeasedEvictedBytes = leased, ScratchBytes = ActiveScratchBytes, PendingWriteBytes = PendingWriteBytes, SqliteNativeBytes = Store.NativeMemoryBytes,
+            ReadingBytes = Math.Max(0, used - walked.RecordBytes - walked.StubBytes - walked.ListingBytes - walked.NameBytes - walked.DefinitionBytes - leased),
         };
     }
 
@@ -769,7 +795,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         if (!Guid.TryParse(args.ConnectionId, out _)) throw Invalid("connectionId.");
         if (!bigQuery) host.Profile(args.ConnectionId);
         return new(states.TryGetValue(args.ConnectionId, out var state) ? Status(state)
-            : new("none", 0, 0, 0, 0, 0, [], true, Provider: bigQuery ? Providers.BigQuery : null, Projects: bigQuery ? 0 : null, KeyReset: Store.KeyReset ? true : null), 0);
+            : new("none", 0, 0, 0, 0, 0, [], true, Provider: bigQuery ? Providers.BigQuery : null, Projects: bigQuery ? 0 : null, KeyReset: Store.KeyReset ? true : null, StoreState: StoreStateName()), 0);
     }
 
     /// <summary>explorer.search; <paramref name="bigQuery"/> for a BigQuery handle, whose search narrows by Project and Dataset (never
@@ -1114,9 +1140,45 @@ internal sealed partial class ObjectSearchService : IDisposable
 
     private static RequestException Invalid(string what) => new("INVALID_PARAMS", "Invalid object search request: " + what);
 
+    private string? StoreStateName() => Store.Status?.Mode is "heldElsewhere" or "damaged" or "unavailable" ? Store.Status.Mode : null;
+
+    private static (int? OnDiskUnits, int? LeftOutUnits, List<string>? LeftOutCauses) CacheStates(IReadOnlyCollection<DatabaseIndex> databases, bool bigQuery)
+    {
+        int onDisk = 0, leftOutUnits = 0;
+        var causeMask = IndexLeftOutCause.None;
+        foreach (var unit in databases)
+        {
+            if (bigQuery != (unit.Dataset is not null)) continue;
+            var stubCause = unit.Stub.LeftOutCause & ~IndexLeftOutCause.Memory;
+            if (stubCause != IndexLeftOutCause.None)
+            {
+                leftOutUnits++;
+                causeMask |= stubCause;
+            }
+            else if (unit.DiskCopy == IndexDiskCopy.Gone)
+            {
+                var gone = unit.GoneCause & ~IndexLeftOutCause.Memory;
+                if (gone != IndexLeftOutCause.None) causeMask |= gone;
+            }
+            if (unit.StubOnly && unit.DiskCopy != IndexDiskCopy.Gone) onDisk++;
+        }
+        List<string>? causes = null;
+        if (causeMask != IndexLeftOutCause.None)
+        {
+            causes = new List<string>(4);
+            if ((causeMask & IndexLeftOutCause.DiskSpace) != 0) causes.Add("diskSpace");
+            if ((causeMask & IndexLeftOutCause.DiskLimit) != 0) causes.Add("diskLimit");
+            if ((causeMask & IndexLeftOutCause.Damage) != 0) causes.Add("damage");
+            if ((causeMask & IndexLeftOutCause.NamesBound) != 0) causes.Add("namesBound");
+        }
+        return (onDisk > 0 ? onDisk : null, leftOutUnits > 0 ? leftOutUnits : null, causes);
+    }
+
     private ObjectIndexStatus Status(State state)
     {
         var databases = state.Index.Databases;
+        var storeState = StoreStateName();
+        var (onDiskUnits, leftOutUnits, leftOutCauses) = CacheStates(databases, state.BigQuery);
         lock (state.Gate)
         {
             bool? stopped = !state.Building && state.Stopped ? true : null;
@@ -1134,7 +1196,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                     state.Building ? state.Indexed : held, state.Index.Objects, Total(databases.Select(value => value.Modules)), Total(databases.Select(value => value.Cut)), skipped, state.Definitions,
                     state.BuiltAt?.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), Providers.BigQuery, state.Building ? state.Phase : null, state.NamesOnly is { Count: > 0 } names ? names : null, state.Bulk, projects, state.StaleMark, stopped,
                     bigQueryLeftOut > 0 ? bigQueryLeftOut : null, bigQueryLeftOut > 0 ? bigQueryLeftOutIn : null, savedAt, bigQueryReadAt, bigQuerySaved, bigQueryChecked,
-                    state.Checking ? true : null, bigQueryStale, bigQueryUnverified, Store.KeyReset ? true : null);
+                    state.Checking ? true : null, bigQueryStale, bigQueryUnverified, Store.KeyReset ? true : null, onDiskUnits, leftOutUnits, leftOutCauses, storeState);
             }
             // LeftOutIn counts databases only: the server's own objects and the system objects are in none.
             var leftOut = Total(databases.Select(value => value.LeftOut).Append(state.Index.Resource?.LeftOut ?? 0).Append(state.Index.Server?.LeftOut ?? 0));
@@ -1146,7 +1208,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                 Total(databases.Select(value => value.Cut).Append(state.Index.Resource?.Cut ?? 0).Append(state.Index.Server?.Cut ?? 0)), state.Skipped.ToList(), state.Definitions,
                 state.BuiltAt?.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), StaleMark: state.StaleMark, Stopped: stopped, LeftOut: leftOut > 0 ? leftOut : null,
                 LeftOutIn: leftOutIn > 0 ? leftOutIn : null, ReadAt: readAt, Saved: saved, CheckedAt: checkedAt, Checking: state.Checking ? true : null, Stale: stale, Unverified: unverified,
-                KeyReset: Store.KeyReset ? true : null);
+                KeyReset: Store.KeyReset ? true : null, OnDiskUnits: onDiskUnits, LeftOutUnits: leftOutUnits, LeftOutCauses: leftOutCauses, StoreState: storeState);
         }
     }
 

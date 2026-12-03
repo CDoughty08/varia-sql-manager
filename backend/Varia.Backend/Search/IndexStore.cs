@@ -582,6 +582,8 @@ internal sealed partial class IndexStore : IDisposable
     internal IndexStoreMode? Mode { get { lock (gate) return open?.Mode; } }
     /// <summary>Whether the store saves and reads now (encrypted, or clear text by choice, with the database open).</summary>
     public bool Saves => Active() is not null;
+    /// <summary>Pinned SQLite native memory outside the index budget while the store's database is open, else 0.</summary>
+    public long NativeMemoryBytes => Saves ? IndexDb.PinnedNativeMemoryBytes : 0;
     public bool Configured { get { lock (gate) return open is not null && !disposed; } }
     internal bool Stopped { get { lock (gate) return disposed; } }
 

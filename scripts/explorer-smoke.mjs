@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { expandExplorerPath, explorerLines, explorerRow, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { explorerStubData, installExplorerStub } from './fixtures/explorer-stub.mjs'
 import {
-  anyResultGrid, closeDocumentButton, connectDialogWindow, documentFrame, documentTab, gridCell, activeDocumentName, activeServerRows, backendReady, connectionDot, copyOutcome, documentTabs, editorText as editorTextOf, editorTextIn, emptyState, emptyStateDetail, emptyStateIcon, errorMessages, explorerEmpty, explorerFault,
+  anyResultGrid, closeDocumentButton, connectDialogWindow, dialogWindow, documentFrame, documentTab, gridCell, activeDocumentName, activeServerRows, backendReady, connectionDot, copyOutcome, documentTabs, editorText as editorTextOf, editorTextIn, emptyState, emptyStateDetail, emptyStateIcon, errorMessages, explorerEmpty, explorerFault,
   explorerFooter, explorerFreshness, explorerFreshnessScope, explorerLabel, explorerSearchCheck, explorerSearchField, explorerSearchCurrent, explorerSearchHits, explorerSearchOptions, explorerSearchPopover, explorerSearchSplitter, explorerSearchToggle, explorerSearchTypeSummary, explorerSearchTypes, explorerServerCount, explorerDropLine, pressToClose, searchHitApproximate, explorerSublabel, explorerToolbar, explorerFilterToolbar, itemCount,
   dependenciesDialog, dependenciesTree, dependencyNode, inspectorTab, localGrid, menuItemNames, messages, movePane, objectSearchBox, objectSearchGroup, objectSearchHits, objectSearchIndexLines, explorerSearchIndexLine, documentVerb, objectSearchSelected, objectSearchServer, objectSearchServerOptions, objectSearchSummary, outputView, paneMenuButton, part, peekDefinitionText, peekEditorWidgetHosts, dockPopoutBack, queryEditorText, primaryAction, quickInput, selectOpenDocument, serverRows, staleBadge, statusChips, submitConnect, toolbarButton as mainToolbarButton, expectEditorShown, dialogClosed
 } from './fixtures/ui.mjs'
@@ -1345,6 +1345,31 @@ try {
     }
     await page.keyboard.press('Escape')
     await expect(memoryDetails).toHaveCount(0)
+    // T-6 disk-cache states: stub-only units searched on disk, left-out units with causes, store-held-elsewhere,
+    // and the disk-limit note whose link opens Options directly on Saved index disk limit.
+    await setStub({ indexLeftOut: { onDiskUnits: 4, leftOutUnits: 2, leftOutCauses: ['diskSpace', 'diskLimit'], storeState: 'heldElsewhere' } })
+    await rebuildIndex()
+    await expect(indexLines).toHaveText([
+      / · 4 databases searched on disk · 2 databases have parts left out \(disk space, larger than saved index disk limit\) · saved index is in use elsewhere$/,
+      /The saved index reached its disk limit, so some parts could not be saved or were left out\. Raise Saved index disk limit in Tools › Options › SQL Server Object Explorer › Commands\./
+    ])
+    for (const mode of ['light', 'dark']) {
+      await page.evaluate(value => window.varia.setThemePreference({ mode: value }), mode)
+      await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe(mode)
+      await page.screenshot({ path: resolve('artifacts', `explorer-search-t6-tab-${mode}.png`) })
+    }
+    await documentFrame(page, 'Search Objects').getByRole('button', { name: 'Open Saved index disk limit', exact: true }).click()
+    const optionsWin = await dialogWindow(application, 'Options')
+    const optionsDialog = optionsWin.getByRole('dialog', { name: 'Options', exact: true })
+    await expect(optionsDialog).toBeVisible()
+    await expect(optionsDialog.getByLabel('Saved index disk limit', { exact: true })).toBeFocused()
+    for (const mode of ['light', 'dark']) {
+      await page.evaluate(value => window.varia.setThemePreference({ mode: value }), mode)
+      await expect.poll(() => optionsWin.evaluate(() => document.documentElement.dataset.themeType)).toBe(mode)
+      await optionsWin.screenshot({ path: resolve('artifacts', `options-search-objects-${mode}.png`) })
+    }
+    await pressToClose(optionsWin, 'Escape')
+    await dialogClosed(optionsWin, 'Options')
     await setStub({ indexLeftOut: undefined })
     await rebuildIndex()
     await expect(indexLines).toHaveCount(1)

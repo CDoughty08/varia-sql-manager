@@ -1222,7 +1222,16 @@ internal sealed class IndexBudget(long limit)
 {
     private long used;
     private long cap = limit;
+    private long leasedEvicted;
     private IndexAdmissionQueue? admissionQueue;
+
+    /// <summary>Structural and lookup bytes of evicted tiers still held alive by active reader leases.</summary>
+    public long LeasedEvictedBytes => Math.Max(0, Interlocked.Read(ref leasedEvicted));
+
+    internal void AddLeasedEvicted(long delta)
+    {
+        if (delta != 0) Interlocked.Add(ref leasedEvicted, delta);
+    }
 
     internal void AttachAdmissionQueue(IndexAdmissionQueue queue) => Volatile.Write(ref admissionQueue, queue);
 

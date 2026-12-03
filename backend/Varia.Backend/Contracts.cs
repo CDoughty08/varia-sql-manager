@@ -176,13 +176,18 @@ internal sealed record IndexChangedTarget(string Project, string Dataset, string
 /// <summary>What every connection's index holds. Objects and definitions count each held table once (a shared resource set once);
 /// Definitions and PackedDefinitions are objects, DefinitionTexts and PackedTexts the distinct texts behind them. PackedBytes is
 /// what the packed texts cost and PackedTextBytes what they would as strings. Texts and References are the pool's distinct texts
-/// and the references to them. RecordBytes (records, their slots, column types and keys), NameBytes, DefinitionBytes and ReadingBytes (what reads
-/// still running added) add up to the budget's use. Cut is definitions left out or cut short, ChildrenLeftOut the held databases
-/// read without their children. Connections counts those whose index holds something. LastBuildMs and LastSearchMs are left out
-/// before the first.</summary>
+/// and the references to them. RecordBytes (records, their slots, column types, keys and lookups less stubs and hot listings),
+/// StubBytes (compact unit stubs), ListingBytes (hot SQL Server catalog listings), NameBytes, DefinitionBytes,
+/// LeasedEvictedBytes (evicted tiers kept alive by active reader leases) and ReadingBytes (what reads still running added) add up
+/// to the budget's use. ScratchBytes counts active cold-scan and read-alone scratch (held back inside the limit); PendingWriteBytes
+/// counts queued saves and pendingPass2 bytes (overlapping held units, reported as a counter only); SqliteNativeBytes reports
+/// SQLite's pinned connection caches outside the budget (~9 MiB while open, 0 store-less). Cut is definitions left out or cut
+/// short, ChildrenLeftOut the held databases read without their children. Connections counts those whose index holds something.
+/// LastBuildMs and LastSearchMs are left out before the first.</summary>
 internal sealed record IndexMemoryDetail(int Connections, long Objects, int Texts, long References, long Definitions, long PackedDefinitions, long DefinitionTexts,
     long PackedTexts, long PackedBytes, long PackedTextBytes, long Cut, int ChildrenLeftOut, long RecordBytes, long NameBytes, long DefinitionBytes, long ReadingBytes,
-    long? LastBuildMs = null, long? LastSearchMs = null);
+    long? LastBuildMs = null, long? LastSearchMs = null,
+    long StubBytes = 0, long ListingBytes = 0, long LeasedEvictedBytes = 0, long ScratchBytes = 0, long PendingWriteBytes = 0, long SqliteNativeBytes = 0);
 /// <summary>The managed heap after the last collection (GC.GetGCMemoryInfo): committed bytes, and the free space inside
 /// them the runtime keeps for reuse rather than returning to the operating system.</summary>
 internal sealed record ManagedHeap(long CommittedBytes, long FreeBytes);
@@ -566,11 +571,14 @@ internal sealed record ObjectIndexSkip(string Database, string Code, string Mess
 /// not yet listed). Each absent when there is nothing to say.</summary>
 /// <summary>LeftOut: the definitions (counted in Cut too) left out whole because the index's memory ran out, and LeftOutIn the
 /// databases (BigQuery: datasets) they belong to (the server's own and the system objects are in none); each absent when zero.
-/// KeyReset is IndexStoreStatus's, for the index line.</summary>
+/// KeyReset is IndexStoreStatus's, for the index line. OnDiskUnits counts stub-only units searched on disk (past the names cap);
+/// LeftOutUnits counts units with non-memory left-out parts (distinct from memory-cut LeftOut definitions) with LeftOutCauses
+/// naming the distinct causes ("memory", "diskSpace", "diskLimit", "damage", "namesBound"); StoreState carries a store-level
+/// problem ("heldElsewhere", "damaged", "unavailable"). Each absent when zero/none.</summary>
 internal sealed record ObjectIndexStatus(string State, int Databases, int Indexed, int Objects, int Modules, int Cut, List<ObjectIndexSkip> Skipped, bool Definitions, string? BuiltAt = null,
     string? Provider = null, string? Phase = null, List<string>? NamesOnly = null, BigQueryBulkStatus? Bulk = null, int? Projects = null, long? StaleMark = null, bool? Stopped = null,
     int? LeftOut = null, int? LeftOutIn = null, string? SavedAt = null, string? ReadAt = null, bool? Saved = null, string? CheckedAt = null, bool? Checking = null,
-    int? Stale = null, int? Unverified = null, bool? KeyReset = null);
+    int? Stale = null, int? Unverified = null, bool? KeyReset = null, int? OnDiskUnits = null, int? LeftOutUnits = null, List<string>? LeftOutCauses = null, string? StoreState = null);
 internal sealed record ObjectIndexResult(ObjectIndexStatus Status, long ElapsedMs);
 /// <summary>explorer.indexStatus: what a connection's index holds now, without building or searching.</summary>
 internal sealed record ObjectIndexStatusArgs(string ConnectionId);

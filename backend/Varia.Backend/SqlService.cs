@@ -3459,18 +3459,19 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             var sent = used == reportedIndexBytes && finished == reportedIndexFinished && limit == reportedIndexLimit && storeChanges == reportedStoreChanges;
             if (publish is null || sent && !due && ReferenceEquals(walkedIndexDetail?.Detail, reportedIndexDetail)) return;
             // The last walk still holds while the budget's use is the same and no build ended and no index was dropped since: a
-            // search, or a refused event's retry, only refreshes the times. Between walks, at most every few seconds, a budget at or
-            // above the last walk's is brought up to date without walking (the parts still add up, the change showing as reading);
-            // one below it waits for the next walk. A build's end or a disconnect walks at once.
+            // search, or a refused event's retry, only refreshes the times and live counters. Between walks, at most every few
+            // seconds, a budget at or above the last walk's is brought up to date without walking (the parts still add up, the
+            // change showing as reading). Any fall below the last walk's figure (eviction, lowered limit, released lease), a
+            // build's end, or a disconnect walks and publishes at once.
             var (build, searched) = search.Times();
             IndexMemoryDetail detail;
             var (walkedAt, walkedUsed) = (now, used);
-            if (!due && walkedIndexDetail is { } kept && kept.Builds == builds && kept.Forgets == forgets && (kept.Used == used || now - kept.WalkedAt < IndexDetailWalkMs))
+            if (!due && walkedIndexDetail is { } kept && kept.Builds == builds && kept.Forgets == forgets
+                && (kept.Used == used || (used >= kept.WalkedUsed && now - kept.WalkedAt < IndexDetailWalkMs)))
             {
-                if (kept.Used == used)
-                    detail = kept.Detail.LastBuildMs == build && kept.Detail.LastSearchMs == searched ? kept.Detail : kept.Detail with { LastBuildMs = build, LastSearchMs = searched };
-                else if (used >= kept.WalkedUsed) detail = search.Refresh(kept.Detail, used);
-                else return;
+                detail = kept.Used == used
+                    ? search.RefreshLiveCounters(kept.Detail, used, build, searched)
+                    : search.Refresh(kept.Detail, used);
                 (walkedAt, walkedUsed) = (kept.WalkedAt, kept.WalkedUsed);
             }
             else detail = search.MemoryDetail(used);

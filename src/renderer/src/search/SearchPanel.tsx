@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react'
 import { folderSpecs, type FolderId } from '../../../shared/explorer/catalog.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
-import { childrenLeftOut, objectSearchLimits, searchHitLabel, searchKindBadge, type DefinitionMatch, type ObjectIndexSkip, type ObjectIndexStatus, type ObjectSearchHit, type ObjectSearchOnDiskKind } from '../../../shared/explorer/search.ts'
+import { childrenLeftOut, objectSearchLimits, searchHitLabel, searchKindBadge, type DefinitionMatch, type ObjectIndexLeftOutCause, type ObjectIndexSkip, type ObjectIndexStatus, type ObjectIndexStoreState, type ObjectSearchHit, type ObjectSearchOnDiskKind } from '../../../shared/explorer/search.ts'
 import { pagePath, settingDef } from '../../../shared/settings/catalog.ts'
 import { onUnexpectedError } from '../core/errors'
 import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -128,6 +128,40 @@ function keyResetNote(status: Pick<ObjectIndexStatus, 'keyReset'>): string {
   return status.keyReset ? ` · ${indexKeyResetText.charAt(0).toLowerCase()}${indexKeyResetText.slice(1)}` : ''
 }
 
+const storeStateLabels: Readonly<Record<ObjectIndexStoreState, string>> = {
+  heldElsewhere: 'saved index is in use elsewhere',
+  damaged: 'saved index is damaged',
+  unavailable: 'saved index folder cannot hold it'
+}
+
+/** A store-level problem shared across connections (held elsewhere, damaged, or unavailable folder), for the index line. */
+function storeStateNote(status: Pick<ObjectIndexStatus, 'storeState'>): string {
+  return status.storeState ? ` · ${storeStateLabels[status.storeState]}` : ''
+}
+
+const leftOutCauseLabels: Readonly<Record<ObjectIndexLeftOutCause, string>> = {
+  memory: 'not enough index memory',
+  diskSpace: 'disk space',
+  diskLimit: 'larger than saved index disk limit',
+  damage: 'saved index damaged',
+  namesBound: 'names too large'
+}
+
+/** Units kept as stubs only (past the names cap) and searched on disk. */
+function onDiskUnitsLabel(status: Pick<ObjectIndexStatus, 'onDiskUnits' | 'provider'>): string {
+  return status.onDiskUnits ? `${count(status.onDiskUnits, status.provider === 'bigquery' ? 'dataset' : 'database')} searched on disk` : ''
+}
+
+/** Units whose disk copy was lost or refused and that have parts left out (or could not be saved), with their causes. */
+function leftOutUnitsLabel(status: Pick<ObjectIndexStatus, 'leftOutUnits' | 'leftOutCauses' | 'provider'>): string {
+  const causes = status.leftOutCauses?.length ? ` (${status.leftOutCauses.map(cause => leftOutCauseLabels[cause]).join(', ')})` : ''
+  if (status.leftOutUnits) {
+    const unit = status.provider === 'bigquery' ? 'dataset' : 'database'
+    return `${count(status.leftOutUnits, unit)} ${status.leftOutUnits === 1 ? 'has' : 'have'} parts left out${causes}`
+  }
+  return causes ? `not saved${causes}` : ''
+}
+
 /** The definitions an index left out because its memory ran out, for its line: a search inside definitions cannot find them.
  *  The count is the whole index's (its databases', the server's own and the system objects'), so the line names no database. */
 function leftOutText(status: ObjectIndexStatus): string {
@@ -147,6 +181,19 @@ export function indexMemoryNote(statuses: readonly (ObjectIndexStatus | undefine
   const limit = settingDef('objectExplorer.search.memoryLimitMiB')
   return `The index does not have enough memory, so ${definitions ? 'a search inside definitions misses the ones left out' : 'part of what could be indexed was left out'}. `
     + `Raise ${limit.label} in Tools › Options › ${pagePath(limit.page).map(page => page.title).join(' › ')}, then rebuild the index.`
+}
+
+/** Whether any unit could not be saved or lost parts because the saved index disk limit was reached or exceeded. */
+export function indexDiskShort(status: ObjectIndexStatus | undefined): boolean {
+  return !!status && status.state !== 'none' && !!status.leftOutCauses?.some(cause => cause === 'diskSpace' || cause === 'diskLimit')
+}
+
+/** What to do when the saved index hits its disk limit: suggests raising Saved index disk limit in Options. */
+export function indexDiskNote(statuses: readonly (ObjectIndexStatus | undefined)[]): string | undefined {
+  if (!statuses.some(indexDiskShort)) return undefined
+  const limit = settingDef('objectExplorer.search.diskLimitMiB')
+  return `The saved index reached its disk limit, so some parts could not be saved or were left out. `
+    + `Raise ${limit.label} in Tools › Options › ${pagePath(limit.page).map(page => page.title).join(' › ')}.`
 }
 
 /** How old the part of a BigQuery index loaded from the saved index is, while no listing has checked it: "saved 2 h ago,
@@ -180,8 +227,7 @@ export function freshnessText(entry: IndexEntry | undefined, status: ObjectIndex
   if (status.checking || (entry?.checking && entry.requestId)) parts.push('checking')
   else if (status.stale) parts.push(`${count(status.stale, unit)} may have changed`)
   else if (checked) parts.push(`checked ${checked}`)
-  // BigQuery's loaded datasets not yet listed say so in savedIndexText.
-  if (status.unverified && status.provider !== 'bigquery') parts.push(`${count(status.unverified, unit)} not verified`)
+  if (status.unverified) parts.push(`${count(status.unverified, unit)} not verified`)
   return parts.join(' · ')
 }
 
@@ -204,11 +250,13 @@ export function indexSummary(entry: IndexEntry | undefined, status: ObjectIndexS
   const databases = status.skipped.filter(skip => skip.database && skip.code !== childrenLeftOut && !skip.agent).length
   const server = status.skipped.some(skip => !skip.database)
   const agent = status.skipped.some(skip => skip.agent)
-  const skipped = (status.stopped ? ' · build stopped' : '') + (databases ? ` · ${count(databases, 'database')} skipped` : '') + (server ? ' · server objects skipped' : '') + (agent ? ' · SQL Server Agent objects skipped' : '')
-    + (partial ? ` · columns and other children left out of ${count(partial, 'large database')}` : '') + leftOutText(status)
+  const onDisk = onDiskUnitsLabel(status)
+  const leftOutUnits = leftOutUnitsLabel(status)
+  const skipped = (onDisk ? ` · ${onDisk}` : '') + (status.stopped ? ' · build stopped' : '') + (databases ? ` · ${count(databases, 'database')} skipped` : '') + (server ? ' · server objects skipped' : '') + (agent ? ' · SQL Server Agent objects skipped' : '')
+    + (partial ? ` · columns and other children left out of ${count(partial, 'large database')}` : '') + leftOutText(status) + (leftOutUnits ? ` · ${leftOutUnits}` : '')
   const modules = status.definitions ? `, ${count(status.modules, 'definition')}` : ' (names only)'
   const fresh = freshnessText(entry, status, now)
-  return `Index: ${count(status.objects, 'object')}${modules} in ${count(status.indexed, 'database')}${skipped}${fresh ? ` · ${fresh}` : ''}${keyResetNote(status)}`
+  return `Index: ${count(status.objects, 'object')}${modules} in ${count(status.indexed, 'database')}${skipped}${fresh ? ` · ${fresh}` : ''}${storeStateNote(status)}${keyResetNote(status)}`
 }
 
 /** A BigQuery index's summary: datasets in place of databases, the pass a build is in (projects, names, then details), how
@@ -236,10 +284,12 @@ export function bigQueryIndexSummary(entry: IndexEntry | undefined, status: Obje
   const memoryStopped = globalSkips.some(isMemorySkip)
   const listTruncated = globalSkips.some(skip => skip.code === 'TOO_LARGE' && !isMemorySkip(skip))
   const discoveryFailed = globalSkips.some(skip => skip.code !== 'TOO_LARGE')
+  const onDisk = onDiskUnitsLabel(status)
+  const leftOutUnits = leftOutUnitsLabel(status)
   const globalNote = (listTruncated ? ' · project list truncated' : '') + (memoryStopped ? ' · index memory limit reached' : '') + (discoveryFailed ? ' · project discovery skipped' : '')
-  const skipped = (status.stopped ? ' · build stopped' : '') + globalNote + (projects ? ` · ${count(projects, 'project')} skipped` : '') + (datasets ? ` · ${count(datasets, 'dataset')} skipped` : '')
+  const skipped = (onDisk ? ` · ${onDisk}` : '') + (status.stopped ? ' · build stopped' : '') + globalNote + (projects ? ` · ${count(projects, 'project')} skipped` : '') + (datasets ? ` · ${count(datasets, 'dataset')} skipped` : '')
     + (details ? ` · details missing in ${count(details, 'dataset')}` : '') + (partial ? ` · columns left out of ${count(partial, 'large dataset')}` : '')
-    + (namesOnly ? ` · names only in ${count(namesOnly, 'project')}` : '') + leftOutText(status) + (saved ? ` · ${saved}` : '')
+    + (namesOnly ? ` · names only in ${count(namesOnly, 'project')}` : '') + leftOutText(status) + (leftOutUnits ? ` · ${leftOutUnits}` : '') + (saved ? ` · ${saved}` : '')
   // The billed bulk path: where it read, and a location whose queries failed (its datasets were read with the free calls instead).
   const bulk = status.bulk
   const billed = bulk ? (bulk.locations ? ` · details read with INFORMATION_SCHEMA in ${count(bulk.locations, 'location')}` : '')
@@ -247,7 +297,7 @@ export function bigQueryIndexSummary(entry: IndexEntry | undefined, status: Obje
   const modules = status.definitions ? `, ${count(status.modules, 'definition')}` : ' (names only)'
   const across = status.projects && status.projects > 1 ? ` across ${count(status.projects, 'project')}` : ''
   const fresh = freshnessText(entry, status, now)
-  return `Index: ${count(status.objects, 'object')}${modules} in ${count(status.indexed, 'dataset')}${across}${skipped}${billed}${fresh ? ` · ${fresh}` : ''}${keyResetNote(status)}`
+  return `Index: ${count(status.objects, 'object')}${modules} in ${count(status.indexed, 'dataset')}${across}${skipped}${billed}${fresh ? ` · ${fresh}` : ''}${storeStateNote(status)}${keyResetNote(status)}`
 }
 
 /**
@@ -267,7 +317,8 @@ export function unindexedServers(servers: readonly string[], indexes: Readonly<R
  *  databases skipped, or names only). A healthy index's detail is a click away. */
 export function indexIncomplete(entry: IndexEntry | undefined, status: ObjectIndexStatus | undefined): boolean {
   return !!entry?.requestId || !!entry?.error || !status || status.state !== 'ready' || !!status.skipped.length || !status.definitions || !!status.namesOnly?.length || !!status.stopped
-    || !!status.leftOut || !!status.savedAt || !!status.checking || !!status.stale || !!status.unverified || !!status.keyReset
+    || !!status.leftOut || !!status.leftOutUnits || !!status.leftOutCauses?.length || !!status.savedAt || !!status.checking || !!status.stale || !!status.unverified
+    || !!status.storeState || !!status.keyReset
 }
 
 /** What a finished server index leaves out, in a few words, or undefined when it holds everything (a build still running is
@@ -288,6 +339,7 @@ export function indexGap(entry: IndexEntry, now: number = Date.now()): string | 
   const projectSkips = bigQuery ? status.skipped.some(skip => !skip.database && !!skip.project) : status.skipped.some(skip => !skip.database)
   const namesOnly = status.namesOnly?.length ?? 0
   const gaps = [
+    onDiskUnitsLabel(status),
     status.stopped ? 'build stopped' : '',
     databases ? `${count(databases, bigQuery ? 'dataset' : 'database')} skipped` : '',
     listTruncated ? 'project list truncated' : '',
@@ -299,10 +351,11 @@ export function indexGap(entry: IndexEntry, now: number = Date.now()): string | 
     partial ? `children left out of ${count(partial, bigQuery ? 'dataset' : 'database')}` : '',
     namesOnly ? `names only in ${count(namesOnly, 'project')}` : '',
     status.leftOut ? `${count(status.leftOut, 'definition')} left out (not enough index memory)` : '',
+    leftOutUnitsLabel(status),
     status.definitions ? '' : 'names only',
     savedIndexText(entry, status, now),
     status.stale ? `${count(status.stale, bigQuery ? 'dataset' : 'database')} may have changed` : '',
-    status.unverified && !bigQuery ? `${count(status.unverified, 'database')} not verified` : ''
+    status.unverified ? `${count(status.unverified, bigQuery ? 'dataset' : 'database')} not verified` : ''
   ].filter(Boolean)
   return gaps.length ? gaps.join(', ') : undefined
 }
@@ -313,9 +366,10 @@ export function allIndexesSummary(entries: readonly IndexEntry[], label: (connec
   const building = entries.filter(entry => entry.requestId).length
   const objects = entries.reduce((sum, entry) => sum + (entry.status?.objects ?? entry.objects), 0)
   const gaps = entries.flatMap(entry => { const gap = indexGap(entry); return gap ? [` · ${label(entry.connectionId)}: ${gap}`] : [] })
-  // The key is the store's, not a server's: a reset is said once, after the servers.
+  // The store and its key are shared across connections: a store problem or key reset is said once, after the servers.
+  const storeState = storeStateNote({ storeState: entries.map(entry => entry.status?.storeState).find(Boolean) })
   const reset = keyResetNote({ keyReset: entries.some(entry => entry.status?.keyReset) || undefined })
-  return `Indexes: ${count(objects, 'object')} on ${count(entries.length, 'server')}${building ? ` · ${numbers.format(building)} indexing` : ''}${gaps.join('')}${reset}`
+  return `Indexes: ${count(objects, 'object')} on ${count(entries.length, 'server')}${building ? ` · ${numbers.format(building)} indexing` : ''}${gaps.join('')}${storeState}${reset}`
 }
 
 /** D15 note shown in Ctrl+Q and Object Explorer's search box when relevant index parts are on disk. */
@@ -636,7 +690,11 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   // tab (All servers included, which is tab only) always shows the line, naming each server whose index leaves objects out.
   const indexNotice = indexIncomplete(entry, index)
   // Builds still running say nothing yet: what they leave out is known when they end.
-  const memoryNote = indexMemoryNote(spanning ? Object.values(snapshot.indexes).map(item => item.requestId ? undefined : item.status) : entry?.requestId ? [] : [index])
+  const finishedStatuses = spanning ? Object.values(snapshot.indexes).map(item => item.requestId ? undefined : item.status) : entry?.requestId ? [] : [index]
+  const memoryNote = indexMemoryNote(finishedStatuses)
+  const diskNote = indexDiskNote(finishedStatuses)
+  const openDiskLimit = () => { void commands.execute('preferences.options', { setting: 'objectExplorer.search.diskLimitMiB' }, 'toolbar') }
+  const diskLimitButton = diskNote ? <> <button type="button" className="object-search-link" onClick={openDiskLimit}>Open {settingDef('objectExplorer.search.diskLimitMiB').label}</button></> : null
   const unbuilt = unindexedServers(spanning ? workbench.connections.live().map(connection => connection.id) : workbench.connections.isLive(state.connectionId) ? [state.connectionId] : [],
     snapshot.indexes, spanning ? undefined : result?.index)
   const buildIndex = unbuilt.length ? <> <button type="button" className="object-search-build" onClick={() => { for (const id of unbuilt) objectSearch.build(id) }}>{unbuilt.length > 1 ? 'Build indexes' : 'Build index'}</button></> : null
@@ -826,11 +884,12 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
           : <SearchFilters id={searchId} scope={state.scope} types={state.types} onScope={scope => set({ scope })} onTypes={types => set({ types })} options={options} providers={providers} />}
         {(!pane || indexNotice) && <p className="object-search-index" title={spanning ? undefined : freshnessTitle(index)}>{indexText}{buildIndex}</p>}
         {!pane && memoryNote && <p className="object-search-index">{memoryNote}</p>}
+        {!pane && diskNote && <p className="object-search-index">{diskNote}{diskLimitButton}</p>}
       </>}
       {pane ? <div className="object-search-pane-status">
         <p className={`object-search-summary${state.error || result?.problem ? ' error' : ''}`} role="status">{showHits ? paneSummary : ''}</p>
         {showHits && <SearchPopover label="Search and index details" title="Search details" icon="info" compact>
-          <p className="object-search-index" title={freshnessTitle(index)}>{indexText}</p>{memoryNote && <p className="object-search-index">{memoryNote}</p>}{summary && <p className="object-search-index">{summary}</p>}
+          <p className="object-search-index" title={freshnessTitle(index)}>{indexText}</p>{memoryNote && <p className="object-search-index">{memoryNote}</p>}{diskNote && <p className="object-search-index">{diskNote}{diskLimitButton}</p>}{summary && <p className="object-search-index">{summary}</p>}
         </SearchPopover>}
       </div> : <div className="object-search-tab-status">
         <p className={`object-search-summary${state.error || result?.problem ? ' error' : ''}`} role="status">

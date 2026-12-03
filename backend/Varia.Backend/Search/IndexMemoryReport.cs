@@ -18,12 +18,14 @@ internal static class IndexMemoryReport
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ObjectTable, bool[]> Kinds = [];
 
     public static IndexMemoryDetail Detail(IndexBudget budget, StringPool pool, IEnumerable<ConnectionIndex> connections, IEnumerable<ResourceSet> resources,
-        long? lastBuildMs = null, long? lastSearchMs = null, long? used = null, HashSet<object>? reuse = null)
+        long? lastBuildMs = null, long? lastSearchMs = null, long? used = null, HashSet<object>? reuse = null,
+        long scratchBytes = 0, long pendingWriteBytes = 0, long sqliteNativeBytes = 0)
     {
         var budgetUsed = used ?? budget.Used;
+        var leasedEvictedBytes = budget.LeasedEvictedBytes;
         var (texts, references, _) = pool.Stats;
         var tables = new List<ObjectTable>();
-        long recordBytes = 0, cut = 0;
+        long recordBytes = 0, stubBytes = 0, listingBytes = 0, cut = 0;
         int holding = 0, childrenLeftOut = 0;
         foreach (var index in connections)
         {
@@ -33,8 +35,14 @@ internal static class IndexMemoryReport
             foreach (var part in held)
             {
                 tables.Add(part.Table);
-                // Lookup arrays are part of the records: an entry's slot in them.
-                recordBytes += part.Bytes + part.LookupBytes;
+                // Split part.Bytes cleanly into hot listings, compact unit stubs, and records (+ lookup arrays) so the three sum
+                // identically to part.Bytes + part.LookupBytes with zero overlap or negative drift.
+                var listing = Math.Min(part.Bytes, part.Extra.IsEmpty ? part.ListingCharge : part.Extra.Length);
+                var afterListing = part.Bytes - listing;
+                var stub = Math.Min(afterListing, IndexStub.Bytes);
+                listingBytes += listing;
+                stubBytes += stub;
+                recordBytes += (afterListing - stub) + part.LookupBytes;
                 cut += part.Cut;
                 if (part.ChildrenLeftOut) childrenLeftOut++;
             }
@@ -88,8 +96,10 @@ internal static class IndexMemoryReport
                 if (!defined[id] && held[id] is { } text && seen.Add(text)) nameBytes += StringPool.Cost(text);
         }
         // The figures are read one after another while reads may run, so reading is not allowed below zero.
+        var readingBytes = Math.Max(0, budgetUsed - recordBytes - stubBytes - listingBytes - nameBytes - definitionBytes - leasedEvictedBytes);
         return new(holding, objects, texts, references, definitions, packedDefinitions, definitionTexts, packedTexts, packedBytes, packedTextBytes, cut, childrenLeftOut,
-            recordBytes, nameBytes, definitionBytes, Math.Max(0, budgetUsed - recordBytes - nameBytes - definitionBytes), lastBuildMs, lastSearchMs);
+            recordBytes, nameBytes, definitionBytes, readingBytes, lastBuildMs, lastSearchMs,
+            stubBytes, listingBytes, leasedEvictedBytes, Math.Max(0, scratchBytes), Math.Max(0, pendingWriteBytes), Math.Max(0, sqliteNativeBytes));
         }
     }
 }

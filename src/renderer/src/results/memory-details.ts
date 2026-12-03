@@ -36,7 +36,7 @@ function duration(microseconds: number): string {
 }
 
 export interface Tile { readonly label: string; readonly value: string; readonly unit?: string; readonly note: string; readonly tone?: 'saved' }
-export interface Segment { readonly part: 'raw' | 'packed' | 'cache' | 'window' | 'returned' | 'records' | 'names' | 'definitions' | 'reading'; readonly label: string; readonly bytes: number; readonly share: number }
+export interface Segment { readonly part: 'raw' | 'packed' | 'cache' | 'window' | 'returned' | 'records' | 'names' | 'definitions' | 'stubs' | 'listings' | 'leased' | 'scratch' | 'reading'; readonly label: string; readonly bytes: number; readonly share: number }
 export interface Bar { readonly label: string; readonly total: number; readonly segments: readonly Segment[] }
 /** A result's name in Biggest results in its two parts: its query tab's, which gives way first, and the Results part. */
 export interface ResultLabel { readonly tab?: string; readonly result: string }
@@ -65,7 +65,10 @@ export interface NerdMetricsModel {
 }
 
 const stateLabels: Readonly<Record<ResultMemoryEntry['state'], string>> = { raw: 'Raw', partial: 'Partly packed', packed: 'Packed', unpacking: 'Unpacking' }
-const partLabels: Readonly<Record<Segment['part'], string>> = { raw: 'Raw pages', packed: 'Packed pages', cache: 'Unpacked cache', window: 'Window cache', returned: 'Given back', records: 'Records', names: 'Names', definitions: 'Definitions', reading: 'Being read' }
+const partLabels: Readonly<Record<Segment['part'], string>> = {
+  raw: 'Raw pages', packed: 'Packed pages', cache: 'Unpacked cache', window: 'Window cache', returned: 'Given back',
+  records: 'Records', names: 'Names', definitions: 'Definitions', stubs: 'Stubs', listings: 'Hot listings', leased: 'Leased evicted', scratch: 'Scan scratch', reading: 'Being read'
+}
 
 /** Whether any page is compressed: what the ring's second tone, the packed chip, the ratio and the trend wait for. */
 export const anyCompressed = (detail: ResultMemoryDetail | undefined): boolean => !!detail && detail.compressedBytes > 0 && detail.packedLogicalBytes > 0
@@ -212,9 +215,25 @@ export interface IndexNerdModel {
 export function indexNerdMetrics(detail: IndexMemoryDetail): IndexNerdModel {
   const { packedBytes, packedTextBytes, definitionTexts, packedTexts, texts, references } = detail
   const saved = Math.max(0, packedTextBytes - packedBytes)
-  const parts = [['records', detail.recordBytes], ['names', detail.nameBytes], ['definitions', detail.definitionBytes], ['reading', detail.readingBytes]] as const
+  const stubBytes = detail.stubBytes ?? 0
+  const listingBytes = detail.listingBytes ?? 0
+  const leasedEvictedBytes = detail.leasedEvictedBytes ?? 0
+  const scratchBytes = detail.scratchBytes ?? 0
+  const pendingWriteBytes = detail.pendingWriteBytes ?? 0
+  const sqliteNativeBytes = detail.sqliteNativeBytes ?? 0
+  // Pending writes overlap held units and SQLite's pinned connection caches sit outside the budget: both show as counters only.
+  const parts = [
+    ['records', detail.recordBytes],
+    ['names', detail.nameBytes],
+    ['definitions', detail.definitionBytes],
+    ['stubs', stubBytes],
+    ['listings', listingBytes],
+    ['leased', leasedEvictedBytes],
+    ['scratch', scratchBytes],
+    ['reading', detail.readingBytes]
+  ] as const
   const total = parts.reduce((sum, [, bytes]) => sum + bytes, 0)
-  const bytes = panelBytes(Math.max(total, packedTextBytes))
+  const bytes = panelBytes(Math.max(total, packedTextBytes, pendingWriteBytes, sqliteNativeBytes))
   const shown = split(bytes(saved))
   const tiles: Tile[] = [
     { label: 'Packed', ...definitionTexts > 0 ? { value: percent(packedTexts, definitionTexts), unit: '%' } : { value: dash }, note: definitionTexts > 0 ? 'of definitions' : 'None held' },
@@ -222,17 +241,25 @@ export function indexNerdMetrics(detail: IndexMemoryDetail): IndexNerdModel {
     { label: 'Saved', value: shown.value, unit: shown.unit, note: packedTextBytes > 0 ? `${percent(saved, packedTextBytes)}% of ${bytes(packedTextBytes)}` : 'None packed', ...saved > 0 ? { tone: 'saved' as const } : {} }
   ]
   const scale = Math.max(total, 1)
-  // Reads still running show only while there are some; the three parts that hold the index always do.
-  const segments = parts.filter(([part, value]) => value > 0 || part !== 'reading').map(([part, value]): Segment => ({ part, label: partLabels[part], bytes: value, share: value / scale }))
+  // Core index parts always appear; transient/cache buckets (stubs, listings, leased, scratch, reading) show while non-zero.
+  const segments = parts.filter(([part, value]) => value > 0 || part === 'records' || part === 'names' || part === 'definitions')
+    .map(([part, value]): Segment => ({ part, label: partLabels[part], bytes: value, share: value / scale }))
   // Times come in whole milliseconds: 0 is a search under one, not one that never ran.
   const ms = (value: number | undefined) => value === undefined ? dash : value < 1 ? '<1 ms' : duration(value * 1000)
+  const bytesOrDash = (value: number) => value > 0 ? bytes(value) : dash
   const counters: Counter[] = [
     { label: 'Pooled texts', value: formatCount(texts) },
     { label: 'Refs per text', value: texts > 0 ? (references / texts).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : dash },
     { label: 'Defined objects', value: formatCount(detail.definitions) },
     { label: 'Cut or left out', value: formatCount(detail.cut) },
     { label: 'Without children', value: plural(detail.childrenLeftOut, 'database', 'databases') },
-    { label: 'Being read', value: detail.readingBytes > 0 ? bytes(detail.readingBytes) : dash },
+    { label: 'Stubs', value: bytesOrDash(stubBytes) },
+    { label: 'Hot listings', value: bytesOrDash(listingBytes) },
+    { label: 'Leased evicted', value: bytesOrDash(leasedEvictedBytes) },
+    { label: 'Scan scratch', value: bytesOrDash(scratchBytes) },
+    { label: 'Pending writes', value: bytesOrDash(pendingWriteBytes) },
+    { label: 'Being read', value: bytesOrDash(detail.readingBytes) },
+    { label: 'SQLite (outside limit)', value: bytesOrDash(sqliteNativeBytes) },
     { label: 'Last build', value: ms(detail.lastBuildMs) },
     { label: 'Last search', value: ms(detail.lastSearchMs) }
   ]

@@ -245,9 +245,7 @@ States come from the build's skip list, which keeps the first 255 skips and the 
   `results.setMemoryLimit`) at backend start and whenever `objectExplorer.search.memoryLimitMiB` changes, so the backend
   updates its budget, shares and `explorer.index.memory` immediately (and `explorer.index` still carries `memoryLimitMiB`
   as well). Raising it lets subsequent builds and due-mark room checks use the new room right away.
-  Lowering it drops nothing yet: a rebuild reuses its predecessor's share, so an index over the new limit keeps what it has
-  (the Memory panel then shows more than 100 %) and takes nothing new, so a database that has grown since is kept
-  without its children, or skipped, at its next read; an index gives its memory back when its server disconnects.
+  With saving on, lowering the limit evicts cold-backed tiers immediately (lower tiers first, then least recently used names to stubs), and the Memory panel reports the shrink right away. When saving is off or no key store exists (store-less), BigQuery's memory floors apply and lowering the limit drops nothing until a server disconnects (the Memory panel can show above 100 % meanwhile).
 - **Building inside the limit (`IndexShares`, `IndexBuildCoordinator`).** The limit is partitioned without special-case floors
   (since the minimum is 512 MiB): build allowance `min(limit / 4, 256 MiB)` (128 MiB at 512 MiB, 256 MiB at 1 GiB) with 16 MiB
   held back up front for pending details (112 MiB net at 512 MiB, 240 MiB at 1 GiB), interactive reserve `min(32 MiB, limit / 8)`
@@ -648,7 +646,7 @@ database's catalog can run:
 
 | Limit | Value |
 |---|---|
-| Disk space (a save that would pass it is refused) | 2,048 MiB by default, 64 to 262,144 MiB (`objectExplorer.search.diskLimitMiB`) |
+| Disk space (bounds SQLite pages in use; `-wal` outside limit; default kept at 2 GiB after T-0/T-5 measurements: holds 2,132 SQL Server DBs / 852,800 defs scanned in ~7–8 s or 5,000 BigQuery datasets in ~57 MiB scanned in ~0.1 s, with 1 GiB sweep in ~65 ms) | 2,048 MiB by default, 64 to 262,144 MiB (`objectExplorer.search.diskLimitMiB`) |
 | One unit's names (a save past it is refused) | 8 GiB, half the largest index memory limit |
 | One block | about 256 KiB of names, at most 4 MiB of anything else |
 
@@ -732,15 +730,23 @@ and BigQuery's background re-read is scheduled by the backend.
   where its scan cannot see it (inside dynamic SQL's text, or a procedure that changes another database). On BigQuery an in-place change is seen at the next background pass over its dataset, or when its
   details are read. What the fingerprint misses ([Reloading a SQL Server index](#reloading-a-sql-server-index)) is seen
   only by Rebuild Search Index.
-- **Where it shows.** The index line, in the Search Objects tab and in Object Explorer's band, ends with how fresh the
-  index is: "saved 2 h ago" or "read 5 min ago" (the oldest unit; saved when it came from the saved index), then
-  "checked just now" (the unit checked longest ago), "checking", or "2 databases may have changed" (marked or due and not
-  yet checked; the server's own objects are checked with them but not counted; a BigQuery dataset counts once however it
-  is marked, and a project marked whole counts once for all its datasets), and "1 database not verified" (a SQL Server read with no fingerprint, while the saved index is on). The
-  line's tooltip gives the times on your clock. Ages are worked out when the line is drawn. The band keeps the line in
-  view while checking, while something may have changed and while something is not verified, and, for the rest of the
-  run, once the saved indexes were reset (Encryption, under Saved index). An All servers search's line says that once,
-  after the servers.
+- **Where it shows.** The index line, in the Search Objects tab and in Object Explorer's band, shows stub-only units past
+  the names cap ("N databases/datasets searched on disk"), units whose disk copy was lost or refused and that have parts
+  left out with their causes (disk space, larger than saved index disk limit, saved index damaged, names too large),
+  store-level states ("saved index is in use elsewhere", "saved index is damaged", "saved index folder cannot hold it"),
+  and how fresh the index is: "saved 2 h ago" or "read 5 min ago" (the oldest unit; saved when it came from the saved
+  index), then "checked just now" (the unit checked longest ago), "checking", or "2 databases may have changed" (marked
+  or due and not yet checked; the server's own objects are checked with them but not counted; a BigQuery dataset counts
+  once however it is marked, and a project marked whole counts once for all its datasets), and "1 database/dataset not
+  verified" (a SQL Server read with no fingerprint while the saved index is on, or a unit flagged `too_large` /
+  `names_too_large` on disk on either SQL Server or BigQuery; BigQuery datasets loaded from disk and not yet listed still
+  say "saved … ago, not checked"). When any unit hit the disk limit (`diskSpace` or `diskLimit`), a note below the line
+  (and in the band's Search and index details popover) suggests raising **Saved index disk limit** with a link straight
+  to that setting in Options. The line's tooltip gives the times on your clock. Ages are worked out when the line is
+  drawn. The band keeps the line in view while checking, while something may have changed, while something is not
+  verified, when any unit has parts left out or was refused for disk space, when the store is in a problem state, and,
+  for the rest of the run, once the saved indexes were reset (Encryption, under Saved index). An All servers search's
+  line says shared store states and key resets once, after the servers.
 
 | Limit | Value |
 |---|---|
@@ -1052,7 +1058,7 @@ takes BigQuery's `starredProjects`, `allProjects`, `maxProjects`, `scope` (a pro
 On either engine `explorer.index` takes `memoryLimitMiB` (512 to 16,384, checked in zod and in C#), and main sends
 `explorer.index.setMemoryLimit` (main-only, control lane) at backend start and on every change of
 `objectExplorer.search.memoryLimitMiB`, updating the shared limit immediately; a status carries `leftOut` and `leftOutIn` when definitions were left out
-for memory, and a BigQuery status `savedAt` (UTC, to the second) while some of what it holds was loaded from the saved index and
+for memory, `onDiskUnits` for stub-only units searched on disk, `leftOutUnits` and `leftOutCauses` (`diskSpace`, `diskLimit`, `damage`, `namesBound`, `memory`) when disk-refused or damaged units have parts left out or could not be saved, `storeState` (`heldElsewhere`, `damaged`, `unavailable`) for shared store problems, and a BigQuery status `savedAt` (UTC, to the second) while some of what it holds was loaded from the saved index and
 not yet checked. Every status carries its freshness: `readAt` (UTC, the oldest unit's read), `saved` (it came from the
-saved index), `checkedAt`, `checking`, `stale` (units marked or due) and `unverified`. The saved index has two methods of its own that only main sends, `explorer.indexStore.configure` and
+saved index), `checkedAt`, `checking`, `stale` (units marked or due) and `unverified` (SQL Server reads without a fingerprint, and `too_large` / `names_too_large` flagged units on either engine). The saved index has two methods of its own that only main sends, `explorer.indexStore.configure` and
 `explorer.indexStore.clear` ([ipc.md](ipc.md#methods)); its figures reach the window on `explorer.index.memory`.

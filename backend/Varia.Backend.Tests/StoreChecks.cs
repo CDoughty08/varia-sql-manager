@@ -707,8 +707,8 @@ internal static class StoreChecks
         var last = pool.TryAcquire("dbo.Payments");
         service.ReportIndexMemory();
         check(service.Search.DetailWalks == grown + 1, "once the interval has passed, a growing budget walks the index again");
-        // A fall that stays at or above the last walk's figure is brought up to date; one below it waits for the next walk, so
-        // the parts never claim more than the budget holds.
+        // A fall that stays at or above the last walk's figure is brought up to date without walking; any fall below it
+        // (eviction, lowered limit, released lease) walks and publishes immediately rather than waiting for the walk interval.
         var extra = pool.TryAcquire("dbo.Credits");
         service.ReportIndexMemory();
         pool.Release([extra]);
@@ -719,11 +719,12 @@ internal static class StoreChecks
         pool.Release([read, more, last]);
         service.ReportIndexMemory();
         lock (reports)
-            check(service.Search.DetailWalks == grown + 1 && reports.Count == reported, "a fall below the last walk's figure waits for the next walk");
-        Interlocked.Add(ref clock, SqlService.IndexDetailWalkMs);
+            check(service.Search.DetailWalks == grown + 2 && reports.Count == reported + 1 && details[^1] == (0, 0L, 0L) && reports[^1].Used == 0,
+                "a fall below the last walk's figure walks and publishes immediately without waiting for the walk interval");
+        // A second check after the immediate shrink walk changes nothing and walks nothing.
         service.ReportIndexMemory();
         lock (reports)
-            check(service.Search.DetailWalks == grown + 2 && details[^1] == (0, 0L, 0L) && reports[^1].Used == 0, "the next walk reports the fall");
+            check(service.Search.DetailWalks == grown + 2 && reports.Count == reported + 1, "a repeat check after a shrink walk sends nothing");
         // A build stopped or failed part way keeps no time, but its end walks the index again so no read is left showing as running.
         var held = pool.TryAcquire("dbo.Refunds");
         service.ReportIndexMemory();

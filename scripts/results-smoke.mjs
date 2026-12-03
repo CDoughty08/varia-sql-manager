@@ -1797,8 +1797,13 @@ try {
   await expect(indexMetrics).toContainText(/Packed40%.*Ratio7\.00×zstd frames.*Saved[1-9][\d,]*MB/)
   // No tile note, label or counter is cut short at the panel's width.
   expect(await indexMetrics.evaluate(region => [...region.querySelectorAll('*')].filter(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis').map(node => node.textContent))).toEqual([])
+  await expect(indexMetrics).toContainText('SQLite (outside limit)')
   await indexMetrics.scrollIntoViewIfNeeded()
-  await memoryDetails.screenshot({ path: resolve('artifacts', 'memory-nerd-metrics.png') })
+  for (const mode of ['light', 'dark']) {
+    await page.evaluate(value => window.varia.setThemePreference({ mode: value }), mode)
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe(mode)
+    await memoryDetails.screenshot({ path: resolve('artifacts', mode === 'dark' ? 'memory-nerd-metrics.png' : 'memory-nerd-metrics-light.png') })
+  }
   await page.keyboard.press('Space')
   await expect(nerd).toHaveAttribute('aria-expanded', 'false')
   await backendReady(page, 'fake').click()

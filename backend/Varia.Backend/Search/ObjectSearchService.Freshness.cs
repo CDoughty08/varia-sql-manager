@@ -322,7 +322,14 @@ internal sealed partial class ObjectSearchService
             if (state.BigQuery != read.Dataset is not null) continue;
             if (oldest is null || read.ReadAt < oldest.ReadAt) oldest = read;
             var flagged = sink is not null && sink.IsFlagged(state.BigQuery ? IndexUnitKind.Dataset : IndexUnitKind.Database, read.Database, read.Dataset);
-            if (flagged || (state.BigQuery ? state.Saved.ContainsKey(read.Key) : fingerprints && read.Sync.IsEmpty)) unverified++;
+            // Loaded-unchecked BigQuery datasets are already reported via SavedAt ("saved … ago, not checked"); only flagged
+            // datasets (too_large / names_too_large) count in Unverified for BigQuery so the index line surfaces them cleanly.
+            if (flagged) unverified++;
+            else if (state.BigQuery)
+            {
+                if (!state.Saved.ContainsKey(read.Key) && state.Checked.TryGetValue(read.Key, out var ticks) && (checkedAt is null || ticks < checkedAt)) checkedAt = ticks;
+            }
+            else if (fingerprints && read.Sync.IsEmpty) unverified++;
             else if (state.Checked.TryGetValue(read.Key, out var ticks) && (checkedAt is null || ticks < checkedAt)) checkedAt = ticks;
         }
         // The server's own objects are marked too (ServerScope), but they are not a database: the line counts databases.

@@ -66,24 +66,24 @@ export const objectExplorerSettings = [
   {
     key: 'objectExplorer.search.definitions', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Index module definitions', type: 'boolean', default: true, varia: true,
     keywords: ['search', 'index', 'definitions', 'procedures', 'text'],
-    description: 'Also keeps the text of procedures, functions, views and triggers you may VIEW DEFINITION of, so Search Objects can find text inside them (up to 1,000,000 characters of each, within the index memory limit). Applies to the next build.'
+    description: 'Also keeps the text of procedures, functions, views and triggers you may VIEW DEFINITION of, so Search Objects can find text inside them (up to 1,000,000 characters of each). When saving is on, definitions stay on disk and are searched there when evicted from memory; otherwise they stay within the index memory limit. Applies to the next build.'
   },
   {
     key: 'objectExplorer.search.memoryLimitMiB', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Index memory limit',
     type: 'integer', min: objectSearchLimits.memoryMiB.min, max: objectSearchLimits.memoryMiB.max, default: objectSearchLimits.memoryMiB.default, unit: 'MiB', varia: true, applies: 'immediately',
     keywords: ['search', 'index', 'memory', 'limit', 'definitions', 'bigquery', 'ram'],
-    description: 'The most memory the Search Objects indexes of all connections hold together. Applies at once to the backend (new builds and admission use the new limit right away). Definitions stop being kept once less than a quarter of it is free, and BigQuery indexes take at most five eighths of it between them (less what SQL Server holds), so SQL Server’s definitions keep their room; Search Objects says when anything was left out for memory. Lowering it drops nothing an index already holds: disconnect the server to give its memory back.'
+    description: 'The most memory the Search Objects indexes of all connections hold together. Applies at once to the backend. With saving on, memory works as a hot cache while the rest stays on disk: object names stay hot up to half the limit, and columns, details, definitions and listings load on demand and evict least recently used; lowering the limit evicts at once. With saving off or no key store, memory holds the whole index (definitions stop being kept once less than a quarter is free, and BigQuery leaves room for SQL Server’s definitions), and lowering it drops nothing until a server disconnects.'
   },
   {
     key: 'objectExplorer.search.saveIndex', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Save index between sessions', type: 'boolean', default: true, varia: true,
     keywords: ['search', 'index', 'save', 'disk', 'cache', 'persist', 'restart', 'encrypted'],
-    description: 'Saves each part of a Search Objects index (a database, a server’s own objects, a BigQuery dataset) to your Varia profile as soon as it has been read, encrypted under a key kept in the operating system’s key store, so the index does not have to be read from the server again after a restart. While it is False nothing is saved, and the indexes already saved are deleted. Clear Saved Search Indexes deletes them at any time.'
+    description: 'Saves each Search Objects index (databases, a server’s own objects, BigQuery datasets) into an encrypted SQLite database in your Varia profile, keyed from the operating system’s key store, so the disk holds the complete index and restarts skip re-reading unchanged units. Turning it off deletes the store and rebuilds units that had parts on disk from the server under memory-only rules. Clear Saved Search Indexes deletes it at any time.'
   },
   {
     key: 'objectExplorer.search.diskLimitMiB', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Saved index disk limit',
     type: 'integer', min: objectSearchLimits.store.diskMiB.min, max: objectSearchLimits.store.diskMiB.max, default: objectSearchLimits.store.diskMiB.default, unit: 'MiB', varia: true,
     enabledBy: 'objectExplorer.search.saveIndex', keywords: ['search', 'index', 'save', 'disk', 'limit', 'space', 'cache'],
-    description: 'The most disk space the saved Search Objects indexes take. A part that would take it past the limit is not saved: it stays in memory, its earlier saved copy is deleted (so a restart reads it from the server again), and a later build saves it once there is room. Lowering the limit deletes nothing already saved; Clear Saved Search Indexes frees the space.'
+    description: 'Bounds the SQLite pages in use by the saved Search Objects index (its -wal file sits outside the limit and truncates when idle). When a save needs space, Varia removes unheld units unused for 30 days, then least recently used unheld units, then held units idle for 10 minutes. A save is refused—staying in memory, evictable, with the index line suggesting raising this limit—only when everything on disk was used in the last 10 minutes or one unit exceeds the limit. Clear Saved Search Indexes frees the space at any time.'
   },
   {
     key: 'objectExplorer.search.saveUnencrypted', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Save index unencrypted when there is no key store', type: 'boolean', default: false, varia: true,
