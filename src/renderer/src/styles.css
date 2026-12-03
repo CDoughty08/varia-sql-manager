@@ -144,6 +144,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .time-field:hover:not([data-disabled], :focus-within) { border-color: var(--varia-descriptionForeground); }
 .time-field:focus-within { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 .time-field[data-disabled] { opacity: .5; }
+/* The field fades as a whole: its parts and button keep full opacity inside it, not .5 or .4 again over the field's. */
+.time-field[data-disabled] > :is(input, button):disabled { opacity: 1; }
 /* Outranks the dialogs' and property rows' input padding and height (.connection-modal input…), which would hide the digits. */
 .time-field > input.time-field-part[type="text"][data-part] { width: 2.2ch; height: var(--varia-line-sm); min-width: 0; padding: 0; line-height: var(--varia-line-sm); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font: inherit; text-align: center; caret-color: transparent; cursor: default; }
 .time-field > input.time-field-part[type="text"][data-part="meridiem"] { width: 2.8ch; margin-inline-start: var(--varia-space-1); }

@@ -133,9 +133,22 @@ export function pickerColumns(value: number, shape: TimeShape): readonly PickerC
   }))
 }
 
-/** Up, Down, Home or End in a picker column: the option to select, wrapping within the column (12 follows 11 on the same AM or PM). */
+/**
+ * Up, Down, Home or End in a picker column: the option to select. Up and Down wrap within the column (12 follows 11 on the same
+ * AM or PM); Home and End go to its lowest and highest number, as in the field (1 and 12 for a 12-hour hour).
+ */
 export function pickerStep(column: PickerColumn, key: 'up' | 'down' | 'home' | 'end'): number | undefined {
   const at = column.options.findIndex(option => option.selected), last = column.options.length - 1
-  const index = key === 'home' ? 0 : key === 'end' ? last : key === 'up' ? (at <= 0 ? last : at - 1) : (at < 0 || at >= last ? 0 : at + 1)
+  const numbers = column.options.map(option => Number(option.text)), numeric = numbers.every(Number.isFinite)
+  const edge = (end: boolean) => numeric ? numbers.indexOf(end ? Math.max(...numbers) : Math.min(...numbers)) : end ? last : 0
+  const index = key === 'home' ? edge(false) : key === 'end' ? edge(true) : key === 'up' ? (at <= 0 ? last : at - 1) : (at < 0 || at >= last ? 0 : at + 1)
   return column.options[index]?.value
+}
+
+/** Where the picker goes: under the field, over it when there is more room there, and always inside the window. */
+export function pickerPlace(field: { readonly top: number; readonly bottom: number; readonly left: number }, card: { readonly width: number; readonly height: number }, view: { readonly width: number; readonly height: number }): { readonly top: number; readonly left: number } {
+  const inset = 8, gap = 4
+  const below = view.height - field.bottom - gap - inset, above = field.top - gap - inset
+  const wanted = card.height > below && above > below ? field.top - gap - card.height : field.bottom + gap
+  return { top: Math.max(inset, Math.min(wanted, view.height - card.height - inset)), left: Math.max(inset, Math.min(field.left, view.width - card.width - inset)) }
 }

@@ -10,7 +10,7 @@ import { draftChange, draftText, type FieldDraft } from '../src/renderer/src/kit
 import DraftInput from '../src/renderer/src/kit/DraftInput'
 import TimeField from '../src/renderer/src/kit/TimeField'
 import {
-  edgePart, eraseDigit, parseTimeText, partText, pickerColumns, pickerStep, stepPart, timeParts, timeWords, typeDigit, typeMeridiem, withPart, type TimeClock, type TimePart
+  edgePart, eraseDigit, parseTimeText, partText, pickerColumns, pickerPlace, pickerStep, stepPart, timeParts, timeWords, typeDigit, typeMeridiem, withPart, type TimeClock, type TimePart
 } from '../src/renderer/src/kit/time-field'
 import { compare, selectorParts, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
@@ -109,6 +109,20 @@ describe('time-field typing', () => {
     expect(pickerStep(columns[0]!, 'down')).toBe(at(12, 5))
     expect(pickerStep(columns[1]!, 'end')).toBe(at(23, 59))
     expect(withPart(at(23, 5), 'meridiem', 0, '12')).toBe(at(11, 5))
+    // Home and End in the hour column give 1 and 12, as they do in the field, though its options start at 12.
+    expect(pickerStep(columns[0]!, 'home')).toBe(at(13, 5))
+    expect(pickerStep(columns[0]!, 'end')).toBe(at(12, 5))
+    expect(pickerStep(columns[2]!, 'home')).toBe(at(11, 5))
+    expect(pickerStep(pickerColumns(at(9), { clock: '24', seconds: false })[0]!, 'end')).toBe(at(23))
+  })
+
+  it('places the picker under the field, over it with more room there, and always inside the window', () => {
+    const card = { width: 200, height: 240 }, view = { width: 800, height: 600 }
+    expect(pickerPlace({ top: 100, bottom: 126, left: 50 }, card, view)).toEqual({ top: 130, left: 50 })
+    expect(pickerPlace({ top: 500, bottom: 526, left: 700 }, card, view)).toEqual({ top: 256, left: 592 })
+    // A short window, with room neither under nor over the field: the card stays inside it, Set and Cancel included.
+    expect(pickerPlace({ top: 20, bottom: 46, left: 10 }, card, { width: 800, height: 260 })).toEqual({ top: 12, left: 10 })
+    expect(pickerPlace({ top: 100, bottom: 126, left: 10 }, card, { width: 800, height: 200 })).toEqual({ top: 8, left: 10 })
   })
 })
 
@@ -258,6 +272,35 @@ describe('The schedule editor\'s time field', () => {
     for (const rule of [focus, forced]) expect(compare(rule.specificity, base.specificity) > 0 || (compare(rule.specificity, base.specificity) === 0 && rule.index > base.index)).toBe(true)
   })
 
+  it('fades a disabled field once: its parts and button keep full opacity inside it', () => {
+    const rules = stylesheetRules()
+    const winner = (element: 'input' | 'button') => rules.filter(rule => !rule.at.length && rule.declarations.some(declaration => declaration.property === 'opacity'))
+      .flatMap((rule, index) => selectorParts(rule.selector).filter(selector => selector.endsWith(':disabled') && (selector.includes(element) || selector.includes('time-field')))
+        .map(selector => ({ index, selector, value: rule.declarations.find(declaration => declaration.property === 'opacity')!.value, specificity: specificity(selector) })))
+    for (const element of ['input', 'button'] as const) {
+      const all = winner(element), field = all.find(rule => rule.selector.startsWith('.time-field[data-disabled]'))!
+      expect(field.value).toBe('1')
+      // It outranks every other :disabled opacity rule that could match a part or the button (a property row's, a plain button's).
+      for (const other of all.filter(rule => rule !== field)) expect(compare(field.specificity, other.specificity) > 0).toBe(true)
+    }
+  })
+
+  it('focuses the nearest part on a press on its padding or separators, so the focus never goes to nothing', async () => {
+    const host = await mount(createElement(Editor, { seen: [] }))
+    const field = host.querySelector<HTMLElement>('[role="group"][aria-label="At"]')!
+    const separator = field.querySelector('.time-field-separator')!
+    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    await act(async () => { separator.dispatchEvent(press) })
+    expect(press.defaultPrevented).toBe(true)
+    expect(field.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement?.getAttribute('role')).toBe('spinbutton')
+    // A press on a part itself is the browser's to handle.
+    const minutes = field.querySelector<HTMLInputElement>('[aria-label="Minutes"]')!
+    const onPart = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    await act(async () => { minutes.dispatchEvent(onPart) })
+    expect(onPart.defaultPrevented).toBe(false)
+  })
+
   it('keeps only one part in the tab order and blocks other characters', async () => {
     const host = await mount(createElement(Editor, { seen: [] }))
     const parts = [...host.querySelectorAll<HTMLInputElement>('[role="group"][aria-label="At"] [role="spinbutton"]')]
@@ -392,6 +435,20 @@ describe('The time picker', () => {
       heading.dispatchEvent(press)
     })
     // The browser moves no focus on a press it was told to leave alone, so the picker's blur handling never fires.
+    expect(press.defaultPrevented).toBe(true)
+    expect(picker()).not.toBeNull()
+    expect(document.activeElement?.getAttribute('role')).toBe('listbox')
+  })
+
+  it('stays open on a press on the field’s own padding, with the focus still in its column', async () => {
+    const host = await mount(createElement(Field, { seen: [] }))
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Choose a time"]')!.click() })
+    const separator = host.querySelector('.time-field-separator')!
+    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    await act(async () => {
+      separator.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true }))
+      separator.dispatchEvent(press)
+    })
     expect(press.defaultPrevented).toBe(true)
     expect(picker()).not.toBeNull()
     expect(document.activeElement?.getAttribute('role')).toBe('listbox')

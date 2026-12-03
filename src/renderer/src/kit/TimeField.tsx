@@ -1,8 +1,8 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type FocusEvent, type KeyboardEvent } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type FocusEvent, type KeyboardEvent, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import Icon from '../Icon'
 import {
-  edgePart, eraseDigit, partNames, partNumber, partRange, partText, pickerColumns, pickerStep, parseTimeText, stepPart, timeFieldClock, timeParts,
+  edgePart, eraseDigit, partNames, partNumber, partRange, partText, pickerColumns, pickerPlace, pickerStep, parseTimeText, stepPart, timeFieldClock, timeParts,
   timeWords, typeDigit, typeMeridiem, type TimeClock, type TimePart, type TimeShape
 } from './time-field'
 
@@ -174,10 +174,7 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
     if (!field || !card) return
     const doc = field.ownerDocument, view = doc.defaultView ?? window
     const placeCard = () => {
-      const box = field.getBoundingClientRect(), inset = 8, gap = 4, width = card.offsetWidth, height = card.offsetHeight
-      const below = view.innerHeight - box.bottom - gap - inset, above = box.top - gap - inset
-      const top = height > below && above > below ? Math.max(inset, box.top - gap - height) : box.bottom + gap
-      const left = Math.max(inset, Math.min(box.left, view.innerWidth - width - inset))
+      const { top, left } = pickerPlace(field.getBoundingClientRect(), { width: card.offsetWidth, height: card.offsetHeight }, { width: view.innerWidth, height: view.innerHeight })
       setPlace(now => now && now.top === top && now.left === left ? now : { top, left })
     }
     placeCard()
@@ -212,9 +209,20 @@ export default function TimeField({ value, onChange, label, id, seconds = true, 
     })
   }, [place, value])
 
+  // A press on the field's padding or separators would take the focus to nothing (closing the picker, and leaving a dialog
+  // behind without its keys): it focuses the nearest part instead, or keeps the focus in the open picker.
+  const pressField = (event: MouseEvent<HTMLSpanElement>) => {
+    if (disabled || (event.target as Element).closest('input, button')) return
+    event.preventDefault()
+    if (picker) return
+    const distance = (input: HTMLInputElement | null) => { if (!input) return Infinity; const box = input.getBoundingClientRect(); return Math.abs(event.clientX - (box.left + box.right) / 2) }
+    const nearest = inputs.current.reduce((best, input, index) => distance(input) < distance(inputs.current[best] ?? null) ? index : best, 0)
+    focusPart(nearest)
+  }
+
   const ids = useId()
   return <span ref={root} className={`time-field${className ? ` ${className}` : ''}`} role="group" aria-label={label} aria-description={timeWords(value, shape)}
-    data-disabled={disabled || undefined} onBlur={leave}>
+    data-disabled={disabled || undefined} onBlur={leave} onMouseDown={pressField}>
     {parts.map((part, index) => {
       const [low, high] = partRange(part, clock)
       const typed = current?.part === part ? current.digits : undefined
