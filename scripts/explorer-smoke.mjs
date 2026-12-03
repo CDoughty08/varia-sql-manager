@@ -1347,7 +1347,7 @@ try {
     await expect(memoryDetails).toHaveCount(0)
     // T-6 disk-cache states: stub-only units searched on disk, left-out units with causes, store-held-elsewhere,
     // and the disk-limit note whose link opens Options directly on Saved index disk limit.
-    await setStub({ indexLeftOut: { onDiskUnits: 4, leftOutUnits: 2, leftOutCauses: ['diskSpace', 'diskLimit'], storeState: 'heldElsewhere' } })
+    await setStub({ indexLeftOut: { databases: 6, indexed: 6, onDiskUnits: 4, leftOutUnits: 2, leftOutCauses: ['diskSpace', 'diskLimit'], storeState: 'heldElsewhere' } })
     await rebuildIndex()
     await expect(indexLines).toHaveText([
       / · 4 databases searched on disk · 2 databases have parts left out \(disk space, larger than saved index disk limit\) · saved index is in use elsewhere$/,

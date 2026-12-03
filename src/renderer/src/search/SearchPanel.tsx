@@ -133,10 +133,12 @@ const storeStateLabels: Readonly<Record<ObjectIndexStoreState, string>> = {
   damaged: 'saved index is damaged',
   unavailable: 'saved index folder cannot hold it'
 }
+const storeStateSeverity: readonly ObjectIndexStoreState[] = ['damaged', 'unavailable', 'heldElsewhere']
 
 /** A store-level problem shared across connections (held elsewhere, damaged, or unavailable folder), for the index line. */
-function storeStateNote(status: Pick<ObjectIndexStatus, 'storeState'>): string {
-  return status.storeState ? ` · ${storeStateLabels[status.storeState]}` : ''
+function storeStateNote(status: Pick<ObjectIndexStatus, 'storeState'> | undefined): string {
+  const label = status?.storeState ? storeStateLabels[status.storeState] : undefined
+  return label ? ` · ${label}` : ''
 }
 
 const leftOutCauseLabels: Readonly<Record<ObjectIndexLeftOutCause, string>> = {
@@ -154,7 +156,8 @@ function onDiskUnitsLabel(status: Pick<ObjectIndexStatus, 'onDiskUnits' | 'provi
 
 /** Units whose disk copy was lost or refused and that have parts left out (or could not be saved), with their causes. */
 function leftOutUnitsLabel(status: Pick<ObjectIndexStatus, 'leftOutUnits' | 'leftOutCauses' | 'provider'>): string {
-  const causes = status.leftOutCauses?.length ? ` (${status.leftOutCauses.map(cause => leftOutCauseLabels[cause]).join(', ')})` : ''
+  const labels = status.leftOutCauses?.map(cause => leftOutCauseLabels[cause]).filter(Boolean)
+  const causes = labels?.length ? ` (${labels.join(', ')})` : ''
   if (status.leftOutUnits) {
     const unit = status.provider === 'bigquery' ? 'dataset' : 'database'
     return `${count(status.leftOutUnits, unit)} ${status.leftOutUnits === 1 ? 'has' : 'have'} parts left out${causes}`
@@ -244,7 +247,7 @@ export function indexSummary(entry: IndexEntry | undefined, status: ObjectIndexS
   // A check keeps what is held searchable: the line says what the index holds, and that it is checking.
   if (entry?.requestId && !(entry.checking && status && status.state !== 'none')) return `Indexing ${numbers.format(entry.done)} of ${count(entry.total, 'database')} (${count(entry.objects, 'object')} so far)…`
   if (entry?.error) return `The index could not be built: ${entry.error}`
-  if (!status || status.state === 'none') return 'This server has no index yet.'
+  if (!status || status.state === 'none') return `This server has no index yet.${status ? `${storeStateNote(status)}${keyResetNote(status)}` : ''}`
   // The server's own objects are reported under an empty database name; a database kept without its children is still indexed.
   const partial = status.skipped.filter(skip => skip.code === childrenLeftOut).length
   const databases = status.skipped.filter(skip => skip.database && skip.code !== childrenLeftOut && !skip.agent).length
@@ -272,7 +275,7 @@ export function bigQueryIndexSummary(entry: IndexEntry | undefined, status: Obje
     ? `Reading details of ${numbers.format(entry.done)} of ${count(entry.total, 'object')}…`
     : `Indexing ${numbers.format(entry.done)} of ${entry.growing ? 'about ' : ''}${count(entry.total, 'dataset')} (${count(entry.objects, 'object')} so far)…`) + notes
   if (entry?.error) return `The index could not be built: ${entry.error}`
-  if (!status || status.state === 'none') return 'This connection has no index yet.'
+  if (!status || status.state === 'none') return `This connection has no index yet.${status ? `${storeStateNote(status)}${keyResetNote(status)}` : ''}`
   const partial = status.skipped.filter(skip => skip.code === childrenLeftOut).length
   const datasets = status.skipped.filter(skip => skip.database && skip.code !== childrenLeftOut && !skip.details).length
   // A dataset may list two reasons its details are missing (a read that failed, and memory): it counts once.
@@ -366,8 +369,8 @@ export function allIndexesSummary(entries: readonly IndexEntry[], label: (connec
   const building = entries.filter(entry => entry.requestId).length
   const objects = entries.reduce((sum, entry) => sum + (entry.status?.objects ?? entry.objects), 0)
   const gaps = entries.flatMap(entry => { const gap = indexGap(entry); return gap ? [` · ${label(entry.connectionId)}: ${gap}`] : [] })
-  // The store and its key are shared across connections: a store problem or key reset is said once, after the servers.
-  const storeState = storeStateNote({ storeState: entries.map(entry => entry.status?.storeState).find(Boolean) })
+  // The store and its key are shared across connections: the most severe store problem and any key reset are said once, after the servers.
+  const storeState = storeStateNote({ storeState: storeStateSeverity.find(state => entries.some(entry => entry.status?.storeState === state)) })
   const reset = keyResetNote({ keyReset: entries.some(entry => entry.status?.keyReset) || undefined })
   return `Indexes: ${count(objects, 'object')} on ${count(entries.length, 'server')}${building ? ` · ${numbers.format(building)} indexing` : ''}${gaps.join('')}${storeState}${reset}`
 }

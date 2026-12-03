@@ -36,7 +36,7 @@ function duration(microseconds: number): string {
 }
 
 export interface Tile { readonly label: string; readonly value: string; readonly unit?: string; readonly note: string; readonly tone?: 'saved' }
-export interface Segment { readonly part: 'raw' | 'packed' | 'cache' | 'window' | 'returned' | 'records' | 'names' | 'definitions' | 'stubs' | 'listings' | 'leased' | 'scratch' | 'reading'; readonly label: string; readonly bytes: number; readonly share: number }
+export interface Segment { readonly part: 'raw' | 'packed' | 'cache' | 'window' | 'returned' | 'records' | 'names' | 'definitions' | 'stubs' | 'listings' | 'leased' | 'reading'; readonly label: string; readonly bytes: number; readonly share: number }
 export interface Bar { readonly label: string; readonly total: number; readonly segments: readonly Segment[] }
 /** A result's name in Biggest results in its two parts: its query tab's, which gives way first, and the Results part. */
 export interface ResultLabel { readonly tab?: string; readonly result: string }
@@ -67,7 +67,7 @@ export interface NerdMetricsModel {
 const stateLabels: Readonly<Record<ResultMemoryEntry['state'], string>> = { raw: 'Raw', partial: 'Partly packed', packed: 'Packed', unpacking: 'Unpacking' }
 const partLabels: Readonly<Record<Segment['part'], string>> = {
   raw: 'Raw pages', packed: 'Packed pages', cache: 'Unpacked cache', window: 'Window cache', returned: 'Given back',
-  records: 'Records', names: 'Names', definitions: 'Definitions', stubs: 'Stubs', listings: 'Hot listings', leased: 'Leased evicted', scratch: 'Scan scratch', reading: 'Being read'
+  records: 'Records', names: 'Names', definitions: 'Definitions', stubs: 'Stubs', listings: 'Hot listings', leased: 'Leased evicted', reading: 'Being read'
 }
 
 /** Whether any page is compressed: what the ring's second tone, the packed chip, the ratio and the trend wait for. */
@@ -221,7 +221,8 @@ export function indexNerdMetrics(detail: IndexMemoryDetail): IndexNerdModel {
   const scratchBytes = detail.scratchBytes ?? 0
   const pendingWriteBytes = detail.pendingWriteBytes ?? 0
   const sqliteNativeBytes = detail.sqliteNativeBytes ?? 0
-  // Pending writes overlap held units and SQLite's pinned connection caches sit outside the budget: both show as counters only.
+  // Scan scratch is held back outside IndexBudget.Used, pending writes overlap held units, and SQLite's pinned connection
+  // caches sit outside the budget: all three show as counters only so the Budget used bar always matches usedBytes exactly.
   const parts = [
     ['records', detail.recordBytes],
     ['names', detail.nameBytes],
@@ -229,11 +230,10 @@ export function indexNerdMetrics(detail: IndexMemoryDetail): IndexNerdModel {
     ['stubs', stubBytes],
     ['listings', listingBytes],
     ['leased', leasedEvictedBytes],
-    ['scratch', scratchBytes],
     ['reading', detail.readingBytes]
   ] as const
   const total = parts.reduce((sum, [, bytes]) => sum + bytes, 0)
-  const bytes = panelBytes(Math.max(total, packedTextBytes, pendingWriteBytes, sqliteNativeBytes))
+  const bytes = panelBytes(Math.max(total, packedTextBytes, scratchBytes, pendingWriteBytes, sqliteNativeBytes))
   const shown = split(bytes(saved))
   const tiles: Tile[] = [
     { label: 'Packed', ...definitionTexts > 0 ? { value: percent(packedTexts, definitionTexts), unit: '%' } : { value: dash }, note: definitionTexts > 0 ? 'of definitions' : 'None held' },
@@ -241,7 +241,7 @@ export function indexNerdMetrics(detail: IndexMemoryDetail): IndexNerdModel {
     { label: 'Saved', value: shown.value, unit: shown.unit, note: packedTextBytes > 0 ? `${percent(saved, packedTextBytes)}% of ${bytes(packedTextBytes)}` : 'None packed', ...saved > 0 ? { tone: 'saved' as const } : {} }
   ]
   const scale = Math.max(total, 1)
-  // Core index parts always appear; transient/cache buckets (stubs, listings, leased, scratch, reading) show while non-zero.
+  // Core index parts always appear; cache buckets (stubs, listings, leased, reading) show while non-zero.
   const segments = parts.filter(([part, value]) => value > 0 || part === 'records' || part === 'names' || part === 'definitions')
     .map(([part, value]): Segment => ({ part, label: partLabels[part], bytes: value, share: value / scale }))
   // Times come in whole milliseconds: 0 is a search under one, not one that never ran.

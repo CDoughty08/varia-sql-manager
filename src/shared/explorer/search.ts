@@ -234,7 +234,8 @@ export interface ObjectIndexParams {
   /** A full build only: pass 2 reads these locations with the billed bulk queries. */
   readonly bulk?: BigQueryBulkIndex
   /** Either engine: the memory every connection's index shares, in MiB (objectExplorer.search.memoryLimitMiB), from this build
-   *  on; absent leaves the limit as it is. Nothing held is dropped when it is lowered. */
+   *  on; absent leaves the limit as it is. Lowering it via explorer.index.setMemoryLimit evicts cold-backed tiers at once when
+   *  saving is on, and drops nothing held while running store-less. */
   readonly memoryLimitMiB?: number
 }
 /** `agent`: SQL Server Agent's objects were left out, not the database named (msdb, where they are read). `project`: a BigQuery

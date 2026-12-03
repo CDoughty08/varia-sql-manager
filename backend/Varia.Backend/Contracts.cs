@@ -567,8 +567,8 @@ internal sealed record ObjectIndexSkip(string Database, string Code, string Mess
 /// <summary>Freshness (either engine, docs/object-search.md, Freshness): ReadAt (UTC) is when the oldest held database or dataset was
 /// read, and Saved true when that read came from the saved index; CheckedAt (UTC) is when the unit checked longest ago was last
 /// confirmed against its source; Checking is true while a check runs; Stale counts units marked (DDL, or due by age) and not yet
-/// checked, and Unverified those that cannot be checked yet (a SQL Server read with no fingerprint, a BigQuery dataset loaded and
-/// not yet listed). Each absent when there is nothing to say.</summary>
+/// checked, and Unverified those that cannot be checked yet (a SQL Server read with no fingerprint, or a unit flagged
+/// too_large / names_too_large on disk on either SQL Server or BigQuery; loaded-unchecked BigQuery datasets use SavedAt). Each absent when there is nothing to say.</summary>
 /// <summary>LeftOut: the definitions (counted in Cut too) left out whole because the index's memory ran out, and LeftOutIn the
 /// databases (BigQuery: datasets) they belong to (the server's own and the system objects are in none); each absent when zero.
 /// KeyReset is IndexStoreStatus's, for the index line. OnDiskUnits counts stub-only units searched on disk (past the names cap);

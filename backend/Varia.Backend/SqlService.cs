@@ -3450,28 +3450,34 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             IndexCountersRead?.Invoke();
             var used = search.MemoryUsed;
             var limit = search.Budget.Limit;
-            // The saved index's figures ride the same event: files written or swept since the last one send it again.
+            // The saved index's figures and live non-walked counters ride the same event: any move sends it again.
             var storeChanges = search.Store.Changes;
+            var (leased, scratch, pending, sqlite) = search.LiveMemoryCounters();
             var now = IndexDetailClock();
             // A read held changes no byte (its records and texts were charged while it ran), so a last walk that still shows
             // reading is walked again once the interval has passed, though nothing else moved.
             var due = walkedIndexDetail is { Detail.ReadingBytes: > 0 } last && now - last.WalkedAt >= IndexDetailWalkMs;
-            var sent = used == reportedIndexBytes && finished == reportedIndexFinished && limit == reportedIndexLimit && storeChanges == reportedStoreChanges;
+            var liveSame = reportedIndexDetail is { } prev
+                && prev.LeasedEvictedBytes == leased && prev.ScratchBytes == scratch
+                && prev.PendingWriteBytes == pending && prev.SqliteNativeBytes == sqlite;
+            var sent = used == reportedIndexBytes && finished == reportedIndexFinished && limit == reportedIndexLimit && storeChanges == reportedStoreChanges && liveSame;
             if (publish is null || sent && !due && ReferenceEquals(walkedIndexDetail?.Detail, reportedIndexDetail)) return;
-            // The last walk still holds while the budget's use is the same and no build ended and no index was dropped since: a
-            // search, or a refused event's retry, only refreshes the times and live counters. Between walks, at most every few
-            // seconds, a budget at or above the last walk's is brought up to date without walking (the parts still add up, the
-            // change showing as reading). Any fall below the last walk's figure (eviction, lowered limit, released lease), a
-            // build's end, or a disconnect walks and publishes at once.
+            // The last walk still holds while the budget's use and LeasedEvictedBytes are unchanged and no build ended or index
+            // dropped since: a search, live counter change, or refused event's retry refreshes times and live counters without
+            // walking. Between walks, at most every few seconds, a budget at or above the last walk's with unchanged
+            // LeasedEvictedBytes is brought up to date without walking (the parts still add up, growth showing as reading). Any
+            // fall below the last walk's figure (eviction, lowered limit, released lease), any change in LeasedEvictedBytes (so
+            // detached tiers never double-count against stale hot buckets), a build's end, or a disconnect walks at once.
             var (build, searched) = search.Times();
             IndexMemoryDetail detail;
             var (walkedAt, walkedUsed) = (now, used);
             if (!due && walkedIndexDetail is { } kept && kept.Builds == builds && kept.Forgets == forgets
+                && kept.Detail.LeasedEvictedBytes == leased
                 && (kept.Used == used || (used >= kept.WalkedUsed && now - kept.WalkedAt < IndexDetailWalkMs)))
             {
                 detail = kept.Used == used
-                    ? search.RefreshLiveCounters(kept.Detail, used, build, searched)
-                    : search.Refresh(kept.Detail, used);
+                    ? search.RefreshLiveCounters(kept.Detail, used, build, searched, leased, scratch, pending, sqlite)
+                    : search.Refresh(kept.Detail, used, leased, scratch, pending, sqlite);
                 (walkedAt, walkedUsed) = (kept.WalkedAt, kept.WalkedUsed);
             }
             else detail = search.MemoryDetail(used);

@@ -1674,6 +1674,25 @@ describe('ObjectSearchService', () => {
       const entries = ['a', 'b'].map(connectionId => ({ connectionId, done: 2, total: 2, objects: 40, status: st }))
       expect(allIndexesSummary(entries)).toBe(`Indexes: 80 objects on 2 servers · ${phrase}`)
     }
+    // Store states and key reset remain visible even before any index is built (state === 'none').
+    const unbuiltDamaged = status({ state: 'none', indexed: 0, databases: 0, objects: 0, definitions: false, modules: 0, storeState: 'damaged', keyReset: true })
+    expect(indexSummary(undefined, unbuiltDamaged, now)).toBe('This server has no index yet. · saved index is damaged · saved indexes were reset because their key could no longer be read')
+    expect(bigQueryIndexSummary(undefined, { ...unbuiltDamaged, provider: 'bigquery' }, now)).toBe('This connection has no index yet. · saved index is damaged · saved indexes were reset because their key could no longer be read')
+    // All servers prioritizes severe store states (damaged > unavailable > heldElsewhere) regardless of connection order,
+    // and unknown runtime enum values do not render "undefined".
+    const mixed = [
+      { connectionId: 'a', done: 2, total: 2, objects: 40, status: status({ storeState: 'heldElsewhere' }) },
+      { connectionId: 'b', done: 2, total: 2, objects: 40, status: status({ storeState: 'damaged' }) },
+      { connectionId: 'c', done: 2, total: 2, objects: 40, status: status({ storeState: 'unavailable' }) }
+    ]
+    expect(allIndexesSummary(mixed)).toBe('Indexes: 120 objects on 3 servers · saved index is damaged')
+    expect(allIndexesSummary([mixed[0]!, mixed[2]!])).toBe('Indexes: 80 objects on 2 servers · saved index folder cannot hold it')
+    const unknownValues = status({
+      leftOutUnits: 1,
+      leftOutCauses: ['unknownCause' as unknown as 'diskSpace', 'diskSpace'],
+      storeState: 'unknownState' as unknown as 'damaged'
+    })
+    expect(indexSummary(undefined, unknownValues, now)).toBe('Index: 40 objects, 5 definitions in 2 databases · 1 database has parts left out (disk space)')
   })
 
   it('takes a check database or checkAll only with stale, never both, and a database name an identifier long', () => {

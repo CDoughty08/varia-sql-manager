@@ -580,6 +580,11 @@ internal sealed partial class ObjectSearchService : IDisposable
     private long ActiveScratchBytes => (long)coldSearches.Pool.ActiveSlots * ColdSearchPool.SlotScratchBytes + coordinator.ReadAloneReservedScratch;
     private long PendingWriteBytes => Store.QueuedWriteBytes + coordinator.PendingPass2Bytes;
 
+    /// <summary>O(1) snapshot of the four live non-walked memory counters so <c>SqlService.ReportIndexMemory</c> can detect
+    /// transitions without waiting on budget use, and force a re-walk whenever <c>LeasedEvictedBytes</c> moves.</summary>
+    internal (long Leased, long Scratch, long Pending, long Sqlite) LiveMemoryCounters() =>
+        (budget.LeasedEvictedBytes, ActiveScratchBytes, PendingWriteBytes, Store.NativeMemoryBytes);
+
     /// <summary>What every connection's index holds (<see cref="IndexMemoryReport"/>), for the Memory panel's Nerd metrics: read
     /// only when an explorer.index.memory event goes out, against the <paramref name="used"/> that event carries.</summary>
     internal IndexMemoryDetail MemoryDetail(long? used = null)
@@ -597,14 +602,11 @@ internal sealed partial class ObjectSearchService : IDisposable
         }
     }
 
-    /// <summary>Refreshes live times and non-walked counters (leased evicted, scratch, pending writes, SQLite native bytes)
-    /// when the budget use has not changed since the last walk, returning <paramref name="walked"/> unchanged when nothing moved.</summary>
-    internal IndexMemoryDetail RefreshLiveCounters(IndexMemoryDetail walked, long used, long? build, long? search)
+    /// <summary>Refreshes live times and non-walked counters (scratch, pending writes, SQLite native bytes) when the budget use
+    /// and <c>LeasedEvictedBytes</c> have not changed since the last walk, returning <paramref name="walked"/> unchanged when nothing moved.</summary>
+    internal IndexMemoryDetail RefreshLiveCounters(IndexMemoryDetail walked, long used, long? build, long? search,
+        long leased, long scratch, long pending, long sqlite)
     {
-        var leased = budget.LeasedEvictedBytes;
-        var scratch = ActiveScratchBytes;
-        var pending = PendingWriteBytes;
-        var sqlite = Store.NativeMemoryBytes;
         var reading = Math.Max(0, used - walked.RecordBytes - walked.StubBytes - walked.ListingBytes - walked.NameBytes - walked.DefinitionBytes - leased);
         if (walked.LastBuildMs == build && walked.LastSearchMs == search && walked.LeasedEvictedBytes == leased
             && walked.ScratchBytes == scratch && walked.PendingWriteBytes == pending && walked.SqliteNativeBytes == sqlite
@@ -619,15 +621,14 @@ internal sealed partial class ObjectSearchService : IDisposable
 
     /// <summary>A memory detail from an earlier walk brought up to <paramref name="used"/> without walking: the pool's counts and the
     /// times are read afresh, and what the budget gained since the walk shows as reading (a build's reads, not yet walked).</summary>
-    internal IndexMemoryDetail Refresh(IndexMemoryDetail walked, long used)
+    internal IndexMemoryDetail Refresh(IndexMemoryDetail walked, long used, long leased, long scratch, long pending, long sqlite)
     {
         var (texts, references, _) = pool.Stats;
         var (build, search) = Times();
-        var leased = budget.LeasedEvictedBytes;
         return walked with
         {
             Texts = texts, References = references, LastBuildMs = build, LastSearchMs = search,
-            LeasedEvictedBytes = leased, ScratchBytes = ActiveScratchBytes, PendingWriteBytes = PendingWriteBytes, SqliteNativeBytes = Store.NativeMemoryBytes,
+            LeasedEvictedBytes = leased, ScratchBytes = scratch, PendingWriteBytes = pending, SqliteNativeBytes = sqlite,
             ReadingBytes = Math.Max(0, used - walked.RecordBytes - walked.StubBytes - walked.ListingBytes - walked.NameBytes - walked.DefinitionBytes - leased),
         };
     }
@@ -1150,16 +1151,9 @@ internal sealed partial class ObjectSearchService : IDisposable
         {
             if (bigQuery != (unit.Dataset is not null)) continue;
             var stubCause = unit.Stub.LeftOutCause & ~IndexLeftOutCause.Memory;
-            if (stubCause != IndexLeftOutCause.None)
-            {
-                leftOutUnits++;
-                causeMask |= stubCause;
-            }
-            else if (unit.DiskCopy == IndexDiskCopy.Gone)
-            {
-                var gone = unit.GoneCause & ~IndexLeftOutCause.Memory;
-                if (gone != IndexLeftOutCause.None) causeMask |= gone;
-            }
+            var gone = unit.DiskCopy == IndexDiskCopy.Gone ? unit.GoneCause & ~IndexLeftOutCause.Memory : IndexLeftOutCause.None;
+            if (stubCause != IndexLeftOutCause.None || (gone != IndexLeftOutCause.None && !unit.FullyHot)) leftOutUnits++;
+            causeMask |= stubCause | gone;
             if (unit.StubOnly && unit.DiskCopy != IndexDiskCopy.Gone) onDisk++;
         }
         List<string>? causes = null;

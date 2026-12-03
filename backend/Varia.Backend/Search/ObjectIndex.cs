@@ -197,6 +197,18 @@ internal sealed class DatabaseIndex
         }
     }
 
+    /// <summary>Atomically snapshots the table and byte accounting fields under <see cref="gate"/> for <see cref="IndexMemoryReport"/>,
+    /// preventing torn reads of <see cref="Extra"/> or <see cref="Bytes"/> across concurrent <see cref="Evict"/>/<see cref="DiscardExtra"/>.</summary>
+    internal (ObjectTable Table, long Bytes, long Listing, long LookupBytes) MemorySnapshot()
+    {
+        lock (gate)
+        {
+            var bytes = Math.Max(0, Bytes);
+            var listing = Math.Clamp(Extra.IsEmpty ? ListingCharge : Extra.Length, 0, bytes);
+            return (table, bytes, listing, Math.Max(0, lookupBytes));
+        }
+    }
+
     public long NamesStructuralBytes => BaseTierCharges().Names;
     public long ChildrenStructuralBytes => TierCharges.Children;
     public long DefinitionsStructuralBytes => BaseTierCharges().Definitions;

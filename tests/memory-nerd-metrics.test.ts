@@ -156,15 +156,15 @@ describe('Memory panel Nerd metrics', () => {
     const reading = indexNerdMetrics({ ...indexed, readingBytes: 2 * MB, childrenLeftOut: 3 })
     expect([reading.bar.segments.at(-1)?.part, reading.bar.total / MB, reading.counters.find(counter => counter.label === 'Being read')?.value,
       reading.counters.find(counter => counter.label === 'Without children')?.value]).toEqual(['reading', 18, '2 MB', '3 databases'])
-    // New T-6 cache buckets: stubs, hot listings, leased evicted and scan scratch appear in the bar; pending writes and SQLite native show as counters only.
+    // New T-6 cache buckets: stubs, hot listings and leased evicted appear in the budget bar; scan scratch, pending writes and SQLite native show as counters only so the bar matches Budget used.
     const tiered = indexNerdMetrics({
       ...indexed, stubBytes: 1 * MB, listingBytes: 4 * MB, leasedEvictedBytes: 2 * MB, scratchBytes: 8 * MB,
       pendingWriteBytes: 11 * MB, sqliteNativeBytes: 9 * MB, readingBytes: 2 * MB
     })
     expect(tiered.bar.segments.map(part => [part.part, part.bytes / MB])).toEqual([
-      ['records', 3], ['names', 4], ['definitions', 9], ['stubs', 1], ['listings', 4], ['leased', 2], ['scratch', 8], ['reading', 2]
+      ['records', 3], ['names', 4], ['definitions', 9], ['stubs', 1], ['listings', 4], ['leased', 2], ['reading', 2]
     ])
-    expect(tiered.bar.total / MB).toBe(33)
+    expect(tiered.bar.total / MB).toBe(25)
     expect(tiered.bar.segments.reduce((sum, part) => sum + part.share, 0)).toBeCloseTo(1)
     expect(Object.fromEntries(tiered.counters.map(counter => [counter.label, counter.value]))).toMatchObject({
       'Stubs': '1 MB', 'Hot listings': '4 MB', 'Leased evicted': '2 MB', 'Scan scratch': '8 MB',

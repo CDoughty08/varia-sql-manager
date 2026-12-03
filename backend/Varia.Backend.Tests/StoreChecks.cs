@@ -822,6 +822,54 @@ internal static class StoreChecks
             "with no build running, a walk gives back its set's arrays, which no budget charges: " + service.Search.WalkSetCapacity);
         service.Search.Forget(wideConnection);
         service.ReportIndexMemory();
+        // Live counters outside the walked index (scan scratch) publish immediately going up and returning to 0 without walking,
+        // while a leased eviction (which moves bytes out of ListingBytes into LeasedEvictedBytes with unchanged Budget.Used)
+        // forces an immediate re-walk so nothing is double-counted.
+        var scratchBefore = (Walks: service.Search.DetailWalks, Reports: reports.Count);
+        using (var slot = service.Search.ColdSearches.Pool.AcquireAsync(TimeSpan.FromSeconds(1), CancellationToken.None).GetAwaiter().GetResult())
+        {
+            service.ReportIndexMemory();
+            lock (reports)
+                check(slot is not null && service.Search.DetailWalks == scratchBefore.Walks
+                    && reports.Count == scratchBefore.Reports + 1 && sent[^1].ScratchBytes == ColdSearchPool.SlotScratchBytes,
+                    $"acquiring a cold-scan scratch slot publishes ScratchBytes immediately without walking (walks={service.Search.DetailWalks - scratchBefore.Walks}, scratch={sent[^1].ScratchBytes})");
+        }
+        service.ReportIndexMemory();
+        lock (reports)
+            check(service.Search.DetailWalks == scratchBefore.Walks
+                && reports.Count == scratchBefore.Reports + 2 && sent[^1].ScratchBytes == 0,
+                $"releasing a cold-scan scratch slot publishes ScratchBytes=0 immediately without walking (scratch={sent[^1].ScratchBytes})");
+
+        var leasedConnection = Guid.NewGuid().ToString();
+        var listingBytes = new byte[4096];
+        var leasedDb = new DatabaseIndex("Leased", Array.Empty<IndexedObject>(), IndexStub.Bytes, 0, 0);
+        service.Search.Budget.Force(IndexStub.Bytes + listingBytes.Length);
+        service.Search.Held(leasedConnection).Put(leasedDb);
+        leasedDb.AttachListing(listingBytes);
+        leasedDb.ListingCharge = listingBytes.Length;
+        service.ReportIndexMemory();
+        var beforeLeasedEvict = (Walks: service.Search.DetailWalks, Reports: reports.Count);
+        using (var lease = leasedDb.Lease(IndexLedgerTier.Listing))
+        {
+            var (_, evicted) = leasedDb.Evict(IndexLedgerTier.Listing, pool, service.Search.Budget, null, skipLeased: false, requireEvictable: false);
+            service.ReportIndexMemory();
+            lock (reports)
+            {
+                var d = sent[^1];
+                var used = reports[^1].Used;
+                check(evicted && service.Search.DetailWalks == beforeLeasedEvict.Walks + 1
+                    && reports.Count == beforeLeasedEvict.Reports + 1
+                    && d.ListingBytes == 0 && d.LeasedEvictedBytes == listingBytes.Length
+                    && d.RecordBytes + d.StubBytes + d.ListingBytes + d.LeasedEvictedBytes + d.NameBytes + d.DefinitionBytes + d.ReadingBytes == used,
+                    $"evicting a leased tier forces an immediate re-walk with zero double-counting (listing={d.ListingBytes}, leased={d.LeasedEvictedBytes}, used={used})");
+            }
+        }
+        service.ReportIndexMemory();
+        lock (reports)
+            check(sent[^1].LeasedEvictedBytes == 0 && reports[^1].Used == IndexStub.Bytes,
+                $"disposing the evicted lease shrinks and publishes LeasedEvictedBytes=0 immediately (leased={sent[^1].LeasedEvictedBytes}, used={reports[^1].Used})");
+        service.Search.Forget(leasedConnection);
+        service.ReportIndexMemory();
     }
 
     /// <summary>Released pages are large arrays that only a gen2 collection frees; the store triggers one itself.</summary>

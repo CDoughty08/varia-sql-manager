@@ -430,6 +430,7 @@ internal sealed partial class ObjectSearchService
                 return PartLoadOutcome.Partial;
             // Row is gone or became a hint row (pushed out, expired, damaged): deleted-cold-part rule.
             unit.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+            if (!unit.FullyHot) unit.Stub.Raise(IndexLeftOutCause.DiskSpace);
             if (!allowDeletedReload) return PartLoadOutcome.Partial;
             if (preReserved is not null)
             {
@@ -541,6 +542,7 @@ internal sealed partial class ObjectSearchService
                 if (retry is not null && retry.Generation != saved.Generation)
                     return await AdoptNewerGenerationAsync(connectionId, state, unit, kind, scope, storeGivenUp, stamp, retry, tiers, epochBefore, readerPool, priority, reserveTimeout, token, allowDeletedReload, onRoomDenied, keepFreeOverride, onTicket).ConfigureAwait(false);
                 unit.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+                if (!unit.FullyHot) unit.Stub.Raise(IndexLeftOutCause.DiskSpace);
                 return allowDeletedReload
                     ? await TryReadDeletedColdPartAsync(connectionId, state, unit, kind, scope, storeGivenUp, token).ConfigureAwait(false)
                     : PartLoadOutcome.Partial;

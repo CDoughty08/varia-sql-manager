@@ -1966,7 +1966,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 :is(.memory-bar > span, .memory-swatch):is([data-part="window"], [data-part="listings"]) { background: var(--varia-charts-green); }
 :is(.memory-bar > span, .memory-swatch)[data-part="leased"] { background: var(--varia-charts-orange); }
 :is(.memory-bar > span, .memory-swatch)[data-part="stubs"] { background: var(--varia-charts-foreground); }
-:is(.memory-bar > span, .memory-swatch)[data-part="scratch"] { background: repeating-linear-gradient(45deg, var(--varia-charts-blue) 0 3px, transparent 3px 6px); }
 :is(.memory-bar > span, .memory-swatch)[data-part="reading"] { background: repeating-linear-gradient(-45deg, var(--varia-descriptionForeground) 0 3px, transparent 3px 6px); }
 :is(.memory-bar > span, .memory-swatch)[data-part="returned"] { background: repeating-linear-gradient(-45deg, var(--varia-successForeground) 0 3px, transparent 3px 6px); }
 .memory-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-1) var(--varia-space-4); margin: var(--varia-space-1) 0 0; padding: 0; list-style: none; font-size: var(--varia-size-xs); }
@@ -2016,7 +2015,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   :is(.memory-bar > span, .memory-swatch):is([data-part="window"], [data-part="listings"]) { background: repeating-linear-gradient(45deg, CanvasText 0 1px, Canvas 1px 4px); }
   :is(.memory-bar > span, .memory-swatch)[data-part="leased"] { background: repeating-linear-gradient(135deg, CanvasText 0 1px, Canvas 1px 4px); }
   :is(.memory-bar > span, .memory-swatch)[data-part="stubs"] { background: repeating-linear-gradient(90deg, CanvasText 0 1px, Canvas 1px 3px); }
-  :is(.memory-bar > span, .memory-swatch)[data-part="scratch"] { background: repeating-linear-gradient(45deg, CanvasText 0 2px, Canvas 2px 5px); }
   :is(.memory-bar > span, .memory-swatch):is([data-part="returned"], [data-part="reading"]) { background: repeating-linear-gradient(-45deg, CanvasText 0 2px, Canvas 2px 4px); }
 }
 .update-status { display: flex; align-items: center; margin-left: 12px; white-space: nowrap; }

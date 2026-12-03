@@ -34,15 +34,15 @@ internal static class IndexMemoryReport
             if (held.Count > 0 || index.Resource is not null) holding++;
             foreach (var part in held)
             {
-                tables.Add(part.Table);
-                // Split part.Bytes cleanly into hot listings, compact unit stubs, and records (+ lookup arrays) so the three sum
-                // identically to part.Bytes + part.LookupBytes with zero overlap or negative drift.
-                var listing = Math.Min(part.Bytes, part.Extra.IsEmpty ? part.ListingCharge : part.Extra.Length);
-                var afterListing = part.Bytes - listing;
+                var (partTable, partBytes, listing, lookupHeld) = part.MemorySnapshot();
+                tables.Add(partTable);
+                // Split partBytes cleanly into hot listings, compact unit stubs, and records (+ lookup arrays) so the three sum
+                // identically to partBytes + lookupHeld with zero overlap or negative drift.
+                var afterListing = Math.Max(0, partBytes - listing);
                 var stub = Math.Min(afterListing, IndexStub.Bytes);
                 listingBytes += listing;
                 stubBytes += stub;
-                recordBytes += (afterListing - stub) + part.LookupBytes;
+                recordBytes += Math.Max(0, afterListing - stub) + lookupHeld;
                 cut += part.Cut;
                 if (part.ChildrenLeftOut) childrenLeftOut++;
             }

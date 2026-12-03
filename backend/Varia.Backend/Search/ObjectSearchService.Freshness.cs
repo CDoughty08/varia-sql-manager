@@ -307,8 +307,9 @@ internal sealed partial class ObjectSearchService
 
     /// <summary>Under Gate: what the status says of how fresh the index is (docs/object-search.md, Freshness): when the oldest held
     /// unit was read and whether it came from the saved index, when the one checked longest ago was last checked, how many units are
-    /// marked and not yet checked, and how many could not be verified (a SQL Server read with no fingerprint, a BigQuery dataset
-    /// loaded and not yet listed, or a unit flagged <c>too_large</c> / <c>names_too_large</c> on disk).</summary>
+    /// marked and not yet checked, and how many could not be verified (a SQL Server read with no fingerprint, or a unit flagged
+    /// <c>too_large</c> / <c>names_too_large</c> on disk on either SQL Server or BigQuery; loaded-unchecked BigQuery datasets use
+    /// <c>SavedAt</c>).</summary>
     private (string? ReadAt, bool? Saved, string? CheckedAt, int? Stale, int? Unverified) FreshnessLocked(State state, IReadOnlyCollection<DatabaseIndex> databases)
     {
         DatabaseIndex? oldest = null;

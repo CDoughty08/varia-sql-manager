@@ -3276,6 +3276,23 @@ internal static class IndexStoreChecks
         bqFlagged.MarkStored(1);
         var asSavedStub = freshSvc.IndexStatus(new(bqCid), bigQuery: true).Status;
         check(asSavedStub.OnDiskUnits == 1, $"a saved stub-only unit counts in OnDiskUnits (got {asSavedStub.OnDiskUnits})");
+        // A partial unit whose disk copy is swept/gone (even with Stub.LeftOutCause == None) counts in LeftOutUnits and folds both DiskSpace and Stub causes.
+        var sweptCid = Guid.NewGuid().ToString();
+        freshSvc.TrackBigQuery(sweptCid);
+        var sweptIdx = freshSvc.Held(sweptCid);
+        var sweptRaw = IndexFileChecks.Dataset(bqFreshWorld, IndexFileChecks.DatasetEntries());
+        var sweptUnit = new DatabaseIndex("proj", sweptRaw.Table, sweptRaw.Bytes, sweptRaw.Modules, sweptRaw.Cut) { Dataset = "swept_ds", Facts = sweptRaw.Facts };
+        sweptIdx.Put(sweptUnit);
+        sweptUnit.MarkStored(1);
+        sweptUnit.Evict(IndexLedgerTier.Names, freshSvc.Pool, freshSvc.Budget, null, skipLeased: false, requireEvictable: false);
+        sweptUnit.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+        var afterGone = freshSvc.IndexStatus(new(sweptCid), bigQuery: true).Status;
+        check(afterGone.LeftOutUnits == 1 && afterGone.LeftOutCauses is ["diskSpace"] && afterGone.OnDiskUnits is null,
+            $"a partial unit whose disk copy is gone reports LeftOutUnits=1 and diskSpace cause (units={afterGone.LeftOutUnits}, causes={string.Join(",", afterGone.LeftOutCauses ?? [])})");
+        sweptUnit.Stub.Raise(IndexLeftOutCause.Damage);
+        var afterBothCauses = freshSvc.IndexStatus(new(sweptCid), bigQuery: true).Status;
+        check(afterBothCauses.LeftOutUnits == 1 && afterBothCauses.LeftOutCauses is ["diskSpace", "damage"],
+            $"a partial unit with both DiskGone(DiskSpace) and Stub(Damage) surfaces both causes (causes={string.Join(",", afterBothCauses.LeftOutCauses ?? [])})");
         // Turning the store unavailable sets StoreState = "unavailable" and NativeMemoryBytes = 0.
         freshSvc.Store.FolderFails = true;
         freshSvc.Store.Configure(new("encrypted", freshFolder.Path, 2048, Convert.ToBase64String(Key)));
