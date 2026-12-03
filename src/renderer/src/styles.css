@@ -138,6 +138,44 @@ select.ui-field:not(:focus-visible) { outline: 1px solid var(--ui-field-border);
 button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
 .ui-field:focus-visible, .ui-button:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 .ui-field:disabled, .ui-button:disabled { opacity: .5; cursor: default; }
+/* TimeField (kit/TimeField.tsx): parts that read as one field. The focused part is a selected cell, not a text caret; a part still
+   taking digits is underlined. The picker is a popover of hour, minute, second and AM/PM columns. */
+.time-field { position: relative; display: inline-flex; flex: none; justify-self: start; width: max-content; align-items: center; height: var(--varia-control); padding-inline-start: var(--varia-space-1); background: var(--varia-input-background); color: var(--varia-input-foreground); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-variant-numeric: tabular-nums; }
+.time-field:hover:not([data-disabled], :focus-within) { border-color: var(--varia-descriptionForeground); }
+.time-field:focus-within { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
+.time-field[data-disabled] { opacity: .5; }
+/* The field fades as a whole: its parts and button keep full opacity inside it, not .5 or .4 again over the field's. */
+.time-field[data-disabled] > :is(input, button):disabled { opacity: 1; }
+/* Outranks the dialogs' and property rows' input padding and height (.connection-modal input…), which would hide the digits. */
+.time-field > input.time-field-part[type="text"][data-part] { width: 2.2ch; height: var(--varia-line-sm); min-width: 0; padding: 0; line-height: var(--varia-line-sm); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font: inherit; text-align: center; caret-color: transparent; cursor: default; }
+.time-field > input.time-field-part[type="text"][data-part="meridiem"] { width: 2.8ch; margin-inline-start: var(--varia-space-1); }
+.time-field-part::selection { background: transparent; }
+/* The focus rules carry the part's own selector, which they must outrank. */
+.time-field > input.time-field-part[type="text"][data-part]:focus { outline: none; background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
+.time-field > input.time-field-part[type="text"][data-part][data-typing] { box-shadow: inset 0 calc(-1 * var(--varia-space-0)) 0 var(--varia-focusBorder); }
+.time-field-separator { color: var(--varia-descriptionForeground); }
+.time-field-pick { align-self: stretch; display: inline-flex; align-items: center; justify-content: center; margin-inline-start: var(--varia-space-1); padding: 0 var(--varia-space-1); border: 0; border-inline-start: 1px solid var(--varia-input-border); border-radius: 0; border-start-end-radius: var(--varia-radius-sm); border-end-end-radius: var(--varia-radius-sm); color: var(--varia-icon-foreground); }
+.time-field-pick[aria-expanded="true"] { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: none; }
+.time-picker { position: fixed; z-index: 13000; display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-1); background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-variant-numeric: tabular-nums; user-select: none; animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
+.time-picker-columns { display: flex; gap: var(--varia-space-1); }
+.time-picker-column { display: flex; flex-direction: column; gap: var(--varia-space-0); }
+.time-picker-heading { height: var(--varia-line-xs); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); text-align: center; color: var(--varia-descriptionForeground); }
+.time-picker-list { position: relative; width: calc(var(--varia-control) + var(--varia-space-4)); height: calc(7 * var(--varia-control)); overflow-y: auto; scrollbar-width: none; border-radius: var(--varia-radius-sm); outline: none; }
+.time-picker-list::-webkit-scrollbar { display: none; }
+.time-picker-list:focus-visible { box-shadow: inset 0 0 0 1px var(--varia-focusBorder); }
+.time-picker-list::before, .time-picker-list::after { content: ''; display: block; height: calc(3 * var(--varia-control)); }
+.time-picker-option { height: var(--varia-control); display: flex; align-items: center; justify-content: center; border-radius: var(--varia-radius-sm); color: var(--varia-menu-foreground); cursor: pointer; }
+.time-picker-option:hover { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease); }
+.time-picker-option[aria-selected="true"] { background: var(--varia-button-background); color: var(--varia-button-foreground); font-weight: 600; transition: none; }
+.time-picker-footer { display: flex; justify-content: flex-end; gap: var(--varia-space-1); padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-menu-separatorBackground); }
+.time-picker-footer > button:not(.primary) { border-color: var(--varia-button-border); }
+@media (forced-colors: active) {
+  .time-field > input.time-field-part[type="text"][data-part]:focus { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .time-picker-option[aria-selected="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .time-picker-list:focus-visible { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .time-field > input.time-field-part[type="text"][data-part][data-typing] { text-decoration: underline; }
+  .time-field-pick[aria-expanded="true"], .time-picker-option:hover { outline: 1px solid Highlight; outline-offset: -1px; }
+}
 @media (forced-colors: active) {
   .ui-field:focus-visible, .ui-button:focus-visible { outline-color: Highlight; }
   .ui-field:disabled, .ui-button:disabled { color: GrayText; opacity: 1; }
@@ -5451,7 +5489,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-schedule-editor .property-field { grid-template-columns: 160px minmax(0, 1fr); align-items: start; }
 .agent-schedule-editor .property-field-label { min-height: var(--varia-control); align-items: center; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-schedule-row { width: 100%; min-width: 0; }
-.agent-schedule-row > .property-input:not(.agent-schedule-number), .agent-schedule-presets > .property-input { width: auto; max-width: 100%; flex: 0 1 auto; }
+.agent-schedule-row > .property-input:not(.agent-schedule-number), .agent-schedule-row > .time-field, .agent-schedule-presets > .property-input { width: auto; max-width: 100%; flex: 0 1 auto; }
 .agent-schedules-detail .agent-schedule-sentence { padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-schedules-detail .agent-schedule-facts { gap: var(--varia-space-2); }
 .agent-schedules-detail .agent-schedule-facts > section { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); min-width: 0; }
