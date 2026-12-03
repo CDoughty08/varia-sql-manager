@@ -249,18 +249,27 @@ internal sealed partial class ObjectSearchService
                     unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
                 continue;
             }
-            stubs += IndexStub.Bytes;
             var unitUnevictable = unit.PendingPass2 || unit.Pins > 0
                 || (unit.DiskCopy == IndexDiskCopy.None && !unit.HydratedOnly)
                 || (!unit.HydratedOnly && Store.Configured && !Store.Saves && (!Store.Db.Terminal || unit.DiskCopy == IndexDiskCopy.Saved))
                 || (unit.HydratedOnly && unit.Leased(IndexLedgerTier.All));
             if (unitUnevictable)
             {
+                stubs += IndexStub.Bytes;
                 unevictable += Math.Max(0, unit.Bytes + unit.LookupBytes - IndexStub.Bytes);
                 unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
                     unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
                 continue;
             }
+            if (unit.HydratedOnly)
+            {
+                // EvictHydrated removes an unleased HydratedOnly unit whole with no stub left behind.
+                evictable += Math.Max(0, unit.Bytes + unit.LookupBytes);
+                unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
+                    evictableTexts ??= new(ReferenceEqualityComparer.Instance));
+                continue;
+            }
+            stubs += IndexStub.Bytes;
             var charges = unit.TierCharges;
             var leasedTiers = IndexLedgerTier.None;
             var evictableTiers = IndexLedgerTier.None;
@@ -289,8 +298,6 @@ internal sealed partial class ObjectSearchService
                 if (unit.Leased(IndexLedgerTier.Listing)) unevictable += listBytes;
                 else unitEvictable += listBytes;
             }
-            if (unit.HydratedOnly)
-                unitEvictable += IndexStub.Bytes + Math.Max(0, charges.Residual);
             evictable += unitEvictable;
             if (leasedTiers != IndexLedgerTier.None)
                 unit.AddPooledTexts(leasedTiers, unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
