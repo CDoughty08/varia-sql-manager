@@ -22,6 +22,10 @@
 
 ### Fixes
 
+#### Workbench
+
+- **Varia stays in front when the Connect dialog closes:** A successful Connect could leave the main window behind other apps on Windows, as if it had minimized. When a dialog's window closes while it is active, the Varia window you were in (usually the main window) now takes focus back first ([Popout windows](docs/popout-windows.md)).
+
 #### Google BigQuery
 
 - **Peek's Preview Rows says why it cannot read a table:** Without `bigquery.tables.getData`, Peek and BigQuery Properties now show the refusal (the table and the missing permission) with Retry and **Show Columns**, which opens the table's columns from its metadata, instead of an empty, partly drawn grid behind "This result is incomplete…"; a read refused after some rows shows them under one notice saying why it stopped. An object whose metadata cannot be read names `bigquery.tables.get` (`bigquery.routines.get` for a routine), shown once at the top with Retry, and its Definition tab no longer repeats it or suggests a billed INFORMATION_SCHEMA query ([BigQuery](docs/bigquery.md#preview-rows)).
@@ -31,6 +35,7 @@
 
 #### SQL Server Agent
 
+- **Schedule times take typed digits, and have a time picker:** A schedule's time fields (At, Starting at, Ending at, and a one-time schedule's Time) build each part digit by digit again, so 3 then 0 in the minutes gives 30 and the caret moves on, instead of the 0 replacing the 3 (00). They are now Varia's own 12-hour time field, the same on Windows, Linux and macOS: Up/Down step a part, Backspace clears one, A and P set AM and PM, a pasted time fills the field, and the clock button (or Alt+Down) opens a picker of hour, minute, second and AM/PM columns, where Set keeps the time and Cancel or Esc puts it back. Operator pager duty hours (in whole minutes) and Restore's Backup Timeline use the same field, and schedule dates and the Backup Timeline's Date keep what is typed into them, so a year typed digit by digit no longer turns into 1902 there ([SQL Server Agent](docs/sql-server-agent.md#time-fields)).
 - **Log File Viewer's text filter finds a job by its name:** The history's text filter (now **Job, step or message**) keeps runs whose job name, a step name or a message contains the text. Before, it matched messages only, so typing a job's name showed nothing, or showed the job's runs for a moment while a prefix happened to match a message and then dropped them as you kept typing ([SQL Server Agent](docs/sql-server-agent.md)).
 - **Log File Viewer lists last runs whose history was deleted:** On a server with many jobs, SQL Server Agent's history limits (1,000 rows by default) can delete a run from today within hours, so a job Job Activity Monitor shows as having just run had no runs in the viewer, or had one that disappeared at the next update. The runs grid now lists such a job's last run with its start and its outcome tagged "history deleted", and selecting it explains why, and a warning line counts them, with **Agent Properties…** to raise the limits ([SQL Server Agent](docs/sql-server-agent.md)).
 

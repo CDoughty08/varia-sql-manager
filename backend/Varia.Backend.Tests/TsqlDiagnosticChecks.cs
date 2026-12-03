@@ -346,15 +346,21 @@ internal static class TsqlDiagnosticChecks
             check(manyErrors.Items.Count == TsqlLanguageService.MaxDiagnosticItems && manyErrors.IsIncomplete,
                 $"diagnostic output caps cleanly at {TsqlLanguageService.MaxDiagnosticItems} items with IsIncomplete=true (got {manyErrors.Items.Count})");
 
-            // Warmup + speed sanity (20 runs < 2,000 ms even on 3-vCPU contended CI runners; locally < 5 ms total)
+            // Warmup + speed sanity: a pass takes well under a millisecond locally. The fastest of 20 is bounded, since a starved
+            // runner deschedules the thread for seconds at a time (the 20 together took 3.6 s under offline-stress), while a pass
+            // that has really grown slow is slow every time.
             const string perfSql = "SELECT o.OrderId, c.CustomerName FROM dbo.Orders o JOIN dbo.Customers c ON o.CustomerId = c.CustomerId WHERE o.MissingCol = 1;";
             _ = Analyze(perfSql, lookup);
-            var sw = Stopwatch.StartNew();
             LanguageDiagnosticResult timed = default!;
-            for (var run = 0; run < 20; run++) timed = Analyze(perfSql, lookup);
-            sw.Stop();
-            check(timed.Items.Count == 1 && sw.ElapsedMilliseconds < 2000,
-                $"20 ScriptDom + IndexLookup diagnostic passes ran in {sw.ElapsedMilliseconds} ms");
+            var fastest = TimeSpan.MaxValue;
+            for (var run = 0; run < 20; run++)
+            {
+                var sw = Stopwatch.StartNew();
+                timed = Analyze(perfSql, lookup);
+                if (sw.Elapsed < fastest) fastest = sw.Elapsed;
+            }
+            check(timed.Items.Count == 1 && fastest < TimeSpan.FromMilliseconds(100),
+                $"a ScriptDom + IndexLookup diagnostic pass runs in {fastest.TotalMilliseconds:0.0} ms, the fastest of 20");
 
             // 7. Microsoft Entra ID end-to-end diagnostics through SqlService.DispatchAsync("language.diagnostics")
             using var service = new SqlService();

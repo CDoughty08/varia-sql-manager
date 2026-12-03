@@ -1134,6 +1134,9 @@ internal static class IndexCacheCoreChecks
                 var tightLimits = new ObjectIndexLimits { MemoryBytes = 256 * 1024, NamesReserveBytes = 128 * 1024 };
                 using var tightSearch = new ObjectSearchService(new FreshnessChecks.ProfileHost(), tightLimits);
                 tightSearch.EvictionEnabled = true;
+                // The queue head evicts on the thread pool against this wait; a starved runner can take past the product's 5 s,
+                // and the check is the adoption, not the wait, which ends as soon as the sibling is evicted.
+                tightSearch.PartLoadReserveTimeout = TimeSpan.FromSeconds(60);
                 var tightRoot = Path.Combine(Path.GetTempPath(), "varia-t3a2-r3-tight-" + Guid.NewGuid().ToString("N"));
                 var tightDir = Path.Combine(tightRoot, IndexStoreLimits.FolderName);
                 Directory.CreateDirectory(tightDir);
@@ -1167,7 +1170,7 @@ internal static class IndexCacheCoreChecks
                     var adoptedTight = tc1.Get("TightAdoptDb")!;
                     check(rTight == PartLoadOutcome.Adopted && adoptedTight.Generation == g2.Generation && adoptedTight.LeftOut == 0
                         && !filler.FullyHot && filler.StubOnly,
-                        $"T-3a-2 R4 #86.6: tight-budget adoption genuinely evicts sibling and adopts gen 2 cleanly (outcome={rTight}, gen={adoptedTight.Generation}/{g2.Generation}, leftOut={adoptedTight.LeftOut}, fillerHot={filler.FullyHot}, fillerStub={filler.StubOnly})");
+                        $"T-3a-2 R4 #86.6: tight-budget adoption genuinely evicts sibling and adopts gen 2 cleanly (outcome={rTight}, gen={adoptedTight.Generation}/{g2.Generation}, leftOut={adoptedTight.LeftOut}, fillerHot={filler.FullyHot}, fillerStub={filler.StubOnly}, disk={adoptedTight.DiskCopy}/{adoptedTight.GoneCause}, stub={adoptedTight.StubOnly}/{adoptedTight.Stub.LeftOutCause}, saves={tightSearch.Store.Saves}, free={tightSearch.Budget.Free}, used={tightSearch.Budget.Used})");
 
                     // Direct check for rejecting a definition-stripped adoption ((Flag.LeftOut == 0) && read.LeftOut > 0):
                     // build gen 2 with 30 distinct 1,500-char random view definitions (~90 KiB pooled, ~46 KiB on disk) so
