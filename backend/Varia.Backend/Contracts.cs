@@ -466,13 +466,14 @@ internal sealed record NodeRefDto(string Type, ObjectRefDto? Object = null, Obje
 internal sealed record ObjectRefDto(string Kind, string? Database = null, string? Schema = null, string? Name = null, ParentRefDto? Parent = null, string? SsisFolder = null,
     string? SsisProject = null, string? Project = null, string? Dataset = null, string? Table = null);
 internal sealed record ParentRefDto(string Kind, string Schema, string Name);
-internal sealed record ExplorerFilterDto(TextFilterDto? Name = null, TextFilterDto? Schema = null, TextFilterDto? Owner = null, DateFilterDto? Created = null);
+internal sealed record ExplorerFilterDto(TextFilterDto? Name = null, TextFilterDto? Schema = null, TextFilterDto? Owner = null, DateFilterDto? Created = null, TextFilterDto? Category = null);
 internal sealed record TextFilterDto(string Op, string Value);
 internal sealed record DateFilterDto(string Op, string Value, string? Value2 = null);
 /// <summary>One tree node. Created is server local time, yyyy-MM-ddTHH:mm:ss. Database: a database node's runtime state.
 /// ConnectDenied: a login denied CONNECT SQL, sent only when true (Status says disabled when it is disabled too).</summary>
 internal sealed record ExplorerNode(NodeRefDto Ref, string Label, string Icon, bool HasChildren, string? Sublabel = null, string? Detail = null, string? Subtype = null,
-    string? Status = null, string? Created = null, ExplorerDatabase? Database = null, bool? ConnectDenied = null, string? JobId = null);
+    string? Status = null, string? Created = null, ExplorerDatabase? Database = null, bool? ConnectDenied = null, string? JobId = null,
+    string? JobCategory = null);
 /// <summary>A database's runtime state as the listing read it (sys.databases' state, user_access, is_read_only and
 /// is_in_standby), in the shape of the live status rows, so the renderer's action rules can take the newer of the two.</summary>
 internal sealed record ExplorerDatabase(int State, int UserAccess, bool ReadOnly, bool Standby);
@@ -744,7 +745,7 @@ internal sealed record ActionArgs(string Action, string ConnectionId, string Req
     AgentPropertiesChangesDto? AgentProperties = null, AgentHistoryPurgeDto? AgentPurge = null, AgentHistoryDeleteDto? AgentHistory = null, AgentJobSaveDto? AgentJob = null,
     AgentAlertSaveDto? AgentAlert = null, AgentOperatorSaveDto? AgentOperator = null, AgentRecommendedDto? AgentRecommended = null, int? AgentObjectId = null, string? ReassignTo = null,
     AgentScheduleSaveDto? AgentSchedule = null, AgentProxySaveDto? AgentProxy = null, CredentialSaveDto? Credential = null, int? ProxyId = null,
-    string? JobOwner = null);
+    string? JobOwner = null, string? JobCategory = null);
 /// <summary>The alert document's Save (AG-7, src/shared/actions/agent-alert.ts AgentAlertSave): an existing alert's changed arguments, New Alert's every one
 /// it sets. NewOperators are created first and Notifications applied last, each one msdb call.</summary>
 internal sealed record AgentAlertSaveDto(string? Name = null, bool? Enabled = null, int? MessageId = null, int? Severity = null, string? Database = null, string? Keyword = null,
@@ -1036,7 +1037,12 @@ internal sealed record ActionDescribeResult(DeleteTargetDto? DeleteTarget, long 
     LoginPropertiesDto? LoginProperties = null, EffectivePermissionsDto? EffectivePermissions = null, WindowsPrincipalDto? WindowsPrincipal = null,
     TablePropertiesDto? TableProperties = null, AgentJobFactsDto? AgentJob = null, AgentServiceFactsDto? AgentService = null, AgentPropertiesDto? AgentProperties = null,
     AgentJobDocumentDto? AgentJobDocument = null, AgentAlertDocumentDto? AgentAlertDocument = null, AgentOperatorDocumentDto? AgentOperatorDocument = null,
-    AgentOperatorsDto? AgentOperators = null, AgentSchedulesDto? AgentSchedules = null, AgentProxyDocumentDto? AgentProxyDocument = null, CredentialDocumentDto? CredentialDocument = null);
+    AgentOperatorsDto? AgentOperators = null, AgentSchedulesDto? AgentSchedules = null, AgentProxyDocumentDto? AgentProxyDocument = null, CredentialDocumentDto? CredentialDocument = null,
+    AgentJobCategoriesDto? AgentJobCategories = null);
+/// <summary>agentJobCategories (src/shared/agent/categories.ts AgentJobCategoriesModel): msdb's job categories by name, each with the jobs the
+/// login may see in it, and whether the list stopped at its cap.</summary>
+internal sealed record AgentJobCategoriesDto(List<AgentJobCategoryDto> Categories, bool? Truncated = null);
+internal sealed record AgentJobCategoryDto(string Name, int Jobs);
 /// <summary>The alert document's describe (AG-7, agent-alert.ts AgentAlertDocumentModel). Dates are yyyy-MM-ddTHH:mm:ss, server time.</summary>
 internal sealed record AgentAlertDocumentDto(AgentAlertRecordDto? Alert, string Login, bool Sysadmin, string Platform, List<AgentAlertNotifyDto> Notifications, List<string> Databases,
     AgentJobMailDto Mail, string? ReadOnly = null, List<AgentJobOperatorDto>? Operators = null, List<AgentAlertJobDto>? Jobs = null, List<AgentCounterDto>? Counters = null,
@@ -1239,6 +1245,9 @@ internal sealed record SsisProjectModel(string View, long Id, string Folder, str
 internal sealed record SsisPackageModel(string View, long Id, string Folder, string Project, string Name, string? Description, int FormatVersion, string Version, string? VersionComments,
     bool EntryPoint, string ValidationStatus, string? Validated, List<SsisParameterDto> Parameters, bool Truncated);
 internal sealed record SsisVariableDto(string Name, string Type, string? Description, bool Sensitive, string? Value);
+internal sealed record SsisPackageIndexRowDto(string Folder, string Project, string Name, bool EntryPoint);
+/// <summary>The packages view: every package the login may read, in path order. It has no revision.</summary>
+internal sealed record SsisPackagesModel(string View, List<SsisPackageIndexRowDto> Packages, bool Truncated);
 internal sealed record SsisEnvironmentModel(string View, long Id, string Folder, string Name, string? Description, string CreatedBy, string Created, List<SsisVariableDto> Variables, bool Truncated);
 /// <summary>ssis.execute's action (src/shared/ssis/schema.ts SsisAction): the verb and its own members, null for other verbs'.
 /// SsisActionService.Validate refuses a member its verb does not take.

@@ -217,9 +217,9 @@ internal static class ExplorerChecks
             var shapes = new List<FilterShape> { default };
             foreach (var property in listing.Filter)
                 foreach (var op in property == "created" ? new[] { "equals", "lessThan", "lessOrEqual", "greaterThan", "greaterOrEqual", "between", "notBetween" } : ["contains", "equals", "notContains"])
-                    shapes.Add(property switch { "name" => new(Name: op), "schema" => new(Schema: op), "owner" => new(Owner: op), _ => new(Created: op) });
+                    shapes.Add(property switch { "name" => new(Name: op), "schema" => new(Schema: op), "owner" => new(Owner: op), "category" => new(Category: op), _ => new(Created: op) });
             if (listing.Filter.Count > 1) shapes.Add(new(listing.Filter.Contains("name") ? "contains" : null, listing.Filter.Contains("schema") ? "equals" : null,
-                listing.Filter.Contains("owner") ? "notContains" : null, listing.Filter.Contains("created") ? "between" : null));
+                listing.Filter.Contains("owner") ? "notContains" : null, listing.Filter.Contains("created") ? "between" : null, listing.Filter.Contains("category") ? "equals" : null));
             for (var band = ExplorerCatalog.MinBand; band <= ExplorerCatalog.MaxBand; band++)
             {
                 if ((listing.Since ?? 0) > band) continue;
@@ -723,7 +723,7 @@ internal static class ExplorerChecks
         check(kindProblems.Any(problem => problem.StartsWith("database band ", StringComparison.Ordinal)) && goodProblems.Count == 0 && kindRenders > baseRenders,
             "the SQL lint renders and checks the queries kinds list: " + kindProblems.Count + " problems in a kind's bad query");
         var declared = CatalogSql.Declarations.Split(", ").Select(item => item.Split(' ')[0]).ToList();
-        check(declared.Count == 17 && declared.Contains("@offset") && declared.Contains("@ssis_catalog") && declared.Contains("@ssis_folder") && declared.Contains("@ssis_project") && declared.Contains("@kb")
+        check(declared.Count == 18 && declared.Contains("@offset") && declared.Contains("@fcategory") && declared.Contains("@ssis_catalog") && declared.Contains("@ssis_folder") && declared.Contains("@ssis_project") && declared.Contains("@kb")
             && declared.All(name => CatalogSql.ModuleCall.Contains(name + " = " + name, StringComparison.Ordinal)) && CatalogSql.ModuleCall.Split(" = @").Length - 1 == declared.Count,
             "the scope wrapper passes exactly the declared parameters, the SSIS folder, project, bigint key and Peek's text offset among them");
     }
@@ -765,6 +765,10 @@ internal static class ExplorerChecks
         check(JsonBridge.Encode(login with { ConnectDenied = null }, Json).Length + ExplorerService.ConnectDeniedEstimate >= JsonBridge.Encode(login, Json).Length
                 && ExplorerService.Estimate(login) - ExplorerService.Estimate(login with { ConnectDenied = null }) == ExplorerService.ConnectDeniedEstimate,
             "a login's connectDenied counts toward the size cut at least as much as it adds to the page");
+        var jobs = ExplorerQueries.All["agentJobs"].Render(new SqlRender(16, false, new FilterShape(null, null, null, null, Category: "equals")));
+        check(jobs.Contains("AND (cat.name = @fcategory)", StringComparison.Ordinal) && !ExplorerQueries.All["agentJobs"].Render(new SqlRender(16)).Contains("@fcategory", StringComparison.Ordinal)
+            && CatalogSql.Declarations.Contains("@fcategory nvarchar(400)", StringComparison.Ordinal),
+            "the Jobs folder filters by category as a parameter, and only when asked");
     }
 
     /// <summary>A host whose connections never reach a server; <see cref="Hold"/> blocks connection requests until released.</summary>

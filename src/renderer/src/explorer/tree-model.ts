@@ -43,6 +43,8 @@ export interface TreeNode {
   subtype: NodeSubtype | undefined
   status: NodeStatus | undefined
   jobId?: string
+  /** A job row's category from its listing. */
+  jobCategory?: string
   created: string | undefined
   hasChildren: boolean
   expanded: boolean

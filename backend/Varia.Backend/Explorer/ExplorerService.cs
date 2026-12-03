@@ -423,7 +423,7 @@ internal sealed partial class ExplorerService : IDisposable
         var value = node.Ref.Object ?? node.Ref.Owner!;
         return 96 + 2L * (node.Label.Length + (node.Sublabel?.Length ?? 0) + (node.Detail?.Length ?? 0) + (value.Database?.Length ?? 0) + (value.Schema?.Length ?? 0)
             + (value.Name?.Length ?? 0) + (value.Parent is { } parent ? parent.Schema.Length + parent.Name.Length : 0) + (value.SsisFolder?.Length ?? 0)
-            + (value.SsisProject?.Length ?? 0)) + (node.Database is null ? 0 : DatabaseEstimate) + (node.ConnectDenied is null ? 0 : ConnectDeniedEstimate);
+            + (value.SsisProject?.Length ?? 0) + (node.JobCategory?.Length ?? 0)) + (node.Database is null ? 0 : DatabaseEstimate) + (node.ConnectDenied is null ? 0 : ConnectDeniedEstimate);
     }
     /// <summary>A database row's runtime state on the wire: its four keys and small values.</summary>
     internal const int DatabaseEstimate = 64;
@@ -431,7 +431,7 @@ internal sealed partial class ExplorerService : IDisposable
     internal const int ConnectDeniedEstimate = 24;
 
     internal sealed record Values(string? ObjectSchema, string? ObjectName, CursorKey? Key, bool First, int Take, string? Name, string? Schema, string? Owner, DateTime? D1, DateTime? D2,
-        string? SsisFolder, string? SsisProject, string? SsisCatalog = null, int? Offset = null);
+        string? SsisFolder, string? SsisProject, string? SsisCatalog = null, int? Offset = null, string? Category = null);
 
     internal static Values Parameters(ExplorerRequest request, CursorKey? key, bool first, string? objectName = null, string? objectSchema = null)
     {
@@ -441,7 +441,8 @@ internal sealed partial class ExplorerService : IDisposable
         // (schema, name), and SSIS listings their folder and project.
         var owner = request.Object;
         return new(objectSchema ?? owner.Schema, objectName ?? owner.Name, key, first, request.PageSize + 1, Text(filter?.Name), Text(filter?.Schema), Text(filter?.Owner),
-            ExplorerRefs.Date(filter?.Created?.Value), ExplorerRefs.Date(filter?.Created?.Value2), owner.SsisFolder, owner.SsisProject);
+            ExplorerRefs.Date(filter?.Created?.Value), ExplorerRefs.Date(filter?.Created?.Value2), owner.SsisFolder, owner.SsisProject,
+            Category: Text(filter?.Category));
     }
 
     private Task<ExplorerChildrenResult> RunAsync(ExplorerRequest request, ExplorerProfile profile, QueryScope scope, string statement, Values values,
@@ -554,7 +555,8 @@ internal sealed partial class ExplorerService : IDisposable
         Parameter("@ssis_project", SqlDbType.NVarChar, 128, values.SsisProject),
         Parameter("@kb", SqlDbType.BigInt, 0, values.Key?.Kb),
         Parameter("@ssis_catalog", SqlDbType.NVarChar, 128, values.SsisCatalog),
-        Parameter("@offset", SqlDbType.Int, 0, values.Offset)
+        Parameter("@offset", SqlDbType.Int, 0, values.Offset),
+        Parameter("@fcategory", SqlDbType.NVarChar, 400, values.Category)
     ];
 
     private static void Add(SqlCommand command, string name, SqlDbType type, int size, object? value) => command.Parameters.Add(Parameter(name, type, size, value));

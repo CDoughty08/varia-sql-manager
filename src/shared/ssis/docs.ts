@@ -29,6 +29,7 @@ const limitNotes: Readonly<Record<keyof typeof ssisLimits, string>> = {
   description: 'Characters in a description',
   value: 'Characters of a parameter, variable or catalog property value; a longer one ends in "…"',
   rows: 'Rows one describe list holds (packages, parameters, references, variables, properties, and a project\'s environments, bindings and binding variables); more set `truncated`',
+  packageIndexRows: 'Packages the `packages` view lists across the whole catalog (the Agent SSIS step\'s picker); more set `truncated`',
   describeBytes: 'Estimated bytes of one describe answer; rows past it set `truncated`',
   revision: 'Characters in a revision (a SHA-256 in hex)',
   messageChars: 'Characters in an error message',
@@ -72,7 +73,8 @@ const viewNotes: Readonly<Record<typeof describeViews[number], string>> = {
   folder: 'Id, name, description, creator, created time, and its project and environment counts',
   project: 'Its row (deployment, version LSN, validation), its packages, its parameters (object type 20), its environment references, every environment the login may read (for Add reference), the parameters of the project and its packages bound to an environment variable, and which environments hold a variable of those names',
   package: 'Its row (format, version, entry point, validation) and its parameters (object type 30)',
-  environment: 'Its row and its variables; a sensitive variable\'s value is never read'
+  environment: 'Its row and its variables; a sensitive variable\'s value is never read',
+  packages: 'Every package the login may read, as folder, project, name and entry point, in path order (the Agent SSIS step\'s package picker)'
 }
 
 export function renderSsisDocs(): string {

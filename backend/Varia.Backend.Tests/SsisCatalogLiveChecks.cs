@@ -215,6 +215,11 @@ internal static class SsisCatalogLiveChecks
         var package = await Describe("package", packageRef);
         check(package is { Error: null, Model: SsisPackageModel { Name: "Daily.dtsx", Folder: Hostile, Project: Project, EntryPoint: true, Version: "1.0.1", FormatVersion: 8, Parameters: [{ Name: "Rows", DesignDefault: "9000000000" }] } },
             "the package view reads the package and only its own parameters: " + Dump(package));
+        var index = await Describe("packages", catalogRef);
+        var listed = (index.Model as SsisPackagesModel)?.Packages ?? [];
+        check(index is { Error: null, Revision: null, Model: SsisPackagesModel { Truncated: false } } && listed.Any(item => item is { Folder: Hostile, Project: Project, Name: "Daily.dtsx", EntryPoint: true })
+                && listed.Any(item => item is { Folder: Hostile, Name: "Child.dtsx", EntryPoint: false }) && listed.Any(item => item.Name == LongPackage),
+            "the packages view lists every package across the catalog with its folder, project and entry point, hostile names verbatim: " + Dump(index));
         var environment = await Describe("environment", environmentRef);
         check(environment is { Error: null, Model: SsisEnvironmentModel { Name: "Env]", Description: "Test environment", Variables: [{ Name: "Port", Type: "Int32", Value: "42", Sensitive: false }, { Name: "Secret", Sensitive: true, Value: null }] } }
             && !JsonSerializer.Serialize(environment, new JsonSerializerOptions(JsonSerializerDefaults.Web)).Contains("do not show", StringComparison.Ordinal),

@@ -314,8 +314,8 @@ describe('object action catalogue', () => {
     // Offline wins: the first rule that applies gives the reason.
     expect(databaseActionState(actionRow('database')!, { ...online, state: 6, readOnly: true }).reasons.rename).toBe('The database must be online to be renamed.')
     // The fact describes serve Rename, on databases only, and a login's Disable, on logins only, and the backend's copy names them.
-    expect(factDescribeSpecs).toEqual({ renameDatabase: { action: 'rename', kinds: ['database'] }, loginFacts: { action: 'disable', kinds: ['login'] }, agentOperators: { action: 'properties', kinds: ['agent'] } })
-    expect(JSON.parse(actionsCatalogJson()).describes).toEqual([{ action: 'rename', describe: 'renameDatabase', kinds: ['database'] }, { action: 'disable', describe: 'loginFacts', kinds: ['login'] }, { action: 'properties', describe: 'agentOperators', kinds: ['agent'] }])
+    expect(factDescribeSpecs).toEqual({ renameDatabase: { action: 'rename', kinds: ['database'] }, loginFacts: { action: 'disable', kinds: ['login'] }, agentOperators: { action: 'properties', kinds: ['agent'] }, agentJobCategories: { action: 'properties', kinds: ['agent'] } })
+    expect(JSON.parse(actionsCatalogJson()).describes).toEqual([{ action: 'rename', describe: 'renameDatabase', kinds: ['database'] }, { action: 'disable', describe: 'loginFacts', kinds: ['login'] }, { action: 'properties', describe: 'agentOperators', kinds: ['agent'] }, { action: 'properties', describe: 'agentJobCategories', kinds: ['agent'] }])
   })
   it('greys Take Offline and Bring Online by the database\'s state, with the reason the menu shows', () => {
     const at = (state: number) => { const { row, reasons } = databaseActionState(actionRow('database')!, { ...online, state }); return [row.takeOffline, row.bringOnline, reasons.takeOffline ?? '', reasons.bringOnline ?? ''] }
