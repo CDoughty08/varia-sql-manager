@@ -41,13 +41,16 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
   const pending = new Map(draft.jobs.map(job => [job.jobId.toLowerCase(), job.attach]))
   const read = record && !state.model?.links ? state.scheduleJobs?.[record.id] : undefined
   const using = new Set(jobs.map(job => job.id.toLowerCase()))
-  const attachable = (state.model?.jobs ?? []).filter(job => !using.has(job.id.toLowerCase()) && service.canChangeJob(state.id, job))
+  // Until a schedule's jobs are listed, a job of yours that already uses it cannot be told apart, so nothing is offered to attach yet.
+  const listed = !record || service.jobsRead(state.id, record.id) === 'ready'
+  const attachable = listed ? (state.model?.jobs ?? []).filter(job => !using.has(job.id.toLowerCase()) && service.canChangeJob(state.id, job)) : []
   const changes = service.changes(state.id)
   const busy = !!state.busy
   const idPrefix = `agent-schedules-${state.id}-${key}`
   // A change to a schedule other jobs use moves them too: say so once it is edited, naming them (the owner's copied job changed its source's).
   const sharedCount = service.sharedEdit(state.id)
   const unseen = sharedCount && record ? sharedCount - jobs.length : 0
+  const unseenText = !unseen ? '' : listed ? schedulesText.sharedUnseen(unseen) : schedulesText.sharedUnread(unseen, read?.state === 'failed')
   return <div className="agent-schedules-detail" role="region" aria-label={key === newScheduleKey ? 'New schedule' : `Schedule ${record?.name ?? ''}`}>
     <div className="agent-schedules-detail-head">
       <div className="agent-schedules-detail-title">
@@ -63,11 +66,11 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
     </div>
     <div className="agent-schedules-detail-body">
       {readOnly && <p className="field-note" role="note"><Icon name="lock" />{readOnly}</p>}
-      {sharedCount > 0 && <div className="agent-schedule-shared-banner" role="note" aria-label="Shared schedule">
+      {sharedCount > 0 && <div className="agent-schedule-shared-banner" role="alert" aria-label="Shared schedule">
         <Icon name="warning" />
         <div>
           <p><strong>{schedulesText.shared(sharedCount)}</strong> {schedulesText.sharedRuns} {jobs.map((job, index) => <span key={job.id}>{index ? ', ' : ''}
-            <button type="button" className="agent-schedules-link inline" onClick={() => service.openJob(state.id, job.name)}>{job.name}</button></span>)}{unseen > 0 && <span>{jobs.length ? ', and ' : ''}{schedulesText.sharedUnseen(unseen)}</span>}.</p>
+            <button type="button" className="agent-schedules-link inline" onClick={() => service.openJob(state.id, job.name)}>{job.name}</button></span>)}{unseenText && <span>{jobs.length ? ', and ' : ''}{unseenText}</span>}.</p>
           <button type="button" disabled={busy} onClick={() => service.saveAsNew(state.id)}><Icon name="copy" />{schedulesText.saveAsNew}</button>
         </div>
       </div>}
@@ -117,14 +120,19 @@ interface GridProps {
   /** Which jobs use each schedule, by name, as far as the reads know them (scheduleJobNames). */
   readonly jobNames: ReadonlyMap<number, readonly string[]>
 }
-/** The Used by cell: a Shared tag where more than one job uses the schedule, the first job's name and how many more; its title lists them all. */
+/** The Used by cell: a Shared tag where more than one job uses the schedule (from the Jobs count, listed or not), the first job's name and
+ *  how many more, or the count while the jobs are not listed. Its title lists them all, and so does hidden text for screen readers. */
 function UsedBy({ record, names }: { readonly record: AgentScheduleRecord; readonly names: readonly string[] | undefined }) {
   if (!record.jobCount) return <td />
-  if (!names?.length) return <td title={schedulesText.usedByUnread} />
-  const more = record.jobCount - 1
-  const unseen = record.jobCount - names.length
-  return <td title={[...names, ...unseen > 0 ? [schedulesText.sharedUnseen(unseen)] : []].join('\n')}>
-    {record.jobCount > 1 && <span className="agent-schedule-shared">{schedulesText.sharedTag}</span>}{names[0]}{more > 0 && <span className="agent-schedule-tag">, +{more}</span>}
+  const known = names ?? []
+  const unseen = Math.max(0, record.jobCount - known.length)
+  const all = [...known, ...unseen > 0 && names ? [schedulesText.sharedUnseen(unseen)] : []]
+  const title = !names ? schedulesText.usedByUnread : known.length ? all.join('\n') : schedulesText.noneYours
+  const more = known.length ? record.jobCount - 1 : 0
+  return <td title={title}>
+    {record.jobCount > 1 && <><span className="agent-schedule-shared">{schedulesText.sharedTag}</span><span className="visually-hidden">: </span></>}
+    {known[0] ?? (names && unseen ? schedulesText.sharedUnseen(unseen) : schedulesText.jobCount(record.jobCount))}{more > 0 && <span className="agent-schedule-tag">, +{more}</span>}
+    {more > 0 && <span className="visually-hidden"> ({all.join(', ')})</span>}
   </td>
 }
 const ScheduleGrid = memo(function ScheduleGrid({ documentId, rows, selected: current, edited, busy, service, model, jobNames }: GridProps) {

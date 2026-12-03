@@ -4141,6 +4141,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-schedules-link.inline { margin-left: 0; padding: 0; font: inherit; text-decoration: underline; }
 .agent-schedule-shared { display: inline-flex; align-items: center; height: 16px; margin-right: var(--varia-space-1); padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); vertical-align: middle; }
 .agent-schedule-shared-note { color: var(--varia-warningForeground); }
+@media (forced-colors: active) {
+  .agent-schedule-shared-banner, .agent-schedule-shared { border: 1px solid CanvasText; }
+  .agent-schedules-link.inline { color: LinkText; }
+}
 .agent-schedules-empty { padding: var(--varia-space-3); }
 /* The proxy and Credential documents (AG-8b): the credential picker with its New credential button, the inline new credential, the subsystem
    checks in two columns, principal chips with the add field, and Used by's proxies with their steps beneath. */

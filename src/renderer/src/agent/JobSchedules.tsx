@@ -151,20 +151,24 @@ function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly
   const readOnly = !changeable ? record && (record.version === undefined || !record.modified) && model.sysadmin ? jobScheduleText.unread
     : record?.owner ? jobScheduleText.readOnly(record.owner) : jobScheduleText.unknownOwner : undefined
   // Once a shared schedule is changed, a banner names the other jobs the change moves and offers the copy, in place of the quiet card.
-  const sharedEdited = !!record && sharedCount > 0 && !readOnly && scheduleEdited(record, entry.fields)
-  const unseen = sharedEdited ? Math.max(0, sharedCount - (others?.length ?? 0)) : 0
-  const banner = sharedEdited ? <div className="agent-schedule-shared-banner" role="note" aria-label="Shared schedule">
+  // The count is the job's read and the names the shared read, which can be newer: the larger counts, so neither undercounts the other.
+  const otherCount = Math.max(sharedCount, others?.length ?? 0)
+  const sharedEdited = !!record && otherCount > 0 && !readOnly && scheduleEdited(record, entry.fields)
+  const jobsFailed = !!record && state.scheduleJobs?.[record.id]?.state === 'failed'
+  const unseen = sharedEdited && others !== undefined ? otherCount - others.length : 0
+  const banner = sharedEdited ? <div className="agent-schedule-shared-banner" role="alert" aria-label="Shared schedule">
     <Icon name="warning" />
     <div>
-      <p><strong>{jobScheduleText.sharedEdited(sharedCount)}</strong> {jobScheduleText.sharedEditedRuns(sharedCount)} {(others ?? []).map((job, index) => <span key={job.id}>{index ? ', ' : ''}<strong>{job.name}</strong></span>)}{unseen > 0 && <span>{others?.length ? ', and ' : ''}{jobScheduleText.sharedEditedUnseen(unseen)}</span>}.</p>
+      <p><strong>{jobScheduleText.sharedEdited(otherCount)}</strong> {others?.length || unseen ? jobScheduleText.sharedEditedRuns(otherCount) : jobScheduleText.sharedEditedRuns(otherCount).replace(/:$/, '.')} {(others ?? []).map((job, index) => <span key={job.id}>{index ? ', ' : ''}<strong>{job.name}</strong></span>)}{unseen > 0 && <span>{others?.length ? ', and ' : ''}{jobScheduleText.sharedEditedUnseen(unseen)}</span>}{others?.length || unseen ? '.' : ''}</p>
+      {jobsFailed && <p className="field-note">{jobScheduleText.jobsReadFailed}</p>}
       <button type="button" disabled={!editable || !detachable} onClick={() => service.copySchedule(state.id, entry.key)}><Icon name="copy" />{jobScheduleText.copy}</button>
     </div>
   </div> : undefined
-  const aside = record && !sharedEdited && (sharedCount > 0 || readOnly) ? <section aria-label="Also used by">
-    <h4>Also used by <span className="field-note">{sharedCount} {sharedCount === 1 ? 'job' : 'jobs'}</span></h4>
+  const aside = record && !sharedEdited && (otherCount > 0 || readOnly) ? <section aria-label="Also used by">
+    <h4>Also used by <span className="field-note">{otherCount} {otherCount === 1 ? 'job' : 'jobs'}</span></h4>
     {others?.length ? <ul className="agent-schedule-jobs">{others.map(job => <li key={job.id}><Icon name="agent-job" />{job.name}{job.enabled ? '' : <span className="field-note"> · job disabled</span>}</li>)}</ul>
-      : sharedCount > 0 && <p className="field-note">{state.scheduleJobs?.[record.id]?.state === 'failed' ? jobScheduleText.jobsReadFailed : jobScheduleText.onlyYourJobs}</p>}
-    {readOnly ? <p className="field-note"><Icon name="lock" />{readOnly}</p> : sharedCount > 0 && <p className="field-note">{jobScheduleText.shared(sharedCount)}</p>}
+      : otherCount > 0 && <p className="field-note">{state.scheduleJobs?.[record.id]?.state === 'failed' ? jobScheduleText.jobsReadFailed : jobScheduleText.onlyYourJobs}</p>}
+    {readOnly ? <p className="field-note"><Icon name="lock" />{readOnly}</p> : otherCount > 0 && <p className="field-note">{jobScheduleText.shared(otherCount)}</p>}
     <button type="button" disabled={!editable || !detachable} onClick={() => service.copySchedule(state.id, entry.key)}><Icon name="copy" />{jobScheduleText.copy}</button>
   </section> : undefined
   return <div className="agent-schedule-entry">
