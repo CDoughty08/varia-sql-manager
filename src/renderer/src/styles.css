@@ -2963,7 +2963,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .bq-jobs-children-title { margin: var(--varia-space-2) 0 var(--varia-space-1); font-size: var(--varia-size-sm); }
 .bq-jobs-children { margin: 0; padding-left: var(--varia-space-4); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .bq-jobs-child-sql { color: var(--varia-descriptionForeground); }
+.bq-jobs .ssis-filter-field input.bq-jobs-field-medium { width: 20ch; }
 .bq-jobs .ssis-filter-field input.bq-jobs-field-wide { width: 28ch; }
+/* Started from Varia: the filter labels' size, colour and baseline beside them. */
+.bq-jobs .ssis-filter-fields > .checkbox-label { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.bq-jobs .ssis-filter-fields > .checkbox-label input { width: 14px; height: 14px; }
 .bq-jobs .ssis-filter-field input[type="datetime-local"] { width: auto; }
 .bq-jobs-pinned { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
 .bq-jobs-pinned > button { padding: 0 var(--varia-space-1); border-color: transparent; background: transparent; }
@@ -3049,7 +3053,13 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-step-grid { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-step-row { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: var(--varia-space-2); align-items: baseline; }
 .agent-step-row > div { min-width: 0; }
-.agent-step-row select.property-input, .agent-step-row > input.property-input { max-width: 420px; }
+/* A row's own value control (not one inside an inline group such as Output file's) ends at the step editor's right edge, as the
+   Package field and the Parameters table do. */
+.agent-step-edit .agent-step-row > .property-input, .agent-step-edit .agent-step-row > div > .property-input { width: 100%; max-width: none; }
+.agent-step-edit .agent-step-row > .agent-step-type-pick { display: flex; flex-wrap: nowrap; min-width: 0; }
+.agent-step-type-pick > .segmented { flex: 1; min-width: 0; }
+.agent-step-type-pick > .segmented > .segmented-option { flex: 1 1 auto; }
+.agent-step-edit .agent-step-row .agent-step-type-pick > select.property-input { flex: none; width: auto; }
 .agent-step-inline { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
 .agent-step-inline label, .agent-step-row > label:has(input) { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .agent-step-short { width: 8ch; }
@@ -3065,14 +3075,48 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-step-fold { display: inline-flex; align-items: center; gap: var(--varia-space-1); align-self: flex-start; max-width: 100%; background: transparent; border-color: transparent; padding-left: 0; }
 .agent-step-summary { margin-left: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-step-ssis { display: flex; flex-direction: column; gap: var(--varia-space-3); }
+.agent-step-ssis .agent-step-sec { display: flex; flex-direction: column; gap: var(--varia-space-2); }
+.agent-step-ssis .agent-step-sec > h4 { margin: 0; }
+/* The Parameters table keeps to the step editor's right edge: fixed columns, names and sources wrap, values fill their cell. */
+.agent-step-ssis .agent-table { table-layout: fixed; }
+.agent-step-ssis .agent-table th:nth-child(1) { width: 36%; }
+.agent-step-ssis .agent-table th:nth-child(2) { width: 30%; }
+.agent-step-ssis .agent-table tbody th, .agent-step-ssis .agent-table tbody td { overflow-wrap: break-word; }
+.agent-step-ssis .agent-table thead th { overflow: hidden; text-overflow: ellipsis; }
+.agent-step-ssis .agent-table .property-input { width: 100%; max-width: none; min-width: 0; }
 .agent-step-sec h4 { margin: 0 0 var(--varia-space-2); font-size: var(--varia-size-sm); font-weight: 600; display: flex; gap: var(--varia-space-2); align-items: baseline; }
-.agent-step-ssis-pick { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(0, 1fr); gap: var(--varia-space-3); }
-.agent-step-ssis-tree { display: flex; flex-direction: column; gap: 1px; max-height: 260px; overflow: auto; }
-.agent-step-tree-row { display: flex; align-items: center; gap: var(--varia-space-1); width: 100%; text-align: left; background: transparent; border-color: transparent; }
-.agent-step-tree-row[data-selected] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
-.agent-step-tree-2 { padding-left: var(--varia-space-4); }
-.agent-step-tree-3 { padding-left: calc(var(--varia-space-4) * 2); }
-.agent-step-runs { margin: var(--varia-space-2) 0 0; font-size: var(--varia-size-sm); }
+/* The SSIS step's package combobox (SsisPackagePicker; mock docs/mockups/ssis-package-picker.html). */
+.agent-ssis-combo { position: relative; }
+.agent-ssis-field { display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-1) 0 var(--varia-space-2); background: var(--varia-input-background); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); color: var(--varia-descriptionForeground); }
+.agent-ssis-field:focus-within { border-color: var(--varia-focusBorder); outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.agent-ssis-field input { flex: 1; min-width: 0; height: 24px; padding: 0; background: transparent; border: 0; outline: 0; color: var(--varia-input-foreground); }
+.agent-ssis-field input[data-path] { font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); }
+.agent-ssis-status { display: inline-flex; align-items: center; gap: var(--varia-space-0); font-size: var(--varia-size-xs); white-space: nowrap; }
+.agent-ssis-status[data-tone="ok"] { color: var(--varia-testing-iconPassed, var(--varia-successForeground)); }
+.agent-ssis-status[data-tone="warning"] { color: var(--varia-warningForeground); }
+.agent-ssis-refresh { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 20px; padding: 0; background: transparent; border-color: transparent; }
+.agent-ssis-browse { height: 20px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); }
+.agent-ssis-pop { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 20; font: var(--varia-size-sm) var(--varia-font-ui); display: flex; flex-direction: column; max-height: 340px; background: var(--varia-editorWidget-background); border: 1px solid var(--varia-widget-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); }
+.agent-ssis-pophead { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-widget-border); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); min-height: 28px; }
+.agent-ssis-count { margin-right: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-ssis-pophead > .segmented { flex: none; }
+.agent-ssis-note { display: flex; align-items: center; gap: var(--varia-space-1); margin: var(--varia-space-1) var(--varia-space-2); font-size: var(--varia-size-sm); }
+.agent-ssis-list { overflow: auto; padding: var(--varia-space-1) 0; }
+.agent-ssis-heading { padding: var(--varia-space-1) var(--varia-space-2) 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.agent-ssis-option { display: flex; align-items: center; gap: var(--varia-space-1); height: 24px; padding-right: var(--varia-space-2); white-space: nowrap; cursor: default; }
+.agent-ssis-option[data-active] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); box-shadow: inset 2px 0 0 var(--varia-focusBorder); }
+.agent-ssis-name { flex: 0 1 auto; min-width: 6em; overflow: hidden; text-overflow: ellipsis; }
+.agent-ssis-where { flex: 0 100 auto; min-width: 0; margin-left: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); overflow: hidden; text-overflow: ellipsis; }
+.agent-ssis-option .agent-step-tag { margin-left: auto; }
+.agent-ssis-option mark { background: transparent; color: var(--varia-list-highlightForeground); font-weight: 600; }
+.agent-ssis-option[data-active] mark { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.agent-ssis-foot > span { display: inline-flex; align-items: center; gap: var(--varia-space-0); }
+.agent-ssis-foot kbd { display: inline-flex; align-items: center; height: 16px; }
+.agent-ssis-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-3); padding: var(--varia-space-1) var(--varia-space-2); border-top: 1px solid var(--varia-widget-border); font-size: var(--varia-size-xs); }
+@media (forced-colors: active) {
+  .agent-ssis-option[data-active] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .agent-ssis-option mark { color: inherit; text-decoration: underline; }
+}
 .agent-step-ssis tr[data-default] th, .agent-step-ssis tr[data-default] td { color: var(--varia-descriptionForeground); }
 .agent-step-ssis tr[data-missing] { background: var(--varia-inputValidation-warningBackground, transparent); }
 /* Steps › List | Flow (docs/sql-server-agent.md › Steps › Flow; mocks rx-flow*): the switch, the graph's toolbar, the canvas with its hidden
@@ -3289,6 +3333,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .property-field-error { color: var(--varia-errorForeground); }
 /* The icon's box is one text line tall with its glyph centred, so it sits on the first line's middle, not its top. */
 .property-field-note > .codicon, .property-field-error > .codicon { display: inline-flex; flex: none; align-items: center; height: var(--varia-line-xs); font-size: var(--varia-size-sm); }
+/* Inset, as the inspector's: a field's note sits just below its control, and the global ring (2px out, 2px offset) would cover it. */
+.property-field-control > :is(input, select, textarea):focus-visible, .property-field-control > .property-input-action > .property-input:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
+@media (forced-colors: active) {
+  .property-field-control > :is(input, select, textarea):focus-visible, .property-field-control > .property-input-action > .property-input:focus-visible { outline-color: Highlight; }
+}
 .property-input { width: min(100%, 360px); min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .property-input[data-changed] { font-weight: 600; }
 /* An inset focus ring, as the inspector's and Agent's fields: drawn outside it would cover the error line beneath. */
@@ -3541,6 +3590,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .activity-tool { display: inline-flex; flex: none; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .activity-tool.icon-only { justify-content: center; width: var(--varia-control); padding: 0; }
 .activity-tool[data-filtered] { color: var(--varia-list-activeSelectionForeground); }
+.agent-category-tool[data-filtered] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); }
+.agent-category-tool-label { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-filter-box { display: inline-flex; flex: 1 1 10em; min-width: 10em; max-width: 20em; margin-left: auto; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); }
 .activity-filter-box input { flex: 1 1 0; width: 0; min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .activity-pane-grid { display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -4101,7 +4152,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Job Activity Monitor's Change owner and Attach schedule forms (AG-3b). */
 .agent-bulk-form-body { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: 0 var(--varia-space-2) var(--varia-space-2); font-size: var(--varia-size-sm); }
 .agent-bulk-form-body > .property-input { max-width: 360px; }
-.agent-bulk-form-buttons { display: flex; gap: var(--varia-space-2); margin: var(--varia-space-1) 0 0; }
 .agent-bulk-schedules { max-height: 280px; overflow: auto; }
 /* The job document's History section (AG-6d): the run durations' bars with the usual time, the runs beside the selected run's detail, and the live run view. */
 .agent-job-history { display: flex; flex-direction: column; gap: var(--varia-space-2); }
@@ -5084,17 +5134,23 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-steps-fill .varia-split-main .agent-step-command-head { flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-2); }
 .agent-job-steps-fill .varia-split-main .agent-step-editor { flex: 1; height: auto; min-height: 110px; resize: none; }
 .agent-job-steps-fill .varia-split-main .agent-step-ssis { flex: none; overflow: visible; }
-.agent-job-steps-fill .varia-split-main .agent-step-ssis-tree { max-height: none; overflow: visible; }
 .agent-job-steps-fill .varia-split-main .agent-step-foot { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-2); padding-top: var(--varia-space-2); border-top: 1px solid var(--varia-panel-border); }
 .agent-job-steps-fill .varia-split-main .agent-step-foot-targets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); }
 .agent-job-steps-fill .varia-split-main .agent-step-foot-targets .agent-step-row { grid-template-columns: max-content minmax(0, 1fr); }
 .agent-job-steps-fill .varia-split-main .agent-step-foot-ok { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-testing-iconPassed, var(--varia-successForeground)); font-weight: 600; }
 .agent-job-steps-fill .varia-split-main .agent-step-foot-bad { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-errorForeground); font-weight: 600; }
 @container step-edit (max-width: 440px) {
+  .agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented > .segmented-option { flex-basis: calc(50% - 1px); }
+  .agent-job-steps-fill .varia-split-main .agent-ssis-foot { display: none; }
+  /* The path needs the room: the status keeps its icon (and its name for screen readers and on hover). */
+  .agent-job-steps-fill .varia-split-main .agent-ssis-status-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .agent-job-steps-fill .varia-split-main .agent-step-row { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-0); align-items: stretch; }
-  .agent-job-steps-fill .varia-split-main .agent-step-ssis-pick { grid-template-columns: minmax(0, 1fr); }
   .agent-job-steps-fill .varia-split-main .agent-step-foot-targets { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-2); }
   .agent-job-steps-fill .varia-split-main .agent-step-foot-targets .agent-step-row { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-0); }
+}
+/* Too narrow for two type labels side by side: one per line rather than truncated. */
+@container step-edit (max-width: 300px) {
+  .agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented > .segmented-option { flex-basis: 100%; }
 }
 
 /* Flow view scoped inside fill tab without disturbing styles.css:2966-2992 tests. */
@@ -5254,11 +5310,22 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-last-run-preview-meta { flex: none; white-space: nowrap; }
 .agent-last-run-copy { padding: 0 var(--varia-space-1); border-color: var(--varia-button-border); font-size: var(--varia-size-xs); }
 .agent-last-run-message { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: var(--varia-space-2); color: var(--varia-input-foreground); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.agent-bulk-form { border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-panel-background); overflow: hidden; }
+/* The form may shrink in a short window: its head and footer stay, and only its body scrolls (the list keeps its own minimum). */
+.agent-bulk-form { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-panel-background); overflow: hidden; }
+.agent-bulk-form > .agent-bulk-head { flex: none; }
+.agent-bulk-form > .agent-bulk-form-body { flex: 0 1 auto; min-height: 0; overflow: auto; }
+.agent-bulk-form-footer { padding: var(--varia-space-2) var(--varia-space-3); border-top-color: var(--varia-panel-border); }
 .agent-bulk-form .agent-bulk-head { border-bottom: 1px solid var(--varia-panel-border); padding: var(--varia-space-2) var(--varia-space-3); }
 .agent-bulk-form .agent-bulk-form-body { padding: var(--varia-space-2) var(--varia-space-3); gap: var(--varia-space-2); }
 .agent-bulk-form .property-field { grid-template-columns: 160px minmax(0, 1fr); }
 .agent-bulk-owner-input { max-width: 360px; }
+.agent-bulk-category-select { max-width: 360px; }
+/* Change category may name every job the list holds: the preview scrolls under its sticky header. */
+.agent-bulk-category-scroll { width: fit-content; max-width: min(100%, 760px); max-height: min(40vh, 320px); overflow: auto; }
+.agent-bulk-category-preview { width: auto; min-width: min(100%, 360px); }
+.agent-bulk-category-preview td { white-space: nowrap; }
+.agent-bulk-category-preview :is(th, td):nth-child(3) { width: 1%; padding-inline: var(--varia-space-1); text-align: center; }
+.agent-bulk-category-preview tr[data-category-same] td { color: var(--varia-descriptionForeground); }
 .agent-bulk-schedules .agent-schedule-list { padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
 .agent-bulk-schedules .agent-schedule-preview { padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
 .agent-overview { max-width: 980px; gap: var(--varia-space-3); }

@@ -196,8 +196,8 @@ export function agentContribution({ commands, jobActivity, logViewer, documents,
     })),
     // AG-3b: Change owner and Attach schedule open their form for the selected jobs.
     ...agentBulkFormVerbs.map(verb => commands.register(agentBulkCommands[verb], {
-      when: args => { const id = monitorOf(args); return !!id && jobActivity.canBulk(id) },
-      unavailable: args => { const id = monitorOf(args); return id ? jobActivity.bulkUnavailable(id) : undefined },
+      when: args => { const id = monitorOf(args); return !!id && jobActivity.canBulk(id, verb) },
+      unavailable: args => { const id = monitorOf(args); return id ? jobActivity.bulkUnavailable(id, verb) : undefined },
       run: async args => { const id = monitorOf(args); if (id) await jobActivity.openForm(id, verb) }
     }))
     ,

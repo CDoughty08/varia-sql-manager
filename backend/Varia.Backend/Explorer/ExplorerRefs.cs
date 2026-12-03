@@ -157,10 +157,10 @@ internal static class ExplorerRefs
     private static void Filter(ExplorerFilterDto filter, IReadOnlyList<string> properties, CatalogFolder? folder)
     {
         var allowed = folder?.List is null ? [] : properties;
-        var present = new (string Property, object? Value)[] { ("name", filter.Name), ("schema", filter.Schema), ("owner", filter.Owner), ("created", filter.Created) }
+        var present = new (string Property, object? Value)[] { ("name", filter.Name), ("schema", filter.Schema), ("owner", filter.Owner), ("created", filter.Created), ("category", filter.Category) }
             .Where(item => item.Value is not null).ToList();
         if (present.Count == 0 || present.Any(item => !allowed.Contains(item.Property))) throw Invalid("filter.");
-        foreach (var text in new[] { filter.Name, filter.Schema, filter.Owner })
+        foreach (var text in new[] { filter.Name, filter.Schema, filter.Owner, filter.Category })
             if (text is not null && (!TextOps.Contains(text.Op) || text.Value is not { Length: >= 1 and <= MaxIdentifier })) throw Invalid("filter.");
         if (filter.Created is { } created)
         {

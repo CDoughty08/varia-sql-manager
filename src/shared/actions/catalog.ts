@@ -1003,7 +1003,9 @@ export const factDescribeSpecs = {
   renameDatabase: { action: 'rename', kinds: ['database'] },
   loginFacts: { action: 'disable', kinds: ['login'] },
   // AG-7: the Operators and notifications grid reads every operator, alert and notification on the SQL Server Agent node.
-  agentOperators: { action: 'properties', kinds: ['agent'] }
+  agentOperators: { action: 'properties', kinds: ['agent'] },
+  // Filter by category and Change Category… read the job categories, with each one's job count, on the SQL Server Agent node.
+  agentJobCategories: { action: 'properties', kinds: ['agent'] }
 } as const satisfies { readonly [id: string]: { readonly action: ObjectAction; readonly kinds: readonly NodeKind[] } }
 export type FactDescribeId = keyof typeof factDescribeSpecs
 export const factDescribeIds = Object.keys(factDescribeSpecs) as FactDescribeId[]

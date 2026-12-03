@@ -143,6 +143,12 @@ internal static partial class SsisSql
             ("SELECT TOP (@take) v.name, v.type, v.description, v.sensitive, CASE WHEN v.sensitive = 1 THEN NULL ELSE v.value END FROM [catalog].[environment_variables] AS v "
                 + "WHERE v.environment_id = @environment_id ORDER BY v.name;", true)
         ],
+        // Every package the login may read (the catalog views' row-level security), for the Agent SSIS step's picker.
+        "packages" =>
+        [
+            ("SELECT TOP (@take) f.name, p.name, pk.name, pk.entry_point FROM [catalog].[packages] AS pk JOIN [catalog].[projects] AS p ON p.project_id = pk.project_id "
+                + "JOIN [catalog].[folders] AS f ON f.folder_id = p.folder_id ORDER BY f.name, p.name, pk.name;", true)
+        ],
         _ => throw new InvalidOperationException("Unknown SSIS view " + view + ".")
     };
 

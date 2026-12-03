@@ -241,7 +241,15 @@ export interface SsisEnvironmentModel {
   readonly variables: readonly { readonly name: string; readonly type: string; readonly description?: string; readonly sensitive: boolean; readonly value?: string }[]
   readonly truncated: boolean
 }
-export type SsisModel = SsisCatalogModel | SsisFolderModel | SsisProjectModel | SsisPackageModel | SsisEnvironmentModel
+/** One package in the packages view, by where it lives. */
+export interface SsisPackageIndexRow { readonly folder: string; readonly project: string; readonly name: string; readonly entryPoint: boolean }
+/** Every package the login may read across the catalog, in path order (the Agent SSIS step's picker). It has no revision. */
+export interface SsisPackagesModel {
+  readonly view: 'packages'
+  readonly packages: readonly SsisPackageIndexRow[]
+  readonly truncated: boolean
+}
+export type SsisModel = SsisCatalogModel | SsisFolderModel | SsisProjectModel | SsisPackageModel | SsisEnvironmentModel | SsisPackagesModel
 /** One describe: the model and its `revision` (a hash of what a later write depends on), or `error`. */
 export interface SsisDescribeResult {
   readonly model?: SsisModel
