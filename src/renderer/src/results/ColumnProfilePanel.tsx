@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { ColumnProfile, ProfileLengths } from '../../../shared/contracts'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -12,6 +12,10 @@ import { measureCards, playCardMoves, revealCard, type CardPlace } from './profi
 import { formatCount, plural } from './status'
 import { isHiddenColumn, visibleColumnCount } from '../grid/hidden-columns'
 import { diffKeyFlags } from '../grid/diff-gutter'
+import { SplitSash } from '../kit/ResizableSplit'
+import { clampSplitWidth } from '../kit/resizable-split'
+import { observeResize } from '../core/windows'
+import { useMenuTarget } from '../menus/useMenuTarget'
 
 interface Profiled { readonly profile: ColumnProfile; readonly rows: number }
 
@@ -109,9 +113,86 @@ export const profiledRows = (snapshot: ResultSnapshot | undefined, view: ResultV
 /** The revision part of `ProfiledRows.settled`: figures carry over to more rows of the same revision only. */
 export const profiledRevision = (settled: string): string => settled.slice(0, settled.indexOf('|') + 1)
 
-export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry }: { tabId: string; tab: TabResults; shown?: EntryKey }) {
+/** The panel's width limits: the setting's range, and never more than half the results so the grid keeps room. */
+export const profileWidthBounds = { defaultWidth: 300, minWidth: 200, maxWidth: 800, minOtherWidth: 160, maxShare: 0.5 } as const
+/** The width the panel draws at: the one asked for, held to half of the room the results leave beside the panels next to
+ *  it (Pivot), so a narrow pane draws the width its sash says. */
+export const profileWidthIn = (width: number, results: number | undefined, beside = 0): number =>
+  clampSplitWidth(width, profileWidthBounds, results === undefined ? undefined : Math.max(0, results - beside))
+/** How long the width waits after the last arrow key (or drag) before it is saved, so a held key writes settings once. */
+const widthSaveDelay = 300
+
+export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivotOpen = false }: { tabId: string; tab: TabResults; shown?: EntryKey; pivotOpen?: boolean }) {
   const { results, commands, settings, profilePeek, gestures, compare } = useWorkbench()
   useServiceSnapshot(results)
+  // Its side and width (queryResults.grid.columnProfilePosition, columnProfileWidth); a drag shows its width at once and
+  // saves it when it ends, so the setting is written once a gesture.
+  const preferences = useServiceSnapshot(settings).values
+  const docksLeft = preferences['queryResults.grid.columnProfilePosition'] === 'left'
+  const savedWidth = preferences['queryResults.grid.columnProfileWidth']
+  // A drag or the arrow keys show the new width at once; it is saved once they pause, and held until the saved width is it.
+  const [dragWidth, setDragWidth] = useState<number | undefined>(undefined)
+  // A saved width from elsewhere (Options, another window) replaces a held one unless a save of this panel's is waiting.
+  const pendingSave = useRef<{ width: number; timer: ReturnType<typeof setTimeout> } | undefined>(undefined)
+  const flushWidth = useCallback(() => {
+    const pending = pendingSave.current
+    if (!pending) return
+    clearTimeout(pending.timer)
+    pendingSave.current = undefined
+    // Let go of the held width once it is written (or the write failed), unless another change has been made since.
+    void settings.choose('queryResults.grid.columnProfileWidth', pending.width).finally(() => setDragWidth(held => held === pending.width && !pendingSave.current ? undefined : held))
+  }, [settings])
+  const saveWidth = (next: number) => {
+    setDragWidth(next)
+    if (pendingSave.current) clearTimeout(pendingSave.current.timer)
+    pendingSave.current = { width: next, timer: setTimeout(flushWidth, widthSaveDelay) }
+  }
+  useEffect(() => flushWidth, [flushWidth])
+  // Not during a drag, whose preview stands until it ends.
+  const dragging = useRef(false)
+  useEffect(() => { if (!pendingSave.current && !dragging.current) setDragWidth(undefined) }, [savedWidth])
+  const panel = useRef<HTMLElement | null>(null)
+  // The results' width and Pivot's beside it, so the panel and its sash's value keep to half of what is left, as drawn.
+  const [room, setRoom] = useState<{ results: number; beside: number } | undefined>(undefined)
+  useLayoutEffect(() => {
+    const host = panel.current?.parentElement
+    if (!host) return
+    // Only a change of width redraws the panel, not every resize callback (a window or dock sash drag sends one a frame).
+    const measure = () => {
+      const next = host.clientWidth ? { results: host.clientWidth, beside: host.querySelector<HTMLElement>(':scope > .pivot-panel')?.offsetWidth ?? 0 } : undefined
+      setRoom(last => last && next && last.results === next.results && last.beside === next.beside ? last : next)
+    }
+    measure()
+    const watch = observeResize(host, measure)
+    return () => watch.dispose()
+  }, [pivotOpen])
+  const containerWidth = room ? Math.max(0, room.results - room.beside) : undefined
+  const width = profileWidthIn(dragWidth ?? savedWidth, room?.results, room?.beside)
+  // Moving to the other side moves the panel's element or the grids' (React keeps one in place), and the page drops the
+  // focus and scroll offsets of what it moved: they are read before the move and put back after it, the grids' included.
+  const side = useRef(docksLeft), restore = useRef<{ focus: HTMLElement | null; scrolls: [Element, number, number][] } | undefined>(undefined)
+  if (side.current !== docksLeft) {
+    side.current = docksLeft
+    const host = panel.current?.parentElement
+    if (host) {
+      const active = host.ownerDocument.activeElement
+      const scrolls: [Element, number, number][] = []
+      // Only what can scroll: the grids' scrollers, the stack, the results' tab strip and the cards (not every pooled cell of a large result).
+      for (const element of host.querySelectorAll('.rg-scroll, .rs-stack, .rt-strip, .profile-cards')) if (element.scrollTop || element.scrollLeft) scrolls.push([element, element.scrollTop, element.scrollLeft])
+      restore.current = { focus: active instanceof HTMLElement && host.contains(active) ? active : null, scrolls }
+    }
+  }
+  useLayoutEffect(() => {
+    const saved = restore.current
+    restore.current = undefined
+    if (!saved) return
+    for (const [element, top, left] of saved.scrolls) if (element.isConnected && (element.scrollTop !== top || element.scrollLeft !== left)) { element.scrollTop = top; element.scrollLeft = left }
+    // The sash is drawn anew on its new edge: focus held there goes to the new one.
+    const element = saved.focus?.isConnected ? saved.focus : saved.focus?.classList.contains('profile-sash') ? panel.current?.querySelector<HTMLElement>(':scope > .profile-sash') : null
+    if (element && element.ownerDocument.activeElement !== element) element.focus({ preventScroll: true })
+  }, [docksLeft])
+  const menuTarget = useMenuTarget<HTMLElement>(() => ({ kind: 'columnProfile', tabId }))
+  const panelRef = useCallback((element: HTMLElement | null) => { panel.current = element; menuTarget(element) }, [menuTarget])
   // The grid the pane last saw take the focus, else the one the stack says had it (the first, before any did).
   const entry = entryOf(tab.sets, shownEntry) ?? entryOf(tab.sets, results.focusedEntry(tabId)?.key)
   // A comparison's cards lead with each column's changes; its value statistics show only when asked for, remembered while
@@ -211,7 +292,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry }: { 
   const selection = entry ? results.selection(tabId, entry.key) : undefined
   const selected = selectedColumns(selection, entry?.descriptor.columns.length ?? 0)
   const active = selection?.active.column
-  const selectedOnly = !!useServiceSnapshot(settings).values['queryResults.grid.columnProfileSelectedOnly']
+  const selectedOnly = !!preferences['queryResults.grid.columnProfileSelectedOnly']
   const peeking = useSyncExternalStore(profilePeek.subscribe, profilePeek.getSnapshot) === tabId
   useServiceSnapshot(gestures)
   const list = profileList(held ? columns : [], selected, selectedOnly, peeking)
@@ -290,15 +371,25 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry }: { 
   const hint = useId()
   const peekWords = gestures.phrase('output.profilePeekHover')
   const toggleTitle = peekWords === 'off' ? 'Selected Columns Only' : `Selected Columns Only (${peekWords} the panel to peek)`
-  return <aside className="profile-panel" aria-label="Column profile" {...subject ? { 'aria-description': subject } : {}} aria-busy={shown?.loading || undefined}
+  const moveTo = docksLeft ? 'Right' : 'Left'
+  // On the edge that faces the grid, and in Tab order where it is seen: first docked right, last docked left.
+  const sash = <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize column profile" value={width} bounds={profileWidthBounds}
+    containerWidth={containerWidth} step={16} shiftStep={48} revertOnCancel
+    // A drag that ends where it began, or is cancelled, falls back to a width still being saved, not the older saved one.
+    onDragPreview={next => { dragging.current = next !== undefined; setDragWidth(next ?? pendingSave.current?.width) }} onDragCancel={() => { dragging.current = false; setDragWidth(pendingSave.current?.width) }} onCommit={saveWidth}
+    onReset={() => { if (pendingSave.current) { clearTimeout(pendingSave.current.timer); pendingSave.current = undefined } setDragWidth(undefined); void settings.choose('queryResults.grid.columnProfileWidth', profileWidthBounds.defaultWidth) }} />
+  return <aside ref={panelRef} className={'profile-panel column-profile' + (docksLeft ? ' left' : '')} style={{ flexBasis: width }} aria-label="Column profile" {...subject ? { 'aria-description': subject } : {}} aria-busy={shown?.loading || undefined}
     onPointerMove={event => profilePeek.pointer(tabId, gestures.matches('output.profilePeekHover', event))} onPointerLeave={() => profilePeek.pointer(undefined)}>
+    {!docksLeft && sash}
     <div className={'profile-head' + (subject ? ' with-subject' : '')}>
       <span className="profile-title">Column profile</span>
       <span className="profile-facts">{[subject ? '' : name, facts].filter(Boolean).join(' · ')}</span>
+      <button type="button" className="icon-button" aria-label={'Move to ' + moveTo} title={`Move Column Profile to the ${moveTo}`}
+        onClick={() => void commands.execute('output.toggleProfileLeft', undefined, 'toolbar')}><Icon name={docksLeft ? 'dock-right' : 'dock-left'} /></button>
       <button type="button" className="icon-button" aria-label="Selected Columns Only" title={toggleTitle} aria-pressed={selectedOnly}
         onClick={() => void commands.execute('output.toggleProfileSelectedColumns', undefined, 'toolbar')}><Icon name="filter" /></button>
       <button type="button" className="icon-button" aria-label="Close Column Profile" title="Close Column Profile"
-        onClick={() => void commands.execute('output.toggleColumnProfile', undefined, 'toolbar')}><Icon name="close" /></button>
+        onClick={() => void commands.execute('output.closeColumnProfile', undefined, 'toolbar')}><Icon name="close" /></button>
     </div>
     {subject && <div className="profile-subject" title={subject}>{subject}</div>}
     {strip && <div className={'profile-strip' + (peeking ? ' peek' : '')}>
@@ -325,6 +416,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry }: { 
     </div>
     <div className="visually-hidden" role="status">{said}</div>
     <span id={hint} hidden>Enter selects this column in the grid.</span>
+    {docksLeft && sash}
   </aside>
 }
 
