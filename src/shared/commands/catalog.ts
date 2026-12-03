@@ -19,6 +19,7 @@ import { agentOverviewCommandEntries } from '../agent/overview.ts'
 import { jobHistoryCommandEntries } from '../bigquery/history-catalog.ts'
 import type { IconId } from '../icons.ts'
 import { ssisCommandEntries } from '../ssis/catalog.ts'
+import { catalogPropertiesCommandEntries } from '../ssis/catalog-properties.ts'
 import { bothProviders, providerAllows, providersOf, type ProviderContext, type ProviderId } from '../providers.ts'
 import type { BackendMethod } from '../contracts'
 
@@ -586,6 +587,8 @@ export const commandCatalog = {
   // The SSIS Catalog's verbs on its tree nodes (Properties) and the properties documents' Refresh: generated from
   // src/shared/ssis/catalog.ts. Each verb acts on its menu's node, else the selection.
   ...ssisCommandEntries(),
+  // SSISDB's Properties (Catalog Properties) and its document's Refresh, Discard Changes and Apply: src/shared/ssis/catalog-properties.ts.
+  ...catalogPropertiesCommandEntries(),
   // The palette's way in: a quick pick of the enabled verbs and destinations for the selected node.
   'explorer.scriptAs': {
     title: 'Script As…', category: 'Object Explorer', icon: 'file-code', keywords: ['script', 'create', 'alter', 'drop', 'select', 'insert', 'update', 'delete', 'execute'], methods: ['scripting.script'], providers: both,

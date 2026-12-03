@@ -183,12 +183,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     obsolete markers at once. Diagnostics never block waiting for an index build (running syntax-only immediately while
     building, and re-running automatically when `indexStateStore` signals completion/refresh), and never wait in the
     index admission queue (taking a non-blocking budget check and falling back to `TableLookup` scans when refused).
-    Foreground completion, hover and `language.lookup` wait for any initial build first and then reserve
-    `TableLookup.BytesFor` up front through `IndexAdmissionQueue` before acquiring any index gate (moving waits outside
-    `LanguageServiceBroker`'s `binding.Serial` and `document.Serial` via a broker pre-pass lands in T-3c), and
-    `ResourceCatalog` reserves resource definitions before `ResourceCatalog.gate`. Search Objects lock order is strictly
+    Foreground completion, hover and `language.lookup` run on the slotless `Lookup` lane (`language.diagnostics` and `language.hydrate` stay on `Metadata`). `LanguageServiceBroker` runs `TsqlLanguageService.PrepassAsync` outside `binding.Serial`, `document.Serial`, and `binding.Foreground` (parsing once with `TsqlScopeReader`, waiting for any initial build and warming cold tiers + `TableLookup.BytesFor` in one reservation without holding leases or blocking background diagnostics; registered in `binding.PrepassTokens`/`Prepass` and `document.Pending` so `CloseAsync`, `RefreshAsync`, `Reset`, `Suspend`, `ForgetConnectionAsync`, and `MaxDocuments` reclaim handle waiting pre-passes cleanly and map cancellations to `STALE` or `BUSY`, never `TIMEOUT`). Leases are acquired only inside `Serial` after the version check; gap-evicted tiers never load under lock (queueing a non-blocking single-flight load outside `Serial`/leases and answering incomplete or loading text). `ResourceCatalog` reserves resource definitions before `ResourceCatalog.gate` (retaining released sets for 10 min when saving is off, or reloading from `IndexStore` when saving is on). Search Objects lock order is strictly
     `State.Gate` → `ConnectionIndex.gate` → `DatabaseIndex.gate` → `ResourceCatalog.gate` → `StringPool.gate` →
-    `IndexAdmissionQueue.gate` (with `IndexStore.gate` → slot locks and `IndexLedger.gate` independent). Foreground requests
+    `IndexAdmissionQueue.gate` (with `IndexStore.gate` → slot locks and `IndexLedger.gate` independent). Readers (`IndexSearch`, `IndexLookup`, `BigQueryLookup`, `EditorLookup`, `IndexStore` writes) take `IndexTierLease`s and always dispose them outside `IndexStore.gate`; eviction swaps tiers out in place under `DatabaseIndex.gate` (never through `Put`), and store mark/disk-gone/clear notices run off both `State.Gate` and `IndexStore.gate`. Foreground requests
     preempt a document's background diagnostics, which resume once they settle.
 - **Go To Definition** (`language.definition`, `DefinitionService`) runs in-process with ScriptDom and catalog views;
   docs/language-services.md has the user-facing rules.
@@ -603,8 +600,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   dormant ones and follows Reconnect; badges and summaries read `LiveService.peek` and never subscribe. Charts draw only
   through `ChartView` (`live/ChartView.ts`): a canvas from the probe's ring, at most one draw a frame and none off screen
   or hidden, at most two vertices a pixel column, colours only from the theme (`charts.*` and `chartSurfaces` in
-  `src/shared/theme/charts.ts`) or system colours under forced colours. Object Explorer status chips are `background`
-  views (`ExplorerStatusService`, isolated by exact target, handle and generation, owned by the pane, sampling in
+  `src/shared/theme/charts.ts`) or system colours under forced colours. The SSIS run history (`ssis/RunHistory.tsx`) is
+  not a live view and stays plain DOM: it draws a page's one read, polls nothing, and each bar is a focusable button that
+  opens its run. Object Explorer status chips are `background` views (`ExplorerStatusService`, isolated by exact target, handle and generation, owned by the pane, sampling in
   master): at most 16 a window, in slots no other view wants (or lent by hidden, paused views), given up to views the user
   opens when slots run out or the backend refuses them `BUSY`; they never reload the tree. A view that waits or reads
   slower than asked says so (Object Explorer's footer, the live pill); none goes quiet without a word.
@@ -711,8 +709,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   configured the store is not lost until its next build. An announce (`IndexStoreSink.Announced`) also saves a read the
   store loaded, since the file it came from may be the one just replaced, so the new file gets back what the old one held;
   it changes nothing else: a read that failed part way or that its builder marks is still not saved, and the coordinator
-  still refuses a read begun before a drop or mark. A Clear announces nothing into the file it makes, nor into any file
-  opened between its end of the epoch and its own replacement. What a builder will later compare with its source goes in
+  still refuses a read begun before a drop or mark. A Clear bumps the epoch, replaces the store file, drops units that had cold parts or were past the names cap while keeping and re-announcing fully hot units (Listing excluded) once when saving is on, and then publishes `explorer.index.changed` (`invalidated`) via `IndexChangedNotifier` (main validates in `onGlobalEvent`, gates on backend generation, and forwards on `varia:index-changed`, outside the results port and memory keep-latest replay) so the renderer clears completion/jump caches and rebuilds each connected source that had an index. What a builder will later compare with its source goes in
   `DatabaseIndex.Sync` (BigQuery's `BigQuerySync`; SQL Server's `SqlSync`, its fingerprint, empty when none was taken), which a listing
   of saved units reads from the sealed header rows alone. A SQL Server read keeps its fingerprint only when `HoldVerifiedAsync`'s
   post-read check matches: `ObjectSearchSql.Verify` counts with the batch's own `FROM` and `WHERE` (shared helpers, held

@@ -84,11 +84,19 @@ export class RendererRequests {
 }
 
 /** The methods main registers before sending, so their cancel channel (varia:explorer-cancel, varia:scripting-cancel,
- *  varia:actions-cancel, varia:ssis-cancel, varia:activity-cancel, varia:connections-cancel) can always find them; any
- *  other method is not cancellable by `requestId`. A connect or Load databases is, only when the dialog gave it one
- *  (`connectRequestId`, from its context). Of the Activity Monitor's methods only Details is: Kill carries no requestId. */
-export function cancellableRequests<T>(method: string, channels: { readonly explorer: T; readonly scripting: T; readonly actions: T; readonly ssis: T; readonly activity: T; readonly connections: T }, connectRequestId?: string): T | undefined {
+ *  varia:actions-cancel, varia:ssis-cancel, varia:activity-cancel, varia:connections-cancel, varia:language-cancel) can
+ *  always find them; any other method is not cancellable by `requestId`. A connect or Load databases is, only when the
+ *  dialog gave it one (`connectRequestId`, from its context). `language.hover` and `language.lookup` are, only when their
+ *  validated params carry a `requestId` (`languageRequestId`), so a non-waiting lookup never registers. Of the Activity
+ *  Monitor's methods only Details is: Kill carries no requestId. */
+export function cancellableRequests<T>(
+  method: string,
+  channels: { readonly explorer: T; readonly scripting: T; readonly actions: T; readonly ssis: T; readonly activity: T; readonly connections: T; readonly language?: T },
+  connectRequestId?: string,
+  languageRequestId?: string
+): T | undefined {
   if (method === 'connections.connect' || method === 'connections.databases') return connectRequestId ? channels.connections : undefined
+  if (method === 'language.hover' || method === 'language.lookup') return languageRequestId ? channels.language : undefined
   // explorer.indexStatus carries no requestId: it is a quick read with nothing to stop. The saved index's and index limit methods are main's own.
   return method.startsWith('explorer.') && method !== 'explorer.indexStatus' && method !== 'explorer.index.setMemoryLimit' && !method.startsWith('explorer.indexStore.') ? channels.explorer : method === 'scripting.script' ? channels.scripting : method.startsWith('actions.') ? channels.actions
     : method.startsWith('ssis.') ? channels.ssis : method === 'activity.details' ? channels.activity : undefined

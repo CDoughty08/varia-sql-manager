@@ -460,6 +460,22 @@ internal static class LiveSchedulerChecks
                 $"a refresh asked for while a sample runs survives that sample turning the probe idle ({asked - taken} ms), then the idle interval holds, and a failure retries at the asked interval ({probe.DueAt - idleSlot} ms)");
         }
 
+        // A sampler that asks to hurry (a listing still loading) is due again as its sample completes, whatever the interval; once
+        // it stops asking, the interval holds again.
+        var hasty = new ScriptedSampler(periodMs: null);
+        using (var subscription = Subscription(hasty, () => 0, ("fx.idle", 5000)))
+        {
+            var probe = subscription.Probes[0];
+            subscription.Opened([], 0);
+            // A sample taken at 0 (next slot 5000) that hurries as it completes at 3000.
+            hasty.Hasty = true;
+            subscription.Complete(subscription.TakeDue(0), Sample("fx.idle"), 3000);
+            var hurried = probe.DueAt;
+            hasty.Hasty = false;
+            subscription.Complete(subscription.TakeDue(3000), Sample("fx.idle"), 4000);
+            check(hurried == 3000 && probe.DueAt == 8000, $"a sample that asks to hurry is followed at once ({hurried}), and the interval holds once it stops asking ({probe.DueAt})");
+        }
+
         // Error back-off: the first failure retries at the interval, then doubles up to 60 s (jitter at its centre here).
         using (var subscription = Subscription(sql, () => 0.5, ("fx.b", 1000)))
         {

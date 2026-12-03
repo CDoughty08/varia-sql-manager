@@ -36,6 +36,7 @@ internal interface IObjectSearchHost
 /// </summary>
 internal sealed partial class ObjectSearchService : IDisposable
 {
+    internal IndexChangedNotifier? IndexChanges { get; set; }
     private readonly IObjectSearchHost host;
     private readonly ConcurrentDictionary<string, State> states = new(StringComparer.Ordinal);
     private readonly IndexBudget budget;
@@ -153,18 +154,28 @@ internal sealed partial class ObjectSearchService : IDisposable
         budget = new IndexBudget(Limits.MemoryBytes);
         admission = new IndexAdmissionQueue(budget);
         pool = new StringPool(budget);
-        resources = new ResourceCatalog(pool, () => Limits.NamesReserveBytes, admission);
+        resources = new ResourceCatalog(pool, () => Limits.NamesReserveBytes, admission,
+            retainReleased: () => !Store.Saves, retainFor: ResourceCatalog.DefaultRetainAfterRelease, clock: () => UtcNow());
         ledger = new IndexLedger();
-        namesCap = new IndexNamesCapTracker(pool, Limits, () => resources.ForcedBytes);
+        namesCap = new IndexNamesCapTracker(pool, Limits, () => resources.ForcedBytes, getStubsBytes: () => ledger.Count * IndexStub.Bytes);
         total = new SemaphoreSlim(Limits.Total);
         running = new RequestRegistry(64, "object index");
         coordinator = new IndexBuildCoordinator(budget, Limits, () => Store.QueuedWriteBytes, () => resources.ForcedBytes, admission: admission);
         coordinator.FlushPendingPass2 = FlushPendingPass2Async;
         Store.Opened = SaveHeld;
+        Store.Cleared = OnStoreCleared;
+        Store.DiskCopyGone = OnDiskCopyGone;
+        Store.UnitMarked = OnUnitMarked;
+        Store.UnitSaved = OnUnitSaved;
+        Store.RefusedOrPushed = EnsureReofferTimer;
         Store.Budget = budget;
         Store.WriteQueueChanged = coordinator.NotifyWriteQueueChanged;
         resources.Dropped = Store.ReleasedResource;
     }
+
+    private readonly object reofferTimerGate = new();
+    private Timer? reofferTimer;
+    private int disposedService;
 
     private State GetOrAddState(string connectionId) =>
         states.GetOrAdd(connectionId, id => new State(id, pool, resources, ledger, namesCap) { Connection = id });
@@ -180,15 +191,250 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// <summary>Wait timeout for up-front lookup-array reservations before falling back to non-blocking TryTake / scan.
     /// Defaults to immediate (0) while no tier evictor is active in T-3a-1, or 300 ms once eviction is wired.</summary>
     internal TimeSpan? LookupReserveTimeout { get; set; }
+    /// <summary>Raised (outside every gate) for every connection with an index after a Clear, key reset, mode change, or turning
+    /// saving off finishes (D6): wired to <c>explorer.index.changed</c> (<c>invalidated</c>).</summary>
+    internal Action<string>? IndexInvalidated { get; set; }
+    /// <summary>Raised (outside every gate) when a BigQuery DDL mark notice lands on a dataset held by a connection:
+    /// <c>(connectionId, project, dataset, mark)</c>. T-3b wires this to drop pending details fetched at or below <c>mark</c>.</summary>
+    internal Action<string, string, string, long>? CopyMarked { get; set; }
+    /// <summary>Raised (outside every gate) when a held copy's disk copy becomes gone (pushed out by the sweep, damaged block or
+    /// damaged file): <c>(connectionId, unit, cause)</c>.</summary>
+    internal Action<string, DatabaseIndex, IndexLeftOutCause>? CopyDiskGone { get; set; }
 
-    /// <summary>Queues a save of what every connection's index holds: the store has just started saving (main configures it a
-    /// moment after a backend starts, and a connection restored at startup may have built by then), or saves under another
-    /// key. A BigQuery dataset DDL has marked stale since its read is left for the build that reads it again.</summary>
+    /// <summary>Whether the current thread holds <paramref name="connectionId"/>'s <c>State.Gate</c> (checks assert notices never run under a gate).</summary>
+    internal bool HoldsStateGate(string connectionId) =>
+        states.TryGetValue(connectionId, out var state) && Monitor.IsEntered(state.Gate);
+
+    /// <summary>Queues a save of every fully hot unit held by each connection's index (Listing outside "fully hot"; slimmed/stub
+    /// copies and marked/stale datasets are skipped): called when the store starts saving or replaces a damaged file, and after
+    /// Clear/key reset/mode change when saving is on. With saving off nothing is announced.</summary>
     private void SaveHeld()
     {
+        if (!Store.Saves) return;
         foreach (var state in states.Values)
             lock (state.Gate)
-                state.Index.Announce(read => read.Dataset is not { } dataset || !state.Stale.ContainsKey((read.Database, dataset)) && !state.StaleProjects.ContainsKey(read.Database));
+                state.Index.Announce(read => read.FullyHot && !Store.IsCopyMarked(read)
+                    && (read.Dataset is not { } dataset || !state.Stale.ContainsKey((read.Database, dataset)) && !state.StaleProjects.ContainsKey(read.Database)));
+    }
+
+    /// <summary>Clear, key reset, mode change, or saving turned off (D6): after the store has ended its epoch and replaced (or
+    /// deleted) its file, drops from memory every unit that had a cold part or was past the names cap, announces remaining fully
+    /// hot units once when saving is on, and raises <see cref="IndexInvalidated"/> for every connection that had an index.</summary>
+    private void OnStoreCleared()
+    {
+        var invalidated = new List<string>();
+        var droppedAny = false;
+        foreach (var (connectionId, state) in states)
+        {
+            var hadIndex = false;
+            lock (state.Gate)
+            {
+                if (!state.Index.Disposed)
+                {
+                    hadIndex = state.Built || state.Building || state.Index.Held.Count > 0 || state.Index.Resource is not null;
+                    var dropped = state.Index.DropCold();
+                    // Every remaining hot unit has no copy in the new/deleted file yet: reset DiskCopy before SaveHeld
+                    // so concurrent eviction cannot slim a unit before its re-announce commits, or evict it when saving is off.
+                    foreach (var remaining in state.Index.Held) remaining.ResetDiskCopy();
+                    if (dropped.Count > 0)
+                    {
+                        droppedAny = true;
+                        var touchedSaved = false;
+                        foreach (var key in dropped)
+                            if (state.Saved.Remove(key, out var entry))
+                            {
+                                state.SavedOrder.Remove((entry.Ticks, key));
+                                touchedSaved = true;
+                            }
+                        if (touchedSaved) SavedAtLocked(state);
+                    }
+                }
+            }
+            if (hadIndex) invalidated.Add(connectionId);
+        }
+        if (droppedAny) Changed();
+        if (Store.Saves) SaveHeld();
+        foreach (var connectionId in invalidated)
+        {
+            IndexChanges?.Invalidated(connectionId);
+            IndexInvalidated?.Invoke(connectionId);
+        }
+    }
+
+    /// <summary>Off-gate notice from <see cref="IndexStore"/>: every held copy matching <paramref name="notice"/>'s scope and unit
+    /// (at or below <see cref="IndexDiskGoneNotice.MaxGeneration"/>) is marked <see cref="IndexDiskCopy.Gone"/> with its cause.</summary>
+    private void OnDiskCopyGone(IndexDiskGoneNotice notice)
+    {
+        List<(string ConnectionId, DatabaseIndex Unit)>? told = null;
+        var key = notice.Kind == IndexUnitKind.Dataset && notice.Dataset is not null ? notice.Database + "\u0001" + notice.Dataset : notice.Database;
+        foreach (var (connectionId, state) in states)
+        {
+            if (state.Index.Sink?.Scope is not { } scope || scope.SeedHex != notice.Scope.SeedHex) continue;
+            var unit = notice.Kind switch
+            {
+                IndexUnitKind.Server => state.Index.Server,
+                IndexUnitKind.Agent => state.Index.Agent,
+                _ => state.Index.Get(key)
+            };
+            if (unit is null || unit.DiskCopy != IndexDiskCopy.Saved) continue;
+            if (notice.MaxGeneration >= 0 && unit.Generation > notice.MaxGeneration) continue;
+            unit.MarkDiskGone(notice.Cause);
+            if (!unit.FullyHot) unit.Stub.Raise(notice.Cause);
+            (told ??= []).Add((connectionId, unit));
+        }
+        if (told is null || CopyDiskGone is not { } hook) return;
+        foreach (var (connectionId, unit) in told) hook(connectionId, unit, notice.Cause);
+    }
+
+    /// <summary>Off-gate notice from <see cref="IndexStore"/>: when an announced or re-offered save commits (or an announce finds
+    /// a live generation already on disk), updates any other connection's hot copy of the same unit so secondary copies across
+    /// connections do not stay permanently pinned at <see cref="IndexDiskCopy.None"/> (after Clear/reset/reopen) or stuck at
+    /// <see cref="IndexDiskCopy.Gone"/> (after re-offer). Copies with identical non-empty Sync and commit-time counts/flags take
+    /// the committed generation/version; otherwise they mark <see cref="IndexDiskCopy.Saved"/> with generation 0 so any later
+    /// part load cleanly adopts the committed generation whole.</summary>
+    private void OnUnitSaved(IndexUnitSavedNotice notice)
+    {
+        if (!Store.Saves || Store.CurrentEpoch != notice.Epoch) return;
+        var key = notice.Kind == IndexUnitKind.Dataset && notice.Dataset is not null ? notice.Database + "\u0001" + notice.Dataset : notice.Database;
+        var hasSourceNumber = notice.Kind == IndexUnitKind.Dataset
+            ? notice.SourceNumber > 0 && notice.SourceNumber != long.MaxValue
+            : notice.SourceNumber > 0;
+        foreach (var state in states.Values)
+        {
+            if (state.Index.Sink?.Scope is not { } scope || scope.SeedHex != notice.Scope.SeedHex) continue;
+            lock (state.Gate)
+            {
+                // Canonical lock order (state.Gate -> IndexStore.gate) prevents racing with OnStoreCleared's ResetDiskCopy.
+                if (state.Closed || state.Index.Disposed || !Store.Saves || Store.CurrentEpoch != notice.Epoch) continue;
+                var unit = notice.Kind switch
+                {
+                    IndexUnitKind.Server => state.Index.Server,
+                    IndexUnitKind.Agent => state.Index.Agent,
+                    _ => state.Index.Get(key)
+                };
+                if (unit is null || ReferenceEquals(unit, notice.Source) || unit.DiskCopy == IndexDiskCopy.Saved || !unit.FullyHot) continue;
+                if (unit.HydratedOnly || unit.PendingPass2 || Store.IsSaveLost(unit) || Store.IsCopyMarked(unit) || Store.IsSaveQueued(unit)) continue;
+                if (unit.DiskCopy == IndexDiskCopy.Gone && unit.GoneCause != IndexLeftOutCause.Damage && unit.GoneCause != IndexLeftOutCause.DiskSpace) continue;
+                // Never mark a numbered copy Saved(0) from an unnumbered (0/unset) or older notice.
+                var unitNumber = notice.Kind == IndexUnitKind.Dataset ? unit.StaleSeen : unit.Number;
+                var hasUnitNumber = notice.Kind == IndexUnitKind.Dataset
+                    ? unitNumber > 0 && unitNumber != long.MaxValue
+                    : unitNumber > 0;
+                if (hasUnitNumber && (!hasSourceNumber || unitNumber > notice.SourceNumber)) continue;
+                var (unitTable, stubOnly) = unit.SnapshotTable();
+                if (stubOnly) continue;
+                var sameContent = notice.Generation > 0 && notice.Sync.Length > 0
+                    && unitTable.NamesCount == notice.NamesCount && unitTable.Count == notice.Count
+                    && unit.Modules == notice.Modules && unit.Cut == notice.Cut
+                    && unit.Detailed == notice.Detailed && unit.ChildrenLeftOut == notice.ChildrenLeftOut
+                    && unit.DefinitionsLeftOut == notice.DefinitionsLeftOut
+                    && unit.Sync.Span.SequenceEqual(notice.Sync);
+                unit.MarkStored(sameContent ? notice.Generation : 0);
+                if (notice.StoredBytes > 0) unit.LastBytes = notice.StoredBytes;
+                if (sameContent)
+                {
+                    unit.Version = notice.Version;
+                    Store.SetCopyKeyGen(unit, notice.KeyGen);
+                }
+            }
+        }
+    }
+
+    /// <summary>Off-gate notice from <see cref="IndexStore"/>: delivered after both the caller's <c>State.Gate</c> and the store's
+    /// gate are released when a BigQuery DDL mark lands. Marks every held copy of the dataset (or project) on every connection of
+    /// the scope so it is never re-offered or saved again without a new read, marks its disk copy gone (its row is now a hint row),
+    /// records it stale for the connection's next check, and invokes <see cref="CopyMarked"/> outside every gate.</summary>
+    private void OnUnitMarked(IndexMarkNotice notice)
+    {
+        List<(string ConnectionId, string Project, string Dataset, long Mark)>? told = null;
+        var key = notice.Dataset is not null ? notice.Project + "\u0001" + notice.Dataset : null;
+        foreach (var (connectionId, state) in states)
+        {
+            if (state.Index.Sink?.Scope is not { } scope || scope.SeedHex != notice.Scope.SeedHex) continue;
+            lock (state.Gate)
+            {
+                if (state.Index.Disposed) continue;
+                IEnumerable<DatabaseIndex> matches = key is not null
+                    ? (state.Index.Get(key) is { } single ? [single] : [])
+                    : state.Index.Databases.Where(r => r.Dataset is not null && r.Database == notice.Project);
+                var projectMarked = notice.Dataset is null && state.StaleProjects.ContainsKey(notice.Project);
+                foreach (var read in matches)
+                {
+                    if (read.Dataset is not { } dataset) continue;
+                    // A read begun strictly after the mark is already newer than the DDL.
+                    if (read.StaleSeen != long.MaxValue && read.StaleSeen > notice.Mark) continue;
+                    Store.MarkCopyMarked(read);
+                    read.SaveWhenHeld = false;
+                    // With saving off (Disabled, NoKeyStore, Unavailable) and store not terminal, a part is never dropped.
+                    if (Store.Saves || Store.Db.Terminal)
+                    {
+                        read.MarkDiskGone(IndexLeftOutCause.None);
+                        // Drop cold/lower parts of a marked copy (Copies follow marks).
+                        if (EvictionEnabled)
+                        {
+                            state.Index.Evict(read, IndexLedgerTier.Children);
+                            state.Index.Evict(read, IndexLedgerTier.Definitions);
+                            state.Index.Evict(read, IndexLedgerTier.Listing);
+                        }
+                    }
+                    if (!projectMarked && !state.StaleProjects.ContainsKey(read.Database) && !state.Stale.ContainsKey((read.Database, dataset)))
+                    {
+                        state.Stale[(read.Database, dataset)] = ++state.StaleMarks;
+                        state.Due.Remove(read.Key);
+                    }
+                    (told ??= []).Add((connectionId, read.Database, dataset, notice.Mark));
+                }
+            }
+        }
+        if (told is null || CopyMarked is not { } hook) return;
+        foreach (var (connectionId, project, dataset, mark) in told) hook(connectionId, project, dataset, mark);
+    }
+
+    private void EnsureReofferTimer()
+    {
+        if (Volatile.Read(ref disposedService) != 0) return;
+        lock (reofferTimerGate)
+        {
+            if (reofferTimer is not null || Volatile.Read(ref disposedService) != 0) return;
+            var every = Store.ReofferEvery;
+            if (every <= TimeSpan.Zero) every = TimeSpan.FromMinutes(10);
+            reofferTimer = new Timer(_ => _ = Task.Run(() => ReofferRefused()), null, every, every);
+        }
+    }
+
+    /// <summary>Scans held fully hot copies whose disk copy is gone and offers eligible units back to the store via
+    /// <see cref="IndexStore.TryReoffer"/> (at most once every 10 minutes per unit, once page-aware admission predicts room
+    /// without pushing out any held unit). Runs outside every gate; returns how many units were re-offered.</summary>
+    internal int ReofferRefused()
+    {
+        if (Volatile.Read(ref disposedService) != 0 || !Store.Saves) return 0;
+        var groups = new Dictionary<(string ScopeHex, IndexUnitKind Kind, string Database, string? Dataset), (IndexStoreScope Scope, List<DatabaseIndex> Copies)>();
+        void Collect(IndexStoreScope scope, IndexUnitKind kind, DatabaseIndex? read)
+        {
+            if (read is null || read.DiskCopy != IndexDiskCopy.Gone || !read.FullyHot || read.PendingPass2 || read.HydratedOnly || read.FailedPart) return;
+            var groupKey = (scope.SeedHex, kind, read.Database, read.Dataset);
+            if (!groups.TryGetValue(groupKey, out var entry)) groups[groupKey] = entry = (scope, new List<DatabaseIndex>(1));
+            entry.Copies.Add(read);
+        }
+        foreach (var state in states.Values)
+        {
+            if (state.Index.Disposed || state.Index.Sink?.Scope is not { } scope) continue;
+            foreach (var read in state.Index.Databases)
+                Collect(scope, read.Dataset is not null ? IndexUnitKind.Dataset : IndexUnitKind.Database, read);
+            Collect(scope, IndexUnitKind.Server, state.Index.Server);
+            Collect(scope, IndexUnitKind.Agent, state.Index.Agent);
+        }
+        var offered = 0;
+        var extraInFlight = 0L;
+        foreach (var ((_, kind, database, dataset), (scope, copies)) in groups)
+        {
+            if (Store.TryReoffer(scope, kind, database, dataset, copies, extraInFlight, out var reserved))
+            {
+                offered++;
+                extraInFlight += reserved;
+            }
+        }
+        return offered;
     }
 
     /// <summary>The saved index: every connection's reads are queued here as they are held (<see cref="ConnectionIndex.Sink"/>).</summary>
@@ -234,6 +480,8 @@ internal sealed partial class ObjectSearchService : IDisposable
         if (raised) admission.NotifyLimitChanged();
         namesCap.Recalculate();
         coordinator.NotifyWriteQueueChanged();
+        // Lowering the limit evicts down to it at once (What the limit covers), outside every gate.
+        if (!raised) EvictDownToLimit();
     }
 
     private readonly object limitGate = new();
@@ -597,7 +845,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         }
         if (needed <= 0) return Task.FromResult<IndexReservation?>(null);
         var wait = timeout ?? LookupReserveTimeout ?? (admission.Evict is not null ? TimeSpan.FromMilliseconds(300) : TimeSpan.Zero);
-        return admission.ReserveAsync(needed, keepFree: Limits.BigQueryNamesFloorBytes, priority, wait, token);
+        return admission.ReserveAsync(needed, keepFree: BigQueryNamesFloor, priority, wait, token);
     }
 
     /// <summary>Returns an <see cref="IndexLookup"/> for <paramref name="connectionId"/>, waiting up to
@@ -709,7 +957,9 @@ internal sealed partial class ObjectSearchService : IDisposable
     {
         running.Forget(connectionId);
         if (!states.TryRemove(connectionId, out var state)) return;
-        lock (state.Gate) { state.Closed = true; state.Build = null; PulseLocked(state); }
+        CancellationTokenSource? singleUnitShutdown;
+        lock (state.Gate) { state.Closed = true; state.Build = null; singleUnitShutdown = ClearPartReadStateLocked(state); PulseLocked(state); }
+        CancelAndDispose(singleUnitShutdown);
         FlushPendingPass2For(state, clearFlushed: true);
         StopSweep(state);
         state.Index.Dispose();
@@ -720,15 +970,29 @@ internal sealed partial class ObjectSearchService : IDisposable
 
     public void Dispose()
     {
+        Volatile.Write(ref disposedService, 1);
+        Timer? timer;
+        lock (reofferTimerGate) { timer = reofferTimer; reofferTimer = null; }
+        timer?.Dispose();
         running.ForgetAll();
         foreach (var state in states.Values)
         {
-            lock (state.Gate) { state.Closed = true; PulseLocked(state); }
+            CancellationTokenSource? singleUnitShutdown;
+            lock (state.Gate) { state.Closed = true; singleUnitShutdown = ClearPartReadStateLocked(state); PulseLocked(state); }
+            CancelAndDispose(singleUnitShutdown);
             StopSweep(state);
             state.Index.Dispose();
         }
         states.Clear();
+        resources.Dispose();
         Store.Dispose();
+    }
+
+    private static void CancelAndDispose(CancellationTokenSource? cts)
+    {
+        if (cts is null) return;
+        try { cts.Cancel(); } catch (ObjectDisposedException) { }
+        try { cts.Dispose(); } catch (ObjectDisposedException) { }
     }
 
     internal static SearchQuery Validate(ObjectSearchArgs args)
@@ -894,14 +1158,20 @@ internal sealed partial class ObjectSearchService : IDisposable
         return names;
     }
 
+    /// <summary>Optional offline test seam inside <see cref="ReadOnceAsync"/> (replaces the SQL Server connection/batch read
+    /// while exercising the full <c>ReadSingleSqlUnitAsync</c> -&gt; <c>ReadAsync</c> -&gt; <c>ReadOnceAsync</c> -&gt; <c>Put</c> path).</summary>
+    internal Func<string, string, bool, bool, DatabaseReader, CancellationToken, Task<DatabaseIndex?>>? SqlDatabaseReaderForChecks { get; set; }
+
     /// <summary>Reads one database and swaps it into the index; the reason it could not, as a value. A database too large to keep
     /// with its children is read again without them (<see cref="WithFallbackAsync"/>).</summary>
-    private Task<ObjectIndexSkip?> ReadAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, CancellationToken token, bool readAlone = false, bool forceSave = false)
+    private Task<ObjectIndexSkip?> ReadAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, CancellationToken token,
+        bool readAlone = false, bool forceSave = false, bool saveWhenHeld = true, IndexLeftOutCause memoryOnlyCause = IndexLeftOutCause.None, bool skipReload = false)
     {
         long failedNeed = 0;
         return WithFallbackAsync(database, async children =>
         {
-            var (skip, need) = await ReadOnceAsync(connectionId, state, database, render, definitions, perDatabase, children, token, readAlone, carryNeed: children ? 0 : failedNeed, forceSave: forceSave);
+            var (skip, need) = await ReadOnceAsync(connectionId, state, database, render, definitions, perDatabase, children, token, readAlone, carryNeed: children ? 0 : failedNeed,
+                forceSave: forceSave, saveWhenHeld: saveWhenHeld, memoryOnlyCause: memoryOnlyCause, skipReload: skipReload);
             if (children && skip is { Code: "TOO_LARGE" }) failedNeed = need;
             return skip;
         });
@@ -927,7 +1197,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     }
 
     private async Task<(ObjectIndexSkip? Skip, long Need)> ReadOnceAsync(string connectionId, State state, string database, SqlRender render, bool definitions, bool perDatabase, bool children,
-        CancellationToken token, bool readAlone = false, long carryNeed = 0, bool forceSave = false)
+        CancellationToken token, bool readAlone = false, long carryNeed = 0, bool forceSave = false, bool saveWhenHeld = true, IndexLeftOutCause memoryOnlyCause = IndexLeftOutCause.None, bool skipReload = false)
     {
         using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
         // Pinned with the lookup: a listing that drops it meanwhile leaves its share as this read's credit until the read ends.
@@ -953,17 +1223,36 @@ internal sealed partial class ObjectSearchService : IDisposable
             void PutWithLease(DatabaseIndex value)
             {
                 if (!children && carryNeed > 0) value.NeededBytes = Math.Max(value.NeededBytes, carryNeed);
+                if (!saveWhenHeld)
+                {
+                    value.SaveWhenHeld = false;
+                    value.ForceSave = false;
+                    if (memoryOnlyCause != IndexLeftOutCause.None) value.MarkDiskGone(memoryOnlyCause);
+                }
+                else if (forceSave) value.ForceSave = true;
                 if (lease.ReadAlone) value.ReadAloneRelease = lease.HandOffReadAlone();
                 value.QueueBytes = Math.Max(value.Bytes, lease.ChargedBytes + value.Credited);
                 Put(value);
                 RecordNeed(state, database, value.NeededBytes);
+            }
+            if (SqlDatabaseReaderForChecks is { } fakeSql)
+            {
+                var fakeIndex = await fakeSql(connectionId, database, definitions, children, reader, readToken);
+                if (fakeIndex is null)
+                {
+                    var need = reader.NeededBytes;
+                    if (!children && need > 0) RecordNeed(state, database, need);
+                    return (new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."), need);
+                }
+                PutWithLease(fakeIndex);
+                return (null, fakeIndex.NeededBytes);
             }
             connection = host.Connection(connectionId, perDatabase ? database : null);
             await host.OpenAsync(connection, readToken);
             // Nothing held yet (the connection's first build, or a database it could not read before): what was saved of it stands
             // in only once its fingerprint says it still may, or once what changed has been read again.
             // A read again without children (WithFallbackAsync) follows a reload that already answered for the database.
-            if (held is null && children && await ReloadAsync(connection, state, database, render, definitions, perDatabase, children, readToken, token, lease) is { } reloaded)
+            if (!skipReload && held is null && children && await ReloadAsync(connection, state, database, render, definitions, perDatabase, children, readToken, token, lease) is { } reloaded)
             {
                 if (!reloaded.Reopen) return (reloaded.Skip, reloaded.NeededBytes);
                 // The login's permissions changed and its pools were cleared (by this build or check, or now): the whole read signs
@@ -1019,7 +1308,6 @@ internal sealed partial class ObjectSearchService : IDisposable
                 if (!children && need > 0) RecordNeed(state, database, need);
                 return (new(database, "TOO_LARGE", "The database does not fit in the index's memory (" + Size + " across every connection)."), need);
             }
-            if (forceSave) index.ForceSave = true;
             await HoldVerifiedAsync(connection, state, database, render, perDatabase, fingerprint, index, reader, definitions, children, null, PutWithLease, token);
             return (null, index.NeededBytes);
         }
@@ -1193,8 +1481,40 @@ internal sealed partial class ObjectSearchService : IDisposable
         }
     }
 
-    /// <summary>Takes this connection's share of the resource database's objects: the set another connection (or an earlier build)
-    /// holds for the same fingerprint, or a new read. The reason it could not, as a value; the set held before stays then.</summary>
+    private long resourceLoadedFromStore;
+    /// <summary>Shared resource sets loaded from <see cref="Store"/> instead of reading from the server (the checks read it).</summary>
+    internal long ResourceLoadedFromStore => Interlocked.Read(ref resourceLoadedFromStore);
+
+    /// <summary>Acquires the shared resource set for <paramref name="key"/>: reuses an active or retained set in memory, else
+    /// loads the saved copy from <see cref="Store"/> when the store saves (unless <paramref name="skipSaved"/> is set or the saved
+    /// copy left definitions out while there is now room for them), else invokes <paramref name="readFromServer"/> (K19).</summary>
+    internal Task<ResourceSet> AcquireResourceAsync(ResourceKey key, Func<CancellationToken, Task<ObjectTable>> readFromServer,
+        TimeSpan? limit = null, bool skipSaved = false, CancellationToken token = default) =>
+        resources.AcquireSavedAsync(key, async readToken =>
+        {
+            if (!skipSaved)
+            {
+                await Store.WaitAsync(readToken).ConfigureAwait(false);
+                if (Store.Saves)
+                {
+                    var loaded = Store.LoadResource(key, IndexFileLimits.FileBytes, readToken);
+                    if (loaded.Value is { } saved)
+                    {
+                        var table = saved.Read.Table;
+                        var recordBytes = table.Count * IndexMemory.RecordBytes + (table.Details?.Bytes ?? 0);
+                        if (saved.Read.LeftOut == 0 || budget.Free < Limits.NamesReserveBytes + recordBytes)
+                        {
+                            Interlocked.Increment(ref resourceLoadedFromStore);
+                            return saved.Read;
+                        }
+                    }
+                }
+            }
+            return new SavedResource(await readFromServer(readToken));
+        }, limit, token);
+
+    /// <summary>Takes this connection's share of the resource database's objects: the set another connection (or an earlier build,
+    /// or the saved store) holds for the same fingerprint, or a new read. The reason it could not, as a value; the set held before stays then.</summary>
     private async Task<ObjectIndexSkip?> ReadResourceAsync(string connectionId, ServerProfile profile, State state, bool definitions, CancellationToken token)
     {
         using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -1215,6 +1535,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                 key = new(profile.ProductVersion ?? profile.Major.ToString(CultureInfo.InvariantCulture), profile.EngineEdition, rows.GetInt64(0),
                     rows.IsDBNull(1) ? null : rows.GetDateTime(1), System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(folded), definitions);
             }
+            var retiredForRoom = false;
             if (state.Index.Resource is { } held && held.Key == key)
             {
                 // The set this connection holds is current. One whose definitions were left out for memory is read again once
@@ -1223,10 +1544,11 @@ internal sealed partial class ObjectSearchService : IDisposable
                 // connection has already retired is exchanged for the newer set whatever the room, since that costs nothing.
                 if (held.LeftOut == 0 || resources.Current(held) && budget.Free < Limits.NamesReserveBytes + held.Bytes) return null;
                 resources.Retire(held);
+                retiredForRoom = true;
             }
             // The shared read has its own connection and lifetime: other connections may wait for it, so stopping this build (or
             // disconnecting) stops only this wait, and the read ends only when every waiter has gone or its budget runs out.
-            var set = await resources.AcquireAsync(key, async readToken =>
+            async Task<ObjectTable> ReadFromServerAsync(CancellationToken readToken)
             {
                 await using var own = host.Connection(connectionId, null);
                 await host.OpenAsync(own, readToken);
@@ -1235,7 +1557,14 @@ internal sealed partial class ObjectSearchService : IDisposable
                 command.CommandText = ObjectSearchSql.Prologue + ObjectSearchSql.ResourceObjects(definitions);
                 await using var rows = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, readToken);
                 return await DatabaseReader.ReadResourceAsync(rows, definitions, Limits, readToken);
-            }, Limits.DatabaseBudget, token);
+            }
+            var set = await AcquireResourceAsync(key, ReadFromServerAsync, Limits.DatabaseBudget, skipSaved: retiredForRoom, token);
+            if (!retiredForRoom && set.LeftOut > 0 && resources.Current(set) && budget.Free >= Limits.NamesReserveBytes + set.Bytes)
+            {
+                resources.Retire(set);
+                resources.Release(set);
+                set = await AcquireResourceAsync(key, ReadFromServerAsync, Limits.DatabaseBudget, skipSaved: true, token);
+            }
             state.Index.PutResource(set);
             return null;
         }
@@ -1540,7 +1869,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             DefinitionsLeftOut = !definitionsRead, CaseSensitive = caseSensitive, DottedI = dottedI, LeftOut = leftOut,
             NeededBytes = leftOut > 0 ? neededBytes : 0
         };
-        pool.AddNamesRefs(index.Pooled.AsSpan(0, index.PooledNamesCount));
+        pool.AddNamesRefs(index.NamesPooled.AsSpan(0, index.PooledNamesCount));
         objects.Clear();
         taken = 0;
         pooledTaken = 0;

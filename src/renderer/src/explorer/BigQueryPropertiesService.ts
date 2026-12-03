@@ -1,7 +1,7 @@
 import type { BigQueryDryRunResult } from '../../../shared/bigquery/dry-run'
 import { bigQueryPath } from '../../../shared/bigquery/names'
 import { bigQueryPreviewRows, isBigQueryPropertyKind, type BigQueryProperties, type BigQueryPropertyKind } from '../../../shared/bigquery/objects'
-import type { ApiResult, VariaApi } from '../../../shared/contracts'
+import type { ApiResult, QueryResult, VariaApi } from '../../../shared/contracts'
 import type { NodeSubtype } from '../../../shared/explorer/catalog'
 import type { ObjectRef } from '../../../shared/explorer/refs'
 import { defaultScriptingOptions, type ScriptingOptions } from '../../../shared/scripting/options'
@@ -19,10 +19,49 @@ export type BigQueryDdlState =
   | { readonly status: 'ready'; readonly text: string; readonly warnings: readonly string[] }
   | { readonly status: 'error'; readonly message: string }
 
+/**
+ * Preview Rows' state. `ready.failure` is why a read that kept some rows stopped early; `error.code` is the backend's error code
+ * (PERMISSION_DENIED, NOT_FOUND, ROW_ACCESS, TIMEOUT...), so the pane can point at the Columns tab, which comes from free metadata.
+ */
 export type BigQueryPreviewState =
   | { readonly status: 'loading' }
-  | { readonly status: 'ready'; readonly key: string; readonly rowsRead?: number }
-  | { readonly status: 'error'; readonly message: string }
+  | { readonly status: 'ready'; readonly key: string; readonly rowsRead?: number; readonly failure?: string }
+  | { readonly status: 'error'; readonly message: string; readonly code?: string }
+
+/**
+ * What a Preview Rows run's answer shows. The backend opens the result set from tables.get's schema before tabledata.list reads
+ * a row, so a refused read (no bigquery.tables.getData, row access policies) or a timeout still answers an empty, incomplete set
+ * beside its error: with no rows kept that is the error, said as BigQuery said it, never an empty grid behind the generic
+ * incomplete-result banner. So is a completed read the result memory or low memory stopped before its first row (said only
+ * in Messages, which these panes do not show). `keep` says whether the results entry stays.
+ */
+export function bigQueryPreviewOutcome(response: ApiResult<QueryResult>, key: string, unavailable: string): { readonly state: BigQueryPreviewState; readonly keep: boolean } {
+  if (!response.ok) return { state: { status: 'error', message: response.error, ...(response.code ? { code: response.code } : {}) }, keep: false }
+  const summary = response.value
+  const set = summary.resultSets[0]
+  const failed = summary.status !== 'completed'
+  const failure = failed ? summary.error?.message ?? summary.messages.find(entry => entry.kind === 'error')?.text ?? unavailable : undefined
+  if (set && !failed && set.rowsStored === 0 && memoryStops.has(set.truncated ?? '')) {
+    const note = summary.messages.find(entry => entry.text.startsWith('Preview Rows stopped early'))?.text ?? memoryStopMessage
+    return { state: { status: 'error', message: note, code: 'RESULT_MEMORY' }, keep: false }
+  }
+  if (set && (!failed || set.rowsStored > 0)) {
+    const stopped = failure === undefined ? {} : { failure: `Stopped after ${set.rowsStored.toLocaleString('en-US')} ${set.rowsStored === 1 ? 'row' : 'rows'}. ${failure}` }
+    return { state: { status: 'ready', key, rowsRead: set.rowsRead, ...stopped }, keep: true }
+  }
+  return { state: { status: 'error', message: failure ?? unavailable, ...(summary.error?.code ? { code: summary.error.code } : {}) }, keep: false }
+}
+
+/** Truncations that stop a read for memory, not for its row limit (TruncationReason). */
+const memoryStops: ReadonlySet<string> = new Set(['queryBudget', 'globalBudget', 'systemMemory'])
+const memoryStopMessage = 'Preview Rows stopped before its first row because result memory is full; close other query results to free memory.'
+
+/**
+ * Whether a Preview Rows error came from reading the table (not a cancel, a lost connection or an object with no rows to
+ * list): only then does its pane point at the Columns tab, whose schema came from metadata.
+ */
+export const bigQueryPreviewReadFailure = (state: BigQueryPreviewState | undefined): boolean =>
+  state?.status === 'error' && state.code !== undefined && !['CANCELLED', 'NOT_CONNECTED', 'BACKEND_LOST', 'BACKEND_UNAVAILABLE', 'INVALID_PARAMS', 'UNSUPPORTED_PROVIDER', 'SESSION_BUSY', 'DUPLICATE_QUERY'].includes(state.code)
 
 /** One Properties tab: the object it describes, its structured metadata, active tab, and optional on-demand DDL / Preview Rows state. */
 export interface BigQueryPropertiesView {
@@ -400,15 +439,9 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
       return
     }
     const current = this.view(id)!
-    if (summary?.resultSets.length) {
-      this.set(id, { ...current, preview: { status: 'ready', key: run.key, rowsRead: summary.resultSets[0].rowsRead } })
-      return
-    }
-    this.releasePreview(id)
-    const message = !response.ok
-      ? response.error
-      : summary?.error?.message ?? summary?.messages.find(entry => entry.kind === 'error')?.text ?? previewUnavailableMessage
-    this.set(id, { ...current, preview: { status: 'error', message } })
+    const outcome = bigQueryPreviewOutcome(response, run.key, previewUnavailableMessage)
+    if (!outcome.keep) this.releasePreview(id)
+    this.set(id, { ...current, preview: outcome.state })
   }
 
   private finishDdl(id: string, flight: DdlFlight, state: BigQueryDdlState | undefined): void {

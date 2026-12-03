@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { completeFromIndex } from '../src/shared/completion/complete'
-import { definitionFromIndex, IndexUnavailableError } from '../src/shared/completion/definition'
-import { escapeMarkdown, hoverFromIndex, sqlObjectMarkdown } from '../src/shared/completion/hover'
+import { definitionFromIndex, IndexLoadingError, IndexUnavailableError } from '../src/shared/completion/definition'
+import { escapeMarkdown, hoverFromIndex, sqlLoadingMarkdown, sqlObjectMarkdown } from '../src/shared/completion/hover'
 import { LookupCache, lookupCacheLimits } from '../src/shared/completion/lookup-cache'
 import type { CompletionItem, CompletionSite, IndexLookup, ScopeSource } from '../src/shared/completion/model'
 import { googleSqlDialect, quoteGoogleSqlName } from '../src/shared/googlesql/dialect'
@@ -1595,5 +1595,140 @@ describe('language.lookup contract', () => {
     expect(limits).toEqual({ Requests: languageLookupLimits.requests, Segments: languageLookupLimits.segments, SegmentChars: languageLookupLimits.segmentChars,
       PrefixChars: languageLookupLimits.prefixChars, Items: languageLookupLimits.items, DefaultItems: languageLookupLimits.defaultItems, TotalItems: languageLookupLimits.totalItems,
       TotalBytes: languageLookupLimits.totalBytes })
+  })
+
+  it('T-3c: never caches loading in LookupCache, marks loading incomplete, shows loading hover/drawer text, and throws IndexLoadingError on definition', async () => {
+    let calls = 0
+    const cache = new LookupCache(async requests => {
+      calls++
+      return {
+        index: 'ready',
+        answers: requests.map(req => ({ state: 'loading', path: [...req.path], items: [], truncated: false }))
+      }
+    })
+    const req: LanguageLookupPath = { path: ['varia-alpha', 'sales', 'orders'], limit: 100 }
+    await cache.lookup([req])
+    await cache.lookup([req])
+    expect(calls).toBe(2)
+
+    const loadingLookup: IndexLookup = async requests => requests.map(r => ({
+      state: 'loading',
+      path: [...r.path],
+      items: [],
+      truncated: false,
+      ...(r.path.length === 3 ? { object: { name: r.path[2], kind: 'bqTable', detailed: false } } : {})
+    }))
+    const loadingStubOnly: IndexLookup = async requests => requests.map(r => ({
+      state: 'loading',
+      path: [...r.path],
+      items: [],
+      truncated: false
+    }))
+    expect((await complete('SELECT * FROM sales.|', loadingLookup)).incomplete).toBe(true)
+    expect((await complete('SELECT o.| FROM sales.orders o', loadingLookup)).incomplete).toBe(true)
+    expect((await complete('SELECT | FROM sales.orders o', loadingLookup)).incomplete).toBe(true)
+
+    const { text: objText, offset: objOff } = at('SELECT * FROM sales.ord|ers')
+    const objHoverWithStub = await hoverFromIndex(readGoogleSqlHover(objText, objOff)!, dialect, loadingLookup)
+    expect(objHoverWithStub?.markdown).toContain('still loading this dataset')
+    const objHoverWithoutStub = await hoverFromIndex(readGoogleSqlHover(objText, objOff)!, dialect, loadingStubOnly)
+    expect(objHoverWithoutStub?.markdown).toContain('still loading this dataset')
+
+    const { text: colText, offset: colOff } = at('SELECT o.i|d FROM sales.orders o')
+    const colHover = await hoverFromIndex(readGoogleSqlHover(colText, colOff)!, dialect, loadingLookup)
+    expect(colHover?.markdown).toContain('still loading this dataset')
+
+    await expect(definitionFromIndex(readGoogleSqlHover(objText, objOff)!, dialect, loadingStubOnly)).rejects.toBeInstanceOf(IndexLoadingError)
+    await expect(definitionFromIndex(readGoogleSqlHover(colText, colOff)!, dialect, loadingStubOnly)).rejects.toBeInstanceOf(IndexLoadingError)
+
+    const sqlObjLoading = sqlObjectMarkdown(['SalesDB', 'dbo', 'Orders'], { name: 'Orders', kind: 'table', detailed: false }, [], false, undefined, true)
+    expect(sqlObjLoading).toContain('still loading SalesDB')
+    const sqlBareLoading = sqlLoadingMarkdown(['SalesDB', 'dbo', 'Orders'], 'table')
+    expect(sqlBareLoading).toContain('**dbo\\.Orders** · Table')
+    expect(sqlBareLoading).toContain('still loading SalesDB')
+
+    // R1 #1: mixed-case BigQuery table queried in lowercase (sales.orders -> canonical Sales.Orders) still reports loading on alias hover.
+    const mixedCaseLoading: IndexLookup = async requests => requests.map(r => {
+      if (r.path.length === 3 && r.path[1].toLowerCase() === 'sales' && r.path[2].toLowerCase() === 'orders') {
+        return {
+          state: 'loading',
+          path: ['varia-alpha', 'Sales', 'Orders'],
+          object: { name: 'Orders', kind: 'bqTable', detailed: false },
+          items: [],
+          truncated: false
+        }
+      }
+      return { state: 'ready', path: [...r.path], items: [], truncated: false }
+    })
+    const { text: aliasText, offset: aliasOff } = at('SELECT |o.id FROM sales.orders o')
+    const aliasHover = await hoverFromIndex(readGoogleSqlHover(aliasText, aliasOff)!, dialect, mixedCaseLoading)
+    expect(aliasHover?.markdown).toContain('still loading this dataset')
+
+    // R1 #4: hot table joined with loading table: missing column on hot table returns undefined (NOT loading), while loading table column & bare unknown column report loading.
+    const mixedHotAndCold: IndexLookup = async requests => requests.map(r => {
+      const k = r.path.join('.').toLowerCase()
+      if (k === 'varia-alpha.hot_ds.orders') {
+        return {
+          state: 'ready',
+          path: ['varia-alpha', 'hot_ds', 'orders'],
+          object: { name: 'orders', kind: 'bqTable', detailed: true },
+          items: [{ name: 'id', kind: 'bqColumn', type: 'INT64' }],
+          truncated: false
+        }
+      }
+      if (k === 'varia-alpha.cold_ds.items') {
+        return {
+          state: 'loading',
+          path: ['varia-alpha', 'cold_ds', 'items'],
+          object: { name: 'items', kind: 'bqTable', detailed: false },
+          items: [],
+          truncated: false
+        }
+      }
+      return { state: 'ready', path: [...r.path], items: [], truncated: false }
+    })
+    const hotMissing = at('SELECT h.miss|ing, c.sku FROM hot_ds.orders h JOIN cold_ds.items c ON h.id = c.order_id')
+    expect(await hoverFromIndex(readGoogleSqlHover(hotMissing.text, hotMissing.offset)!, dialect, mixedHotAndCold)).toBeUndefined()
+    const coldCol = at('SELECT h.id, c.sk|u FROM hot_ds.orders h JOIN cold_ds.items c ON h.id = c.order_id')
+    expect((await hoverFromIndex(readGoogleSqlHover(coldCol.text, coldCol.offset)!, dialect, mixedHotAndCold))?.markdown).toContain('still loading this dataset')
+    const bareUnknown = at('SELECT unk|nown_col FROM hot_ds.orders h JOIN cold_ds.items c ON h.id = c.order_id')
+    expect((await hoverFromIndex(readGoogleSqlHover(bareUnknown.text, bareUnknown.offset)!, dialect, mixedHotAndCold))?.markdown).toContain('still loading this dataset')
+
+    // R2 #1: definitionFromIndex scopes loading error to field.columns.loading for object sources (absent table joined with loading table returns undefined, not IndexLoadingError).
+    const absentAndLoading: IndexLookup = async requests => requests.map(r => {
+      const k = r.path.join('.').toLowerCase()
+      if (k === 'varia-alpha.cold_ds.items') {
+        return { state: 'loading', path: ['varia-alpha', 'cold_ds', 'items'], items: [], truncated: false }
+      }
+      return { state: 'absent', path: [...r.path], items: [], truncated: false }
+    })
+    const f12Absent = at('SELECT |h.id, c.sku FROM missing_ds.missing_tbl h JOIN cold_ds.items c ON h.id = c.order_id')
+    expect(await definitionFromIndex(readGoogleSqlHover(f12Absent.text, f12Absent.offset)!, dialect, absentAndLoading)).toBeUndefined()
+    const f12Cold = at('SELECT h.id, |c.sku FROM missing_ds.missing_tbl h JOIN cold_ds.items c ON h.id = c.order_id')
+    await expect(definitionFromIndex(readGoogleSqlHover(f12Cold.text, f12Cold.offset)!, dialect, absentAndLoading)).rejects.toBeInstanceOf(IndexLoadingError)
+
+    // R2 #2: sqlLoadingMarkdown treats '*' wildcard schema as omitted (no leaked `*` in drawer).
+    const sqlWildcardLoading = sqlLoadingMarkdown(['SalesDB', '*', 'Orders'], 'table')
+    expect(sqlWildcardLoading).toContain('**Orders** · Table')
+    expect(sqlWildcardLoading).not.toContain('*\\.')
+    expect(sqlWildcardLoading).not.toContain('[*]')
+
+    // R2 #3: BigQuery partitioned table with only synthetic pseudo-columns still appends loading note when Children is loading.
+    const partitionedLoading: IndexLookup = async requests => requests.map(r => {
+      if (r.path.length === 3 && r.path[2] === 'ingest_logs') {
+        return {
+          state: 'loading',
+          path: ['varia-alpha', 'analytics', 'ingest_logs'],
+          object: { name: 'ingest_logs', kind: 'bqTable', detailed: false, partitioning: 'DAY on _PARTITIONTIME' },
+          items: [],
+          truncated: false
+        }
+      }
+      return { state: 'ready', path: [...r.path], items: [], truncated: false }
+    })
+    const partAlias = at('SELECT |l._PARTITIONTIME FROM analytics.ingest_logs l')
+    const partHover = await hoverFromIndex(readGoogleSqlHover(partAlias.text, partAlias.offset)!, dialect, partitionedLoading)
+    expect(partHover?.markdown).toContain('_PARTITIONTIME')
+    expect(partHover?.markdown).toContain('still loading this dataset')
   })
 })

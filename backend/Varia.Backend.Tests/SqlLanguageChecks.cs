@@ -234,7 +234,7 @@ internal static class SqlLanguageChecks
             return new([], false);
         }
         public Task<LanguageHover?> HoverAsync(LanguageRequest request, CancellationToken token) => Task.FromResult<LanguageHover?>(null);
-        public Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageRefreshRequest request, CancellationToken token) => Task.FromResult(new LanguageDiagnosticResult(request.Version, []));
+        public Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageDiagnosticsRequest request, CancellationToken token) => Task.FromResult(new LanguageDiagnosticResult(request.Version, []));
         public Task<LanguageRefreshResult> RefreshAsync(LanguageRefreshRequest request, CancellationToken token) => Task.FromResult(new LanguageRefreshResult(true));
         public async Task<LanguageCloseResult> CloseAsync(string documentId, CancellationToken token)
         {

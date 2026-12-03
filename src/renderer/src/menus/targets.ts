@@ -129,11 +129,12 @@ export interface LiveOutput {
    *  Details and Kill Process); none for a grid whose rows have no actions. */
   readonly rows?: LiveRowActions
 }
-/** Details and Kill Process on any session; Open Job and Stop Job (AG-16) on one that runs a SQL Server Agent job step. */
-export type LiveRowAction = 'details' | 'kill' | 'openJob' | 'stopJob'
+/** Details and Kill Process on any session; Open Job and Stop Job (AG-16) on one that runs a SQL Server Agent job step; Add and
+ *  Remove Reference on Project Properties' References. */
+export type LiveRowAction = 'details' | 'kill' | 'openJob' | 'stopJob' | 'addReference' | 'removeReference'
 /** An owner's actions on a live grid's active row; `can` reads what the owner knows now, so the menu and keys agree. */
 export interface LiveRowActions {
-  readonly kind: 'session'
+  readonly kind: 'session' | 'ssisReference'
   can(action: LiveRowAction): boolean
   run(action: LiveRowAction): void
 }

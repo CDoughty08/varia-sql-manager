@@ -2,7 +2,7 @@ import { isSsisDocumentKind, ssisVerbs, ssisVerbSpecs } from '../../../shared/ss
 import { operationsPresets, operationsPresetSpecs, type OperationsPreset } from '../../../shared/ssis/operations'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
-import { explorerNodeOf, type ExplorerMenuNode } from '../menus/targets'
+import { explorerNodeOf, outputOf, type ExplorerMenuNode, type LiveRowAction } from '../menus/targets'
 
 /**
  * The SSIS Catalog's verbs (src/shared/ssis/catalog.ts): Properties on a folder, project, package or environment opens
@@ -16,7 +16,7 @@ import { explorerNodeOf, type ExplorerMenuNode } from '../menus/targets'
  * only connected one. A package's Executions and Last Execution open it at the package's runs or its newest run. The document's own
  * commands (Open, Back, Forward, Refresh, …) act on the document whose menu or header runs them (`tabId`), else the active one.
  */
-export function ssisContribution({ commands, explorer, ssisProperties, operations, documents, connections, settings }: Pick<Workbench, 'commands' | 'explorer' | 'ssisProperties' | 'operations' | 'documents' | 'connections' | 'settings'>): Disposable {
+export function ssisContribution({ commands, explorer, ssisProperties, ssisCatalogProperties, operations, documents, connections, settings }: Pick<Workbench, 'commands' | 'explorer' | 'ssisProperties' | 'ssisCatalogProperties' | 'operations' | 'documents' | 'connections' | 'settings'>): Disposable {
   const nodeOf = (args?: CommandArgs): ExplorerMenuNode | undefined => args?.target ? explorerNodeOf(args) : explorer.menuNode(explorer.getSnapshot().selected)
   const connectionFor = (args?: CommandArgs): string | undefined => {
     const node = explorerNodeOf(args)
@@ -58,6 +58,27 @@ export function ssisContribution({ commands, explorer, ssisProperties, operation
     when: (args?: CommandArgs) => { const id = documentOf(args); return !!id && when(id) },
     run: async (args?: CommandArgs) => { const id = documentOf(args); if (id && when(id)) await action(id) }
   })
+  const referenceRows = (args?: CommandArgs) => {
+    const menu = outputOf(args)
+    return menu?.live?.rows?.kind === 'ssisReference' ? menu.live.rows : undefined
+  }
+  const projectDocument = (args?: CommandArgs): string | undefined => { const id = args?.tabId ?? documents.getSnapshot().activeId; return documents.get(id)?.kind === 'ssisProject' ? id : undefined }
+  const referenceAction = (action: Extract<LiveRowAction, 'addReference' | 'removeReference'>) => ({
+    when: (args?: CommandArgs) => {
+      const rows = referenceRows(args)
+      if (rows || args?.target) return !!rows?.can(action)
+      const id = projectDocument(args)
+      return !!id && (action === 'addReference' ? ssisProperties.canEditReferences(id) : ssisProperties.canRemoveReference(id))
+    },
+    run: (args?: CommandArgs) => {
+      const rows = referenceRows(args)
+      if (rows || args?.target) return rows?.run(action)
+      const id = projectDocument(args)
+      if (!id) return
+      if (action === 'addReference') ssisProperties.openAddReference(id)
+      else ssisProperties.askRemoveReference(id)
+    }
+  })
   const registrations = [
     ...ssisVerbs.map(verb => {
       const spec = ssisVerbSpecs[verb]
@@ -76,6 +97,31 @@ export function ssisContribution({ commands, explorer, ssisProperties, operation
         }
       })
     }),
+    // SSISDB › Properties (Catalog Properties), on the node its menu was opened for, else the selected one, on a live server.
+    commands.register('ssis.catalogProperties', {
+      when: args => { const node = nodeOf(args); return !!node && !node.lost && node.kind === 'ssisCatalog' && connections.isLiveSqlServer(node.connectionId) },
+      run: args => {
+        const node = nodeOf(args)
+        if (!node || node.lost || node.kind !== 'ssisCatalog' || !connections.isLiveSqlServer(node.connectionId)) return
+        ssisCatalogProperties.open(node)
+        documents.focusActive()
+      }
+    }),
+    ...([
+      ['ssisCatalogProperties.apply', (id: string) => ssisCatalogProperties.canApply(id), (id: string) => ssisCatalogProperties.apply(id)],
+      ['ssisCatalogProperties.discard', (id: string) => ssisCatalogProperties.canDiscard(id), (id: string) => ssisCatalogProperties.discard(id)],
+      ['ssisCatalogProperties.refresh', (id: string) => ssisCatalogProperties.canRefresh(id), (id: string) => ssisCatalogProperties.refresh(id)],
+      ['ssisCatalogProperties.stop', (id: string) => ssisCatalogProperties.canStop(id), (id: string) => ssisCatalogProperties.stop(id)]
+    ] as const).map(([command, can, act]) => {
+      const catalogDocument = (args?: CommandArgs) => { const id = args?.tabId ?? documents.getSnapshot().activeId; return id && ssisCatalogProperties.get(id) ? id : undefined }
+      return commands.register(command, {
+        when: args => { const id = catalogDocument(args); return !!id && can(id) },
+        run: async args => { const id = catalogDocument(args); if (id && can(id)) await act(id) }
+      })
+    }),
+    // Add and Remove Reference: from the References list's menu, its rows' actions (the list knows its document); from the
+    // palette or a button, the document whose header runs them (`tabId`), else the active one.
+    ...(['addReference', 'removeReference'] as const).map(action => commands.register(action === 'addReference' ? 'ssis.addReference' : 'ssis.removeReference', referenceAction(action))),
     commands.register('ssis.refreshProperties', {
       when: args => { const id = args?.tabId ?? documents.getSnapshot().activeId; return isSsisDocumentKind(documents.get(id)?.kind) && ssisProperties.canRefresh(id) },
       run: args => ssisProperties.refresh(args?.tabId ?? documents.getSnapshot().activeId)

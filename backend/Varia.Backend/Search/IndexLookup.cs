@@ -36,6 +36,12 @@ internal sealed record LookupDatabase(string Database, LookupState State, Lookup
 {
     /// <summary>The read the database answers from, or null.</summary>
     internal DatabaseIndex? Held { get; init; }
+    /// <summary>Whether the database's catalog collation pairs dotted and dotless I (Turkish/Azeri); read from the stub when Names are cold.</summary>
+    internal bool DottedI { get; init; }
+    /// <summary>Whether the Names tier of this database is currently cold on disk (stub-only).</summary>
+    internal bool NamesCold { get; init; }
+    /// <summary>Whether the Children tier of this database is currently cold on disk (evicted, not permanently left out at build time).</summary>
+    internal bool ChildrenCold { get; init; }
 }
 
 /// <summary>One indexed object: the table that holds it, its entry, the database it shows in, and (for a database's own objects,
@@ -78,10 +84,18 @@ internal sealed record LookupObjectSummary(LookupDatabase Database, LookupObject
 internal sealed class TableLookup
 {
     private readonly ObjectTable table;
-    private readonly int[] byName, children, foreignKeys;
+    private readonly int[] byName;
+    private readonly int[]? children, foreignKeys;
 
-    private TableLookup(ObjectTable table, int[] byName, int[] children, int[] foreignKeys) =>
+    private TableLookup(ObjectTable table, int[] byName, int[]? children, int[]? foreignKeys) =>
         (this.table, this.byName, this.children, this.foreignKeys) = (table, byName, children, foreignKeys);
+
+    /// <summary>The table the arrays index.</summary>
+    public ObjectTable Table => table;
+    /// <summary>Whether it holds the Children tier's part (children by parent, foreign keys by referenced table): a lookup built while
+    /// Children was cold, or kept over its eviction, holds only the Names tier's name index (docs/index-tiering-plan.md, Lookups are
+    /// split by tier), and answers children by scanning.</summary>
+    public bool HasChildren => children is not null;
 
     /// <summary>What <see cref="Build"/> holds for a unit with the given tier entry counts and foreign-key count, so callers can
     /// size an up-front lookup reservation from a stub before any tier loads.</summary>
@@ -92,24 +106,41 @@ internal sealed class TableLookup
     public static long BytesFor(ObjectTable table) =>
         BytesFor(table.NamesCount, table.Count - table.NamesCount, table.Details?.ForeignKeyCount ?? 0);
 
-    public static TableLookup Build(ObjectTable table)
+    /// <summary>The Names tier's part of <see cref="BytesFor(ObjectTable)"/>: the name index.</summary>
+    public static long NamesBytesFor(ObjectTable table) => BytesFor(table.NamesCount, 0, 0);
+
+    public static TableLookup Build(ObjectTable table) => BuildNames(table).WithChildren(table);
+
+    /// <summary>The Names tier's name index alone (entries without a parent, which are all Names entries).</summary>
+    public static TableLookup BuildNames(ObjectTable table)
     {
         var top = new List<int>();
-        var childKeys = new List<long>();
-        for (var at = 0; at < table.Count; at++)
-        {
-            var parent = table.Parent(at);
-            if (parent < 0) top.Add(at);
-            else childKeys.Add(((long)parent << 32) | (uint)at);
-        }
+        for (var at = 0; at < table.NamesCount; at++)
+            if (table.Parent(at) < 0) top.Add(at);
         var names = top.ToArray();
         Array.Sort(names, (a, b) => StringComparer.OrdinalIgnoreCase.Compare(table.Name(a), table.Name(b)) is var order and not 0 ? order : a.CompareTo(b));
+        return new(table, names, null, null);
+    }
+
+    /// <summary>This name index with the Children tier's part built over <paramref name="over"/> (the same unit's table, whose Names
+    /// entries are at the same numbers).</summary>
+    public TableLookup WithChildren(ObjectTable over)
+    {
+        var childKeys = new List<long>();
+        for (var at = 0; at < over.Count; at++)
+            if (over.Parent(at) is var parent and >= 0) childKeys.Add(((long)parent << 32) | (uint)at);
         var sorted = childKeys.ToArray();
         Array.Sort(sorted);
         var kids = Array.ConvertAll(sorted, key => (int)(key & 0xFFFFFFFF));
-        var keys = table.Details?.ForeignKeys().OrderBy(key => key.Referenced).ThenBy(key => key.At).Select(key => key.At).ToArray() ?? [];
-        return new(table, names, kids, keys);
+        var keys = over.Details?.ForeignKeys().OrderBy(key => key.Referenced).ThenBy(key => key.At).Select(key => key.At).ToArray() ?? [];
+        return new(over, byName, kids, keys);
     }
+
+    /// <summary>The name index alone over <paramref name="over"/>: Children was evicted (its part goes with it).</summary>
+    public TableLookup WithoutChildren(ObjectTable over) => new(over, byName, null, null);
+
+    /// <summary>The same arrays over <paramref name="over"/>, the same unit's table with a tier swapped that the arrays do not index.</summary>
+    public TableLookup Over(ObjectTable over) => new(over, byName, children, foreignKeys);
 
     /// <summary>The entries without a parent whose name equals <paramref name="name"/> with case ignored, in entry order.</summary>
     public IEnumerable<int> Named(string name)
@@ -121,6 +152,11 @@ internal sealed class TableLookup
     /// <summary>The children of <paramref name="parent"/>, in entry order.</summary>
     public IEnumerable<int> Children(int parent)
     {
+        if (children is null)
+        {
+            foreach (var at in ScanChildren(table, parent)) yield return at;
+            yield break;
+        }
         for (var item = LowerBound(children, at => table.Parent(at).CompareTo(parent)); item < children.Length && table.Parent(children[item]) == parent; item++)
             yield return children[item];
     }
@@ -128,6 +164,11 @@ internal sealed class TableLookup
     /// <summary>The foreign keys that reference <paramref name="referenced"/>, in entry order.</summary>
     public IEnumerable<int> Referencing(int referenced)
     {
+        if (foreignKeys is null)
+        {
+            foreach (var at in ScanReferencing(table, referenced)) yield return at;
+            yield break;
+        }
         for (var item = LowerBound(foreignKeys, at => table.Referenced(at).CompareTo(referenced)); item < foreignKeys.Length && table.Referenced(foreignKeys[item]) == referenced; item++)
             yield return foreignKeys[item];
     }
@@ -218,11 +259,114 @@ internal sealed class LookupLedger
 }
 
 /// <summary>
+/// Holds one request's leases on the units an <see cref="IndexLookup"/> or <see cref="BigQueryLookup"/> reads, disposing them when
+/// the scope ends (docs/index-tiering-plan.md, Tiers are immutable and leased). Supports nested scopes (only the outermost disposes)
+/// and upgrading a unit's lease when a later call needs more tiers (e.g. Names then Names | Children).
+/// </summary>
+internal sealed class LookupLeaseTracker
+{
+    private int depth;
+    private Dictionary<DatabaseIndex, (IndexTierLease Lease, IndexLedgerTier Requested)>? active;
+    private List<IndexTierLease>? prior;
+
+    public bool Active => depth > 0;
+
+    public Scope Enter()
+    {
+        depth++;
+        return new(this);
+    }
+
+    /// <summary>Gets a lease on <paramref name="unit"/> covering <paramref name="tiers"/>. Inside an active scope the scope owns the
+    /// lease (<paramref name="owned"/> is null); outside one, the caller must dispose <paramref name="owned"/>.</summary>
+    public IndexTierLease Lease(DatabaseIndex unit, IndexLedgerTier tiers, out IndexTierLease? owned)
+    {
+        if (depth == 0)
+        {
+            var lease = unit.Lease(tiers);
+            owned = lease;
+            return lease;
+        }
+        owned = null;
+        return LeaseScoped(unit, tiers);
+    }
+
+    public IndexTierLease LeaseScoped(DatabaseIndex unit, IndexLedgerTier tiers)
+    {
+        active ??= new(ReferenceEqualityComparer.Instance);
+        if (active.TryGetValue(unit, out var held))
+        {
+            if ((held.Requested & tiers) == tiers) return held.Lease;
+            // Upgrade: keep the earlier lease until the scope ends too, so any table it handed out stays leased.
+            var combined = held.Requested | tiers;
+            var upgraded = unit.Lease(combined);
+            (prior ??= []).Add(held.Lease);
+            active[unit] = (upgraded, combined);
+            return upgraded;
+        }
+        var fresh = unit.Lease(tiers);
+        active[unit] = (fresh, tiers);
+        return fresh;
+    }
+
+    public bool TryGetScoped(DatabaseIndex unit, out IndexTierLease lease)
+    {
+        if (active is not null && active.TryGetValue(unit, out var held))
+        {
+            lease = held.Lease;
+            return true;
+        }
+        lease = null!;
+        return false;
+    }
+
+    /// <summary>Transfers ownership of an existing <paramref name="lease"/> into the active scope (e.g. a matched
+    /// dataset from a scan that leaves unmatched datasets unpinned). Returns true if adopted (caller must not dispose it).</summary>
+    public bool Adopt(DatabaseIndex unit, IndexLedgerTier tiers, IndexTierLease lease)
+    {
+        if (depth == 0) return false;
+        active ??= new(ReferenceEqualityComparer.Instance);
+        if (active.TryGetValue(unit, out var held))
+        {
+            if (ReferenceEquals(held.Lease, lease)) return true;
+            (prior ??= []).Add(lease);
+            return true;
+        }
+        active[unit] = (lease, tiers);
+        return true;
+    }
+
+    private void Leave()
+    {
+        if (depth == 0 || --depth > 0) return;
+        var map = active;
+        var extras = prior;
+        active = null;
+        prior = null;
+        if (map is not null)
+            foreach (var entry in map.Values) entry.Lease.Dispose();
+        if (extras is not null)
+            foreach (var lease in extras) lease.Dispose();
+    }
+
+    internal struct Scope(LookupLeaseTracker owner) : IDisposable
+    {
+        private LookupLeaseTracker? owner = owner;
+        public void Dispose()
+        {
+            var current = owner;
+            owner = null;
+            current?.Leave();
+        }
+    }
+}
+
+/// <summary>
 /// The editor's in-process view of a connection's index (no IPC): objects by database, schema and name, their columns,
 /// parameters, indexes, keys and foreign keys in and out. <see cref="Database"/> and <see cref="Objects"/> answer with the
-/// database's state; the other calls take an object one of them found. A snapshot of the build's state when it was made; the
-/// databases it answers from are the reads held then, which never change. Make one per request and let it go: one kept across a
-/// rebuild or a disconnect keeps the reads it holds alive outside the index's memory budget.
+/// database's state; the other calls take an object one of them found. A snapshot of the build's state when it was made; each read
+/// leases the tiers it touches (or keeps leases across one <see cref="LeaseScope"/> until the answer is built) and never indexes a
+/// table other than the leased one. Make one per request and let it go.
 /// Names compare as the database's catalog collation does for case (<see cref="DatabaseIndex.CaseSensitive"/>; without case where
 /// that is unknown), ordinally otherwise: only case (and the Turkish i) is followed, not accent, kana or width insensitivity or
 /// characters a collation ignores.
@@ -240,6 +384,7 @@ internal sealed class IndexLookup
     private readonly IndexLedger? ledger;
     private readonly IndexReservation? reservation;
     private readonly IndexStoreSink? sink;
+    private readonly LookupLeaseTracker leases = new();
     private HashSet<string>? markedUsed;
     private bool resourceMarkedUsed;
 
@@ -276,9 +421,73 @@ internal sealed class IndexLookup
     internal IndexLookup WithReservation(IndexReservation? reservation) =>
         reservation is null ? this : new IndexLookup(this, reservation);
 
+    /// <summary>Holds leases on every unit read within this scope and disposes them when the scope ends.</summary>
+    internal LookupLeaseTracker.Scope LeaseScope() => leases.Enter();
+
+    /// <summary>Leases <paramref name="tiers"/> of <paramref name="database"/> inside the active <see cref="LeaseScope"/>
+    /// (an in-memory step that never waits), touching recency for the tiers that are hot. Returns the lease, or null when the
+    /// database is not held.</summary>
+    internal IndexTierLease? LeaseDatabase(string database, IndexLedgerTier tiers)
+    {
+        if (!held.TryGetValue(Resolve(database), out var read)) return null;
+        var lease = leases.Active ? leases.LeaseScoped(read, tiers) : null;
+        if (lease is not null)
+        {
+            var hot = lease.Hot & tiers;
+            if (hot != IndexLedgerTier.None) Touch(read, hot);
+            MarkUsed(read);
+        }
+        return lease;
+    }
+
+    /// <summary>Returns the leased Names-tier <see cref="ObjectTable"/> of <paramref name="db"/> if Names is hot, or null when
+    /// not held or stub-only. Never touches <see cref="DatabaseIndex.Table"/> unleased.</summary>
+    internal ObjectTable? LeasedNamesTable(LookupDatabase db)
+    {
+        if (db.Held is not { } read) return null;
+        if (leases.Active)
+        {
+            var lease = leases.LeaseScoped(read, IndexLedgerTier.Names);
+            if ((lease.Hot & IndexLedgerTier.Names) == 0 || lease.Table.Count == 0) return null;
+            Touch(read, IndexLedgerTier.Names);
+            MarkUsed(read);
+            return lease.Table;
+        }
+        var (table, stubOnly) = read.SnapshotTable();
+        if (stubOnly || table.Count == 0) return null;
+        Touch(read, IndexLedgerTier.Names);
+        MarkUsed(read);
+        return table;
+    }
+
+    /// <summary>Returns the held <see cref="DatabaseIndex"/> for <paramref name="name"/> (resolving case-insensitively)
+    /// without leasing tiers or marking the database used.</summary>
+    internal DatabaseIndex? TryGetHeld(string name) =>
+        held.TryGetValue(Resolve(name), out var read) ? read : null;
+
+    /// <summary>Records recency and store-usage for a database that contributed a cross-database jump hit.</summary>
+    internal void MarkJumpHitUsed(DatabaseIndex read)
+    {
+        Touch(read, IndexLedgerTier.Names);
+        MarkUsed(read);
+    }
+
+    /// <summary>Takes a short-lived lease on <paramref name="read"/>'s Names tier for cross-database fuzzy jump (caller disposes
+    /// immediately so unmatched databases are never pinned for the whole completion). Returns null if Names is cold.</summary>
+    internal IndexTierLease? TryLeaseHotNames(DatabaseIndex read)
+    {
+        var lease = read.Lease(IndexLedgerTier.Names);
+        if ((lease.Hot & IndexLedgerTier.Names) == 0 || lease.Table.Count == 0)
+        {
+            lease.Dispose();
+            return null;
+        }
+        return lease;
+    }
+
     private void Touch(DatabaseIndex? read, IndexLedgerTier tiers)
     {
-        if (read is not null) read.Recency.Touch(tiers, ledger?.NextTick() ?? IndexClock.Next());
+        if (read is not null && tiers != IndexLedgerTier.None) read.Recency.Touch(tiers, ledger?.NextTick() ?? IndexClock.Next());
     }
 
     private void MarkUsed(DatabaseIndex read)
@@ -309,10 +518,19 @@ internal sealed class IndexLookup
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         void Collect(ObjectTable table)
         {
-            for (var at = 0; at < table.Count; at++)
+            for (var at = 0; at < table.NamesCount; at++)
                 if (table.Parent(at) < 0 && table.Schema(at) is { Length: > 0 } schema) set.Add(schema);
         }
-        if (known.Held is { } read) { Touch(read, IndexLedgerTier.Names); Collect(read.Table); }
+        if (known.Held is { } read)
+        {
+            var lease = leases.Lease(read, IndexLedgerTier.Names, out var owned);
+            using var _ = owned;
+            if ((lease.Hot & IndexLedgerTier.Names) != 0 && lease.Table.Count > 0)
+            {
+                Touch(read, IndexLedgerTier.Names);
+                Collect(lease.Table);
+            }
+        }
         if (resource is not null && known.State != LookupState.Absent) { MarkResourceUsed(); Collect(resource.Table); }
         return [.. set.Order(StringComparer.OrdinalIgnoreCase).ThenBy(name => name, StringComparer.Ordinal)];
     }
@@ -321,17 +539,26 @@ internal sealed class IndexLookup
     public IEnumerable<LookupObject> ObjectsInSchema(string database, string schema)
     {
         var known = Database(database);
-        var dotted = known.CaseSensitive != true && known.Held?.DottedI == true;
+        var dotted = known.CaseSensitive != true && known.DottedI;
         Func<string, string, bool> same = known.CaseSensitive == true ? string.Equals
             : dotted ? TurkishCase.Same : (left, right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
         var found = new List<LookupObject>();
         void Collect(ObjectTable table, DatabaseIndex? source)
         {
-            for (var at = 0; at < table.Count; at++)
+            for (var at = 0; at < table.NamesCount; at++)
                 if (table.Parent(at) < 0 && table.Schema(at) is { } s && same(s, schema))
                     found.Add(new(known.Database, table, at, source));
         }
-        if (known.Held is { } read) { Touch(read, IndexLedgerTier.Names); Collect(read.Table, read); }
+        if (known.Held is { } read)
+        {
+            var lease = leases.Lease(read, IndexLedgerTier.Names, out var owned);
+            using var _ = owned;
+            if ((lease.Hot & IndexLedgerTier.Names) != 0 && lease.Table.Count > 0)
+            {
+                Touch(read, IndexLedgerTier.Names);
+                Collect(lease.Table, read);
+            }
+        }
         if (resource is not null && known.State != LookupState.Absent) { MarkResourceUsed(); Collect(resource.Table, null); }
         return found.OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).ThenBy(entry => entry.Name, StringComparer.Ordinal);
     }
@@ -340,6 +567,8 @@ internal sealed class IndexLookup
     /// parameters, keys/indexes, and incoming/outgoing foreign keys without touching SQL Server or STS.</summary>
     public LookupObjectSummary? ObjectSummary(string database, string? schema, string name, IReadOnlySet<string>? kinds = null)
     {
+        using var _ = LeaseScope();
+        if (held.TryGetValue(Resolve(database), out var read)) leases.LeaseScoped(read, IndexLedgerTier.Names | IndexLedgerTier.Children);
         var answer = Objects(database, schema, name, kinds);
         if (answer.Value.Count == 0) return null;
         var chosen = PickSummaryObject(answer.Value, schema);
@@ -375,8 +604,25 @@ internal sealed class IndexLookup
         var failed = skipped.TryGetValue(database, out var last) ? last : ((ObjectIndexSkip Skip, long At)?)null;
         // A read held since the skip was recorded supersedes it (the build records its outcome just after holding it).
         if (failed is { } skip && read is not null && skip.At < read.Stamp) failed = null;
+        ObjectTable? table = null;
+        var stubOnly = false;
+        if (read is not null)
+        {
+            if (leases.Active)
+            {
+                var lease = leases.LeaseScoped(read, IndexLedgerTier.Names);
+                table = lease.Table;
+                stubOnly = (lease.Hot & IndexLedgerTier.Names) == 0;
+            }
+            else
+            {
+                (table, stubOnly) = read.SnapshotTable();
+            }
+        }
         var gaps = read is null ? LookupGaps.None
-            : (read.ChildrenLeftOut ? LookupGaps.ChildrenLeftOut : 0) | (read.DefinitionsLeftOut ? LookupGaps.DefinitionsLeftOut : 0) | (read.Cut > 0 ? LookupGaps.DefinitionsCut : 0)
+            : (read.ChildrenLeftOut || stubOnly || table!.ChildrenCold ? LookupGaps.ChildrenLeftOut : 0)
+                | (read.DefinitionsLeftOut || ((stubOnly || table!.DefinitionsCold) && read.Stub.HasDefinitions) ? LookupGaps.DefinitionsLeftOut : 0)
+                | (read.Cut > 0 ? LookupGaps.DefinitionsCut : 0)
                 | (resource is null ? LookupGaps.SystemObjectsLeftOut : 0);
         // A running build has reached a database once it has an outcome in it: a read, or a skip, since it started.
         var reached = buildStarted is not { } started || read?.Stamp >= started || failed?.At >= started;
@@ -384,9 +630,13 @@ internal sealed class IndexLookup
         var state = building && known && !reached ? LookupState.Building
             : failed is not null || read?.FailedPart == true ? LookupState.Skipped
             : read is null ? LookupState.Absent
-            : gaps != LookupGaps.None ? LookupState.Partial : LookupState.Ready;
+            : gaps != LookupGaps.None || stubOnly ? LookupState.Partial : LookupState.Ready;
         if (read is not null) MarkUsed(read);
-        return new(database, state, gaps, failed?.Skip, read?.ReadAt, read?.CaseSensitive) { Held = read };
+        var caseSensitive = read is null ? null : stubOnly ? read.Stub.CaseSensitive : read.CaseSensitive;
+        var dottedI = read is not null && (stubOnly ? read.Stub.DottedI : read.DottedI);
+        var namesCold = read is not null && stubOnly;
+        var childrenCold = read is not null && !read.ChildrenLeftOut && (stubOnly || table!.ChildrenCold);
+        return new(database, state, gaps, failed?.Skip, read?.ReadAt, caseSensitive) { Held = read, DottedI = dottedI, NamesCold = namesCold, ChildrenCold = childrenCold };
     }
 
     /// <summary>The objects named <paramref name="name"/> in <paramref name="schema"/> (any schema when null) of a database, its own
@@ -397,7 +647,7 @@ internal sealed class IndexLookup
         var known = Database(database);
         var found = new List<LookupObject>();
         // Turkish and Azeri collations pair i with İ and ı with I, which OrdinalIgnoreCase (and so the name arrays) does not.
-        var dotted = known.CaseSensitive != true && known.Held?.DottedI == true;
+        var dotted = known.CaseSensitive != true && known.DottedI;
         Func<string, string, bool> same = known.CaseSensitive == true ? string.Equals
             : dotted ? TurkishCase.Same : (left, right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
         void Collect(ObjectTable table, IEnumerable<int> named, DatabaseIndex? source)
@@ -409,22 +659,68 @@ internal sealed class IndexLookup
         IEnumerable<int> Scan(ObjectTable table) => dotted ? TableLookup.ScanTop(table) : TableLookup.ScanNamed(table, name);
         if (known.Held is { } read)
         {
-            Touch(read, IndexLedgerTier.Names);
-            Collect(read.Table, !dotted && read.Lookup(budget, arraysBuilt, reservation: reservation) is { } lookup ? lookup.Named(name) : Scan(read.Table), read);
+            var lease = leases.Lease(read, IndexLedgerTier.Names, out var owned);
+            using var _ = owned;
+            var table = lease.Table;
+            if ((lease.Hot & IndexLedgerTier.Names) != 0 && table.Count > 0)
+            {
+                Touch(read, IndexLedgerTier.Names);
+                Collect(table, !dotted && read.Lookup(budget, arraysBuilt, reservation: reservation, over: table) is { } lookup ? lookup.Named(name) : Scan(table), read);
+            }
         }
         if (resource is not null && known.State != LookupState.Absent) { MarkResourceUsed(); Collect(resource.Table, Scan(resource.Table), null); }
         return new(known, found);
     }
 
-    private IEnumerable<int> Children(LookupObject owner)
+    private (ObjectTable Table, TableLookup? Lookup, IndexTierLease? Owned) OpenChildren(LookupObject owner, bool skipWhenChildrenCold, out bool valid)
     {
-        Touch(owner.Source, IndexLedgerTier.Names | IndexLedgerTier.Children);
-        return owner.Source?.Lookup(budget, arraysBuilt, reservation: reservation) is { } lookup ? lookup.Children(owner.At) : TableLookup.ScanChildren(owner.Table, owner.At);
+        if (owner.Source is { } source)
+        {
+            var lease = leases.Lease(source, IndexLedgerTier.Names | IndexLedgerTier.Children, out var owned);
+            try
+            {
+                var table = lease.Table;
+                if ((lease.Hot & IndexLedgerTier.Names) == 0 || (uint)owner.At >= (uint)table.Count)
+                {
+                    owned?.Dispose();
+                    valid = false;
+                    return (table, null, null);
+                }
+                Touch(source, IndexLedgerTier.Names | (!table.ChildrenCold ? IndexLedgerTier.Children : IndexLedgerTier.None));
+                if (skipWhenChildrenCold && table.ChildrenCold)
+                {
+                    owned?.Dispose();
+                    valid = false;
+                    return (table, null, null);
+                }
+                var lookup = source.Lookup(budget, arraysBuilt, reservation: reservation, over: table);
+                valid = true;
+                return (table, lookup, owned);
+            }
+            catch
+            {
+                owned?.Dispose();
+                throw;
+            }
+        }
+        valid = (uint)owner.At < (uint)owner.Table.Count && !(skipWhenChildrenCold && owner.Table.ChildrenCold);
+        return (owner.Table, null, null);
     }
 
-    private List<LookupColumn> Typed(LookupObject owner, string kind) =>
-        [.. Children(owner).Where(at => owner.Table.Kind(at) == kind)
-            .Select(at => new LookupColumn(owner with { At = at }, owner.Table.Name(at), owner.Table.Typed(at)?.Ordinal ?? 0, owner.Table.Typed(at)))
+    private static IEnumerable<int> ChildrenOf(ObjectTable table, TableLookup? lookup, int parent) =>
+        lookup is not null ? lookup.Children(parent) : TableLookup.ScanChildren(table, parent);
+
+    private List<LookupColumn> Typed(LookupObject owner, string kind)
+    {
+        var (table, lookup, owned) = OpenChildren(owner, skipWhenChildrenCold: true, out var valid);
+        using var _ = owned;
+        if (!valid) return [];
+        return TypedFrom(owner with { Table = table }, table, lookup, kind);
+    }
+
+    private static List<LookupColumn> TypedFrom(LookupObject owner, ObjectTable table, TableLookup? lookup, string kind) =>
+        [.. ChildrenOf(table, lookup, owner.At).Where(at => table.Kind(at) == kind)
+            .Select(at => new LookupColumn(owner with { Table = table, At = at }, table.Name(at), table.Typed(at)?.Ordinal ?? 0, table.Typed(at)))
             .OrderBy(column => column.Ordinal).ThenBy(column => column.Entry.At)];
 
     /// <summary>A table's, view's, table type's or table-valued function's columns, by column_id.</summary>
@@ -434,20 +730,24 @@ internal sealed class IndexLookup
     public IReadOnlyList<LookupColumn> Parameters(LookupObject owner) => Typed(owner, "parameter");
 
     /// <summary>Each column's name by column_id.</summary>
-    private Dictionary<short, string> ColumnNames(LookupObject owner)
+    private static Dictionary<short, string> ColumnNames(LookupObject owner, ObjectTable table, TableLookup? lookup)
     {
         var names = new Dictionary<short, string>();
-        foreach (var column in Columns(owner)) names.TryAdd(column.Ordinal, column.Name);
+        if (table.ChildrenCold || (uint)owner.At >= (uint)table.Count) return names;
+        foreach (var column in TypedFrom(owner, table, lookup, "column")) names.TryAdd(column.Ordinal, column.Name);
         return names;
     }
 
     /// <summary>A table's, view's or table type's indexes and primary and unique keys, in entry order.</summary>
     public IReadOnlyList<LookupIndex> Indexes(LookupObject owner)
     {
-        var names = ColumnNames(owner);
-        var table = owner.Table;
-        return [.. Children(owner).Where(at => table.Kind(at) == "index" || table.Kind(at) == "key" && table.Subtype(at) is "primary" or "unique")
-            .Select(at => new LookupIndex(owner with { At = at }, table.Kind(at), table.Subtype(at),
+        var (table, lookup, owned) = OpenChildren(owner, skipWhenChildrenCold: false, out var valid);
+        using var _ = owned;
+        if (!valid) return [];
+        var bound = owner with { Table = table };
+        var names = ColumnNames(bound, table, lookup);
+        return [.. ChildrenOf(table, lookup, owner.At).Where(at => table.Kind(at) == "index" || table.Kind(at) == "key" && table.Subtype(at) is "primary" or "unique")
+            .Select(at => new LookupIndex(bound with { At = at }, table.Kind(at), table.Subtype(at),
                 [.. table.KeyColumns(at).Select(column => new LookupKeyColumn(names.GetValueOrDefault(column.Column), column.Column,
                     (column.Flags & KeyColumnFlags.Descending) != 0, (column.Flags & KeyColumnFlags.Included) != 0))]))];
     }
@@ -455,25 +755,36 @@ internal sealed class IndexLookup
     /// <summary>The foreign keys of a table, to the tables they reference.</summary>
     public IReadOnlyList<LookupForeignKey> ForeignKeys(LookupObject owner)
     {
-        var table = owner.Table;
-        return [.. Children(owner).Where(at => table.Kind(at) == "key" && table.Subtype(at) == "foreign").Select(at => ForeignKey(owner, at))];
+        var (table, lookup, owned) = OpenChildren(owner, skipWhenChildrenCold: false, out var valid);
+        using var _ = owned;
+        if (!valid) return [];
+        var bound = owner with { Table = table };
+        return [.. ChildrenOf(table, lookup, owner.At).Where(at => table.Kind(at) == "key" && table.Subtype(at) == "foreign")
+            .Select(at => ForeignKey(bound, table, lookup, at))];
     }
 
     /// <summary>The foreign keys of other tables (and the table's own, if it references itself) that reference a table.</summary>
     public IReadOnlyList<LookupForeignKey> ReferencedBy(LookupObject owner)
     {
-        Touch(owner.Source, IndexLedgerTier.Names | IndexLedgerTier.Children);
-        var keys = owner.Source?.Lookup(budget, arraysBuilt, reservation: reservation) is { } lookup ? lookup.Referencing(owner.At) : TableLookup.ScanReferencing(owner.Table, owner.At);
-        return [.. keys.Select(at => ForeignKey(owner with { At = owner.Table.Parent(at) }, at))];
+        var (table, lookup, owned) = OpenChildren(owner, skipWhenChildrenCold: true, out var valid);
+        using var _ = owned;
+        if (!valid) return [];
+        var keys = lookup is not null ? lookup.Referencing(owner.At) : TableLookup.ScanReferencing(table, owner.At);
+        var result = new List<LookupForeignKey>();
+        foreach (var at in keys)
+        {
+            var parent = table.Parent(at);
+            if ((uint)parent < (uint)table.Count) result.Add(ForeignKey(owner with { Table = table, At = parent }, table, lookup, at));
+        }
+        return result;
     }
 
-    private LookupForeignKey ForeignKey(LookupObject owner, int at)
+    private static LookupForeignKey ForeignKey(LookupObject owner, ObjectTable table, TableLookup? lookup, int at)
     {
-        var table = owner.Table;
         var target = table.Referenced(at);
-        LookupObject? referenced = target >= 0 ? owner with { At = target } : null;
-        var names = ColumnNames(owner);
-        var otherNames = referenced is { } other ? other.At == owner.At ? names : ColumnNames(other) : new Dictionary<short, string>();
+        LookupObject? referenced = target >= 0 && target < table.Count ? owner with { At = target } : null;
+        var names = ColumnNames(owner, table, lookup);
+        var otherNames = referenced is { } other ? other.At == owner.At ? names : ColumnNames(other, table, lookup) : new Dictionary<short, string>();
         return new(owner with { At = at }, owner, referenced,
             [.. table.KeyColumns(at).Select(column => (names.GetValueOrDefault(column.Column), otherNames.GetValueOrDefault(column.Referenced)))]);
     }

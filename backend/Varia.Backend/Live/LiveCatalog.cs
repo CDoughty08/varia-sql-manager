@@ -50,7 +50,7 @@ internal sealed record LiveLimitsJson(int PortStreams, int BackendSubscriptions,
     int Series, int Statuses, int StatusCharacters, int Errors, int MessageCharacters, int NoteCharacters, int Columns, LiveIntervalBoundsJson IntervalMs, int InitialCredit,
     int FrameBudget, int SortColumns, int FilterCharacters, int FilterColumns, int TrackedKeys, int KeyCharacters, int ResumeCharacters, int Kept, int EventBody,
     int StatementsPerConnection, int Statements, LiveIntervalBoundsJson BudgetMs, int BackoffMs, int IdleMs, int SnapshotRows, int SegmentRows, long SegmentBytes, int Segments, int SegmentResults,
-    int BatchRows, long SubscriptionBytes, double BudgetShare, int FacetColumns, int FacetValues, int FacetCharacters, int FacetBytes, int HiddenIntervalMs);
+    int BatchRows, long SubscriptionBytes, double BudgetShare, int FacetColumns, int FacetValues, int FacetCharacters, int FacetBytes, int HiddenIntervalMs, int HeldSnapshotRows);
 
 /// <summary>The live catalogue, embedded as live-catalog.json (a vitest file snapshot keeps the copy in sync with
 /// src/shared/live/catalog.ts): sources, probes and what each emits, and the live limits. C# holds no ids of its own;
