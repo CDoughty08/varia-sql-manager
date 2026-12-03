@@ -295,13 +295,14 @@ internal sealed partial class ObjectSearchService
             HoldLoaded(currentUnit, stubRead, key, project, dataset);
         }
 
-        void LoadAndHoldNames(SavedUnit currentUnit, string key, string project, string dataset, bool discovered)
+        void LoadAndHoldNames(SavedUnit currentUnit, string key, string project, string dataset, bool discovered, bool allowReRead = false)
         {
-            var cost = Math.Max(IndexUnitCodec.PureNamesBytes(currentUnit.Summary), IndexStub.Bytes);
+            var cost = IndexUnitCodec.StartupNamesEstimate(currentUnit.Summary);
+            var targetFree = cost + (BigQueryFloorsActive ? Limits.BigQueryNamesFloorBytes : 0);
             var loaded = Store.LoadNames(currentUnit, state.Index, Limits, pool, discovered: discovered, token: token, applyBigQueryFloors: BigQueryFloorsActive);
             if (loaded.Value is null && loaded.Problem == IndexFileProblem.Budget)
             {
-                EvictLowerTiersForStartup(cost, token);
+                EvictLowerTiersForStartup(targetFree, token);
                 loaded = Store.LoadNames(currentUnit, state.Index, Limits, pool, discovered: discovered, token: token, applyBigQueryFloors: BigQueryFloorsActive);
                 if (loaded.Value is null && loaded.Problem == IndexFileProblem.Budget)
                 {
@@ -315,7 +316,22 @@ internal sealed partial class ObjectSearchService
                 {
                     case IndexFileProblem.Cancelled: throw new OperationCanceledException(token);
                     case IndexFileProblem.Budget: Interlocked.Increment(ref savedBudget); break;
-                    case IndexFileProblem.Io when !Store.Current(currentUnit): Interlocked.Increment(ref savedStale); break;
+                    case IndexFileProblem.Io when !Store.Current(currentUnit):
+                        if (allowReRead && SavedLoading is null)
+                        {
+                            var fresh = Store.ReReadRow(currentUnit);
+                            if (fresh is not null && BigQuerySync.From(fresh.Sync) is not null && Store.Settled(fresh, scope, since))
+                            {
+                                var freshCost = IndexUnitCodec.StartupNamesEstimate(fresh.Summary);
+                                if (freshCost <= namesCap.RemainingRoom)
+                                    LoadAndHoldNames(fresh, key, project, dataset, discovered, allowReRead: false);
+                                else
+                                    LoadAndHoldStub(fresh, key, project, dataset);
+                                return;
+                            }
+                        }
+                        Interlocked.Increment(ref savedStale);
+                        break;
                     default: Interlocked.Increment(ref savedRefused); break;
                 }
                 return;
@@ -332,33 +348,72 @@ internal sealed partial class ObjectSearchService
         if (!overCap)
         {
             // Fast path: Store.List reserved startup room and read inline unit_names for every unit in the scope.
-            var prefixOpen = true;
+            // Pre-decide the fitting priority prefix using total available room (including all wanted units' reservations)
+            // and release non-fitting lower-priority holds upfront so lower-priority datasets never starve higher-priority ones.
+            var fastEligible = new List<(SavedUnit Unit, string Key, string Project, string Dataset, bool Discovered)>(wanted.Count);
             foreach (var unit in wanted)
             {
                 token.ThrowIfCancellationRequested();
                 var (project, dataset) = (unit.Database, unit.Dataset!);
                 var key = project + "\u0001" + dataset;
-                var discovered = Rank(project) == 2;
                 if (BigQuerySync.From(unit.Sync) is null)
                 {
                     unit.Hold?.Release();
+                    unit.TakeNamesBlock();
                     Interlocked.Increment(ref savedRefused);
                     continue;
                 }
                 lock (state.Gate)
                 {
                     if (!ReferenceEquals(state.Build, owner)) throw new OperationCanceledException(token);
-                    if (state.Index.Get(key) is not null) { unit.Hold?.Release(); continue; }
-                    if (!StandingLocked(unit, key, project, dataset)) { unit.Hold?.Release(); Interlocked.Increment(ref savedStale); continue; }
+                    if (state.Index.Get(key) is not null) { unit.Hold?.Release(); unit.TakeNamesBlock(); continue; }
+                    if (!StandingLocked(unit, key, project, dataset)) { unit.Hold?.Release(); unit.TakeNamesBlock(); Interlocked.Increment(ref savedStale); continue; }
                 }
-                var cost = Math.Max(IndexUnitCodec.PureNamesBytes(unit.Summary), IndexStub.Bytes);
+                fastEligible.Add((unit, key, project, dataset, Rank(project) == 2));
+            }
+            long totalReserved = 0;
+            foreach (var item in fastEligible) totalReserved += item.Unit.Hold?.CapBytes ?? 0;
+            var available = namesCap.RemainingRoom + totalReserved;
+            var loadFlags = new bool[fastEligible.Count];
+            var planPrefixOpen = true;
+            for (var i = 0; i < fastEligible.Count; i++)
+            {
+                var unit = fastEligible[i].Unit;
+                var cost = IndexUnitCodec.StartupNamesEstimate(unit.Summary);
                 var reservedForUnit = unit.Hold?.CapBytes ?? 0;
-                if (prefixOpen && cost <= namesCap.RemainingRoom + reservedForUnit)
+                if (planPrefixOpen && cost <= available)
+                {
+                    available -= cost;
+                    loadFlags[i] = true;
+                }
+                else
+                {
+                    // A mid-listing replacement with no reservation (reservedForUnit == 0) stays stub-only without
+                    // cascading into already-reserved fast-path units.
+                    if (reservedForUnit > 0) planPrefixOpen = false;
+                    unit.Hold?.Release();
+                    unit.TakeNamesBlock();
+                }
+            }
+            var fastRuntimeOpen = true;
+            for (var i = 0; i < fastEligible.Count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var (unit, key, project, dataset, discovered) = fastEligible[i];
+                if (!loadFlags[i])
+                {
+                    LoadAndHoldStub(unit, key, project, dataset);
+                    continue;
+                }
+                var cost = IndexUnitCodec.StartupNamesEstimate(unit.Summary);
+                var reservedForUnit = unit.Hold?.CapBytes ?? 0;
+                if (fastRuntimeOpen && cost <= namesCap.RemainingRoom + reservedForUnit)
                 {
                     SavedLoading?.Invoke(project, dataset);
                     if (SavedLoading is not null && !Store.Current(unit))
                     {
                         unit.Hold?.Release();
+                        unit.TakeNamesBlock();
                         Interlocked.Increment(ref savedStale);
                         continue;
                     }
@@ -366,7 +421,7 @@ internal sealed partial class ObjectSearchService
                 }
                 else
                 {
-                    prefixOpen = false;
+                    if (reservedForUnit > 0) fastRuntimeOpen = false;
                     LoadAndHoldStub(unit, key, project, dataset);
                 }
             }
@@ -403,7 +458,7 @@ internal sealed partial class ObjectSearchService
         var overCapPrefixOpen = true;
         foreach (var unit in eligible)
         {
-            var cost = Math.Max(IndexUnitCodec.PureNamesBytes(unit.Summary), IndexStub.Bytes);
+            var cost = IndexUnitCodec.StartupNamesEstimate(unit.Summary);
             if (overCapPrefixOpen && cost <= remaining)
             {
                 remaining -= cost;
@@ -425,6 +480,7 @@ internal sealed partial class ObjectSearchService
             token.ThrowIfCancellationRequested();
             var count = Math.Min(BatchSize, prefix.Count - start);
             var batch = new List<SavedUnit>(count);
+            HashSet<SavedUnit>? batchDamaged = null;
             if (runtimePrefixOpen)
             {
                 for (var i = 0; i < count; i++)
@@ -432,7 +488,15 @@ internal sealed partial class ObjectSearchService
                     var u = prefix[start + i].Unit;
                     if (u.Summary.Blocks[(int)IndexSection.Names] == 1) batch.Add(u);
                 }
-                if (batch.Count > 0) Store.FetchNamesBlocks(batch, token);
+                if (batch.Count > 0)
+                {
+                    var (_, dmg) = Store.FetchNamesBlocks(batch, token);
+                    if (dmg.Count > 0)
+                    {
+                        batchDamaged = new HashSet<SavedUnit>(ReferenceEqualityComparer.Instance);
+                        foreach (var bi in dmg) batchDamaged.Add(batch[bi]);
+                    }
+                }
             }
 
             for (var i = 0; i < count; i++)
@@ -444,6 +508,12 @@ internal sealed partial class ObjectSearchService
                 var discovered = Rank(project) == 2;
                 var reservedForRemainingStubs = Math.Max(0, pendingToHold) * IndexStub.Bytes;
                 pendingToHold--;
+                if (batchDamaged is not null && batchDamaged.Contains(unit))
+                {
+                    remaining += cost;
+                    Interlocked.Increment(ref savedRefused);
+                    continue;
+                }
                 if (!runtimePrefixOpen || cost + reservedForRemainingStubs > namesCap.RemainingRoom)
                 {
                     runtimePrefixOpen = false;
@@ -460,13 +530,19 @@ internal sealed partial class ObjectSearchService
                         Interlocked.Increment(ref savedStale);
                         continue;
                     }
-                    var newCost = Math.Max(IndexUnitCodec.PureNamesBytes(fresh.Summary), IndexStub.Bytes);
+                    var newCost = IndexUnitCodec.StartupNamesEstimate(fresh.Summary);
                     if (newCost <= remaining + cost && newCost + reservedForRemainingStubs <= namesCap.RemainingRoom)
                     {
                         remaining = remaining + cost - newCost;
                         if (fresh.Summary.Blocks[(int)IndexSection.Names] == 1)
                         {
-                            Store.FetchNamesBlocks([fresh], token);
+                            var (_, retryDmg) = Store.FetchNamesBlocks([fresh], token);
+                            if (retryDmg.Count > 0)
+                            {
+                                remaining += newCost;
+                                Interlocked.Increment(ref savedRefused);
+                                continue;
+                            }
                             if (fresh.NamesBlock is null)
                             {
                                 remaining += newCost;
@@ -480,7 +556,7 @@ internal sealed partial class ObjectSearchService
                             Interlocked.Increment(ref savedStale);
                             continue;
                         }
-                        LoadAndHoldNames(fresh, key, project, dataset, discovered);
+                        LoadAndHoldNames(fresh, key, project, dataset, discovered, allowReRead: true);
                     }
                     else
                     {
@@ -495,7 +571,7 @@ internal sealed partial class ObjectSearchService
                     Interlocked.Increment(ref savedStale);
                     continue;
                 }
-                LoadAndHoldNames(unit, key, project, dataset, discovered);
+                LoadAndHoldNames(unit, key, project, dataset, discovered, allowReRead: true);
             }
         }
 

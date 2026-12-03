@@ -30,7 +30,7 @@ internal sealed class IndexBuildCoordinator(
     Func<long> getForcedBytes,
     Func<long>? getStubsBytes = null,
     IndexAdmissionQueue? admission = null,
-    Func<long>? getEvictableBytes = null)
+    Func<DatabaseIndex?, long>? getEvictableBytes = null)
 {
     private readonly object gate = new();
     private readonly List<IndexBuildLease> activeReaders = [];
@@ -211,7 +211,7 @@ internal sealed class IndexBuildCoordinator(
 
     /// <summary>Enters the single service-wide read-alone slot, reserving encoding scratch in the write queue and computing the
     /// read-alone ceiling. Waits only between units, never while a server reader is open.</summary>
-    public async Task<IndexBuildLease> EnterReadAloneAsync(long creditBytes, CancellationToken token, long reserveBytes = 0, TimeSpan? reserveTimeout = null, long extraKeepFree = 0)
+    public async Task<IndexBuildLease> EnterReadAloneAsync(long creditBytes, CancellationToken token, long reserveBytes = 0, TimeSpan? reserveTimeout = null, long extraKeepFree = 0, DatabaseIndex? creditUnit = null)
     {
         // Step 1: Acquire the single read-alone slot across the whole service.
         while (true)
@@ -242,6 +242,7 @@ internal sealed class IndexBuildCoordinator(
         {
             // Step 2: Ensure encoding scratch fits in the write queue (flushing pendingPass2 first if needed).
             long computedBound = 0;
+            long roomAboveKeepFree = 0;
             IndexShares boundShares = default;
             while (true)
             {
@@ -258,7 +259,7 @@ internal sealed class IndexBuildCoordinator(
                 Waiter? waiter = null;
                 var forced = getForcedBytes();
                 var stubs = getStubsBytes?.Invoke() ?? 0;
-                var evictable = getEvictableBytes?.Invoke() ?? 0;
+                var evictable = getEvictableBytes?.Invoke(creditUnit) ?? 0;
                 lock (gate)
                 {
                     shares = Shares;
@@ -267,10 +268,12 @@ internal sealed class IndexBuildCoordinator(
                     {
                         var buildsInFlight = activeBuildBytes + bulkBytes;
                         var queuedTotal = queued + pendingPass2Bytes;
-                        // Queued writes, pendingPass2, and evictable hot tiers are already counted in budget.Used; subtract them so unevictable isn't overstated.
+                        // Queued writes, pendingPass2, and evictable hot tiers (excluding creditUnit) are already counted in budget.Used; subtract them so unevictable isn't overstated.
                         var unevictable = Math.Max(0, budget.Used - forced - stubs - buildsInFlight - queuedTotal - creditBytes - evictable);
                         computedBound = shares.ReadAloneBound(stubs, forced, unevictable, buildsInFlight, queuedTotal);
                         boundShares = shares;
+                        var keepFreeFloor = Math.Max(extraKeepFree, shares.HeldBack + shares.PendingDetailsHoldBack);
+                        roomAboveKeepFree = Math.Max(0, shares.Limit - keepFreeFloor - forced - stubs - buildsInFlight - queuedTotal - unevictable - creditBytes);
                         own.SetReadAloneBound(computedBound);
                         break;
                     }
@@ -281,7 +284,7 @@ internal sealed class IndexBuildCoordinator(
             }
             if (reserveBytes > 0 && admission is not null)
             {
-                var want = Math.Min(reserveBytes, Math.Max(0, computedBound - creditBytes));
+                var want = Math.Min(reserveBytes, Math.Min(Math.Max(0, computedBound - creditBytes), roomAboveKeepFree));
                 if (want > 0)
                 {
                     var keepFree = Math.Max(extraKeepFree, boundShares.HeldBack + boundShares.PendingDetailsHoldBack);
@@ -336,6 +339,7 @@ internal sealed class IndexBuildCoordinator(
                 {
                     AbandonReaderLocked(lease);
                     Interlocked.Increment(ref outgrowCount);
+                    victim = lease;
                     wake = DrainWaitersLocked();
                     selfOutgrew = true;
                     return true;
@@ -358,13 +362,16 @@ internal sealed class IndexBuildCoordinator(
     internal void AbandonSelf(IndexBuildLease lease)
     {
         List<Waiter>? wake = null;
+        var abandoned = false;
         lock (gate)
         {
             if (lease.Outgrown || lease.Released || lease.ReadAlone) return;
             AbandonReaderLocked(lease);
             Interlocked.Increment(ref outgrowCount);
+            abandoned = true;
             wake = DrainWaitersLocked();
         }
+        if (abandoned) lease.CancelOutgrown();
         Wake(wake);
     }
 
@@ -393,6 +400,7 @@ internal sealed class IndexBuildCoordinator(
                     {
                         AbandonReaderLocked(lease);
                         Interlocked.Increment(ref outgrowCount);
+                        (toCancel ??= []).Add(lease);
                         wake = DrainWaitersLocked();
                         outgrown = true;
                         return false;
@@ -530,6 +538,7 @@ internal sealed class IndexBuildLease : IDisposable
     private readonly IndexBuildCoordinator coordinator;
     private readonly CancellationTokenSource? outgrownSource;
     private IndexReservation? reservation;
+    private long creditBytes;
     private volatile bool outgrown;
     private int handedOff;
     private int disposed;
@@ -538,22 +547,31 @@ internal sealed class IndexBuildLease : IDisposable
     {
         this.coordinator = coordinator;
         this.reservation = reservation;
+        this.creditBytes = Math.Max(0, creditBytes);
         ReadAlone = readAlone;
-        CreditBytes = Math.Max(0, creditBytes);
         ReadAloneBound = readAloneBound;
         EncodingScratchBytes = encodingScratch;
         if (!readAlone) outgrownSource = new CancellationTokenSource();
     }
 
-    internal void SetReservation(IndexReservation res) => reservation = res;
+    internal void SetReservation(IndexReservation res) => Interlocked.Exchange(ref reservation, res)?.Dispose();
 
     public bool ReadAlone { get; }
-    public long CreditBytes { get; }
+    public long CreditBytes => Interlocked.Read(ref creditBytes);
+    /// <summary>Clamps <see cref="CreditBytes"/> down to the actual pinned predecessor's current bytes (e.g. if the predecessor
+    /// was evicted or slimmed between entering the coordinator and <c>Hold</c>).</summary>
+    internal void ClampCredit(long actualCreditBytes)
+    {
+        var clamped = Math.Max(0, actualCreditBytes);
+        long current;
+        while ((current = Interlocked.Read(ref creditBytes)) > clamped)
+            if (Interlocked.CompareExchange(ref creditBytes, clamped, current) == current) return;
+    }
     public long ReadAloneBound { get; private set; }
     public long EncodingScratchBytes { get; }
     public long ChargedBytes { get; internal set; }
     /// <summary>Remaining up-front reserved bytes still available on this lease (for checks).</summary>
-    public long ReservedRemaining => reservation?.Remaining ?? 0;
+    public long ReservedRemaining => Volatile.Read(ref reservation)?.Remaining ?? 0;
     internal bool Released { get; set; }
     public bool Outgrown { get => outgrown; internal set => outgrown = value; }
     public CancellationToken OutgrownToken => outgrownSource?.Token ?? CancellationToken.None;
@@ -575,14 +593,18 @@ internal sealed class IndexBuildLease : IDisposable
     }
 
     /// <summary>Consumes up to <paramref name="bytes"/> from <see cref="reservation"/> and takes any remaining delta from
-    /// <see cref="IndexBudget.TryTake"/>, rolling back consumed reservation bytes if the budget take fails.</summary>
+    /// <see cref="IndexBudget.TryTake"/>, enforcing <paramref name="keepFree"/> even when consuming from <see cref="reservation"/>
+    /// so higher floors (<c>newDetailsFloor</c>, <c>NamesReserveBytes</c>, <c>HeldBack</c>) are never bypassed.</summary>
     private bool TryTakeBudgetOrReservation(long bytes, long keepFree)
     {
-        var fromRes = reservation?.TryConsumeUpTo(bytes) ?? 0;
+        var res = Volatile.Read(ref reservation);
+        var resAvail = res?.Remaining ?? 0;
+        if (coordinator.Budget.Free + resAvail - bytes < keepFree) return false;
+        var fromRes = res?.TryConsumeUpTo(bytes) ?? 0;
         var delta = bytes - fromRes;
         if (delta == 0) return true;
         if (coordinator.Budget.TryTake(delta, keepFree)) return true;
-        if (fromRes > 0) reservation!.Return(fromRes);
+        if (fromRes > 0) res!.Return(fromRes);
         return false;
     }
 
@@ -602,7 +624,7 @@ internal sealed class IndexBuildLease : IDisposable
             return true;
         }
         var otherActive = coordinator.OtherActiveBuildBytes(this);
-        var reservedAvail = reservation?.Remaining ?? 0;
+        var reservedAvail = Volatile.Read(ref reservation)?.Remaining ?? 0;
         if (coordinator.Budget.Free + reservedAvail + otherActive - bytes < keepFree) return false;
         if (!coordinator.TryGrowNormal(this, bytes, allowOutgrow, out var didOutgrow, out var abandonedSibling))
         {
@@ -639,19 +661,24 @@ internal sealed class IndexBuildLease : IDisposable
         if (outgrown) throw new BuildOutgrownException();
         var shares = coordinator.Shares;
         var keepFree = Math.Max(extraKeepFree, shares.HeldBack + shares.PendingDetailsHoldBack);
-        acquired = pool.TryAcquire(value, keepFree, out took, reservation: reservation);
+        var cost = StringPool.Cost(value);
+        IndexReservation? UsableReservation()
+        {
+            var res = Volatile.Read(ref reservation);
+            return res is not null && coordinator.Budget.Free + res.Remaining - cost >= keepFree ? res : null;
+        }
+        acquired = pool.TryAcquire(value, keepFree, out took, reservation: UsableReservation());
         if (acquired is null)
         {
             if (!ReadAlone && allowOutgrow)
             {
-                var cost = StringPool.Cost(value);
                 var otherActive = coordinator.OtherActiveBuildBytes(this);
-                var reservedAvail = reservation?.Remaining ?? 0;
+                var reservedAvail = Volatile.Read(ref reservation)?.Remaining ?? 0;
                 if (otherActive > 0 && coordinator.Budget.Free + reservedAvail + otherActive - cost >= keepFree)
                 {
                     coordinator.TryOutgrowOnBudgetPressure(this, out var selfOutgrew);
                     if (selfOutgrew) throw new BuildOutgrownException();
-                    acquired = pool.TryAcquire(value, keepFree, out took, reservation: reservation);
+                    acquired = pool.TryAcquire(value, keepFree, out took, reservation: UsableReservation());
                     if (acquired is null)
                     {
                         coordinator.AbandonSelf(this);
@@ -689,11 +716,13 @@ internal sealed class IndexBuildLease : IDisposable
     public void ReleaseBytes(long bytes) => coordinator.ReleaseLeaseBytes(this, bytes);
 
     /// <summary>Transfers ownership of a read-alone slot to the store's write completion callback. Returns the release callback
-    /// to run once the write commits, is refused, or is abandoned.</summary>
+    /// to run once the write commits, is refused, or is abandoned. Any unused build-time reservation is returned to the budget
+    /// immediately rather than staying locked while the async write completes.</summary>
     public Action HandOffReadAlone()
     {
         if (!ReadAlone) return static () => { };
         if (Interlocked.Exchange(ref handedOff, 1) != 0) return static () => { };
+        Interlocked.Exchange(ref reservation, null)?.Dispose();
         return ReleaseNow;
     }
 
@@ -701,7 +730,7 @@ internal sealed class IndexBuildLease : IDisposable
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         coordinator.FinishLease(this);
-        reservation?.Dispose();
+        Interlocked.Exchange(ref reservation, null)?.Dispose();
         outgrownSource?.Dispose();
     }
 

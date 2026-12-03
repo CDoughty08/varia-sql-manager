@@ -724,6 +724,7 @@ internal sealed partial class ObjectSearchService
                 var wholeFallback = false;
                 Dictionary<(string Kind, string Name), (long Created, long? Modified, BigQueryDetail Detail)> reused;
                 long creditBytes = 0;
+                DatabaseIndex? creditUnitRef = null;
                 var holdsDetails = false;
                 // Strictly BEFORE entering coordinator: load any cold parts via admission (no hold-and-wait on admission while
                 // holding a build-allowance share, docs/index-tiering-plan.md, Building inside the limit).
@@ -750,6 +751,7 @@ internal sealed partial class ObjectSearchService
                     {
                         EnsureNotPartialForRebuild(pinnedHeld, "DetailAsync");
                         creditBytes = pinnedHeld.Bytes;
+                        creditUnitRef = pinnedHeld;
                         holdsDetails = pinnedHeld.Detailed;
                         reused = BigQueryEntries.Known(pinnedHeld, definitions, carry: true);
                     }
@@ -762,27 +764,28 @@ internal sealed partial class ObjectSearchService
                 {
                     state.Index.Unpin(pinnedHeld);
                 }
-                // Wait only between units BEFORE opening any BigQuery pages or detail calls (D4). Pass 2 shares the build allowance,
-                // reserving a fair share up front above the dataset's details floor (evicting lower tiers via admission if needed)
-                // and lending/borrowing during gets.
-                var detailKeepFree = BigQueryDetailsFloor(Discovered(project), holds: holdsDetails);
-                var shares = Limits.Shares;
-                var fairShare = EvictionEnabled ? Math.Max(0, shares.NetBuildAllowance / Math.Max(1, BigQueryIndexLimits.Datasets + 1)) : 0;
-                var readAloneReserve = EvictionEnabled ? Math.Max(0, shares.NetBuildAllowance) : 0;
-                var reserveWait = EvictionEnabled && EvictableLedgerBytes() > 0 ? TimeSpan.FromMilliseconds(300) : TimeSpan.Zero;
-                using var lease = readAlone
-                    ? await coordinator.EnterReadAloneAsync(creditBytes, loop, reserveBytes: readAloneReserve, reserveTimeout: reserveWait, extraKeepFree: detailKeepFree)
-                    : await coordinator.EnterNormalAsync(creditBytes, loop, reserveBytes: fairShare, reserveTimeout: reserveWait, extraKeepFree: detailKeepFree);
-                using var readStop = CancellationTokenSource.CreateLinkedTokenSource(loop, lease.OutgrownToken);
-                var readToken = readStop.Token;
                 var entries = value.Listed.Select(item => reused.TryGetValue(BigQueryEntries.Key(item), out var had) ? item with { Detail = had.Detail } : item).ToArray();
                 reused.Clear();
-                ObjectIndexSkip? failed = null;
-                var failures = 0;
-                var calls = new List<int>();
                 var readList = wholeFallback
                     ? Enumerable.Range(0, entries.Length).Where(at => BigQueryEntries.HasDetails(entries[at])).ToArray()
                     : value.Read;
+                // Wait only between units BEFORE opening any BigQuery pages or detail calls (D4). Pass 2 shares the build allowance,
+                // reserving a work-sized share up front above the dataset's details floor (evicting lower tiers via admission if needed)
+                // and lending/borrowing during gets.
+                var detailKeepFree = BigQueryDetailsFloor(Discovered(project), holds: holdsDetails);
+                var shares = Limits.Shares;
+                var detailEstimate = Math.Max(64 * 1024L, (long)readList.Length * 8 * 1024L);
+                var fairShare = EvictionEnabled ? Math.Min(detailEstimate, Math.Max(0, shares.NetBuildAllowance / Math.Max(1, BigQueryIndexLimits.Datasets + 1))) : 0;
+                var readAloneReserve = EvictionEnabled ? Math.Min(detailEstimate, Math.Max(0, shares.NetBuildAllowance)) : 0;
+                var reserveWait = EvictionEnabled && EvictableLedgerBytes(creditUnitRef) > 0 ? TimeSpan.FromMilliseconds(300) : TimeSpan.Zero;
+                using var lease = readAlone
+                    ? await coordinator.EnterReadAloneAsync(creditBytes, loop, reserveBytes: readAloneReserve, reserveTimeout: reserveWait, extraKeepFree: detailKeepFree, creditUnit: creditUnitRef)
+                    : await coordinator.EnterNormalAsync(creditBytes, loop, reserveBytes: fairShare, reserveTimeout: reserveWait, extraKeepFree: detailKeepFree);
+                using var readStop = CancellationTokenSource.CreateLinkedTokenSource(loop, lease.OutgrownToken);
+                var readToken = readStop.Token;
+                ObjectIndexSkip? failed = null;
+                var failures = 0;
+                var calls = new List<int>();
                 long passBuiltBy = 0;
                 long bulkFetch = 0;
                 var transientGate = new object();
@@ -1071,6 +1074,9 @@ internal sealed partial class ObjectSearchService
                 // release the build-allowance lease before awaiting admission (no hold-and-wait), then re-acquire before Hold.
                 var effectiveDroppedAt = earlier is not null ? Store.GetEffectiveDroppedAt(sinkScope, IndexUnitKind.Dataset, earlier) : 0;
                 Dictionary<(string Kind, string Name), (long Created, long? Modified, BigQueryDetail Detail)> carried;
+                var reenterLease = false;
+                long reenterCreditBytes = 0;
+                DatabaseIndex? reenterCreditUnit = null;
                 var pinnedEarlier = state.Index.GetAndPin(key);
                 try
                 {
@@ -1083,15 +1089,12 @@ internal sealed partial class ObjectSearchService
                         readStop.Dispose();
                         lease.Dispose();
                         lease = null;
+                        reenterLease = true;
                         var hot = await EnsureAllPartsHotForRebuildAsync(args.ConnectionId, state, key, needListing: false, loop);
                         if (hot.Ready && hot.Unit is not null)
                             pinnedEarlier = state.Index.GetAndPin(key);
                         if (pinnedEarlier is null || !pinnedEarlier.FullyHot || pinnedEarlier.ChildrenLeftOut || pinnedEarlier.HydratedOnly)
                             canCarry = false;
-                        lease = readAlone
-                            ? await coordinator.EnterReadAloneAsync(pinnedEarlier?.Bytes ?? 0, loop)
-                            : await coordinator.EnterNormalAsync(pinnedEarlier?.Bytes ?? 0, loop);
-                        readStop = CancellationTokenSource.CreateLinkedTokenSource(loop, lease.OutgrownToken);
                     }
                     if (canCarry && pinnedEarlier is not null)
                     {
@@ -1102,10 +1105,20 @@ internal sealed partial class ObjectSearchService
                     {
                         carried = [];
                     }
+                    reenterCreditBytes = pinnedEarlier?.Bytes ?? 0;
+                    reenterCreditUnit = pinnedEarlier;
                 }
                 finally
                 {
                     state.Index.Unpin(pinnedEarlier);
+                }
+                // Re-acquire coordinator lease strictly AFTER unpinning pinnedEarlier so no pin is ever held across async waits.
+                if (reenterLease)
+                {
+                    lease = readAlone
+                        ? await coordinator.EnterReadAloneAsync(reenterCreditBytes, loop, creditUnit: reenterCreditUnit)
+                        : await coordinator.EnterNormalAsync(reenterCreditBytes, loop);
+                    readStop = CancellationTokenSource.CreateLinkedTokenSource(loop, lease.OutgrownToken);
                 }
                 // What pass 2 reads: every object with details that this build may not reuse: one the earlier read did not read
                 // whole, one created again or changed since, one marked Unconfirmed/PutBack, any when droppedAt > 0, and all when forced.
@@ -2222,6 +2235,7 @@ internal sealed partial class ObjectSearchService
     {
         // Pinned with the lookup: every read below takes its share as credit, which a listing that drops it meanwhile holds back.
         var old = state.Index.GetAndPin(project + "\u0001" + dataset);
+        lease?.ClampCredit(old?.Bytes ?? 0);
         try { return Hold(state, owner, project, dataset, entries, definitions, discovered, token, saved, details, old, lease, willPass2); }
         finally { state.Index.Unpin(old); }
     }

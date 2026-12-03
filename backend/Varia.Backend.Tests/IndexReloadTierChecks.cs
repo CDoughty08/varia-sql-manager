@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using Google.Apis.Bigquery.v2.Data;
 using Microsoft.Data.SqlClient;
+using Microsoft.Data.Sqlite;
 using Varia.Backend.Explorer;
 using Varia.Backend.Protocol;
 using Varia.Backend.Search;
@@ -45,6 +46,7 @@ internal static class IndexReloadTierChecks
         await GenerationReplacedMidTwoStepStartupAsync(check);
         await BigQueryPass2BuildAllowanceSharingAsync(check);
         await SqlLeftOutDefinitionsAdmissionRuleAsync(check);
+        await ReviewRound1RegressionChecksAsync(check);
     }
 
     private sealed class FakeSqlHost : IObjectSearchHost
@@ -77,7 +79,7 @@ internal static class IndexReloadTierChecks
     }
 
     private static DatabaseIndex BuildRichSqlUnit(IndexBudget budget, StringPool pool, string database, string tag, int tables, int columnsPerTable,
-        byte[] syncBytes, long number, int leftOut = 0, long neededBytes = 0, int defRepeat = 1)
+        byte[] syncBytes, long number, int leftOut = 0, long neededBytes = 0, int defRepeat = 1, bool includeProc = true)
     {
         var b = new ObjectTable.Builder();
         b.Text("dbo");
@@ -99,13 +101,16 @@ internal static class IndexReloadTierChecks
                 b.Details.SetTyped(cAt, intType, 4, 10, 0, (short)(c + 1), TypedFlags.None);
             }
         }
-        var procName = $"usp_{tag}_main";
-        b.Text(procName);
-        var pAt = b.Add("procedure", "Procedures", null, "dbo", procName, null, false);
-        listingRows.Add(new(9000, 0, 9000, 9000, pAt));
-        var defText = DefinitionText.Hold(string.Concat(Enumerable.Repeat($"CREATE PROCEDURE dbo.usp_{tag}_main AS SELECT N'def_marker_{tag}'; ", defRepeat)));
-        b.Text(defText);
-        b.SetDefinition(pAt, defText, cut: false);
+        if (includeProc)
+        {
+            var procName = $"usp_{tag}_main";
+            b.Text(procName);
+            var pAt = b.Add("procedure", "Procedures", null, "dbo", procName, null, false);
+            listingRows.Add(new(9000, 0, 9000, 9000, pAt));
+            var defText = DefinitionText.Hold(string.Concat(Enumerable.Repeat($"CREATE PROCEDURE dbo.usp_{tag}_main AS SELECT N'def_marker_{tag}'; ", defRepeat)));
+            b.Text(defText);
+            b.SetDefinition(pAt, defText, cut: false);
+        }
         var table = b.Build();
         var copies = new object?[table.Texts.Count];
         for (var i = 0; i < copies.Length; i++)
@@ -115,7 +120,7 @@ internal static class IndexReloadTierChecks
         var (namesStruct, childStruct, defStruct) = pooled.ComputeTierStructuralBytes(null, pooled: true);
         var structural = namesStruct + childStruct + defStruct + listingBytes.Length;
         budget.Force(structural);
-        var unit = new DatabaseIndex(database, pooled, structural, modules: 1, cut: leftOut, pooled: true)
+        var unit = new DatabaseIndex(database, pooled, structural, modules: includeProc ? 1 : 0, cut: leftOut, pooled: true)
         {
             LeftOut = leftOut,
             Sync = syncBytes,
@@ -499,11 +504,11 @@ internal static class IndexReloadTierChecks
                 idx.Put(BuildRichSqlUnit(first.Budget, first.Pool, "DbGrew", "grew_v1", tables: 120, columnsPerTable: 2, syncGrew1.ToBytes(), first.Store.ReadNumber()));
                 idx.Put(BuildRichSqlUnit(first.Budget, first.Pool, "DbTail", "tail_v1", tables: 300, columnsPerTable: 2, syncTail.ToBytes(), first.Store.ReadNumber()));
                 await first.Store.Idle();
-                unitNamesBytes = IndexUnitCodec.PureNamesBytes(first.Store.Find(scope, IndexUnitKind.Database, "DbFits")!.Summary);
+                unitNamesBytes = IndexUnitCodec.StartupNamesEstimate(first.Store.Find(scope, IndexUnitKind.Database, "DbFits")!.Summary);
             }
 
             // Limit puts total over NamesCap (because DbTail is large), while DbFits + DbGrew initially fit the prefix (~2.5x unitNamesBytes).
-            var limit = unitNamesBytes * 5 + 4096;
+            var limit = unitNamesBytes * 5 + 8192;
             host.Priority = ["DbFits", "DbGrew"];
             using (var second = NewService(folder, host, new ObjectIndexLimits { MemoryBytes = limit, NamesReserveBytes = limit / ObjectIndexLimits.NamesReserveShare }))
             {
@@ -686,8 +691,9 @@ internal static class IndexReloadTierChecks
             using (var second = NewService(folder))
             {
                 var id = Guid.NewGuid().ToString();
-                var partLoadSeenInPass2 = false;
-                var activeReadersDuringPartLoad = -1;
+                var partLoadsBeforePass1 = 0;
+                var partLoadsInPass2 = 0;
+                var maxActiveReadersDuringPartLoad = 0;
                 var readAloneDuringPartLoad = false;
                 var pass1Done = false;
 
@@ -695,26 +701,33 @@ internal static class IndexReloadTierChecks
                 {
                     if (ds != "ds_warm") return;
                     pass1Done = true;
-                    // Force save so unit has DiskCopy.Saved, clear PendingPass2 via eviction test seam? Instead,
-                    // simulate a cold dataset entering Pass 2 by checking BeforePartLoadForChecks during Pass 1's cold-part warm too!
+                    // Flush Pass 1's pending dataset to disk and evict its Children tier BEFORE Pass 2 (DetailAsync) runs,
+                    // exercising DetailAsync's own cold-part warming outside coordinator!
+                    second.FlushPendingPass2ForTestsAsync().GetAwaiter().GetResult();
+                    second.Store.Idle().GetAwaiter().GetResult();
+                    var u = second.IndexOf(id)?.Get(Billing + "\u0001ds_warm");
+                    if (u is not null && u.IsHot(IndexLedgerTier.Children))
+                        second.IndexOf(id)!.Evict(u, IndexLedgerTier.Children);
                 };
                 second.BeforePartLoadForChecks = (_, _, _, _) =>
                 {
-                    // Pass 1 loads cold Children/Definitions of the T-4 Names-only reloaded unit before Known():
-                    // coordinator MUST hold zero active readers while admission runs (no hold-and-wait!).
-                    partLoadSeenInPass2 = true;
-                    activeReadersDuringPartLoad = second.BuildCoordinator.ActiveReaders;
-                    readAloneDuringPartLoad = second.BuildCoordinator.ReadAloneActive;
+                    // Both Pass 1 (warming Names-only reloaded unit) and Pass 2 (warming Children evicted after Pass 1)
+                    // MUST hold zero coordinator leases while awaiting admission (no hold-and-wait!).
+                    if (pass1Done) Interlocked.Increment(ref partLoadsInPass2);
+                    else Interlocked.Increment(ref partLoadsBeforePass1);
+                    var readers = second.BuildCoordinator.ActiveReaders;
+                    if (readers > maxActiveReadersDuringPartLoad) maxActiveReadersDuringPartLoad = readers;
+                    if (second.BuildCoordinator.ReadAloneActive) readAloneDuringPartLoad = true;
                     return Task.CompletedTask;
                 };
 
                 var res = await BuildBqAsync(second, source, id, allProjects: false);
                 await second.Store.Idle();
 
-                check(res.Status.State == "ready" && pass1Done && partLoadSeenInPass2
-                    && activeReadersDuringPartLoad == 0 && !readAloneDuringPartLoad
+                check(res.Status.State == "ready" && pass1Done && partLoadsBeforePass1 > 0 && partLoadsInPass2 > 0
+                    && maxActiveReadersDuringPartLoad == 0 && !readAloneDuringPartLoad
                     && source.TablesOf.GetValueOrDefault(Billing + ".ds_warm") == 1,
-                    $"T-4.6b: warming cold parts before rebuild/Pass 2 never holds a coordinator lease while awaiting admission (seen={partLoadSeenInPass2}, activeReaders={activeReadersDuringPartLoad}, readAlone={readAloneDuringPartLoad}, tables={source.TablesOf.GetValueOrDefault(Billing + ".ds_warm")})");
+                    $"T-4.6b: warming cold parts in Pass 1 and Pass 2 (DetailAsync) never holds a coordinator lease while awaiting admission (pass1Loads={partLoadsBeforePass1}, pass2Loads={partLoadsInPass2}, maxReaders={maxActiveReadersDuringPartLoad}, readAlone={readAloneDuringPartLoad}, tables={source.TablesOf.GetValueOrDefault(Billing + ".ds_warm")})");
 
                 second.Forget(id);
                 await second.Store.Idle();
@@ -777,24 +790,29 @@ internal static class IndexReloadTierChecks
                 check(second.ShouldRecoverUnchanged(savedLeft.Summary, 0),
                     "T-4.7: admission rule admits LeftOutDb re-read when evictable tiers provide room above NamesReserveBytes");
 
-                // Reloading LeftOutDb via IndexAsync must trigger "whole" (re-reading LeftOutDb from server to recover definitions)!
+                // Reloading LeftOutDb via IndexAsync must trigger "whole", automatically evict evictable lower tiers and
+                // reserve room above NamesReserveBytes BEFORE DatabaseReader starts (zero manual EvictBytes!), so recovery succeeds!
                 var c2 = Guid.NewGuid().ToString();
                 var outcomes = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
                 var wholeReads = 0;
+                long freeAtReaderStart = -1;
+                var evictionsBefore = second.EvictionCounts.Evictions;
                 second.ReloadOutcome = (db, o) => outcomes[db] = o;
                 second.SqlListDatabasesForChecks = (_, _) => Task.FromResult<List<string>>(["LeftOutDb"]);
                 second.SqlFingerprintForChecks = (_, _) => Task.FromResult<SqlFingerprint?>(printLeft);
                 second.SqlDatabaseReaderForChecks = (_, db, _, _, reader, _) =>
                 {
                     Interlocked.Increment(ref wholeReads);
-                    // Evict lower tiers if needed and return recovered unit with LeftOut = 0.
-                    second.EvictBytes(128 * 1024L);
+                    freeAtReaderStart = second.Budget.Free;
                     return Task.FromResult<DatabaseIndex?>(BuildRichSqlUnit(second.Budget, second.Pool, db, "leftout_recovered", tables: 5, columnsPerTable: 2, syncLeft.ToBytes(), reader.Number, leftOut: 0));
                 };
                 await second.IndexAsync(new(c2, Guid.NewGuid().ToString()), CancellationToken.None);
                 await second.Store.Idle();
-                check(outcomes.GetValueOrDefault("LeftOutDb") == "whole" && wholeReads == 1 && second.IndexOf(c2)?.Get("LeftOutDb")?.LeftOut == 0,
-                    $"T-4.7: SQL reload re-reads LeftOutDb whole under admission rule (outcome={outcomes.GetValueOrDefault("LeftOutDb")}, reads={wholeReads})");
+                check(outcomes.GetValueOrDefault("LeftOutDb") == "whole" && wholeReads == 1
+                    && freeAtReaderStart >= second.Limits.NamesReserveBytes
+                    && second.EvictionCounts.Evictions > evictionsBefore
+                    && second.IndexOf(c2)?.Get("LeftOutDb")?.LeftOut == 0,
+                    $"T-4.7: SQL reload automatically evicts & reserves above NamesReserveBytes before recovering LeftOutDb (outcome={outcomes.GetValueOrDefault("LeftOutDb")}, reads={wholeReads}, freeAtStart={freeAtReaderStart}, reserve={second.Limits.NamesReserveBytes}, evictions={second.EvictionCounts.Evictions - evictionsBefore})");
 
                 // Now test the negative case: when EvictableDb is pinned (unevictable) so FreeRetryRoomBytes <= leftOutNeed,
                 // ShouldRecoverUnchanged returns false and reload keeps LeftOutDb unchanged without looping!
@@ -854,6 +872,293 @@ internal static class IndexReloadTierChecks
             second.Forget(cOther);
             await second.Store.Idle();
             check(second.Budget.Used == 0, $"T-4.7: forgetting all connections leaves budget clean (used={second.Budget.Used})");
+        }
+    }
+
+    // ---- 8. Adversarial R1 regression checks (#1, #3, #4, #7, #8/#15, #11, #13, #14, #16, #17) ----
+
+    private static async Task ReviewRound1RegressionChecksAsync(Action<bool, string> check)
+    {
+        // R1-#1: LoadPartAsync(..., Children) on a Names-only (and stub-only) unit with definitions while budget.Free < NamesReserveBytes
+        // MUST skip decoding Definitions completely and preserve Modules/Cut/LeftOut and BigQueryFacts without corruption.
+        {
+            using var folder = new BigQueryReloadChecks.Folder();
+            var host = new FakeSqlHost();
+            var (sync, print) = MakeSqlSync(401, "part-pressure");
+            int origModules, origCut, origLeftOut;
+            using (var first = NewService(folder, host))
+            {
+                var c1 = Guid.NewGuid().ToString();
+                var scope = first.ScopeOf(c1, host.Profile(c1))!;
+                var unit = BuildRichSqlUnit(first.Budget, first.Pool, "DefDb", "defp", tables: 12, columnsPerTable: 4, sync.ToBytes(), first.Store.ReadNumber(), defRepeat: 8, leftOut: 1, neededBytes: 64 * 1024);
+                origModules = unit.Modules;
+                origCut = unit.Cut;
+                origLeftOut = unit.LeftOut;
+                first.IndexForChecks(c1, scope).Put(unit);
+                await first.Store.Idle();
+            }
+
+            var limit = 512 * 1024L;
+            using (var second = NewService(folder, host, new ObjectIndexLimits { MemoryBytes = limit, NamesReserveBytes = limit / ObjectIndexLimits.NamesReserveShare }))
+            {
+                var c2 = Guid.NewGuid().ToString();
+                var scope = second.ScopeOf(c2, host.Profile(c2))!;
+                var idx = second.IndexForChecks(c2, scope);
+                var saved = second.Store.Find(scope, IndexUnitKind.Database, "DefDb")!;
+                // Load as stub-only, then push budget.Free strictly below NamesReserveBytes (leaving just enough for Names+Children, not Definitions).
+                var stubLoad = second.Store.LoadStub(saved, idx);
+                check(stubLoad.Value is not null, "T-4.R1-1: stub load succeeded");
+                var stubUnit = stubLoad.Value!;
+                stubUnit.Sync = sync.ToBytes();
+                idx.Put(stubUnit);
+
+                var hold = Math.Max(0, second.Budget.Free - second.Limits.NamesReserveBytes + 32 * 1024L);
+                check(second.Budget.TryTake(hold), "T-4.R1-1: pushed budget.Free below NamesReserveBytes");
+                try
+                {
+                    var outcome = await second.LoadPartAsync(c2, "DefDb", IndexLedgerTier.Names | IndexLedgerTier.Children, priority: IndexAdmissionPriority.Interactive, token: CancellationToken.None);
+                    check(outcome == PartLoadOutcome.Attached
+                        && stubUnit.IsHot(IndexLedgerTier.Names) && stubUnit.IsHot(IndexLedgerTier.Children)
+                        && !stubUnit.IsHot(IndexLedgerTier.Definitions) && stubUnit.Table.DefinitionsCold
+                        && stubUnit.Modules == origModules && stubUnit.Cut == origCut && stubUnit.LeftOut == origLeftOut,
+                        $"T-4.R1-1: Children part load under NamesReserve pressure preserves Modules/Cut/LeftOut (outcome={outcome}, hot={stubUnit.HotTiers}, mods={stubUnit.Modules}/{origModules}, cut={stubUnit.Cut}/{origCut}, leftOut={stubUnit.LeftOut}/{origLeftOut})");
+                }
+                finally
+                {
+                    second.Budget.Release(hold);
+                }
+                second.Forget(c2);
+                await second.Store.Idle();
+                check(second.Budget.Used == 0, $"T-4.R1-1: clean release (used={second.Budget.Used})");
+            }
+        }
+
+        // R1-#3: Waking a stub-only tables-only (0 definitions, has children) unit for Names alone must mark DefinitionsCold == false.
+        {
+            using var folder = new BigQueryReloadChecks.Folder();
+            var host = new FakeSqlHost();
+            var (sync, _) = MakeSqlSync(402, "no-defs");
+            using (var first = NewService(folder, host))
+            {
+                var c1 = Guid.NewGuid().ToString();
+                var scope = first.ScopeOf(c1, host.Profile(c1))!;
+                var noDefUnit = BuildRichSqlUnit(first.Budget, first.Pool, "NoDefDb", "nodef", tables: 4, columnsPerTable: 2, sync.ToBytes(), first.Store.ReadNumber(), includeProc: false);
+                first.IndexForChecks(c1, scope).Put(noDefUnit);
+                await first.Store.Idle();
+            }
+
+            using (var second = NewService(folder, host))
+            {
+                var c2 = Guid.NewGuid().ToString();
+                var scope = second.ScopeOf(c2, host.Profile(c2))!;
+                var idx = second.IndexForChecks(c2, scope);
+                var saved = second.Store.Find(scope, IndexUnitKind.Database, "NoDefDb")!;
+                var stubUnit = second.Store.LoadStub(saved, idx).Value!;
+                stubUnit.Sync = sync.ToBytes();
+                idx.Put(stubUnit);
+                var outcome = await second.LoadPartAsync(c2, "NoDefDb", IndexLedgerTier.Names, priority: IndexAdmissionPriority.Interactive, token: CancellationToken.None);
+                check(outcome == PartLoadOutcome.Attached
+                    && stubUnit.IsHot(IndexLedgerTier.Names) && !stubUnit.IsHot(IndexLedgerTier.Children)
+                    && stubUnit.IsHot(IndexLedgerTier.Definitions) && !stubUnit.Table.DefinitionsCold,
+                    $"T-4.R1-3: waking tables-only stub for Names keeps Definitions non-cold (outcome={outcome}, hot={stubUnit.HotTiers}, defsCold={stubUnit.Table.DefinitionsCold})");
+                second.Forget(c2);
+                await second.Store.Idle();
+                check(second.Budget.Used == 0, $"T-4.R1-3: clean release (used={second.Budget.Used})");
+            }
+        }
+
+        // R1-#4: Oversized / non-blob unit_names.block during FetchNamesBlocks queues DamageWork and refuses the unit.
+        {
+            using var folder = new BigQueryReloadChecks.Folder();
+            var source = new BigQueryReloadChecks.Source();
+            source.Add(Billing, "ds_corrupt", [.. Enumerable.Range(0, 60).Select(i => new BigQueryReloadChecks.Item("TABLE", $"t_{i:D3}", 1_700_000_000_000 + i, Columns: 2))]);
+            source.Add("proj-disc", "ds_tail", [.. Enumerable.Range(0, 260).Select(i => new BigQueryReloadChecks.Item("TABLE", $"tail_{i:D3}", 1_700_000_000_000 + i, Columns: 2))]);
+            long corruptEst;
+            IndexStoreScope bqScope;
+            using (var first = NewService(folder))
+            {
+                var id1 = Guid.NewGuid().ToString();
+                await BuildBqAsync(first, source, id1, allProjects: true);
+                await first.Store.Idle();
+                bqScope = first.IndexOf(id1)!.Sink!.Scope;
+                var saved = first.Store.Find(bqScope, IndexUnitKind.Dataset, Billing, "ds_corrupt")!;
+                corruptEst = IndexUnitCodec.StartupNamesEstimate(saved.Summary);
+            }
+
+            // Corrupt unit_names.block directly in SQLite to a non-blob string so Blob(...) returns null in FetchNamesBlocks.
+            var dbPath = Directory.GetFiles(folder.Path, "*.db").First();
+            using (var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString()))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "UPDATE unit_names SET block = 'corrupt-text-not-a-blob'";
+                cmd.ExecuteNonQuery();
+            }
+
+            var limit = corruptEst * 3 + 4096;
+            using (var second = NewService(folder, limits: new ObjectIndexLimits { MemoryBytes = limit, NamesReserveBytes = limit / ObjectIndexLimits.NamesReserveShare }))
+            {
+                var listed = second.Store.List(bqScope, out _, out var overCap, CancellationToken.None, tiered: true);
+                using var hold = IndexStore.Holding(listed);
+                check(overCap && listed.Count == 2, $"T-4.R1-4: listed over-cap scope (overCap={overCap}, count={listed.Count})");
+                var (_, damaged) = second.Store.FetchNamesBlocks(listed, CancellationToken.None);
+                await second.Store.Idle();
+                // DamageWork must have converted the damaged rows into hint rows (no live generation).
+                var afterFind = second.Store.Find(bqScope, IndexUnitKind.Dataset, Billing, "ds_corrupt");
+                check(damaged.Count == listed.Count && afterFind is null,
+                    $"T-4.R1-4: FetchNamesBlocks reports damaged rows and queues DamageWork (damaged={damaged.Count}/{listed.Count}, afterFindNull={afterFind is null})");
+            }
+        }
+
+        // R1-#11 & R1-#13 & R1-#16: IndexBuildLease keepFree floor enforcement on reservation, immediate reservation release
+        // in HandOffReadAlone(), and OutgrownToken cancellation on self-outgrow.
+        {
+            var limits = new ObjectIndexLimits { MemoryBytes = 4 * 1024 * 1024, NamesReserveBytes = 1024 * 1024 };
+            var budget = new IndexBudget(limits.MemoryBytes);
+            var pool = new StringPool(budget);
+            var queue = new IndexAdmissionQueue(budget);
+            var coord = new IndexBuildCoordinator(budget, limits, () => 0, () => 0, admission: queue);
+
+            // R1-#11: Take filler so budget.Free is strictly BELOW highFloor (1 MiB) while still above HeldBack + 128 KiB,
+            // so EnterReadAloneAsync reserves 128 KiB, yet budget.Free + res.Remaining < highFloor!
+            var highFloor = 1024 * 1024L;
+            var filler = limits.MemoryBytes - highFloor + 64 * 1024L;
+            check(budget.TryTake(filler), "T-4.R1-11: took filler");
+            var existingText = pool.TryAcquire("already_pooled_string", keepFree: 0, out _);
+            check(existingText is not null, "T-4.R1-11: pre-seeded pooled string");
+            try
+            {
+                using (var raLease = await coord.EnterReadAloneAsync(0, CancellationToken.None, reserveBytes: 128 * 1024L, reserveTimeout: TimeSpan.FromSeconds(1)))
+                {
+                    check(raLease.ReservedRemaining > 0, $"T-4.R1-11: read-alone acquired reservation ({raLease.ReservedRemaining})");
+                    var chargeRefused = !raLease.TryChargeBudget(32 * 1024L, extraKeepFree: highFloor);
+                    var newTextRefused = !raLease.TryAcquireText(pool, new string('x', 8192), extraKeepFree: highFloor, out var gotNew, out _);
+                    var existingAllowed = raLease.TryAcquireText(pool, "already_pooled_string", extraKeepFree: highFloor, out var gotExisting, out var tookExisting);
+                    if (gotExisting is not null) pool.Release([gotExisting]);
+                    if (gotNew is not null) pool.Release([gotNew]);
+                    check(chargeRefused && newTextRefused && existingAllowed && tookExisting == 0,
+                        $"T-4.R1-11: ReadAlone reservation respects higher keepFree floor while allowing already-pooled strings (chargeRefused={chargeRefused}, newTextRefused={newTextRefused}, existingAllowed={existingAllowed}, tookExisting={tookExisting})");
+
+                    // R1-#13: HandOffReadAlone() must release unused reservation immediately BEFORE the returned callback runs!
+                    var resBeforeHandOff = raLease.ReservedRemaining;
+                    var usedBeforeHandOff = budget.Used;
+                    var finishWrite = raLease.HandOffReadAlone();
+                    var resAfterHandOff = raLease.ReservedRemaining;
+                    var usedAfterHandOff = budget.Used;
+                    check(resBeforeHandOff > 0 && resAfterHandOff == 0 && usedAfterHandOff == usedBeforeHandOff - resBeforeHandOff && coord.ReadAloneActive,
+                        $"T-4.R1-13: HandOffReadAlone releases unused reservation immediately while keeping slot until write finishes (resBefore={resBeforeHandOff}, resAfter={resAfterHandOff}, deltaUsed={usedBeforeHandOff - usedAfterHandOff}, active={coord.ReadAloneActive})");
+                    finishWrite();
+                    check(!coord.ReadAloneActive, "T-4.R1-13: write callback releases read-alone slot");
+                }
+            }
+            finally
+            {
+                if (existingText is not null) pool.Release([existingText]);
+                budget.Release(filler);
+            }
+
+            // R1-#16: Self-outgrow cancels OutgrownToken immediately for sibling workers.
+            using (var selfLease = await coord.EnterNormalAsync(0, CancellationToken.None))
+            {
+                var huge = limits.Shares.NetBuildAllowance + 4096;
+                var threwOutgrown = false;
+                try { selfLease.TryChargeBudget(huge, extraKeepFree: 0, allowOutgrow: true); }
+                catch (BuildOutgrownException) { threwOutgrown = true; }
+                check(threwOutgrown && selfLease.Outgrown && selfLease.OutgrownToken.IsCancellationRequested,
+                    $"T-4.R1-16: TryGrowNormal self-outgrow cancels OutgrownToken immediately (threw={threwOutgrown}, outgrown={selfLease.Outgrown}, cancelled={selfLease.OutgrownToken.IsCancellationRequested})");
+            }
+            using (var abandonLease = await coord.EnterNormalAsync(0, CancellationToken.None))
+            {
+                coord.AbandonSelf(abandonLease);
+                check(abandonLease.Outgrown && abandonLease.OutgrownToken.IsCancellationRequested,
+                    $"T-4.R1-16: AbandonSelf cancels OutgrownToken immediately (outgrown={abandonLease.Outgrown}, cancelled={abandonLease.OutgrownToken.IsCancellationRequested})");
+            }
+            check(budget.Used == 0, $"T-4.R1-11/13/16: clean budget (used={budget.Used})");
+        }
+
+        // R1-#14 & R1-#8/#15: Unchanged SQL Server tiered reload marks unit used in unit_use, and case-mismatched priority DB
+        // ("db_active" vs "DB_ACTIVE") is prioritized and stamped newest on over-cap startup.
+        {
+            using var folder = new BigQueryReloadChecks.Folder();
+            var host = new FakeSqlHost();
+            var (syncAct, printAct) = MakeSqlSync(403, "active-case");
+            var (syncOld, printOld) = MakeSqlSync(404, "old-case");
+            long unitEst;
+            DateTime usedBefore;
+            using (var first = NewService(folder, host))
+            {
+                var c1 = Guid.NewGuid().ToString();
+                var scope = first.ScopeOf(c1, host.Profile(c1))!;
+                var idx = first.IndexForChecks(c1, scope);
+                idx.Put(BuildRichSqlUnit(first.Budget, first.Pool, "DB_ACTIVE", "act", tables: 80, columnsPerTable: 2, syncAct.ToBytes(), first.Store.ReadNumber()));
+                idx.Put(BuildRichSqlUnit(first.Budget, first.Pool, "DB_OLD", "old", tables: 80, columnsPerTable: 2, syncOld.ToBytes(), first.Store.ReadNumber()));
+                await first.Store.Idle();
+                var savedAct = first.Store.Find(scope, IndexUnitKind.Database, "DB_ACTIVE")!;
+                unitEst = IndexUnitCodec.StartupNamesEstimate(savedAct.Summary);
+                usedBefore = savedAct.UsedAt;
+            }
+
+            // Advance wall-clock tick slightly so unit_use update is observable (SQLite stores UTC ticks).
+            await Task.Delay(25);
+            // Case-mismatched priority name ("db_active" for canonical "DB_ACTIVE") + over-cap limit fitting 1 unit.
+            var limit = unitEst * 3 + 4096;
+            host.Priority = ["db_active"];
+            using (var second = NewService(folder, host, new ObjectIndexLimits { MemoryBytes = limit, NamesReserveBytes = limit / ObjectIndexLimits.NamesReserveShare }))
+            {
+                var c2 = Guid.NewGuid().ToString();
+                var scope = second.ScopeOf(c2, host.Profile(c2))!;
+                second.SqlListDatabasesForChecks = (_, _) => Task.FromResult<List<string>>(["DB_OLD", "DB_ACTIVE"]);
+                second.SqlFingerprintForChecks = (db, _) => Task.FromResult<SqlFingerprint?>(db == "DB_ACTIVE" ? printAct : printOld);
+                second.SqlDatabaseReaderForChecks = (_, _, _, _, _, _) => Task.FromResult<DatabaseIndex?>(null);
+
+                await second.IndexAsync(new(c2, Guid.NewGuid().ToString()), CancellationToken.None);
+                second.Store.FlushUses();
+                await second.Store.Idle();
+
+                var actUnit = second.IndexOf(c2)?.Get("DB_ACTIVE");
+                var oldUnit = second.IndexOf(c2)?.Get("DB_OLD");
+                var afterAct = second.Store.Find(scope, IndexUnitKind.Database, "DB_ACTIVE")!;
+                var afterOld = second.Store.Find(scope, IndexUnitKind.Database, "DB_OLD")!;
+                check(actUnit is { StubOnly: false } && actUnit.IsHot(IndexLedgerTier.Names)
+                    && oldUnit is { StubOnly: true }
+                    && afterAct.UsedAt > usedBefore && afterOld.UsedAt > usedBefore,
+                    $"T-4.R1-8/14/15: case-mismatched priority DB loads hot, tail stays stub, and both unchanged tiered reloads mark unit_use (actHot={actUnit?.HotTiers}, oldStub={oldUnit?.StubOnly}, actUsedAdvanced={afterAct.UsedAt > usedBefore}, oldUsedAdvanced={afterOld.UsedAt > usedBefore})");
+                second.Forget(c2);
+                await second.Store.Idle();
+                check(second.Budget.Used == 0, $"T-4.R1-8/14/15: clean budget (used={second.Budget.Used})");
+            }
+        }
+
+        // R1-#17: ResourceSet left-out definitions records NeededBytes and HasRoomForLeftOutResource refuses re-read when
+        // FreeRetryRoomBytes(NamesReserveBytes) <= set.NeededBytes.
+        {
+            var limit = 512 * 1024L;
+            var limits = new ObjectIndexLimits { MemoryBytes = limit, NamesReserveBytes = limit / ObjectIndexLimits.NamesReserveShare };
+            using var folder = new BigQueryReloadChecks.Folder();
+            using var service = NewService(folder, limits: limits);
+            // Fill budget so free is strictly below NamesReserveBytes.
+            var hold = Math.Max(0, service.Budget.Free - limits.NamesReserveBytes + 16 * 1024L);
+            check(service.Budget.TryTake(hold), "T-4.R1-17: took filler below NamesReserveBytes");
+            try
+            {
+                var builder = new ObjectTable.Builder();
+                builder.Text("sys");
+                builder.Text("sp_big");
+                var defText = DefinitionText.Hold(new string('D', 20_000));
+                builder.Text(defText);
+                var idx0 = builder.Add("procedure", "Stored Procedures", null, "sys", "sp_big", null, false);
+                builder.SetDefinition(idx0, defText, false);
+                var table = builder.Build();
+                var key = new ResourceKey("16.0.1000", 3, 1, null, 42, true);
+                var set = await service.AcquireResourceAsync(key, _ => Task.FromResult(table), skipSaved: true, token: CancellationToken.None);
+                check(set.LeftOut == 1 && set.NeededBytes > 0 && !service.HasRoomForLeftOutResource(set.Bytes, set.NeededBytes),
+                    $"T-4.R1-17: ResourceSet records NeededBytes and refuses immediate retry when room <= NeededBytes (leftOut={set.LeftOut}, needed={set.NeededBytes})");
+                service.Resources.Release(set);
+            }
+            finally
+            {
+                service.Budget.Release(hold);
+            }
         }
     }
 }

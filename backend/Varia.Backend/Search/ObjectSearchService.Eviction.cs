@@ -106,16 +106,19 @@ internal sealed partial class ObjectSearchService
         return freed;
     }
 
-    /// <summary>Evicts only lower tiers (children, definitions, listings) in strict LRU order to make room for startup Names
-    /// loads without evicting other connections' hot Names (startup's Names-cap check already bounds Names).</summary>
-    internal long EvictLowerTiersForStartup(long needed, CancellationToken token = default)
+    /// <summary>Evicts only lower tiers (children, definitions, listings) in strict LRU order until <see cref="IndexBudget.Free"/>
+    /// reaches <paramref name="targetFree"/> (accounting for negative <c>budget.Free</c> and bytes absorbed by admission) or nothing
+    /// evictable remains, without evicting other connections' hot Names (startup's Names-cap check already bounds Names).</summary>
+    internal long EvictLowerTiersForStartup(long targetFree, CancellationToken token = default)
     {
-        if (!EvictionEnabled || needed <= 0) return 0;
+        if (!EvictionEnabled || targetFree <= 0) return 0;
         long freed = 0;
-        while (freed < needed)
+        while (true)
         {
+            var deficit = targetFree - budget.Free;
+            if (deficit <= 0) break;
             token.ThrowIfCancellationRequested();
-            var victims = ledger.PickVictims(needed - freed, IndexLedgerTier.LowerTiers, CanEvict, maxVictims: 256);
+            var victims = ledger.PickVictims(deficit, IndexLedgerTier.LowerTiers, CanEvict, maxVictims: 256);
             if (victims.Count == 0) break;
             var progress = false;
             foreach (var victim in victims)
@@ -124,7 +127,7 @@ internal sealed partial class ObjectSearchService
                 var (got, did) = EvictOne(victim.Entry, victim.Tier);
                 freed += got;
                 progress |= did;
-                if (freed >= needed) break;
+                if (budget.Free >= targetFree) break;
             }
             if (!progress) break;
         }

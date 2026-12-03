@@ -1189,11 +1189,11 @@ internal static class IndexUnitCodec
     /// bytes provoke (a frame zstd refuses, a count that sizes nothing sensible) is refused as Corrupt, so no caller maps a
     /// damaged unit as a disk failure; memory, the disk and cancellation stay what they are.</summary>
     public static LoadedUnit Decode(IndexUnitSummary summary, IIndexBlockSource source, IndexFileUnit.Account account, bool children, IndexFileUnit.Segments<object?> held,
-        CancellationToken token)
+        CancellationToken token, bool definitions = true)
     {
         try
         {
-            return Read(summary, source, account, children, held, token);
+            return Read(summary, source, account, children, definitions, held, token);
         }
         catch (Exception error) when (error is InvalidDataException or ArgumentException or IndexOutOfRangeException or OverflowException or FormatException or InvalidCastException)
         {
@@ -1201,7 +1201,7 @@ internal static class IndexUnitCodec
         }
     }
 
-    private static LoadedUnit Read(IndexUnitSummary summary, IIndexBlockSource source, IndexFileUnit.Account account, bool children, IndexFileUnit.Segments<object?> held,
+    private static LoadedUnit Read(IndexUnitSummary summary, IIndexBlockSource source, IndexFileUnit.Account account, bool children, bool definitions, IndexFileUnit.Segments<object?> held,
         CancellationToken token)
     {
         var kind = summary.Kind;
@@ -1579,8 +1579,52 @@ internal static class IndexUnitCodec
             }
         }
 
-        // Definitions, in global id order, each with its owners.
+        // Definitions, in global id order, each with its owners. When definitions == false (tiered Children-only part load),
+        // skip decoding/pooling Definitions and Listing sections completely so unrequested definitions are neither charged nor
+        // dropped under budget pressure (preserving Modules/Cut/LeftOut and BigQueryFacts from disk).
         var definitionBlocks = summary.Blocks[(int)IndexSection.Definitions];
+        if (!definitions)
+        {
+            if (definitionBlocks == 0 && summary.RawBytes[(int)IndexSection.Definitions] != 0) throw Corrupt();
+            foreach (ref readonly var slot in slots.AsSpan())
+                foreach (var id in (ReadOnlySpan<int>)[slot.Partitioning, slot.Clustering, slot.Signature])
+                    if (id >= 0 && ((string)held[id]!).Length > IndexFileLimits.FactChars) throw Limits();
+
+            var listingBytesSkip = summary.RawBytes[(int)IndexSection.Listing];
+            if (listingBytesSkip < 0 || listingBytesSkip > IndexFileLimits.ExtraBytes) throw Limits();
+            if (summary.Blocks[(int)IndexSection.Listing] == 0 && listingBytesSkip != 0) throw Corrupt();
+            if (namesBytes + listingBytesSkip != summary.NamesBytes) throw Corrupt();
+
+            var childrenColdSkip = !children && (summary.Blocks[(int)IndexSection.ChildNames] > 0 || summary.Blocks[(int)IndexSection.Children] > 0);
+            var definitionsColdSkip = definitionBlocks > 0;
+            if (!definitionsColdSkip)
+            {
+                for (var at = 0; at < entries.Length; at++)
+                    if (entries[at].Definition >= held.Count) { definitionsColdSkip = true; break; }
+            }
+            if (definitionsColdSkip)
+            {
+                for (var at = 0; at < entries.Length; at++)
+                {
+                    entries[at].Definition = -1;
+                    entries[at].Flags &= unchecked((byte)~ObjectTable.CutFlag);
+                }
+            }
+            if (!children) (modules, cut) = (modules - childDefinitions, cut - childCut);
+            (modules, cut) = (Math.Max(0, modules), Math.Max(0, cut));
+            if (!children) (modules, cut) = (Math.Min(modules, IndexFileUnit.CountsFor(entries.Length)), Math.Min(cut, IndexFileUnit.CountsFor(entries.Length)));
+            leftOut = Math.Min(leftOut, cut);
+
+            var partTable = ObjectTable.FromParts(entries, held.ToArray(), shapeList, dates, parts is null ? null : ObjectDetails.FromParts(parts),
+                keptNames, children ? childEnd : keptNames, childrenCold: childrenColdSkip, definitionsCold: definitionsColdSkip);
+            var partMask = IndexTiers.KindMask(partTable, summary.Provider);
+            if (children ? partMask != summary.KindMask : (partMask & ~summary.KindMask) != 0) throw Corrupt();
+            if (children && (parts?.KeyReferenced.Count(referenced => referenced >= 0) ?? 0) != summary.ForeignKeys) throw Corrupt();
+            return new(name, datasetName, partTable, dataset ? new BigQueryFacts(partTable, slots, descriptions, shards) : null, modules, cut, leftOut,
+                Has(IndexFileUnit.ChildrenLeftOutFlag) || !children, !definitionsKept, Has(IndexFileUnit.DetailedFlag) && children, Has(IndexFileUnit.FailedPartFlag),
+                Has(IndexFileUnit.CaseKnownFlag) ? Has(IndexFileUnit.CaseSensitiveFlag) : null, Has(IndexFileUnit.DottedIFlag), key, [], ExtraLeftOut: false);
+        }
+
         var kept = children ? null : new IndexFileUnit.Places(dt);
         var listed = new ulong[(count + 63) / 64];
         var (listedNames, listedChildren) = (0, 0);
@@ -1796,7 +1840,7 @@ internal static class IndexUnitCodec
         if (children && (parts?.KeyReferenced.Count(referenced => referenced >= 0) ?? 0) != summary.ForeignKeys) throw Corrupt();
         return new(name, datasetName, table, dataset ? new BigQueryFacts(table, slots, descriptions, shards) : null, modules, cut, leftOut,
             Has(IndexFileUnit.ChildrenLeftOutFlag) || !children, !definitionsKept, Has(IndexFileUnit.DetailedFlag) && children, Has(IndexFileUnit.FailedPartFlag),
-            Has(IndexFileUnit.CaseKnownFlag) ? Has(IndexFileUnit.CaseSensitiveFlag) : null, Has(IndexFileUnit.DottedIFlag), key, extra);
+            Has(IndexFileUnit.CaseKnownFlag) ? Has(IndexFileUnit.CaseSensitiveFlag) : null, Has(IndexFileUnit.DottedIFlag), key, extra, ExtraLeftOut: leftOutTexts);
     }
 
     /// <summary>Decodes only the saved <see cref="IndexSection.Listing"/> section (K22), so a selective re-read merges listings and
@@ -1822,6 +1866,11 @@ internal static class IndexUnitCodec
     /// <summary>The upper bound on Names-tier memory alone (excluding SQL Server's cold Listing tier, which is never loaded at startup).</summary>
     public static long PureNamesBytes(IndexUnitSummary summary) =>
         Math.Max(0, summary.NamesBytes - Math.Max(0, summary.RawBytes[(int)IndexSection.Listing]));
+
+    /// <summary>Conservative startup Names-tier memory estimate including <see cref="StringPool.EntryBytes"/> per Names entry
+    /// (at least <see cref="IndexStub.Bytes"/>), used for over-cap prefix selection and lower-tier eviction sizing.</summary>
+    public static long StartupNamesEstimate(IndexUnitSummary summary) =>
+        Math.Max(PureNamesBytes(summary) + (long)summary.NamesEntries * StringPool.EntryBytes, IndexStub.Bytes);
 
     /// <summary>Decodes ONLY the <see cref="IndexSection.Names"/> section of a saved unit (T-4 startup reload by tier): never reads
     /// <see cref="IndexSection.ChildNames"/>, <see cref="IndexSection.Children"/>, <see cref="IndexSection.Definitions"/>, or

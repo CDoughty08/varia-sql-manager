@@ -535,6 +535,8 @@ internal sealed partial class ObjectSearchService
         }
         // Pinned with the lookup: the selective re-read takes its share as credit, which a listing that drops it meanwhile holds back.
         var held = state.Index.GetAndPin(database);
+        long recoverReserveBytes = 0;
+        long recoverKeepFree = 0;
         try
         {
             if (held is not null && SqlSync.From(held.Sync.Span) is { } saved && saved.Definitions == definitions && saved.Children == !held.ChildrenLeftOut)
@@ -544,7 +546,7 @@ internal sealed partial class ObjectSearchService
                 {
                     // Strict global wait order: coordinator -> total (matches ReadOnceAsync; never holds total while waiting on coordinator).
                     using (var lease = readAlone
-                        ? await coordinator.EnterReadAloneAsync(held.Bytes, token)
+                        ? await coordinator.EnterReadAloneAsync(held.Bytes, token, creditUnit: held)
                         : await coordinator.EnterNormalAsync(held.Bytes, token))
                     {
                         using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -630,6 +632,12 @@ internal sealed partial class ObjectSearchService
                 if (outcome == "failed") return new(null, Unchecked: true);
                 // A permissions change reads the database whole, as "whole" does, on the pools it cleared.
                 if (outcome is not ("whole" or "permissions")) return new(null);
+                if (EvictionEnabled && outcome == "whole" && (held.LeftOut > 0 || held.ChildrenLeftOut || held.Stub.ChildrenLeftOut))
+                {
+                    var need = Math.Max(held.NeededBytes, Math.Max(held.Stub.NeededBytes, held.Bytes));
+                    recoverReserveBytes = Math.Max(need, 4096L);
+                    recoverKeepFree = held.LeftOut > 0 ? Limits.NamesReserveBytes : 0L;
+                }
             }
             else
             {
@@ -638,7 +646,8 @@ internal sealed partial class ObjectSearchService
             }
         }
         finally { state.Index.Unpin(held); }
-        return new(await ReadAsync(connectionId, state, database, render, definitions, perDatabase, token, readAlone: readAlone, forceSave: forced));
+        return new(await ReadAsync(connectionId, state, database, render, definitions, perDatabase, token, readAlone: readAlone, forceSave: forced,
+            recoverReserveBytes: recoverReserveBytes, recoverKeepFree: recoverKeepFree));
     }
 
     /// <summary>

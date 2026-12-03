@@ -337,8 +337,10 @@ internal sealed partial class ObjectSearchService
     }
 
     /// <summary>Total currently evictable bytes across all ledgered units (0 when eviction is disabled), used by
-    /// <see cref="IndexBuildCoordinator.EnterReadAloneAsync"/> so evictable hot tiers are not treated as unevictable.</summary>
-    internal long EvictableLedgerBytes()
+    /// <see cref="IndexBuildCoordinator.EnterReadAloneAsync"/> so evictable hot tiers are not treated as unevictable.
+    /// Excludes <paramref name="excludeUnit"/> (the predecessor already accounted for in <c>creditBytes</c>) so its bytes
+    /// are never subtracted twice.</summary>
+    internal long EvictableLedgerBytes(DatabaseIndex? excludeUnit = null)
     {
         if (!EvictionEnabled) return 0;
         long evictable = 0;
@@ -347,7 +349,7 @@ internal sealed partial class ObjectSearchService
         foreach (var entry in ledger.Snapshot())
         {
             var unit = entry.Unit;
-            var unitUnevictable = unit.PendingPass2 || unit.Pins > 0
+            var unitUnevictable = ReferenceEquals(unit, excludeUnit) || unit.PendingPass2 || unit.Pins > 0
                 || (unit.DiskCopy == IndexDiskCopy.None && !unit.HydratedOnly)
                 || (!unit.HydratedOnly && Store.Configured && !Store.Saves && (!Store.Db.Terminal || unit.DiskCopy == IndexDiskCopy.Saved))
                 || (unit.HydratedOnly && unit.Leased(IndexLedgerTier.All));
@@ -517,10 +519,16 @@ internal sealed partial class ObjectSearchService
         {
             if (tiers != IndexLedgerTier.Listing && !unit.IsHot(IndexLedgerTier.Names))
                 tiers |= IndexLedgerTier.Names;
-            // When adopting a newer generation, load children if the saved generation has them so Put materializes the true
-            // ChildrenLeftOut/Detailed flags and IndexStub before CompleteAdoption evicts any unrequested lower tiers.
+            // When adopting a newer generation, load children and definitions if the saved generation has them so Put materializes
+            // the true ChildrenLeftOut/Detailed/LeftOut flags and IndexStub before CompleteAdoption evicts any unrequested lower tiers.
+            // On same-generation part loads, only decode Definitions when Definitions is requested or already hot so unrequested
+            // definitions are never pooled, charged, or dropped under budget pressure (preserving Modules/Cut/LeftOut and BigQueryFacts).
             var needChildren = adoptingNewer ? saved.Summary.Children : ((tiers | unit.HotTiers) & IndexLedgerTier.Children) != 0;
-            var estimate = EstimateLoadBytes(saved, stub, tiers | (needChildren ? IndexLedgerTier.Children : IndexLedgerTier.None), adoptingNewer);
+            var needDefinitions = adoptingNewer || ((tiers | unit.HotTiers) & IndexLedgerTier.Definitions) != 0;
+            var estimateTiers = tiers
+                | (needChildren ? IndexLedgerTier.Children : IndexLedgerTier.None)
+                | (needDefinitions && saved.Summary.Blocks[(int)IndexSection.Definitions] > 0 ? IndexLedgerTier.Definitions : IndexLedgerTier.None);
+            var estimate = EstimateLoadBytes(saved, stub, estimateTiers, adoptingNewer);
             var keepFree = keepFreeOverride ?? (priority == IndexAdmissionPriority.Interactive ? 0 : Limits.Shares.HeldBack);
 
             // Reserve room through the single admission queue BEFORE acquiring any gate or loading blocks (no hold and wait).
@@ -562,7 +570,7 @@ internal sealed partial class ObjectSearchService
                     ? Store.LoadNames(saved, state.Index, Limits, pool, discovered: false,
                         token: token, readerPool: readerPool, reservation: reservation, applyBigQueryFloors: BigQueryFloorsActive)
                     : Store.Load(saved, state.Index, Limits, pool, credit: null, children: needChildren, discovered: false, childrenFallback: false,
-                        token: token, readerPool: readerPool, reservation: reservation, applyBigQueryFloors: BigQueryFloorsActive);
+                        token: token, readerPool: readerPool, reservation: reservation, applyBigQueryFloors: BigQueryFloorsActive, definitions: needDefinitions);
             }
             finally
             {
@@ -623,8 +631,8 @@ internal sealed partial class ObjectSearchService
             read.SaveWhenHeld = false;
             if (adoptingNewer)
             {
-                // Never commit a definition-stripped adoption when the saved generation itself had no definitions left out.
-                if ((saved.Summary.Flags & IndexUnitSummary.Flag.LeftOut) == 0 && read.LeftOut > 0)
+                // Never commit a definition-stripped adoption when decode dropped definitions for budget pressure.
+                if (read.DecodeDroppedDefinitions || ((saved.Summary.Flags & IndexUnitSummary.Flag.LeftOut) == 0 && read.LeftOut > 0))
                 {
                     state.Index.Abandon(read);
                     state.Index.Evict(unit, IndexLedgerTier.Names);
@@ -649,11 +657,12 @@ internal sealed partial class ObjectSearchService
                 ledger.Touch(unit, tiers);
                 return PartLoadOutcome.Attached;
             }
-            // Retry once if Children attached concurrently while we loaded with children: false, or if Names was evicted concurrently mid-load.
+            // Retry once if Children or Definitions attached concurrently while we loaded without them, or if Names was evicted concurrently mid-load.
             var retryForConcurrentChild = !needChildren && unit.IsHot(IndexLedgerTier.Children);
+            var retryForConcurrentDefs = !needDefinitions && unit.IsHot(IndexLedgerTier.Definitions);
             var retryForEvictedNames = (tiers & IndexLedgerTier.Names) == 0 && !unit.IsHot(IndexLedgerTier.Names);
             if (attempt == 0 && ReferenceEquals(state.Index.Get(unitKey), unit) && unit.Stamp == stamp
-                && (retryForConcurrentChild || retryForEvictedNames))
+                && (retryForConcurrentChild || retryForConcurrentDefs || retryForEvictedNames))
                 continue;
             return PartLoadOutcome.Partial;
         }
@@ -720,7 +729,7 @@ internal sealed partial class ObjectSearchService
             return PartLoadOutcome.Partial;
         }
         read.SaveWhenHeld = false;
-        if ((newer.Summary.Flags & IndexUnitSummary.Flag.LeftOut) == 0 && read.LeftOut > 0)
+        if (read.DecodeDroppedDefinitions || ((newer.Summary.Flags & IndexUnitSummary.Flag.LeftOut) == 0 && read.LeftOut > 0))
         {
             state.Index.Abandon(read);
             state.Index.Evict(unit, IndexLedgerTier.Names);

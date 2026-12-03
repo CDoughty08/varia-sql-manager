@@ -149,14 +149,176 @@ internal sealed partial class ObjectSearchService
     internal Action<IndexStoreScope>? BeforeStartupNamesFetchForChecks { get; set; }
 
     /// <summary>Pre-listed SQL Server startup plan for one full build (two-step tiered reload, docs/index-tiering-plan.md, Startup):
-    /// holds the listed <see cref="SavedUnit"/>s, which databases fit the Names cap (<c>LoadNames</c>) versus staying stub-only, and
-    /// owns the fast-path <see cref="IndexStore.NamesHold"/> reservations until the build ends.</summary>
-    private sealed class SqlStartupPlan(IndexStoreScope scope, Dictionary<string, (SavedUnit Unit, bool LoadNames)> entries, IDisposable holding, bool overCap) : IDisposable
+    /// holds the listed <see cref="SavedUnit"/>s, which databases fit the Names cap (<c>LoadNames</c>) versus staying stub-only,
+    /// fetches over-cap <c>unit_names</c> lazily in bounded chunks of <see cref="OverCapBatchSize"/> as databases verify (never
+    /// buffering an entire over-cap scope in uncharged RAM upfront), and owns all startup <see cref="IndexStore.NamesHold"/>
+    /// reservations until consumed or disposed.</summary>
+    private sealed class SqlStartupPlan : IDisposable
     {
-        public IndexStoreScope Scope { get; } = scope;
-        public Dictionary<string, (SavedUnit Unit, bool LoadNames)> Entries { get; } = entries;
-        public bool OverCap { get; } = overCap;
-        public void Dispose() => holding.Dispose();
+        private const int OverCapBatchSize = 64;
+        private readonly object entriesGate = new();
+        private readonly Dictionary<string, (SavedUnit Unit, bool LoadNames, bool Damaged)> entries;
+        private readonly IDisposable holding;
+        private readonly IndexStore store;
+        private readonly IndexBudget budget;
+        private readonly IndexNamesCapTracker namesCap;
+        private readonly bool definitions;
+        private readonly Action<IndexStoreScope>? beforeFetchHook;
+        private readonly List<SavedUnit> overCapPrefix;
+        private readonly Dictionary<string, int> overCapIndex;
+        private readonly bool[] chunkFetched;
+        private readonly object[] chunkLocks;
+        private int beforeFetchFired;
+
+        public SqlStartupPlan(IndexStoreScope scope, Dictionary<string, (SavedUnit Unit, bool LoadNames, bool Damaged)> entries,
+            IDisposable holding, bool overCap, IndexStore store, IndexBudget budget, IndexNamesCapTracker namesCap, bool definitions,
+            Action<IndexStoreScope>? beforeFetchHook, List<SavedUnit> overCapPrefix, Dictionary<string, int> overCapIndex)
+        {
+            Scope = scope;
+            this.entries = entries;
+            this.holding = holding;
+            OverCap = overCap;
+            this.store = store;
+            this.budget = budget;
+            this.namesCap = namesCap;
+            this.definitions = definitions;
+            this.beforeFetchHook = beforeFetchHook;
+            this.overCapPrefix = overCapPrefix;
+            this.overCapIndex = overCapIndex;
+            var chunks = (overCapPrefix.Count + OverCapBatchSize - 1) / OverCapBatchSize;
+            chunkFetched = new bool[chunks];
+            chunkLocks = new object[chunks];
+            for (var i = 0; i < chunks; i++) chunkLocks[i] = new object();
+        }
+
+        public IndexStoreScope Scope { get; }
+        public bool OverCap { get; }
+
+        public DateTime UsedAtOf(string database)
+        {
+            lock (entriesGate) return entries.TryGetValue(database, out var e) ? e.Unit.UsedAt : DateTime.MinValue;
+        }
+
+        public bool TryGetEntry(string database, out SavedUnit unit, out bool loadNames, out bool damaged, CancellationToken token)
+        {
+            bool needChunkFetch;
+            int idx = -1;
+            lock (entriesGate)
+            {
+                if (!entries.TryGetValue(database, out var e))
+                {
+                    unit = null!;
+                    loadNames = false;
+                    damaged = false;
+                    return false;
+                }
+                (unit, loadNames, damaged) = e;
+                needChunkFetch = OverCap && loadNames && !damaged && overCapIndex.TryGetValue(database, out idx);
+            }
+            if (needChunkFetch)
+            {
+                var chunk = idx / OverCapBatchSize;
+                lock (chunkLocks[chunk])
+                {
+                    if (!chunkFetched[chunk])
+                    {
+                        if (Interlocked.Exchange(ref beforeFetchFired, 1) == 0)
+                            beforeFetchHook?.Invoke(Scope);
+                        var start = chunk * OverCapBatchSize;
+                        var end = Math.Min(start + OverCapBatchSize, overCapPrefix.Count);
+                        var batch = new List<SavedUnit>(end - start);
+                        for (var i = start; i < end; i++)
+                        {
+                            var u = overCapPrefix[i];
+                            if (u.Summary.Blocks[(int)IndexSection.Names] == 1) batch.Add(u);
+                        }
+                        if (batch.Count > 0)
+                        {
+                            var (_, damagedSet) = store.FetchNamesBlocks(batch, token);
+                            List<SavedUnit>? retryFetch = null;
+                            for (var bi = 0; bi < batch.Count; bi++)
+                            {
+                                var u = batch[bi];
+                                if (damagedSet.Contains(bi))
+                                {
+                                    u.Hold?.Release();
+                                    u.TakeNamesBlock();
+                                    lock (entriesGate) entries[u.Database] = (u, false, true);
+                                    continue;
+                                }
+                                if (u.NamesBlock is not null) continue;
+                                // Generation was replaced between header listing and unit_names query: re-read the units row.
+                                var fresh = store.ReReadRow(u);
+                                u.Hold?.Release();
+                                if (fresh is null)
+                                {
+                                    lock (entriesGate) entries.Remove(u.Database);
+                                    continue;
+                                }
+                                var newCost = IndexUnitCodec.StartupNamesEstimate(fresh.Summary);
+                                var validFresh = SqlSync.From(fresh.Sync) is { } freshSync && freshSync.Definitions == definitions && freshSync.Children;
+                                if (validFresh && namesCap.TryReserveStartup(newCost))
+                                {
+                                    fresh.SetHold(new IndexStore.NamesHold(budget, 0, namesCap, capBytes: newCost));
+                                    lock (entriesGate) entries[u.Database] = (fresh, true, false);
+                                    if (fresh.Summary.Blocks[(int)IndexSection.Names] == 1)
+                                        (retryFetch ??= []).Add(fresh);
+                                }
+                                else
+                                {
+                                    lock (entriesGate) entries[u.Database] = (fresh, false, false);
+                                }
+                            }
+                            if (retryFetch is { Count: > 0 })
+                            {
+                                var (_, retryDamaged) = store.FetchNamesBlocks(retryFetch, token);
+                                for (var ri = 0; ri < retryFetch.Count; ri++)
+                                {
+                                    var fresh = retryFetch[ri];
+                                    if (retryDamaged.Contains(ri))
+                                    {
+                                        fresh.Hold?.Release();
+                                        fresh.TakeNamesBlock();
+                                        lock (entriesGate) entries[fresh.Database] = (fresh, false, true);
+                                    }
+                                    else if (fresh.NamesBlock is null)
+                                    {
+                                        fresh.Hold?.Release();
+                                        lock (entriesGate) entries[fresh.Database] = (fresh, false, false);
+                                    }
+                                }
+                            }
+                        }
+                        chunkFetched[chunk] = true;
+                    }
+                }
+                lock (entriesGate)
+                {
+                    if (!entries.TryGetValue(database, out var updated))
+                    {
+                        unit = null!;
+                        loadNames = false;
+                        damaged = false;
+                        return false;
+                    }
+                    (unit, loadNames, damaged) = updated;
+                }
+            }
+            return true;
+        }
+
+        public void Dispose()
+        {
+            holding.Dispose();
+            lock (entriesGate)
+            {
+                foreach (var entry in entries.Values)
+                {
+                    entry.Unit.TakeNamesBlock();
+                    entry.Unit.Hold?.Release();
+                }
+            }
+        }
     }
 
     private async Task<SqlStartupPlan?> PrepareSqlStartupPlanAsync(string connectionId, State state, HashSet<string> listed, bool definitions, CancellationToken token)
@@ -166,6 +328,7 @@ internal sealed partial class ObjectSearchService
         if (!Store.Saves) return null;
         var units = Store.List(scope, out _, out var overCap, token, tiered: true);
         var holding = IndexStore.Holding(units);
+        var overCapPrefix = new List<SavedUnit>();
         try
         {
             var priority = host.PriorityDatabases(connectionId);
@@ -180,7 +343,10 @@ internal sealed partial class ObjectSearchService
                 if (unit.Kind == IndexUnitKind.Database && listed.Contains(unit.Database))
                     relevant.Add(unit);
                 else
+                {
                     unit.Hold?.Release();
+                    unit.TakeNamesBlock();
+                }
             }
             if (relevant.Count == 0)
             {
@@ -196,128 +362,94 @@ internal sealed partial class ObjectSearchService
                 return string.CompareOrdinal(a.Database, b.Database);
             });
 
-            var entries = new Dictionary<string, (SavedUnit Unit, bool LoadNames)>(StringComparer.Ordinal);
+            var entries = new Dictionary<string, (SavedUnit Unit, bool LoadNames, bool Damaged)>(StringComparer.Ordinal);
+            var overCapIndex = new Dictionary<string, int>(StringComparer.Ordinal);
             if (!overCap)
             {
-                // Fast path: Store.List already reserved startup room and read inline unit_names for every unit in the scope.
-                // Re-check against remaining room per unit so a concurrent growth never unpacks past the Names cap.
-                var remaining = namesCap.RemainingRoom;
-                foreach (var unit in relevant)
-                {
-                    var cost = Math.Max(IndexUnitCodec.PureNamesBytes(unit.Summary), IndexStub.Bytes);
-                    // On fast path, unit.Hold already holds its PureNamesBytes inside NamesCap.StartupReservedBytes.
-                    var reservedForUnit = unit.Hold?.CapBytes ?? 0;
-                    var effectiveRemaining = remaining + reservedForUnit;
-                    var fits = SqlSync.From(unit.Sync) is { } sync && sync.Definitions == definitions && sync.Children && cost <= effectiveRemaining;
-                    if (fits)
-                    {
-                        if (cost > reservedForUnit) remaining = Math.Max(0, remaining - (cost - reservedForUnit));
-                        entries[unit.Database] = (unit, true);
-                    }
-                    else
-                    {
-                        unit.Hold?.Release();
-                        entries[unit.Database] = (unit, false);
-                    }
-                }
-            }
-            else
-            {
-                // Over-cap path: headers alone were read; order by active/tab databases then UsedAt desc and fetch unit_names
-                // only for the prefix that fits the Names cap's remaining room. Units past the prefix stay stub-only.
-                var stubsCost = (long)relevant.Count * IndexStub.Bytes;
-                var remaining = Math.Max(0, namesCap.RemainingRoom - stubsCost);
-                var toFetch = new List<(SavedUnit Unit, long Cost)>();
+                // Fast path: Store.List already reserved startup room across all units in the scope.
+                // Sum our own relevant units' reservations into `available` and release non-fitting lower-priority units'
+                // holds upfront so lower-priority DBs' startup reservations never starve higher-priority DBs.
+                long totalReserved = 0;
+                foreach (var unit in relevant) totalReserved += unit.Hold?.CapBytes ?? 0;
+                var available = namesCap.RemainingRoom + totalReserved;
                 var prefixOpen = true;
                 foreach (var unit in relevant)
                 {
                     var validMode = SqlSync.From(unit.Sync) is { } sync && sync.Definitions == definitions && sync.Children;
                     if (!validMode)
                     {
-                        entries[unit.Database] = (unit, false);
+                        unit.Hold?.Release();
+                        unit.TakeNamesBlock();
+                        entries[unit.Database] = (unit, false, false);
                         continue;
                     }
-                    var cost = Math.Max(IndexUnitCodec.PureNamesBytes(unit.Summary), IndexStub.Bytes);
-                    if (prefixOpen && cost <= remaining)
+                    var cost = IndexUnitCodec.StartupNamesEstimate(unit.Summary);
+                    var reservedForUnit = unit.Hold?.CapBytes ?? 0;
+                    if (prefixOpen && cost <= available)
+                    {
+                        available -= cost;
+                        entries[unit.Database] = (unit, true, false);
+                    }
+                    else
+                    {
+                        if (reservedForUnit > 0) prefixOpen = false;
+                        unit.Hold?.Release();
+                        unit.TakeNamesBlock();
+                        entries[unit.Database] = (unit, false, false);
+                    }
+                }
+            }
+            else
+            {
+                // Over-cap path: headers alone were read; order by active/tab databases then UsedAt desc and reserve each
+                // prefix unit's Names cap estimate upfront so parallel workers never steal cap room from higher-priority DBs.
+                // unit_names blocks are fetched lazily in bounded chunks as ReloadAsync verifies databases.
+                var stubsCost = (long)relevant.Count * IndexStub.Bytes;
+                var remaining = Math.Max(0, namesCap.RemainingRoom - stubsCost);
+                var prefixOpen = true;
+                foreach (var unit in relevant)
+                {
+                    var validMode = SqlSync.From(unit.Sync) is { } sync && sync.Definitions == definitions && sync.Children;
+                    if (!validMode)
+                    {
+                        entries[unit.Database] = (unit, false, false);
+                        continue;
+                    }
+                    var cost = IndexUnitCodec.StartupNamesEstimate(unit.Summary);
+                    if (prefixOpen && cost <= remaining && namesCap.TryReserveStartup(cost))
                     {
                         remaining -= cost;
-                        toFetch.Add((unit, cost));
-                        entries[unit.Database] = (unit, true);
+                        unit.SetHold(new IndexStore.NamesHold(budget, 0, namesCap, capBytes: cost));
+                        overCapIndex[unit.Database] = overCapPrefix.Count;
+                        overCapPrefix.Add(unit);
+                        entries[unit.Database] = (unit, true, false);
                     }
                     else
                     {
                         prefixOpen = false;
-                        entries[unit.Database] = (unit, false);
-                    }
-                }
-                if (toFetch.Count > 0)
-                {
-                    BeforeStartupNamesFetchForChecks?.Invoke(scope);
-                    const int BatchSize = 256;
-                    for (var start = 0; start < toFetch.Count; start += BatchSize)
-                    {
-                        var count = Math.Min(BatchSize, toFetch.Count - start);
-                        var batch = new List<SavedUnit>(count);
-                        for (var i = 0; i < count; i++)
-                        {
-                            var u = toFetch[start + i].Unit;
-                            if (u.Summary.Blocks[(int)IndexSection.Names] == 1) batch.Add(u);
-                        }
-                        if (batch.Count > 0) Store.FetchNamesBlocks(batch, token);
-
-                        List<SavedUnit>? retryFetch = null;
-                        for (var i = 0; i < count; i++)
-                        {
-                            var (unit, cost) = toFetch[start + i];
-                            // Multi-block Names live in `parts` (not `unit_names`), so only single-block Names expect NamesBlock.
-                            if (unit.Summary.Blocks[(int)IndexSection.Names] != 1 || unit.NamesBlock is not null) continue;
-                            // Generation was replaced between header listing and unit_names query: re-read the units row.
-                            var fresh = Store.ReReadRow(unit);
-                            if (fresh is null)
-                            {
-                                entries.Remove(unit.Database);
-                                remaining += cost;
-                                continue;
-                            }
-                            var newCost = Math.Max(IndexUnitCodec.PureNamesBytes(fresh.Summary), IndexStub.Bytes);
-                            var validFresh = SqlSync.From(fresh.Sync) is { } freshSync && freshSync.Definitions == definitions && freshSync.Children;
-                            if (validFresh && newCost <= remaining + cost)
-                            {
-                                remaining = remaining + cost - newCost;
-                                entries[unit.Database] = (fresh, true);
-                                if (fresh.Summary.Blocks[(int)IndexSection.Names] == 1)
-                                    (retryFetch ??= []).Add(fresh);
-                            }
-                            else
-                            {
-                                remaining += cost;
-                                entries[unit.Database] = (fresh, false);
-                            }
-                        }
-                        if (retryFetch is { Count: > 0 })
-                        {
-                            Store.FetchNamesBlocks(retryFetch, token);
-                            foreach (var fresh in retryFetch)
-                            {
-                                if (fresh.NamesBlock is null)
-                                    entries[fresh.Database] = (fresh, false);
-                            }
-                        }
+                        entries[unit.Database] = (unit, false, false);
                     }
                 }
             }
-            return new SqlStartupPlan(scope, entries, holding, overCap);
+            return new SqlStartupPlan(scope, entries, holding, overCap, Store, budget, namesCap, definitions, BeforeStartupNamesFetchForChecks, overCapPrefix, overCapIndex);
         }
         catch
         {
+            foreach (var unit in overCapPrefix)
+            {
+                unit.TakeNamesBlock();
+                unit.Hold?.Release();
+            }
             holding.Dispose();
             throw;
         }
     }
 
-    /// <summary>Phase-1 handoff from <see cref="ReloadAsync"/> to <see cref="ReadOnceAsync"/> so <see cref="IndexAdmissionQueue.ReserveAsync"/>
-    /// and <see cref="IndexStore.Load"/> / <see cref="IndexStore.LoadNames"/> run strictly outside <c>coordinator</c>, <c>total</c>, <c>SqlConnection</c>, and listing charges.</summary>
-    private sealed record ReloadLoadRequest(SavedUnit Unit, bool Unchanged, long ListingEstimate = 0, bool NamesOnly = false);
+    /// <summary>Phase-1 handoff from <see cref="ReloadAsync"/> to <see cref="ReadOnceAsync"/> so <see cref="IndexAdmissionQueue.ReserveAsync"/>,
+    /// <see cref="IndexStore.Load"/> / <see cref="IndexStore.LoadNames"/>, and left-out definition recovery eviction run strictly outside
+    /// <c>coordinator</c>, <c>total</c>, <c>SqlConnection</c>, and listing charges.</summary>
+    private sealed record ReloadLoadRequest(SavedUnit Unit, bool Unchanged, long ListingEstimate = 0, bool NamesOnly = false,
+        long RecoverReserveBytes = 0, long RecoverKeepFree = 0);
 
     /// <summary>Pre-loaded saved unit / listing carried from phase 1 into phase 2 of <see cref="ReadOnceAsync"/> (owned by the outer loop until consumed).</summary>
     private sealed class ReloadPreload
@@ -350,10 +482,11 @@ internal sealed partial class ObjectSearchService
         SavedUnit? unit;
         var hasPlanEntry = false;
         var wantNames = true;
-        if (startupPlan is not null && startupPlan.Entries.TryGetValue(database, out var planned))
+        if (startupPlan is not null && startupPlan.TryGetEntry(database, out var plannedUnit, out var plannedLoadNames, out var plannedDamaged, token))
         {
-            unit = planned.Unit;
-            wantNames = planned.LoadNames;
+            if (plannedDamaged) return Count(ref reloadRefused, database, "refused:Corrupt");
+            unit = plannedUnit;
+            wantNames = plannedLoadNames;
             hasPlanEntry = true;
         }
         else
@@ -361,8 +494,13 @@ internal sealed partial class ObjectSearchService
             unit = await Store.FindAsync(scope, IndexUnitKind.Database, database, token);
         }
         if (unit is null) return null;
-        if (SqlSync.From(unit.Sync) is not { } saved) { unit.Hold?.Release(); return Count(ref reloadUnverifiable, database, "unverifiable"); }
-        if (saved.Definitions != definitions || saved.Children != children) { unit.Hold?.Release(); return Count(ref reloadMode, database, "mode"); }
+        void ReleaseUnitHold()
+        {
+            unit.Hold?.Release();
+            unit.TakeNamesBlock();
+        }
+        if (SqlSync.From(unit.Sync) is not { } saved) { ReleaseUnitHold(); return Count(ref reloadUnverifiable, database, "unverifiable"); }
+        if (saved.Definitions != definitions || saved.Children != children) { ReleaseUnitHold(); return Count(ref reloadMode, database, "mode"); }
         SqlFingerprint? fingerprint;
         try
         {
@@ -370,21 +508,21 @@ internal sealed partial class ObjectSearchService
                 ? await fakeFp(database, token)
                 : await FingerprintAsync(connection!, database, render, state.InMaster, perDatabase, token);
         }
-        catch (Exception error) when (error is OperationCanceledException or SqlException && lease is { Outgrown: true } && !stop.IsCancellationRequested) { unit.Hold?.Release(); throw new BuildOutgrownException(); }
-        catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException && !token.IsCancellationRequested) { unit.Hold?.Release(); return Count(ref reloadFailed, database, "failed"); }
-        if (fingerprint is not { } now) { unit.Hold?.Release(); return Count(ref reloadFailed, database, "failed"); }
+        catch (Exception error) when (error is OperationCanceledException or SqlException && lease is { Outgrown: true } && !stop.IsCancellationRequested) { ReleaseUnitHold(); throw new BuildOutgrownException(); }
+        catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException && !token.IsCancellationRequested) { ReleaseUnitHold(); return Count(ref reloadFailed, database, "failed"); }
+        if (fingerprint is not { } now) { ReleaseUnitHold(); return Count(ref reloadFailed, database, "failed"); }
         var compared = now.Compare(saved, definitions, children);
-        if (compared == "identity") { unit.Hold?.Release(); return Count(ref reloadIdentity, database, "identity"); }
+        if (compared == "identity") { ReleaseUnitHold(); return Count(ref reloadIdentity, database, "identity"); }
         // The login sees other objects now (a role, a grant, a group): read whole on a session that signs in again. A full build
         // cleared the pools as it began; a check (a database it does not hold) clears them now, once.
         if (compared == "permissions")
         {
-            unit.Hold?.Release();
+            ReleaseUnitHold();
             ClearForPermissions(state, perDatabase ? database : null);
             Count(ref reloadPermissions, database, "permissions");
             return new(null, Reopen: true);
         }
-        if (compared == "whole") { unit.Hold?.Release(); return Count(ref reloadWhole, database, "whole"); }
+        if (compared == "whole") { ReleaseUnitHold(); return Count(ref reloadWhole, database, "whole"); }
         if (compared == "unchanged")
         {
             // Check left-out definitions / children recovery from header + RecordedNeed BEFORE unpacking Names (admission rule).
@@ -392,8 +530,15 @@ internal sealed partial class ObjectSearchService
             lock (state.Gate) recordedNeed = state.RecordedNeed.GetValueOrDefault(database);
             if (ShouldRecoverUnchanged(unit.Summary, recordedNeed))
             {
-                unit.Hold?.Release();
-                return Count(ref reloadWhole, database, "whole");
+                ReleaseUnitHold();
+                Count(ref reloadWhole, database, "whole");
+                if (EvictionEnabled)
+                {
+                    var recoverReserve = Math.Max(recordedNeed, Math.Max(unit.Summary.NeededBytes, unit.Summary.MemoryBytes));
+                    var recoverKeepFree = (unit.Summary.Flags & IndexUnitSummary.Flag.LeftOut) != 0 ? Limits.NamesReserveBytes : 0L;
+                    return new(null, NeedLoad: new(unit, Unchanged: true, RecoverReserveBytes: Math.Max(recoverReserve, 4096L), RecoverKeepFree: recoverKeepFree));
+                }
+                return null;
             }
 
             if (EvictionEnabled)
@@ -407,7 +552,7 @@ internal sealed partial class ObjectSearchService
                 }
                 else if (!wantNames)
                 {
-                    unit.Hold?.Release();
+                    ReleaseUnitHold();
                     // Over Names cap: hold as stub-only without reading, decrypting, or unpacking any section blocks.
                     if (!Store.Current(loadedUnit))
                     {
@@ -423,16 +568,18 @@ internal sealed partial class ObjectSearchService
                         unchangedLoad = Store.LoadStub(loadedUnit, state.Index);
                     }
                 }
-                else if (hasPlanEntry && (unit.Hold is not null || unit.NamesBlock is not null))
+                else if (hasPlanEntry)
                 {
-                    // Two-step startup path: unit_names already fetched (inline on fast path or batched on over-cap path).
-                    // Re-check runtime RemainingRoom (which reflects exact StringPool.EntryBytes from already-loaded units)
-                    // so concurrent startup loads never overshoot NamesCap and evict a higher-priority database.
-                    var runtimeCost = Math.Max(IndexUnitCodec.PureNamesBytes(loadedUnit.Summary), IndexStub.Bytes);
+                    // Two-step startup path: unit_names already fetched (inline on fast path, batched on over-cap path, or multi-block in parts).
+                    // Re-check runtime RemainingRoom (including StringPool.EntryBytes) regardless of OverCap so concurrent startup loads
+                    // never overshoot NamesCap and evict a higher-priority database.
+                    var runtimeCost = IndexUnitCodec.StartupNamesEstimate(loadedUnit.Summary);
                     var reservedCap = loadedUnit.Hold?.CapBytes ?? 0;
-                    if (startupPlan?.OverCap == true && runtimeCost > namesCap.RemainingRoom + reservedCap)
+                    var downgradedToStub = runtimeCost > namesCap.RemainingRoom + reservedCap;
+                    if (downgradedToStub)
                     {
                         loadedUnit.Hold?.Release();
+                        loadedUnit.TakeNamesBlock();
                         unchangedLoad = Store.LoadStub(loadedUnit, state.Index);
                     }
                     else
@@ -441,10 +588,21 @@ internal sealed partial class ObjectSearchService
                     }
                     if (unchangedLoad.Value is null && unchangedLoad.Problem == IndexFileProblem.Budget)
                     {
-                        EvictLowerTiersForStartup(Math.Max(IndexUnitCodec.PureNamesBytes(loadedUnit.Summary), IndexStub.Bytes), token);
-                        unchangedLoad = Store.LoadNames(loadedUnit, state.Index, Limits, pool, token: token);
-                        if (unchangedLoad.Value is null && unchangedLoad.Problem == IndexFileProblem.Budget)
+                        if (downgradedToStub)
+                        {
+                            EvictLowerTiersForStartup(IndexStub.Bytes, token);
                             unchangedLoad = Store.LoadStub(loadedUnit, state.Index);
+                        }
+                        else
+                        {
+                            EvictLowerTiersForStartup(runtimeCost, token);
+                            unchangedLoad = Store.LoadNames(loadedUnit, state.Index, Limits, pool, token: token);
+                            if (unchangedLoad.Value is null && unchangedLoad.Problem == IndexFileProblem.Budget)
+                            {
+                                EvictLowerTiersForStartup(IndexStub.Bytes, token);
+                                unchangedLoad = Store.LoadStub(loadedUnit, state.Index);
+                            }
+                        }
                     }
                     else if (unchangedLoad.Value is null && unchangedLoad.Problem == IndexFileProblem.Io)
                     {
@@ -453,21 +611,35 @@ internal sealed partial class ObjectSearchService
                         if (fresh is null || !fresh.Sync.AsSpan().SequenceEqual(unit.Sync))
                             return Count(ref reloadRefused, database, "refused:rewritten");
                         loadedUnit = fresh;
-                        if (IndexUnitCodec.PureNamesBytes(fresh.Summary) <= namesCap.RemainingRoom)
+                        var freshCost = IndexUnitCodec.StartupNamesEstimate(fresh.Summary);
+                        if (freshCost <= namesCap.RemainingRoom)
                         {
                             unchangedLoad = Store.LoadNames(fresh, state.Index, Limits, pool, token: token);
                             if (unchangedLoad.Value is null && unchangedLoad.Problem == IndexFileProblem.Budget)
-                                unchangedLoad = Store.LoadStub(fresh, state.Index);
+                            {
+                                EvictLowerTiersForStartup(freshCost, token);
+                                unchangedLoad = Store.LoadNames(fresh, state.Index, Limits, pool, token: token);
+                                if (unchangedLoad.Value is null && unchangedLoad.Problem == IndexFileProblem.Budget)
+                                {
+                                    EvictLowerTiersForStartup(IndexStub.Bytes, token);
+                                    unchangedLoad = Store.LoadStub(fresh, state.Index);
+                                }
+                            }
                         }
                         else
                         {
                             unchangedLoad = Store.LoadStub(fresh, state.Index);
+                            if (unchangedLoad.Value is null && unchangedLoad.Problem == IndexFileProblem.Budget)
+                            {
+                                EvictLowerTiersForStartup(IndexStub.Bytes, token);
+                                unchangedLoad = Store.LoadStub(fresh, state.Index);
+                            }
                         }
                     }
                 }
                 else
                 {
-                    unit.Hold?.Release();
+                    ReleaseUnitHold();
                     // Outside startup plan: run admission.ReserveAsync + Store.LoadNames/LoadStub outside coordinator/total/SqlConnection.
                     ReleasePreload(state, preload);
                     return new(null, NeedLoad: new(unit, Unchanged: true, NamesOnly: true));
@@ -486,6 +658,7 @@ internal sealed partial class ObjectSearchService
                 Store.SetCopyBuiltBy(loadedTiered, loadedTiered.BuiltByNumber);
                 loadedTiered.RefreshStub();
                 Holding(state.Index, children)(loadedTiered);
+                state.Index.Sink?.Used(loadedTiered);
                 RecordNeed(state, database, loadedTiered.NeededBytes);
                 Interlocked.Increment(ref reloadUnchanged);
                 if (loadedTiered.StubOnly) Interlocked.Increment(ref reloadStubs);
@@ -494,7 +667,7 @@ internal sealed partial class ObjectSearchService
             }
 
             // Legacy non-eviction fallback: whole-unit reload.
-            unit.Hold?.Release();
+            ReleaseUnitHold();
             var unchangedLoadLegacy = Store.Load(unit, state.Index, Limits, pool, children: children, token: token);
             if (unchangedLoadLegacy.Value is not { } loadedUnchanged) return Count(ref reloadRefused, database, "refused:" + unchangedLoadLegacy.Problem);
             if (unchangedLoadLegacy.Header is not { } unchangedHeader || !IndexStoreNames.TryReadSync(unchangedHeader.Sync, out _, out _, out var own) || !own.AsSpan().SequenceEqual(unit.Sync))
@@ -517,7 +690,7 @@ internal sealed partial class ObjectSearchService
         }
 
         // Release any startup Names reservation before falling through to selective re-read or whole read.
-        unit.Hold?.Release();
+        ReleaseUnitHold();
         if (connection is null) return Count(ref reloadWhole, database, "whole");
 
         // K22: For a selective re-read, check the summary flags and merge recorded-need gate first, then reserve saved Listing

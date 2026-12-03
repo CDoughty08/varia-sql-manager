@@ -137,6 +137,9 @@ internal sealed class DatabaseIndex
     /// <summary>The saved unit's sealed header summary when loaded with cold tiers (Names-only or stub-only), so
     /// <see cref="IndexStub"/> preserves exact kind mask, child/FK counts, and wholeness across <see cref="RefreshStub"/>.</summary>
     internal IndexUnitSummary? SavedSummary { get; init; }
+    /// <summary>True when <see cref="IndexUnitCodec.Decode"/> dropped one or more definitions during decode for memory pressure,
+    /// so <see cref="Attach"/> and generation adoption never commit a definition-stripped copy (even on a stub with <c>Flag.LeftOut</c>).</summary>
+    internal bool DecodeDroppedDefinitions { get; init; }
 
     /// <summary>The database; for BigQuery, the project.</summary>
     public string Database { get; }
@@ -869,19 +872,28 @@ internal sealed class DatabaseIndex
             if (namesHold is null && !takeNames) return false;
             var current = table;
             var oldBases = BaseTierChargesLocked();
+            var (namesBase, childrenBase, definitionsBase) = loaded.Table.ComputeTierStructuralBytes(loaded.Facts, loaded.PooledCount > 0);
             bool childrenAfter = (childrenHold is not null && !current.ChildrenCold) || (tiers & IndexLedgerTier.Children) != 0;
             bool definitionsAfter = (definitionsHold is not null && !current.DefinitionsCold) || (tiers & IndexLedgerTier.Definitions) != 0;
+            // When waking a stub-only unit for Names, preserve non-cold empty Children/Definitions tiers (0 blocks on disk)
+            // so the woke unit matches a Names-only startup load and never marks an empty section cold.
+            if (takeNames)
+            {
+                if (!childrenAfter && !loaded.Table.ChildrenCold && childrenBase == 0 && loaded.Table.ChildTextEnd == loaded.Table.NameTextCount)
+                    childrenAfter = true;
+                if (!definitionsAfter && !loaded.Table.DefinitionsCold && definitionsBase == 0 && loaded.Table.Texts.Count == loaded.Table.ChildTextEnd)
+                    definitionsAfter = true;
+            }
             var takeChildren = childrenAfter && (childrenHold is null || current.ChildrenCold);
             var takeDefinitions = definitionsAfter && (definitionsHold is null || current.DefinitionsCold);
             if (!takeNames && !takeChildren && !takeDefinitions) return false;
             if (childrenAfter && (loaded.Table.ChildrenCold || (loaded.ChildrenLeftOut && !ChildrenLeftOut)
                 || (!takeChildren && (loaded.Table.Count < current.Count || (current.Details is not null && loaded.Table.Details is null)))))
                 return false;
-            if (definitionsAfter && (loaded.Table.DefinitionsCold || (loaded.DefinitionsLeftOut && !DefinitionsLeftOut)
+            if (definitionsAfter && (loaded.Table.DefinitionsCold || loaded.DecodeDroppedDefinitions || (loaded.DefinitionsLeftOut && !DefinitionsLeftOut)
                 || (!stubOnlyHeader && loaded.LeftOut > LeftOut) || (stubOnlyHeader && LeftOut == 0 && loaded.LeftOut > 0)))
                 return false;
             var next = loaded.Table.Without(children: !childrenAfter, definitions: !definitionsAfter);
-            var (namesBase, childrenBase, definitionsBase) = loaded.Table.ComputeTierStructuralBytes(loaded.Facts, loaded.PooledCount > 0);
             var listing = Extra.IsEmpty ? ListingCharge : Extra.Length;
             var nonListingBytes = Math.Max(0, Bytes - listing);
             long taken = 0;
