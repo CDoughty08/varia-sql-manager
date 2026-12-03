@@ -1930,18 +1930,24 @@ internal static class IndexStoreChecks
     {
         const System.Reflection.BindingFlags statics = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
         // Process-wide by design: the counter every store's numbers come from, the shape table, and the close limit new hosts
-        // start with, which Program.cs lengthens once before any suite runs.
-        string[] shared = ["IndexClock.now", "ObjectShapes.shapes", "IndexDbHost.defaultCloseLimit"];
-        var types = typeof(IndexStore).Assembly.GetTypes().Where(type => type.Namespace == typeof(IndexStore).Namespace).ToArray();
-        var settable = types.SelectMany(type => type.GetProperties(statics)).Where(property => property.SetMethod is not null)
-            .Select(property => property.DeclaringType!.Name + "." + property.Name)
+        // start with, which Program.cs lengthens once before any suite runs. The checks' hooks are AsyncLocal, so per flow.
+        string[] shared = ["Varia.Backend.Search.IndexClock.now", "Varia.Backend.Search.ObjectShapes.shapes", "Varia.Backend.Search.IndexDbHost.defaultCloseLimit"];
+        var root = typeof(IndexStore).Namespace!;
+        var types = typeof(IndexStore).Assembly.GetTypes()
+            .Where(type => type.Namespace is { } ns && (ns == root || ns.StartsWith(root + ".", StringComparison.Ordinal))).ToArray();
+        static string Name(System.Reflection.MemberInfo member) => member.DeclaringType!.FullName + "." + member.Name;
+        // A static readonly holder (a StrongBox) is a setting under another name.
+        static bool Holder(Type type) => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(System.Runtime.CompilerServices.StrongBox<>);
+        var settable = types.SelectMany(type => type.GetProperties(statics)).Where(property => property.SetMethod is not null || Holder(property.PropertyType)).Select(Name)
+            .Concat(types.SelectMany(type => type.GetEvents(statics)).Select(Name))
             .Concat(types.SelectMany(type => type.GetFields(statics))
-                .Where(field => !field.IsInitOnly && !field.IsLiteral && !field.Name.StartsWith('<') && !field.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), false))
-                .Select(field => field.DeclaringType!.Name + "." + field.Name))
+                .Where(field => !field.IsLiteral && !field.Name.StartsWith('<') && !field.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), false)
+                    && (!field.IsInitOnly || Holder(field.FieldType)))
+                .Select(Name))
             .Except(shared)
             .Order(StringComparer.Ordinal)
             .ToArray();
-        check(settable.Length == 0, "the saved index has no settable process-wide property or field a check could change under another suite's store: " + string.Join(", ", settable));
+        check(settable.Length == 0, "the saved index has no settable process-wide property, field, event or holder a check could change under another suite's store: " + string.Join(", ", settable));
     }
 
     // ---- The slot table's bound ----

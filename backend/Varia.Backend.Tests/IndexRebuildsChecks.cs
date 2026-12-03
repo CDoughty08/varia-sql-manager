@@ -783,14 +783,16 @@ internal static class IndexRebuildsChecks
         ];
         var scope = index.Sink!.Scope;
         search.Store.RaiseDroppedAt(scope, IndexUnitKind.Dataset, Billing, "sales", search.Store.NextFetchNumber());
+        var knownBeforeChanged = KnownCalls();
         await search.SweepDatasetForTestsAsync(id, Billing, "sales", source, CancellationToken.None);
         await search.Store.Idle();
         var afterUnit = index.Get(Billing + "\u0001sales")!;
         var ans = EditorLookup.Answer(search.LookupBigQuery(id, Billing), new LanguageLookupArgs(id, [new([Billing, "sales", "orders"])]));
         check(search.BigQueryRefreshes.SweepRewrites == rewritesBefore + 1
             && ans.Answers[0].Items.Any(i => i.Name == "swept_col_2")
-            && search.Store.GetEffectiveDroppedAt(scope, IndexUnitKind.Dataset, afterUnit) == 0,
-            "T-3b 4h-sweep: changed digest loads cold parts, applies directly under turn, and clears droppedAt");
+            && search.Store.GetEffectiveDroppedAt(scope, IndexUnitKind.Dataset, afterUnit) == 0
+            && KnownCalls() > knownBeforeChanged,
+            $"T-3b 4h-sweep: changed digest loads cold parts, applies directly under turn, clears droppedAt, and the check's count of Known sees it (known={KnownCalls() - knownBeforeChanged})");
     }
 
     // ---- 11. Requests with details load cold Children ----
@@ -865,11 +867,12 @@ internal static class IndexRebuildsChecks
 
         // K14: Ctrl+Shift+R BigQuery dataset scope with cold parts refreshes dataset cleanly!
         source.Projects[Billing]["ds1"] = [new Item("TABLE", "t1", 1000, Columns: 4, ColPrefix: "k14_col_")];
+        var knownBeforeK14 = KnownCalls();
         await Build(search, source, id, scope: new(Billing, "ds1"));
         await search.Store.Idle();
         var k14Ds = EditorLookup.Answer(search.LookupBigQuery(id, Billing), new LanguageLookupArgs(id, [new([Billing, "ds1", "t1"])]));
-        check(k14Ds.Answers[0].Items.Any(i => i.Name == "k14_col_3"),
-            "T-3b K14: Ctrl+Shift+R BigQuery dataset scope refreshes dataset with cold parts");
+        check(k14Ds.Answers[0].Items.Any(i => i.Name == "k14_col_3") && KnownCalls() > knownBeforeK14,
+            $"T-3b K14: Ctrl+Shift+R BigQuery dataset scope refreshes dataset with cold parts, and the check's count of Known sees it (known={KnownCalls() - knownBeforeK14})");
 
         // K14: Ctrl+Shift+R BigQuery project-only scope runs Spread and refreshes every dataset (including stub-only ds2)!
         search.MarkProjectStale(id, Billing);

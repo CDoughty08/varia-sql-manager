@@ -129,7 +129,10 @@ internal static class IndexStoreCopiesChecks
             "store-copies: HotDb and SlimDb stored before first damaged file");
 
         await CorruptAsync(search.Store.Db.Db!);
-        var replaced1 = Until(() => search.Store.Db.Db is { Number: 1 } && search.Store.Saves);
+        // The host makes index-1.db current before it calls Opened, and the announce is queued only then: wait for HotDb's
+        // announced save itself, not just the new file, or Idle can run in between and find nothing queued yet.
+        var replaced1 = Until(() => search.Store.Db.Db is { Number: 1 } && search.Store.Saves
+            && hotDb.DiskCopy == IndexDiskCopy.Saved && hotDb.Generation > hotGenBefore);
         await search.Store.Idle();
         var hotFound = search.Store.Find(scope, IndexUnitKind.Database, "HotDb");
         var slimFound = search.Store.Find(scope, IndexUnitKind.Database, "SlimDb");

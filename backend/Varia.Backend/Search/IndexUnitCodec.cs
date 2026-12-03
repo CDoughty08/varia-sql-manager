@@ -703,6 +703,8 @@ internal static class IndexUnitCodec
     /// <summary>The Definitions section: every text an entry uses as its definition, with its owners, in global id order.</summary>
     private static void WriteDefinitions(State state, Sections sections, int namesCount, CancellationToken token)
     {
+        // The check's switch, read once: one write is laid out one way throughout.
+        var textBlocks = TextBlocks.Value;
         var entries = state.Entries;
         var total = state.Texts.Length;
         var (nt, childEnd) = (state.NameTexts, state.NameTexts + state.ChildTexts);
@@ -727,7 +729,7 @@ internal static class IndexUnitCodec
             if (records == 0) return;
             headers.PatchInt32(0, records);
             headers.Bytes(bytes.Written);
-            sections.Block(IndexSection.Definitions, number++, headers.Written, compress: TextBlocks.Value);
+            sections.Block(IndexSection.Definitions, number++, headers.Written, compress: textBlocks);
             headers.Clear();
             bytes.Clear();
             headers.Int32(0);
@@ -748,7 +750,7 @@ internal static class IndexUnitCodec
             var frameBytes = 0;
             if (value is PackedText packed)
             {
-                if (!TextBlocks.Value)
+                if (!textBlocks)
                 {
                     form = 3;
                     utf8 = packed.ByteLength;
@@ -1189,6 +1191,8 @@ internal static class IndexUnitCodec
     private static LoadedUnit Read(IndexUnitSummary summary, IIndexBlockSource source, IndexFileUnit.Account account, bool children, IndexFileUnit.Segments<object?> held,
         CancellationToken token)
     {
+        // The checks' hooks, read once rather than per record.
+        var (textBlocks, holdHook) = (TextBlocks.Value, HoldHook.Value);
         var kind = summary.Kind;
         var resource = kind == IndexUnitKind.Resource;
         var dataset = kind == IndexUnitKind.Dataset;
@@ -1356,7 +1360,7 @@ internal static class IndexUnitCodec
             try
             {
                 copy = account.Text(value, (TextUse)(use & compared));
-                HoldHook.Value?.Invoke(held.Count);
+                holdHook?.Invoke(held.Count);
                 held.Add(copy);
                 added = true;
             }
@@ -1614,7 +1618,7 @@ internal static class IndexUnitCodec
                         }
                         else if (id != nextId++ || id >= total) throw Corrupt();
                         else if ((use & ~DefinitionUses) != 0 || use == 0 && (dataset || owners != 0 || form is not (1 or 3))) throw Corrupt();
-                        if (form > 3 || form == 1 && !TextBlocks.Value || chars < 0 || chars > IndexFileLimits.TextChars
+                        if (form > 3 || form == 1 && !textBlocks || chars < 0 || chars > IndexFileLimits.TextChars
                             || form switch
                             {
                                 0 => bytes < chars || bytes > 3L * chars,

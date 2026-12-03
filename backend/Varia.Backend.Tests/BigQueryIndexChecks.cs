@@ -1181,17 +1181,21 @@ internal static partial class BigQueryIndexChecks
 
             // Wave 2b memory early-stop cancels remaining discovered DatasetsAsync calls instead of listing every project up front.
             var manyDisc = Enumerable.Range(1, 48).Select(i => $"disc-{i:D2}").ToList();
+            var namesStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var stopSource = new FakeBudgetSource(discoveredProjects: manyDisc, tablesPerDiscovered: 80, columnsPerTable: 0)
             {
                 OnDatasetsAsync = async (project, token) =>
                 {
-                    // The first few list at once and fill the budget; the rest wait until the memory stop cancels them (or 10 s), so
-                    // a starved runner can't finish all 48 before the stop as it could when each took 5 ms.
-                    if (project.StartsWith("disc-", StringComparison.Ordinal))
-                        await Task.Delay(string.CompareOrdinal(project, "disc-04") <= 0 ? TimeSpan.FromMilliseconds(5) : TimeSpan.FromSeconds(10), token);
+                    // The first few list at once and fill the budget; the rest list only once the memory stop has been called (a
+                    // generous bound returns early), so a starved runner can't finish all 48 before the stop as it could when
+                    // each took 5 ms.
+                    if (project.StartsWith("disc-", StringComparison.Ordinal) && string.CompareOrdinal(project, "disc-04") > 0)
+                        try { await namesStopped.Task.WaitAsync(TimeSpan.FromSeconds(60), token).ConfigureAwait(false); }
+                        catch (TimeoutException) { }
                 }
             };
             using var stopSearch = new ObjectSearchService(new UnusedHost(), new ObjectIndexLimits { MemoryBytes = 6_000, NamesReserveBytes = 0 });
+            stopSearch.NamesStopped = () => namesStopped.TrySetResult();
             var stopId = Guid.NewGuid().ToString();
             await stopSearch.IndexBigQueryAsync(new ObjectIndexArgs(stopId, Guid.NewGuid().ToString()), stopSource, CancellationToken.None);
             check(fastFinishedFirst && stopSource.DiscoveredDatasetCalls < manyDisc.Count,
