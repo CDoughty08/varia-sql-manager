@@ -268,6 +268,36 @@ describe('dialog windows', () => {
     // Off every display: denied, as a popout is.
     expect(registry({ workAreas: [primary] }).popouts.open(dialog({ features: 'left=-1500,top=200,width=940,height=680' }), base)).toEqual({ action: 'deny' })
   })
+  it('hand activation to the main window before an active one goes, so the OS cannot pick another app', () => {
+    for (const via of ['destroyed', 'close'] as const) {
+      const main = fakeWindow(1), focus = vi.fn()
+      Object.assign(main.window, { focus })
+      const popouts = new PopoutWindows<PopoutWindow>({ platform: 'win32', workAreas: () => [primary], zoomLevel: () => 0, setZoomLevel: vi.fn(), changed: vi.fn(), parent: () => main.window })
+      const child = fakeWindow(2), panel = fakeWindow(3)
+      popouts.adopt(child.window, dialogName())
+      popouts.adopt(panel.window, name)
+      // A panel popout closing leaves activation alone; so does a dialog closing while it is not the active window.
+      panel.focus(true); panel.emit(via)
+      child.emit(via)
+      expect(focus).not.toHaveBeenCalled()
+      // The page closes the dialog (Connect succeeded) or the user does (Alt+F4) while it is active: main is activated first.
+      child.focus(true)
+      child.emit(via)
+      expect(focus).toHaveBeenCalledTimes(1)
+      // Already active: nothing to do.
+      main.focus(true)
+      child.emit(via)
+      expect(focus).toHaveBeenCalledTimes(1)
+    }
+    // macOS gives activation back to the owner itself.
+    const main = fakeWindow(1), focus = vi.fn()
+    Object.assign(main.window, { focus })
+    const popouts = new PopoutWindows<PopoutWindow>({ platform: 'darwin', workAreas: () => [primary], zoomLevel: () => 0, setZoomLevel: vi.fn(), changed: vi.fn(), parent: () => main.window })
+    const child = fakeWindow(2)
+    popouts.adopt(child.window, dialogName())
+    child.focus(true); child.emit('destroyed')
+    expect(focus).not.toHaveBeenCalled()
+  })
   it('are kept above the main window and leave the popout limit alone', () => {
     const parent = fakeWindow(1).window, setParentWindow = vi.fn()
     const popouts = new PopoutWindows<PopoutWindow>({ platform: 'win32', workAreas: () => [primary], zoomLevel: () => 0, setZoomLevel: vi.fn(), changed: vi.fn(), parent: () => parent })

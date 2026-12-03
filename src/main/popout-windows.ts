@@ -95,6 +95,8 @@ export interface PopoutWindow<W = unknown> {
   setAutoHideMenuBar(hide: boolean): void
   /** A dialog window stays above the main window and goes with it (BrowserWindow has both; test fakes may leave them out). */
   setParentWindow?(parent: W | null): void
+  /** Activates the window (BrowserWindow has it; test fakes may leave it out). */
+  focus?(): void
   on(event: 'closed' | 'focus' | 'restore' | 'show', listener: () => void): void
   on(event: 'close', listener: (event: { preventDefault(): void }) => void): void
   once(event: 'focus', listener: () => void): void
@@ -103,7 +105,7 @@ export interface PopoutWindow<W = unknown> {
     setWindowOpenHandler(handler: () => { action: 'deny' }): void
     on(event: 'will-navigate' | 'will-frame-navigate' | 'will-redirect', listener: (event: { preventDefault(): void }) => void): void
     on(event: 'input-event', listener: (event: unknown, input: { type: string }) => void): void
-    on(event: 'zoom-changed', listener: () => void): void
+    on(event: 'zoom-changed' | 'destroyed', listener: () => void): void
     setZoomLevel(level: number): void
     getZoomLevel(): number
     isDevToolsFocused?(): boolean
@@ -245,8 +247,22 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     if (this.options.holdClose && kind !== 'dialog') {
       window.on('close', event => { if (this.options.holdClose?.()) event.preventDefault() })
     }
-    if (dialog) { const parent = this.options.parent?.(); if (parent && !parent.isDestroyed()) window.setParentWindow?.(parent) }
     const contents = window.webContents
+    if (dialog) {
+      const parent = this.options.parent?.()
+      if (parent && !parent.isDestroyed()) window.setParentWindow?.(parent)
+      // When the active window goes, Windows (and some Linux window managers) choose the next one, and the owner does not
+      // always win: Varia dropped behind other apps when Connect closed its dialog. The owner takes activation first, while
+      // the dialog still exists. A page's child.close() fires no 'close', but its contents go before the native window.
+      if (this.options.platform !== 'darwin') {
+        const handBack = () => {
+          const owner = this.options.parent?.()
+          if (!window.isDestroyed() && window.isFocused() && owner && !owner.isDestroyed() && !owner.isFocused()) owner.focus?.()
+        }
+        window.on('close', handBack)
+        contents.on('destroyed', handBack)
+      }
+    }
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
     for (const event of ['will-navigate', 'will-frame-navigate', 'will-redirect'] as const) contents.on(event, navigation => navigation.preventDefault())
     contents.on('input-event', (_event, input) => activation.note(input.type))
