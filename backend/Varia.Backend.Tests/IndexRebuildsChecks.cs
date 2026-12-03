@@ -15,6 +15,14 @@ namespace Varia.Backend.Tests;
 /// </summary>
 internal static class IndexRebuildsChecks
 {
+    // Calls to BigQueryEntries.Known in this check's flow only: a process-wide count moved with every suite's builds beside it.
+    // A sync method's AsyncLocal write stays with its caller, so the first read installs the counter for the check's later builds.
+    private static long KnownCalls() => Volatile.Read(ref (BigQueryEntries.KnownCalls.Value ??= new()).Value);
+    // Holds the coalesced Apply back while a check looks at the pending overlay; the check applies with FlushPendingApplyAsync.
+    // Seconds were not enough: a starved runner passed them mid-check and the timer applied what the check expected pending.
+    private static readonly TimeSpan Hold = TimeSpan.FromMinutes(10);
+    // A bound on a wait that ends as soon as its task does: generous, so a starved runner is slow rather than failing.
+    private static readonly TimeSpan Settle = TimeSpan.FromSeconds(60);
     public const string Argument = "--index-rebuilds-checks";
     private const string Billing = "proj-billing";
     private static readonly string Key = Convert.ToBase64String(Enumerable.Range(11, 32).Select(i => (byte)i).ToArray());
@@ -287,20 +295,22 @@ internal static class IndexRebuildsChecks
         index.Evict(unit, IndexLedgerTier.Names);
         check(unit.StubOnly && unit.Stub.AllWhole, "T-3b pass1-stub: unit evicted to stub-only with AllWhole=true");
 
-        var knownBefore = Volatile.Read(ref BigQueryEntries.KnownCalls);
+        var knownBefore = KnownCalls();
         var tableBefore = source.TableCalls;
         await Build(search, source, id);
-        var knownDelta = Volatile.Read(ref BigQueryEntries.KnownCalls) - knownBefore;
+        var knownDelta = KnownCalls() - knownBefore;
         var tableDelta = source.TableCalls - tableBefore;
         var stillUnit = index.Get(Billing + "\u0001sales")!;
         check(knownDelta == 0 && tableDelta == 0 && stillUnit.StubOnly,
             $"T-3b pass1-stub: unchanged Pass 1 decides from stub without calling Known or loading cold parts (known={knownDelta}, tables={tableDelta}, stubOnly={stillUnit.StubOnly})");
 
         // Definitions setting mismatch -> treated as changed (not unchanged)!
+        var knownBeforeChange = KnownCalls();
         await Build(search, source, id, definitions: false);
         await search.Store.Idle();
         var noDefsUnit = index.Get(Billing + "\u0001sales")!;
-        check(noDefsUnit.DefinitionsLeftOut, "T-3b pass1-stub: definitions setting change causes rebuild instead of unchanged");
+        check(noDefsUnit.DefinitionsLeftOut && KnownCalls() > knownBeforeChange,
+            $"T-3b pass1-stub: definitions setting change causes rebuild instead of unchanged, and the check's count of Known sees it (known={KnownCalls() - knownBeforeChange})");
 
         // Restore with definitions=true, then verify droppedAt > 0 forces changed even with identical listing!
         await Build(search, source, id, definitions: true);
@@ -427,8 +437,8 @@ internal static class IndexRebuildsChecks
             new Item("TABLE", "items", 1000, Columns: 2));
 
         using var search = Session(folder);
-        search.ApplyDelay = TimeSpan.FromSeconds(5); // Hold timer so we observe overlay BEFORE Apply runs!
-        search.ApplyMaxDelay = TimeSpan.FromSeconds(10);
+        search.ApplyDelay = Hold; // Hold timer so we observe overlay BEFORE Apply runs!
+        search.ApplyMaxDelay = Hold;
         var id = Guid.NewGuid().ToString();
         await Build(search, source, id);
         await search.Store.Idle();
@@ -439,11 +449,11 @@ internal static class IndexRebuildsChecks
         index.Evict(sales, IndexLedgerTier.Children);
 
         // Queue TWO property reads on the same dataset: both return immediately (coalesced) and expose overlay!
-        var sw = Stopwatch.StartNew();
+        // Two pending details and no refresh yet prove nothing was rebuilt on the request path; a wall-clock bound would only
+        // measure the runner.
         search.TableRead(id, Billing, "sales", "orders", MakeTable("orders", 1000, "col_0", "col_1", "overlay_col"));
         search.TableRead(id, Billing, "sales", "items", MakeTable("items", 1000, "col_0", "col_1", "item_extra"));
-        sw.Stop();
-        check(search.PendingDetailsCount == 2 && search.BigQueryRefreshes.Refreshed == 0 && sw.Elapsed < TimeSpan.FromSeconds(1),
+        check(search.PendingDetailsCount == 2 && search.BigQueryRefreshes.Refreshed == 0,
             "T-3b Apply: TableRead queues off the request path without synchronous rebuild");
 
         // Overlay answers EditorLookup (3-part hover/columns) and Properties (TryGetPendingDetail) immediately!
@@ -546,7 +556,7 @@ internal static class IndexRebuildsChecks
             return MakeTable("orders", 1000, "col_0", "col_1");
         };
         var buildTask = Build(search, source, id, scope: new(Billing, "sales"));
-        await buildStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await buildStarted.Task.WaitAsync(Settle);
         var applyRanDuringBuild = false;
         search.BeforeApplyJobForChecks = (_, _) =>
         {
@@ -558,7 +568,7 @@ internal static class IndexRebuildsChecks
             if (!releaseBuild.Task.IsCompleted && outcome == "committed") applyRanDuringBuild = true;
         };
         search.TableRead(id, Billing, "sales", "orders", MakeTable("orders", 1000, "col_0", "col_1", "after_build_col"));
-        await applyEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await applyEntered.Task.WaitAsync(Settle);
         check(!applyRanDuringBuild, "T-3b Apply: waits out running build before committing");
         releaseBuild.SetResult();
         source.CustomTable = null;
@@ -595,7 +605,7 @@ internal static class IndexRebuildsChecks
         // (b) DDL-marked dataset drops pending details <= mark (hydrate included, no evicted) and keeps > mark waiting for listing!
         using var folder = new TempFolder();
         using var search = Session(folder);
-        search.ApplyDelay = TimeSpan.FromSeconds(10);
+        search.ApplyDelay = search.ApplyMaxDelay = Hold;
         var id = Guid.NewGuid().ToString();
         await Build(search, source, id);
         await search.Store.Idle();
@@ -659,7 +669,7 @@ internal static class IndexRebuildsChecks
             new Item("TABLE", "customers", 1000, Columns: 2));
 
         using var search = Session(folder);
-        search.ApplyDelay = TimeSpan.FromSeconds(10);
+        search.ApplyDelay = search.ApplyMaxDelay = Hold;
         var id = Guid.NewGuid().ToString();
         await Build(search, source, id);
         await search.Store.Idle();
@@ -758,10 +768,10 @@ internal static class IndexRebuildsChecks
         var index = search.IndexOf(id)!;
         var unit = index.Get(Billing + "\u0001sales")!;
         index.Evict(unit, IndexLedgerTier.Children);
-        var knownBefore = Volatile.Read(ref BigQueryEntries.KnownCalls);
+        var knownBefore = KnownCalls();
         var rewritesBefore = search.BigQueryRefreshes.SweepRewrites;
         await search.SweepDatasetForTestsAsync(id, Billing, "sales", source, CancellationToken.None);
-        var knownAfter = Volatile.Read(ref BigQueryEntries.KnownCalls);
+        var knownAfter = KnownCalls();
         check(!unit.IsHot(IndexLedgerTier.Children) && knownAfter == knownBefore && search.BigQueryRefreshes.SweepRewrites == rewritesBefore,
             $"T-3b 4h-sweep: unchanged digest leaves Children cold without calling Known (hot={unit.IsHot(IndexLedgerTier.Children)}, known={knownAfter - knownBefore})");
 
@@ -773,14 +783,16 @@ internal static class IndexRebuildsChecks
         ];
         var scope = index.Sink!.Scope;
         search.Store.RaiseDroppedAt(scope, IndexUnitKind.Dataset, Billing, "sales", search.Store.NextFetchNumber());
+        var knownBeforeChanged = KnownCalls();
         await search.SweepDatasetForTestsAsync(id, Billing, "sales", source, CancellationToken.None);
         await search.Store.Idle();
         var afterUnit = index.Get(Billing + "\u0001sales")!;
         var ans = EditorLookup.Answer(search.LookupBigQuery(id, Billing), new LanguageLookupArgs(id, [new([Billing, "sales", "orders"])]));
         check(search.BigQueryRefreshes.SweepRewrites == rewritesBefore + 1
             && ans.Answers[0].Items.Any(i => i.Name == "swept_col_2")
-            && search.Store.GetEffectiveDroppedAt(scope, IndexUnitKind.Dataset, afterUnit) == 0,
-            "T-3b 4h-sweep: changed digest loads cold parts, applies directly under turn, and clears droppedAt");
+            && search.Store.GetEffectiveDroppedAt(scope, IndexUnitKind.Dataset, afterUnit) == 0
+            && KnownCalls() > knownBeforeChanged,
+            $"T-3b 4h-sweep: changed digest loads cold parts, applies directly under turn, clears droppedAt, and the check's count of Known sees it (known={KnownCalls() - knownBeforeChanged})");
     }
 
     // ---- 11. Requests with details load cold Children ----
@@ -845,21 +857,22 @@ internal static class IndexRebuildsChecks
             "T-3b D13: MarkProjectStale keeps stored rows and cold parts intact");
 
         var tablesBeforeRelist = source.TableCalls;
-        var knownBeforeRelist = Volatile.Read(ref BigQueryEntries.KnownCalls);
+        var knownBeforeRelist = KnownCalls();
         await Build(search, source, id, stale: true);
         check(source.TableCalls == tablesBeforeRelist
-            && Volatile.Read(ref BigQueryEntries.KnownCalls) == knownBeforeRelist
+            && KnownCalls() == knownBeforeRelist
             && search.StaleProjectsOf(id).Count == 0
             && search.RelistOf(id).Count == 0,
             "T-3b D13: Spread puts datasets in Relist (not Stale), unchanged cold/stub datasets skip details and Known");
 
         // K14: Ctrl+Shift+R BigQuery dataset scope with cold parts refreshes dataset cleanly!
         source.Projects[Billing]["ds1"] = [new Item("TABLE", "t1", 1000, Columns: 4, ColPrefix: "k14_col_")];
+        var knownBeforeK14 = KnownCalls();
         await Build(search, source, id, scope: new(Billing, "ds1"));
         await search.Store.Idle();
         var k14Ds = EditorLookup.Answer(search.LookupBigQuery(id, Billing), new LanguageLookupArgs(id, [new([Billing, "ds1", "t1"])]));
-        check(k14Ds.Answers[0].Items.Any(i => i.Name == "k14_col_3"),
-            "T-3b K14: Ctrl+Shift+R BigQuery dataset scope refreshes dataset with cold parts");
+        check(k14Ds.Answers[0].Items.Any(i => i.Name == "k14_col_3") && KnownCalls() > knownBeforeK14,
+            $"T-3b K14: Ctrl+Shift+R BigQuery dataset scope refreshes dataset with cold parts, and the check's count of Known sees it (known={KnownCalls() - knownBeforeK14})");
 
         // K14: Ctrl+Shift+R BigQuery project-only scope runs Spread and refreshes every dataset (including stub-only ds2)!
         search.MarkProjectStale(id, Billing);
@@ -906,7 +919,7 @@ internal static class IndexRebuildsChecks
                 var turnSaveTask = search.Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built1, turn, CancellationToken.None);
                 // Normal Save racing while ExternalTurn SaveWork is queued must defer (not displace/deadlock)!
                 search.Store.Save(scope, IndexUnitKind.Dataset, builtNormal);
-                var outcome1 = await turnSaveTask.WaitAsync(TimeSpan.FromSeconds(5));
+                var outcome1 = await turnSaveTask.WaitAsync(Settle);
                 check(outcome1 == ApplySaveOutcome.Committed,
                     $"T-3b R1: SaveUnderTurnAsync commits cleanly without deadlocking against a racing normal Save ({outcome1})");
             }
@@ -927,7 +940,7 @@ internal static class IndexRebuildsChecks
             {
                 using var turn2 = await search.Store.AcquireUnitTurnAsync(scope, IndexUnitKind.Dataset, Billing, "turn_ds", CancellationToken.None);
                 search.Store.MarkStale(scope, Billing, "turn_ds");
-                var outcome2 = await search.Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built2, turn2, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+                var outcome2 = await search.Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built2, turn2, CancellationToken.None).WaitAsync(Settle);
                 check(outcome2 == ApplySaveOutcome.Marked,
                     $"T-3b R1: SaveUnderTurnAsync resolves Marked when DDL-marked ({outcome2})");
             }
@@ -1010,8 +1023,8 @@ internal static class IndexRebuildsChecks
         {
             using var folder = new TempFolder();
             using var search = Session(folder);
-            search.ApplyDelay = TimeSpan.FromSeconds(10);
-            search.ApplyMaxDelay = TimeSpan.FromSeconds(20);
+            search.ApplyDelay = Hold;
+            search.ApplyMaxDelay = Hold;
             var source = new Source();
             source.Add(Billing, "two_obj",
                 new Item("TABLE", "tbl_a", 1000, Columns: 1),
@@ -1051,7 +1064,7 @@ internal static class IndexRebuildsChecks
         {
             using var folder = new TempFolder();
             using var search = Session(folder);
-            search.ApplyDelay = TimeSpan.FromSeconds(10);
+            search.ApplyDelay = search.ApplyMaxDelay = Hold;
             var source = new Source();
             source.Add(Billing, "cold_ov", new Item("TABLE", "t1", 1000, Columns: 2));
             var id = Guid.NewGuid().ToString();
@@ -1192,11 +1205,11 @@ internal static class IndexRebuildsChecks
             {
                 using var turn = await search.Store.AcquireUnitTurnAsync(scope, IndexUnitKind.Dataset, Billing, "r2mark", CancellationToken.None);
                 var saveTask = search.Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built, turn, CancellationToken.None);
-                await writingEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await writingEntered.Task.WaitAsync(Settle);
                 // Trigger MarkStale while SaveUnderTurnAsync is paused before Encode so stop.Token cancels Encode -> OutcomeForCanceled.
                 search.Store.MarkStale(scope, Billing, "r2mark");
                 allowWriteContinue.TrySetResult();
-                inflightOutcome = await saveTask.WaitAsync(TimeSpan.FromSeconds(5));
+                inflightOutcome = await saveTask.WaitAsync(Settle);
             }
             finally
             {
@@ -1241,12 +1254,12 @@ internal static class IndexRebuildsChecks
             {
                 using var turn2 = await search.Store.AcquireUnitTurnAsync(scope, IndexUnitKind.Dataset, Billing, "r2mark", CancellationToken.None);
                 var dmgSaveTask = search.Store.SaveUnderTurnAsync(scope, IndexUnitKind.Dataset, built2, turn2, CancellationToken.None);
-                await savingDmg.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await savingDmg.Task.WaitAsync(Settle);
                 // Trigger DamagedFile AND wait for replacement DbOpened (which resets lastEpochCause = None) BEFORE releasing the E1 writer thread!
                 search.Store.Db.Db!.Damaged?.Invoke();
-                await reopenedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await reopenedTcs.Task.WaitAsync(Settle);
                 releaseDmg.TrySetResult();
-                dmgOutcome = await dmgSaveTask.WaitAsync(TimeSpan.FromSeconds(5));
+                dmgOutcome = await dmgSaveTask.WaitAsync(Settle);
             }
             finally
             {
@@ -1511,7 +1524,7 @@ internal static class IndexRebuildsChecks
             };
             await Build(search, source, id, scope: new BigQueryIndexScope(Billing, "r2misc"));
             await search.Store.Idle();
-            var wokeOutcome = await wokeApply.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var wokeOutcome = await wokeApply.Task.WaitAsync(Settle);
             search.AfterApplyJobForChecks = null;
             check(wokeOutcome is "committed" or "in-memory" or "unchanged" && search.TryGetPendingDetail(id, Billing, "r2misc", "bqTable", "t1") is null,
                 $"T-3b R2 (14d): non-hydrate WaitMark item wakes and drains automatically on listing commit (outcome={wokeOutcome})");
@@ -1742,7 +1755,7 @@ internal static class IndexRebuildsChecks
             check(res2Loading.Answers[0].State == "loading" && res2Loading.Answers[0].Items.Count == 0,
                 $"T-3b merge (15c): stub-only exact 2-part lookup returns loading (never unlisted stale overlay) (state={res2Loading.Answers[0].State}, items={res2Loading.Answers[0].Items.Count})");
 
-            await loadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await loadEntered.Task.WaitAsync(Settle);
             holdGate.TrySetResult();
             var res3Ready = await search.LookupBigQueryAsync(
                 new LanguageLookupArgs(id, [new LanguageLookupPath([Billing, "stub_ov", "orders"], Details: true)], Wait: true),

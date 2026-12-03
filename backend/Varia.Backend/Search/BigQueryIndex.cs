@@ -952,17 +952,18 @@ internal static partial class BigQueryEntries
         !read.ChildrenLeftOut && read.DefinitionsLeftOut != definitions && fact is { Detailed: true, Whole: true, Stale: false, Unconfirmed: false }
             && fact.Digest != 0 && fact.Digest == freshDigest;
 
+    /// <summary>Checks only: counts calls to <see cref="Known"/> made in the async flow that set it (offline checks verify an
+    /// unchanged pass 1 never calls Known). Per flow, so the builds of suites running beside the check never count.</summary>
+    internal static readonly AsyncLocal<System.Runtime.CompilerServices.StrongBox<long>?> KnownCalls = new();
+
     /// <summary>What an earlier read of the dataset knows, by kind and name, for the objects it read details of whole: nothing from a
     /// read that left its columns out, or its text when this build keeps <paramref name="definitions"/>, which pass 2 then reads again.
     /// With <paramref name="carry"/>, also the details that were not whole (a bulk read's, one whose text was left out, a read
     /// without the definitions this build wants), marked <see cref="BigQueryDetail.Carried"/>: pass 1 holds them until pass 2
     /// has read the object again, so the dataset keeps the memory its columns hold between the two passes.</summary>
-    /// <summary>Total calls to <see cref="Known"/> across the process (used by offline checks to verify unchanged pass 1 never calls Known).</summary>
-    internal static long KnownCalls;
-
     public static Dictionary<(string Kind, string Name), (long Created, long? Modified, BigQueryDetail Detail)> Known(DatabaseIndex? read, bool definitions, bool carry = false)
     {
-        Interlocked.Increment(ref KnownCalls);
+        if (KnownCalls.Value is { } calls) Interlocked.Increment(ref calls.Value);
         var known = new Dictionary<(string, string), (long, long?, BigQueryDetail)>();
         if (read?.Facts is not { } facts || read.ChildrenLeftOut) return known;
         var bare = definitions && read.DefinitionsLeftOut;

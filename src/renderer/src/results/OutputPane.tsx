@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { outputPaneIds, type OutputPaneId } from '../../../shared/layouts'
 import PaneMenuButton from '../PaneMenuButton'
 import Icon from '../Icon'
@@ -272,6 +272,7 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const { results, panes, queries, queryPlans, retainedPlans, settings, pivot, compare } = useWorkbench()
   const values = useServiceSnapshot(settings).values
   const profileOpen = values['queryResults.grid.columnProfile']
+  const profileLeft = values['queryResults.grid.columnProfilePosition'] === 'left'
   const pivotOpen = !!useServiceSnapshot(pivot).tabs[tabId]?.open
   const compareOpen = !!useServiceSnapshot(compare).pickers[tabId]
   // The set the profile describes: the grid that last had focus in this tab.
@@ -354,6 +355,13 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
     plan: planCount > 0 && <span className="badge">{planCount}</span>,
     statistics: statistics.length > 0 && <span className="badge">{statistics.length}</span>
   }
+  // The column profile docks on either side of the grids (queryResults.grid.columnProfilePosition), first or last in the
+  // page as on screen so Tab meets it where it is seen; Pivot stays on the right.
+  const profilePanel = !!tab && profileOpen && shown && tab.sets.length > 0 && (!tabs || !summaryActive) && <ColumnProfilePanel key={'profile:' + tab.queryId} tabId={tabId} tab={tab}
+    shown={tabs ? selectedEntry(tab)?.key : profiled?.tabId === tabId ? profiledEntry(tab.sets, profiled.target)?.key : undefined} pivotOpen={pivotOpen} />
+  const grids = !tab ? null : shown ? tabs ? <ResultsTabs key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} />
+    : discardNotice(tab, true) ? <DiscardNotice tab={tab} />
+    : <EmptyState className="output-empty" {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />
   return <section className="output-panel" aria-label={regionNames[pane]} data-output-panel={pane} data-tab-id={tabId}>
     <div className="output-toolbar">
       {views.length > 0 && <div className="output-views" role="tablist" aria-label="Query output views" onKeyDown={tabKey}>
@@ -386,11 +394,9 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
             const entry = grid?.getAttribute('data-result-entry')
             if (entry) setProfiled({ tabId, target: profileTarget(tab.sets, entry) })
           }}>
-            {shown ? tabs ? <ResultsTabs key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} />
-              : discardNotice(tab, true) ? <DiscardNotice tab={tab} />
-              : <EmptyState className="output-empty" {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />}
-            {profileOpen && shown && tab.sets.length > 0 && (!tabs || !summaryActive) && <ColumnProfilePanel key={'profile:' + tab.queryId} tabId={tabId} tab={tab}
-              shown={tabs ? selectedEntry(tab)?.key : profiled?.tabId === tabId ? profiledEntry(tab.sets, profiled.target)?.key : undefined} />}
+            {/* One keyed list, so a side change moves the panel's element instead of mounting a new one (its cards, scroll and
+                requests stay). */}
+            {profileLeft ? [profilePanel, <Fragment key="grids">{grids}</Fragment>] : [<Fragment key="grids">{grids}</Fragment>, profilePanel]}
             {pivotOpen && shown && tab.sets.length > 0 && (!tabs || !summaryActive) && <PivotPanel key={'pivot:' + tab.queryId} tabId={tabId} tab={tab} />}
             {compareOpen && shown && tab.sets.length > 0 && visible[pane] && <ComparePopover key={'compare:' + tab.queryId} tabId={tabId} tab={tab} />}
           </div>

@@ -27,6 +27,7 @@ internal static class IndexStoreChecks
 
     public static async Task RunAsync(Action<bool, string> check)
     {
+        NoSharedSettings(check);
         Keys(check);
         Names(check);
         Coordinator(check);
@@ -1043,6 +1044,8 @@ internal static class IndexStoreChecks
     {
         using var folder = new Folder();
         using var store = await Open(folder);
+        // The product's limit, which the held writer item outlasts (the checks lengthen every host's, Program.cs).
+        store.Db.CloseLimit = IndexDb.ShutdownLimit;
         var heldLock = store.Db.Lock;
         using var hold = new ManualResetEventSlim();
         using var running = new ManualResetEventSlim();
@@ -1465,10 +1468,10 @@ internal static class IndexStoreChecks
         // The leaked reference: a memory failure between the account answering a text and the load holding it still gives back
         // every reference the load took, and the failure is Limits, not damage (the row stays).
         var failing = new World();
-        IndexUnitCodec.HoldHook = count => { if (count == 3) throw new OutOfMemoryException(); };
+        IndexUnitCodec.HoldHook.Value = count => { if (count == 3) throw new OutOfMemoryException(); };
         IndexLoad<DatabaseIndex> failed;
         try { failed = store.Load(unit, failing.Connection, failing.Limits, failing.Pool); }
-        finally { IndexUnitCodec.HoldHook = null; }
+        finally { IndexUnitCodec.HoldHook.Value = null; }
         await store.Idle();
         check(failed.Value is null && failed.Problem == IndexFileProblem.Limits && failing.Empty && store.Find(Scope(), IndexUnitKind.Database, Database) is not null && store.Counts.Damaged == 0,
             "K18 leaked reference: a load that fails for memory part way gives back every reference it took, answers Limits and leaves the row");
@@ -1916,6 +1919,35 @@ internal static class IndexStoreChecks
             release.Set();
             holding.Dispose();
         }
+    }
+
+    // ---- Settings the checks change ----
+
+    // The offline suites run in concurrent lanes (OfflineSuites), so a process-wide setting a check lowered (a names bound, a
+    // slot bound, a timer) changed every other suite's store with it, and their saved units read back as refused or gone.
+    // The checks tune the store, file or host under check instead.
+    private static void NoSharedSettings(Action<bool, string> check)
+    {
+        const System.Reflection.BindingFlags statics = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        // Process-wide by design: the counter every store's numbers come from, the shape table, and the close limit new hosts
+        // start with, which Program.cs lengthens once before any suite runs. The checks' hooks are AsyncLocal, so per flow.
+        string[] shared = ["Varia.Backend.Search.IndexClock.now", "Varia.Backend.Search.ObjectShapes.shapes", "Varia.Backend.Search.IndexDbHost.defaultCloseLimit"];
+        var root = typeof(IndexStore).Namespace!;
+        var types = typeof(IndexStore).Assembly.GetTypes()
+            .Where(type => type.Namespace is { } ns && (ns == root || ns.StartsWith(root + ".", StringComparison.Ordinal))).ToArray();
+        static string Name(System.Reflection.MemberInfo member) => member.DeclaringType!.FullName + "." + member.Name;
+        // A static readonly StrongBox is a setting under another name. Other mutable statics (tables, caches) are not scanned.
+        static bool Holder(Type type) => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(System.Runtime.CompilerServices.StrongBox<>);
+        var settable = types.SelectMany(type => type.GetProperties(statics)).Where(property => property.SetMethod is not null || Holder(property.PropertyType)).Select(Name)
+            .Concat(types.SelectMany(type => type.GetEvents(statics)).Select(Name))
+            .Concat(types.SelectMany(type => type.GetFields(statics))
+                .Where(field => !field.IsLiteral && !field.Name.StartsWith('<') && !field.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), false)
+                    && (!field.IsInitOnly || Holder(field.FieldType)))
+                .Select(Name))
+            .Except(shared)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        check(settable.Length == 0, "the saved index has no settable process-wide property, field, event or StrongBox a check could change under another suite's store: " + string.Join(", ", settable));
     }
 
     // ---- The slot table's bound ----

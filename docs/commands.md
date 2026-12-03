@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (484)
+## Commands (488)
 
 ### File
 
@@ -225,7 +225,11 @@ keys it uses are listed below.
 | Go to Previous Difference | `output.comparePreviousDifference` | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | ⌥⇧F5 (`outputGridFocus && resultsGridComparison`) | `resultsGridComparison` | Query Output context menu › Go to Previous Difference; Results toolbar › More results tools › Go to Previous Difference |
 | Go to Possible Match | `output.compareGoToPossibleMatch` | — | — | — | `comparisonRowHasPartner` | Query Output context menu › Go to Possible Match |
 | Show Column Profile | `output.toggleColumnProfile` | — | — | — | Always; checked when `resultsColumnProfile` | Query Output context menu › Column Profile; Results toolbar › More results tools › Column Profile |
-| Column Profile: Selected Columns Only | `output.toggleProfileSelectedColumns` | — | — | — | Always; checked when `resultsProfileSelectedOnly` | Results toolbar › More results tools › Profile Selected Columns Only |
+| Close Column Profile (not in the palette) | `output.closeColumnProfile` | — | — | — | Always | Column profile context menu › Close Column Profile |
+| Column Profile: Selected Columns Only | `output.toggleProfileSelectedColumns` | — | — | — | Always; checked when `resultsProfileSelectedOnly` | Results toolbar › More results tools › Profile Selected Columns Only; Column profile context menu › Selected Columns Only |
+| Column Profile: Dock on Left | `output.toggleProfileLeft` | — | — | — | Always; checked when `resultsProfileLeft` | Results toolbar › More results tools › Column Profile on Left |
+| Column Profile: Move to Left (not in the palette) | `output.moveProfileLeft` | — | — | — | Always | Column profile context menu › Move to Left |
+| Column Profile: Move to Right (not in the palette) | `output.moveProfileRight` | — | — | — | Always | Column profile context menu › Move to Right |
 | Show Results as Tabs | `output.toggleResultsTabs` | — | — | — | Always; checked when `resultsTabs` | Window › Results as Tabs; Results toolbar › More results tools › Results as Tabs |
 | Next Result | `output.nextResult` | Ctrl+Alt+PageDown, Ctrl+PageDown (`resultsFocus && multipleResults`) | Ctrl+Alt+PageDown, Ctrl+PageDown (`resultsFocus && multipleResults`) | ⌃⌥⇟ | `hasResultSets` | — |
 | Previous Result | `output.previousResult` | Ctrl+Alt+PageUp, Ctrl+PageUp (`resultsFocus && multipleResults`) | Ctrl+Alt+PageUp, Ctrl+PageUp (`resultsFocus && multipleResults`) | ⌃⌥⇞ | `hasResultSets` | — |
@@ -1291,6 +1295,7 @@ Click the ⋯ button at the end of the results toolbar (More results tools), or 
 | `2_view` | Load Sa**m**ple… | `output.loadSample` | `!resultsGridComparison` |
 | `3_show` | Column Pro**f**ile | `output.toggleColumnProfile` | Always |
 | `3_show` | Profile Selected Columns **O**nly | `output.toggleProfileSelectedColumns` | Always |
+| `3_show` | Column Profile on Left | `output.toggleProfileLeft` | Always |
 | `3_show` | Row Si**z**e | `output.toggleRowSize` | Always |
 | `4_text` | **S**how Spaces and Tabs | `output.showSpaces` | Always |
 | `4_text` | Show All **W**hite Space | `output.showAllWhitespace` | Always |
@@ -1391,7 +1396,18 @@ Right-click a step in a job document's Steps › Flow view, which selects it, or
 | --- | --- | --- | --- |
 | step types | One item per step type the server offers (T-SQL, PowerShell, CmdExec, SSIS…) | `agentJob.addStepAfter` | Always |
 
-## Context keys (216)
+#### Column profile context menu (`output.profile.context`)
+
+Right-click the column profile panel beside the results, or press Shift+F10 or the context-menu key in it. Move to Left or Move to Right docks the panel on the other side of the results (queryResults.grid.columnProfilePosition); Selected Columns Only and Close Column Profile do what the panel's head buttons do.
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `1_dock` | **M**ove to Left | `output.moveProfileLeft` | `!resultsProfileLeft` |
+| `1_dock` | **M**ove to Right | `output.moveProfileRight` | `resultsProfileLeft` |
+| `2_list` | Selected Columns **O**nly | `output.toggleProfileSelectedColumns` | Always |
+| `z_close` | **C**lose Column Profile | `output.closeColumnProfile` | Always |
+
+## Context keys (217)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1515,6 +1531,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `resultsSortTextChars` | boolean | state | Sorted results grids order text columns by their length in characters (Sort Text by Length in Characters). |
 | `resultsSortTextBytes` | boolean | state | Sorted results grids order text and binary columns by their length in bytes (Sort Text by Length in Bytes). |
 | `resultsColumnProfile` | boolean | state | The column profile panel shows beside the results (Show Column Profile). |
+| `resultsProfileLeft` | boolean | state | The column profile docks on the left of the results (Column Profile on Left). |
 | `resultsProfileSelectedOnly` | boolean | state | The column profile lists only the selected columns (Column Profile: Selected Columns Only). |
 | `resultsGridTransposed` | boolean | state | The results grid that last had the focus in the active query is drawn transposed (Transpose Results); in a results grid's own menu, that grid is. |
 | `resultsTabs` | boolean | state | Results show as tabs, one at a time, rather than stacked (Show Results as Tabs). |

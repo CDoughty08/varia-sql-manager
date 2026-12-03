@@ -1112,14 +1112,33 @@ try {
   await expect(timeline.getByRole('radio', { name: 'Specific date and time', exact: true })).toBeChecked()
   await slider.press('ArrowRight')
   await expect(slider).toHaveAttribute('aria-valuetext', '2026-10-29 12:01:00')
+  // The Time field follows the point and moves it: typed minutes build up (0 then 5 is 05), and its picker opens over the
+  // dialog, where Escape closes only the picker.
+  const pointTime = timeline.getByRole('group', { name: 'Time', exact: true })
+  await expect(pointTime.getByRole('spinbutton', { name: 'Minutes', exact: true })).toHaveValue('01')
+  await pointTime.getByRole('spinbutton', { name: 'Minutes', exact: true }).focus()
+  await page.keyboard.type('05')
+  await expect(slider).toHaveAttribute('aria-valuetext', '2026-10-29 12:05:00')
+  await pointTime.getByRole('button', { name: 'Choose a time', exact: true }).click()
+  const pointPicker = page.getByRole('dialog', { name: 'Choose a time', exact: true })
+  // Typing 05 completed the minutes and moved on, so the picker opens on the seconds.
+  await expect(pointPicker.getByRole('listbox', { name: 'Seconds', exact: true })).toBeFocused()
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('ArrowDown')
+  await expect(slider).toHaveAttribute('aria-valuetext', '2026-10-29 12:06:00')
+  await page.screenshot({ path: resolve('artifacts', 'object-actions-restore-timeline-time-picker.png') })
+  await page.keyboard.press('Escape')
+  await expect(pointPicker).toHaveCount(0)
+  await expect(timeline).toBeVisible()
+  await expect(slider).toHaveAttribute('aria-valuetext', '2026-10-29 12:05:00')
   await page.screenshot({ path: resolve('artifacts', 'object-actions-restore-timeline.png') })
   await timeline.getByRole('button', { name: 'OK', exact: true }).click()
   await expect(timeline).toHaveCount(0)
-  await expect(restoreTo).toHaveText('2026-10-29 12:01:00')
+  await expect(restoreTo).toHaveText('2026-10-29 12:05:00')
   await scriptToggle(restoreFrame('AppData')).click()
   await expect(drawerText(restoreFrame('AppData'))).toHaveValue(restoreScript.replaceAll('\r\n', '\n'))
   expect((await stubCalls('actions.script')).at(-1)).toMatchObject({ action: 'restore', target: { kind: 'database', name: 'AppData' }, identity: { id: 5 },
-    restore: { stopAt: '2026-10-29T12:01:00', recovery: 'recovery', tailLog: { noRecovery: true }, sets: [{ type: 'full', file: 1 }, { type: 'differential', file: 2 }, { type: 'log', file: 1 }] } })
+    restore: { stopAt: '2026-10-29T12:05:00', recovery: 'recovery', tailLog: { noRecovery: true }, sets: [{ type: 'full', file: 1 }, { type: 'differential', file: 2 }, { type: 'log', file: 1 }] } })
   // Restoring over master is refused with the reason, and nothing more is scripted for it.
   const scripted = (await stubCalls('actions.script')).length
   await restoreSection('General').getByRole('combobox', { name: 'Database:', exact: true }).last().fill('master')
@@ -1138,7 +1157,7 @@ try {
   await expect(documentTab(page, 'Restore Database - master')).toBeVisible()
   await closeDocumentButton(page, 'Restore Database - master').click()
   await expect(documentTab(page, 'Restore Database - master')).toHaveCount(0)
-  console.log('Object action checks: Restore Database (test hook) plans the history\'s backups, takes grid clicks only under Manual Selection, refuses master only as the destination, greys Prompt with its reason, draws the Backup Timeline\'s marks whole (and under forced colours) and moves its point by keys, scripts the plan, and lists backup media eight rows tall.')
+  console.log('Object action checks: Restore Database (test hook) plans the history\'s backups, takes grid clicks only under Manual Selection, refuses master only as the destination, greys Prompt with its reason, draws the Backup Timeline\'s marks whole (and under forced colours) and moves its point by keys and its Time field, scripts the plan, and lists backup media eight rows tall.')
 
   // 5c. Restore Database runs (D1f). The Databases folder's Restore Database… opens it on the history's first database, and a
   // database's Tasks › Restore › Database… on that database. Close existing connections makes Restore ask first, Cancel in
