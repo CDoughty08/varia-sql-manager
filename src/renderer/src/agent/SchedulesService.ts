@@ -490,8 +490,9 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     if (!state || !key || key === newScheduleKey || !draft || !record || state.busy) return
     if (state.drafts[newScheduleKey]) { this.newSchedule(id); return }
     const { [key]: _edited, ...rest } = state.drafts
-    // The kept job changes go on the schedule as read now, so its editor shows its current settings (someone's rename since included).
-    const kept = draft.jobs.length ? { ...rest, [key]: { ...draft, base: record, fields: scheduleFieldsOf(record) } } : rest
+    // The kept job changes stay guarded by the schedule as their edit began: a change someone made since (a Refresh shows it) makes their
+    // save STALE and shows it, rather than attaching jobs to settings the user never saw.
+    const kept = draft.jobs.length ? { ...rest, [key]: { ...draft, fields: scheduleFieldsOf(draft.base ?? record) } } : rest
     this.patch(id, { drafts: kept })
     this.newSchedule(id, draft.fields)
     // A name the user changed is theirs to keep; an unchanged one gets "(copy)", as Duplicate names it.

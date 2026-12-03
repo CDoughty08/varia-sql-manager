@@ -302,7 +302,7 @@ describe('The Schedules grid', () => {
     expect(host.querySelector('[aria-label="Also used by"]')?.textContent).toContain('2 jobs')
     fixture.jobDocuments.updateSchedule(id, 's:1', { ...fixture.jobDocuments.get(id)!.draft!.schedules[0].fields, activeStartTime: 40000 })
     await draw()
-    expect(banner()?.querySelector('[role="alert"]')?.textContent).toBe('Also used by 2 other jobs.')
+    expect(banner()?.querySelector('[role="alert"]')?.textContent).toBe('Also used by 2 other jobs. Saving changes when they run too.')
     expect(banner()?.querySelector('p')?.textContent).toBe('Also used by 2 other jobs. Saving changes when they run too: Backup, Report.')
     expect(host.querySelector('[aria-label="Also used by"]')).toBeNull()
     // The row counts as the banner does (the shared read's two other jobs, though the job read said none).

@@ -114,7 +114,7 @@ function PickPreview(props: Props & { readonly record: AgentScheduleRecord }) {
       <section aria-label="Jobs in this schedule">
         <h4>Jobs in this schedule <span className="field-note">{record.jobCount}</span></h4>
         {jobs?.length ? <ul className="agent-schedule-jobs">{jobs.map(job => <li key={job.id}><Icon name="agent-job" />{job.name}{job.enabled ? '' : <span className="field-note"> · job disabled</span>}</li>)}</ul>
-          : <p className="field-note">{read?.state === 'loading' ? 'Reading…' : read?.state === 'failed' ? jobScheduleText.jobsReadFailed : record.jobCount ? jobScheduleText.onlyYourJobs : 'No job uses it.'}</p>}
+          : <p className="field-note">{read?.state === 'loading' ? 'Reading…' : read?.state === 'failed' ? jobScheduleText.jobsReadFailed : record.jobCount ? (state.shared?.model?.links ? jobScheduleText.jobsReadFailed : jobScheduleText.onlyYourJobs) : 'No job uses it.'}</p>}
         {!state.shared?.model?.links && !!jobs?.length && jobs.length < record.jobCount && <p className="field-note">{jobScheduleText.onlyYourJobs}</p>}
       </section>
     </div>
@@ -165,9 +165,9 @@ function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly
   const lead = record && scheduleRunsEdited(record, entry.fields) ? jobScheduleText.sharedEditedRuns(otherCount) : jobScheduleText.sharedEditedRenamed(otherCount)
   const banner = sharedEdited ? <div className="agent-schedule-shared-banner" role="group" aria-label="Shared schedule">
     <Icon name="warning" />
-    <span className="visually-hidden" role="alert">{jobScheduleText.sharedEdited(otherCount)}</span>
+    <span className="visually-hidden" role="alert">{`${jobScheduleText.sharedEdited(otherCount)} ${lead.replace(/:$/, '.')}`}</span>
     <div>
-      <p><strong aria-hidden="true">{jobScheduleText.sharedEdited(otherCount)}</strong> {listing ? lead : lead.replace(/:$/, '.')} {(others ?? []).map((job, index) => <span key={job.id}>{index ? ', ' : ''}<strong>{job.name}</strong></span>)}{unseenText && <span>{(others?.length ?? 0) > 1 ? ', and ' : others?.length ? ' and ' : ''}{unseenText}</span>}{listing ? '.' : ''}</p>
+      <p><span aria-hidden="true"><strong>{jobScheduleText.sharedEdited(otherCount)}</strong> {listing ? lead : lead.replace(/:$/, '.')}</span> {(others ?? []).map((job, index) => <span key={job.id}>{index ? ', ' : ''}<strong>{job.name}</strong></span>)}{unseenText && <span>{(others?.length ?? 0) > 1 ? ', and ' : others?.length ? ' and ' : ''}{unseenText}</span>}{listing ? '.' : ''}</p>
       {jobsFailed && <p className="field-note">{jobScheduleText.jobsReadFailed}</p>}
       <button type="button" disabled={!editable || !detachable} onClick={() => service.copySchedule(state.id, entry.key)}><Icon name="copy" />{jobScheduleText.copy}</button>
     </div>
@@ -175,7 +175,7 @@ function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly
   const aside = record && !sharedEdited && (otherCount > 0 || readOnly) ? <section aria-label="Also used by">
     <h4>Also used by <span className="field-note">{otherCount} {otherCount === 1 ? 'job' : 'jobs'}</span></h4>
     {others?.length ? <ul className="agent-schedule-jobs">{others.map(job => <li key={job.id}><Icon name="agent-job" />{job.name}{job.enabled ? '' : <span className="field-note"> · job disabled</span>}</li>)}</ul>
-      : otherCount > 0 && <p className="field-note">{jobsFailed ? jobScheduleText.jobsReadFailed : jobScheduleText.onlyYourJobs}</p>}
+      : otherCount > 0 && <p className="field-note">{jobsFailed || state.shared?.model?.links ? jobScheduleText.jobsReadFailed : jobScheduleText.onlyYourJobs}</p>}
     {readOnly ? <p className="field-note"><Icon name="lock" />{readOnly}</p> : otherCount > 0 && <p className="field-note">{jobScheduleText.shared(otherCount)}</p>}
     <button type="button" disabled={!editable || !detachable} onClick={() => service.copySchedule(state.id, entry.key)}><Icon name="copy" />{jobScheduleText.copy}</button>
   </section> : undefined

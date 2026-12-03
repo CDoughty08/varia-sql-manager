@@ -74,9 +74,9 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
       {readOnly && <p className="field-note" role="note"><Icon name="lock" />{readOnly}</p>}
       {sharedCount > 0 && <div className="agent-schedule-shared-banner" role="group" aria-label="Shared schedule">
         <Icon name="warning" />
-        <span className="visually-hidden" role="alert">{schedulesText.shared(sharedCount)}</span>
+        <span className="visually-hidden" role="alert">{`${schedulesText.shared(sharedCount)} ${sharedLead.replace(/:$/, '.')}`}</span>
         <div>
-          <p><strong aria-hidden="true">{schedulesText.shared(sharedCount)}</strong> {sharedLead} {jobs.map((job, index) => <span key={job.id}>{index ? ', ' : ''}
+          <p><span aria-hidden="true"><strong>{schedulesText.shared(sharedCount)}</strong> {sharedLead}</span> {jobs.map((job, index) => <span key={job.id}>{index ? ', ' : ''}
             <button type="button" className="agent-schedules-link inline" onClick={() => service.openJob(state.id, job.name)}>{job.name}</button></span>)}{unseenText && <span>{unseenJoin}{unseenText}</span>}.</p>
           <button type="button" disabled={busy} onClick={() => service.saveAsNew(state.id)}><Icon name="copy" />{schedulesText.saveAsNew}</button>
         </div>
@@ -90,7 +90,7 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
             return <li key={job.id}><Icon name="agent-job" /><span className="agent-schedule-job-name">{job.name}</span>{change === true && <span className="agent-schedule-tag"> · attached on save</span>}
               <button type="button" className="agent-schedules-link" disabled={!service.canChangeJobsOf(state.id, record) || busy || !service.canChangeJob(state.id, job)} aria-label={change === true ? `Undo attach ${job.name}` : `Detach ${job.name}`}
                 onClick={() => service.toggleJob(state.id, job.id, false)}>{change === true ? 'Undo' : 'Detach'}</button></li>
-          })}</ul> : <p className="field-note">{read?.state === 'loading' ? 'Reading…' : jobsRead === 'failed' ? 'Which jobs use it could not be read.' : record?.jobCount ? 'Only your own jobs are listed.' : 'No job uses it.'}</p>}
+          })}</ul> : <p className="field-note">{read?.state === 'loading' ? 'Reading…' : jobsRead === 'failed' || (record?.jobCount && sysadmin) ? 'Which jobs use it could not be read.' : record?.jobCount ? 'Only your own jobs are listed.' : 'No job uses it.'}</p>}
           {read?.state === 'failed' && record && <button type="button" className="agent-schedules-link" disabled={busy} onClick={() => service.ensureScheduleJobs(state.id, record.id)}>{schedulesText.retryJobs}</button>}
           {draft.jobs.filter(job => !job.attach).map(job => <p key={job.jobId} className="field-note">{state.model?.jobs?.find(item => item.id.toLowerCase() === job.jobId.toLowerCase())?.name ?? 'A job'} is detached on save.
             <button type="button" className="agent-schedules-link" disabled={busy} onClick={() => service.toggleJob(state.id, job.jobId, false)}>Undo</button></p>)}
