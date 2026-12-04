@@ -246,18 +246,24 @@ internal sealed class ObjectTable
     public string? ParentName(int at) => Parent(at) is var parent and >= 0 ? Name(parent) : null;
     public string? ParentFolder(int at) => Parent(at) is var parent and >= 0 ? Folder(parent) : null;
 
-    /// <summary>What the results show and a name search with a dot matches: schema.name, or the parent's for a child.</summary>
-    public string Label(int at) => Schema(at) is { } schema ? schema + "." + Name(at) : Parent(at) is var parent and >= 0 ? Schema(parent) + "." + Name(parent) + "." + Name(at) : Name(at);
+    /// <summary>What the results show and a name search with a dot matches: schema.name, or the parent's for a child (including a package parameter's package name).</summary>
+    public string Label(int at) => Parent(at) is var parent and >= 0
+        ? (Schema(parent) is { } ps ? ps + "." : "") + Name(parent) + "." + (Schema(at) is { } s ? s + "." : "") + Name(at)
+        : Schema(at) is { } schema ? schema + "." + Name(at) : Name(at);
 
     /// <summary><see cref="Label"/>'s length, without building it: a search reads it for every name it scans.</summary>
     public int LabelLength(int at)
     {
         ref readonly var entry = ref entries[at];
         var name = ((string)texts[entry.Name]!).Length;
-        if (entry.Schema >= 0) return ((string)texts[entry.Schema]!).Length + 1 + name;
-        if ((entry.Flags & ChildFlag) == 0) return name;
-        ref readonly var parent = ref entries[entry.Owner];
-        return (parent.Schema >= 0 ? ((string)texts[parent.Schema]!).Length : 0) + ((string)texts[parent.Name]!).Length + 2 + name;
+        if ((entry.Flags & ChildFlag) != 0)
+        {
+            ref readonly var parent = ref entries[entry.Owner];
+            var parentLen = (parent.Schema >= 0 ? ((string)texts[parent.Schema]!).Length + 1 : 0) + ((string)texts[parent.Name]!).Length + 1;
+            var ownSchemaLen = entry.Schema >= 0 ? ((string)texts[entry.Schema]!).Length + 1 : 0;
+            return parentLen + ownSchemaLen + name;
+        }
+        return entry.Schema >= 0 ? ((string)texts[entry.Schema]!).Length + 1 + name : name;
     }
 
     private object? Text(int id) => id < 0 ? null : texts[id];

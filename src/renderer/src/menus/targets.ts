@@ -230,6 +230,8 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     explorerToolsPopout: target?.kind === 'explorerTools' && target.popout,
     documentTabPopout: target?.kind === 'documentTab' && !!target.popout,
     searchHitSchema: target?.kind === 'searchHit' && searchHitNames(target.hit.object).schema !== undefined,
+    searchHitQualified: target?.kind === 'searchHit' && searchHitNames(target.hit.object).qualified !== undefined,
+    searchHitBracketed: target?.kind === 'searchHit' && searchHitNames(target.hit.object).bracketed !== undefined,
     searchHitBigQuery: target?.kind === 'searchHit' && target.hit.object.project !== undefined
   }
 }

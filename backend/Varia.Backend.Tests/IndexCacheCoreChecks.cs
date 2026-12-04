@@ -134,9 +134,9 @@ internal static class IndexCacheCoreChecks
 
     private static void StubsAndKindMask(Action<bool, string> check)
     {
-        check(IndexTiers.KindsOf(IndexProvider.SqlServer).Count == 52 && IndexTiers.KindsOf(IndexProvider.BigQuery).Count == 12
+        check(IndexTiers.KindsOf(IndexProvider.SqlServer).Count == 62 && IndexTiers.KindsOf(IndexProvider.BigQuery).Count == 12
             && IndexTiers.KindsOf(IndexProvider.SqlServer).Count <= IndexTiers.MaskBits && IndexTiers.KindsOf(IndexProvider.BigQuery).Count <= IndexTiers.MaskBits,
-            "T-3a-2: each provider's kinds fit the stub's 64-bit mask (52 SQL Server, 12 BigQuery)");
+            "T-3a-2: each provider's kinds fit the stub's 64-bit mask (62 SQL Server, 12 BigQuery)");
         var limits = new ObjectIndexLimits();
         var budget = new IndexBudget(limits.MemoryBytes);
         var pool = new StringPool(budget);

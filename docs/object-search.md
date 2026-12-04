@@ -77,9 +77,8 @@ When parts of an index have been evicted to the encrypted SQLite store (definiti
 
 ### Objects indexed
 
-Every kind Object Explorer lists except the server node, return values, the SSIS Catalog's folders, projects,
-packages and environments, and SQL Server Agent's node, Job Activity Monitor, proxies, proxy subsystems and error logs.
-Each hit carries Object Explorer's ref and folder, so it can be revealed and scripted.
+Every kind Object Explorer lists except the server node, return values, the SSIS Catalog root node (`SSISDB`), and SQL Server Agent's node, Job Activity Monitor, proxy subsystems and error logs — plus searchable Agent job steps (and command text), schedules, categories, and SSIS Catalog parameters and environment variables.
+Each hit carries its Object Explorer or catalog ref and folder, so it can be opened, revealed and (where scriptable) scripted.
 
 | Level | Kinds |
 | --- | --- |
@@ -87,7 +86,8 @@ Each hit carries Object Explorer's ref and folder, so it can be revealed and scr
 | Database | Users, database and application roles, schemas, assemblies, asymmetric and symmetric keys, certificates, column master and encryption keys, database audit specifications, database triggers, external data sources and file formats, full-text catalogs and stoplists, partition schemes and functions, search property lists, plan guides. |
 | Schema | Tables (in Tables, FileTables, External Tables, Graph Tables or Dropped Ledger Tables), views, synonyms, procedures (T-SQL, CLR, extended, replication-filter), scalar, table-valued and aggregate functions, sequences, user-defined data and CLR types, table types, XML schema collections, rules, defaults, security policies. |
 | Children | Columns, keys, constraints, DML triggers, indexes, statistics (not the ones SQL Server creates by itself, `_WA_Sys_...`) and parameters under their table, view, table type, procedure or function, only where Object Explorer lists such a folder. Label `schema.parent.name`; the hit names the parent's folder. Columns are those the Columns folder shows (no graph hidden or dropped ledger columns), and system functions' columns and parameters are left out. |
-| SQL Server Agent | On SQL Server connections: the jobs the login may read in `msdb.dbo.sysjobs_view` (none, and no error, for a login in no Agent role), and where msdb lets it read them (SQLAgentOperatorRole or sysadmin) operators and, where the Alerts folder is served (Windows), alerts. They name no database and reveal below the server's SQL Server Agent node. |
+| SQL Server Agent | On SQL Server connections where Agent runs (permission-guarded in `msdb`): jobs (with category, owner and description), job steps (with subsystem and command text when definitions are indexed), schedules (decoded to human-readable sentences), alerts (Windows), operators, proxies (Windows and Linux) and job/alert/operator categories. They stay server-scoped (omitted under a single-database scope chip). Dedicated filter chips: **Agent Jobs**, **Job Steps**, **Schedules**, and **Alerts, Operators & More**. Double-click or Enter opens the Job (selecting the step for Job Steps), Schedules (selecting the schedule), Alert, Operator, or Proxy document directly, and the details pane displays live properties, steps/schedules/notifications/references grids, and highlighted step commands. |
+| SSIS Catalog | On SQL Server connections where `SSISDB` is accessible (not Linux; includes Azure SQL Database SSIS-IR via per-database connection): folders, projects, packages (entry point and child), environments, project and package parameters, and environment variables. **Security:** sensitive parameter and environment variable values are never queried, indexed, saved to disk, or displayed (`CASE WHEN sensitive = 1 THEN NULL` in SQL and masked in the details pane). SSIS Catalog hits stay server-scoped. Dedicated filter chips: **SSIS Packages** and **SSIS Catalog**. Double-click or Enter opens the owning SSIS Properties document, and the details pane shows properties, packages/parameters/references/variables grids, and recent package runs. |
 | History tables | A temporal or ledger history table and its columns, indexes and statistics name the table whose history row shows it, and Reveal walks there. A dropped ledger table's history is left out. |
 
 Microsoft-shipped objects are indexed as Object Explorer lists them (master's `spt_` tables and msdb's procedures under
@@ -173,8 +173,8 @@ States come from the build's skip list, which keeps the first 255 skips and the 
   skipped. A first build keeps what was read before the failure; a rebuild keeps the earlier build's objects whole.
 - Skip reasons (the build carries on): `TIMEOUT`, `NO_DB_ACCESS`, `DATABASE_UNAVAILABLE`, `CATALOG_ERROR`, `TOO_LARGE`.
   The status lists the server and system objects first, then databases in listing order, up to 256. A failed SQL Server
-  Agent read is listed first, as msdb flagged `agent: true`: msdb itself may still be indexed, so it is not counted as a
-  skipped database.
+  Agent read is listed as `msdb` flagged `agent: true`, and a failed SSIS Catalog read as `SSISDB` flagged `ssis: true`:
+  the underlying database itself may still be indexed, so neither is counted as a skipped database.
 
 ### Memory
 
@@ -334,7 +334,7 @@ Each unit's table (`ObjectTable`) is laid out by the tiers the saved index will 
   dataset's own included) as names, and those three texts are pooled and charged as names, so values such as
   `DAY on _PARTITIONTIME` are held once. Table and column descriptions are the Children tier's: charged as details, and
   a dataset read without its columns keeps none.
-- Each provider numbers its own kinds within one 64-bit mask (`IndexTiers.KindBit`): SQL Server's 52, and BigQuery's
+- Each provider numbers its own kinds within one 64-bit mask (`IndexTiers.KindBit`): SQL Server's 62, and BigQuery's
   8 with its 4 subtype variants (`bqTable:snapshot` and the like) each a bit of their own. A check fails when either
   outgrows 64.
 - What the Names tier costs, measured by `--index-names-bench` (records, text slots, pooled names and BigQuery's facts):
@@ -381,7 +381,7 @@ server says it is unchanged, or reads again only what changed ([Reloading a SQL 
 index](#reloading-a-sql-server-index)).
 
 - **What is saved.** Units of an index: a SQL Server database's read, a server's own objects, SQL Server Agent's
-  objects, a BigQuery dataset's read, or a shared set of system objects. Every unit is a row of one SQLite database,
+  objects, SSIS Catalog's objects (`IndexUnitKind.Ssis`), a BigQuery dataset's read, or a shared set of system objects. Every unit is a row of one SQLite database,
   `index-<n>.db` in the `SearchIndex` folder of the Varia profile (the user-data directory), with its sections (names,
   the listing, children, definitions) in sealed blocks beside it. A save writes the unit's blocks under a new generation
   and then makes it current in one statement, so a crash or a stop leaves the earlier generation or none; what a crash
@@ -432,7 +432,7 @@ index](#reloading-a-sql-server-index)).
 
   | Read | Saved |
   |---|---|
-  | A database, the server's objects or Agent's objects, read whole | Yes, replacing the unit's earlier save |
+  | A database, the server's objects, Agent's objects or SSIS Catalog's objects, read whole | Yes, replacing the unit's earlier save |
   | A database kept without its children (`CHILDREN_LEFT_OUT`), or read with definitions off | Yes; the unit's header says what it lacks, so it is never taken for a whole read |
   | A read with definitions left out for memory | Yes, with the count of what was left out |
   | A read that failed part way (kept because nothing was held before) | No; an earlier save of the unit stays as it is |
@@ -718,10 +718,10 @@ and BigQuery's background re-read is scheduled by the backend.
   dropped ones leave) and verifies each marked or due database by its fingerprint: unchanged, the read is kept; changed,
   only what changed is read again, as a reload does ([Reloading a SQL Server index](#reloading-a-sql-server-index)); a
   read with no fingerprint (saved with none, or the saved index is off, so none was taken) is read whole. A marked
-  server reads its own objects and Agent's again. On BigQuery each due dataset is listed again (three free list calls)
+  server reads its own objects, Agent's and SSIS Catalog's again. On BigQuery each due dataset is listed again (three free list calls)
   and only objects new, created again or changed get their details read; a dataset DDL marked is read whole.
 - **Refresh.** On SQL Server, Object Explorer's Refresh checks its node's database whatever its age, and Refresh on the
-  server node checks the server, Agent and every database. Each signs in again first (on Azure SQL Database, only to the
+  server node checks the server, Agent, SSIS Catalog and every database. Each signs in again first (on Azure SQL Database, only to the
   refreshed database), so a role just granted is seen. Rebuild Search Index signs in again and reads everything whole. BigQuery's
   Refresh re-reads its project or dataset ([BigQuery](#bigquery)).
 - **Failures are values.** A fingerprint that fails, is denied or takes too long keeps the held read searchable and its
@@ -788,8 +788,9 @@ and BigQuery's background re-read is scheduled by the backend.
 - **Use Regular Expression.** .NET's `NonBacktracking` engine (linear time). Lookarounds and backreferences are refused
   with a message.
 - **Scope.** All (names and definitions), Names or Definitions.
-- **Object types.** Chips: Tables, Views, Columns, Procedures, Functions, Parameters, Triggers, Keys and indexes,
-  Schemas, Types, Security, Other. Several can be on; All types turns them off. Each indexed kind is under exactly one
+- **Object types.** SQL Server chips: Tables, Views, Columns, Procedures, Functions, Parameters, Triggers, Keys and indexes,
+  Schemas, Types, Security, Agent Jobs, Job Steps, Schedules, Alerts, Operators & More, SSIS Packages, SSIS Catalog, Other.
+  Several can be on; All types turns them off. Each indexed kind is under exactly one
   chip (`searchTypes` in `src/shared/explorer/search.ts`); the search sends the chosen kinds as `kinds`.
 - **Narrow panes.** Chips that do not fit one line wait behind "+n more" (outlined when a hidden chip is on); when even
   the scope does not fit, Scope and chips become one Filters button ("Filters: Names, Columns").

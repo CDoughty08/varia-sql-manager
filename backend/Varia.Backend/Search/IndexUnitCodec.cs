@@ -151,7 +151,7 @@ internal sealed record IndexUnitSummary
         var provider = (IndexProvider)span[3];
         var flags = (Flag)BinaryPrimitives.ReadUInt16LittleEndian(span[4..]);
         var ticks = BinaryPrimitives.ReadInt64LittleEndian(span[6..]);
-        if (kind is < IndexUnitKind.Database or > IndexUnitKind.Resource || provider != IndexFileUnit.ProviderOf(kind) || ((ushort)flags & ~8191) != 0
+        if (kind is < IndexUnitKind.Database or > IndexUnitKind.Ssis || provider != IndexFileUnit.ProviderOf(kind) || ((ushort)flags & ~8191) != 0
             || (flags & Flag.CaseSensitive) != 0 && (flags & Flag.CaseKnown) == 0
             || (flags & (Flag.AllWhole | Flag.RoomGatedWhole)) != 0 && (flags & Flag.WholenessKnown) == 0
             || ticks < 0 || ticks > DateTime.MaxValue.Ticks) return null;

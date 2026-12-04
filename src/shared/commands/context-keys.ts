@@ -268,6 +268,8 @@ export const contextKeys = {
   explorerToolsPopout: { type: 'boolean', scope: 'target', menu: 'explorer.tools', description: 'Object Explorer is in a window of its own when its ⋯ menu opens.' },
   documentTabPopout: { type: 'boolean', scope: 'target', menu: 'documentTab.context', description: 'The document tab the menu is for is in a separate OS query window.' },
   searchHitSchema: { type: 'boolean', scope: 'target', menu: 'search.hit.context', description: 'The Search Objects result the menu is for is in a schema (itself, or its parent for a column, key or trigger), so it has schema-qualified and fully qualified names.' },
+  searchHitQualified: { type: 'boolean', scope: 'target', menu: 'search.hit.context', description: 'The Search Objects result the menu is for has a fully qualified name (schema-qualified SQL object, BigQuery path, SSIS Catalog path, or Agent job step).' },
+  searchHitBracketed: { type: 'boolean', scope: 'target', menu: 'search.hit.context', description: 'The Search Objects result the menu is for has a bracketed T-SQL name.' },
   searchHitBigQuery: { type: 'boolean', scope: 'target', menu: 'search.hit.context', description: 'The Search Objects result the menu is for is a BigQuery object, whose full name is its backtick-quoted path rather than a bracketed one.' },
   resultsGridComparison: { type: 'boolean', scope: 'state', description: "The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is." },
   comparisonInputsOpen: { type: 'boolean', scope: 'state', description: "Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable." },

@@ -843,6 +843,24 @@ describe('the Schedules document', () => {
     expect(executes()[1]).toMatchObject({ agentSchedule: { op: 'update', schedule: { id: 1, version: 4 }, name: 'Mine' } })
     expect(executes()[1]).not.toHaveProperty('agentSchedule.enabled')
   })
+  it('selects a named schedule on cold open and already-open tabs, resetting filter/view/mode', async () => {
+    const { schedules } = schedulesWorkbench()
+    const id = schedules.open('c1', false, 'unused')
+    await settled()
+    expect(schedules.get(id)).toMatchObject({ selected: '2', mode: 'grid', view: 'all', filter: '' })
+    // Filter and switch mode, then jump to another schedule by name on the already-open tab.
+    schedules.setFilter(id, 'zzz')
+    schedules.setView(id, 'unused')
+    schedules.setMode(id, 'timeline')
+    schedules.open('c1', false, 'Nightly 02:30')
+    expect(schedules.get(id)).toMatchObject({ selected: '1', mode: 'grid', view: 'all', filter: '' })
+    // Requesting a missing schedule on an already-loaded tab never leaves a stale pending target to hijack a later refresh.
+    schedules.open('c1', false, 'MissingSchedule')
+    schedules.setMode(id, 'timeline')
+    schedules.refresh(id)
+    await settled()
+    expect(schedules.get(id)).toMatchObject({ selected: '1', mode: 'timeline' })
+  })
 })
 
 // --- The job document's Schedules section ------------------------------------------------------------------------------------

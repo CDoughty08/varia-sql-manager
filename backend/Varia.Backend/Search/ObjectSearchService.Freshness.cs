@@ -451,21 +451,42 @@ internal sealed partial class ObjectSearchService
                 state.Skipped.RemoveFixed(SkipList.Server, skip => skip.Code == "CATALOG_ERROR");
             }
             state.Index.Keep(listed);
+            var ssisDb = SsisDatabase(explorer, names);
+            if (ssisDb is null && Current())
+            {
+                state.Index.ClearSsis();
+                lock (state.Gate) if (Current()) state.Skipped.RemoveFixed(SkipList.Ssis);
+            }
+            var refreshAgent = targets.Contains(ServerScope) || databases.Any(name => string.Equals(name, "msdb", StringComparison.OrdinalIgnoreCase));
+            var refreshSsis = ssisDb is not null && (targets.Contains(ServerScope) || databases.Any(name => string.Equals(name, "SSISDB", StringComparison.OrdinalIgnoreCase)));
+            var forceServer = forceAll || forcedTargets.Contains(ServerScope);
             if (targets.Contains(ServerScope))
             {
-                var forceServer = forceAll || forcedTargets.Contains(ServerScope);
                 var serverSkip = await ReadServerAsync(args.ConnectionId, state, !explorer.Cloud, definitions, source.Token, forceServer);
                 // This read's outcome replaces the earlier reads' (never added to them, so the list stays bounded).
                 lock (state.Gate)
                 {
-                    state.Skipped.RemoveFixed(SkipList.Server, skip => skip.Code != "CATALOG_ERROR");
-                    state.Skipped.RemoveFixed(SkipList.Agent);
-                    if (serverSkip is not null) state.Skipped.Add(SkipList.Server, serverSkip);
+                    if (Current())
+                    {
+                        state.Skipped.RemoveFixed(SkipList.Server, skip => skip.Code != "CATALOG_ERROR");
+                        if (serverSkip is not null) state.Skipped.Add(SkipList.Server, serverSkip);
+                    }
                 }
-                // Agent's objects are the server's too (a job an object action changed).
-                if (explorer.Agent is { } platform && await ReadAgentAsync(args.ConnectionId, state, Varia.Backend.Agent.AgentCatalog.Current.Offers("alerts", platform), source.Token, forceServer) is { } agentSkip)
-                    lock (state.Gate) state.Skipped.Add(SkipList.Agent, agentSkip);
                 Spend(ServerScope, checkedNow: serverSkip is null);
+            }
+            if (refreshAgent && explorer.Agent is { } platform)
+            {
+                var forceAgent = forceServer || forceAll || forcedTargets.Contains("msdb");
+                lock (state.Gate) if (Current()) state.Skipped.RemoveFixed(SkipList.Agent);
+                if (await ReadAgentAsync(args.ConnectionId, state, Varia.Backend.Agent.AgentCatalog.Current.Offers("alerts", platform), Varia.Backend.Agent.AgentCatalog.Current.Offers("proxies", platform), definitions, source.Token, forceAgent) is { } agentSkip)
+                    lock (state.Gate) if (Current()) state.Skipped.Add(SkipList.Agent, agentSkip);
+            }
+            if (refreshSsis)
+            {
+                var forceSsis = forceServer || forceAll || forcedTargets.Contains(ssisDb!);
+                lock (state.Gate) if (Current()) state.Skipped.RemoveFixed(SkipList.Ssis);
+                if (await ReadSsisAsync(args.ConnectionId, state, ssisDb!, definitions, perDatabase, source.Token, forceSsis) is { } ssisSkip)
+                    lock (state.Gate) if (Current()) state.Skipped.Add(SkipList.Ssis, ssisSkip);
             }
             await ReadDatabasesAsync(databases, Limits.Total, (name, loop) => CheckDatabaseAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop, readAlone: false, forced: forceAll || forcedTargets.Contains(name)), (at, outcome) =>
             {

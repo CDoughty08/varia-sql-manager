@@ -180,6 +180,8 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
   private readonly reads = new Map<string, number>()
   /** Each schedule's jobs read under way (below sysadmin), by document and schedule. */
   private readonly jobReads = new Map<string, Promise<void>>()
+  /** A schedule name asked for before the first describe lands (Search Objects › Open in Schedules). */
+  private readonly pendingNames = new Map<string, string>()
   private readonly targetBindings: CustomDocumentTargets
   private disposed = false
 
@@ -197,21 +199,36 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
 
   // --- Opening ---------------------------------------------------------------------------------------------------------
 
-  /** Manage Schedules: the connection's Schedules document, brought forward if open. With `create`, a new schedule in its editor. */
-  open(connectionId: string, create = false): string {
+  /** Manage Schedules: the connection's Schedules document, brought forward if open. With `create`, a new schedule in its editor.
+   *  With `scheduleName` (Search Objects), selects that schedule once loaded. */
+  open(connectionId: string, create = false, scheduleName?: string): string {
     if (this.disposed) throw new Error('The Schedules document is not available.')
     const connection = this.options.connections.getSnapshot().find(item => item.id === connectionId && !item.lost && (!item.lifecycle || item.lifecycle.state === 'connected'))
     if (!connection) throw new Error('Connect to the server first.')
     const existing = Object.values(this.getSnapshot().documents).find(state => this.connectionOf(state.id) === connectionId && this.targetBindings.matchesConnection(state.id, connectionId))
     if (existing) {
       this.options.documents.activate(existing.id)
-      if (create) this.newSchedule(existing.id)
+      if (create) {
+        this.pendingNames.delete(existing.id)
+        this.newSchedule(existing.id)
+      } else if (scheduleName) {
+        if (existing.model) {
+          this.pendingNames.delete(existing.id)
+          const match = existing.model.schedules.find(record => record.name === scheduleName) ?? existing.model.schedules.find(record => record.name.toLowerCase() === scheduleName.toLowerCase())
+          if (match) {
+            this.patch(existing.id, { mode: 'grid', view: 'all', filter: '' })
+            this.select(existing.id, String(match.id))
+            this.options.focus?.(existing.id, 'selected')
+          }
+        } else this.pendingNames.set(existing.id, scheduleName)
+      } else this.pendingNames.delete(existing.id)
       return existing.id
     }
     const document = this.options.documents.openCustom('agentSchedules', agentSchedulesTabName, connection.id, 'msdb')
     this.targetBindings.bind(document.id, connection.id)
     this.put({ id: document.id, server: connection.displayName || connection.server, phase: 'loading', view: 'all', filter: '', drafts: {}, revision: 0 })
     if (create) this.newSchedule(document.id)
+    else if (scheduleName) this.pendingNames.set(document.id, scheduleName)
     void this.describe(document.id)
     return document.id
   }
@@ -237,16 +254,26 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     if (!current || !result || this.reads.get(id) !== read) return false
     const model = result.ok && !result.value.error ? result.value.agentSchedules : undefined
     if (!model) {
+      this.pendingNames.delete(id)
       const error = !result.ok ? fallback('SQL_ERROR', result.error) : result.value.error ?? fallback('SQL_ERROR', schedulesText.readFailed)
       this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', error: notice ? { ...error, message: `${schedulesText.savedUnread} ${error.message}` } : error })
       return false
     }
     const ids = new Set(model.schedules.map(record => String(record.id)))
     const drafts = Object.fromEntries(Object.entries(current.drafts).filter(([key]) => key === newScheduleKey || ids.has(key)))
-    const selected = select ?? (current.selected === newScheduleKey || (current.selected && ids.has(current.selected)) ? current.selected : undefined)
+    const wantedName = this.pendingNames.get(id)
+    if (wantedName !== undefined) this.pendingNames.delete(id)
+    const matched = select === undefined && wantedName !== undefined
+      ? model.schedules.find(record => record.name === wantedName) ?? model.schedules.find(record => record.name.toLowerCase() === wantedName.toLowerCase())
+      : undefined
+    const selected = select ?? (matched ? String(matched.id) : current.selected === newScheduleKey || (current.selected && ids.has(current.selected)) ? current.selected : undefined)
     this.generations.set(id, (this.generations.get(id) ?? 0) + 1)
-    this.patch(id, { phase: 'ready', model, drafts, selected, scheduleJobs: undefined, error: undefined, notice, revision: current.revision + 1 })
+    this.patch(id, {
+      phase: 'ready', model, drafts, selected, scheduleJobs: undefined, error: undefined, notice, revision: current.revision + 1,
+      ...matched ? { mode: 'grid' as const, view: 'all' as const, filter: '' } : {}
+    })
     this.dirtyChanged(id)
+    if (matched) this.options.focus?.(id, 'selected')
     if (current.operatorRole && this.roleReads.get(id) !== connectionId) this.patch(id, { operatorRole: undefined })
     if (!model.sysadmin && this.roleReads.get(id) !== connectionId) void this.readRole(id, connectionId)
     // Opened on a new schedule: its Name is drawn only once the first read is in, so the caret goes there now, and an untouched draft
@@ -472,6 +499,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   newSchedule(id: string, from?: AgentScheduleFields): void {
     const state = this.get(id)
     if (!state || state.busy) return
+    this.pendingNames.delete(id)
     // The editor shows only in the grid view, so New schedule (and Duplicate, and New › Schedule… on the Agent node) switches to it.
     if (state.drafts[newScheduleKey]) { this.patch(id, { mode: 'grid', selected: newScheduleKey, confirmDelete: undefined, notice: schedulesText.newPending }); this.options.focus?.(id, 'name'); return }
     const fields = from ? { ...from, name: schedulesText.copyName(from.name) } : defaultSchedule(this.now(id).date)
@@ -730,6 +758,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   closed(id: string): void {
+    this.pendingNames.delete(id)
     this.cancel([...this.requests.get(id) ?? []])
     this.requests.delete(id)
     this.generations.delete(id)
@@ -744,6 +773,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     this.targetBindings.clear()
     this.cancel([...this.requests.values()].flatMap(set => [...set]))
     this.requests.clear()
+    this.pendingNames.clear()
     this.registration.dispose()
     this.stopConnections()
     this.clearListeners()

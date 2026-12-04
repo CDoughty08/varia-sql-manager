@@ -892,6 +892,27 @@ describe("the job document's step command models", () => {
     jobDocuments.editStep(id, 's1')
     expect(jobDocuments.get(id)).toMatchObject({ step: 's1', stepEditor: true, frame: { section: 'steps' } })
   })
+  it('opens a job directly to a named step on cold open and already-open tabs, clearing pending step on plain reopen or close', async () => {
+    const { jobDocuments } = opened(model({ steps: [{ id: 1, name: 'Extract', subsystem: 'TSQL' }, { id: 2, name: 'Load', subsystem: 'TSQL' }] }))
+    const id = jobDocuments.openJob('c1', 'Nightly load', 'steps', 'Load')
+    expect(jobDocuments.get(id)?.frame.section).toBe('steps')
+    await settled()
+    expect(jobDocuments.get(id)?.step).toBe('s2')
+    // Already-open tab jumps immediately (case-insensitively) to another step.
+    jobDocuments.openJob('c1', 'Nightly load', 'steps', 'extract')
+    expect(jobDocuments.get(id)?.step).toBe('s1')
+    // Requesting a missing step on an already-loaded tab never leaves a stale pending target to hijack a later reload.
+    jobDocuments.openJob('c1', 'Nightly load', 'steps', 'MissingStep')
+    jobDocuments.reload(id)
+    await settled()
+    expect(jobDocuments.get(id)?.step).toBe('s1')
+    // Closing drops any pending step cleanly.
+    jobDocuments.closed(id)
+    const id2 = jobDocuments.openJob('c1', 'Nightly load', 'steps', 'Load')
+    jobDocuments.openJob('c1', 'Nightly load') // plain reopen clears pending step before load finishes
+    await settled()
+    expect(jobDocuments.get(id2)?.step).toBeUndefined()
+  })
 })
 
 describe('ObjectInspectorFrame tab mapping and Next Run KPI derivation', () => {
