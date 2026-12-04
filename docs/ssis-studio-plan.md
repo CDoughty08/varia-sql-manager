@@ -177,6 +177,8 @@ Electron Main Process
 - **Feature branches:** `codex/ssis-pr<id>-<topic>` cut off `prerelease/ssis-studio` (or prerequisite stacked branch), merged back into `prerelease/ssis-studio` with **merge commits** (never squash or rebase).
 - **Feature gate:** `ssisStudio.enabled` setting lands in PR 1A (`true` on `prerelease/ssis-studio`, finalized in PR 5C).
 - **Incremental verification:** Every `.NET` PR runs `node scripts/offline-stress.mjs`; Linux/OS-sensitive PRs (`1A`, `1B-2`, `2A`, `4A-1`, `4A-2`, `5C`) run `npm run test:smoke:wsl` before merge; backend PRs verify `startup.idle.backendMb` target.
+- **Mandatory adversarial review gate (every PR):** Before pushing or opening a PR, run an independent adversarial review cycle until **zero issues (including Low)** remain, fixing all findings (Critical, High, Medium, and Low) along the way and re-verifying after fixes.
+- **Mandatory live UI/UX screenshot review (all UI-touching PRs):** Every PR with UI/UX changes (`1A`, `2A`, `2B`, `2C`, `3A`, `3B`, `3C-1`, `3C-2`, `4A-2`, `4B`, `5A`, `5B`, `5C`) must capture live Electron screenshots of the changed surfaces (Dark & Light themes where applicable, plus key interactive states/dialogs) for visual review **before pushing the PR branch to `origin`** (keeping temporary screenshot captures out of committed git files unless intentionally added to docs).
 
 ### Dependency DAG (17 Tight, Non-Conflicting PRs)
 
