@@ -1,0 +1,249 @@
+using System.Globalization;
+using System.Xml.Linq;
+
+namespace Varia.Ssis.Core;
+
+public sealed record RedactedProjectParameter(
+    string Name,
+    string Id,
+    int DataType,
+    bool Sensitive,
+    bool Required,
+    bool HasValue,
+    string? NonSensitiveValue,
+    string Description);
+
+public sealed class SsisProjectParameter
+{
+    public required string Name { get; set; }
+    public string Id { get; set; } = string.Empty;
+    public int DataType { get; set; } = 18; // String
+    public string? Value { get; set; }
+    public bool Sensitive { get; set; }
+    public bool Required { get; set; }
+    public string Description { get; set; } = string.Empty;
+    public string CreationName { get; set; } = string.Empty;
+    public string? Salt { get; set; }
+    public string? Iv { get; set; }
+    public XElement? RawEncryptedValueElement { get; set; }
+    public List<XElement> UnknownProperties { get; init; } = [];
+
+    public bool HasValue => !string.IsNullOrEmpty(Value) || RawEncryptedValueElement is not null;
+
+    public RedactedProjectParameter ToRedactedSnapshot() => new(
+        Name,
+        Id,
+        DataType,
+        Sensitive,
+        Required,
+        HasValue,
+        Sensitive ? null : Value,
+        Description);
+}
+
+public sealed class ProjectParamsDocument
+{
+    public List<SsisProjectParameter> Parameters { get; init; } = [];
+    public List<XElement> UnknownElements { get; init; } = [];
+
+    /// <summary>
+    /// Strips sensitive parameter values and encryption metadata for <see cref="SsisProtectionLevel.DontSaveSensitive"/>.
+    /// </summary>
+    public void StripSensitive()
+    {
+        foreach (var param in Parameters)
+        {
+            if (!param.Sensitive)
+            {
+                continue;
+            }
+            param.Value = string.Empty;
+            param.Salt = null;
+            param.Iv = null;
+            param.RawEncryptedValueElement = null;
+        }
+    }
+
+    public IReadOnlyList<RedactedProjectParameter> ToRedactedSnapshots() =>
+        [.. Parameters.Select(p => p.ToRedactedSnapshot())];
+}
+
+public static class ProjectParamsSerializer
+{
+    public static ProjectParamsDocument LoadFile(string rootPath, string paramsPath, SsisXmlLimits? limits = null)
+    {
+        var doc = SsisXml.LoadFile(rootPath, paramsPath, limits);
+        return ParseDocument(doc);
+    }
+
+    public static ProjectParamsDocument Parse(string xml, SsisXmlLimits? limits = null)
+    {
+        var doc = SsisXml.Parse(xml, limits);
+        return ParseDocument(doc);
+    }
+
+    public static string Write(ProjectParamsDocument document, bool stripSensitive = false)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+
+        var root = new XElement(
+            SsisNamespaces.Ssis + "Parameters",
+            new XAttribute(XNamespace.Xmlns + "SSIS", SsisNamespaces.Ssis.NamespaceName));
+
+        foreach (var param in document.Parameters)
+        {
+            var propsEl = new XElement(SsisNamespaces.Ssis + "Properties");
+            propsEl.Add(BuildProperty("ID", param.Id));
+            propsEl.Add(BuildProperty("CreationName", param.CreationName));
+            propsEl.Add(BuildProperty("Description", param.Description));
+            propsEl.Add(BuildProperty("IncludeInDebugDump", "0"));
+            propsEl.Add(BuildProperty("Required", param.Required ? "1" : "0"));
+            propsEl.Add(BuildProperty("Sensitive", param.Sensitive ? "1" : "0"));
+
+            var valueProp = new XElement(
+                SsisNamespaces.Ssis + "Property",
+                new XAttribute(SsisNamespaces.Ssis + "Name", "Value"));
+
+            if (param.Sensitive && stripSensitive)
+            {
+                // DontSaveSensitive: leave value element empty with no Salt/IV or ciphertext.
+            }
+            else if (param.Sensitive)
+            {
+                valueProp.Add(new XAttribute(SsisNamespaces.Ssis + "Sensitive", "1"));
+                if (!string.IsNullOrEmpty(param.Salt))
+                {
+                    valueProp.Add(new XAttribute(SsisNamespaces.Ssis + "Salt", param.Salt));
+                }
+                if (!string.IsNullOrEmpty(param.Iv))
+                {
+                    valueProp.Add(new XAttribute(SsisNamespaces.Ssis + "IV", param.Iv));
+                }
+
+                if (param.RawEncryptedValueElement is not null)
+                {
+                    valueProp.Add(new XElement(param.RawEncryptedValueElement));
+                }
+                else if (param.Value is not null)
+                {
+                    valueProp.Value = param.Value;
+                }
+            }
+            else if (param.Value is not null)
+            {
+                valueProp.Value = param.Value;
+            }
+
+            propsEl.Add(valueProp);
+            propsEl.Add(BuildProperty("DataType", param.DataType.ToString(CultureInfo.InvariantCulture)));
+
+            foreach (var unknownProp in param.UnknownProperties)
+            {
+                propsEl.Add(new XElement(unknownProp));
+            }
+
+            root.Add(new XElement(
+                SsisNamespaces.Ssis + "Parameter",
+                new XAttribute(SsisNamespaces.Ssis + "Name", param.Name),
+                propsEl));
+        }
+
+        foreach (var unknown in document.UnknownElements)
+        {
+            root.Add(new XElement(unknown));
+        }
+
+        return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(root));
+    }
+
+    private static XElement BuildProperty(string name, string value) => new(
+        SsisNamespaces.Ssis + "Property",
+        new XAttribute(SsisNamespaces.Ssis + "Name", name),
+        value);
+
+    private static ProjectParamsDocument ParseDocument(XDocument doc)
+    {
+        var root = doc.Root;
+        if (root is null || !root.Name.LocalName.Equals("Parameters", StringComparison.Ordinal))
+        {
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Root element of Project.params must be <SSIS:Parameters>.");
+        }
+
+        var result = new ProjectParamsDocument();
+
+        foreach (var element in root.Elements())
+        {
+            if (!element.Name.LocalName.Equals("Parameter", StringComparison.Ordinal))
+            {
+                result.UnknownElements.Add(new XElement(element));
+                continue;
+            }
+
+            var name = element.Attributes().FirstOrDefault(a => a.Name.LocalName == "Name")?.Value;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "<SSIS:Parameter> is missing its SSIS:Name attribute.");
+            }
+
+            var param = new SsisProjectParameter { Name = name };
+            var propsEl = element.Elements().FirstOrDefault(e => e.Name.LocalName == "Properties");
+            if (propsEl is not null)
+            {
+                foreach (var prop in propsEl.Elements().Where(e => e.Name.LocalName == "Property"))
+                {
+                    var propName = prop.Attributes().FirstOrDefault(a => a.Name.LocalName == "Name")?.Value;
+                    switch (propName)
+                    {
+                        case "ID":
+                            param.Id = prop.Value;
+                            break;
+                        case "CreationName":
+                            param.CreationName = prop.Value;
+                            break;
+                        case "Description":
+                            param.Description = prop.Value;
+                            break;
+                        case "IncludeInDebugDump":
+                            break;
+                        case "Required":
+                            param.Required = prop.Value is "1" or "true" or "True";
+                            break;
+                        case "Sensitive":
+                            param.Sensitive = prop.Value is "1" or "true" or "True";
+                            break;
+                        case "DataType":
+                            if (int.TryParse(prop.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var dt))
+                            {
+                                param.DataType = dt;
+                            }
+                            break;
+                        case "Value":
+                            if (prop.Attributes().FirstOrDefault(a => a.Name.LocalName == "Sensitive")?.Value is "1" or "true" or "True")
+                            {
+                                param.Sensitive = true;
+                            }
+                            param.Salt = prop.Attributes().FirstOrDefault(a => a.Name.LocalName == "Salt")?.Value;
+                            param.Iv = prop.Attributes().FirstOrDefault(a => a.Name.LocalName == "IV")?.Value;
+                            var nestedEncrypted = prop.Elements().FirstOrDefault();
+                            if (nestedEncrypted is not null)
+                            {
+                                param.RawEncryptedValueElement = new XElement(nestedEncrypted);
+                            }
+                            else
+                            {
+                                param.Value = prop.Value;
+                            }
+                            break;
+                        default:
+                            param.UnknownProperties.Add(new XElement(prop));
+                            break;
+                    }
+                }
+            }
+
+            result.Parameters.Add(param);
+        }
+
+        return result;
+    }
+}

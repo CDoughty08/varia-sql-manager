@@ -218,6 +218,12 @@ if (args is ["--seal-packing-checks"])
     Console.WriteLine("Passed " + passed + " seal packing checks.");
     return;
 }
+if (args is [SsisCoreChecks.Argument])
+{
+    SsisCoreChecks.Run(Check);
+    Console.WriteLine("Passed " + passed + " SSIS core checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.Argument])
 {
     await IndexBuildLimitChecks.RunAsync(Check);
@@ -778,6 +784,7 @@ if (liveGroup is null)
         ("ActivityQuery", Sync(() => ActivityQueryChecks.Run(Check))),
         ("ActivityAction", () => ActivityActionChecks.RunAsync(Check, json)),
         ("SsisOperations", Sync(() => SsisOperationsChecks.Run(Check))),
+        ("SsisCore", Sync(() => SsisCoreChecks.Run(Check))),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
         ("AgentActions", () => AgentActionChecks.RunAsync(Check)),
