@@ -2303,6 +2303,10 @@ describe('Agent and SSISDB search behavior', () => {
     expect(calls.index.at(-1)).toMatchObject({ connectionId: 'a', stale: true, database: 'SSISDB' })
     pendingIndex.at(-1)!({ ok: true, value: { status: status(), elapsedMs: 1 } })
     await settle()
+    service.refreshNode('a', { type: 'object', object: { kind: 'agentJob', name: 'Nightly' } })
+    expect(calls.index.at(-1)).toMatchObject({ connectionId: 'a', stale: true, database: 'msdb' })
+    pendingIndex.at(-1)!({ ok: true, value: { status: status(), elapsedMs: 1 } })
+    await settle()
     service.dispose()
 
     expect(hitIcon({ object: { kind: 'agentJobStep', schema: 'Nightly', name: 'Step 1' }, subtype: 'tsql' })).toBe('step-tsql')

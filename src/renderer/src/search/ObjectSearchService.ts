@@ -748,7 +748,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     if (live(connection) && !isBigQueryConnection(connection)) {
       // SQL Server: a check of the node's database (or of every database, on the server), whatever its age: a fingerprint each,
       // and only what changed is read again.
-      const database = object.kind === 'database' ? object.name : object.kind.startsWith('ssis') ? 'SSISDB' : object.database
+      const database = object.kind === 'database' ? object.name : object.kind.startsWith('ssis') ? 'SSISDB' : object.kind.startsWith('agent') ? 'msdb' : object.database
       this.refreshBigQuery(connectionId, database ? { stale: true, database } : object.kind === 'server' ? { stale: true, checkAll: true } : { stale: true })
       return
     }

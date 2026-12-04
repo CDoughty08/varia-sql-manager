@@ -359,11 +359,12 @@ function AgentSsisBody({ searchId, details }: { readonly searchId: string; reado
   }, [kind, name, active, details.agentJob, details.agentSchedules, details.agentAlert, details.agentOperator, details.agentProxy, details.ssis, details.ssisRuns])
 
   const content = (() => {
+    // Properties above already announces part.status === 'error' with role="alert" for agent* and ssis describes, so return null here to avoid duplicate banners.
     if (kind === 'agentJob') {
       if (active === 'script') return <Definition details={details} part={details.definition} />
       const part = details.agentJob
       if (!part || part.status === 'loading') return <p className="peek-note">Loading job details…</p>
-      if (part.status === 'error') return <p className="peek-note error">{part.message}</p>
+      if (part.status === 'error') return null
       if (active === 'schedules' && activeTable)
         return <div className="search-details-columns"><LocalGrid table={activeTable} label="Schedules" preset="card" empty="This job has no schedules." suggestedName={`${display} Schedules`} /></div>
       if (activeTable)
@@ -374,7 +375,7 @@ function AgentSsisBody({ searchId, details }: { readonly searchId: string; reado
     if (kind === 'agentSchedule') {
       const part = details.agentSchedules
       if (!part || part.status === 'loading') return <p className="peek-note">Loading schedule details…</p>
-      if (part.status === 'error') return <p className="peek-note error">{part.message}</p>
+      if (part.status === 'error') return null
       if (!activeTable) return <p className="peek-note">Open in Schedules to inspect attached jobs and next runs.</p>
       return <div className="search-details-columns"><LocalGrid table={activeTable} label="Attached jobs" preset="card" empty="No jobs use this schedule." suggestedName={`${display} Jobs`} /></div>
     }
@@ -382,7 +383,7 @@ function AgentSsisBody({ searchId, details }: { readonly searchId: string; reado
       if (active === 'script') return <Definition details={details} part={details.definition} />
       const part = details.agentAlert
       if (!part || part.status === 'loading') return <p className="peek-note">Loading alert notifications…</p>
-      if (part.status === 'error') return <p className="peek-note error">{part.message}</p>
+      if (part.status === 'error') return null
       if (!activeTable) return null
       return <div className="search-details-columns"><LocalGrid table={activeTable} label="Notifications" preset="card" empty="No operators are notified by this alert." suggestedName={`${display} Notifications`} /></div>
     }
@@ -390,7 +391,7 @@ function AgentSsisBody({ searchId, details }: { readonly searchId: string; reado
       if (active === 'script') return <Definition details={details} part={details.definition} />
       const part = details.agentOperator
       if (!part || part.status === 'loading') return <p className="peek-note">Loading operator details…</p>
-      if (part.status === 'error') return <p className="peek-note error">{part.message}</p>
+      if (part.status === 'error') return null
       if (!activeTable) return <p className="peek-note">Open Operator to view notifications and duty hours.</p>
       return <div className="search-details-columns"><LocalGrid table={activeTable} label="Jobs" preset="card" empty="No jobs notify this operator." suggestedName={`${display} Jobs`} /></div>
     }
@@ -398,7 +399,7 @@ function AgentSsisBody({ searchId, details }: { readonly searchId: string; reado
       if (active === 'script') return <Definition details={details} part={details.definition} />
       const part = details.agentProxy
       if (!part || part.status === 'loading') return <p className="peek-note">Loading proxy references…</p>
-      if (part.status === 'error') return <p className="peek-note error">{part.message}</p>
+      if (part.status === 'error') return null
       if (!activeTable) return <p className="peek-note">Open Proxy to inspect subsystems and granted principals.</p>
       return <div className="search-details-columns"><LocalGrid table={activeTable} label="References" preset="card" empty="No job steps run as this proxy." suggestedName={`${display} References`} /></div>
     }
@@ -406,7 +407,7 @@ function AgentSsisBody({ searchId, details }: { readonly searchId: string; reado
     if (kind === 'ssisProject') {
       const part = details.ssis
       if (!part || part.status === 'loading') return <p className="peek-note">Loading SSIS project…</p>
-      if (part.status === 'error') return <p className="peek-note error">{part.message}</p>
+      if (part.status === 'error') return null
       if (part.value.view !== 'project' || !activeTable) return null
       if (active === 'parameters')
         return <div className="search-details-columns"><LocalGrid table={activeTable} label="Parameters" preset="card" empty="This project has no parameters." suggestedName={`${display} Parameters`} /></div>
@@ -424,14 +425,14 @@ function AgentSsisBody({ searchId, details }: { readonly searchId: string; reado
       }
       const part = details.ssis
       if (!part || part.status === 'loading') return <p className="peek-note">Loading package parameters…</p>
-      if (part.status === 'error') return <p className="peek-note error">{part.message}</p>
+      if (part.status === 'error') return null
       if (part.value.view !== 'package' || !activeTable) return null
       return <div className="search-details-columns"><LocalGrid table={activeTable} label="Parameters" preset="card" empty="This package has no parameters." suggestedName={`${display} Parameters`} /></div>
     }
     if (kind === 'ssisEnvironment') {
       const part = details.ssis
       if (!part || part.status === 'loading') return <p className="peek-note">Loading environment variables…</p>
-      if (part.status === 'error') return <p className="peek-note error">{part.message}</p>
+      if (part.status === 'error') return null
       if (part.value.view !== 'environment' || !activeTable) return null
       return <div className="search-details-columns"><LocalGrid table={activeTable} label="Variables" preset="card" empty="This environment has no variables." suggestedName={`${display} Variables`} /></div>
     }

@@ -88,7 +88,10 @@ internal static class SearchLiveChecks
             var equal = true;
             foreach (var read in savedReads)
             {
-                var kind = ReferenceEquals(read, index.Server) ? IndexUnitKind.Server : ReferenceEquals(read, index.Agent) ? IndexUnitKind.Agent : IndexUnitKind.Database;
+                var kind = ReferenceEquals(read, index.Server) ? IndexUnitKind.Server
+                    : ReferenceEquals(read, index.Agent) ? IndexUnitKind.Agent
+                    : ReferenceEquals(read, index.Ssis) ? IndexUnitKind.Ssis
+                    : IndexUnitKind.Database;
                 var unit = listed.SingleOrDefault(item => item.Kind == kind && item.Database == read.Database);
                 if (unit is null) { equal = false; continue; }
                 var loaded = service.Search.Store.Load(unit, again.Connection, again.Limits, again.Pool);

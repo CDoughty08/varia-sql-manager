@@ -382,6 +382,7 @@ internal sealed partial class ObjectSearchService
                 state.Index.ClearSsis();
                 lock (state.Gate) if (Current()) state.Skipped.RemoveFixed(SkipList.Ssis);
             }
+            var refreshAgent = targets.Contains(ServerScope) || databases.Any(name => string.Equals(name, "msdb", StringComparison.OrdinalIgnoreCase));
             var refreshSsis = ssisDb is not null && (targets.Contains(ServerScope) || databases.Any(name => string.Equals(name, "SSISDB", StringComparison.OrdinalIgnoreCase)));
             if (targets.Contains(ServerScope))
             {
@@ -389,14 +390,19 @@ internal sealed partial class ObjectSearchService
                 // This read's outcome replaces the earlier reads' (never added to them, so the list stays bounded).
                 lock (state.Gate)
                 {
-                    state.Skipped.RemoveFixed(SkipList.Server, skip => skip.Code != "CATALOG_ERROR");
-                    state.Skipped.RemoveFixed(SkipList.Agent);
-                    if (serverSkip is not null) state.Skipped.Add(SkipList.Server, serverSkip);
+                    if (Current())
+                    {
+                        state.Skipped.RemoveFixed(SkipList.Server, skip => skip.Code != "CATALOG_ERROR");
+                        if (serverSkip is not null) state.Skipped.Add(SkipList.Server, serverSkip);
+                    }
                 }
-                // Agent's objects are the server's too (a job an object action changed).
-                if (explorer.Agent is { } platform && await ReadAgentAsync(args.ConnectionId, state, Varia.Backend.Agent.AgentCatalog.Current.Offers("alerts", platform), Varia.Backend.Agent.AgentCatalog.Current.Offers("proxies", platform), definitions, source.Token) is { } agentSkip)
-                    lock (state.Gate) state.Skipped.Add(SkipList.Agent, agentSkip);
                 Spend(ServerScope, checkedNow: serverSkip is null);
+            }
+            if (refreshAgent && explorer.Agent is { } platform)
+            {
+                lock (state.Gate) if (Current()) state.Skipped.RemoveFixed(SkipList.Agent);
+                if (await ReadAgentAsync(args.ConnectionId, state, Varia.Backend.Agent.AgentCatalog.Current.Offers("alerts", platform), Varia.Backend.Agent.AgentCatalog.Current.Offers("proxies", platform), definitions, source.Token) is { } agentSkip)
+                    lock (state.Gate) if (Current()) state.Skipped.Add(SkipList.Agent, agentSkip);
             }
             if (refreshSsis)
             {
