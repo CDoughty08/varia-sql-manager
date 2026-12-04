@@ -5,7 +5,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// Lane T-5 cold search benchmarks (docs/index-tiering-plan.md, Searching cold parts &amp; T-5 / T-7):
+/// Cold search benchmarks (docs/search-index.md, Searching cold parts):
 /// 1. 2 GiB encrypted SQLite cold definitions scan (with UTF-8 byte pre-filter vs full UTF-16 decode).
 /// 2. 5,000-unit BigQuery child-name cold scan over <c>unit_child_names</c> (sequential scope scan with UTF-8 pre-filter vs full decode).
 /// Run by hand in Release: <c>dotnet run --project backend/Varia.Backend.Tests --configuration Release -- --cold-search-bench</c>.

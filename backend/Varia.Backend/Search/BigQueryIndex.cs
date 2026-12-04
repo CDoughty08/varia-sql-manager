@@ -181,7 +181,7 @@ internal sealed record BigQueryDetail(string? Subtype, long? Modified, string? D
 /// <c>Listed</c>: the listing's last change to the millisecond (routines and models), which the index's dates keep only to the second.
 /// <c>Stale</c>: its details are carried from an earlier generation of the object (<see cref="BigQueryDetail.Stale"/>).
 /// <c>Unconfirmed</c>, <c>PutBack</c>, <c>Digest</c> and <c>DetailFetch</c>: held and saved for the tiering lanes that set them
-/// (docs/index-tiering-plan.md); nothing sets them yet. A table's description is not a fact: it is the Children tier's
+/// (docs/search-index.md); nothing sets them yet. A table's description is not a fact: it is the Children tier's
 /// (<see cref="BigQueryFacts.Description"/>).
 internal readonly record struct BigQueryObjectFacts(long Created, bool Detailed, long? Rows = null, long? Bytes = null, string? Partitioning = null, string? Clustering = null, string? Signature = null,
     bool Whole = true, bool ColumnsCut = false, long? Listed = null, bool Stale = false, bool TextLeftOut = false, bool Unconfirmed = false, bool PutBack = false, ulong Digest = 0,
@@ -958,7 +958,7 @@ internal static partial class BigQueryEntries
         return digest == 0 ? 1UL : digest;
     }
 
-    /// <summary>Whether a held object's digest matches <paramref name="freshDigest"/> as unchanged (docs/index-tiering-plan.md,
+    /// <summary>Whether a held object's digest matches <paramref name="freshDigest"/> as unchanged (docs/search-index.md,
     /// Tiers: A matching digest means unchanged only for a whole detail): <c>Detailed</c>, <c>Whole</c>, neither <c>Stale</c> nor
     /// <c>Unconfirmed</c>, in a unit without <c>ChildrenLeftOut</c> whose read's definitions setting equals <paramref name="definitions"/>.</summary>
     public static bool DigestUnchanged(DatabaseIndex read, in BigQueryObjectFacts fact, ulong freshDigest, bool definitions) =>

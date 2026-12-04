@@ -13,7 +13,7 @@ internal sealed record PreparedColdLookup(
 
 /// <summary>
 /// Bounded cold-part waiting, single-flight coalescing per connection, and async <c>language.lookup</c> / SQL Server
-/// language pre-pass preparation (docs/index-tiering-plan.md, Editor lookups while a part loads).
+/// language pre-pass preparation (docs/search-index.md, Editor lookups while a part loads).
 /// <list type="bullet">
 /// <item>Waiters coalesce onto an in-flight cold load covering the same <c>(unit, tier)</c> — a cancelled drawer's wait
 /// never blocks the next item on the same database and costs no extra read.</item>

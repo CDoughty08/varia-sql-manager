@@ -6,7 +6,7 @@ namespace Varia.Backend.Search;
 internal sealed class BuildOutgrownException : Exception;
 
 /// <summary>
-/// Coordinates build memory across all connections (docs/index-tiering-plan.md, Building inside the limit &amp; D4):
+/// Coordinates build memory across all connections (docs/search-index.md, Building inside the limit):
 /// <list type="bullet">
 /// <item>Normal readers share <see cref="IndexShares.NetBuildAllowance"/> (<c>min(limit / 4, 256 MiB) - 16 MiB</c>), lending unused
 /// share to whichever reader needs it. A reader reserves its share before opening (waiting only between units, never while a

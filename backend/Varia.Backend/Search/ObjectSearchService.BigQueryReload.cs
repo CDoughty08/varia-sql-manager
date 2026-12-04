@@ -186,7 +186,7 @@ internal sealed partial class ObjectSearchService
     }
 
     /// <summary>
-    /// Two-step tiered BigQuery startup reload (docs/index-tiering-plan.md, Startup): loads ONLY the <c>Names</c> tier up to the
+    /// Two-step tiered BigQuery startup reload (docs/search-index.md, Startup): loads ONLY the <c>Names</c> tier up to the
     /// global Names cap (leaving <c>Children</c> and <c>Definitions</c> cold on disk), ordering billing project -&gt; starred projects -&gt;
     /// discovered projects and <c>UsedAt</c> desc when the scope exceeds remaining Names cap room. Units past the fitting prefix stay
     /// stub-only (never decrypted, unpacked, or pooled), eliminating the pre-tiering discovered-dataset reload cliff.
@@ -605,7 +605,7 @@ internal sealed partial class ObjectSearchService
 
     /// <summary>
     /// Whether a dataset's listing leaves its held read as it is, decided from hot Names facts or its <see cref="IndexStub"/>
-    /// without calling <see cref="BigQueryEntries.Known"/> or loading any cold part (docs/index-tiering-plan.md, Work that needs
+    /// without calling <see cref="BigQueryEntries.Known"/> or loading any cold part (docs/search-index.md, Work that needs
     /// a cold part): not forced (DDL, a refresh), matching definitions setting, no dropped details (<c>droppedAt == 0</c>),
     /// matching listing digest, and either <see cref="IndexStub.AllWhole"/> or <see cref="IndexStub.RoomGatedWhole"/> whose
     /// recorded need still exceeds free retry room.
