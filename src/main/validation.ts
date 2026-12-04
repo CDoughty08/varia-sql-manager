@@ -262,6 +262,9 @@ export const localSaveRequestSchema = z.object({
  *  answer. The backend checks the dataset id again (BigQueryLimits). */
 export const bigQuerySetDefaultDatasetSchema = z.object({ connectionId: z.uuid(), dataset: bigQueryDatasetSchema.optional() }).strict()
 export const bigQuerySetDefaultDatasetResultSchema = z.object({ dataset: z.union([z.literal(''), bigQueryDatasetSchema]) }).strict()
+/** The request main sends for a handle: no `dataset` key clears it. */
+export const bigQuerySetDefaultDatasetParams = (connectionId: string, dataset: string | undefined) =>
+  bigQuerySetDefaultDatasetSchema.parse({ connectionId, ...dataset ? { dataset } : {} })
 /** results.setMemoryLimit, which only main sends (Tools › Options' result memory limit): whole GiB, 0 automatic, at most
  *  1024 as the setting allows. The backend clamps it as at launch (ResultStore.GlobalBytesFor) and checks the same bounds. */
 export const resultsMemoryLimitSchema = z.object({ limitGiB: z.number().int().min(0).max(1024) }).strict()

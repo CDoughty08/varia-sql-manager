@@ -188,4 +188,62 @@ describe('BigQuery connections through the connection owner', () => {
     const other = request()
     expect(await service.connect(options, other)).toMatchObject({ ok: true, value: { targetId: other.targetId, database: 'sales' } })
   })
+
+  it('changes the dataset only on an accepted connection, one connect at a time, and re-sends one the backend took that main did not record', async () => {
+    const { service, authentication, request, setBigQueryDataset } = await fixture()
+    const first = request()
+    const opened = await service.connect(options, first) as { ok: true; value: ConnectionInfo }
+    const handle = { id: opened.value.id, generation: 1 }
+    // Its receipt is still with the renderer: changing the dataset now would hand the renderer the old one after the change.
+    expect(await service.connect({ ...options, dataset: 'finance' }, request())).toMatchObject({ ok: false, error: { code: 'BUSY' } })
+    expect(setBigQueryDataset).not.toHaveBeenCalled()
+    await service.accept(first.requestId)
+    // Two connects naming other datasets take turns: the second waits for the first's change and settlement, then finds
+    // the first's receipt not yet accepted and is refused without asking the backend.
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    setBigQueryDataset.mockImplementationOnce(async (_handle, dataset) => { await held; return { dataset: dataset ?? '' } })
+    const finance = request()
+    const both = Promise.all([service.connect({ ...options, dataset: 'finance' }, finance), service.connect({ ...options, dataset: 'marketing' }, request())])
+    await vi.waitFor(() => expect(setBigQueryDataset).toHaveBeenCalledTimes(1))
+    release()
+    expect(await both).toMatchObject([{ ok: true, value: { id: handle.id, database: 'finance' } }, { ok: false, error: { code: 'BUSY' } }])
+    await service.accept(finance.requestId)
+    const marketing = request()
+    expect(await service.connect({ ...options, dataset: 'marketing' }, marketing)).toMatchObject({ ok: true, value: { id: handle.id, database: 'marketing' } })
+    await service.accept(marketing.requestId)
+    expect(setBigQueryDataset.mock.calls.map(call => call[1])).toEqual(['finance', 'marketing'])
+    expect(authentication.resolve(first.targetId)?.options).toMatchObject({ dataset: 'marketing' })
+    // A backend answer main cannot record leaves the dataset to be re-sent by the next connect, even one naming main's own.
+    setBigQueryDataset.mockResolvedValueOnce({ dataset: 'staging' })
+    expect(await service.connect({ ...options, dataset: 'finance' }, request())).toMatchObject({ ok: false })
+    const resync = request()
+    expect(await service.connect({ ...options, dataset: 'marketing' }, resync)).toMatchObject({ ok: true, value: { id: handle.id, database: 'marketing' } })
+    expect(setBigQueryDataset).toHaveBeenLastCalledWith(handle, 'marketing')
+    await service.accept(resync.requestId)
+    const settled = setBigQueryDataset.mock.calls.length
+    const quiet = request()
+    expect(await service.connect({ ...options, dataset: 'marketing' }, quiet)).toMatchObject({ ok: true })
+    await service.accept(quiet.requestId)
+    expect(setBigQueryDataset).toHaveBeenCalledTimes(settled)
+  })
+
+  it('reconnects a second root of the same project on its own dataset while the other is live, moving neither', async () => {
+    const { service, open, authentication, request, setBigQueryDataset } = await fixture()
+    open.mockImplementation(async (params: unknown, generation: number) => ({ ...answer(generation, ada), database: (params as BigQueryConnectionOptions).dataset ?? '' }))
+    const finance = request()
+    const first = await service.connect({ ...options, dataset: 'finance' }, finance) as { ok: true; value: ConnectionInfo }
+    await service.accept(finance.requestId)
+    await service.disconnect(first.value.id)
+    const sales = request()
+    expect(await service.connect(options, sales)).toMatchObject({ ok: true, value: { targetId: sales.targetId, database: 'sales' } })
+    await service.accept(sales.requestId)
+    const pinned = { provider: 'bigquery', project: 'varia-alpha', principal: ada }
+    const resumed = await service.connect({ ...options, dataset: 'finance' }, { ...request(), targetId: finance.targetId, mode: 'background', expectedPrincipal: pinned })
+    expect(resumed).toMatchObject({ ok: true, value: { targetId: finance.targetId, database: 'finance' } })
+    expect((resumed as { ok: true; value: ConnectionInfo }).value.id).not.toBe(first.value.id)
+    expect(setBigQueryDataset).not.toHaveBeenCalled()
+    expect(authentication.resolve(sales.targetId)?.options).toMatchObject({ dataset: 'sales' })
+    expect(authentication.resolve(finance.targetId)?.options).toMatchObject({ dataset: 'finance' })
+  })
 })

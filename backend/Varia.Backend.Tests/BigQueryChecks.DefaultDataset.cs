@@ -23,6 +23,14 @@ internal static partial class BigQueryChecks
         check(set.Code == "ok" && Text(set.Result, "dataset") == "staging" && connection?.Options.Dataset == "staging" && connection.Location == "US"
             && connection.Options.Project == "varia-alpha" && connection.Binding.Location == "US",
             $"set dataset: the handle takes the dataset and, being Automatic, its location: {set.Code} {set.Message}");
+        // A dry run on the connection's default dataset goes to that dataset's location, read with it in one snapshot.
+        fake.On("POST", BigQueryFake.Jobs, _ => new BigQueryFake.Reply(200, DryRunAnswer(10)));
+        var gets0 = fake.To(BigQueryFake.Datasets).Count();
+        var dry = await harness.Call("bigquery.dryRun", new JsonObject { ["connectionId"] = id, ["sql"] = "SELECT 1" });
+        var dryBody = JsonNode.Parse(fake.To(BigQueryFake.Jobs).Last().Body)!;
+        check(dry.Code == "ok" && dryBody["jobReference"]?["location"]?.GetValue<string>() == "US"
+            && dryBody["configuration"]?["query"]?["defaultDataset"]?["datasetId"]?.GetValue<string>() == "staging" && fake.To(BigQueryFake.Datasets).Count() == gets0,
+            $"set dataset: a dry run follows the new default dataset and its location without a lookup: {dry.Code} {dryBody["jobReference"]?["location"]}");
         var refusal = new JsonObject { ["error"] = new JsonObject { ["code"] = 404, ["message"] = "Not found: Dataset varia-alpha:gone", ["status"] = "NOT_FOUND",
             ["errors"] = new JsonArray(new JsonObject { ["message"] = "Not found: Dataset varia-alpha:gone", ["domain"] = "global", ["reason"] = "notFound" }) } }.ToJsonString();
         fake.On("GET", BigQueryFake.Datasets, new BigQueryFake.Reply(404, refusal));
@@ -42,6 +50,8 @@ internal static partial class BigQueryChecks
         var moved = await harness.Call("bigquery.setDefaultDataset", new JsonObject { ["connectionId"] = Text(located.Result, "id"), ["dataset"] = "staging" });
         check(moved.Code == "ok" && pinned?.Options.Dataset == "staging" && pinned.Location == "us-east1" && fake.To(BigQueryFake.Datasets).Count() == gets,
             $"set dataset: a location in the options stays, with no dataset lookup: {moved.Code} {moved.Message}");
+        check(harness.Service.LaneOf("bigquery.setDefaultDataset") == Protocol.RequestLane.Metadata && !harness.Service.Sensitive("bigquery.setDefaultDataset"),
+            "set dataset: runs on the metadata lane (its datasets.get) and carries no secret");
         Clean(check, fake, "set dataset");
     }
 }

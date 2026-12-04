@@ -2813,7 +2813,8 @@ async function workbench(id, method, params, credit) {
     }
     case 'bigquery.setDefaultDataset': {
       const connection = workbenchConnections.get(params.connectionId)
-      if (!connection?.bigQuery) return fail(id, 'NOT_CONNECTED', 'The connection is not open.')
+      // As the backend's dispatch answers a handle that is not BigQuery's (or not open).
+      if (!connection?.bigQuery) return fail(id, 'UNSUPPORTED_PROVIDER', 'bigquery.setDefaultDataset needs a BigQuery connection.')
       workbenchConnections.set(params.connectionId, { ...connection, database: params.dataset ?? '' })
       return respond(id, { dataset: params.dataset ?? '' })
     }

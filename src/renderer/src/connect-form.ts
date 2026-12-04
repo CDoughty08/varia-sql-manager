@@ -4,6 +4,8 @@ import { showsIdentity } from '../../shared/auth'
 import { advancedDefaults } from '../../shared/connections'
 import { environmentTag } from '../../shared/environments'
 import { connectionPresets } from '../../shared/theme/connection-colors'
+import type { ProviderContext } from '../../shared/providers'
+import { bigQueryDefaults } from './bigquery-connect-form'
 
 /**
  * A request sent to an already-open modeless Connect window (Reconnect, F5 on a query tab, or Activity Monitor).
@@ -58,6 +60,11 @@ export function nextConnectReconnecting(current: string | undefined, request: Pi
  * only when idle and after confirming unsaved edits (or raise with a busy notice during a details review). A dialog
  * opened without server details starts from `blank`, never the last connection's settings: History holds those.
  */
+/** Execute's form with no remembered connection: a blank one for the tab's engine, so a GoogleSQL tab opens on BigQuery. */
+export function executeFormOptions(provider: ProviderContext, remembered: ProviderConnectionOptions | undefined): ProviderConnectionOptions | undefined {
+  return remembered ?? (provider === 'bigquery' ? bigQueryDefaults() : undefined)
+}
+
 export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: number, trigger: ConnectRequestTrigger, blank: ProviderConnectionOptions): ConnectRequestPlan {
   if (!open) {
     return {

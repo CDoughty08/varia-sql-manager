@@ -152,6 +152,44 @@ describe('authenticated connection receipt adoption', () => {
     expect(connections.connectionTargets.get(id(6))?.inExplorer ?? false).toBe(false)
   })
 
+  it('drops a hidden twin connect on failure, cancellation or backend loss, and shows the offline target main chose for it', async () => {
+    const bigQuery: BigQueryConnectionOptions = { provider: 'bigquery', project: 'varia-alpha', dataset: 'sales', authentication: 'gcloud' }
+    const principal = { provider: 'bigquery' as const, project: 'varia-alpha', principal: 'bigquery:user:ada@example.com' }
+    const answer = (targetId: string, handle: string, database: string): ConnectionInfo => ({ id: handle, targetId, generation: 1, server: 'varia-alpha', database, serverVersion: 'BigQuery', providerId: 'bigquery', authentication: { principal } })
+    const setup = fixture(), connections = setup.connections, registry = connections.connectionTargets
+    const adopt = (attempt: NonNullable<ReturnType<typeof connections.beginConnect>>, options: BigQueryConnectionOptions, info: ConnectionInfo) =>
+      acceptConnectionReceipt({ ...setup, attempt, options, details: detailsOf(options), info })
+    const finance = { ...bigQuery, dataset: 'finance' }
+    // A finance root, disconnected, and a live sales root of the same project and account.
+    await adopt(connections.beginConnect(finance, 1, id(7))!, finance, answer(id(7), id(61), 'finance'))
+    connections.disconnected(id(61))
+    await adopt(connections.beginConnect(bigQuery, 1, id(5))!, bigQuery, answer(id(5), id(60), 'sales'))
+    const explorer = () => registry.getSnapshot().filter(target => target.inExplorer).map(target => target.id).sort()
+    const shown = explorer()
+    expect(shown).toEqual(expect.arrayContaining([id(5), id(7)]))
+    // Failure and Stop remove the hidden target without it ever showing.
+    const failing = connections.beginConnect(finance, 1, id(8))!
+    expect(registry.get(id(8))?.inExplorer).toBe(false)
+    connections.failAttempt(failing, 'network')
+    expect(registry.get(id(8))).toBeUndefined()
+    const stopped = connections.beginConnect(finance, 1, id(9))!
+    connections.cancelAttempt(stopped)
+    expect(registry.get(id(9))).toBeUndefined()
+    expect(explorer()).toEqual(shown)
+    // Main's offline affinity answers with the disconnected finance root: it reconnects and the hidden target goes.
+    const redirected = connections.beginConnect(finance, 1, id(10))!
+    expect(await adopt(redirected, finance, answer(id(7), id(62), 'finance'))).toMatchObject({ targetId: id(7), reused: true, sourceTargetId: id(10) })
+    expect(registry.get(id(7))?.lifecycle).toMatchObject({ state: 'connected', handle: { id: id(62) } })
+    expect(registry.get(id(10))).toBeUndefined()
+    expect(explorer()).toEqual(shown)
+    // Backend loss mid-connect leaves the hidden target lost, never in Explorer, until pruning collects it.
+    connections.beginConnect({ ...bigQuery, dataset: 'marketing' }, 1, id(11))
+    connections.markLostBefore(2)
+    expect(registry.get(id(11))).toMatchObject({ inExplorer: false, lifecycle: { state: 'lost' } })
+    registry.pruneUnreferenced(new Set(registry.getSnapshot().filter(target => target.inExplorer).map(target => target.id)))
+    expect(registry.get(id(11))).toBeUndefined()
+  })
+
   it('uses verified offline affinity to retain the old target while reconciling an explicit vault change', async () => {
     const setup = fixture(), before = { profileId: id(200), revision: id(201) }, after = { profileId: id(200), revision: id(202) }
     await acceptConnectionReceipt({ ...setup, info: { ...setup.info, login: 'Friendly account', authentication: { ...setup.info.authentication!, credential: before } } })

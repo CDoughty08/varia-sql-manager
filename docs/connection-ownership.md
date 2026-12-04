@@ -67,11 +67,13 @@ revision. It updates database options and credential references together, preser
 disconnect operation ownership, and invalidates older details or pending-execution snapshots. Native mutation revisions
 stay between backend and main; neither comparison material nor plaintext credentials cross this event channel.
 
-BigQuery has one binding change of its own: its default dataset is left out of the identity key, so a connect naming
-another dataset reuses the equivalent live handle, and main sets it there (`bigquery.setDefaultDataset`) before settling.
-Connects on one handle take turns; main then moves the live binding and the target's pin to the new dataset and sends the
-same event, whose BigQuery change may move only `dataset`. Offline affinity and joined connects still include the dataset,
-so a disconnected target reconnects only with its own ([BigQuery](bigquery.md#connect-and-disconnect)).
+BigQuery has one binding change of its own: its default dataset is left out of the identity key, so a new target's
+connect naming another dataset reuses the equivalent live handle, and main sets it there (`bigquery.setDefaultDataset`)
+before settling; when and when not is in [BigQuery](bigquery.md#connect-and-disconnect). Each handle's change and
+settlement take one turn at a time, and the change waits for the handle's receipts to be accepted, so no receipt carries
+the old dataset past the event. Main then moves the live binding and the target's pin and sends the same event, whose
+BigQuery change may move only `dataset`. A backend change main could not record (a disconnect raced it) is re-sent by the
+handle's next connect.
 
 An explicit Remember/Forget chosen on Connect can finish once its authenticated atomic storage action starts, even
 when cancellation races it. Cancellation does not promise storage rollback. Storage failures produce a warning; an

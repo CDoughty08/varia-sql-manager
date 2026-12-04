@@ -4,7 +4,7 @@ import type { ConnectionDetailField, ConnectionDetails } from '../../shared/conn
 import { isCommandId } from '../../shared/commands/catalog'
 import { shellContribution, type ShellHost } from './contributions/shell'
 import { isLiveConnection } from './services/connection-availability'
-import { documentKind, isCustomKind, isQueryDocument, type QueryTab } from './documents'
+import { documentKind, documentProvider, isCustomKind, isQueryDocument, type QueryTab } from './documents'
 import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import QueryStatusBar from './QueryStatusBar'
 import EditorStatus from './EditorStatus'
@@ -36,7 +36,7 @@ import { lostHint } from './query-context'
 import EditorArea from './editor-groups/EditorArea'
 import DockWorkspace, { type WorkspaceHandle } from './DockWorkspace'
 import ConnectDialog from './ConnectDialog'
-import { busyRequestNotice, nextConnectReconnecting, planConnectRequest, type ConnectIncomingRequest, type ConnectRequestTrigger } from './connect-form'
+import { busyRequestNotice, executeFormOptions, nextConnectReconnecting, planConnectRequest, type ConnectIncomingRequest, type ConnectRequestTrigger } from './connect-form'
 import ConnectionDetailsDialog from './ConnectionDetailsDialog'
 import DisconnectDialog from './disconnect/DisconnectDialog'
 import { detailsOf, type ConnectionAttempt, type TargetConnectionInfo } from './services/connections'
@@ -314,7 +314,7 @@ export default function App() {
         triggerConnect({
           kind: 'execute', pendingExecute: event.tabId, reconnecting: remembered?.targetId,
           targetId: remembered && workbench.connectionTargets.get(remembered.targetId ?? '') ? remembered.targetId : undefined,
-          options: remembered?.options, autoReconnect: remembered ? workbench.connections.details(remembered.id)?.autoReconnect : undefined
+          options: executeFormOptions(documentProvider(tab), remembered?.options), autoReconnect: remembered ? workbench.connections.details(remembered.id)?.autoReconnect : undefined
         })
       }
       if (event.type === 'activity.connectRequested') triggerConnect({ kind: 'monitor' })

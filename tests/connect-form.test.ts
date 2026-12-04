@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { advancedCount, advancedSummary, busyRequestNotice, clampConnectRailWidth, colorName, connectRailLimits, customSummary, listStep, nextConnectReconnecting, parseConnectionString, planConnectRequest, rowTitle, validateSqlAdvancedNumber } from '../src/renderer/src/connect-form'
+import { advancedCount, advancedSummary, busyRequestNotice, clampConnectRailWidth, executeFormOptions, colorName, connectRailLimits, customSummary, listStep, nextConnectReconnecting, parseConnectionString, planConnectRequest, rowTitle, validateSqlAdvancedNumber } from '../src/renderer/src/connect-form'
 import EnvironmentTag from '../src/renderer/src/EnvironmentTag'
 import { advancedDefaults, advancedToStore } from '../src/shared/connections'
 import { connectionPresets } from '../src/shared/theme/connection-colors'
@@ -154,6 +154,10 @@ describe('Connect dialog v2 form', () => {
     })
     // Closed + plain Connect (or a request with no server details): a blank form, not the last connection's settings.
     expect(planConnectRequest(false, false, 1, { kind: 'open' }, blank)).toEqual({ action: 'open', options: blank, pendingMonitor: false })
+    // Execute with no remembered connection opens a blank form for the tab's engine; a remembered one wins.
+    expect(executeFormOptions('bigquery', undefined)).toEqual({ provider: 'bigquery', project: '', authentication: 'gcloud' })
+    expect(executeFormOptions('sqlserver', undefined)).toBeUndefined()
+    expect(executeFormOptions('bigquery', serverA)).toBe(serverA)
     expect(planConnectRequest(false, false, 1, { kind: 'monitor' }, blank)).toMatchObject({ action: 'open', options: blank, pendingMonitor: true })
     // Already open + plain Connect button: raises only, never clearing reconnecting or pendingExecute.
     expect(planConnectRequest(true, false, 2, { kind: 'open' }, blank)).toEqual({ action: 'raise' })

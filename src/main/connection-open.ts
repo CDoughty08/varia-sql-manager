@@ -40,8 +40,10 @@ interface Owned {
   cleanup?: Promise<void>
   fenced: boolean
   bindingEventRevision: number
-  /** The BigQuery dataset change in progress: connects naming other datasets take turns. */
+  /** The BigQuery reused connect in progress: each one's dataset change and settlement take turns. */
   rebinding?: Promise<unknown>
+  /** The backend took a dataset main could not record (a disconnect raced it): the next turn re-sends its dataset. */
+  datasetDrift?: boolean
 }
 interface Mutation { readonly id: string; readonly generation: number; readonly handles: readonly BackendConnectionHandle[]; readonly password?: string }
 const handleKey = (handle: BackendConnectionHandle) => `${handle.generation}:${handle.id}`
@@ -162,6 +164,8 @@ export class ConnectionOpenService {
         targetId: request.context!.targetId!, generation, options: comparisonOptions,
         expectedPrincipal, credentialIntent: request.context?.credentialIntent,
         forceAuthenticate: request.requireFreshAuthentication,
+        // A target main already pinned (Reconnect, startup resume, a dialog opened for it) keeps its own dataset.
+        ownDataset: !!this.deps.authentication.resolve(request.context!.targetId!),
         signal: active.controller.signal
       }, async signal => {
         const connection = await this.deps.open(request.params, generation, signal)
@@ -213,16 +217,20 @@ export class ConnectionOpenService {
       }
       this.track(active, owner.initialization)
       const initialized = await abortable(owner.initialization, active.controller.signal)
-      let info = { ...initialized }, rebound = false
-      if (!ownsSettlement && options.provider === 'bigquery') {
-        const rebinding = this.rebindBigQueryDataset(owner, (comparisonOptions as BigQueryConnectionOptions).dataset)
-        this.track(active, rebinding.then(() => {}, () => {}))
-        rebound = await abortable(rebinding, active.controller.signal)
-        if (rebound) info = { ...owner.info }
-      }
+      let info = { ...initialized }
       if (!ownsSettlement) {
-        ownsSettlement = true
-        const settlement = settleReused(request, info, this.deps, result.authenticated === true, rebound).finally(() => this.retainReachablePins())
+        // Settlement takes over the prepared request only once it starts: a connect that ended while waiting for its
+        // turn has already released it.
+        const settle = (rebound: boolean) => {
+          if (active.finished) throw cancelled()
+          ownsSettlement = true
+          return settleReused(request, rebound ? { ...owner.info } : info, this.deps, result.authenticated === true, rebound).finally(() => this.retainReachablePins())
+        }
+        // A BigQuery connect's dataset change and its settlement share one turn, so another connect's change cannot move
+        // the pin between them.
+        const settlement = options.provider === 'bigquery'
+          ? this.bigQueryTurn(owner, () => this.rebindBigQueryDataset(owner, active, (comparisonOptions as BigQueryConnectionOptions).dataset).then(settle))
+          : settle(false)
         this.track(active, settlement)
         const outcome = await abortable(settlement, active.controller.signal)
         if (!outcome.ok) throw new OpenFailure(outcome)
@@ -430,27 +438,42 @@ export class ConnectionOpenService {
    * (with the location it implies), then main moves its binding and pin and tells the renderer, as a SQL Server binding
    * change does. Answers whether the dataset changed; a failure leaves the handle's dataset as it was.
    */
-  private rebindBigQueryDataset(owner: Owned, requested: string | undefined): Promise<boolean> {
-    const dataset = requested || undefined
-    const turn = (owner.rebinding ?? Promise.resolve()).catch(() => {}).then(async () => {
-      const handle = { id: owner.info.id, generation: owner.info.generation }, binding = this.reuse.binding(handle)
-      if (!binding || binding.options.provider !== 'bigquery' || (binding.options.dataset || undefined) === dataset) return false
-      if (!this.deps.setBigQueryDataset) throw new BackendError('BACKEND_ERROR', 'This connection cannot change its default dataset.')
-      const answer = await this.deps.setBigQueryDataset(handle, dataset)
-      if ((answer.dataset || undefined) !== dataset) throw new BackendError('BACKEND_ERROR', 'The default dataset could not be changed.')
-      const key = handleKey(handle)
-      if (this.deps.generation() !== handle.generation || this.handles.get(key) !== owner || owner.fenced || owner.closing || !this.reuse.rebindDataset(handle, dataset)) throw cancelled()
-      this.deps.authentication.rebindDataset(binding.targetId, dataset)
-      const pin = this.deps.authentication.resolve(binding.targetId), options = this.reuse.binding(handle)?.options
-      if (!pin?.expectedPrincipal || !options) throw cancelled()
-      const authentication = connectionAuthenticationSchema.parse({ principal: pin.expectedPrincipal, ...pin.credential ? { credential: pin.credential } : {} })
-      owner.info = Object.freeze({ ...owner.info, database: dataset ?? '' })
-      owner.initialization = Promise.resolve(owner.info)
-      this.deps.bindingsChanged?.(connectionBindingsChangedSchema.parse({ generation: handle.generation, changes: [{ targetId: binding.targetId, handle, revision: ++owner.bindingEventRevision, options, authentication }] }))
-      return true
-    })
+  private bigQueryTurn<T>(owner: Owned, work: () => Promise<T>): Promise<T> {
+    const turn = (owner.rebinding ?? Promise.resolve()).catch(() => {}).then(work)
     owner.rebinding = turn
     return turn
+  }
+
+  /**
+   * Runs in the owner's BigQuery turn. Answers whether the dataset changed; a failure before the backend answers leaves the
+   * handle's dataset as it was. Once the backend has changed it, main records the change even if the connect was
+   * cancelled meanwhile, so the backend, main and the renderer agree (docs/connection-ownership.md).
+   */
+  private async rebindBigQueryDataset(owner: Owned, receipt: Receipt, requested: string | undefined): Promise<boolean> {
+    const dataset = requested || undefined
+    const handle = { id: owner.info.id, generation: owner.info.generation }, binding = this.reuse.binding(handle)
+    if (!binding || binding.options.provider !== 'bigquery' || (binding.options.dataset || undefined) === dataset && !owner.datasetDrift) return false
+    if (receipt.controller.signal.aborted) throw cancelled()
+    // A receipt delivered before the change would hand the renderer the old dataset after the change event it ignored.
+    if (!owner.accepted || [...owner.receipts].some(id => id !== receipt.id && this.receipts.get(id)?.state === 'delivered'))
+      throw new BackendError('BUSY', 'Wait for this connection to finish opening before changing its default dataset.')
+    if (!this.deps.setBigQueryDataset) throw new BackendError('BACKEND_ERROR', 'This connection cannot change its default dataset.')
+    const answer = await this.deps.setBigQueryDataset(handle, dataset)
+    if ((answer.dataset || undefined) !== dataset) { owner.datasetDrift = true; throw new BackendError('BACKEND_ERROR', 'The default dataset could not be changed.') }
+    const key = handleKey(handle)
+    if (this.deps.generation() !== handle.generation || this.handles.get(key) !== owner || owner.fenced || owner.closing || !this.reuse.rebindDataset(handle, dataset)) {
+      owner.datasetDrift = true
+      throw cancelled()
+    }
+    owner.datasetDrift = false
+    this.deps.authentication.rebindDataset(binding.targetId, dataset)
+    const pin = this.deps.authentication.resolve(binding.targetId), options = this.reuse.binding(handle)?.options
+    if (!pin?.expectedPrincipal || !options) throw cancelled()
+    const authentication = connectionAuthenticationSchema.parse({ principal: pin.expectedPrincipal, ...pin.credential ? { credential: pin.credential } : {} })
+    owner.info = Object.freeze({ ...owner.info, database: dataset ?? '' })
+    owner.initialization = Promise.resolve(owner.info)
+    this.deps.bindingsChanged?.(connectionBindingsChangedSchema.parse({ generation: handle.generation, changes: [{ targetId: binding.targetId, handle, revision: ++owner.bindingEventRevision, options, authentication }] }))
+    return true
   }
 
   beginBindingMutation(request: ActionExecuteRequest): string | undefined {

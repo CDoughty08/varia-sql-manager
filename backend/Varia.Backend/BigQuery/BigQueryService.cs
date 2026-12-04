@@ -496,12 +496,15 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         // The tab's session when it already has one on this handle: read, never created (an estimate starts no session). A dry
         // run is not a job, so it does not wait in the session's queue.
         (string Id, string? Location)? session = args.SessionId is { } sessionId && FindSession(sessionId) is { Id: { } id } held && held.Connection == connection ? (id, held.Location) : null;
-        var resolvedDataset = args.NoDefaultDataset ? null : args.Dataset ?? connection.Options.Dataset;
+        // The default dataset and its location from one snapshot: bigquery.setDefaultDataset may change both meanwhile.
+        var bound = connection.Binding;
+        var resolvedDataset = args.NoDefaultDataset ? null : args.Dataset ?? bound.Options.Dataset;
         string? location = null;
-        if (session is null && connection.Options.Location is null && resolvedDataset is not null
-            && !string.Equals(resolvedDataset, connection.Options.Dataset, StringComparison.Ordinal))
+        if (session is null && bound.Options.Location is null && resolvedDataset is not null)
         {
-            location = await ResolveDatasetLocationAsync(connection, resolvedDataset, token);
+            location = string.Equals(resolvedDataset, bound.Options.Dataset, StringComparison.Ordinal)
+                ? bound.Location
+                : await ResolveDatasetLocationAsync(connection, resolvedDataset, token);
         }
         var estimate = await EstimateAsync(connection, args.Sql, token, resolvedDataset, location: location, session: session);
         return new(estimate.BytesProcessed, estimate.Incomplete, estimate.StatementType, estimate.Faked);

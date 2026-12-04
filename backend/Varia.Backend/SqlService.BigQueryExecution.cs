@@ -78,7 +78,8 @@ internal sealed partial class SqlService
             throw new RequestException("UNSUPPORTED_PROVIDER", "Stop on error, actual and live plans and client statistics are not available for BigQuery connections.");
         if (args.NoDefaultDataset && args.Dataset is not null)
             throw new RequestException("INVALID_PARAMS", "A query cannot name both a dataset and no default dataset.");
-        // One snapshot of the default dataset and its location: bigquery.setDefaultDataset may change both meanwhile.
+        // The connection's default dataset and location from one snapshot, as bigquery.setDefaultDataset may change both
+        // meanwhile; a dataset other than the connection's current one has its own location looked up (TabLocationAsync).
         var bound = connection.Binding;
         var dataset = args.NoDefaultDataset ? null : args.Dataset ?? bound.Options.Dataset;
         if (dataset is not null && (dataset.Length is 0 or > BigQueryLimits.Dataset || !BigQueryLimits.DatasetId().IsMatch(dataset)))

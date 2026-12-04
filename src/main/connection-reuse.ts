@@ -18,6 +18,9 @@ export interface ConnectionReuseRequest {
   readonly credentialIntent?: 'preserve' | 'update-credentials'
   /** Main requires a fresh password proof after a saved binding was rejected, even if an old session is still live. */
   readonly forceAuthenticate?: boolean
+  /** The target already exists with these settings: only a live handle on its own BigQuery dataset may serve it, so
+   *  reconnecting one root never moves another root's dataset. A new target may take any live twin's (`rebindDataset`). */
+  readonly ownDataset?: boolean
   /** Cancels this caller's interest, without disposing a handle another caller accepted. */
   readonly signal?: AbortSignal
 }
@@ -108,13 +111,13 @@ export class ConnectionReuseCoordinator<T extends BackendConnectionHandle> {
     const key = this.#key(candidate.options, candidate.principal)
     if (key && [...this.#live.values()].some(value => value.key === key && value.disconnecting)) return Promise.resolve({ status: 'busy' })
     const candidatePrincipal = candidate.principal ?? candidate.expectedPrincipal
-    const live = key ? this.#matchingLive(key, candidatePrincipal) : undefined
+    const live = key ? this.#matchingLive(key, candidatePrincipal, candidate) : undefined
     if (live && !candidate.forceAuthenticate) {
       if ((candidate.expectedPrincipal && !samePrincipal(candidate.expectedPrincipal, live.principal))
         || (candidate.principal && !samePrincipal(candidate.principal, live.principal))) return Promise.resolve({ status: 'identity-changed' })
       return Promise.resolve(this.#outcome(live, 'reused'))
     }
-    if (!live && key && candidatePrincipal && this.#matchingLive(key)) return Promise.resolve({ status: 'identity-changed' })
+    if (!live && key && candidatePrincipal && this.#matchingLive(key, undefined, candidate)) return Promise.resolve({ status: 'identity-changed' })
     // A target already being disconnected cannot acquire a replacement transport during its close preflight/mutation.
     if ([...this.#live.values()].some(value => value.targetId === candidate.targetId) && !(candidate.forceAuthenticate && live?.targetId === candidate.targetId)) return Promise.resolve({ status: 'busy' })
     // One open serves joined callers with its own settings, so callers naming another BigQuery dataset do not join it.
@@ -258,8 +261,12 @@ export class ConnectionReuseCoordinator<T extends BackendConnectionHandle> {
     for (const [key, value] of this.#offline) if (value.targetId === targetId) this.#offline.delete(key)
   }
 
-  #matchingLive(key: ConnectionIdentityKey, principal?: ConnectionPrincipalEvidence): Live<T> | undefined {
-    const matches = [...this.#live.values()].filter(value => value.key === key && !value.disconnecting && value.connection.generation === this.#generation)
+  #matchingLive(key: ConnectionIdentityKey, principal?: ConnectionPrincipalEvidence, request?: Pick<ConnectionReuseRequest, 'options' | 'ownDataset'>): Live<T> | undefined {
+    const dataset = request ? datasetOf(request.options) : null
+    // A twin already on the requested BigQuery dataset is preferred; an existing target accepts no other.
+    const matches = [...this.#live.values()].filter(value => value.key === key && !value.disconnecting && value.connection.generation === this.#generation
+      && (!request?.ownDataset || datasetOf(value.options) === dataset))
+      .sort((left, right) => Number(datasetOf(right.options) === dataset) - Number(datasetOf(left.options) === dataset))
     if (principal) return matches.find(value => samePrincipal(principal, value.principal))
     // Separately authenticated opens can reveal account recreation during a pending race. An unqualified SQL
     // username/password candidate cannot choose between those actual principals; authenticate it again instead.
@@ -322,7 +329,7 @@ export class ConnectionReuseCoordinator<T extends BackendConnectionHandle> {
         await this.#cleanup(answer.connection)
         outcome = { status: 'identity-changed' }
       } else {
-        const material = this.#identity.authenticatedMaterial(request.options, answer.principal), key = material?.key, equivalent = key ? this.#matchingLive(key, answer.principal) : undefined
+        const material = this.#identity.authenticatedMaterial(request.options, answer.principal), key = material?.key, equivalent = key ? this.#matchingLive(key, answer.principal, request) : undefined
         const occupied = this.#live.get(handleKey(answer.connection))
         if (equivalent) {
           await this.#cleanup(answer.connection)
