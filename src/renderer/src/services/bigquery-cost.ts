@@ -7,7 +7,7 @@ import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
 import { SnapshotStore } from '../core/store'
 import type { EventBus } from '../core/events'
 import type { Disposable } from '../core/types'
-import { isQueryDocument } from '../documents'
+import { isQueryDocument, runsFresh } from '../documents'
 import type { DocumentService } from './documents'
 import type { ConnectionService, LiveConnection } from './connections'
 import { isBigQueryConnection } from './connection-availability'
@@ -358,7 +358,9 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     let response: ApiResult<BigQueryDryRunResult>
     // Single-server tabs use their tab id as sessionId so temp tables/variables estimate in-session; multi-target tabs use ephemeral sessions.
     const isMulti = !!this.deps.documents.get(entry.id)?.multiMode
-    try { response = await this.deps.api.bigQueryDryRun({ connectionId: connection.id, sql, ...dataset ? { dataset } : { noDefaultDataset: true }, ...isMulti ? {} : { sessionId: entry.id } }) }
+    // A Fresh each run tab dry-runs outside the session too: its next run will not see the session's temp tables or SETs.
+    const fresh = runsFresh(this.deps.documents.get(entry.id), this.deps.settings.get('queryExecution.bigQuery.queryMode'))
+    try { response = await this.deps.api.bigQueryDryRun({ connectionId: connection.id, sql, ...dataset ? { dataset } : { noDefaultDataset: true }, ...isMulti || fresh ? {} : { sessionId: entry.id } }) }
     catch (error) { response = { ok: false, error: error instanceof Error ? error.message : 'The dry run failed.' } as ApiResult<BigQueryDryRunResult> }
     const current = !this.disposed && this.entries.get(entry.id) === entry && !entry.model.isDisposed() && entry.revision === revision
     if (!current) {

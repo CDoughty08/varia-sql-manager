@@ -925,3 +925,61 @@ describe('BigQuery cost gate', () => {
     expect(f.queryApi.execute.mock.calls[0][0]).toMatchObject({ residence: 'windowed', windowCacheMiB: 256 })
   })
 })
+
+describe('BigQuery session state (docs/bigquery.md, Session defaults)', () => {
+  const info = { defaultProject: 'acme-analytics', defaultProjectSet: true as const, tempTables: ['recent_orders'], tempTableCount: 1, transaction: 'none' as const }
+  const bigQuery = (settings: Partial<SettingsValues> = {}) => {
+    const f = fixture(undefined, undefined, settings)
+    Object.assign(f.connection, { providerId: 'bigquery' })
+    return f
+  }
+  it('keeps the session a run reports, carries it through the next run, and drops it when the session ends', async () => {
+    const f = bigQuery()
+    f.queryApi.execute.mockResolvedValueOnce({ ok: true, value: output({ bigQuerySession: info }) })
+    await f.queries.execute(f.tab.id)
+    expect(f.queryApi.execute.mock.calls[0][0]).not.toHaveProperty('noSession')
+    expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession).toEqual({ connectionId: 'server-a', info })
+    // A run that reports none in a session (it opened none) clears it; one that fails ending the session does too.
+    const pending = deferred<ApiResult<QueryResult>>()
+    f.queryApi.execute.mockReturnValueOnce(pending.promise)
+    const run = f.queries.execute(f.tab.id)
+    await vi.waitFor(() => expect(f.queryApi.execute).toHaveBeenCalledTimes(2))
+    expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession?.info).toEqual(info)
+    pending.resolve({ ok: true, value: output({ bigQuerySession: { ...info, tempTables: [], tempTableCount: 0 } }) })
+    await run
+    expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession?.info.tempTableCount).toBe(0)
+    f.queries.sessionEnded(f.tab.id)
+    expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession).toBeUndefined()
+  })
+  it('runs Fresh each run outside any session, keeps the mode of the first run, and leaves no session state', async () => {
+    const f = bigQuery({ 'queryExecution.bigQuery.queryMode': 'fresh' })
+    await f.queries.execute(f.tab.id)
+    expect(f.queryApi.execute.mock.calls[0][0]).toMatchObject({ noSession: true })
+    expect(f.documents.get(f.tab.id)).toMatchObject({ bigQueryMode: 'fresh' })
+    expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession).toBeUndefined()
+    // In a session by default: the tab keeps that mode once it has run, whatever the setting later says.
+    const g = bigQuery()
+    await g.queries.execute(g.tab.id)
+    expect(g.documents.get(g.tab.id)).toMatchObject({ bigQueryMode: 'session' })
+    expect(g.queryApi.execute.mock.calls[0][0]).not.toHaveProperty('noSession')
+  })
+  it('never sends noSession for SQL Server', async () => {
+    const f = fixture(undefined, undefined, { 'queryExecution.bigQuery.queryMode': 'fresh' })
+    await f.queries.execute(f.tab.id)
+    expect(f.queryApi.execute.mock.calls[0][0]).not.toHaveProperty('noSession')
+    expect(f.documents.get(f.tab.id)?.bigQueryMode).toBeUndefined()
+  })
+  it('Reset sends the tab and connection, keeps what the session reports, and ends the session on SESSION_CLOSED', async () => {
+    const f = bigQuery()
+    const reset = vi.fn<NonNullable<QueryApi['bigQueryResetSessionDefaults']>>(async () => ({ ok: true, value: { tempTables: [], tempTableCount: 0, transaction: 'none' } }))
+    Object.assign(f.queryApi, { bigQueryResetSessionDefaults: reset })
+    f.queryApi.execute.mockResolvedValueOnce({ ok: true, value: output({ bigQuerySession: info }) })
+    await f.queries.execute(f.tab.id)
+    expect(await f.queries.resetBigQueryDefaults(f.tab.id)).toBeUndefined()
+    expect(reset).toHaveBeenCalledExactlyOnceWith({ connectionId: 'server-a', sessionId: f.tab.id })
+    expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession?.info).toEqual({ tempTables: [], tempTableCount: 0, transaction: 'none' })
+    reset.mockResolvedValueOnce({ ok: false, error: 'This query has no open BigQuery session.', code: 'SESSION_CLOSED' })
+    expect(await f.queries.resetBigQueryDefaults(f.tab.id)).toBe('This query has no open BigQuery session.')
+    expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession).toBeUndefined()
+  })
+})

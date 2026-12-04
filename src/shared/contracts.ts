@@ -221,6 +221,20 @@ export interface QueryOptions {
   preview?: BigQueryPreviewTarget
   /** BigQuery: the tab's job key (docs/bigquery.md, Re-attaching to jobs), which main ties the request's job records to. */
   jobKey?: string
+  /** BigQuery: Fresh each run (docs/bigquery.md, Session defaults): the query runs outside any session, creating none, so its
+   *  SET, temp tables and variables last for this run only. SQL Server refuses it. */
+  noSession?: true
+}
+/** A BigQuery tab's session as the query bar shows it (docs/bigquery.md, Session defaults): its default project and dataset as
+ *  Varia last read them (`defaultProjectSet` when the project is set, even to a value not shown), the temp tables its
+ *  statements created (the first 64 named, `tempTableCount` all) and its tracked transaction. */
+export interface BigQuerySessionInfo {
+  defaultProject?: string
+  defaultDataset?: string
+  defaultProjectSet?: true
+  tempTables: string[]
+  tempTableCount: number
+  transaction: 'none' | 'open' | 'unknown'
 }
 export const multiQueryModes = ['transaction', 'fireAndForget', 'crossEngineReadOnly'] as const
 export type MultiQueryMode = typeof multiQueryModes[number]
@@ -390,6 +404,8 @@ export interface QueryResult {
   /** BigQuery: the newest stale mark the connection's Search Objects index has not spent; Object Search asks one stale-only build
    *  per new mark (docs/object-search.md, BigQuery). */
   indexStale?: number
+  /** BigQuery: the tab's session after the run, as the query bar shows it; absent for a run outside it (Fresh each run). */
+  bigQuerySession?: BigQuerySessionInfo
 }
 export const multiQueryTargetStatuses = ['committed', 'succeeded', 'rolledBack', 'commitInDoubt', 'failed', 'cancelled', 'timedOut', 'skipped'] as const
 export type MultiQueryTargetStatus = typeof multiQueryTargetStatuses[number]
@@ -879,6 +895,8 @@ export interface RpcMethods {
   'bigquery.jobs.get': { params: JobHistoryGetParams; result: JobHistoryDetails }
   /** Job History's Cancel Job: jobs.cancel, which BigQuery answers at once. */
   'bigquery.jobs.cancel': { params: JobHistoryJobParams; result: JobHistoryCancelResult }
+  /** Reset in the query bar: the session's @@dataset_project_id and @@dataset_id back to NULL (docs/bigquery.md, Session defaults). */
+  'bigquery.resetSessionDefaults': { params: { connectionId: string; sessionId: string }; result: BigQuerySessionInfo }
   'bigquery.indexEstimate': { params: BigQueryIndexEstimateRequest; result: BigQueryIndexEstimateResult }
   'connections.identity': { params: Record<string, never>; result: IntegratedIdentity }
   'databases.list': { params: { connectionId: string }; result: DatabaseInfo[] }
@@ -1203,6 +1221,7 @@ export interface VariaApi {
   bigQueryJob(params: JobHistoryGetParams): Promise<ApiResult<JobHistoryDetails>>
   /** Job History's Cancel Job: asks BigQuery to cancel one job of the connection's billing project. */
   bigQueryCancelJob(params: JobHistoryJobParams): Promise<ApiResult<JobHistoryCancelResult>>
+  bigQueryResetSessionDefaults(params: { connectionId: string; sessionId: string }): Promise<ApiResult<BigQuerySessionInfo>>
   /** The billed bulk index path's estimate: free dry runs of each location's INFORMATION_SCHEMA queries (docs/object-search.md, Bulk index). */
   bigQueryIndexEstimate(params: BigQueryIndexEstimateRequest): Promise<ApiResult<BigQueryIndexEstimateResult>>
   /** "Don't ask again for this connection" (docs/bigquery.md, Cost): sets the saved BigQuery entry's cost-prompt choice;

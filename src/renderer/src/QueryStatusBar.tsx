@@ -11,7 +11,8 @@ import { resolveMultiTargets } from './MultiTargetPopover'
 import { queryStatusModel, type MultiQueryStatusTarget } from './results/query-status'
 import type { TabResults } from './results/ResultsService'
 import type { LiveConnection } from './services/connections'
-import { liveQuerySession, type QueryState } from './services/queries'
+import { liveBigQuerySession, liveQuerySession, type QueryState } from './services/queries'
+import { datasetOverride } from './BigQuerySessionChip'
 import { queryConnectionPresentation } from './query-connection'
 
 const redPresetColor = connectionPresets.find(preset => preset.name === 'red')!.stored
@@ -120,7 +121,10 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
   } else {
     const session = liveQuerySession(query, presentation.disconnected ? undefined : connection)
     const statusConnection = presentation.server ? { ...connection, server: presentation.server, displayName: presentation.displayName, disconnected: presentation.disconnected } : undefined
-    model = queryStatusModel({ connection: statusConnection, database: tab.database, session, run, running, now, settings: values, variant })
+    // A BigQuery session's own default project or dataset is what applies, so the Dataset segment says that (Session defaults).
+    const billing = connection?.options?.provider === 'bigquery' ? connection.options.project : undefined
+    const override = connection?.providerId === 'bigquery' && !presentation.disconnected ? datasetOverride(liveBigQuerySession(query, connection), billing, tab.database) : undefined
+    model = queryStatusModel({ connection: statusConnection, database: override?.text ?? tab.database, session, run, running, now, settings: values, variant })
   }
 
   const quietReady = !bar && compact && model.tone === 'ready'

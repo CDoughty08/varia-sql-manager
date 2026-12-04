@@ -46,6 +46,9 @@ internal static partial class BigQuerySessionChecks
             public volatile bool Hold;
             /// <summary>Keeps running after jobs.cancel.</summary>
             public bool KeepRunning;
+            /// <summary>A session temp table its DDL targets ("CREATE_TABLE:t1" or "DROP_TABLE:t1" as its statement).</summary>
+            public string? TempName;
+            public string? TempOperation;
         }
 
         public readonly ConcurrentDictionary<string, FakeJob> Jobs = new();
@@ -174,6 +177,7 @@ internal static partial class BigQuerySessionChecks
                 foreach (var (statement, error) in children)
                 {
                     var child = new FakeJob { Id = "child_" + Guid.NewGuid().ToString("N"), Parent = job.Id, Statement = statement, State = "DONE", Error = error, Created = Interlocked.Increment(ref clock), Session = job.Session };
+                    Temp(child);
                     job.Children.Add(child);
                     Jobs[child.Id] = child;
                     if (error is not null) { job.Error = error.DeepClone(); break; }
@@ -182,6 +186,7 @@ internal static partial class BigQuerySessionChecks
             else
             {
                 job.Statement = Statements.GetValueOrDefault(job.Sql, "SELECT");
+                Temp(job);
                 job.Error = Failures.GetValueOrDefault(job.Sql)?.DeepClone();
                 if (job.Error is not null && FailAtInsert.Contains(job.Sql)) job.State = "DONE";
                 job.Polls = PollsBeforeDone;
@@ -190,6 +195,14 @@ internal static partial class BigQuerySessionChecks
             }
             Jobs[job.Id] = job;
             return job;
+        }
+
+        static void Temp(FakeJob job)
+        {
+            if (job.Statement.Split(':') is not [var statement, var name]) return;
+            job.Statement = statement;
+            job.TempName = name;
+            job.TempOperation = statement.StartsWith("DROP", StringComparison.Ordinal) ? "DROP" : "CREATE";
         }
 
         static JsonObject Gone(string session) => new() { ["reason"] = "invalidQuery", ["message"] = "Session " + session + " has expired and is no longer available." };
@@ -227,6 +240,11 @@ internal static partial class BigQuerySessionChecks
             if (job.State == "DONE" && job.Error is not null) { status["errorResult"] = job.Error.DeepClone(); status["errors"] = new JsonArray(job.Error.DeepClone()); }
             var query = new JsonObject { ["statementType"] = job.Statement };
             if (job.Statement is "INSERT" or "UPDATE" or "DELETE") query["numDmlAffectedRows"] = "2";
+            if (job.TempName is { } temp)
+            {
+                query["ddlOperationPerformed"] = job.TempOperation;
+                query["ddlTargetTable"] = new JsonObject { ["projectId"] = "varia-alpha", ["datasetId"] = "_0123abcd", ["tableId"] = "_b8c4f18f_ef99_40d5_becb_88d2de4480e4_" + temp };
+            }
             var statistics = new JsonObject { ["creationTime"] = job.Created.ToString(CultureInfo.InvariantCulture), ["query"] = query };
             if (job.Session is not null) statistics["sessionInfo"] = new JsonObject { ["sessionId"] = job.Session };
             if (job.Parent is not null) statistics["parentJobId"] = job.Parent;
@@ -453,6 +471,7 @@ internal static partial class BigQuerySessionChecks
         await CancelJobsAsync(check, key);
         SessionDefaultsScan(check);
         await SessionDefaultsAsync(check, key);
+        await SessionInfoAsync(check, key);
     }
 
     /// <summary>Stop while a script child's residence is being decided (its jobs.get hangs): the set the run's end closes was
@@ -500,7 +519,7 @@ internal static partial class BigQuerySessionChecks
     {
         // A system variable (@@name) is not a parameter.
         var parameters = BigQuerySql.All.SelectMany(sql => System.Text.RegularExpressions.Regex.Matches(sql, @"(?<!@)@(\w+)").Select(match => match.Groups[1].Value)).ToArray();
-        check(BigQuerySql.All.Count == 3 && BigQuerySql.All.All(sql => !sql.Contains('\'') && !sql.Contains('"') && !sql.Contains('`') && !sql.Contains(';') && !sql.Contains("--", StringComparison.Ordinal))
+        check(BigQuerySql.All.Count == 5 && BigQuerySql.All.All(sql => !sql.Contains('\'') && !sql.Contains('"') && !sql.Contains('`') && !sql.Contains(';') && !sql.Contains("--", StringComparison.Ordinal))
             && parameters.SequenceEqual([BigQuerySql.AbortSessionParameter]),
             "BigQuery's own statements are constant text with no literal, and ABORT_SESSION takes the session id only as a parameter: " + string.Join(", ", parameters));
         check(BigQuerySql.SessionId().IsMatch("CgwKCnZhcmlhLWFscGhhEAEaJDA2ZmQ5ZjZh-YzI0_ZC00=") && !BigQuerySql.SessionId().IsMatch("a'b") && !BigQuerySql.SessionId().IsMatch("")

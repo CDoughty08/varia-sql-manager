@@ -94,5 +94,61 @@ internal static partial class BigQuerySessionChecks
         var unread = await harness.Execute(failing, "SET @@dataset_id = 'events'");
         check(unread.Code == "ok" && unread.Result?.Status == "completed" && Says(unread.Result, "could not read this tab's BigQuery session defaults"),
             $"a failed read of the defaults leaves the query's own outcome alone and says so: {unread.Code} {Texts(unread.Result?.Messages ?? [])}");
+        bq.DefaultsError = null;
+    }
+
+    static async Task SessionInfoAsync(Action<bool, string> check, JsonObject key)
+    {
+        var bq = new Bq();
+        bq.Scripts["CREATE TEMP TABLE t1; CREATE TEMP TABLE t2"] = [("CREATE_TABLE:t1", null), ("CREATE_TABLE_AS_SELECT:t2", null)];
+        bq.Statements["DROP TABLE t1"] = "DROP_TABLE:t1";
+        bq.Statements["CREATE TABLE sales.kept (n INT64)"] = "CREATE_TABLE";
+        using var harness = new Harness(bq);
+        await harness.ConnectAsync(key);
+        var tab = Tab();
+
+        var first = await harness.Execute(tab, "SELECT 1");
+        var info = first.Result?.BigQuerySession;
+        check(info is { DefaultProject: null, DefaultDataset: null, DefaultProjectSet: null, TempTableCount: 0, Transaction: "none" } && info.TempTables.Count == 0,
+            $"a run in the tab's session reports the session as the query bar shows it: {System.Text.Json.JsonSerializer.Serialize(info)}");
+
+        var created = await harness.Execute(tab, "CREATE TEMP TABLE t1; CREATE TEMP TABLE t2");
+        check(created.Result?.BigQuerySession is { TempTableCount: 2 } made && made.TempTables.SequenceEqual(["t1", "t2"]),
+            $"a script's temp tables are named from their DDL targets: {System.Text.Json.JsonSerializer.Serialize(created.Result?.BigQuerySession)}");
+        var dropped = await harness.Execute(tab, "DROP TABLE t1");
+        await harness.Execute(tab, "CREATE TABLE sales.kept (n INT64)");
+        var kept = await harness.Execute(tab, "SET @@dataset_project_id = 'other-proj'");
+        check(dropped.Result?.BigQuerySession is { TempTableCount: 1 } left && left.TempTables.SequenceEqual(["t2"])
+            && kept.Result?.BigQuerySession is { DefaultProject: "other-proj", DefaultProjectSet: true, TempTableCount: 1 },
+            $"a dropped temp table leaves the list, a permanent table never joins it, and the defaults ride along: {System.Text.Json.JsonSerializer.Serialize(kept.Result?.BigQuerySession)}");
+
+        var busy = Tab();
+        var closed = await harness.Call("bigquery.resetSessionDefaults", new JsonObject { ["connectionId"] = harness.ConnectionId, ["sessionId"] = busy });
+        check(closed.Code == "SESSION_CLOSED", $"Reset on a tab without a session answers SESSION_CLOSED: {closed.Code}");
+        await harness.Execute(tab, "SET @@dataset_id = 'events'");
+        var before = bq.Inserts.Count;
+        var reset = await harness.Call("bigquery.resetSessionDefaults", new JsonObject { ["connectionId"] = harness.ConnectionId, ["sessionId"] = tab });
+        var sent = bq.Inserts.Skip(before).Select(body => body["configuration"]!["query"]!["query"]!.GetValue<string>()).ToArray();
+        check(reset.Code == "ok" && reset.Result is BigQuerySessionInfo { DefaultProject: null, DefaultDataset: null, DefaultProjectSet: null, TempTableCount: 1 }
+            && sent.SequenceEqual([BigQuerySql.ResetDefaultProject, BigQuerySql.ResetDefaultDataset, BigQuerySql.SessionDefaults])
+            && bq.Inserts.Skip(before).All(body => SessionOf(body) == "sess-1"),
+            $"Reset sets both defaults back in the session, one statement each, and reads them back: {reset.Code} {reset.Message} {string.Join(" | ", sent)}");
+        var after = await harness.Execute(tab, "SELECT 1");
+        check(after.Result?.Status == "completed" && DefaultProjectOf(bq.UserInserts.Last()) == "varia-alpha", "after Reset the tab's dataset is sent again");
+        before = bq.Inserts.Count;
+        var nothing = await harness.Call("bigquery.resetSessionDefaults", new JsonObject { ["connectionId"] = harness.ConnectionId, ["sessionId"] = tab });
+        check(nothing.Code == "ok" && bq.Inserts.Skip(before).Select(body => body["configuration"]!["query"]!["query"]!.GetValue<string>()).SequenceEqual([BigQuerySql.SessionDefaults]),
+            "Reset with nothing set only reads the defaults back");
+
+        // Fresh each run: no session is created or used, and the result reports none.
+        var fresh = Tab();
+        var run = await harness.Execute(fresh, "SET @@dataset_project_id = 'other-proj'; SELECT 1", args => args["noSession"] = true);
+        var body = bq.UserInserts.Last();
+        check(run.Code == "ok" && run.Result?.Status == "completed" && SessionOf(body) is null && body["configuration"]!["query"]!["createSession"] is null
+            && run.Result.BigQuerySession is null && !harness.BigQuery.OwnsSession(fresh) && DefaultProjectOf(body) is null,
+            $"a fresh run creates no session, reports none, and still leaves out a dataset its own SET would refuse: {run.Code} {run.Result?.Status} {body.ToJsonString()}");
+        var again = await harness.Execute(fresh, "SELECT 1", args => args["noSession"] = true);
+        check(again.Result?.Status == "completed" && DefaultProjectOf(bq.UserInserts.Last()) == "varia-alpha" && SessionOf(bq.UserInserts.Last()) is null,
+            "the next fresh run starts clean: its SET did not carry over");
     }
 }

@@ -88,6 +88,16 @@ internal sealed partial class SqlService
                 : "This tab's BigQuery session's default dataset is now " + after.Dataset + " (@@dataset_id); it takes precedence over the tab's Dataset box.";
     }
 
+    /// <summary>bigquery.resetSessionDefaults (docs/bigquery.md, Session defaults): the tab's session on this connection only.</summary>
+    private Task<BigQuerySessionInfo> ResetSessionDefaultsAsync(BigQueryResetDefaultsArgs args, CancellationToken token)
+    {
+        if (!Guid.TryParse(args.SessionId, out _)) throw new RequestException("INVALID_PARAMS", "The session id is not valid.");
+        var connection = bigQuery.Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+        if (bigQuery.FindSession(args.SessionId) is not { } session || session.Connection != connection) throw new RequestException("SESSION_CLOSED", "This query has no open BigQuery session.");
+        if (bigQueryTabs.ContainsKey(args.SessionId)) throw new RequestException("SESSION_BUSY", "A query is running in this tab.");
+        return bigQuery.ResetDefaultsAsync(args.SessionId, token);
+    }
+
     private static string TransactionName(BigQueryTransaction state) => state switch { BigQueryTransaction.Open => "open", BigQueryTransaction.Unknown => "unknown", _ => "none" };
 
     /// <summary>The attachment of each job query.attach follows, so a second attach takes the first's over (superseded).</summary>
@@ -168,7 +178,10 @@ internal sealed partial class SqlService
         }
         // An attach that does not adopt the job's session (Open results while another tab uses it) reads outside the tab's
         // session, so the tab never shares another tab's queue.
-        var session = attach is { AdoptSession: false } ? new BigQueryTabSession(args.SessionId, connection) : bigQuery.Session(args.SessionId, connection);
+        // Fresh each run (NoSession) and an attach that does not adopt run outside the tab's session, on a session object of their
+        // own that never holds a BigQuery session.
+        var outside = attach is { AdoptSession: false } || args.NoSession && attach is null;
+        var session = outside ? new BigQueryTabSession(args.SessionId, connection) : bigQuery.Session(args.SessionId, connection);
         using var cancelled = context?.Token.Register(() => { if (context.Reason == CancelReason.Deadline) TryCancel(cancellation); else running.Cancel(); });
         using var events = new QueryEventSink(context is null ? null : context.SendEvent);
         var messages = new QueryMessages(events.Message);
@@ -459,7 +472,7 @@ internal sealed partial class SqlService
                             DefaultDataset = defaultDataset,
                             MaximumBytesBilled = cap,
                             // The tab's first job creates its session (emulator mode has none); later jobs carry its id.
-                            CreateSession = session.Id is null && !bigQuery.Environment.Emulator ? true : null,
+                            CreateSession = session.Id is null && !bigQuery.Environment.Emulator && !args.NoSession ? true : null,
                             ConnectionProperties = session.Id is { } id ? [new ConnectionProperty { Key = "session_id", Value = id }] : null
                         }
                     }
@@ -562,6 +575,15 @@ internal sealed partial class SqlService
                     else if (children is not null && listedAll)
                         session.Transaction = children.Aggregate(startState, (state, child) => BigQueryService.Apply(state, child.StatementType, child.Error is not null || !child.Done));
                     else session.Transaction = BigQueryTransaction.Unknown;
+                    // The temp tables its statements created or dropped, for the query bar's Session chip.
+                    if (!script)
+                    {
+                        if (jobFailed is null && finished.Statistics?.Query is { DdlTargetTable: { } ddl } stats && BigQueryService.SessionTempTable(ddl.DatasetId, ddl.TableId) is { } temp)
+                            session.TrackTempTable(temp, stats.DdlOperationPerformed);
+                    }
+                    else if (children is not null)
+                        foreach (var child in children)
+                            if (child is { Done: true, Error: null, TempTable: { } temp }) session.TrackTempTable(temp, child.Ddl);
                 }
                 tracked = true;
                 events.Job(JobEvent(project, jobId, location, "done", startState));
@@ -758,7 +780,9 @@ internal sealed partial class SqlService
         var completedAt = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture);
         return new(descriptors, discarded, output, recordsAffected, watch.ElapsedMilliseconds, status, failure, status is "completed" ? 1 : 0, 1,
             dataset ?? "", messages.Truncated, SummaryBudget(budget?.StoppedBytes), completedAt, Job: finalJob,
-            IndexStale: search.StaleMarkOf(args.ConnectionId));
+            IndexStale: search.StaleMarkOf(args.ConnectionId),
+            // The tab's own session as the query bar shows it; none for a run outside it (Fresh each run, Open Results).
+            BigQuerySession: !outside && session.Id is not null && (attach is null || sessionJob) ? BigQueryService.Info(session) : null);
     }
 
     /// <summary>Polls a top-level BigQuery job for completion and its first page of rows.</summary>

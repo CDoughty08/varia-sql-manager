@@ -430,6 +430,8 @@ describe('menu state', () => {
       'output.updatePivot',
       // The grid menu's Transpose submenu, also the results toolbar's Transposed and Headers.
       'output.transpose', 'output.transposeSelectedRows', 'output.transposeWithHeaders', 'output.transposeChooseHeaders',
+      // A BigQuery tab's Session chip and Dataset override in the query bar, also the palette.
+      'query.toggleBigQuerySessionMode', 'query.resetBigQuerySessionDefaults',
       // A windowed BigQuery result's strip offers Load into Memory and Load Sample…, also in the results toolbar's ⋯ menu.
       'output.loadIntoMemory', 'output.loadSample',
       // A comparison's toolbar controls, also in the results toolbar's More results tools.

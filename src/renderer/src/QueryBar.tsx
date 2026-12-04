@@ -16,6 +16,7 @@ import Icon from './Icon'
 import MultiTargetPopover, { multiTargetTriggerSummary, resolveMultiTargets } from './MultiTargetPopover'
 import ClientStatisticsToggle from './statistics/ClientStatisticsToggle'
 import BigQueryCostChip from './BigQueryCostChip'
+import BigQuerySessionChip, { DatasetOverridePill, useDatasetOverride } from './BigQuerySessionChip'
 import { formatElapsed, lostHint, planButtonState, queryContextModel, toolbarMove, toolbarReturn, toolbarStop, withKey, type QueryContextModel } from './query-context'
 import { documentUri } from './services/documents'
 
@@ -90,6 +91,9 @@ export function QueryPickers({ variant, tabId, onActivate }: { variant: 'bar' | 
   const environment = environmentTag(model.environment)
   const serverId = classic || !tabId ? 'query-server' : `query-server-${tabId}`
   const databaseId = classic || !tabId ? 'query-database' : `query-database-${tabId}`
+  // While the tab's BigQuery session sets its own default project or dataset, the box shows that instead (docs/bigquery.md,
+  // Session defaults): choosing a dataset would not apply until Reset.
+  const override = useDatasetOverride(tab?.id)
   return <>
     {classic && <label className="context-field" htmlFor={serverId}>Server</label>}
     <select id={serverId} className="ui-field" aria-label="Query server" aria-description={environment?.description} title={classic ? undefined : model.serverName ? `Server: ${model.serverName}` : 'This query is not connected'} disabled={!tab || model.serverDisabled}
@@ -101,10 +105,10 @@ export function QueryPickers({ variant, tabId, onActivate }: { variant: 'bar' | 
     </select>
     {classic ? <label className="context-field" htmlFor={databaseId}>{model.datasets ? 'Dataset' : 'Database'}</label> : <><span className="query-connection-divider" aria-hidden="true" /><Icon name="database" className="query-connection-icon" /></>}
     {/* A BigQuery query's box lists the project's datasets (its default dataset), with none as a choice. */}
-    <select id={databaseId} className="ui-field" aria-label={model.datasets ? 'Query dataset' : 'Query database'} title={classic ? undefined : model.datasets ? `Default dataset: ${model.database || 'none'}` : `Database: ${model.database}`} disabled={model.databaseDisabled} value={model.database}
+    {override ? <DatasetOverridePill tabId={tab?.id} /> : <select id={databaseId} className="ui-field" aria-label={model.datasets ? 'Query dataset' : 'Query database'} title={classic ? undefined : model.datasets ? `Default dataset: ${model.database || 'none'}` : `Database: ${model.database}`} disabled={model.databaseDisabled} value={model.database}
       onChange={event => { if (tab) { onActivate?.(); targets.changeDatabase(tab.id, event.target.value) } }}>
       {model.databases.map(name => <option key={name} value={name}>{name || (model.datasets ? '<no default dataset>' : name)}</option>)}
-    </select>
+    </select>}
   </>
 }
 
@@ -438,6 +442,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
         <Icon name="lock" /><span className="query-readonly-label">SELECT-only</span>
       </span>}
       <BigQueryCostChip tabId={tab?.id} />
+      <BigQuerySessionChip tabId={tab?.id} />
       {!isMulti && <>
         <span className="query-bar-sep" aria-hidden="true" />
         <PlanMenuButton args={commandArgs} onBeforeExecute={beforeButtonExecute} />

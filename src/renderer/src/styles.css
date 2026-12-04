@@ -1109,6 +1109,47 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .plan-menu-item:hover:not(:disabled), .plan-menu-item:focus-visible { background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .plan-menu-item:disabled { color: GrayText; opacity: 1; }
 }
+/* A BigQuery tab's Session chip and Dataset override (BigQuerySessionChip.tsx; docs/bigquery.md, Session defaults). */
+.bigquery-session-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex: 0 0 auto; height: 20px; padding: 0 var(--varia-space-2); border: 1px solid var(--varia-chip-border); border-radius: var(--varia-radius-sm); background: var(--varia-chip-background); color: var(--varia-chip-foreground); font-size: var(--varia-size-xs); white-space: nowrap; }
+.bigquery-session-chip:hover { border-color: var(--varia-descriptionForeground); }
+.bigquery-session-chip[data-changed] { background: var(--varia-chip-activeBackground); border-color: var(--varia-chip-activeBorder); color: var(--varia-chip-activeForeground); }
+.bigquery-session-chip[data-fresh] { border-style: dashed; }
+.bigquery-session-chip[aria-expanded="true"] { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.bigquery-session-chip-count { min-width: 15px; height: 15px; padding: 0 4px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 700; line-height: 15px; text-align: center; }
+.query-session-override { display: inline-flex; align-items: center; gap: 2px; flex: 0 1000 auto; min-width: 64px; max-width: 280px; height: calc(var(--varia-control) - 6px); margin-inline: var(--varia-space-1) 0; padding: 0 var(--varia-space-1); overflow: hidden; border: 1px solid var(--varia-chip-activeBorder); border-radius: var(--varia-radius-sm); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); font-size: var(--varia-size-sm); white-space: nowrap; }
+.query-session-override > .icon, .query-session-override > .codicon { flex-shrink: 0; color: var(--varia-chip-activeForeground); }
+.query-session-override bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.query-session-override-project { flex: 0 1 auto; color: var(--varia-chip-activeForeground); font-weight: 600; }
+.query-session-override-dataset { flex: 0 2 auto; }
+.query-session-reset { flex: 0 0 auto; width: 24px; min-width: 24px; height: calc(var(--varia-control) - 6px); margin-inline-end: 2px; padding: 0; display: inline-grid; place-items: center; border: 0; background: transparent; color: var(--varia-chip-activeForeground); }
+.query-session-reset:hover:not(:disabled) { background: var(--varia-toolbar-hoverBackground); }
+.bigquery-session-popover { position: fixed; z-index: 13000; display: flex; flex-direction: column; width: 340px; max-width: calc(100vw - 16px); background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); overflow: hidden; }
+.bigquery-session-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-menu-separatorBackground); }
+.bigquery-session-head > span { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.bigquery-session-row { display: grid; grid-template-columns: 18px 1fr; align-items: start; gap: var(--varia-space-2); padding: 6px var(--varia-space-3); }
+.bigquery-session-row + .bigquery-session-row { border-top: 1px solid var(--varia-menu-separatorBackground); }
+.bigquery-session-row > .icon, .bigquery-session-row > .codicon { margin-top: 2px; color: var(--varia-descriptionForeground); }
+.bigquery-session-row[data-changed] > .icon, .bigquery-session-row[data-changed] > .codicon { color: var(--varia-chip-activeForeground); }
+.bigquery-session-key { color: var(--varia-menu-foreground); }
+.bigquery-session-value { margin-top: 1px; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
+.bigquery-session-value .mono { font-family: var(--varia-font-mono); }
+.bigquery-session-mode { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-3); border-top: 1px solid var(--varia-menu-separatorBackground); }
+.bigquery-session-mode > p { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
+.bigquery-session-mode-row { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+.bigquery-session-segments { display: inline-flex; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); overflow: hidden; }
+.bigquery-session-segments > button { height: 22px; padding: 0 var(--varia-space-2); border: 0; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.bigquery-session-segments > button + button { border-inline-start: 1px solid var(--varia-input-border); }
+.bigquery-session-segments > button[aria-pressed="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); font-weight: 600; transition: none; }
+.bigquery-session-segments > button:hover:not(:disabled):not([aria-pressed="true"]) { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); }
+.bigquery-session-segments > button:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.bigquery-session-foot { display: flex; justify-content: flex-end; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-3); border-top: 1px solid var(--varia-menu-separatorBackground); }
+@container (max-width: 560px) { .query-bar .bigquery-session-chip-label { display: none; } }
+@media (forced-colors: active) {
+  .bigquery-session-chip, .bigquery-session-popover, .query-session-override, .bigquery-session-segments { border-color: CanvasText; }
+  .bigquery-session-chip[data-changed], .query-session-override { border-width: 2px; }
+  .bigquery-session-chip-count { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .bigquery-session-segments > button[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+}
 .editor-container { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .editor-loading { padding: 30px; color: var(--varia-emptyState-foreground); }
 .output-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--varia-panel-background); }

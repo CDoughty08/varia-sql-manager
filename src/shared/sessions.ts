@@ -6,9 +6,9 @@ import { jobIdSchema } from './bigquery/jobs'
  * What ends query sessions, and so asks first about their open transactions and running queries: closing a query (or
  * several), moving it to another server, disconnecting it (Disconnect, or Change Connection to Disconnected), disconnecting
  * a server or every query, closing the window or quitting, and switching a BigQuery query to a dataset in another location,
- * whose session lives in one location.
+ * whose session lives in one location, or switching a BigQuery query to Fresh each run, which runs outside any session.
  */
-export const sessionActions = ['close', 'closeAll', 'changeConnection', 'disconnectQuery', 'disconnect', 'disconnectAll', 'exit', 'switchLocation'] as const
+export const sessionActions = ['close', 'closeAll', 'changeConnection', 'disconnectQuery', 'disconnect', 'disconnectAll', 'exit', 'switchLocation', 'freshMode'] as const
 export type SessionAction = typeof sessionActions[number]
 /** A query whose session ends: its open-transaction count (@@TRANCOUNT, read from its idle session just before the
  *  prompt), whether that read could not tell (`unchecked`: SET SHOWPLAN_*, NOEXEC, PARSEONLY or FMTONLY ON, or a session
@@ -93,9 +93,12 @@ const phrases: Readonly<Record<SessionAction, readonly [one: string, many: strin
   disconnect: ['disconnecting the server', 'disconnecting the server'],
   disconnectAll: ['disconnecting', 'disconnecting'],
   exit: ['closing Varia SQL Manager', 'closing Varia SQL Manager'],
-  switchLocation: ['switching the location', 'switching the location']
+  switchLocation: ['switching the location', 'switching the location'],
+  freshMode: ['switching to Fresh each run', 'switching to Fresh each run']
 }
-const closes = (action: SessionAction) => action === 'exit' ? 'Varia SQL Manager' : 'the query'
+/** The actions whose buttons say Switch rather than Close: the tab stays open. */
+const switches = (action: SessionAction) => action === 'switchLocation' || action === 'freshMode'
+const closes = (action: SessionAction) => action === 'exit' ? 'close Varia SQL Manager' : action === 'freshMode' ? 'switch to Fresh each run' : action === 'switchLocation' ? 'switch the location' : 'close the query'
 
 function listed(tabs: readonly SessionTab[], note: (tab: SessionTab) => string): string {
   const shown = tabs.slice(0, sessionPromptLimits.listed).map(tab => `• ${tab.name}${note(tab)}`)
@@ -152,17 +155,17 @@ export function sessionPrompt({ action, tabs, location }: SessionPromptRequest, 
     message: one ? `${running[0].name} is still executing.` : `${queries(running.length)} are still executing.`,
     detail: [one ? '' : listed(running, () => ''), action === 'disconnect'
       ? `Cancel ${one ? 'it' : 'them'} and disconnect the server? Cancellation does not undo work already committed. If completion cannot be confirmed, the outcome may be unknown and disconnect stops with every tab open.`
-      : `Cancel ${one ? 'it' : 'them'} and close ${closes(action)}? Anything ${one ? 'it' : 'they'} left uncommitted is rolled back.`].filter(Boolean).join('\n\n'),
+      : `Cancel ${one ? 'it' : 'them'} and ${closes(action)}? Anything ${one ? 'it' : 'they'} left uncommitted is rolled back.`].filter(Boolean).join('\n\n'),
     defaultId: 1, cancelId: 1,
-    buttons: [{ label: action === 'disconnect' ? one ? 'Cancel Query and Disconnect' : 'Cancel Queries and Disconnect' : action === 'switchLocation' ? one ? 'Cancel Query and Switch' : 'Cancel Queries and Switch' : one ? 'Cancel Query and Close' : 'Cancel Queries and Close', answer: 'proceed' },
-      { label: action === 'switchLocation' ? "Don't Switch" : 'Keep Running', answer: 'cancel' }]
+    buttons: [{ label: action === 'disconnect' ? one ? 'Cancel Query and Disconnect' : 'Cancel Queries and Disconnect' : switches(action) ? one ? 'Cancel Query and Switch' : 'Cancel Queries and Switch' : one ? 'Cancel Query and Close' : 'Cancel Queries and Close', answer: 'proceed' },
+      { label: switches(action) ? "Don't Switch" : 'Keep Running', answer: 'cancel' }]
   }
 }
 
 /** What each action's "Don't" button says in a job prompt. */
 const dont: Readonly<Record<SessionAction, string>> = {
   close: "Don't Close", closeAll: "Don't Close", changeConnection: "Don't Change", disconnectQuery: "Don't Disconnect", disconnect: "Don't Disconnect",
-  disconnectAll: "Don't Disconnect", exit: "Don't Quit", switchLocation: "Don't Switch"
+  disconnectAll: "Don't Disconnect", exit: "Don't Quit", switchLocation: "Don't Switch", freshMode: "Don't Switch"
 }
 const minutes = (ms: number) => { const total = Math.floor(ms / 60_000); return total < 1 ? 'under a minute' : total === 1 ? '1 minute' : total < 120 ? `${total} minutes` : `${Math.floor(total / 60)} hours` }
 /** How a job tab is named in the box: how long it ran and its estimate (with its dollars unless Show cost as is Bytes
@@ -198,11 +201,11 @@ function jobPrompt(action: SessionAction, jobs: readonly SessionTab[], running: 
       title: 'Query executing', message: executing ? `${queries(all.length)} are still executing.` : `${queries(all.length)} are still executing or hold running BigQuery jobs.`,
       detail: [listed(all, tab => tab.job ? jobNote(action, prices)(tab) : ''), action === 'disconnect'
         ? `Cancel them and disconnect the server? Cancellation does not undo work already committed. If a query's completion cannot be confirmed, the outcome may be unknown and disconnect stops with every tab open. ${disconnectNote}`
-        : `Cancel them and close ${closes(action)}? Anything they left uncommitted is rolled back.`,
+        : `Cancel them and ${closes(action)}? Anything they left uncommitted is rolled back.`,
       `With "Leave BigQuery jobs running" checked, the BigQuery jobs carry on instead. ${leaveNote.replace(/^Leave it running lets the job/, 'Each job can then')}`, quitNote].filter(Boolean).join('\n\n'),
       defaultId: 1, cancelId: 1,
-      buttons: [{ label: action === 'disconnect' ? 'Cancel Queries and Disconnect' : action === 'switchLocation' ? 'Cancel Queries and Switch' : one ? 'Cancel Query and Close' : 'Cancel Queries and Close', answer: 'proceed' },
-        { label: action === 'switchLocation' ? "Don't Switch" : 'Keep Running', answer: 'cancel' }],
+      buttons: [{ label: action === 'disconnect' ? 'Cancel Queries and Disconnect' : switches(action) ? 'Cancel Queries and Switch' : one ? 'Cancel Query and Close' : 'Cancel Queries and Close', answer: 'proceed' },
+        { label: switches(action) ? "Don't Switch" : 'Keep Running', answer: 'cancel' }],
       checkbox: { label: 'Leave BigQuery jobs running', checked: closeRunningJob === 'leave', remembers: false }
     }
   }

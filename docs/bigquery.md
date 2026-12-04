@@ -282,6 +282,22 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
   (outside strings and comments), the run reads both back in the session (`SELECT @@dataset_project_id, @@dataset_id`,
   free) before it releases the session, and Messages says what changed. The session's `@@dataset_id` takes precedence
   over the tab's Dataset box. Values read in an earlier session (expired or ended) are dropped with it.
+
+  Every query result run in the session carries what the query bar shows (`BigQuerySessionInfo`): the default project
+  and dataset as last read, the temp tables the session's statements created and dropped (from `ddlTargetTable`, the
+  first 64 named, 256 tracked) and the transaction. While the session sets another project or a dataset, the Dataset box
+  shows the effective default (`project.dataset`, or `<no default dataset>` when Varia sends none) with **Reset**, which
+  runs `SET @@dataset_project_id = NULL` and `SET @@dataset_id = NULL` (only those set) in the session and reads them back
+  (`bigquery.resetSessionDefaults`; also BigQuery: Reset Session Default Project and Dataset in the palette); the status
+  bar's Dataset segment follows. The **Session chip** beside the estimate counts what the session holds that a fresh run
+  would not (another project, a dataset, each temp table, an open or unknown transaction); its popover lists them and holds
+  the tab's mode.
+- **Fresh each run.** A tab in this mode sends `noSession` with each Execute: the job runs with no session id and creates
+  none, so its SET, temp tables, variables and transaction last for that run only, as in the BigQuery console; its dry
+  runs go without the session too. Switching a tab to it (the Session chip, or BigQuery: Toggle Session Mode) ends the
+  tab's session first, asking as a location switch does about a running query, a held job or an open transaction
+  (Don't Switch keeps both). New tabs take `queryExecution.bigQuery.queryMode` (In a session by default) at their first run
+  and keep it; a tab reopened after a restart takes the setting again, as it starts a new session anyway.
 - **Transactions.** The backend tracks the session's transaction from the statement types of its jobs, top-level and
   child: `BEGIN TRANSACTION` opens it, a successful `COMMIT` or `ROLLBACK` closes it, and a statement failing inside it
   makes it unknown (BigQuery names no reason, so message text is never read for this), as does a script whose children
