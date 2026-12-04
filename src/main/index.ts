@@ -8,6 +8,11 @@ import { BackendSupervisor } from './backend/supervisor'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
 import { SsisHostSupervisor, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
+import { SsisRecentStore } from './ssis-recent'
+import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
+import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
+import { SsisProjectVault } from './ssis-project-vault'
+import { SsisStudioSessionService, promptExternalProjectAuthorization, registerSsisStudioIpc } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings } from './backend/index-store'
@@ -125,6 +130,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: appScheme, privileges: appScheme
 let mainWindow: BrowserWindow | null = null
 let backend: BackendSupervisor
 let ssisHost: SsisHostSupervisor | undefined
+let ssisStudioSession: SsisStudioSessionService | undefined
 let resultsPort: ResultsPortHost | undefined
 let resultsJobs: ResultsJobHost | undefined
 // Test seams (fake backend, liveness override, __variaTest, the renderer test-mode flag) exist only in unpackaged smoke runs.
@@ -483,6 +489,7 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
 
   void (relaunch ? backend?.restart('reload') : backend?.stop())
   void (relaunch ? ssisHost?.reset() : ssisHost?.stop())
+  ssisStudioSession?.reset()
   // Reads still finishing for the old page can only register files in its own store.
   files = new SqlFileStore(fileStoreOptions)
 }
@@ -700,10 +707,10 @@ function multiJobRecorder(_queryId: string, jobKey: string, targets: RpcMethods[
 function restartBackend(): Promise<boolean> {
   restarting ??= (async () => {
     try {
-      if (backend.connectionCount() > 0 || longRuns.total > 0) {
+      if (backend.connectionCount() > 0 || longRuns.serverTotal > 0) {
         const { response } = await pageDialog((window, signal) => {
           const count = backend.connectionCount()
-          return count === 0 && longRuns.total === 0 ? Promise.resolve({ response: 0 }) : dialog.showMessageBox(window, { type: 'warning', title: 'Restart SQL backend', message: 'Restart the SQL backend?', detail: restartDetail(longRuns, count, backend.hasProvider('bigquery')), buttons: ['Restart', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal })
+          return count === 0 && longRuns.serverTotal === 0 ? Promise.resolve({ response: 0 }) : dialog.showMessageBox(window, { type: 'warning', title: 'Restart SQL backend', message: 'Restart the SQL backend?', detail: restartDetail(longRuns, count, backend.hasProvider('bigquery')), buttons: ['Restart', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal })
         }, { response: 1 }, true)
         if (response !== 0) return false
       }
@@ -1153,6 +1160,27 @@ app.whenReady().then(async () => {
   const testStorage = testSeams ? process.env.VARIA_TEST_SAFE_STORAGE : undefined
   const secretCipher = smokeProfile ? lockedCipher() : testStorage === 'test' ? testCipher() : testStorage === 'none' ? lockedCipher('no-keyring') : safeStorageCipher(safeStorage, process.platform)
   const savedPasswords = new SavedPasswordStore(join(app.getPath('userData'), profileFiles.savedPasswords.current), secretCipher)
+  // SSIS Studio: opaque workspace handle registry, exact-root trust store, OS-encrypted project password vault, and recent list.
+  const ssisRecent = new SsisRecentStore(join(app.getPath('userData'), 'ssis-recent.json'), { smokeProfile })
+  const ssisRegistry = new SsisWorkspaceRegistry({ smokeProfile })
+  const ssisTrust = new SsisWorkspaceTrustStore(join(app.getPath('userData'), 'ssis-workspace-trust.json'), { smokeProfile })
+  const ssisVault = new SsisProjectVault(join(app.getPath('userData'), 'ssis-project-passwords.json'), secretCipher)
+  ssisStudioSession = new SsisStudioSessionService({
+    backend: {
+      request: (method, params, options) => backend.request(method, params, options),
+      cancel: (generation, id) => backend.cancel(generation, id, 1),
+      onState: listener => backend.onState(listener)
+    },
+    registry: ssisRegistry,
+    trust: ssisTrust,
+    vault: ssisVault,
+    recent: ssisRecent,
+    host: ssisHost,
+    authorizeExternalProject: request => promptExternalProjectAuthorization(() => mainWindow, request),
+    onWorkspaceChanged: snapshot => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-workspace-changed', snapshot) },
+    onRecentChanged: items => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-recent-changed', items) }
+  })
+  registerSsisStudioIpc({ ipcMain, trusted, getWindow: () => mainWindow, session: ssisStudioSession })
   // The saved Search Objects index: its key is OS-protected ciphertext in a file of its own, read only here, and each
   // backend is told the key, the folder and the limit in memory (IndexStoreConfig). No renderer sees any of the three.
   let indexSettingsRead = false
@@ -1969,6 +1997,7 @@ app.on('before-quit', event => {
 // kill): a backend that cannot act on EOF would otherwise outlive the app, holding its sessions and their locks.
 app.on('will-quit', event => {
   if (quitShutdown) { event.preventDefault(); return }
+  ssisStudioSession?.dispose()
   // Stop Varia.SsisHost unconditionally (even when backendStopped || !backend) before Varia.Updater swaps files.
   quitShutdown = runWillQuitShutdown({
     stopBackend: !backendStopped && backend ? () => backend.stop().then(() => jobRecords.flush()) : undefined,

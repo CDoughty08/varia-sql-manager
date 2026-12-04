@@ -1,0 +1,140 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import type { SsisVaultListResult } from '../../../shared/ssis-studio/contracts'
+import { focusToReturn, returnFocusTo } from '../core/focus'
+import Icon from '../Icon'
+import DialogFooter from '../kit/DialogFooter'
+import { trapFocus } from '../trap-focus'
+
+export interface VaultModalProps {
+  readonly vault: SsisVaultListResult
+  readonly busy: boolean
+  readonly onForget: (entryId: string) => Promise<void>
+  readonly onForgetAll: () => Promise<void>
+  readonly onClose: () => void
+}
+
+function formatSavedAt(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+/**
+ * Manages OS-encrypted SSIS project passwords. Displays metadata only — plaintext passwords and
+ * ciphertexts never leave the main process.
+ */
+export default function VaultModal({ vault, busy, onForget, onForgetAll, onClose }: VaultModalProps) {
+  const [returnFocus] = useState(focusToReturn)
+  const [localError, setLocalError] = useState('')
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const closeBtnRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    closeBtnRef.current?.focus()
+  }, [])
+
+  const close = () => {
+    onClose()
+    returnFocusTo(returnFocus)
+  }
+
+  const runAction = async (fn: () => Promise<void>) => {
+    setLocalError('')
+    try {
+      await fn()
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Vault operation failed.')
+    }
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    trapFocus(event)
+    if (event.key === 'Escape' && !busy) {
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+    }
+  }
+
+  return <div className="modal-backdrop">
+    <div
+      ref={dialogRef}
+      className="connection-modal ssis-modal ssis-vault-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ssis-vault-title"
+      aria-describedby="ssis-vault-desc"
+      onKeyDown={onKeyDown}
+    >
+      <div className="connection-heading">
+        <div className="ssis-modal-heading-group">
+          <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="key" /></span>
+          <h2 id="ssis-vault-title">Saved SSIS Project Passwords</h2>
+        </div>
+        <button type="button" className="icon-button" aria-label="Close Saved SSIS Project Passwords" disabled={busy} onClick={close}>
+          <Icon name="close" />
+        </button>
+      </div>
+
+      <div className="connection-scroll ssis-modal-body">
+        <p className="field-note" id="ssis-vault-desc">
+          Passwords are encrypted with your operating system credential store and sealed to each project&apos;s canonical path and GUID. Passwords are never written to project files or exposed to the UI.
+        </p>
+
+        <div className={`ssis-vault-status ${vault.available ? 'is-ok' : 'is-warn'}`}>
+          <Icon name={vault.available ? 'workspace-trusted' : 'warning'} />
+          <span>
+            {vault.available
+              ? 'OS encrypted credential storage is active.'
+              : vault.reason === 'no-keyring'
+                ? 'OS credential storage is unavailable (no keyring active).'
+                : 'OS credential storage is unavailable in this session.'}
+          </span>
+        </div>
+
+        {vault.warning && <p className="ssis-inline-warning" role="status">{vault.warning}</p>}
+        {localError && <p className="connect-error" role="alert">{localError}</p>}
+
+        {vault.entries.length === 0 ? <div className="ssis-vault-empty">
+          <Icon name="lock" />
+          <div>
+            <strong>No saved project passwords</strong>
+            <span>Unlock an encrypted SSIS project with &ldquo;Remember in Varia encrypted storage&rdquo; checked to auto-unlock it next time.</span>
+          </div>
+        </div> : <div className="ssis-vault-list" role="list" aria-label="Saved project passwords">
+          {vault.entries.map(entry => <div key={entry.id} className="ssis-vault-row" role="listitem">
+            <span className="ssis-vault-row-icon" aria-hidden="true"><Icon name="key" /></span>
+            <div className="ssis-vault-row-copy">
+              <strong className="ssis-vault-row-name">{entry.projectName}</strong>
+              <span className="ssis-vault-row-meta">
+                <code>{entry.projectKey}</code>
+                <span>Saved {formatSavedAt(entry.savedAt)}</span>
+              </span>
+            </div>
+            <button
+              type="button"
+              className="ui-button ssis-vault-forget"
+              data-control-variant="secondary"
+              disabled={busy}
+              onClick={() => void runAction(() => onForget(entry.id))}
+            >
+              <Icon name="trash" />
+              <span>Forget &amp; Lock</span>
+            </button>
+          </div>)}
+        </div>}
+      </div>
+
+      <DialogFooter
+        leading={<button
+          type="button"
+          disabled={busy || vault.entries.length === 0}
+          onClick={() => void runAction(onForgetAll)}
+        >
+          Forget All
+        </button>}
+        trailing={<button ref={closeBtnRef} className="primary" type="button" disabled={busy} onClick={close}>Close</button>}
+      />
+    </div>
+  </div>
+}

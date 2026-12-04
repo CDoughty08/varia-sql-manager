@@ -18,8 +18,9 @@ export type MethodKind = 'unary' | 'stream'
  *  subscription (lane live) takes no slot: its own task samples on its own schedule, one tick at a time. Its statements,
  *  and those of a unary method on lane live, run under the live gates (2 per connection, 8 in all, each waited for at most
  *  the statement's budget, then BUSY). lookup runs editor lookups, completion and hover without holding metadata slots,
- *  under the search service's own waiter caps (at most 1 distinct cold load waited on per connection, 8 waiters in all). */
-export type MethodLane = 'control' | 'metadata' | 'query' | 'results' | 'explorer' | 'actions' | 'live' | 'ssis' | 'lookup'
+ *  under the search service's own waiter caps (at most 1 distinct cold load waited on per connection, 8 waiters in all).
+ *  ssisStudio runs SSIS Studio workspace, XML model, and secret-slot operations isolated from metadata and SSISDB catalog lanes. */
+export type MethodLane = 'control' | 'metadata' | 'query' | 'results' | 'explorer' | 'actions' | 'live' | 'ssis' | 'ssisStudio' | 'lookup'
 
 export interface MethodPolicy<M extends BackendMethod = BackendMethod> {
   readonly kind: MethodKind
@@ -236,12 +237,25 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'live.subscribe': { kind: 'stream', lane: 'live', deadlineMs: 0, creditedEvents: true, ...both },
   // Applied at once to the subscription's settings; its next scheduler wake uses them.
   'live.update': { ...control, ...both },
+  // SSIS Studio (main-only Varia.Backend RPCs on the dedicated ssisStudio lane; never renderer-callable).
+  'ssisStudio.openSolution': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.openProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.createProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000, sensitive: true },
+  'ssisStudio.closeSolution': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 10_000 },
+  'ssisStudio.loadProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.unloadProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 10_000 },
+  'ssisStudio.unlockProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000, sensitive: true },
+  'ssisStudio.openStandalonePackage': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.setSecret': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 10_000, sensitive: true },
   'debug.results.synthesize': { kind: 'unary', lane: 'metadata', deadlineMs: 120_000 }
 }
 
 /** Methods only main sends, on its own behalf: no renderer schema (requestSchemas) or port schema accepts them. */
 export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.clear', 'results.setMemoryLimit', 'debug.results.synthesize', 'bigquery.endIdleSessions', 'bigquery.cancelJobs', 'bigquery.setDefaultDataset',
-  'explorer.indexStore.configure', 'explorer.indexStore.clear', 'explorer.index.setMemoryLimit'] as const satisfies readonly BackendMethod[]
+  'explorer.indexStore.configure', 'explorer.indexStore.clear', 'explorer.index.setMemoryLimit',
+  'ssisStudio.openSolution', 'ssisStudio.openProject', 'ssisStudio.createProject', 'ssisStudio.closeSolution',
+  'ssisStudio.loadProject', 'ssisStudio.unloadProject', 'ssisStudio.unlockProject', 'ssisStudio.openStandalonePackage',
+  'ssisStudio.setSecret'] as const satisfies readonly BackendMethod[]
 
 /** Every method main may call; a backend whose HELLO lacks one of them is from a different build. `debug.*` methods
  *  exist only in a backend started with test hooks, so HELLO need not list them. */

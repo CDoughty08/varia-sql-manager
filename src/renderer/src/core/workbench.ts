@@ -57,6 +57,8 @@ import { GridStats } from '../grid/stats'
 import { PaneService } from '../services/panes'
 import { WorkspaceService } from '../services/workspace'
 import { workspaceContribution } from '../contributions/workspace'
+import { SsisStudioService } from '../ssis-studio/SsisStudioService'
+import { ssisStudioContribution } from '../contributions/ssis-studio'
 import { EditorGroupService } from '../services/editor-groups'
 import { ExplorerService } from '../explorer/ExplorerService'
 import { ServerDropService } from '../editor-groups/server-drop'
@@ -262,6 +264,8 @@ export interface Workbench extends Disposable {
   readonly panes: PaneService
   /** Active workspace root (`'sql'` or `'ssis'`) and SQL-hidden visibility for lossless workspace switching. */
   readonly workspace: WorkspaceService
+  /** Local SSIS Studio solution/project tree, Workspace Trust, OS-encrypted vault modals, and dirty close guard. */
+  readonly ssisStudio: SsisStudioService
   /** Object Explorer's tree: its nodes, loads, selection, and context keys. */
   readonly explorer: ExplorerService
   /** Object Explorer's live status chips: one background live view per connected server while the pane shows. */
@@ -396,7 +400,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const connectionTargets = new ConnectionTargetService()
   let connectionRestored!: () => void
   const connectionReady = new Promise<void>(resolve => { connectionRestored = resolve })
-  const events = new EventBus(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), workspace = new WorkspaceService({ settings })
+  const events = new EventBus(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), workspace = new WorkspaceService({ settings }), ssisStudio = new SsisStudioService(api, workspace)
   // Group by Schema follows its setting (the toolbar button and the palette flip it).
   const groupBySchema = { get: () => settings.get('objectExplorer.groupBySchema'), subscribe: settings.subscribe }
   // Smoke runs (followSystemMotion) reduce motion whenever their emulated media asks, whatever the setting says; they
@@ -521,6 +525,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const files = new FileService(documents, queries, api, {
     autoReload: () => settings.getSnapshot().values['environment.documents.autoReload'],
+    ssisDirty: ssisStudio.dirtyCloseGuard,
     // The strict workspace keeps target identity and intent, never passwords or runtime transport/session handles.
     hotExit: (final = true) => {
       if (!api.hotExit) return
@@ -794,6 +799,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     editorOptions,
     panes,
     workspace,
+    ssisStudio: ssisStudio.context,
     shell: shellOptions,
     quickInput: quickInput.visibility,
     explorer: explorer.context,
@@ -957,6 +963,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     editorGroups,
     panes,
     workspace,
+    ssisStudio,
     explorer,
     explorerStatus,
     ssisTree,
@@ -1125,6 +1132,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       editorStatus.dispose()
       inputMode.dispose()
       panes.dispose()
+      ssisStudio.dispose()
       workspace.dispose()
       editorGroups.dispose()
       resultSelection.dispose()
@@ -1143,6 +1151,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   }
   const contributions = [
     workspaceContribution({ commands, workspace }),
+    ssisStudioContribution({ commands, ssisStudio }),
     queryContribution(workbench, api),
     filesContribution(workbench, api),
     editorContribution(workbench),

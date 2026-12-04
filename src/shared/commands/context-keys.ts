@@ -17,7 +17,7 @@ import { agentRoleValues } from '../agent/profile.ts'
 export type ContextKeyScope = 'static' | 'state' | 'focus' | 'target'
 interface Declared { readonly scope: Exclude<ContextKeyScope, 'target'>; readonly description: string; readonly menu?: undefined }
 /** A target key describes one kind of context-menu target, so it may appear only in that context menu's placements. */
-interface DeclaredTarget { readonly scope: 'target'; readonly description: string; readonly menu: 'explorer.context' | 'explorer.tools' | 'output.context' | 'dockTab.context' | 'documentTab.context' | 'search.hit.context' }
+interface DeclaredTarget { readonly scope: 'target'; readonly description: string; readonly menu: 'explorer.context' | 'explorer.tools' | 'output.context' | 'dockTab.context' | 'documentTab.context' | 'search.hit.context' | 'ssisExplorer.context' }
 export type ContextKeyDeclaration =
   | ({ readonly type: 'boolean' } & (Declared | DeclaredTarget))
   | ({ readonly type: 'enum'; readonly values: readonly string[] } & (Declared | DeclaredTarget))
@@ -72,6 +72,8 @@ export const contextKeys = {
   quickInputVisible: { type: 'boolean', scope: 'state', description: 'The command palette or a picker is open.' },
   activeWorkspace: { type: 'enum', scope: 'state', values: [...workspaceIds], description: "The active workspace in the main window: 'sql' for SQL Workbench or 'ssis' for SSIS Studio." },
   ssisStudioEnabled: { type: 'boolean', scope: 'state', description: 'SSIS Studio is enabled in Tools › Options (ssisStudio.enabled).' },
+  ssisSolutionOpen: { type: 'boolean', scope: 'state', description: 'An SSIS solution, project, or standalone package is open in SSIS Studio.' },
+  ssisWorkspaceTrusted: { type: 'boolean', scope: 'state', description: 'The open SSIS Studio workspace root is trusted (not in Restricted Mode).' },
   backendStatus: { type: 'enum', scope: 'state', values: ['starting', 'ready', 'unresponsive', 'restarting', 'failed', 'stopped', ''], description: "The SQL backend's state; '' before the workbench has heard from main." },
   backendReady: { type: 'boolean', scope: 'state', description: "`backendStatus == 'ready'`." },
   hasActiveDocument: { type: 'boolean', scope: 'state', description: 'A query is open.' },
@@ -277,6 +279,10 @@ export const contextKeys = {
   searchHitQualified: { type: 'boolean', scope: 'target', menu: 'search.hit.context', description: 'The Search Objects result the menu is for has a fully qualified name (schema-qualified SQL object, BigQuery path, SSIS Catalog path, or Agent job step).' },
   searchHitBracketed: { type: 'boolean', scope: 'target', menu: 'search.hit.context', description: 'The Search Objects result the menu is for has a bracketed T-SQL name.' },
   searchHitBigQuery: { type: 'boolean', scope: 'target', menu: 'search.hit.context', description: 'The Search Objects result the menu is for is a BigQuery object, whose full name is its backtick-quoted path rather than a bracketed one.' },
+  ssisNodeKind: { type: 'enum', scope: 'target', menu: 'ssisExplorer.context', values: ['', 'solution', 'project', 'folder', 'package', 'param', 'connection', 'script', 'sidecar'], description: "The kind of SSIS Studio Solution Explorer node the context menu is for, or '' for none." },
+  ssisProjectState: { type: 'enum', scope: 'target', menu: 'ssisExplorer.context', values: ['', 'loaded', 'unloaded', 'locked', 'error'], description: "The load state of the SSIS project node the context menu is for ('loaded', 'unloaded', 'locked', or 'error'), or '' for non-project nodes." },
+  ssisProjectStartup: { type: 'boolean', scope: 'target', menu: 'ssisExplorer.context', description: 'The SSIS project node the context menu is for is the solution startup project.' },
+  ssisProjectTrusted: { type: 'boolean', scope: 'target', menu: 'ssisExplorer.context', description: 'The SSIS solution or project node the context menu is for belongs to a trusted workspace folder.' },
   resultsGridComparison: { type: 'boolean', scope: 'state', description: "The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is." },
   comparisonInputsOpen: { type: 'boolean', scope: 'state', description: "Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable." },
   outputGridComparison: { type: 'boolean', scope: 'target', menu: 'output.context', description: "The menu is for a comparison's results grid." },

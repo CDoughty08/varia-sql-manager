@@ -1,0 +1,70 @@
+using System.Text.Json;
+using Varia.Ssis.Core;
+
+namespace Varia.Backend.SsisStudio;
+
+/// <summary>
+/// Modular dispatcher for the dedicated <c>ssisStudio</c> lane inside <c>Varia.Backend</c>.
+/// Invoked from <c>SqlService.RouteAsync</c> via a single-line delegate so parallel SSIS Studio PRs
+/// register their own handlers without merge contention.
+/// </summary>
+internal sealed class SsisStudioDispatcher : IDisposable
+{
+    private readonly Dictionary<string, ISsisStudioHandler> handlers = new(StringComparer.Ordinal);
+    internal SsisStudioWorkspaceState State { get; }
+
+    public SsisStudioDispatcher(SsisStudioWorkspaceState? state = null, IEnumerable<ISsisStudioHandler>? extraHandlers = null)
+    {
+        State = state ?? new SsisStudioWorkspaceState();
+        Register(new OpenSolutionHandler(State));
+        Register(new OpenProjectHandler(State));
+        Register(new CreateProjectHandler(State));
+        Register(new CloseSolutionHandler(State));
+        Register(new LoadProjectHandler(State));
+        Register(new UnloadProjectHandler(State));
+        Register(new UnlockProjectHandler(State));
+        Register(new OpenStandalonePackageHandler(State));
+        Register(new SetSecretHandler(State));
+        if (extraHandlers is not null)
+        {
+            foreach (var handler in extraHandlers) Register(handler);
+        }
+    }
+
+    public void Register(ISsisStudioHandler handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        handlers[handler.MethodName] = handler;
+    }
+
+    public async Task<object> DispatchAsync(string method, JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        if (!handlers.TryGetValue(method, out var handler))
+            throw new RequestException("METHOD_NOT_FOUND", "Unsupported SSIS Studio backend method.");
+
+        try
+        {
+            return await handler.HandleAsync(parameters, json, token).ConfigureAwait(false);
+        }
+        catch (RequestException)
+        {
+            throw;
+        }
+        catch (SsisCoreException error)
+        {
+            throw new RequestException(error.Code, error.Message);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new RequestException("NOT_FOUND", "The requested SSIS file or folder could not be found.");
+        }
+        catch (UnauthorizedAccessException)
+        {
+            throw new RequestException("PERMISSION_DENIED", "Access to the requested SSIS file or folder was denied.");
+        }
+    }
+
+    public void CancelAll() => State.ClearAll();
+
+    public void Dispose() => State.Dispose();
+}

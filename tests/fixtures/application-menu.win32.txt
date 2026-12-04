@@ -9,6 +9,11 @@
   {"id":"file.saveAs","label":"Save As…","registerAccelerator":false,"type":"normal","click":[["command","file.saveAs"]]}
   {"accelerator":"Ctrl+Shift+S","id":"file.saveAll","label":"Save All","registerAccelerator":false,"type":"normal","click":[["command","file.saveAll"]]}
   {"type":"separator"}
+  {"id":"ssisStudio.openSolution","label":"Open SSIS Solution / Project…","registerAccelerator":false,"type":"normal","click":[["command","ssisStudio.openSolution"]]}
+  {"id":"ssisStudio.newProject","label":"New SSIS Project…","registerAccelerator":false,"type":"normal","click":[["command","ssisStudio.newProject"]]}
+  {"id":"ssisStudio.openStandalone","label":"Open Standalone .dtsx Package…","registerAccelerator":false,"type":"normal","click":[["command","ssisStudio.openStandalone"]]}
+  {"id":"ssisStudio.closeSolution","label":"Close SSIS Solution","registerAccelerator":false,"type":"normal","click":[["command","ssisStudio.closeSolution"]]}
+  {"type":"separator"}
   {"accelerator":"Ctrl+W","id":"file.close","label":"Close Query","registerAccelerator":false,"type":"normal","click":[["command","file.close"]]}
   {"accelerator":"Ctrl+Shift+T","id":"file.reopenClosed","label":"Reopen Closed Query","registerAccelerator":false,"type":"normal","click":[["command","file.reopenClosed"]]}
   {"type":"separator"}
@@ -148,6 +153,8 @@
   {"id":"query.askBeforeCostlyQueries","label":"Ask Before Costly Queries in This Tab","registerAccelerator":false,"type":"checkbox","click":[["command","query.askBeforeCostlyQueries"]],"checkedAfterClick":false}
 {"id":"menu.tools","label":"Tools"}
   {"id":"preferences.options","label":"Options…","registerAccelerator":false,"type":"normal","click":[["command","preferences.options"]]}
+  {"type":"separator"}
+  {"id":"ssisStudio.manageVault","label":"SSIS Saved Passwords…","registerAccelerator":false,"type":"normal","click":[["command","ssisStudio.manageVault"]]}
 {"id":"menu.window","label":"Window"}
   {"accelerator":"F8","id":"window.explorer","label":"Object Explorer","registerAccelerator":false,"type":"normal","click":[["command","window.explorer"]]}
   {"id":"window.editor","label":"Query Editor","registerAccelerator":false,"type":"normal","click":[["command","window.editor"]]}

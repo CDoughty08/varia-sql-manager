@@ -1,10 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewReadyEvent, type IDockviewPanelProps } from 'dockview-react'
+import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
 import type { ThemeType } from '../../../shared/theme/types'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { isLiveConnection } from '../services/connection-availability'
 import Icon from '../Icon'
+import NewProjectModal from './NewProjectModal'
+import SolutionExplorer from './SolutionExplorer'
 import StartPage, { type SsisStartRecentEntry } from './StartPage'
+import TrustBanner from './TrustBanner'
+import UnlockModal from './UnlockModal'
+import VaultModal from './VaultModal'
 
 export interface SsisStudioShellProps {
   /** Whether SSIS Studio is the currently active workspace root; layout persistence is suppressed while inactive. */
@@ -22,7 +28,9 @@ export interface SsisStudioShellProps {
 
 interface SsisShellState {
   readonly platform: ReturnType<typeof useWorkbench>['platform']
-  readonly recentEntries: readonly SsisStartRecentEntry[]
+  readonly workspace: SsisWorkspaceSnapshot
+  readonly recent: readonly SsisRecentView[]
+  readonly recentStartEntries: readonly SsisStartRecentEntry[]
   readonly liveConnectionCount: number
   readonly statusNotice: string
   readonly dismissNotice: () => void
@@ -31,6 +39,14 @@ interface SsisShellState {
   readonly importSsisdb: () => void
   readonly openStandalone: () => void
   readonly openRecent: (id: string) => void
+  readonly pinRecent: (id: string, pinned: boolean) => void
+  readonly removeRecent: (id: string) => void
+  readonly closeSolution: () => void
+  readonly loadProject: (projectId: string) => void
+  readonly unloadProject: (projectId: string) => void
+  readonly openUnlockModal: (projectId: string) => void
+  readonly setStartupProject: (projectId: string) => void
+  readonly trustWorkspace: (projectId?: string) => void
   readonly manageVault: () => void
 }
 
@@ -41,63 +57,207 @@ const dockThemes = {
   light: { ...themeLight, name: 'varia-light', className: 'dockview-theme-light varia-dock' }
 } satisfies Record<ThemeType, typeof themeDark>
 
+function formatTargetVersion(version: string): string {
+  if (version === 'SQLServer2019') return 'SQL 2019'
+  if (version === 'SQLServer2022') return 'SQL 2022'
+  if (version === 'SQLServer2025') return 'SQL 2025'
+  return version
+}
+
 function SsisExplorerPanel(_props: IDockviewPanelProps) {
   const shell = useContext(SsisShellContext)!
-  const isWindows = shell.platform === 'win32'
-  return <aside className="ssis-explorer" aria-label="Solution Explorer">
-    <div className="ssis-pane-header">
-      <span className="ssis-pane-title">Solution Explorer</span>
-      <button type="button" className="ui-button icon-button" title="Saved Project Passwords (OS Credential Store)" aria-label="Saved Project Passwords" onClick={shell.manageVault}>
-        <Icon name="key" />
-      </button>
-    </div>
-    <div className="ssis-explorer-body">
-      <div className="ssis-empty-card">
-        <strong className="ssis-empty-card-title">No solution or project open</strong>
-        <p className="ssis-empty-card-desc">
-          Open an existing <code>.sln</code> / <code>.dtproj</code>, create a new SSIS project, or pull a deployed project directly from <code>SSISDB</code>.
-        </p>
-        <button type="button" className="ui-button primary ssis-empty-action" onClick={shell.openSolution}>
-          <Icon name="folder-opened" />
-          <span>Open Solution / Project…</span>
+  const { ssisStudio } = useWorkbench()
+  const state = useServiceSnapshot(ssisStudio)
+  return <SolutionExplorer
+    platform={shell.platform}
+    workspace={state.workspace}
+    recent={shell.recent}
+    vault={state.vault}
+    filter={state.filter}
+    selectedNodeKey={state.selectedNodeKey}
+    busy={state.busy}
+    error={state.error}
+    onFilterChange={value => ssisStudio.setFilter(value)}
+    onSelectNode={key => ssisStudio.selectNode(key)}
+    onOpenSolution={shell.openSolution}
+    onNewProject={shell.newProject}
+    onImportSsisdb={shell.importSsisdb}
+    onOpenRecent={shell.openRecent}
+    onCloseSolution={shell.closeSolution}
+    onLoadProject={shell.loadProject}
+    onUnloadProject={shell.unloadProject}
+    onUnlockProject={shell.openUnlockModal}
+    onTrustWorkspace={shell.trustWorkspace}
+    onManageVault={shell.manageVault}
+    onDismissError={() => ssisStudio.clearError()}
+  />
+}
+
+function SsisWorkspaceOverview() {
+  const shell = useContext(SsisShellContext)!
+  const { ssisStudio } = useWorkbench()
+  const state = useServiceSnapshot(ssisStudio)
+  const { workspace } = state
+  const lockedCount = workspace.projects.filter(p => p.state === 'locked').length
+  const loadedCount = workspace.projects.filter(p => p.state === 'loaded').length
+  const vaultedCount = workspace.projects.filter(p => p.vaultUnlocked).length
+
+  return <main className="ssis-start-page ssis-workspace-overview" aria-label="SSIS Solution Overview">
+    <div className="ssis-start-inner">
+      <header className="ssis-overview-header">
+        <div className="ssis-start-hero">
+          <div className="ssis-start-hero-icon" aria-hidden="true">
+            <Icon name={workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-package' : 'ssis-solution'} />
+          </div>
+          <div className="ssis-start-hero-copy">
+            <div className="ssis-overview-title-row">
+              <h1>{workspace.name}</h1>
+              <span className={`ssis-pill ${workspace.trusted ? 'ok' : 'warn'}`}>
+                <Icon name={workspace.trusted ? 'workspace-trusted' : 'warning'} />
+                <span>{workspace.trusted ? 'Trusted Workspace' : 'Restricted Mode'}</span>
+              </span>
+              {workspace.format && <span className="ssis-pill neutral">.{workspace.format}</span>}
+            </div>
+            <p className="ssis-overview-location">{workspace.displayLocation}</p>
+          </div>
+        </div>
+        <div className="ssis-overview-actions">
+          {workspace.kind === 'solution' && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => ssisStudio.openNewProjectModal('addToSolution')}>
+            <Icon name="add" />
+            <span>Add Project…</span>
+          </button>}
+          <button type="button" className="ui-button" data-control-variant="secondary" onClick={shell.manageVault}>
+            <Icon name="key" />
+            <span>Saved Passwords</span>
+          </button>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={shell.closeSolution}>
+            <Icon name="close" />
+            <span>Close Solution</span>
+          </button>
+        </div>
+      </header>
+
+      {!workspace.trusted && <TrustBanner
+        folderLabel={workspace.name}
+        busy={state.busy}
+        onTrust={() => shell.trustWorkspace()}
+      />}
+
+      {shell.statusNotice && <div className="ssis-start-notice" role="status">
+        <Icon name="info" />
+        <span>{shell.statusNotice}</span>
+        <button type="button" className="ui-button icon-button ssis-notice-dismiss" aria-label="Dismiss notice" onClick={shell.dismissNotice}>
+          <Icon name="close" />
         </button>
-        <button type="button" className="ui-button ssis-empty-action" data-control-variant="secondary" onClick={shell.newProject}>
-          <Icon name="add" />
-          <span>New SSIS Project…</span>
-        </button>
-        <button type="button" className="ui-button ssis-empty-action" data-control-variant="secondary" onClick={shell.importSsisdb}>
-          <Icon name="ssis-import" />
-          <span>Import from SSISDB…</span>
-        </button>
-      </div>
-      <div className="ssis-explorer-section">Recent</div>
-      {shell.recentEntries.length === 0
-        ? <div className="ssis-explorer-recent-empty">No recent solutions or projects.</div>
-        : <div className="ssis-explorer-recent-list">
-          {shell.recentEntries.map(entry => <button key={entry.id} type="button" className="ssis-explorer-recent-item" onClick={() => shell.openRecent(entry.id)}>
-            <Icon name={entry.kind === 'dtsx' ? 'file-code' : entry.kind === 'dtproj' ? 'ssis-package' : 'ssis-solution'} />
-            <span className="ssis-explorer-recent-name">{entry.name}</span>
-          </button>)}
-        </div>}
+      </div>}
+
+      <section className="ssis-overview-metrics" aria-label="Solution summary">
+        <div className="ssis-metric-card">
+          <span className="ssis-metric-label">Projects</span>
+          <strong className="ssis-metric-value">{workspace.projects.length}</strong>
+          <span className="ssis-metric-sub">{loadedCount} loaded · {lockedCount} locked</span>
+        </div>
+        <div className="ssis-metric-card">
+          <span className="ssis-metric-label">Vault Auto-Unlock</span>
+          <strong className="ssis-metric-value">{vaultedCount}</strong>
+          <span className="ssis-metric-sub">{workspace.vaultAvailable ? 'OS credential store active' : 'Session memory only'}</span>
+        </div>
+        <div className="ssis-metric-card">
+          <span className="ssis-metric-label">Workspace Trust</span>
+          <strong className="ssis-metric-value">{workspace.trusted ? 'Trusted' : 'Restricted'}</strong>
+          <span className="ssis-metric-sub">{workspace.trusted ? 'Build, scripts & runs allowed' : 'Metadata-only inspection'}</span>
+        </div>
+        <div className="ssis-metric-card">
+          <span className="ssis-metric-label">Runtime Host</span>
+          <strong className="ssis-metric-value">{shell.platform === 'win32' ? workspace.hostState.status : 'Core'}</strong>
+          <span className="ssis-metric-sub">{shell.platform === 'win32' ? 'Varia.SsisHost (net48 x64)' : 'Varia.Ssis.Core (net11)'}</span>
+        </div>
+      </section>
+
+      {workspace.kind === 'standalone' && workspace.standalonePackage ? <section className="ssis-start-section" aria-label="Standalone package">
+        <div className="ssis-section-header">
+          <h2>Standalone Package</h2>
+        </div>
+        <div className="ssis-project-cards">
+          <article className="ssis-project-card">
+            <div className="ssis-project-card-top">
+              <Icon name="ssis-package" />
+              <strong>{workspace.standalonePackage.name}</strong>
+              <span className="ssis-pill info">{workspace.standalonePackage.protectionLevel}</span>
+            </div>
+            <p className="ssis-project-card-meta">
+              {workspace.standalonePackage.executableCount} control flow executables · {workspace.standalonePackage.hasLayoutSidecar ? 'Has .varia.json sidecar' : 'Canonical XML layout'}
+            </p>
+          </article>
+        </div>
+      </section> : <section className="ssis-start-section" aria-label="Projects in solution">
+        <div className="ssis-section-header">
+          <h2>Solution Projects</h2>
+        </div>
+        <div className="ssis-project-cards">
+          {workspace.projects.map(project => <article key={project.id} className={`ssis-project-card state-${project.state}`}>
+            <div className="ssis-project-card-top">
+              <span className={`ssis-tree-ico state-${project.state}`} aria-hidden="true">
+                <Icon name={project.state === 'locked' ? 'lock' : project.state === 'unloaded' ? 'circle-slash' : project.state === 'error' ? 'warning' : 'ssis-package'} />
+              </span>
+              <strong>{project.name}</strong>
+              {project.startup && <span className="ssis-pill accent">Startup</span>}
+              {project.vaultUnlocked && project.state === 'loaded' && <span className="ssis-pill ok"><Icon name="key" />Vault</span>}
+              {project.state === 'locked' && <span className="ssis-pill warn"><Icon name="lock" />Locked</span>}
+              {project.state === 'unloaded' && <span className="ssis-pill neutral">Unloaded</span>}
+              {project.state === 'loaded' && !project.vaultUnlocked && <span className="ssis-pill info">Loaded</span>}
+              <span className="ssis-pill neutral">{formatTargetVersion(project.targetServerVersion)}</span>
+            </div>
+            <p className="ssis-project-card-meta">
+              {project.deploymentModel} model · {project.protectionLevel}
+              {project.state === 'loaded'
+                ? ` · ${project.packages.length} ${project.packages.length === 1 ? 'package' : 'packages'} · ${project.connectionManagers.length} ${project.connectionManagers.length === 1 ? 'connection' : 'connections'} · ${project.projectParamCount} ${project.projectParamCount === 1 ? 'param' : 'params'}`
+                : ''}
+            </p>
+            {project.error && <p className="ssis-project-card-error">{project.error}</p>}
+            <div className="ssis-project-card-actions">
+              {project.state === 'locked' && <button type="button" className="ui-button primary" disabled={state.busy} onClick={() => shell.openUnlockModal(project.id)}>
+                <Icon name="unlock" />
+                <span>Unlock Project…</span>
+              </button>}
+              {project.state === 'unloaded' && <button type="button" className="ui-button primary" disabled={state.busy} onClick={() => shell.loadProject(project.id)}>
+                <Icon name="refresh" />
+                <span>Load Project</span>
+              </button>}
+              {(project.state === 'loaded' || project.state === 'locked') && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => shell.unloadProject(project.id)}>
+                <Icon name="circle-slash" />
+                <span>Unload</span>
+              </button>}
+              {project.state === 'loaded' && !project.startup && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => shell.setStartupProject(project.id)}>
+                <Icon name="star-full" />
+                <span>Set as Startup</span>
+              </button>}
+              {project.isExternal && !project.trusted && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => shell.trustWorkspace(project.id)}>
+                <Icon name="workspace-trusted" />
+                <span>Trust External Folder</span>
+              </button>}
+            </div>
+          </article>)}
+        </div>
+      </section>}
     </div>
-    <div className="ssis-pane-footer">
-      <span>{isWindows ? 'Varia.SsisHost · Standby' : 'Varia.Ssis.Core · Ready'}</span>
-      <span className="ssis-pane-footer-meta">0 MB</span>
-    </div>
-  </aside>
+  </main>
 }
 
 function SsisStartPanel(_props: IDockviewPanelProps) {
   const shell = useContext(SsisShellContext)!
+  if (shell.workspace.kind !== 'none') return <SsisWorkspaceOverview />
   return <StartPage
     platform={shell.platform}
-    recentEntries={shell.recentEntries}
+    recentEntries={shell.recentStartEntries}
     liveConnectionCount={shell.liveConnectionCount}
     onOpenSolution={shell.openSolution}
     onNewProject={shell.newProject}
     onImportSsisdb={shell.importSsisdb}
     onOpenStandalone={shell.openStandalone}
     onOpenRecent={shell.openRecent}
+    onPinRecent={shell.pinRecent}
+    onRemoveRecent={shell.removeRecent}
     onManageVault={shell.manageVault}
     statusNotice={shell.statusNotice}
     onDismissNotice={shell.dismissNotice}
@@ -125,7 +285,7 @@ function syncSinglePanelHeaders(api: DockviewApi): void {
  */
 export default function SsisStudioShell({
   active,
-  recentEntries = [],
+  recentEntries,
   onOpenSolution,
   onNewProject,
   onImportSsisdb,
@@ -134,33 +294,95 @@ export default function SsisStudioShell({
   onManageVault,
   onActiveLayoutChange
 }: SsisStudioShellProps) {
-  const { theme, connections, platform } = useWorkbench()
+  const { theme, connections, platform, ssisStudio } = useWorkbench()
   const themeType = useServiceSnapshot(theme).active.type
   const liveConnectionCount = useServiceSnapshot(connections).filter(isLiveConnection).length
-  const [statusNotice, setStatusNotice] = useState('')
+  const studioState = useServiceSnapshot(ssisStudio)
+  const [localNotice, setLocalNotice] = useState('')
   const activeRef = useRef(active)
   activeRef.current = active
   const onLayoutRef = useRef(onActiveLayoutChange)
   onLayoutRef.current = onActiveLayoutChange
   const subscriptionRef = useRef<{ dispose(): void } | null>(null)
 
-  const showPendingNotice = useCallback((actionLabel: string) => {
-    setStatusNotice(`${actionLabel} will connect to the local SSIS workspace service once solution loading is enabled in the next milestone.`)
-  }, [])
+  const recentViews = useMemo<readonly SsisRecentView[]>(() => {
+    if (recentEntries && recentEntries.length > 0) {
+      return recentEntries.map(entry => ({
+        id: entry.id,
+        name: entry.name,
+        displayPath: entry.path,
+        kind: entry.kind,
+        openedAt: '',
+        pinned: !!entry.pinned,
+        ...(entry.targetSqlVersion ? { targetSqlVersion: entry.targetSqlVersion } : {}),
+        ...(entry.projectCount !== undefined ? { projectCount: entry.projectCount } : {})
+      }))
+    }
+    return studioState.recent
+  }, [recentEntries, studioState.recent])
+
+  const recentStartEntries = useMemo<readonly SsisStartRecentEntry[]>(() => {
+    if (recentEntries && recentEntries.length > 0) return recentEntries
+    return studioState.recent.map(entry => ({
+      id: entry.id,
+      name: entry.name,
+      path: entry.displayPath,
+      kind: entry.kind,
+      pinned: entry.pinned,
+      ...(entry.targetSqlVersion ? { targetSqlVersion: entry.targetSqlVersion } : {}),
+      ...(entry.projectCount !== undefined ? { projectCount: entry.projectCount } : {})
+    }))
+  }, [recentEntries, studioState.recent])
+
+  const statusNotice = studioState.notice || localNotice
+  const dismissNotice = useCallback(() => {
+    setLocalNotice('')
+    ssisStudio.clearNotice()
+  }, [ssisStudio])
+
+  const importSsisdbHandler = useCallback(() => {
+    if (onImportSsisdb) { onImportSsisdb(); return }
+    setLocalNotice('Import from SSISDB / .ispac is scheduled in the upcoming SSISDB Deployment & Import milestone.')
+  }, [onImportSsisdb])
 
   const contextValue = useMemo<SsisShellState>(() => ({
     platform,
-    recentEntries,
+    workspace: studioState.workspace,
+    recent: recentViews,
+    recentStartEntries,
     liveConnectionCount,
     statusNotice,
-    dismissNotice: () => setStatusNotice(''),
-    openSolution: onOpenSolution ?? (() => showPendingNotice('Open Solution / Project')),
-    newProject: onNewProject ?? (() => showPendingNotice('New SSIS Project')),
-    importSsisdb: onImportSsisdb ?? (() => showPendingNotice('Import from SSISDB / .ispac')),
-    openStandalone: onOpenStandalone ?? (() => showPendingNotice('Open Standalone .dtsx')),
-    openRecent: onOpenRecent ?? (() => showPendingNotice('Open Recent Solution')),
-    manageVault: onManageVault ?? (() => showPendingNotice('Saved Project Passwords Vault'))
-  }), [platform, recentEntries, liveConnectionCount, statusNotice, onOpenSolution, onNewProject, onImportSsisdb, onOpenStandalone, onOpenRecent, onManageVault, showPendingNotice])
+    dismissNotice,
+    openSolution: onOpenSolution ?? (() => { void ssisStudio.openSolution() }),
+    newProject: onNewProject ?? (() => { ssisStudio.openNewProjectModal() }),
+    importSsisdb: importSsisdbHandler,
+    openStandalone: onOpenStandalone ?? (() => { void ssisStudio.openStandalone() }),
+    openRecent: onOpenRecent ?? (id => { void ssisStudio.openRecent(id) }),
+    pinRecent: (id, pinned) => { void ssisStudio.pinRecent(id, pinned) },
+    removeRecent: id => { void ssisStudio.removeRecent(id) },
+    closeSolution: () => { void ssisStudio.closeSolution() },
+    loadProject: id => { void ssisStudio.loadProject(id) },
+    unloadProject: id => { void ssisStudio.unloadProject(id) },
+    openUnlockModal: id => { ssisStudio.openUnlockModal(id) },
+    setStartupProject: id => { void ssisStudio.setStartupProject(id) },
+    trustWorkspace: projectId => { void ssisStudio.trustWorkspace(projectId) },
+    manageVault: onManageVault ?? (() => { ssisStudio.openVaultModal() })
+  }), [
+    platform,
+    studioState.workspace,
+    recentViews,
+    recentStartEntries,
+    liveConnectionCount,
+    statusNotice,
+    dismissNotice,
+    onOpenSolution,
+    onNewProject,
+    importSsisdbHandler,
+    onOpenStandalone,
+    onOpenRecent,
+    onManageVault,
+    ssisStudio
+  ])
 
   useEffect(() => () => { subscriptionRef.current?.dispose() }, [])
 
@@ -187,6 +409,13 @@ export default function SsisStudioShell({
     subscriptionRef.current = { dispose: () => { layout.dispose() } }
   }, [])
 
+  const unlockProject = studioState.unlockModalProjectId
+    ? studioState.workspace.projects.find(project => project.id === studioState.unlockModalProjectId)
+    : undefined
+  const otherLockedCount = unlockProject
+    ? studioState.workspace.projects.filter(project => project.id !== unlockProject.id && project.state === 'locked').length
+    : 0
+
   return <SsisShellContext.Provider value={contextValue}>
     <div className="ssis-studio-shell">
       <DockviewReact
@@ -199,6 +428,38 @@ export default function SsisStudioShell({
         proportionalLayout={false}
         onReady={onReady}
       />
+      {unlockProject && <UnlockModal
+        project={unlockProject}
+        otherLockedCount={otherLockedCount}
+        vaultAvailable={studioState.workspace.vaultAvailable}
+        vaultReason={studioState.workspace.vaultReason}
+        onUnlock={async (password, rememberInVault, tryOtherLocked) => {
+          await ssisStudio.unlockProject({
+            projectId: unlockProject.id,
+            password,
+            rememberInVault,
+            tryOtherLocked
+          })
+        }}
+        onUnloadInstead={() => ssisStudio.unloadProject(unlockProject.id)}
+        onClose={() => ssisStudio.closeUnlockModal()}
+      />}
+      {studioState.vaultModalOpen && <VaultModal
+        vault={studioState.vault}
+        busy={studioState.busy}
+        onForget={entryId => ssisStudio.forgetProjectPassword(entryId)}
+        onForgetAll={() => ssisStudio.clearVault()}
+        onClose={() => ssisStudio.closeVaultModal()}
+      />}
+      {studioState.newProjectModalOpen && <NewProjectModal
+        initialMode={studioState.newProjectMode}
+        canAddToSolution={studioState.workspace.kind === 'solution'}
+        openSolutionName={studioState.workspace.kind === 'solution' ? studioState.workspace.name : undefined}
+        vaultAvailable={studioState.workspace.vaultAvailable}
+        onPickFolder={() => ssisStudio.pickProjectFolder()}
+        onCreate={async input => { await ssisStudio.createProject(input) }}
+        onClose={() => ssisStudio.closeNewProjectModal()}
+      />}
     </div>
   </SsisShellContext.Provider>
 }
