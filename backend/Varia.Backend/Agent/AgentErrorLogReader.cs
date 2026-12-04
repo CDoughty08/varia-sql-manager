@@ -152,12 +152,12 @@ internal sealed class AgentErrorLogReader(AgentErrorLogLiveArgs? args = null, Ag
         var allRead = true;
         foreach (var log in (now.Logs ?? []).Order())
         {
-            if (rows.Count >= cap) { truncated = true; allRead = false; break; }
+            if (rows.Count >= cap) { truncated = true; allRead = false; allEntries.Clear(); break; }
             var (results, refused) = await Reader.ReadAsync(connection, prologue, [statement],
                 (_, parameter) => parameter.Name switch { "@log" => log, "@search1" => now.Text, _ => null }, token).ConfigureAwait(false);
             if (!results.TryGetValue(statement.Id, out var result)) return Failed(refused[0]);
             truncated |= result.Truncated;
-            if (result.Truncated) allRead = false;
+            if (result.Truncated) { allRead = false; allEntries.Clear(); }
             // A row's key stays with it as Agent writes more lines: its place is counted from the log's oldest row read (xp_readerrorlog
             // reads newest first, sp_readmierrorlog oldest first). A newest-first read that was cut has no oldest row, so its rows are
             // keyed by their time and their place among the rows of that same time, counted from the oldest.
@@ -176,21 +176,23 @@ internal sealed class AgentErrorLogReader(AgentErrorLogLiveArgs? args = null, Ag
             {
                 var row = result.Rows[index];
                 var when = result.Value(row, "LogDate") as DateTime?;
+                var outside = since is { } start && when is { } at && at < start;
+                if (allRead && allEntries.Count >= cap) { allRead = false; allEntries.Clear(); }
+                if (outside && !allRead) continue;
                 var entry = new Entry(log, index + 1, keys[index], when, Int(result.Value(row, "ErrorLevel")), Message(result.Value(row, "Text") as string));
                 if (allRead) allEntries.Add(entry);
-                if (since is { } start && when is { } at && at < start) continue;
-                rows.Add(entry);
+                if (!outside) rows.Add(entry);
             }
         }
         var cacheable = allRead && !truncated && allEntries.Count <= cap;
-        var cached = new Read(ReadKey(now), cacheable ? allEntries : rows, !cacheable, serverNow);
+        var cached = cacheable ? new Read(ReadKey(now), allEntries, Truncated: false, serverNow) : null;
         AgentErrorLogLiveArgs buildFor;
         lock (gate)
         {
             last = cached;
-            buildFor = cacheable && ReadKey(current) == cached.Key && (current.Days is null || cached.ServerNow is not null) ? current : now;
+            buildFor = cached is not null && ReadKey(current) == cached.Key && (current.Days is null || cached.ServerNow is not null) ? current : now;
         }
-        return cacheable ? Build(cached, buildFor, includeStatus: true) : BuildRows(rows, truncated, includeStatus: true);
+        return cached is not null ? Build(cached, buildFor, includeStatus: true) : BuildRows(rows, truncated, includeStatus: true);
     }
 
     private LiveReaderSample Build(Read read, AgentErrorLogLiveArgs now, bool includeStatus)

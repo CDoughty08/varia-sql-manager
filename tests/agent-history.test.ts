@@ -324,8 +324,11 @@ describe('the Log File Viewer', () => {
     expect(logViewer.get(id)?.headStep).toMatchObject({ instance: 12, stepId: '0', outcome: 'Failed' })
     expect(logViewer.stepsWaiting(id)).toBeUndefined()
 
-    // Switch to Run B (Backup:5): stepsFor and headStep clear immediately, table 1 gridState resets, and loading shows.
-    logViewer.gridState(id, 1).topRow = 7
+    // Switch to Run B (Backup:5): stepsFor and headStep clear immediately, table 1 gridState resets scroll/selection while preserving widths/sized, and loading shows.
+    const stepGridState = logViewer.gridState(id, 1)
+    stepGridState.topRow = 7
+    stepGridState.widths = new Float64Array([140])
+    stepGridState.sized = true
     api.agentHistoryMessage.mockClear()
     runsGrid.snapshot = { activeKey: `${backup}:5` }
     runsListeners.forEach(fn => fn())
@@ -333,12 +336,22 @@ describe('the Log File Viewer', () => {
     expect(logViewer.get(id)?.stepsFor).toBeUndefined()
     expect(logViewer.get(id)?.headStep).toBeUndefined()
     expect(logViewer.gridState(id, 1).topRow).toBe(0)
+    expect(logViewer.gridState(id, 1).widths?.[0]).toBe(140)
+    expect(logViewer.gridState(id, 1).sized).toBe(true)
     expect(logViewer.stepsWaiting(id)).toEqual({ kind: 'loading', text: "Reading the run's steps…" })
     expect(api.agentHistoryMessage).toHaveBeenCalledTimes(1)
     expect(api.agentHistoryMessage).toHaveBeenLastCalledWith(expect.objectContaining({ jobId: backup, instanceId: 5 }))
 
-    // An in-flight tick carrying Run A's steps is ignored; attaching/clicking a stale step grid never queries Run B + Run A's instance.
+    // An in-flight non-resorted tick carrying 0 rows (from before selection) does not flash empty; loading stays until recompute lands.
+    handle().tables.set('agent.history.list:1', emptySteps)
     handle().deliver({ type: 'live.tick', seq: 3, sampledAt: 3, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBeUndefined()
+    expect(logViewer.stepsWaiting(id)).toEqual({ kind: 'loading', text: "Reading the run's steps…" })
+
+    // An in-flight tick carrying Run A's steps is ignored; attaching/clicking a stale step grid never queries Run B + Run A's instance.
+    handle().tables.set('agent.history.list:1', runASteps)
+    handle().deliver({ type: 'live.tick', seq: 4, sampledAt: 4, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
     logViewer.attachSteps(id, { subscribe: () => () => {}, getSnapshot: () => ({ activeKey: '11', table: runASteps, selection: { active: { row: 1, col: 0 } } }) } as never)
     await settled()
     expect(logViewer.get(id)?.stepsFor).toBeUndefined()
@@ -349,15 +362,43 @@ describe('the Log File Viewer', () => {
       { stepInstance: '5', stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Succeeded', stepStarted: '2026-11-22 13:00:00', stepDuration: '00:01:02', stepJobId: backup }
     ])
     handle().tables.set('agent.history.list:1', runBSteps)
-    handle().deliver({ type: 'live.tick', seq: 4, sampledAt: 4, samples: [{ probe: 'agent.history.list', costMs: 0, effectiveIntervalMs: 15_000, resorted: true, tables: [{ table: 1 } as never] }] })
+    handle().deliver({ type: 'live.tick', seq: 5, sampledAt: 5, samples: [{ probe: 'agent.history.list', costMs: 0, effectiveIntervalMs: 15_000, resorted: true, tables: [{ table: 1 } as never] }] })
     await settled()
     expect(logViewer.get(id)?.stepsFor).toBe(`${backup}:5`)
     expect(logViewer.get(id)?.headStep).toMatchObject({ instance: 5, outcome: 'Succeeded' })
     expect(logViewer.stepsWaiting(id)).toBeUndefined()
 
+    // When an already-verified run's steps drop to 0 rows (e.g. Delete History purged it), headStep clears and the empty grid mounts (stepsWaiting stays undefined).
+    handle().tables.set('agent.history.list:1', emptySteps)
+    handle().deliver({ type: 'live.tick', seq: 6, sampledAt: 6, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBe(`${backup}:5`)
+    expect(logViewer.get(id)?.headStep).toBeUndefined()
+    expect(logViewer.stepsWaiting(id)).toBeUndefined()
+
+    // A transient RESULT_RELEASED from getWindow during a rapid run switch is ignored cleanly with no unhandled rejection.
+    const releasedSteps = {
+      handle: { getWindow: async () => { throw Object.assign(new Error('Result released.'), { code: 'RESULT_RELEASED' }) } },
+      descriptor: { rowsAvailable: 1, columns: stepCols.map(() => ({})) }
+    } as unknown as LiveTable
+    runsGrid.snapshot = { activeKey: `${nightly}:12` }
+    runsListeners.forEach(fn => fn())
+    handle().tables.set('agent.history.list:1', releasedSteps)
+    handle().deliver({ type: 'live.tick', seq: 7, sampledAt: 7, samples: [{ probe: 'agent.history.list', costMs: 0, effectiveIntervalMs: 15_000, resorted: true, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBeUndefined()
+    expect(logViewer.stepsWaiting(id)).toEqual({ kind: 'loading', text: "Reading the run's steps…" })
+
+    // In-memory filter changes do not send refresh: true, while SQL-rereading filter changes (days) do so they bypass the load guard.
+    expect(handle().refreshes).toBe(0)
+    logViewer.setOutcome(id, 'failed')
+    expect(handle().refreshes).toBe(0)
+    logViewer.setDays(id, 30)
+    expect(handle().refreshes).toBe(1)
+
     // An ended view still calls refresh when filters change so it restarts with the new args.
     handle().set({ status: 'ended', probes: {}, ended: { ended: 'failed', code: 'SQL_ERROR', message: 'boom' } as never })
-    logViewer.setOutcome(id, 'failed')
-    expect(handle().refreshes).toBe(1)
+    logViewer.setOutcome(id, 'succeeded')
+    expect(handle().refreshes).toBe(2)
   })
 })

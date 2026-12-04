@@ -1097,6 +1097,44 @@ internal static class LiveSchedulerChecks
             check(lookups == 1 && ended == "cancelled" && sampler.PoolClears == 1,
                 "an SSISDB view that ends while it looks up why its catalog's database will not open clears no pool for the lookup, which sent nothing: " + ended + " " + sampler.PoolClears);
         }
+        {
+            // SqlSampler.Recompute end-to-end: recomputing a subset of tables while alsoResort is true skips the recomputed table
+            // in Resort and still re-sorts the remaining stored table; beginTick: false keeps existing tick state; BUDGET invokes
+            // OnRecomputeBudget with the refused table indices.
+            var host = new ScriptedOpenHost(id) { Open = (_, _) => Task.CompletedTask };
+            var historySource = LiveCatalog.Current.Sources["agent.history"];
+            var historySpec = LiveCatalog.Current.Probes["agent.history.list"];
+            var probe = new LiveProbeState(historySpec, 15_000);
+            var reader = new StubRecomputeReader(historySpec);
+            using var sampler = new SqlSampler(host, new LiveGates(2, 8, host.IsConnected), Guid.NewGuid().ToString(), id, historySource, LiveCatalog.Current.Limits, null, null, reader);
+            await sampler.OpenAsync([new LiveProbeState(historySpec, 15_000) { Paused = true }], [], CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(15));
+            var initial = await sampler.SampleAsync([new LiveDue(probe, null, null, null, null, new Dictionary<int, LiveTrackArgs>(), probe.BudgetMs, 15_000)], CancellationToken.None);
+            var sorted = new LiveDue(probe, null, null, null, [new LiveSortArgs("runJob", true, 0)], new Dictionary<int, LiveTrackArgs>(), probe.BudgetMs, 15_000);
+            var combined = sampler.Recompute([(sorted, true)], beginTick: false);
+            host.Store.ShareWithLive(0);
+            var budgeted = sampler.Recompute([(sorted, false)]);
+            host.Store.ShareWithLive(0.25);
+            check(initial.Samples is [{ Tables: [{ Table: 0 }, { Table: 1 }] }]
+                && combined.Errors.Count == 0 && combined.Samples is [{ Resorted: true, Tables: var combinedTables }]
+                && combinedTables is { Count: 2 } && combinedTables.Select(table => table.Table).Order().SequenceEqual([0, 1])
+                && budgeted.Samples.Count == 0 && budgeted.Errors is [{ Code: "BUDGET", Tables: [1] }]
+                && reader.BudgetTables.SequenceEqual([1]),
+                "SqlSampler.Recompute folds in alsoResort for non-recomputed tables without duplicating recomputed ones, supports beginTick: false, and notifies OnRecomputeBudget on BUDGET");
+        }
+    }
+
+    private sealed class StubRecomputeReader(LiveProbeJson spec) : ILiveSqlReader
+    {
+        public List<int> BudgetTables { get; } = [];
+        public Task<(int Spid, bool ServerState)> SessionAsync(SqlConnection connection, string prologue, string permission, CancellationToken token) => Task.FromResult((42, true));
+        public (string Reason, string Note)? Unavailable(LiveProbeJson probe, ServerProfile profile) => null;
+        private LiveRow Row(int table, string key) => new([.. spec.Tables[table].Columns.Select(column => column.DataType == "nvarchar" ? LiveCell.Of(key) : LiveCell.Null)]);
+        public Task<LiveReaderSample> ReadAsync(SqlConnection connection, string prologue, LiveDue due, Func<string, string, string>? testText, CancellationToken token) =>
+            Task.FromResult(new LiveReaderSample(null, [new LiveReaderTable(0, [Row(0, "a"), Row(0, "b")], 0), new LiveReaderTable(1, [Row(1, "s1")], 0)], []));
+        public LiveReaderSample? Recompute(LiveDue due) => new(null, [new LiveReaderTable(1, [Row(1, "s2")], 0)], []);
+        public void OnRecomputeBudget(string probe, IReadOnlyCollection<int> tables) => BudgetTables.AddRange(tables);
+        public void Apply(object args) { }
+        public void Reset() { }
     }
 
     /// <summary>The activity source through SqlService, with no SQL Server: refused as values before any connection.</summary>

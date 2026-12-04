@@ -123,8 +123,9 @@ internal interface ILiveSampler : IDisposable
     /// <summary>Before Apply: the probes whose args change can be rebuilt immediately in memory without SQL; empty by default.</summary>
     IReadOnlyCollection<string> Recomputes(object args) => [];
     /// <summary>Rebuilds the given probes' snapshot tables in memory from cached rows after an args change (no SQL, no gate,
-    /// no connection), folding in any pending re-sort on the same probe.</summary>
-    LiveSampleBatch Recompute(IReadOnlyList<(LiveDue Due, bool Resort)> probes) => new([], []);
+    /// no connection), folding in any pending re-sort on the same probe. <paramref name="beginTick"/> is false when
+    /// <see cref="SampleAsync"/> already began the tick's per-tick budget/facet accounting.</summary>
+    LiveSampleBatch Recompute(IReadOnlyList<(LiveDue Due, bool Resort)> probes, bool beginTick = true) => new([], []);
     /// <summary>New args from live.update, already validated for the source.</summary>
     void Apply(object args);
     /// <summary>Before Apply: the probes whose rows the args change from those in force, which read again at once; null for every
@@ -828,7 +829,7 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
                 var batch = due.Count == 0 ? new LiveSampleBatch([], []) : subscription.Complete(due, await subscription.Sampler.SampleAsync(due, token).ConfigureAwait(false), Now);
                 if (recomputes.Count > 0)
                 {
-                    var rebuilt = subscription.Resorted(subscription.Sampler.Recompute(recomputes), Now);
+                    var rebuilt = subscription.Resorted(subscription.Sampler.Recompute(recomputes, beginTick: due.Count == 0), Now);
                     batch = batch with { Samples = [.. batch.Samples, .. rebuilt.Samples], Errors = [.. batch.Errors, .. rebuilt.Errors.Take(Math.Max(0, Limits.Errors - batch.Errors.Count))] };
                 }
                 if (resorts.Count > 0)

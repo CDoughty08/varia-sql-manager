@@ -149,8 +149,9 @@ export interface LiveHandle extends ExternalStore<LiveSnapshot>, Disposable {
    *  setting (sort, view, filter) or restores the default interval. */
   setProbe(probe: LiveProbeId, patch: LiveProbeOptions): void
   /** Replaces the source's arguments (live.update `args`): the subscription, its history and its state carry on, and a
-   *  later subscription (out of dormancy, after a Reconnect) uses them. A refusal is reported on the view. */
-  setArgs(args: LiveArgs): void
+   *  later subscription (out of dormancy, after a Reconnect) uses them. With `options.refresh`, the same update also carries
+   *  `refresh: true` so a SQL-reading change runs in one round-trip without waiting on load-guard slowdowns. A refusal is reported on the view. */
+  setArgs(args: LiveArgs, options?: { readonly refresh?: boolean }): void
   /** Pause / Resume: no SQL while paused, whatever the view's visibility. */
   setUserPaused(paused: boolean): void
   /** Refresh now: every running probe samples at once. A dormant view subscribes again, and so does one whose subscription
@@ -493,6 +494,7 @@ class Handle implements LiveHandle {
    *  seq alone, and while one sample runs the grid may send many (each active row of a held Down arrow). */
   private readonly trackHistory = new Map<string, { seq: number; keys: readonly string[] }[]>()
   private args: LiveArgs | undefined
+  private refreshOnArgs = false
   private readonly whileHidden: 'statusOnly' | undefined
   readonly background: boolean
   /** A background view without a slot: dormant until LiveService gives it one. */
@@ -590,6 +592,7 @@ class Handle implements LiveHandle {
     const live = this.service.client.live(params, (event, bytes) => this.applyEvent(record, event, bytes))
     record = { live, subscriptionId, connectionId: this.connectionId, sent, tracked: new Map(), opened: false, ready, becameReady, settled: false, results: new Map() }
     this.stream = record
+    this.refreshOnArgs = false
     this.ended = undefined
     this.error = undefined
     this.updateError = false
@@ -1016,10 +1019,13 @@ class Handle implements LiveHandle {
         if (!ready) return
         const wanted = this.desired()
         const patch = this.patchFor(record.sent, wanted)
+        const wantRefresh = this.refreshOnArgs && !!patch?.args && !this.pausedNow()
+        const merged = wantRefresh ? { ...patch, refresh: true as const } : patch
         const tracks = [...this.tracks].filter(([key, track]) => record.tracked.get(key) !== track.seq).slice(0, limits.live.probes)
-        const update: LivePatch | undefined = tracks.length ? { ...patch, track: tracks.map(([, track]) => ({ probe: track.probe, table: track.table, seq: track.seq, keys: [...track.keys], ...track.linger !== undefined ? { linger: track.linger } : {} })) } : patch
+        const update: LivePatch | undefined = tracks.length ? { ...merged, track: tracks.map(([, track]) => ({ probe: track.probe, table: track.table, seq: track.seq, keys: [...track.keys], ...track.linger !== undefined ? { linger: track.linger } : {} })) } : merged
         for (const [key, track] of tracks) this.remember(key, track.seq, track.keys)
         if (!update) {
+          this.refreshOnArgs = false
           // The view came back to what the backend runs: a refusal no longer matters.
           if (record.refused) this.accepted(record)
           return
@@ -1030,6 +1036,7 @@ class Handle implements LiveHandle {
         const result = await record.live.update(update)
         if (record !== this.stream) continue
         if (!result.ok) { this.refused(record, result); return }
+        if (patch?.args) this.refreshOnArgs = false
         record.sent = sent
         for (const [key, track] of tracks) record.tracked.set(key, track.seq)
         this.accepted(record, result.value)
@@ -1101,9 +1108,10 @@ class Handle implements LiveHandle {
     this.debounceTimer = this.service.timers.setTimeout(() => { this.debounceTimer = undefined; this.queueSync(); this.changed() }, liveServiceLimits.settingsDebounceMs)
   }
 
-  setArgs(args: LiveArgs): void {
+  setArgs(args: LiveArgs, options?: { readonly refresh?: boolean }): void {
     if (this.disposed) return
     this.args = args
+    if (options?.refresh) this.refreshOnArgs = true
     this.queueSync()
   }
 

@@ -165,6 +165,27 @@ internal static class AgentErrorLogChecks
         check(recRan.Count == 0 && narrowSample is { Status: null, Tables: [{ Rows.Count: 2 }] } && wideSample is { Status: null, Tables: [{ Rows.Count: 5 }] }
             && full.Recomputes(new AgentErrorLogLiveArgs([0, 1], 1)).Count == 0,
             "error log Recompute narrows and widens the date window in memory with zero SQL and omits status; truncated reads reread SQL");
+
+        // Starting with Days: null reads no server clock (ServerNow == null), so narrowing to Days: 7 must reread SQL for the clock.
+        var clocklessCache = new AgentErrorLogReader(new([0, 1], null)) { Reader = Fake([], []) };
+        await clocklessCache.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        var addWindow = new AgentErrorLogLiveArgs([0, 1], 7);
+        check(clocklessCache.Recomputes(addWindow).Count == 0 && clocklessCache.Rereads(addWindow) is null,
+            "an error log read without a date window has no server clock cached, so adding a window rereads SQL");
+
+        // Multi-log cache bound: when total raw rows across logs exceed logRows even though in-window rows stay below cap,
+        // the read succeeds without truncation but does not cache an unbounded full set, so widening rereads SQL.
+        var oldLog = Enumerable.Range(0, cap - 1).Select(at => LogRow(10 * 24 * 60 + at, 3, "old " + at)).ToList();
+        var recentLog = Enumerable.Range(0, 5).Select(at => LogRow(at + 1, 3, "new " + at)).ToList();
+        var bounded = new AgentErrorLogReader(new([0, 1], 1))
+        {
+            Reader = Fake([], [], (statement, archive) => statement.Id == "errorLog"
+                ? new(statement.Columns, archive == 0 ? oldLog : recentLog, false) : null)
+        };
+        var boundedSample = await bounded.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(boundedSample.Sampled && boundedSample.Tables[0].More == 0 && boundedSample.Tables[0].Rows.Count == 5
+            && bounded.Recomputes(new AgentErrorLogLiveArgs([0, 1], null)).Count == 0 && bounded.Rereads(new AgentErrorLogLiveArgs([0, 1], null)) is null,
+            "when total raw rows across logs exceed logRows, the window read stays untruncated but drops the in-memory cache so widening rereads SQL");
     }
 
     private static async Task ListAsync(Action<bool, string> check)

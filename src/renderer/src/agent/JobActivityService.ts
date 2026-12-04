@@ -371,9 +371,9 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const handle = this.handles.get(id)
     if (!handle) return
     // Set while disconnected too: the subscription after a reconnect takes the args set meanwhile.
-    handle.setArgs(jobActivityArgs(next))
+    // An expanded-job change reads SQL, so carry refresh in the same update while live (bypassing load-guard slowdowns); column filters recompute in memory.
+    handle.setArgs(jobActivityArgs(next), changed && this.live(id) ? { refresh: true } : undefined)
     if (!this.live(id)) return
-    // New args reread/recompute directly via live.update; refresh only restarts a stopped, dormant or ended view.
     const snapshot = handle.getSnapshot()
     if (snapshot.status === 'ended' || snapshot.status === 'dormant' || snapshot.probes[agentJobsProbe]?.error?.terminal) handle.refresh()
   }

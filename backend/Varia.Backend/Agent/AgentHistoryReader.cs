@@ -84,7 +84,6 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
     private readonly Lock gate = new();
     private AgentHistoryLiveArgs current = args ?? new();
     private AgentHistoryLiveArgs? emitted;
-    private bool regroup;
     private Read? last;
     private (long? Rows, long? PerJob)? caps;
     private int band = LiveSql.MaxBand;
@@ -131,18 +130,18 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
 
     public void Apply(object value)
     {
-        lock (gate)
-        {
-            var next = (AgentHistoryLiveArgs)value;
-            // Only the job list and the window change what the server is asked; the rest regroups the last read.
-            regroup = CanRecompute(next);
-            current = next;
-        }
+        lock (gate) current = (AgentHistoryLiveArgs)value;
     }
 
     public void Reset()
     {
-        lock (gate) { last = null; emitted = null; caps = null; regroup = false; }
+        lock (gate) { last = null; emitted = null; caps = null; }
+    }
+
+    public void OnRecomputeBudget(string probe, IReadOnlyCollection<int> tables)
+    {
+        // A table that hit the result budget was not stored: force the next recompute to emit every filter-dependent table again.
+        if (probe == ListProbe && tables.Count > 0) lock (gate) emitted = null;
     }
 
     /// <summary>The args in force (the checks read them).</summary>
@@ -163,7 +162,6 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
             cached = last;
             now = current;
             previous = emitted;
-            regroup = false;
             emitted = now;
         }
         return BuildRecompute(cached, now, previous);
@@ -173,14 +171,8 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
     {
         if (item.Probe.Spec.Id != ListProbe) throw new RequestException("BACKEND_ERROR", "agent.history has no such probe.");
         AgentHistoryLiveArgs now;
-        Read? cached;
-        lock (gate)
-        {
-            now = current;
-            cached = regroup ? last : null;
-            regroup = false;
-        }
-        var read = cached is not null && cached.Key == ReadKey(now) ? cached : await ReadServerAsync(connection, prologue, now, testText, token).ConfigureAwait(false);
+        lock (gate) now = current;
+        var read = await ReadServerAsync(connection, prologue, now, testText, token).ConfigureAwait(false);
         if (read is null) return failedSample!;
         AgentHistoryLiveArgs buildFor;
         lock (gate)

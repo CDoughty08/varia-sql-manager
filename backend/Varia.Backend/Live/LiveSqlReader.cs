@@ -41,6 +41,8 @@ internal interface ILiveSqlReader
     /// <summary>Rebuilds the probe's snapshot tables in memory from cached rows after an args change (no SQL, no gate, no
     /// connection); null when no cached read is available.</summary>
     LiveReaderSample? Recompute(LiveDue item) => null;
+    /// <summary>Called when storing recomputed tables hit the result memory budget, naming the tables that could not be stored.</summary>
+    void OnRecomputeBudget(string probe, IReadOnlyCollection<int> tables) { }
     /// <summary>The connection was lost and may reach another server: per-row rates start again.</summary>
     void Reset();
     /// <summary>The prologue the reader's statements run with once its session probe has chosen one (an SSISDB reader reads

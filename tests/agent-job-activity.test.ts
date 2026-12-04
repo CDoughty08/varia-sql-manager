@@ -222,10 +222,12 @@ describe('Job Activity Monitor', () => {
     jobActivity.setText(id, ' night ')
     expect(handle().probes).toEqual([{ probe: 'agent.jobs.list', patch: { view: 'failed' } }, { probe: 'agent.jobs.list', patch: { filter: { text: 'night', columns: [...agentJobTextColumns] } } }])
     jobActivity.setColumnFilter(id, 'category', { values: ['ETL'] })
+    // Column filters recompute in memory without sending refresh: true.
+    expect(handle().refreshes).toBe(0)
     jobActivity.toggleExpanded(id, { id: nightly.toUpperCase(), name: 'Nightly' })
     expect(handle().args).toEqual([{ filters: [{ column: 'category', values: ['ETL'] }] }, { expand: nightly, filters: [{ column: 'category', values: ['ETL'] }] }])
-    // Live views reread directly from setArgs without a redundant refresh; an ended view still refreshes to restart.
-    expect(handle().refreshes).toBe(0)
+    // Expanding a job requires a SQL reread of its last run and passes { refresh: true } so it is not stalled by the load guard.
+    expect(handle().refreshes).toBe(1)
     // Until a list sample comes, the last run table is another job's (or none): the panel says it is reading.
     expect(jobActivity.get(id)?.lastRunPending).toBe(true)
     // A resorted sample re-sends rows held from before: still reading.

@@ -686,12 +686,12 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
     public void Apply(object args) => sourceReader?.Apply(args);
     public IReadOnlyCollection<string>? Rereads(object args) => sourceReader is null ? [] : sourceReader.Rereads(args);
     public IReadOnlyCollection<string> Recomputes(object args) => sourceReader is null ? [] : sourceReader.Recomputes(args);
-    public LiveSampleBatch Recompute(IReadOnlyList<(LiveDue Due, bool Resort)> probes)
+    public LiveSampleBatch Recompute(IReadOnlyList<(LiveDue Due, bool Resort)> probes, bool beginTick = true)
     {
         if (sourceReader is null) return new([], []);
         var samples = new List<LiveSample>();
         var errors = new List<LiveProbeError>();
-        tables.BeginTick();
+        if (beginTick) tables.BeginTick();
         foreach (var (item, alsoResort) in probes)
         {
             var spec = item.Probe.Spec;
@@ -704,6 +704,7 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
                 var (snapshots, _, budget) = Store(item, read.Tables);
                 written.AddRange(snapshots);
                 full.AddRange(budget);
+                if (budget.Count > 0) sourceReader.OnRecomputeBudget(spec.Id, budget);
                 foreach (var table in read.Tables) writtenIndexes.Add(table.Table);
             }
             if (alsoResort)
