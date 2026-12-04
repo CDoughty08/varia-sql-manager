@@ -20,6 +20,7 @@ import { useKeybindingLabel } from '../core/useCommand'
 import { withKey } from '../query-context'
 import { createQueryEditor, type QueryEditorInstance } from '../editor/create-editor'
 import { registerSqlModel } from '../explorer/peek-editor'
+import { settingsDocumentOptions } from '../services/documents'
 import Icon from '../Icon'
 import ResizableSplit from '../kit/ResizableSplit'
 import { segmentKey } from '../kit/Segmented'
@@ -108,6 +109,7 @@ function StepCommandEditor({ owner, epoch, stepKey: key, value, subsystem, conne
     if (!entry || entry.model.isDisposed()) {
       const documentId = crypto.randomUUID()
       const model = workbench.monaco.editor.createModel(value, stepLanguage(subsystem), workbench.monaco.Uri.parse(`varia-sql://step/${documentId}`))
+      if (workbench.settings) model.updateOptions(settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions())
       entry = { model, documentId }
       models.current.set(stepKey, entry)
     }

@@ -123,8 +123,13 @@ export interface CustomDocumentProvider {
 }
 /** A kept custom document as hot exit or AutoRecover give it back: its tab name, state, target and database. */
 export interface KeptCustomDocument { readonly name: string; readonly state: string; readonly targetId?: string; readonly database?: string }
-/** A model's indentation, from Tools › Options › Text Editor › Transact-SQL › Tabs. */
-export interface ModelOptions { readonly tabSize: number; readonly indentSize: number; readonly insertSpaces: boolean }
+/** A model's indentation and bracket pair colorization, from Tools › Options. */
+export interface ModelOptions {
+  readonly tabSize: number
+  readonly indentSize: number
+  readonly insertSpaces: boolean
+  readonly bracketColorizationOptions?: { readonly enabled: boolean; readonly independentColorPoolPerBracketType: boolean }
+}
 /** Options from settings; `refreshOptions` applies them again after they change. */
 export interface DocumentOptions {
   /** Applied to every model when it is created, so Monaco's indentation detection never decides, as in SSMS. */
@@ -151,7 +156,12 @@ export function settingsDocumentOptions(values: () => SettingsValues): Required<
   return {
     modelOptions: () => {
       const current = values()
-      return { tabSize: current['textEditor.sql.tabSize'], indentSize: current['textEditor.sql.indentSize'], insertSpaces: current['textEditor.sql.tabs'] === 'spaces' }
+      return {
+        tabSize: current['textEditor.sql.tabSize'],
+        indentSize: current['textEditor.sql.indentSize'],
+        insertSpaces: current['textEditor.sql.tabs'] === 'spaces',
+        bracketColorizationOptions: { enabled: current['textEditor.monaco.bracketPairColorization'], independentColorPoolPerBracketType: false }
+      }
     },
     matchBrackets: () => {
       const current = values()
@@ -932,12 +942,13 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     this.changed({ ...current, documents })
     return true
   }
-  /** Applies changed settings: indentation to every open model, and bracket matching to the editor. */
+  /** Applies changed settings: indentation and bracket pair colorization to every open model (keeping large values uncolored), and bracket matching to the editor. */
   refreshOptions(): void {
     const options = this.options.modelOptions?.()
     if (options) {
+      const plainOptions: ModelOptions = { ...options, bracketColorizationOptions: { enabled: false, independentColorPoolPerBracketType: false } }
       for (const entry of this.entries.values()) {
-        entry.model.updateOptions(options)
+        entry.model.updateOptions(entry.plain ? plainOptions : options)
         entry.secondaryModel?.updateOptions(options)
       }
     }

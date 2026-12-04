@@ -22,7 +22,6 @@ export interface EditorOptions {
   readonly selectedTextMatchMode: 'caseInsensitive' | 'caseSensitive' | 'findOptions'
   readonly selectionHighlightMultiline: boolean
   readonly occurrencesHighlight: 'off' | 'singleFile'
-  readonly bracketPairColorization: boolean
   readonly lineHighlightStyle: 'line' | 'gutter' | 'all' | 'none'
   readonly roundedSelection: boolean
   readonly cursorStyle: 'line' | 'line-thin' | 'block' | 'block-outline' | 'underline' | 'underline-thin'
@@ -89,7 +88,6 @@ export interface MonacoEditorOptions {
   readonly selectedTextMatchMode: 'caseInsensitive' | 'caseSensitive' | 'findOptions'
   readonly selectionHighlightMultiline: boolean
   readonly occurrencesHighlight: 'off' | 'singleFile'
-  readonly bracketPairColorization: { readonly enabled: boolean }
   readonly cursorStyle: 'line' | 'line-thin' | 'block' | 'block-outline' | 'underline' | 'underline-thin'
   readonly cursorBlinking: 'blink' | 'smooth' | 'phase' | 'expand' | 'solid'
   readonly cursorSmoothCaretAnimation: 'off' | 'explicit' | 'on'
@@ -127,7 +125,6 @@ const fromSettings = (values: SettingsValues): EditorOptions => ({
   selectedTextMatchMode: values['textEditor.monaco.selectedTextMatchMode'],
   selectionHighlightMultiline: values['textEditor.monaco.selectionHighlightMultiline'],
   occurrencesHighlight: values['textEditor.monaco.occurrencesHighlight'],
-  bracketPairColorization: values['textEditor.monaco.bracketPairColorization'],
   lineHighlightStyle: values['textEditor.monaco.lineHighlightStyle'],
   roundedSelection: values['textEditor.monaco.roundedSelection'],
   cursorStyle: values['textEditor.monaco.cursorStyle'],
@@ -201,7 +198,8 @@ export class EditorOptionsService extends SnapshotStore<EditorOptions> implement
       renderWhitespace: options.whitespace ? 'all' : options.renderWhitespace,
       renderControlCharacters: options.renderControlCharacters,
       fontSize: options.fontSize,
-      lineHeight: options.lineHeight,
+      // Monaco treats 0 < lineHeight < 8 as an em multiplier rather than pixels (MINIMUM_LINE_HEIGHT = 8).
+      lineHeight: options.lineHeight > 0 ? Math.max(8, options.lineHeight) : 0,
       letterSpacing: options.letterSpacing,
       fontLigatures: options.fontLigatures,
       mouseWheelZoom: options.mouseWheelZoom,
@@ -214,7 +212,6 @@ export class EditorOptionsService extends SnapshotStore<EditorOptions> implement
       selectedTextMatchMode: options.selectedTextMatchMode,
       selectionHighlightMultiline: options.selectionHighlightMultiline,
       occurrencesHighlight: options.occurrencesHighlight,
-      bracketPairColorization: { enabled: options.bracketPairColorization },
       cursorStyle: options.cursorStyle,
       cursorBlinking: options.cursorBlinking,
       cursorSmoothCaretAnimation: options.cursorSmoothCaretAnimation,
@@ -254,8 +251,11 @@ export class EditorOptionsService extends SnapshotStore<EditorOptions> implement
     }
   }
   /** Applies the options to an editor now and after every change. */
-  bindEditor(editor: OptionsTarget): Disposable {
-    const apply = () => editor.updateOptions(this.monacoOptions())
+  bindEditor(editor: OptionsTarget, transform?: (options: MonacoEditorOptions) => MonacoEditorOptions): Disposable {
+    const apply = () => {
+      const next = this.monacoOptions()
+      editor.updateOptions(transform ? transform(next) : next)
+    }
     apply()
     const unsubscribe = this.subscribe(apply)
     return { dispose: unsubscribe }

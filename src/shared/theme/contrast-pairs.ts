@@ -216,7 +216,7 @@ export const contrastPairs: readonly ContrastPair[] = [
       ...text([foreground], ['resultsGrid.background', background, 'resultsGrid.selectionOverlay'])
     ]),
   ...text(['resultsGrid.truncationForeground', 'resultsMessages.foreground', 'textPreformat.foreground', 'warningForeground'], panel),
-  ...text([...sqlScopes.map(scope => `syntax:${scope}` as const), ...brackets], editor, ['editor.background', 'editor.lineHighlightBackground']),
+  ...text([...sqlScopes.map(scope => `syntax:${scope}` as const), ...brackets], editor, ['editor.background', 'editor.lineHighlightBackground'], ['editor.background', 'editor.selectionHighlightBackground'], ['editor.background', 'editor.wordHighlightBackground']),
   // The readability audit: the remaining text each surface draws (styles.css and Monaco's widgets).
   // Title-bar menu labels at rest; a hovered button's text on every surface buttons sit on, banners and the status bar's
   // Script As buttons included.

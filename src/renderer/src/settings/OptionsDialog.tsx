@@ -325,6 +325,10 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const form = pageForm(page, draft, platform)
   const indexStorageText = indexStorageNote(indexStorage, draft['objectExplorer.search.saveIndex'] === true, draft['objectExplorer.search.saveUnencrypted'] === true)
   const shownRows = form.groups.flatMap(group => group.rows)
+  const visibleGroups = form.page.id === 'textEditor.monacoAdvanced' && monacoSection !== 'all'
+    ? form.groups.filter(group => group.label === monacoSection)
+    : form.groups
+  const visibleRows = visibleGroups.flatMap(group => group.rows)
   const showingUnified = browseScope === 'all' && (!!searchResult || modifiedOnly)
 
   // The Modified view keeps the row being edited even once it matches the saved value again, so typing or toggling it
@@ -415,7 +419,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     setPage(target)
     setTreeFocus(node)
     setBrowseScope('page')
-    if (target !== 'textEditor.monacoAdvanced') setMonacoSection('all')
+    setMonacoSection('all')
     setFocused(undefined)
     setHovered(undefined)
     setExpanded(current => new Set([...current, ...ancestorIds(target), ...target === id ? [] : [id]]))
@@ -568,8 +572,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const highlight = (label: string): ReactNode => searchResult ? highlightParts(label, query).map((part, index) => part.match ? <mark key={index}>{part.text}</mark> : part.text) : label
   const unifiedRows = useMemo(() => unifiedEntries.flatMap(entry => entry.settings), [unifiedEntries])
   const activeKey = hovered ?? focused
-  const describedRow = (showingUnified ? unifiedRows : shownRows).find(row => row.key === activeKey)
-    ?? (showingUnified ? unifiedRows[0] : shownRows[0])
+  const describedRow = (showingUnified ? unifiedRows : visibleRows).find(row => row.key === activeKey)
+    ?? (showingUnified ? unifiedRows[0] : visibleRows[0])
   const described = describedRow
     ? { title: describedRow.def.label, text: describedRow.def.description, notes: rowNotes(describedRow.def) }
     : { title: showingUnified ? (searchResult ? 'Search Results' : 'Modified Settings') : form.page.title, text: showingUnified ? '' : form.page.description ?? '', notes: [] }
@@ -693,11 +697,11 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                       <button type="button" className="chip" aria-pressed={monacoSection === 'all'} onClick={() => setMonacoSection('all')}>All ({shownRows.length})</button>
                       {form.groups.map(group => group.label && <button key={group.label} type="button" className="chip" aria-pressed={monacoSection === group.label} onClick={() => setMonacoSection(group.label!)}>{group.label} ({group.rows.length})</button>)}
                     </div>
-                    <button type="button" className="chip options-monaco-preview-toggle" aria-pressed={showMonacoPreview} onClick={() => setShowMonacoPreview(current => !current)}>Live Preview</button>
+                    <button type="button" className="chip options-monaco-preview-toggle" aria-pressed={showMonacoPreview} aria-expanded={showMonacoPreview} aria-controls="monaco-advanced-preview" onClick={() => setShowMonacoPreview(current => !current)}>Live Preview</button>
                   </div>
                   {showMonacoPreview && <MonacoAdvancedPreview draft={draft} theme={themeState?.active} />}
                 </div>}
-                {groups(form.page.id === 'textEditor.monacoAdvanced' && monacoSection !== 'all' ? form.groups.filter(group => group.label === monacoSection) : form.groups)}
+                {groups(visibleGroups)}
                 {form.page.id === 'environment.fontsAndColors' && <SqlFontPreview fontSize={Number(draft['environment.fonts.editorFontSize'])} theme={themeState?.active} />}
               </div>}
         </>}

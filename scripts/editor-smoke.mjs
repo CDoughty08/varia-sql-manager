@@ -1196,12 +1196,24 @@ try {
   await expect(environmentPill(narrowTab, 'tab')).toBeVisible()
   console.log('Editor checks: a plan tab without metadata aligns its icon with its title, and a 114 px split Production tab preserves the full five-digit SID, action targets and centred unsaved dot with platform and wider fonts, including rename and chip restoration after joining.')
 
-  // Case-insensitive selectionHighlight, Ctrl+D / Ctrl+F2 multi-cursor replace, and line operations (Alt+Up/Down, Shift+Alt+Down, Ctrl+Shift+K, F1 Sort Lines).
+  // Case-insensitive selectionHighlight, Ctrl+D / Ctrl+K Ctrl+D / Ctrl+F2 multi-cursor replace, and line operations (Alt+Up/Down, Shift+Alt+Down, Ctrl+Shift+K, F1 Sort Lines).
   await setText('SELECT CustomerId\nFROM dbo.Orders\nWHERE customerid = 1\nORDER BY CUSTOMERID')
   await page.keyboard.press('Control+Home')
   for (let i = 0; i < 7; i++) await page.keyboard.press('ArrowRight')
   for (let i = 0; i < 10; i++) await page.keyboard.press('Shift+ArrowRight')
   await expect.poll(() => page.locator('.monaco-editor .selectionHighlight').count()).toBeGreaterThanOrEqual(2)
+  // Ctrl+D adds next case-insensitive match, then Ctrl+K Ctrl+D skips it to the third occurrence.
+  await page.keyboard.press('Control+D')
+  await page.keyboard.press('Control+K')
+  await page.keyboard.press('Control+D')
+  await page.keyboard.insertText('ClientId')
+  await page.keyboard.press('Escape')
+  await expect.poll(editorText).toBe('SELECT ClientId\nFROM dbo.Orders\nWHERE customerid = 1\nORDER BY ClientId')
+  // Ctrl+F2 changes all remaining occurrences case-insensitively.
+  await setText('SELECT CustomerId\nFROM dbo.Orders\nWHERE customerid = 1\nORDER BY CUSTOMERID')
+  await page.keyboard.press('Control+Home')
+  for (let i = 0; i < 7; i++) await page.keyboard.press('ArrowRight')
+  for (let i = 0; i < 10; i++) await page.keyboard.press('Shift+ArrowRight')
   await page.keyboard.press('Control+F2')
   await page.keyboard.insertText('AccountId')
   await page.keyboard.press('Escape')

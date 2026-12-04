@@ -1,10 +1,31 @@
-import { describe, expect, it, vi } from 'vitest'
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, describe, expect, it } from 'vitest'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
 import { monacoAdvancedSettings } from '../src/shared/settings/monaco-advanced'
+import { shortcutLock } from '../src/shared/commands/shortcut-rules'
+import { EventBus } from '../src/renderer/src/core/events'
+import { DocumentService, settingsDocumentOptions } from '../src/renderer/src/services/documents'
 import { EditorOptionsService, type MonacoEditorOptions } from '../src/renderer/src/services/editor-options'
-import { settingsDocumentOptions } from '../src/renderer/src/services/documents'
-import type { SettingsService, SettingsSnapshot } from '../src/renderer/src/settings/SettingsService'
+import { createQueryEditor } from '../src/renderer/src/editor/create-editor'
+import { draftFrom } from '../src/renderer/src/settings/options-form'
+import MonacoAdvancedPreview from '../src/renderer/src/settings/MonacoAdvancedPreview'
+import OptionsDialog from '../src/renderer/src/settings/OptionsDialog'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import { ShortcutsProvider } from '../src/renderer/src/core/ShortcutsContext'
+import { createFakeShortcutsService } from '../src/renderer/src/core/ShortcutsService.fake'
+import { SettingsService, type SettingsSnapshot } from '../src/renderer/src/settings/SettingsService'
+import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { SettingsPatch } from '../src/shared/settings/schema'
+import { loadMonaco } from './fixtures/monaco-runtime'
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+const cleanups: (() => void)[] = []
+afterEach(() => {
+  while (cleanups.length) cleanups.pop()!()
+})
 
 function fakeSettings(initial: Partial<SettingsValues> = {}) {
   let snapshot: SettingsSnapshot = { revision: 1, values: { ...defaultSettings, ...initial }, loaded: true }
@@ -32,7 +53,6 @@ describe('Monaco Advanced editor options', () => {
     expect(monaco.selectedTextMatchMode).toBe('caseInsensitive')
     expect(monaco.selectionHighlightMultiline).toBe(false)
     expect(monaco.occurrencesHighlight).toBe('off')
-    expect(monaco.bracketPairColorization).toEqual({ enabled: true })
     expect(monaco.folding).toBe(true)
     expect(monaco.showFoldingControls).toBe('mouseover')
     expect(monaco.stickyScroll).toEqual({ enabled: false, maxLineCount: 5 })
@@ -48,18 +68,24 @@ describe('Monaco Advanced editor options', () => {
     options.dispose()
   })
 
-  it('pushes every Monaco Advanced customization live to bound editors', () => {
+  it('pushes every Monaco Advanced customization live to bound editors and clamps lineHeight below Monaco\'s 8px floor', () => {
     const { service, patch } = fakeSettings()
     const options = new EditorOptionsService(service)
     const applied: MonacoEditorOptions[] = []
     const binding = options.bindEditor({ updateOptions: next => { applied.push(next) } })
     expect(applied).toHaveLength(1)
 
+    // Monaco interprets 1–7 as an em multiplier rather than pixels; EditorOptionsService clamps positive values < 8 to 8.
+    patch({ 'textEditor.monaco.lineHeight': 5 })
+    expect(applied.at(-1)!.lineHeight).toBe(8)
+    patch({ 'textEditor.monaco.lineHeight': 0 })
+    expect(applied.at(-1)!.lineHeight).toBe(0)
+
     patch({
+      'textEditor.monaco.selectionHighlight': false,
       'textEditor.monaco.selectedTextMatchMode': 'caseSensitive',
       'textEditor.monaco.selectionHighlightMultiline': true,
       'textEditor.monaco.occurrencesHighlight': 'singleFile',
-      'textEditor.monaco.bracketPairColorization': false,
       'textEditor.monaco.roundedSelection': false,
       'textEditor.monaco.cursorStyle': 'block',
       'textEditor.monaco.cursorBlinking': 'solid',
@@ -88,6 +114,8 @@ describe('Monaco Advanced editor options', () => {
       'textEditor.monaco.smoothScrolling': true,
       'textEditor.monaco.scrollBeyondLastLine': true,
       'textEditor.monaco.fastScrollSensitivity': 8,
+      'textEditor.monaco.lineNumbersStyle': 'interval',
+      'textEditor.monaco.wordWrapMode': 'wordWrapColumn',
       'textEditor.monaco.wordWrapColumn': 120,
       'textEditor.monaco.wrappingIndent': 'deepIndent',
       'textEditor.monaco.autoClosingBrackets': 'never',
@@ -102,10 +130,10 @@ describe('Monaco Advanced editor options', () => {
     })
 
     const latest = applied.at(-1)!
+    expect(latest.selectionHighlight).toBe(false)
     expect(latest.selectedTextMatchMode).toBe('caseSensitive')
     expect(latest.selectionHighlightMultiline).toBe(true)
     expect(latest.occurrencesHighlight).toBe('singleFile')
-    expect(latest.bracketPairColorization).toEqual({ enabled: false })
     expect(latest.roundedSelection).toBe(false)
     expect(latest.cursorStyle).toBe('block')
     expect(latest.cursorBlinking).toBe('solid')
@@ -128,6 +156,8 @@ describe('Monaco Advanced editor options', () => {
     expect(latest.smoothScrolling).toBe(true)
     expect(latest.scrollBeyondLastLine).toBe(true)
     expect(latest.fastScrollSensitivity).toBe(8)
+    expect(latest.lineNumbers).toBe('interval')
+    expect(latest.wordWrap).toBe('off')
     expect(latest.wordWrapColumn).toBe(120)
     expect(latest.wrappingIndent).toBe('deepIndent')
     expect(latest.autoClosingBrackets).toBe('never')
@@ -138,6 +168,10 @@ describe('Monaco Advanced editor options', () => {
     expect(latest.acceptSuggestionOnEnter).toBe('smart')
     expect(latest.wordBasedSuggestions).toBe('currentDocument')
     expect(latest.find).toEqual({ autoFindInSelection: 'always', seedSearchStringFromSelection: 'selection', loop: false, addExtraSpaceOnTop: false })
+
+    patch({ 'textEditor.sql.wordWrap': true })
+    expect(applied.at(-1)!.wordWrap).toBe('wordWrapColumn')
+
     binding.dispose()
     options.dispose()
   })
@@ -177,14 +211,225 @@ describe('Monaco Advanced editor options', () => {
     options.dispose()
   })
 
-  it('covers every setting declared in monacoAdvancedSettings', () => {
+  it('suppresses minimap, stickyScroll, scrollBeyondLastLine, and rulers on compact editors both at creation and on live updates', () => {
+    const { service, patch } = fakeSettings({
+      'textEditor.monaco.minimapEnabled': true,
+      'textEditor.monaco.stickyScroll': true,
+      'textEditor.monaco.scrollBeyondLastLine': true,
+      'textEditor.monaco.rulerColumn': 80
+    })
+    const editorOptions = new EditorOptionsService(service)
+    cleanups.push(() => editorOptions.dispose())
+    const seen: Record<string, unknown>[] = []
+    const host = document.createElement('div')
+    document.body.append(host)
+    cleanups.push(() => host.remove())
+    const fakeMonaco = {
+      editor: {
+        create: (_el: HTMLElement, opts: Record<string, unknown>) => {
+          seen.push(opts)
+          return {
+            getId: () => 'compact-1',
+            getDomNode: () => null,
+            getContainerDomNode: () => host,
+            updateOptions: (next: Record<string, unknown>) => { seen.push(next) },
+            onDidChangeModel: () => ({ dispose() {} }),
+            getContribution: () => undefined,
+            dispose: () => {}
+          }
+        }
+      }
+    }
+    const panes = { getSnapshot: () => ({ editor: true }), subscribe: () => () => {} }
+    const created = createQueryEditor(
+      { monaco: fakeMonaco as never, editorOptions, panes: panes as never },
+      host,
+      { compact: true, inEditorPane: false }
+    )
+    cleanups.push(() => created.dispose())
+
+    for (const opts of seen) {
+      expect((opts.minimap as { enabled: boolean }).enabled).toBe(false)
+      expect((opts.stickyScroll as { enabled: boolean }).enabled).toBe(false)
+      expect(opts.scrollBeyondLastLine).toBe(false)
+      expect(opts.rulers).toEqual([])
+    }
+    patch({ 'textEditor.monaco.rulerColumn': 120, 'textEditor.monaco.minimapSide': 'left' })
+    const updated = seen.at(-1)!
+    expect((updated.minimap as { enabled: boolean }).enabled).toBe(false)
+    expect((updated.stickyScroll as { enabled: boolean }).enabled).toBe(false)
+    expect(updated.scrollBeyondLastLine).toBe(false)
+    expect(updated.rulers).toEqual([])
+  })
+
+  it('toggles real Monaco model bracketPairColorizationOptions while keeping plain large-value models uncolored', async () => {
+    const { monaco } = await loadMonaco()
+    const { service, patch } = fakeSettings()
+    const documents = new DocumentService(
+      (text, uri, language) => monaco.editor.createModel(text, language, monaco.Uri.parse(uri)),
+      {} as never,
+      new EventBus(),
+      cb => cb(),
+      settingsDocumentOptions(() => service.getSnapshot().values)
+    )
+    cleanups.push(() => documents.dispose())
+
+    const query = documents.create('q.sql', 'SELECT SUM((1 + (2)))', 'master')
+    // openText marks values over 65,536 characters as plain (no bracket matching or colorization).
+    const plain = documents.openText({ name: 'large.json', text: `{"a": "${'x'.repeat(70_000)}"}`, kind: 'json' })
+    const queryModel = documents.getModel(query.id)!
+    const plainModel = documents.getModel(plain.id)!
+
+    expect(queryModel.getOptions().bracketPairColorizationOptions.enabled).toBe(true)
+    expect(plainModel.getOptions().bracketPairColorizationOptions.enabled).toBe(false)
+
+    patch({ 'textEditor.monaco.bracketPairColorization': false })
+    documents.refreshOptions()
+    expect(queryModel.getOptions().bracketPairColorizationOptions.enabled).toBe(false)
+    expect(plainModel.getOptions().bracketPairColorizationOptions.enabled).toBe(false)
+
+    patch({ 'textEditor.monaco.bracketPairColorization': true })
+    documents.refreshOptions()
+    expect(queryModel.getOptions().bracketPairColorizationOptions.enabled).toBe(true)
+    expect(plainModel.getOptions().bracketPairColorizationOptions.enabled).toBe(false)
+  })
+
+  it('keeps Join Lines unlocked for custom shortcuts on Windows and Linux while locked on macOS', () => {
+    expect(shortcutLock('edit.joinLines', 'win32')).toBeUndefined()
+    expect(shortcutLock('edit.joinLines', 'linux')).toBeUndefined()
+    expect(shortcutLock('edit.joinLines', 'darwin')?.source).toBe('editor')
+  })
+
+  it('covers every setting declared in monacoAdvancedSettings with varia: true', () => {
     expect(monacoAdvancedSettings.length).toBe(48)
     const keys = monacoAdvancedSettings.map(def => def.key)
     expect(new Set(keys).size).toBe(keys.length)
     for (const def of monacoAdvancedSettings) {
       expect(def.page).toBe('textEditor.monacoAdvanced')
+      expect(def.varia).toBe(true)
       expect(def.key.startsWith('textEditor.monaco.')).toBe(true)
     }
-    vi.restoreAllMocks()
+    const matchMode = monacoAdvancedSettings.find(def => def.key === 'textEditor.monaco.selectedTextMatchMode')!
+    expect('enabledBy' in matchMode).toBe(false)
+  })
+})
+
+describe('MonacoAdvancedPreview and OptionsDialog integration', () => {
+  function mount(node: ReturnType<typeof createElement>): HTMLElement {
+    const host = document.createElement('div')
+    document.body.append(host)
+    let root: Root | undefined
+    act(() => { root = createRoot(host); root.render(node) })
+    cleanups.push(() => { act(() => { root?.unmount() }); host.remove() })
+    return host
+  }
+
+  it('renders live preview region accurately for sticky scroll, interval line numbers, cursorWidth, whitespace, rulerColumn, and bracket guides', () => {
+    const draft = draftFrom({
+      ...defaultSettings,
+      'textEditor.monaco.stickyScroll': true,
+      'textEditor.monaco.lineNumbersStyle': 'interval',
+      'textEditor.monaco.cursorStyle': 'line',
+      'textEditor.monaco.cursorWidth': 5,
+      'textEditor.monaco.cursorBlinking': 'phase',
+      'textEditor.monaco.lineHeight': 4,
+      'textEditor.monaco.renderWhitespace': 'selection',
+      'textEditor.monaco.rulerColumn': 120,
+      'textEditor.monaco.bracketPairGuides': 'all',
+      'textEditor.monaco.minimapEnabled': true,
+      'textEditor.monaco.minimapSide': 'left'
+    })
+    const host = mount(createElement(MonacoAdvancedPreview, { draft }))
+    const region = host.querySelector('section#monaco-advanced-preview[aria-label="Monaco Advanced live preview"]')
+    expect(region).not.toBeNull()
+
+    // Sticky scroll pins line 9 inside .monaco-preview-main without duplicating it in .monaco-preview-surface.
+    expect(host.querySelectorAll('.monaco-preview-sticky .monaco-preview-line')).toHaveLength(1)
+    expect(host.querySelectorAll('.monaco-preview-surface .monaco-preview-line')).toHaveLength(4)
+    expect(host.querySelector('.monaco-preview-main > .monaco-preview-sticky')).not.toBeNull()
+
+    // Interval numbering shows 10 (every 10th), 11 (current), and 13 (last line).
+    const surfaceNumbers = [...host.querySelectorAll('.monaco-preview-surface .monaco-preview-ln')].map(el => el.textContent)
+    expect(surfaceNumbers).toEqual(['10', '11', '', '13'])
+
+    // Line height < 8 clamps to 8px matching EditorOptionsService; cursorWidth applies to line caret.
+    expect((host.querySelector('.monaco-preview-surface') as HTMLElement).style.lineHeight).toBe('8px')
+    const caret = host.querySelector('.monaco-preview-caret') as HTMLElement
+    expect(caret.classList.contains('is-blink-phase')).toBe(true)
+    expect(caret.style.width).toBe('5px')
+
+    // Ruler column uses dynamic calc() without clamping 120 down to 580px.
+    const ruler = host.querySelector('.monaco-preview-ruler') as HTMLElement
+    expect(ruler.style.left).toContain('120ch')
+
+    // Selection whitespace renders a whitespace marker inside the selected span, and `all` bracket guides mark nested calls.
+    expect(host.querySelector('.monaco-preview-sel .monaco-preview-ws')).not.toBeNull()
+    expect(host.querySelector('.monaco-preview-bguide-nested')).not.toBeNull()
+  })
+
+  it('syncs the description pane with Monaco Advanced section chips, toggles Live Preview with aria-expanded, and resets chips from Search', async () => {
+    const settings = new SettingsService({
+      getSettings: async () => ({ ok: true, value: { revision: 1, values: defaultSettings } }),
+      updateSettings: async () => ({ ok: true, value: { revision: 1, values: defaultSettings } }),
+      onSettingsChanged: () => () => {}
+    } as never)
+    cleanups.push(() => settings.dispose())
+    settings.openDialog('textEditor.monacoAdvanced')
+    const shortcuts = createFakeShortcutsService({ platform: 'win32' })
+    cleanups.push(() => shortcuts.dispose())
+    const workbench = {
+      settings,
+      platform: 'win32',
+      keybindings: { capture: () => () => {} },
+      documents: { focusActive: () => {} }
+    } as unknown as Workbench
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    let root: Root | undefined
+    await act(async () => {
+      root = createRoot(host)
+      root.render(
+        createElement(WorkbenchProvider, {
+          workbench,
+          children: createElement(ShortcutsProvider, {
+            shortcuts,
+            children: createElement(OptionsDialog, { page: 'textEditor.monacoAdvanced' })
+          })
+        })
+      )
+    })
+    cleanups.push(() => { act(() => { root?.unmount() }); host.remove() })
+
+    const descTitle = () => host.querySelector('.options-description-head strong')?.textContent
+    expect(descTitle()).toBe('Highlight matching selections')
+
+    // Filtering by section chip updates the bottom description pane to the first visible setting in that section.
+    const chips = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Monaco Advanced sections"] button')]
+    const minimapChip = chips.find(btn => btn.textContent?.startsWith('Minimap & Scrolling'))!
+    act(() => { minimapChip.click() })
+    expect(descTitle()).toBe('Show minimap')
+
+    // Live Preview button exposes aria-expanded + aria-controls and toggles the section.
+    const toggle = host.querySelector<HTMLButtonElement>('.options-monaco-preview-toggle')!
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle.getAttribute('aria-controls')).toBe('monaco-advanced-preview')
+    expect(host.querySelector('#monaco-advanced-preview')).not.toBeNull()
+    act(() => { toggle.click() })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(host.querySelector('#monaco-advanced-preview')).toBeNull()
+
+    // Searching and navigating back via the breadcrumb resets the stale section chip to All.
+    const search = host.querySelector<HTMLInputElement>('[data-options-search]')!
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(search, 'ligatures')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const crumb = [...host.querySelectorAll<HTMLButtonElement>('.options-search-crumb')].find(btn => btn.textContent?.includes('Monaco Advanced'))!
+    act(() => { crumb.click() })
+    const allChip = host.querySelector<HTMLButtonElement>('[aria-label="Monaco Advanced sections"] button')!
+    expect(allChip.getAttribute('aria-pressed')).toBe('true')
+    expect(descTitle()).toBe('Highlight matching selections')
   })
 })

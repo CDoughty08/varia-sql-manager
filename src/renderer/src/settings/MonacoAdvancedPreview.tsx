@@ -9,8 +9,9 @@ interface Props {
 
 /**
  * Live Transact-SQL preview on Tools › Options › Text Editor › Monaco Advanced: responds immediately to draft
- * changes (selection highlight & case sensitivity, minimap, sticky scroll, line number style, cursor shape/blinking,
- * whitespace, indent & bracket guides, folding controls, vertical ruler, ligatures, line height, and letter spacing).
+ * changes (selection highlight & case sensitivity, minimap, sticky scroll, line number style, cursor shape/width/
+ * blinking, whitespace, indent & bracket guides, folding controls, vertical ruler, ligatures, line height, and
+ * letter spacing).
  */
 export default function MonacoAdvancedPreview({ draft, theme }: Props) {
   const selectionHighlight = draft['textEditor.monaco.selectionHighlight'] === true
@@ -23,6 +24,7 @@ export default function MonacoAdvancedPreview({ draft, theme }: Props) {
   const roundedSelection = draft['textEditor.monaco.roundedSelection'] === true
   const cursorStyle = String(draft['textEditor.monaco.cursorStyle'] ?? 'line')
   const cursorBlinking = String(draft['textEditor.monaco.cursorBlinking'] ?? 'blink')
+  const cursorWidth = Number(draft['textEditor.monaco.cursorWidth']) || 0
   const lineHeight = Number(draft['textEditor.monaco.lineHeight']) || 0
   const letterSpacing = Number(draft['textEditor.monaco.letterSpacing']) || 0
   const ligatures = draft['textEditor.monaco.fontLigatures'] === true
@@ -53,13 +55,21 @@ export default function MonacoAdvancedPreview({ draft, theme }: Props) {
     '--sql-b2': theme.colors['editorBracketHighlight.foreground2']
   } as CSSProperties : undefined
 
+  // Match Monaco's pixel floor (MINIMUM_LINE_HEIGHT = 8) enforced by EditorOptionsService.
+  const effectiveLineHeight = lineHeight > 0 ? Math.min(48, Math.max(8, lineHeight)) : 0
   const surfaceStyle: CSSProperties = {
-    ...lineHeight > 0 ? { lineHeight: `${Math.min(48, Math.max(12, lineHeight))}px` } : {},
+    ...effectiveLineHeight > 0 ? { lineHeight: `${effectiveLineHeight}px` } : {},
     ...letterSpacing !== 0 ? { letterSpacing: `${Math.min(10, Math.max(-2, letterSpacing))}px` } : {}
   }
 
+  const caretStyle: CSSProperties | undefined = cursorStyle === 'line' && cursorWidth > 0
+    ? { width: `${Math.min(8, Math.max(1, cursorWidth))}px`, marginRight: `-${Math.min(8, Math.max(1, cursorWidth))}px` }
+    : undefined
+
   const sp = (kind: 'mid' | 'trail'): ReactNode => {
-    if (renderWhitespace === 'all' || (renderWhitespace === 'trailing' && kind === 'trail')) return <span className="monaco-preview-ws">·</span>
+    if (renderWhitespace === 'all' || ((renderWhitespace === 'trailing' || renderWhitespace === 'boundary') && kind === 'trail')) {
+      return <span className="monaco-preview-ws">·</span>
+    }
     return ' '
   }
   const indent = (active: boolean): ReactNode => {
@@ -73,20 +83,46 @@ export default function MonacoAdvancedPreview({ draft, theme }: Props) {
     : text
   const whl = (text: string): ReactNode => occurrencesHighlight ? <span className="monaco-preview-whl">{text}</span> : text
 
-  const currentLine = 3
+  // Number lines 9–13 with currentLine 11 so Interval clearly shows current (11), every 10th (10), and final (13).
+  const currentLine = 11
+  const lastLine = 13
   const formatLineNumber = (n: number): string => {
     if (!showLineNumbers) return ''
     if (lineNumbersStyle === 'relative') return n === currentLine ? String(n) : String(Math.abs(n - currentLine))
-    if (lineNumbersStyle === 'interval') return n === currentLine || n % 5 === 0 ? String(n) : ''
+    if (lineNumbersStyle === 'interval') return n === currentLine || n % 10 === 0 || n === lastLine ? String(n) : ''
     return String(n)
   }
 
-  const lines: readonly { readonly n: number; readonly fold?: string; readonly current?: boolean; readonly content: ReactNode }[] = [
-    { n: 1, fold: '▾', content: <><span className="sql-kw">WITH</span> ActiveOrders <span className="sql-kw">AS</span> {br('(', 1)}</> },
-    { n: 2, content: <>{indent(false)}<span className="sql-kw">SELECT</span>{sp('mid')}{whl('o')}.<span className={'monaco-preview-sel' + (roundedSelection ? '' : ' is-sharp')}>CustomerId</span>,{sp('mid')}<span className="sql-fn">SUM</span>{br('(', 2)}{whl('o')}.TotalAmount{br(')', 2)}{sp('mid')}<span className="sql-kw">AS</span>{sp('mid')}Revenue</> },
-    { n: 3, current: true, content: <>{indent(true)}<span className="sql-kw">FROM</span>{sp('mid')}dbo.Orders{sp('mid')}<span className="sql-kw">AS</span>{sp('mid')}{whl('o')}<span className={`monaco-preview-caret is-${cursorStyle}` + (cursorBlinking === 'solid' ? ' is-solid' : '')} aria-hidden="true" />{sp('mid')}<span className="sql-kw">WHERE</span>{sp('mid')}{whl('o')}.Status{sp('mid')}{ligatures ? '≠' : '<>'}{sp('mid')}<span className="sql-str">{'\'Void\''}</span>{sp('mid')}<span className="sql-kw">AND</span>{sp('mid')}{whl('o')}.TotalAmount{sp('mid')}{ligatures ? '≥' : '>='}{sp('mid')}<span className="sql-num">100</span>{sp('trail')}{sp('trail')}</> },
-    { n: 4, content: <>{indent(false)}<span className="sql-kw">GROUP BY</span>{sp('mid')}{whl('o')}.{shl('customerid', false)} <span className="sql-cm">-- case-insensitive match</span></> },
-    { n: 5, content: <>{br(')', 1)} <span className="sql-kw">SELECT</span>{sp('mid')}a.{shl('CustomerId', true)},{sp('mid')}a.Revenue{sp('mid')}<span className="sql-kw">FROM</span>{sp('mid')}ActiveOrders{sp('mid')}a{sp('mid')}<span className="sql-kw">ORDER BY</span>{sp('mid')}a.{shl('CUSTOMERID', false)};</> }
+  const nestedCall = (inner: ReactNode): ReactNode => bracketGuides === 'all'
+    ? <span className="monaco-preview-bguide-nested">{inner}</span>
+    : inner
+
+  const headerLine = {
+    n: 9,
+    fold: '▾',
+    content: <><span className="sql-kw">WITH</span>{sp('mid')}ActiveOrders{sp('mid')}<span className="sql-kw">AS</span>{sp('mid')}{br('(', 1)}</>
+  }
+  const bodyLines: readonly { readonly n: number; readonly fold?: string; readonly current?: boolean; readonly content: ReactNode }[] = [
+    ...stickyScroll ? [] : [headerLine],
+    {
+      n: 10,
+      content: <>{indent(false)}<span className="sql-kw">SELECT</span>{sp('mid')}{whl('o')}.<span className={'monaco-preview-sel' + (roundedSelection ? '' : ' is-sharp')}>CustomerId</span>,{sp('mid')}<span className="sql-fn">SUM</span>{nestedCall(<>{br('(', 2)}{whl('o')}.TotalAmount{br(')', 2)}</>)}{sp('mid')}<span className="sql-kw">AS</span>{sp('mid')}Revenue</>
+    },
+    {
+      n: 11,
+      current: true,
+      content: <>{indent(true)}<span className="sql-kw">FROM</span>{sp('mid')}dbo.Orders{sp('mid')}<span className="sql-kw">AS</span>{sp('mid')}{whl('o')}<span className={`monaco-preview-caret is-${cursorStyle} is-blink-${cursorBlinking}`} style={caretStyle} aria-hidden="true" />{sp('mid')}<span className="sql-kw">WHERE</span>{sp('mid')}{whl('o')}.Status{sp('mid')}{ligatures ? '≠' : '<>'}{sp('mid')}<span className="sql-str">{'\'Void\''}</span>{sp('mid')}<span className="sql-kw">AND</span>{sp('mid')}{whl('o')}.TotalAmount{sp('mid')}{ligatures ? '≥' : '>='}{sp('mid')}<span className="sql-num">100</span>{sp('trail')}{sp('trail')}</>
+    },
+    {
+      n: 12,
+      content: <>{indent(false)}{renderWhitespace === 'selection'
+        ? <span className={'monaco-preview-sel' + (roundedSelection ? '' : ' is-sharp')}><span className="sql-kw">GROUP</span><span className="monaco-preview-ws">·</span><span className="sql-kw">BY</span></span>
+        : <><span className="sql-kw">GROUP</span>{sp('mid')}<span className="sql-kw">BY</span></>}{sp('mid')}{whl('o')}.{shl('customerid', false)}{sp('mid')}<span className="sql-cm">--{sp('mid')}case-insensitive{sp('mid')}match</span></>
+    },
+    {
+      n: 13,
+      content: <>{br(')', 1)}{sp('mid')}<span className="sql-kw">SELECT</span>{sp('mid')}a.{shl('CustomerId', true)},{sp('mid')}a.Revenue{sp('mid')}<span className="sql-kw">FROM</span>{sp('mid')}ActiveOrders{sp('mid')}a{sp('mid')}<span className="sql-kw">ORDER</span>{sp('mid')}<span className="sql-kw">BY</span>{sp('mid')}a.{shl('CUSTOMERID', false)};</>
+    }
   ]
 
   const metaParts = [
@@ -97,28 +133,37 @@ export default function MonacoAdvancedPreview({ draft, theme }: Props) {
     rulerColumn > 0 ? `Ruler: ${rulerColumn}` : undefined
   ].filter(Boolean)
 
-  const rulerLeft = rulerColumn > 0 ? `${Math.min(580, 48 + Math.round(rulerColumn * 7))}px` : undefined
+  const gutterPx = (showLineNumbers ? 32 : 0) + (showFold ? 14 : 0) + 6
+  const rulerLeft = rulerColumn > 0 ? `calc(${gutterPx}px + ${rulerColumn}ch)` : undefined
 
-  return <div className="options-sql-preview monaco-preview" style={syntaxVars} aria-label="Monaco Advanced live preview">
+  return <section id="monaco-advanced-preview" className="options-sql-preview monaco-preview" style={syntaxVars} aria-label="Monaco Advanced live preview">
     <div className="options-sql-preview-head">
       <span className="monaco-preview-status"><span className="monaco-preview-live-dot" aria-hidden="true" />Live Editor Preview · {metaParts.join(' · ')}</span>
-      <span>Transact-SQL</span>
+      <span className="monaco-preview-lang">Transact-SQL</span>
     </div>
     <div className="monaco-preview-body">
-      {stickyScroll && <div className="monaco-preview-sticky"><span className="sql-kw">WITH</span> ActiveOrders <span className="sql-kw">AS</span> {br('(', 1)}</div>}
       {minimapEnabled && minimapSide === 'left' && <MinimapPreview characters={minimapCharacters} alwaysSlider={minimapSlider === 'always'} side="left" />}
-      <div className="monaco-preview-surface" style={surfaceStyle}>
-        {rulerLeft && <span className="monaco-preview-ruler" style={{ left: rulerLeft }} aria-hidden="true" />}
-        {lines.map(line => {
-          const activeLine = line.current && (lineHighlightStyle === 'line' || lineHighlightStyle === 'all')
-          const activeGutter = line.current && (lineHighlightStyle === 'gutter' || lineHighlightStyle === 'all')
-          const showBracketGuide = bracketGuides !== 'off' && line.n >= 2 && line.n <= 4
-          return <div key={line.n} className={'monaco-preview-line' + (line.current ? ' is-current' : '') + (activeLine ? ' has-line-hl' : '') + (activeGutter ? ' has-gutter-hl' : '')}>
-            {showLineNumbers && <span className="monaco-preview-ln">{formatLineNumber(line.n)}</span>}
-            {showFold && <span className={'monaco-preview-fold' + (foldingControls === 'mouseover' ? ' is-muted' : '')}>{line.fold ?? ''}</span>}
-            <span className={'monaco-preview-code' + (showBracketGuide ? ' has-bguide' : '')}>{line.content}</span>
+      <div className="monaco-preview-main">
+        {stickyScroll && <div className="monaco-preview-sticky" style={surfaceStyle}>
+          <div className="monaco-preview-line">
+            {showLineNumbers && <span className="monaco-preview-ln">{formatLineNumber(headerLine.n)}</span>}
+            {showFold && <span className={'monaco-preview-fold' + (foldingControls === 'mouseover' ? ' is-muted' : '')}>{headerLine.fold}</span>}
+            <span className="monaco-preview-code">{headerLine.content}</span>
           </div>
-        })}
+        </div>}
+        <div className="monaco-preview-surface" style={surfaceStyle}>
+          {rulerLeft && <span className="monaco-preview-ruler" style={{ left: rulerLeft }} aria-hidden="true" />}
+          {bodyLines.map(line => {
+            const activeLine = line.current && (lineHighlightStyle === 'line' || lineHighlightStyle === 'all')
+            const activeGutter = line.current && (lineHighlightStyle === 'gutter' || lineHighlightStyle === 'all')
+            const showBracketGuide = bracketGuides !== 'off' && line.n >= 10 && line.n <= 12
+            return <div key={line.n} className={'monaco-preview-line' + (line.current ? ' is-current' : '') + (activeLine ? ' has-line-hl' : '') + (activeGutter ? ' has-gutter-hl' : '')}>
+              {showLineNumbers && <span className="monaco-preview-ln">{formatLineNumber(line.n)}</span>}
+              {showFold && <span className={'monaco-preview-fold' + (foldingControls === 'mouseover' ? ' is-muted' : '')}>{line.fold ?? ''}</span>}
+              <span className={'monaco-preview-code' + (showBracketGuide ? (bracketGuides === 'all' ? ' has-bguide is-all' : ' has-bguide') : '')}>{line.content}</span>
+            </div>
+          })}
+        </div>
       </div>
       {minimapEnabled && minimapSide === 'right' && <MinimapPreview characters={minimapCharacters} alwaysSlider={minimapSlider === 'always'} side="right" />}
       <div className="monaco-preview-overview" aria-hidden="true">
@@ -129,7 +174,7 @@ export default function MonacoAdvancedPreview({ draft, theme }: Props) {
         </>}
       </div>
     </div>
-  </div>
+  </section>
 }
 
 function MinimapPreview({ characters, alwaysSlider, side }: { readonly characters: boolean; readonly alwaysSlider: boolean; readonly side: 'left' | 'right' }) {

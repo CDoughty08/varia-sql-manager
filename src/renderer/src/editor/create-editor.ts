@@ -1,6 +1,7 @@
 import type { editor } from 'monaco-editor'
 import type { Workbench } from '../core/workbench'
 import type { Disposable } from '../core/types'
+import type { MonacoEditorOptions } from '../services/editor-options'
 import { editorFontFamily } from '../fonts'
 import { bindExplorerDrop } from '../explorer/drop'
 import { bindPeekCardKey } from '../languages/EditorPeekService'
@@ -41,12 +42,23 @@ const defaultEditorOptions: editor.IStandaloneEditorConstructionOptions = {
   acceptSuggestionOnEnter: 'off'
 }
 
+/** Compact cards (Peek, Agent Job Steps) omit chrome that crowds short or narrow editors. */
+const compactEditorOptions = (options: MonacoEditorOptions): MonacoEditorOptions => ({
+  ...options,
+  minimap: { ...options.minimap, enabled: false },
+  stickyScroll: { ...options.stickyScroll, enabled: false },
+  scrollBeyondLastLine: false,
+  rulers: []
+})
+
 /**
  * Creates a query editor in `container`. Each editor group has one, which shows the group's active text document; Peek has
  * one per card or tab, read-only (`use`).
  */
 export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorOptions' | 'panes'> & Partial<Pick<Workbench, 'gestures' | 'commands' | 'editorPeek'>>, container: HTMLElement, use: QueryEditorUse = {}): QueryEditorInstance {
   const readOnly = use.readOnly
+  const transform = use.compact ? compactEditorOptions : undefined
+  const initialOptions = workbench.editorOptions.monacoOptions()
   // Dockview clips panel contents and creates stacking contexts. Keep Monaco's widgets in the document that
   // owns this editor, outside those ancestors; fixed positioning lets Monaco constrain them to the window's edges.
   const overflow = container.ownerDocument.createElement('div')
@@ -59,7 +71,7 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
     overflowWidgetsDomNode: overflow,
     fixedOverflowWidgets: true,
     // Tools › Options: General, Transact-SQL, Fonts and Colors, and Monaco Advanced. Indentation is the model's.
-    ...workbench.editorOptions.monacoOptions(),
+    ...(transform ? transform(initialOptions) : initialOptions),
     fontFamily: editorFontFamily,
     automaticLayout: true,
     padding: { top: use.compact ? 4 : 16 },
@@ -79,7 +91,7 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
   })
   overflow.setAttribute('data-query-editor-id', instance.getId())
   if (use.widgetHostAttribute) overflow.setAttribute(use.widgetHostAttribute, '')
-  const options = workbench.editorOptions.bindEditor(instance)
+  const options = workbench.editorOptions.bindEditor(instance, transform)
   // The external host needs Monaco's current theme/high-contrast classes too, including after a new model replaces
   // its view. Observe just that view's class attribute, never the editor's changing text DOM.
   const Observer = container.ownerDocument.defaultView?.MutationObserver ?? MutationObserver

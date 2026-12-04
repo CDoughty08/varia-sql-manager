@@ -1053,8 +1053,8 @@
         },
         "editor.selectionHighlightBackground": {
           "$ref": "#/definitions/value",
-          "description": "(VS Code) Other occurrences of the selected text in the editor. Default $accent/18 (Dark #8f9cff2e, Light #4453d02e).",
-          "markdownDescription": "(VS Code) Other occurrences of the selected text in the editor. Default `$accent/18` (Dark `#8f9cff2e`, Light `#4453d02e`)."
+          "description": "(VS Code) Other occurrences of the selected text in the editor. Default $accent/9 (Dark #8f9cff17, Light #4453d017).",
+          "markdownDescription": "(VS Code) Other occurrences of the selected text in the editor. Default `$accent/9` (Dark `#8f9cff17`, Light `#4453d017`)."
         },
         "editor.selectionHighlightBorder": {
           "$ref": "#/definitions/value",
@@ -1068,8 +1068,8 @@
         },
         "editor.wordHighlightBackground": {
           "$ref": "#/definitions/value",
-          "description": "(VS Code) Other occurrences of the symbol at the caret. Default $accent/12 (Dark #8f9cff1f, Light #4453d01f).",
-          "markdownDescription": "(VS Code) Other occurrences of the symbol at the caret. Default `$accent/12` (Dark `#8f9cff1f`, Light `#4453d01f`)."
+          "description": "(VS Code) Other occurrences of the symbol at the caret. Default Dark $accent/7, Light $accent/6 (Dark #8f9cff12, Light #4453d00f).",
+          "markdownDescription": "(VS Code) Other occurrences of the symbol at the caret. Default Dark `$accent/7`, Light `$accent/6` (Dark `#8f9cff12`, Light `#4453d00f`)."
         },
         "editor.wordHighlightBorder": {
           "$ref": "#/definitions/value",

@@ -1065,7 +1065,7 @@ export const commandCatalog = {
   },
   // Text commands that read the query's tokens, so strings, comments and variables never change
   // (src/renderer/src/editor/sql-transforms.ts): Toggle Brackets is SQL Server's, the comma commands read GoogleSQL too. Ctrl+[
-  // is free in the query editor: Monaco's indent and outdent lines actions are not loaded, and Tab and Shift+Tab indent.
+  // overrides Monaco's outdentLines action in the query editor; Tab, Shift+Tab, and Edit › Advanced handle indentation.
   'edit.toggleBrackets': {
     title: 'Toggle Brackets', category: 'Edit', keywords: ['brackets', 'quote', 'quotename', 'identifiers', 'names', 'delimit', 'square'],
     precondition: 'activeDocumentIsQuery && !activeDocumentCrossFile', unavailableHint: 'Open a SQL Server query first.',
