@@ -93,17 +93,19 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
     public bool DefaultProjectSet => defaults is { } read && read.Session == Id && read.ProjectSet;
     public void SetDefaults(string? project, string? dataset, bool projectSet) => defaults = Id is { } id ? (id, project, dataset, projectSet) : null;
     string? staleIn;
+    bool staleProject;
     /// <summary>Whether a job that named the defaults ended without Varia reading them (Stop, a failed read): the next job in
-    /// the session reads them first. Until then a project it may have set counts as set to one Varia cannot name, so no
-    /// default dataset goes out that BigQuery could refuse.</summary>
+    /// the session reads them first. The values last read stay as they are (the query bar shows them); until the read, a
+    /// project the job may have set keeps the default dataset out (<see cref="DefaultsStaleProject"/>).</summary>
     public bool DefaultsStale => staleIn is not null && staleIn == Id;
+    public bool DefaultsStaleProject => DefaultsStale && staleProject;
     public void MarkDefaultsStale(bool project)
     {
         if (Id is not { } id) return;
+        staleProject = project || DefaultsStale && staleProject;
         staleIn = id;
-        if (project) SetDefaults(null, DefaultDataset, true);
     }
-    public void DefaultsRead() => staleIn = null;
+    public void DefaultsRead() { staleIn = null; staleProject = false; }
 
     /// <summary>The most temp table names a session keeps; more are counted, not named.</summary>
     public const int MaxTempTables = 256;
@@ -407,7 +409,8 @@ internal sealed partial class BigQueryService
     /// whose default dataset is in another project than the session's <c>@@dataset_project_id</c>, so none is sent then, nor
     /// when the script itself assigns <c>@@dataset_project_id</c>: its later statements would be refused.</summary>
     internal static DatasetReference? DefaultDatasetFor(string project, string? dataset, BigQueryTabSession? session, bool setsProject) =>
-        dataset is null || setsProject || session is { DefaultProjectSet: true } && !string.Equals(session.DefaultProject, project, StringComparison.Ordinal)
+        dataset is null || setsProject || session is { DefaultsStaleProject: true }
+            || session is { DefaultProjectSet: true } && !string.Equals(session.DefaultProject, project, StringComparison.Ordinal)
             ? null : new DatasetReference { ProjectId = project, DatasetId = dataset };
 
     /// <summary>A default project or dataset the session answered, kept only within BigQuery's own limits and shapes.</summary>

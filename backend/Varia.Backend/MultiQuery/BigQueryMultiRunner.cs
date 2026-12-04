@@ -565,7 +565,8 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                     {
                         Query = target.Sql,
                         UseLegacySql = false,
-                        DefaultDataset = dataset is null ? null : new DatasetReference { ProjectId = project, DatasetId = dataset },
+                        // The ephemeral session starts clean: only the script's own SET of the project can make BigQuery refuse it.
+                        DefaultDataset = BigQueryService.DefaultDatasetFor(project, dataset, null, GoogleSqlScanner.SessionDefaults(target.Sql).SetsProject),
                         MaximumBytesBilled = cap,
                         CreateSession = null,
                         ConnectionProperties = session?.Id is { } sessionId ? [new ConnectionProperty { Key = "session_id", Value = sessionId }] : null

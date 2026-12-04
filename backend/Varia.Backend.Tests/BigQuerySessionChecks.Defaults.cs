@@ -179,10 +179,26 @@ internal static partial class BigQuerySessionChecks
         bq.Release(bq.Jobs[haltedId]);
         var reads = bq.DefaultReads.Count();
         var afterHalt = await harness.Execute(halted, "SELECT 1");
-        check(haltResult?.Status == "cancelled" && haltResult.BigQuerySession is { DefaultProjectSet: true, DefaultProject: null }
+        check(haltResult?.Status == "cancelled" && haltResult.BigQuerySession is { DefaultProjectSet: null, DefaultProject: null }
             && afterHalt.Result?.Status == "completed" && bq.DefaultReads.Count() == reads + 1 && DefaultProjectOf(bq.UserInserts.Last()) is null
             && Says(afterHalt.Result, "now resolves names in project other-proj") && afterHalt.Result.BigQuerySession is { DefaultProject: "other-proj" },
             $"after a run stopped past its SET of the project, the next query reads the defaults first and runs: {haltResult?.Status} {afterHalt.Code} {afterHalt.Result?.Status} {Texts(afterHalt.Result?.Messages ?? [])}");
+
+        // A SET BigQuery refuses at insert ran nothing: the defaults stay as read, with no extra read and the Dataset box sent.
+        var refusedTab = Tab();
+        await harness.Execute(refusedTab, "SELECT 1");
+        const string typo = "SET @@dataset_project_id = 'x' oops";
+        bq.Failures[typo] = Failure("invalidQuery", "Syntax error: Unexpected identifier \"oops\" at [1:32]");
+        bq.FailAtInsert.Add(typo);
+        var refusedRun = await harness.Execute(refusedTab, typo);
+        bq.Failures.Remove(typo);
+        bq.FailAtInsert.Remove(typo);
+        var readsBefore = bq.DefaultReads.Count();
+        var afterRefused = await harness.Execute(refusedTab, "SELECT 1");
+        check(refusedRun.Result?.Status == "failed" && refusedRun.Result.BigQuerySession is { DefaultProjectSet: null }
+            && afterRefused.Result?.Status == "completed" && bq.DefaultReads.Count() == readsBefore && DefaultProjectOf(bq.UserInserts.Last()) == "varia-alpha"
+            && !Says(afterRefused.Result, "no longer sets a default project"),
+            $"a SET refused at insert leaves the session's defaults alone: {refusedRun.Result?.Status} {afterRefused.Result?.Status} {bq.DefaultReads.Count() - readsBefore} {Texts(afterRefused.Result?.Messages ?? [])}");
     }
 
     static async Task SessionInfoAsync(Action<bool, string> check, JsonObject key)

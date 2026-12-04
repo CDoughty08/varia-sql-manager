@@ -104,7 +104,8 @@ internal static partial class BigQuerySessionChecks
                 // A statement after the SET runs under the new default project.
                 if (defaultProject is not null && current.Project is { } set1 && set1 != defaultProject && sql[(match.Index + match.Length)..].Trim().TrimStart(';').Trim().Length > 0) return Refused();
             }
-            if (session is not null) Defaults[session] = current;
+            // A job refused at insert runs none of its statements.
+            if (session is not null && !(FailAtInsert.Contains(sql) && Failures.ContainsKey(sql))) Defaults[session] = current;
             return null;
         }
         public TaskCompletionSource Polling = new(TaskCreationOptions.RunContinuationsAsynchronously);

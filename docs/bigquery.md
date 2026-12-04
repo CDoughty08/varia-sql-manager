@@ -284,7 +284,9 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
   string as above), the run reads both back in the session (`SELECT @@dataset_project_id, @@dataset_id`,
   free) before it releases the session, and Messages says what changed. When that read fails, or the run stops before it
   (Stop after a SET ran), the next query in the session reads them first, and until then a project the run may have set
-  counts as set, so no default dataset goes out. The session's `@@dataset_id` takes precedence
+  counts as set, so no default dataset goes out (the query bar keeps the values last read). A job BigQuery refused or
+  never created ran nothing, so it leaves them alone. A multi-server transaction target, in its own new session, goes
+  without the default dataset when its script assigns `@@dataset_project_id`. The session's `@@dataset_id` takes precedence
   over the tab's Dataset box. Values read in an earlier session (expired or ended) are dropped with it.
 
   Every query result run in the session carries what the query bar shows (`BigQuerySessionInfo`): the default project

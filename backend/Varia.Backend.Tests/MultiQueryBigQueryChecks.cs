@@ -512,6 +512,22 @@ internal static class MultiQueryBigQueryChecks
                 $"MultiQueryQuota shares MaxChildTableBytes cap across targets: first={firstFit}, over={secondOver}, exact={secondFit}");
         }
 
+        // 1c. A transaction target whose script sets the session's project goes without the default dataset BigQuery would refuse.
+        {
+            const string setsProject = "SET @@dataset_project_id = 'other-proj'; INSERT INTO orders VALUES (1)";
+            bq.Scripts[setsProject] = [("SET", null), ("INSERT", null)];
+            var budget = service.Results.BeginQuery(Guid.NewGuid().ToString());
+            using var events = new QueryEventSink(null);
+            var messages = new QueryMessages(events.Message);
+            var ctx = MakeContext("bq-tx-project", connId, "transaction", setsProject, budget, messages, events);
+            var insertsBefore = bq.Inserts.Count;
+            var phase1 = await runner.ExecutePhase1Async(ctx, CancellationToken.None);
+            var sent = bq.Inserts.Skip(insertsBefore).FirstOrDefault(body => body["configuration"]?["query"]?["query"]?.GetValue<string>() == setsProject);
+            check(sent is not null && sent["configuration"]!["query"]!["defaultDataset"] is null && phase1.Result.Outcome.Error?.Message.Contains("default_project", StringComparison.Ordinal) != true,
+                $"a transaction target that sets @@dataset_project_id is sent without the default dataset: {phase1.Result.Outcome.Status} {phase1.Result.Outcome.Error?.Message} {sent?.ToJsonString()}");
+            if (phase1.Phase2 is { } handle) await handle.DisposeAsync();
+        }
+
         // 2. DML transaction with ChildrenAsync(full: true) -> Open -> Phase 2 Commit + ephemeral session AbortAsync.
         {
             var budget = service.Results.BeginQuery(Guid.NewGuid().ToString());
