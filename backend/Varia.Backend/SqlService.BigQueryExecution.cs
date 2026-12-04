@@ -129,7 +129,10 @@ internal sealed partial class SqlService
         var cap = connection.Options.MaximumBytesBilled ?? args.MaximumBytesBilled;
 
         using var cancellation = args.TimeoutSeconds == 0 ? new CancellationTokenSource() : new CancellationTokenSource(TimeSpan.FromSeconds(args.TimeoutSeconds));
-        var running = new RunningQuery(args.ConnectionId, args.SessionId, cancellation) { Detachable = true, ReadsOutside = attach is { AdoptSession: false } };
+        // Fresh each run (NoSession) and an attach that does not adopt run outside the tab's session, on a session object of their
+        // own that never holds a BigQuery session: a close detaches them (Leave it running) or cancels them (Cancel the job).
+        var outside = attach is { AdoptSession: false } || args.NoSession && attach is null;
+        var running = new RunningQuery(args.ConnectionId, args.SessionId, cancellation) { Detachable = true, ReadsOutside = outside };
         if (!Register(args.QueryId, running)) throw new RequestException("DUPLICATE_QUERY", "This query is already running.");
         // Ended completes only once the tab is free (bigQueryTabs, the session's queue), so an attach that superseded this one
         // and waits for it never finds the tab still busy.
@@ -176,11 +179,7 @@ internal sealed partial class SqlService
             Unregister();
             throw new RequestException("NOT_CONNECTED", "The connection was closed.");
         }
-        // An attach that does not adopt the job's session (Open results while another tab uses it) reads outside the tab's
-        // session, so the tab never shares another tab's queue.
-        // Fresh each run (NoSession) and an attach that does not adopt run outside the tab's session, on a session object of their
-        // own that never holds a BigQuery session.
-        var outside = attach is { AdoptSession: false } || args.NoSession && attach is null;
+        // Outside the tab's session (above), a run never shares another tab's queue.
         var session = outside ? new BigQueryTabSession(args.SessionId, connection) : bigQuery.Session(args.SessionId, connection);
         using var cancelled = context?.Token.Register(() => { if (context.Reason == CancelReason.Deadline) TryCancel(cancellation); else running.Cancel(); });
         using var events = new QueryEventSink(context is null ? null : context.SendEvent);
@@ -737,7 +736,9 @@ internal sealed partial class SqlService
             if (queued && defaultsUse.Mentions && complete && sessionJob && session.Id is not null && session.Tail is null)
             {
                 var before = (session.DefaultProject, session.DefaultDataset, session.DefaultProjectSet);
-                using var limit = new CancellationTokenSource(DefaultsReadLimit);
+                // Stop and the run's timeout end the read too.
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+                limit.CancelAfter(DefaultsReadLimit);
                 if (await bigQuery.ReadDefaultsAsync(session, limit.Token))
                 {
                     foreach (var note in DefaultsNotes(before, (session.DefaultProject, session.DefaultDataset, session.DefaultProjectSet), project)) messages.Add(note);

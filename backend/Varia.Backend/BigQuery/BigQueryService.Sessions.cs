@@ -349,7 +349,8 @@ internal sealed partial class BigQueryService
 
     /// <summary>
     /// bigquery.resetSessionDefaults (Reset in the query bar): sets the session's <c>@@dataset_project_id</c> and <c>@@dataset_id</c>
-    /// back to NULL in the session, only those set, then reads them back. Takes the session's queue, so it never runs beside a
+    /// back to NULL in the session, then reads them back. Both are sent even when Varia read neither as set: a procedure or a
+    /// stopped run may have set them unseen, and each SET is free. Takes the session's queue, so it never runs beside a
     /// query; a query running or a job held answers SESSION_BUSY.
     /// </summary>
     internal async Task<BigQuerySessionInfo> ResetDefaultsAsync(string tabId, CancellationToken token)
@@ -361,9 +362,8 @@ internal sealed partial class BigQueryService
         {
             if (session.Id is null) throw new RequestException("SESSION_CLOSED", "This query has no open BigQuery session.");
             var connection = session.Connection;
-            foreach (var sql in new[] { session.DefaultProjectSet ? BigQuerySql.ResetDefaultProject : null, session.DefaultDataset is not null ? BigQuerySql.ResetDefaultDataset : null })
+            foreach (var sql in new[] { BigQuerySql.ResetDefaultProject, BigQuerySql.ResetDefaultDataset })
             {
-                if (sql is null) continue;
                 var jobId = NewJobId();
                 try
                 {

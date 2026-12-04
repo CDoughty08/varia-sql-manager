@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { datasetOverride, sessionChipModel } from '../src/renderer/src/BigQuerySessionChip'
+import { datasetOverride, sessionChipModel, sessionCommandArgs } from '../src/renderer/src/BigQuerySessionChip'
+import { CommandService } from '../src/renderer/src/core/commands'
+import { contextRecord } from '../src/shared/commands/context-keys'
 import type { BigQuerySessionInfo } from '../src/shared/contracts'
 import { bigQuerySessionInfoSchema } from '../src/shared/bigquery/session'
 
@@ -53,5 +55,16 @@ describe('BigQuery session IPC', () => {
     expect(() => validateRequest('bigquery.resetSessionDefaults', { connectionId: base.connectionId, sessionId: 'tab' })).toThrow('Invalid request')
     expect(validateResult('bigquery.resetSessionDefaults', none)).toEqual(none)
     expect(methodPolicies['bigquery.resetSessionDefaults'].providers).toEqual(['bigquery'])
+  })
+})
+
+describe('BigQuery session commands from a bar that is not the active tab', () => {
+  it("checks Reset against the bar's own tab: allowed while the active tab is SQL Server, refused while its own query runs", () => {
+    // The active document is a running SQL Server query; the bar's own BigQuery tab is idle and connected.
+    const commands = new CommandService({ state: () => contextRecord('win32', { activeDocumentIsQuery: true, activeDocumentProvider: 'sqlserver', activeDocumentConnected: true, queryRunning: true, backendReady: true }) })
+    commands.register('query.resetBigQuerySessionDefaults', { run: () => {} })
+    expect(commands.isEnabled('query.resetBigQuerySessionDefaults', sessionCommandArgs('tab', true, false))).toBe(true)
+    expect(commands.isEnabled('query.resetBigQuerySessionDefaults', sessionCommandArgs('tab', true, true))).toBe(false)
+    expect(commands.isEnabled('query.resetBigQuerySessionDefaults', { tabId: 'tab' })).toBe(false)
   })
 })

@@ -963,6 +963,17 @@ describe('BigQuery session state (docs/bigquery.md, Session defaults)', () => {
     expect(g.documents.get(g.tab.id)).toMatchObject({ bigQueryMode: 'session' })
     expect(g.queryApi.execute.mock.calls[0][0]).not.toHaveProperty('noSession')
   })
+  it('takes the mode as it is when the cost prompt lets the run go, not as it was at Execute', async () => {
+    const f = bigQuery()
+    const gate = deferred<boolean>()
+    f.queries.setCostGate(() => gate.promise)
+    const run = f.queries.execute(f.tab.id)
+    await vi.waitFor(() => expect(f.documents.get(f.tab.id)?.bigQueryMode).toBe('session'))
+    f.documents.update(f.tab.id, { bigQueryMode: 'fresh' })
+    gate.resolve(true)
+    await run
+    expect(f.queryApi.execute.mock.calls[0][0]).toMatchObject({ noSession: true })
+  })
   it('never sends noSession for SQL Server', async () => {
     const f = fixture(undefined, undefined, { 'queryExecution.bigQuery.queryMode': 'fresh' })
     await f.queries.execute(f.tab.id)

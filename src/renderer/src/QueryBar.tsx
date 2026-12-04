@@ -103,7 +103,7 @@ export function QueryPickers({ variant, tabId, onActivate }: { variant: 'bar' | 
         return <option key={server.id} value={server.id} disabled={server.disabled} title={text !== server.label ? server.label : undefined}>{text}</option>
       })}
     </select>
-    {classic ? <label className="context-field" htmlFor={databaseId}>{model.datasets ? 'Dataset' : 'Database'}</label> : <><span className="query-connection-divider" aria-hidden="true" /><Icon name="database" className="query-connection-icon" /></>}
+    {classic ? override ? <span className="context-field">Dataset</span> : <label className="context-field" htmlFor={databaseId}>{model.datasets ? 'Dataset' : 'Database'}</label> : <><span className="query-connection-divider" aria-hidden="true" /><Icon name="database" className="query-connection-icon" /></>}
     {/* A BigQuery query's box lists the project's datasets (its default dataset), with none as a choice. */}
     {override ? <DatasetOverridePill tabId={tab?.id} /> : <select id={databaseId} className="ui-field" aria-label={model.datasets ? 'Query dataset' : 'Query database'} title={classic ? undefined : model.datasets ? `Default dataset: ${model.database || 'none'}` : `Database: ${model.database}`} disabled={model.databaseDisabled} value={model.database}
       onChange={event => { if (tab) { onActivate?.(); targets.changeDatabase(tab.id, event.target.value) } }}>

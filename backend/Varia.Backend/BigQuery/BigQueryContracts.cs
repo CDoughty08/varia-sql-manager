@@ -121,21 +121,21 @@ internal static partial class BigQueryLimits
 /// <summary>A BigQuery query job's destination table: an anonymous temporary result table (dataset starting with `_`) or a named table.</summary>
 internal sealed record BigQueryDestinationTable(string Project, string Dataset, string Table, bool Temporary);
 
-/// <summary>A BigQuery script child SELECT job's destination table, mapped to its 1-based result set index and optional `#Name` label.</summary>
+/// <summary>bigquery.resetSessionDefaults: the tab (its session id) and the connection its session is on.</summary>
+internal sealed record BigQueryResetDefaultsArgs(string ConnectionId, string SessionId);
+
 /// <summary>
 /// A BigQuery tab's session as the query bar shows it (docs/bigquery.md, Session defaults), on its query.execute result and
 /// bigquery.resetSessionDefaults' answer: its default project and dataset as Varia last read them (DefaultProjectSet when the
 /// project is set, even to a value not shown), the temp tables its statements created (the first <see cref="MaxNames"/>
 /// named, TempTableCount all), and its tracked transaction ("none", "open" or "unknown").
 /// </summary>
-/// <summary>bigquery.resetSessionDefaults: the tab (its session id) and the connection its session is on.</summary>
-internal sealed record BigQueryResetDefaultsArgs(string ConnectionId, string SessionId);
-
 internal sealed record BigQuerySessionInfo(string? DefaultProject, string? DefaultDataset, bool? DefaultProjectSet, List<string> TempTables, int TempTableCount, string Transaction)
 {
     public const int MaxNames = 64;
 }
 
+/// <summary>A BigQuery script child SELECT job's destination table, mapped to its 1-based result set index and optional `#Name` label.</summary>
 internal sealed record BigQueryChildTable(int ResultIndex, string? Name, string JobId, string? Location, long? Rows, long? BytesProcessed, BigQueryDestinationTable Destination);
 
 /// <summary>

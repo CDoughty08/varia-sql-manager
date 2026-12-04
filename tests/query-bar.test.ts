@@ -281,7 +281,7 @@ describe('query bar', () => {
     expect(changed).toContain('data-changed=""')
     expect(changed).toContain('aria-label="Session: 3 kept"')
     expect(changed).toContain('aria-label="Session default: acme-analytics.&lt;no default dataset&gt;"')
-    expect(changed).toContain('aria-label="Reset session default project and dataset"')
+    expect(changed).toContain('aria-label="Reset session default project and dataset (acme-analytics.&lt;no default dataset&gt;)"')
     expect(changed).not.toContain('aria-label="Query dataset"')
     // A session reported on another connection is not this tab's.
     vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { bigQuerySession: { connectionId: 'other', info } } })

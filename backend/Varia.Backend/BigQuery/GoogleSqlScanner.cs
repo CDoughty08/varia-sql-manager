@@ -116,27 +116,40 @@ internal static class GoogleSqlScanner
 
     /// <summary>How <paramref name="sql"/> touches the session's default project and dataset (docs/bigquery.md, Session
     /// defaults): whether it names <c>@@dataset_project_id</c> or <c>@@dataset_id</c> at all (outside strings, identifiers and
-    /// comments), so the session's values are read after it runs, and whether a statement assigns <c>@@dataset_project_id</c>
-    /// (a SET earlier in its statement), so the job goes without a default dataset that BigQuery would refuse.</summary>
+    /// comments, or in an <c>EXECUTE IMMEDIATE</c> script's strings), so the session's values are read after it runs, and
+    /// whether a statement assigns <c>@@dataset_project_id</c> (a SET target), so the job goes without a default dataset that
+    /// BigQuery would refuse.</summary>
     public static (bool Mentions, bool SetsProject) SessionDefaults(string sql)
     {
         if (sql.IndexOf("@@", StringComparison.Ordinal) < 0) return (false, false);
         var mentions = false;
         var setsProject = false;
+        var immediate = false;
         foreach (var statement in SplitStatements(Tokens(sql)))
         {
-            var afterSet = false;
+            // A SET's targets run from SET to its `=` at the same depth: `SET @@dataset_project_id = …` and the tuple form
+            // assign it; `SET x = @@dataset_project_id` and `UPDATE t SET c = @@dataset_project_id` only read it.
+            int? target = null;
+            Token? previous = null;
             foreach (var token in statement)
             {
-                if (token.Kind != Kind.Word) continue;
-                if (Is(sql, token, "SET")) { afterSet = true; continue; }
-                if (token.Start < 2 || sql[token.Start - 1] != '@' || sql[token.Start - 2] != '@') continue;
-                var project = Is(sql, token, "dataset_project_id");
-                if (!project && !Is(sql, token, "dataset_id")) continue;
-                mentions = true;
-                if (project && afterSet) setsProject = true;
+                if (target is { } depth && token.Depth == depth && IsChar(sql, token, '=')) target = null;
+                if (token.Kind == Kind.Word && Is(sql, token, "SET")) target = token.Depth;
+                else if (token.Kind == Kind.Word && previous is { } before && Is(sql, before, "EXECUTE") && Is(sql, token, "IMMEDIATE")) immediate = true;
+                else if (token.Kind == Kind.Word && token.Start >= 2 && sql[token.Start - 1] == '@' && sql[token.Start - 2] == '@')
+                {
+                    var project = Is(sql, token, "dataset_project_id");
+                    if (project || Is(sql, token, "dataset_id"))
+                    {
+                        mentions = true;
+                        if (project && target is not null) setsProject = true;
+                    }
+                }
+                previous = token;
             }
         }
+        // EXECUTE IMMEDIATE may set them from a string, which the tokens skip: the run reads them back too.
+        if (!mentions && immediate && (sql.Contains("@@dataset_project_id", StringComparison.OrdinalIgnoreCase) || sql.Contains("@@dataset_id", StringComparison.OrdinalIgnoreCase))) mentions = true;
         return (mentions, setsProject);
     }
 

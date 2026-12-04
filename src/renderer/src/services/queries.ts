@@ -992,10 +992,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     // A BigQuery query has no SQL Server options (plans, client statistics) and takes the tab's dataset, not a database.
     const bigQuery = connection.providerId === 'bigquery'
     // Fresh each run: the query runs outside any session and opens none (Preview Rows and a re-attach take no session choice).
-    const fresh = bigQuery && !attach && !preview && runsFresh(document, this.settings()['queryExecution.bigQuery.queryMode'])
     // The setting names how new tabs run: a tab keeps the mode of its first run, so changing it later never leaves a session
     // behind a tab that has started running fresh (or the reverse).
-    if (bigQuery && !attach && !preview && !document.bigQueryMode) this.documents.update(tabId, { bigQueryMode: fresh ? 'fresh' : 'session' })
+    if (bigQuery && !attach && !preview && !document.bigQueryMode) this.documents.update(tabId, { bigQueryMode: runsFresh(document, this.settings()['queryExecution.bigQuery.queryMode']) ? 'fresh' : 'session' })
     const sqlServerOnly: { includeActualPlan?: boolean; includeLivePlan?: boolean; includeClientStatistics?: boolean } = bigQuery ? {} : document
     // Reserve before the first await so repeated commands cannot start a second script.
     const livePlan = sqlServerOnly.includeLivePlan ? { queryId, connectionId: connection.id } : undefined
@@ -1026,6 +1025,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     }
     // The estimate the job prompt names: the dry run of the text sent (the gate's), never the whole document's or an
     // earlier text's.
+    // The mode as it is now: the user may have switched it while the cost prompt waited (the switch ended the session then).
+    const fresh = bigQuery && !attach && !preview && runsFresh(this.documents.get(tabId), this.settings()['queryExecution.bigQuery.queryMode'])
     const estimateBytes = bigQuery && !attach && !preview ? this.estimateOf?.(tabId, sql) : undefined
     if (estimateBytes !== undefined) {
       const current = this.getSnapshot()[tabId]

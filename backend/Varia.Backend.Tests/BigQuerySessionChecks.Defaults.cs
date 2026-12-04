@@ -22,6 +22,13 @@ internal static partial class BigQuerySessionChecks
             "a SET of @@dataset_project_id, in any case, in a block or a tuple, assigns the session's default project");
         check(GoogleSqlScanner.SessionDefaults("SET @@dataset_id = 'd'") == (true, false) && GoogleSqlScanner.SessionDefaults("SELECT @@dataset_project_id") == (true, false),
             "setting the dataset, or reading the project, names the defaults without assigning the project");
+        check(GoogleSqlScanner.SessionDefaults("SET my_var = @@dataset_project_id") == (true, false)
+            && GoogleSqlScanner.SessionDefaults("UPDATE t SET c = @@dataset_project_id WHERE true") == (true, false)
+            && GoogleSqlScanner.SessionDefaults("SET (a, b) = (@@dataset_project_id, 1)") == (true, false),
+            "a SET that only reads @@dataset_project_id (a variable's value, an UPDATE's column) does not assign it");
+        check(GoogleSqlScanner.SessionDefaults("EXECUTE IMMEDIATE \"SET @@dataset_project_id = 'x'\"") == (true, false)
+            && GoogleSqlScanner.SessionDefaults("execute immediate 'SET @@DATASET_ID = \"d\"'") == (true, false),
+            "EXECUTE IMMEDIATE naming the defaults in its string makes the run read them back"); 
         check(GoogleSqlScanner.SessionDefaults("SELECT 1 -- SET @@dataset_project_id = 'x'") == (false, false)
             && GoogleSqlScanner.SessionDefaults("SELECT 'SET @@dataset_project_id = x'") == (false, false)
             && GoogleSqlScanner.SessionDefaults("SELECT dataset_project_id FROM t") == (false, false)
@@ -137,8 +144,8 @@ internal static partial class BigQuerySessionChecks
         check(after.Result?.Status == "completed" && DefaultProjectOf(bq.UserInserts.Last()) == "varia-alpha", "after Reset the tab's dataset is sent again");
         before = bq.Inserts.Count;
         var nothing = await harness.Call("bigquery.resetSessionDefaults", new JsonObject { ["connectionId"] = harness.ConnectionId, ["sessionId"] = tab });
-        check(nothing.Code == "ok" && bq.Inserts.Skip(before).Select(body => body["configuration"]!["query"]!["query"]!.GetValue<string>()).SequenceEqual([BigQuerySql.SessionDefaults]),
-            "Reset with nothing set only reads the defaults back");
+        check(nothing.Code == "ok" && bq.Inserts.Skip(before).Select(body => body["configuration"]!["query"]!["query"]!.GetValue<string>()).SequenceEqual([BigQuerySql.ResetDefaultProject, BigQuerySql.ResetDefaultDataset, BigQuerySql.SessionDefaults]),
+            "Reset with nothing read as set still sends both (a procedure may have set them unseen), then reads them back");
 
         // Fresh each run: no session is created or used, and the result reports none.
         var fresh = Tab();
@@ -150,5 +157,22 @@ internal static partial class BigQuerySessionChecks
         var again = await harness.Execute(fresh, "SELECT 1", args => args["noSession"] = true);
         check(again.Result?.Status == "completed" && DefaultProjectOf(bq.UserInserts.Last()) == "varia-alpha" && SessionOf(bq.UserInserts.Last()) is null,
             "the next fresh run starts clean: its SET did not carry over");
+
+        // Closing a Fresh tab whose job runs: Leave it running lets the job go on; Cancel the job cancels it.
+        foreach (var cancel in new[] { false, true })
+        {
+            var closing = Tab();
+            bq.Polling = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            bq.HoldQueries = true;
+            var running = harness.Call("query.execute", harness.Query(closing, "SELECT slow", item => { item["jobKey"] = Guid.NewGuid().ToString(); item["noSession"] = true; }));
+            await Task.WhenAny(bq.Polling.Task, running).WaitAsync(TimeSpan.FromSeconds(30));
+            bq.HoldQueries = false;
+            var jobId = JobOf(bq.UserInserts.Last());
+            var closeFresh = await harness.Call("query.session.close", new JsonObject { ["sessionId"] = closing, [cancel ? "cancelJob" : "keepJob"] = true });
+            var ended = (await running.WaitAsync(TimeSpan.FromSeconds(30))).Result as QueryResult;
+            check(closeFresh.Code == "ok" && bq.Cancels.Contains(jobId) == cancel && ended?.Status == (cancel ? "cancelled" : "detached"),
+                $"closing a Fresh tab with {(cancel ? "Cancel the job cancels" : "Leave it running keeps")} its job: {closeFresh.Code} {closeFresh.Message} {ended?.Status} cancels {string.Join(",", bq.Cancels)}");
+            if (!cancel) bq.Release(bq.Jobs[jobId]);
+        }
     }
 }
