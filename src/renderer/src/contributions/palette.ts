@@ -6,7 +6,7 @@ import type { Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { CommandHistory } from '../quickinput/history'
 import type { QuickInputAnchor, QuickInputMessage, QuickPickAnswerItem, QuickPickItem, QuickPickOptions } from '../quickinput/QuickInputService'
-import { hitIcon } from '../search/hit-actions'
+import { hitIcon, openHit } from '../search/hit-actions'
 import { quickSearchId, serverGroups, serverHitKey } from '../search/ObjectSearchService'
 import { queryConnectionPresentation } from '../query-connection'
 
@@ -142,15 +142,14 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
     objectSearch.quickSearch(text)
     return { search: value => { latest = value; objectSearch.quickSearch(value) }, dispose: () => { unsubscribe(); unfollow(); objectSearch.endQuickSearch() } }
   }
-  /** Reveal in Object Explorer, as a Search Objects hit's: the tree loads and expands its way to the object, and takes focus as F8 gives it. */
+  /** Opens an Agent or SSIS hit's document directly, or reveals a database/BigQuery object in Object Explorer (taking focus as F8 gives it). */
   const revealObject = (connectionId: string, hit: ObjectSearchHit) => {
-    const { objectSearch, explorer, jobDocuments } = workbench
-    // A job opens its document (AG-6a).
-    if (hit.object.kind === 'agentJob' && hit.object.name !== undefined && jobDocuments) {
-      try { jobDocuments.openJob(connectionId, hit.object.name) } catch (error) { commands.reportError(error instanceof Error ? error.message : 'The job could not be opened.') }
+    const { objectSearch, explorer } = workbench
+    if (!objectSearch || !explorer) return
+    if (hit.object.kind.startsWith('agent') || hit.object.kind.startsWith('ssis')) {
+      openHit({ ...workbench, objectSearch, explorer }, connectionId, hit, false)
       return
     }
-    if (!objectSearch || !explorer) return
     void commands.execute('window.explorer', undefined, 'palette')
     void objectSearch.reveal(explorer, connectionId, hit).then(outcome => { if (!outcome.ok && !outcome.cancelled) commands.reportError(outcome.message) }, onUnexpectedError)
   }

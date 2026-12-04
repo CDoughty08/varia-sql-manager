@@ -60,9 +60,9 @@ internal sealed partial class ObjectSearchService : IDisposable
         last || phase != lastPhase || value >= lastValue;
     /// <summary>The most kinds one search may name.</summary>
     public const int MaxKinds = 64;
-    public static readonly string[] Kinds = ["table", "view", "procedure", "function", "synonym", "sequence", "trigger", "type", "tableType", "databaseTrigger", "login", "serverRole", "credential", "cryptographicProvider", "audit", "serverAuditSpecification", "backupDevice", "linkedServer", "serverTrigger", "database", "user", "databaseRole", "applicationRole", "schema", "assembly", "asymmetricKey", "certificate", "symmetricKey", "columnMasterKey", "columnEncryptionKey", "databaseAuditSpecification", "externalDataSource", "externalFileFormat", "fullTextCatalog", "fullTextStoplist", "partitionScheme", "partitionFunction", "searchPropertyList", "planGuide", "xmlSchemaCollection", "rule", "default", "securityPolicy", "column", "key", "constraint", "index", "statistic", "parameter", "agentJob", "agentAlert", "agentOperator"];
-    /// <summary>The kinds Object Explorer lists that the index leaves out (ObjectSearchSql.Agent says why).</summary>
-    public static readonly string[] Unindexed = ["agentProxySubsystem", "agentProxy", "agentErrorLog"];
+    public static readonly string[] Kinds = ["table", "view", "procedure", "function", "synonym", "sequence", "trigger", "type", "tableType", "databaseTrigger", "login", "serverRole", "credential", "cryptographicProvider", "audit", "serverAuditSpecification", "backupDevice", "linkedServer", "serverTrigger", "database", "user", "databaseRole", "applicationRole", "schema", "assembly", "asymmetricKey", "certificate", "symmetricKey", "columnMasterKey", "columnEncryptionKey", "databaseAuditSpecification", "externalDataSource", "externalFileFormat", "fullTextCatalog", "fullTextStoplist", "partitionScheme", "partitionFunction", "searchPropertyList", "planGuide", "xmlSchemaCollection", "rule", "default", "securityPolicy", "column", "key", "constraint", "index", "statistic", "parameter", "agentJob", "agentJobStep", "agentSchedule", "agentAlert", "agentOperator", "agentProxy", "agentCategory", "ssisFolder", "ssisProject", "ssisPackage", "ssisEnvironment", "ssisParameter", "ssisEnvironmentVariable"];
+    /// <summary>The kinds Object Explorer lists that the index leaves out (ObjectSearchSql.AgentBatch says why).</summary>
+    public static readonly string[] Unindexed = ["agentProxySubsystem", "agentErrorLog"];
 
     /// <summary>The database a skipped resource read is reported as.</summary>
     public const string ResourceDatabase = "mssqlsystemresource";
@@ -370,8 +370,14 @@ internal sealed partial class ObjectSearchService : IDisposable
             if (serverRead is { } serverSkip)
                 lock (state.Gate) state.Skipped.Add(SkipList.Server, serverSkip);
             Spend(ServerScope, serverRead is null);
-            if (explorer.Agent is { } platform && await ReadAgentAsync(args.ConnectionId, state, Varia.Backend.Agent.AgentCatalog.Current.Offers("alerts", platform), source.Token) is { } agentSkip)
+            if (explorer.Agent is { } platform && await ReadAgentAsync(args.ConnectionId, state, Varia.Backend.Agent.AgentCatalog.Current.Offers("alerts", platform), Varia.Backend.Agent.AgentCatalog.Current.Offers("proxies", platform), definitions, source.Token) is { } agentSkip)
                 lock (state.Gate) state.Skipped.Add(SkipList.Agent, agentSkip);
+            if (SsisDatabase(explorer, names) is { } ssisDb)
+            {
+                if (await ReadSsisAsync(args.ConnectionId, state, ssisDb, definitions, source.Token) is { } ssisSkip)
+                    lock (state.Gate) state.Skipped.Add(SkipList.Ssis, ssisSkip);
+            }
+            else state.Index.ClearSsis();
             var resourceSkip = await ReadResourceAsync(args.ConnectionId, profile, state, definitions, source.Token);
             lock (state.Gate)
             {
@@ -662,14 +668,17 @@ internal sealed partial class ObjectSearchService : IDisposable
                     bigQueryLeftOut > 0 ? bigQueryLeftOut : null, bigQueryLeftOut > 0 ? bigQueryLeftOutIn : null, savedAt, bigQueryReadAt, bigQuerySaved, bigQueryChecked,
                     state.Checking ? true : null, bigQueryStale, bigQueryUnverified, Store.KeyReset ? true : null);
             }
-            // LeftOutIn counts databases only: the server's own objects and the system objects are in none.
-            var leftOut = Total(databases.Select(value => value.LeftOut).Append(state.Index.Resource?.LeftOut ?? 0).Append(state.Index.Server?.LeftOut ?? 0));
+            // LeftOutIn counts databases only: the server's own objects, Agent, SSIS Catalog and the system objects are in none.
+            var leftOut = Total(databases.Select(value => value.LeftOut).Append(state.Index.Resource?.LeftOut ?? 0).Append(state.Index.Server?.LeftOut ?? 0)
+                .Append(state.Index.Agent?.LeftOut ?? 0).Append(state.Index.Ssis?.LeftOut ?? 0));
             var leftOutIn = databases.Count(value => value.LeftOut > 0);
             var (readAt, saved, checkedAt, stale, unverified) = FreshnessLocked(state, databases);
             // A stopped first build that read only the server's own objects still holds an index.
             return new(state.Building ? "building" : state.Built || databases.Count > 0 || state.Index.Objects > 0 ? "ready" : "none", state.Databases, state.Building ? state.Indexed : databases.Count,
-                state.Index.Objects, Total(databases.Select(value => value.Modules).Append(state.Index.Resource?.Modules ?? 0).Append(state.Index.Server?.Modules ?? 0)),
-                Total(databases.Select(value => value.Cut).Append(state.Index.Resource?.Cut ?? 0).Append(state.Index.Server?.Cut ?? 0)), state.Skipped.ToList(), state.Definitions,
+                state.Index.Objects, Total(databases.Select(value => value.Modules).Append(state.Index.Resource?.Modules ?? 0).Append(state.Index.Server?.Modules ?? 0)
+                    .Append(state.Index.Agent?.Modules ?? 0).Append(state.Index.Ssis?.Modules ?? 0)),
+                Total(databases.Select(value => value.Cut).Append(state.Index.Resource?.Cut ?? 0).Append(state.Index.Server?.Cut ?? 0)
+                    .Append(state.Index.Agent?.Cut ?? 0).Append(state.Index.Ssis?.Cut ?? 0)), state.Skipped.ToList(), state.Definitions,
                 state.BuiltAt?.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), StaleMark: state.StaleMark, Stopped: stopped, LeftOut: leftOut > 0 ? leftOut : null,
                 LeftOutIn: leftOutIn > 0 ? leftOutIn : null, ReadAt: readAt, Saved: saved, CheckedAt: checkedAt, Checking: state.Checking ? true : null, Stale: stale, Unverified: unverified,
                 KeyReset: Store.KeyReset ? true : null);
@@ -950,9 +959,19 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// the index line does not count msdb itself as skipped.</summary>
     internal static ObjectIndexSkip AgentSkip(string code, string message) => new("msdb", code, message, Agent: true);
 
-    /// <summary>Reads SQL Server Agent's objects (<see cref="ObjectSearchSql.Agent"/>) in msdb into the index's Agent slot. The reason
+    /// <summary>Why SSIS Catalog objects were left out: reported against SSISDB, where they are read, and flagged as SSIS's so the
+    /// index line does not count SSISDB itself as skipped.</summary>
+    internal static ObjectIndexSkip SsisSkip(string code, string message) => new("SSISDB", code, message, Ssis: true);
+
+    /// <summary>The SSISDB database name when this server serves the SSIS Catalog and the login can open SSISDB; else null.</summary>
+    internal static string? SsisDatabase(ExplorerProfile explorer, IReadOnlyList<string> names) =>
+        !explorer.Linux && ExplorerCatalog.Current.Served("integrationServicesCatalogs", explorer)
+            ? names.FirstOrDefault(name => string.Equals(name, "SSISDB", StringComparison.OrdinalIgnoreCase))
+            : null;
+
+    /// <summary>Reads SQL Server Agent's objects (<see cref="ObjectSearchSql.AgentBatch"/>) in msdb into the index's Agent slot. The reason
     /// it could not, reported as msdb, as a value: only Agent kinds are then left out.</summary>
-    private async Task<ObjectIndexSkip?> ReadAgentAsync(string connectionId, State state, bool alerts, CancellationToken token)
+    private async Task<ObjectIndexSkip?> ReadAgentAsync(string connectionId, State state, bool alerts, bool proxies, bool definitions, CancellationToken token)
     {
         const string Msdb = "msdb";
         using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -968,8 +987,8 @@ internal sealed partial class ObjectSearchService : IDisposable
             command.CommandTimeout = 0;
             command.CommandText = ObjectSearchSql.Prologue + ObjectSearchSql.ModuleCall;
             command.Parameters.Add(new SqlParameter("@db", System.Data.SqlDbType.NVarChar, 128) { Value = Msdb });
-            command.Parameters.Add(new SqlParameter("@stmt", System.Data.SqlDbType.NVarChar, -1) { Value = ObjectSearchSql.Agent });
-            var index = await ReadBatchAsync(command, rows => reader.ReadAgentAsync(rows, alerts, budgetSource.Token), state.Index.PutAgent, budgetSource.Token);
+            command.Parameters.Add(new SqlParameter("@stmt", System.Data.SqlDbType.NVarChar, -1) { Value = ObjectSearchSql.AgentBatch(definitions) });
+            var index = await ReadBatchAsync(command, rows => reader.ReadAgentAsync(rows, alerts, proxies, definitions, budgetSource.Token), state.Index.PutAgent, budgetSource.Token);
             return index is null ? AgentSkip("TOO_LARGE", "SQL Server Agent's objects do not fit in the index's memory (" + Size + " across every connection).") : null;
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && budgetSource.IsCancellationRequested && !token.IsCancellationRequested)
@@ -982,6 +1001,50 @@ internal sealed partial class ObjectSearchService : IDisposable
             KeepPartial(reader, state.Index.Agent is not null, state.Index.PutAgent);
             var value = ExplorerErrors.From(error, ErrorPhase.Scope, "SQL Server Agent", Msdb);
             return AgentSkip(value.Code is "NO_DB_ACCESS" or "DATABASE_UNAVAILABLE" ? value.Code : "CATALOG_ERROR", value.Message);
+        }
+        catch
+        {
+            reader.Abandon();
+            throw;
+        }
+        finally
+        {
+            state.Index.Unpin(held);
+            total.Release();
+        }
+    }
+
+    /// <summary>Reads SSIS Catalog objects (<see cref="ObjectSearchSql.SsisBatch"/>) in <paramref name="database"/> (SSISDB) into the
+    /// index's SSIS slot. The reason it could not, reported as SSISDB, as a value: only SSIS Catalog kinds are then left out.</summary>
+    private async Task<ObjectIndexSkip?> ReadSsisAsync(string connectionId, State state, string database, bool definitions, CancellationToken token)
+    {
+        using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await total.WaitAsync(token);
+        budgetSource.CancelAfter(Limits.DatabaseBudget);
+        var held = state.Index.PinSsis();
+        var reader = new DatabaseReader(database, Limits, pool, held);
+        try
+        {
+            await using var connection = host.Connection(connectionId, null);
+            await host.OpenAsync(connection, budgetSource.Token);
+            await using var command = connection.CreateCommand();
+            command.CommandTimeout = 0;
+            command.CommandText = ObjectSearchSql.Prologue + ObjectSearchSql.ModuleCall;
+            command.Parameters.Add(new SqlParameter("@db", System.Data.SqlDbType.NVarChar, 128) { Value = database });
+            command.Parameters.Add(new SqlParameter("@stmt", System.Data.SqlDbType.NVarChar, -1) { Value = ObjectSearchSql.SsisBatch(definitions) });
+            var index = await ReadBatchAsync(command, rows => reader.ReadSsisAsync(rows, definitions, budgetSource.Token), state.Index.PutSsis, budgetSource.Token);
+            return index is null ? SsisSkip("TOO_LARGE", "SSIS Catalog objects do not fit in the index's memory (" + Size + " across every connection).") : null;
+        }
+        catch (Exception error) when (error is OperationCanceledException or SqlException && budgetSource.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            reader.Abandon();
+            return SsisSkip("TIMEOUT", "Reading SSIS Catalog objects took longer than " + Limits.DatabaseBudget.TotalSeconds.ToString(CultureInfo.InvariantCulture) + " seconds.");
+        }
+        catch (SqlException error) when (!token.IsCancellationRequested)
+        {
+            KeepPartial(reader, state.Index.Ssis is not null, state.Index.PutSsis);
+            var value = ExplorerErrors.From(error, ErrorPhase.Scope, "SSIS Catalog", database);
+            return SsisSkip(value.Code is "NO_DB_ACCESS" or "DATABASE_UNAVAILABLE" ? value.Code : "CATALOG_ERROR", value.Message);
         }
         catch
         {
@@ -1063,6 +1126,8 @@ internal sealed class SkipList(int capacity)
     public const int Resource = -1;
     /// <summary>SQL Server Agent's objects (read after the server's), listed first: a skip orders by this, not by when it was read.</summary>
     public const int Agent = -3;
+    /// <summary>SSIS Catalog objects (read from SSISDB after Agent), listed with the server's fixed skips.</summary>
+    public const int Ssis = -4;
     private readonly List<(int Order, ObjectIndexSkip Skip)> items = [];
     private int databases;
 
@@ -1085,15 +1150,15 @@ internal sealed class SkipList(int capacity)
 
     public List<ObjectIndexSkip> ToList() => [.. items.Select(item => item.Skip)];
 
-    /// <summary>Removes the skips at a fixed place (<see cref="Server"/>, <see cref="Agent"/>) that <paramref name="match"/> picks: a
+    /// <summary>Removes the skips at a fixed place (<see cref="Server"/>, <see cref="Agent"/>, <see cref="Ssis"/>) that <paramref name="match"/> picks: a
     /// check that reads the server again replaces what an earlier read reported there, rather than adding to it.</summary>
     public void RemoveFixed(int order, Func<ObjectIndexSkip, bool>? match = null) =>
         items.RemoveAll(item => item.Order == order && order < 0 && (match is null || match(item.Skip)));
 
-    /// <summary>Removes a database's skips (a check read it again); the server's, Agent's and the resource database's stay.</summary>
+    /// <summary>Removes a database's skips (a check read it again); the server's, Agent's, SSIS's and the resource database's stay.</summary>
     public void Remove(string database)
     {
-        var removed = items.RemoveAll(item => item.Order >= 0 && item.Skip.Database == database && item.Skip.Agent is null);
+        var removed = items.RemoveAll(item => item.Order >= 0 && item.Skip.Database == database && item.Skip.Agent is null && item.Skip.Ssis is null);
         databases -= removed;
     }
 }
@@ -1787,6 +1852,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
     /// server roles, other server objects and server triggers. Null when they do not fit in the budget.</summary>
     public async Task<DatabaseIndex?> ReadServerAsync(DbDataReader reader, bool box, bool definitions, Actions.LoginRules logins, CancellationToken token)
     {
+        definitionsRead = definitions;
         try
         {
             while (await reader.ReadAsync(token))
@@ -1837,24 +1903,249 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         }
     }
 
-    /// <summary>SQL Server Agent's objects (<see cref="ObjectSearchSql.Agent"/>) by each row's code: jobs with their modify date,
-    /// alerts and operators by name. Alerts only where the platform serves the Alerts folder (<paramref name="alerts"/>), so
-    /// every hit can be revealed. Their refs name no database. Null when they do not fit.</summary>
-    public async Task<DatabaseIndex?> ReadAgentAsync(DbDataReader reader, bool alerts, CancellationToken token)
+    /// <summary>SQL Server Agent's objects (<see cref="ObjectSearchSql.AgentBatch"/>) with alerts, proxies and definitions enabled.</summary>
+    public Task<DatabaseIndex?> ReadAgentAsync(DbDataReader reader, bool alerts, CancellationToken token) =>
+        ReadAgentAsync(reader, alerts, proxies: true, definitions: true, token);
+
+    /// <summary>SQL Server Agent's objects (<see cref="ObjectSearchSql.AgentBatch"/>) by each row's code: jobs, job steps (with
+    /// command text), schedules (decoded to human-readable sentences), alerts, operators, proxies and categories. Alerts and proxies
+    /// only where the platform serves them (<paramref name="alerts"/>, <paramref name="proxies"/>). Their refs name no database.
+    /// Null when they do not fit.</summary>
+    public async Task<DatabaseIndex?> ReadAgentAsync(DbDataReader reader, bool alerts, bool proxies, bool definitions, CancellationToken token)
     {
+        definitionsRead = definitions;
         try
         {
+            var jobs = new List<(int At, int? CategoryId, string? Owner, string? Description)>();
+            var jobCategories = new Dictionary<int, string>();
             do
                 while (await reader.ReadAsync(token))
                 {
-                    var code = reader.GetString(0);
-                    if (AgentNamed(code) is not var (kind, folder) || kind == "agentAlert" && !alerts) continue;
                     // In column order: the index reads with CommandBehavior.SequentialAccess.
-                    var name = Intern(reader.GetString(1));
-                    var modified = code == "AJ" && !reader.IsDBNull(2) ? reader.GetDateTime(2) : (DateTime?)null;
-                    Add(new(kind, folder, null, name, Modified: modified));
+                    var code = reader.GetString(0);
+                    switch (code)
+                    {
+                        case "AJ":
+                        {
+                            var name = Intern(reader.GetString(1));
+                            var modified = ReadDateTime(reader, 2);
+                            var enabled = reader.FieldCount <= 3 || ReadBool(reader, 3, fallback: true);
+                            int? categoryId = reader.FieldCount > 4 && !reader.IsDBNull(4) ? ReadInt(reader, 4) : null;
+                            var owner = reader.FieldCount > 5 && !reader.IsDBNull(5) ? reader.GetString(5) : null;
+                            var description = reader.FieldCount > 6 && !reader.IsDBNull(6) ? reader.GetString(6) : null;
+                            var at = Add(new("agentJob", "agentJobs", null, name, Modified: modified, Subtype: enabled ? null : "disabled"));
+                            if (definitions && reader.FieldCount > 3) jobs.Add((at, categoryId, owner, description));
+                            break;
+                        }
+                        case "AS":
+                        {
+                            var jobName = Intern(reader.GetString(1));
+                            var stepName = Intern(reader.GetString(2));
+                            var subsystem = reader.FieldCount > 3 && !reader.IsDBNull(3) ? Intern(reader.GetString(3)) : null;
+                            _ = reader.FieldCount > 4 && !reader.IsDBNull(4) ? reader.GetString(4) : null;
+                            _ = reader.FieldCount > 5 && !reader.IsDBNull(5) ? ReadInt(reader, 5) : 0;
+                            var (text, longer) = (None, false);
+                            if (definitions && reader.FieldCount > 7)
+                            {
+                                _ = Length(reader, 6);
+                                (text, longer) = Text(reader, 7);
+                            }
+                            else if (definitions && reader.FieldCount > 6)
+                            {
+                                (text, longer) = Text(reader, 6);
+                            }
+                            var at = Add(new("agentJobStep", "agentJobs", jobName, stepName, Subtype: subsystem));
+                            if (text is not null) objects.SetDefinition(at, text, longer);
+                            break;
+                        }
+                        case "SC":
+                        {
+                            var name = Intern(reader.GetString(1));
+                            var modified = ReadDateTime(reader, 2);
+                            var enabled = reader.FieldCount <= 3 || ReadBool(reader, 3, fallback: true);
+                            string? sentence = null;
+                            if (reader.FieldCount >= 14)
+                            {
+                                var freqType = ReadInt(reader, 4);
+                                var freqInterval = ReadInt(reader, 5);
+                                var subdayType = ReadInt(reader, 6);
+                                var subdayInterval = ReadInt(reader, 7);
+                                var relativeInterval = ReadInt(reader, 8);
+                                var recurrence = ReadInt(reader, 9);
+                                var startDate = ReadInt(reader, 10);
+                                var endDate = ReadInt(reader, 11);
+                                var startTime = ReadInt(reader, 12);
+                                var endTime = ReadInt(reader, 13);
+                                if (definitions)
+                                    sentence = AgentScheduleText.Describe(enabled, freqType, freqInterval, subdayType, subdayInterval, relativeInterval, recurrence, startDate, endDate, startTime, endTime);
+                            }
+                            var at = Add(new("agentSchedule", "", null, name, Modified: modified, Subtype: enabled ? null : "disabled"));
+                            if (definitions) StoreDefinition(at, sentence);
+                            break;
+                        }
+                        case "AA":
+                        {
+                            if (!alerts) continue;
+                            var name = Intern(reader.GetString(1));
+                            var enabled = reader.FieldCount <= 2 || ReadBool(reader, 2, fallback: true);
+                            var severity = reader.FieldCount > 3 ? ReadInt(reader, 3) : 0;
+                            var messageId = reader.FieldCount > 4 ? ReadInt(reader, 4) : 0;
+                            var performance = reader.FieldCount > 5 && !reader.IsDBNull(5) ? reader.GetString(5) : null;
+                            var message = reader.FieldCount > 6 && !reader.IsDBNull(6) ? reader.GetString(6) : null;
+                            var at = Add(new("agentAlert", "agentAlerts", null, name, Subtype: enabled ? null : "disabled"));
+                            if (definitions && reader.FieldCount > 2) StoreDefinition(at, FormatAlertDefinition(severity, messageId, performance, message));
+                            break;
+                        }
+                        case "AO":
+                        {
+                            var name = Intern(reader.GetString(1));
+                            var enabled = reader.FieldCount <= 2 || ReadBool(reader, 2, fallback: true);
+                            var email = reader.FieldCount > 3 && !reader.IsDBNull(3) ? reader.GetString(3) : null;
+                            var pager = reader.FieldCount > 4 && !reader.IsDBNull(4) ? reader.GetString(4) : null;
+                            var netsend = reader.FieldCount > 5 && !reader.IsDBNull(5) ? reader.GetString(5) : null;
+                            var at = Add(new("agentOperator", "agentOperators", null, name, Subtype: enabled ? null : "disabled"));
+                            if (definitions && reader.FieldCount > 2) StoreDefinition(at, FormatOperatorDefinition(email, pager, netsend));
+                            break;
+                        }
+                        case "AP":
+                        {
+                            if (!proxies) continue;
+                            var name = Intern(reader.GetString(1));
+                            var enabled = reader.FieldCount <= 2 || ReadBool(reader, 2, fallback: true);
+                            var credential = reader.FieldCount > 3 && !reader.IsDBNull(3) ? reader.GetString(3) : null;
+                            var description = reader.FieldCount > 4 && !reader.IsDBNull(4) ? reader.GetString(4) : null;
+                            var at = Add(new("agentProxy", "agentProxies", null, name, Subtype: enabled ? null : "disabled"));
+                            if (definitions && reader.FieldCount > 2) StoreDefinition(at, FormatProxyDefinition(credential, description));
+                            break;
+                        }
+                        case "AC":
+                        {
+                            var name = Intern(reader.GetString(1));
+                            var categoryId = reader.FieldCount > 2 ? ReadInt(reader, 2, fallback: -1) : -1;
+                            var categoryClass = reader.FieldCount > 3 ? ReadInt(reader, 3, fallback: 1) : 1;
+                            var categoryType = reader.FieldCount > 4 ? ReadInt(reader, 4, fallback: 1) : 1;
+                            if (categoryClass == 1 && categoryId >= 0) jobCategories[categoryId] = name;
+                            var classSubtype = categoryClass switch { 1 => "job", 2 => "alert", 3 => "operator", _ => null };
+                            var at = Add(new("agentCategory", "", null, name, Subtype: classSubtype));
+                            if (definitions && reader.FieldCount > 2) StoreDefinition(at, FormatCategoryDefinition(categoryClass, categoryType));
+                            break;
+                        }
+                    }
                 }
             while (await reader.NextResultAsync(token));
+            if (definitions)
+                foreach (var (at, categoryId, owner, description) in jobs)
+                {
+                    var category = categoryId is { } id && jobCategories.TryGetValue(id, out var found) ? found : null;
+                    StoreDefinition(at, FormatJobDefinition(category, owner, description));
+                }
+            return Partial();
+        }
+        catch (TooLarge)
+        {
+            Abandon();
+            return null;
+        }
+    }
+
+    /// <summary>SSIS Catalog objects (<see cref="ObjectSearchSql.SsisBatch"/>): folders, projects, packages, environments,
+    /// project/package parameters and environment variables. Sensitive parameter and variable values are never indexed. Null when
+    /// they do not fit.</summary>
+    public async Task<DatabaseIndex?> ReadSsisAsync(DbDataReader reader, bool definitions, CancellationToken token)
+    {
+        definitionsRead = definitions;
+        try
+        {
+            if (reader.FieldCount == 0) return Partial();
+            // 1. Folders
+            while (await reader.ReadAsync(token))
+            {
+                _ = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
+                var name = Intern(reader.GetString(1));
+                var created = ReadDateTime(reader, 2);
+                var description = definitions && reader.FieldCount > 3 && !reader.IsDBNull(3) ? reader.GetString(3) : null;
+                var at = Add(new("ssisFolder", "", null, name, Modified: created));
+                if (definitions) StoreDefinition(at, description);
+            }
+            // 2. Projects
+            if (!await reader.NextResultAsync(token)) return Partial();
+            var projects = new Dictionary<long, int>();
+            while (await reader.ReadAsync(token))
+            {
+                var projectId = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
+                var folderName = Intern(reader.GetString(1));
+                var name = Intern(reader.GetString(2));
+                var deployed = ReadDateTime(reader, 3);
+                var description = definitions && reader.FieldCount > 4 && !reader.IsDBNull(4) ? reader.GetString(4) : null;
+                var at = Add(new("ssisProject", "ssisProjects", folderName, name, Modified: deployed));
+                projects[projectId] = at;
+                if (definitions) StoreDefinition(at, description);
+            }
+            // 3. Packages (child of project)
+            if (!await reader.NextResultAsync(token)) return Partial();
+            while (await reader.ReadAsync(token))
+            {
+                var projectId = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
+                var name = reader.GetString(1);
+                var entryPoint = ReadBool(reader, 2, fallback: true);
+                var description = definitions && reader.FieldCount > 3 && !reader.IsDBNull(3) ? reader.GetString(3) : null;
+                if (!projects.TryGetValue(projectId, out var parent) || name.Length == 0) continue;
+                var at = Add(new("ssisPackage", "ssisPackages", null, Intern(name), Subtype: entryPoint ? "entryPoint" : "child"));
+                objects.Attach(at, parent, system: false);
+                if (definitions) StoreDefinition(at, description);
+            }
+            // 4. Environments
+            if (!await reader.NextResultAsync(token)) return Partial();
+            var environments = new Dictionary<long, int>();
+            while (await reader.ReadAsync(token))
+            {
+                var environmentId = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
+                var folderName = Intern(reader.GetString(1));
+                var name = Intern(reader.GetString(2));
+                var created = ReadDateTime(reader, 3);
+                var description = definitions && reader.FieldCount > 4 && !reader.IsDBNull(4) ? reader.GetString(4) : null;
+                var at = Add(new("ssisEnvironment", "ssisEnvironments", folderName, name, Modified: created));
+                environments[environmentId] = at;
+                if (definitions) StoreDefinition(at, description);
+            }
+            // 5. Project & package parameters (child of project; package parameters carry package name in Schema)
+            if (!await reader.NextResultAsync(token)) return Partial();
+            while (await reader.ReadAsync(token))
+            {
+                var projectId = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
+                var objectType = ReadInt(reader, 1);
+                var objectName = reader.IsDBNull(2) ? null : reader.GetString(2);
+                var name = reader.GetString(3);
+                var dataType = reader.IsDBNull(4) ? null : reader.GetString(4);
+                var sensitive = ReadBool(reader, 5, fallback: false);
+                var defaultValue = definitions && reader.FieldCount > 6 && !reader.IsDBNull(6) ? reader.GetString(6) : null;
+                var designDefault = definitions && reader.FieldCount > 7 && !reader.IsDBNull(7) ? reader.GetString(7) : null;
+                var refVar = definitions && reader.FieldCount > 8 && !reader.IsDBNull(8) ? reader.GetString(8) : null;
+                var description = definitions && reader.FieldCount > 9 && !reader.IsDBNull(9) ? reader.GetString(9) : null;
+                if (!projects.TryGetValue(projectId, out var parent) || name.Length == 0) continue;
+                var isPackage = objectType == 30 && !string.IsNullOrEmpty(objectName);
+                var schema = isPackage ? Intern(objectName!) : null;
+                var at = Add(new("ssisParameter", "ssisProjects", schema, Intern(name), Subtype: isPackage ? "package" : "project"));
+                objects.Attach(at, parent, system: false);
+                if (definitions)
+                    StoreDefinition(at, FormatSsisParameterDefinition(dataType, sensitive, sensitive ? null : defaultValue ?? designDefault, refVar, description));
+            }
+            // 6. Environment variables (child of environment)
+            if (!await reader.NextResultAsync(token)) return Partial();
+            while (await reader.ReadAsync(token))
+            {
+                var environmentId = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
+                var name = reader.GetString(1);
+                var dataType = reader.IsDBNull(2) ? null : reader.GetString(2);
+                var sensitive = ReadBool(reader, 3, fallback: false);
+                var value = definitions && reader.FieldCount > 4 && !reader.IsDBNull(4) ? reader.GetString(4) : null;
+                var description = definitions && reader.FieldCount > 5 && !reader.IsDBNull(5) ? reader.GetString(5) : null;
+                if (!environments.TryGetValue(environmentId, out var parent) || name.Length == 0) continue;
+                var at = Add(new("ssisEnvironmentVariable", "ssisEnvironments", null, Intern(name), Subtype: sensitive ? "sensitive" : null));
+                objects.Attach(at, parent, system: false);
+                if (definitions)
+                    StoreDefinition(at, FormatSsisVariableDefinition(dataType, sensitive, sensitive ? null : value, description));
+            }
             return Partial();
         }
         catch (TooLarge)
@@ -1868,10 +2159,114 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
     internal static (string Kind, string Folder)? AgentNamed(string code) => code switch
     {
         "AJ" => ("agentJob", "agentJobs"),
+        "AS" => ("agentJobStep", "agentJobs"),
+        "SC" => ("agentSchedule", ""),
         "AA" => ("agentAlert", "agentAlerts"),
         "AO" => ("agentOperator", "agentOperators"),
+        "AP" => ("agentProxy", "agentProxies"),
+        "AC" => ("agentCategory", ""),
         _ => null
     };
+
+    private static DateTime? ReadDateTime(DbDataReader reader, int ordinal)
+    {
+        if (reader.FieldCount <= ordinal || reader.IsDBNull(ordinal)) return null;
+        return reader.GetValue(ordinal) switch
+        {
+            DateTimeOffset dto => dto.UtcDateTime,
+            DateTime dt => dt,
+            _ => null
+        };
+    }
+
+    private static int ReadInt(DbDataReader reader, int ordinal, int fallback = 0) =>
+        reader.FieldCount <= ordinal || reader.IsDBNull(ordinal) ? fallback : Convert.ToInt32(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
+
+    private static bool ReadBool(DbDataReader reader, int ordinal, bool fallback) =>
+        reader.FieldCount <= ordinal || reader.IsDBNull(ordinal) ? fallback : Convert.ToInt32(reader.GetValue(ordinal), CultureInfo.InvariantCulture) != 0;
+
+    private static string? FormatJobDefinition(string? category, string? owner, string? description)
+    {
+        var parts = new List<string>(3);
+        if (!string.IsNullOrWhiteSpace(category)) parts.Add("Category: " + category);
+        if (!string.IsNullOrWhiteSpace(owner)) parts.Add("Owner: " + owner);
+        if (!string.IsNullOrWhiteSpace(description) && !string.Equals(description.Trim(), "No description available.", StringComparison.OrdinalIgnoreCase))
+            parts.Add(description.Trim());
+        return parts.Count == 0 ? null : string.Join("\n", parts);
+    }
+
+    private static string? FormatAlertDefinition(int severity, int messageId, string? performance, string? message)
+    {
+        var parts = new List<string>(4);
+        if (severity > 0) parts.Add("Severity " + severity.ToString(CultureInfo.InvariantCulture));
+        if (messageId > 0) parts.Add("Error " + messageId.ToString(CultureInfo.InvariantCulture));
+        if (!string.IsNullOrWhiteSpace(performance)) parts.Add("Condition: " + performance.Trim());
+        if (!string.IsNullOrWhiteSpace(message)) parts.Add(message.Trim());
+        return parts.Count == 0 ? null : string.Join("\n", parts);
+    }
+
+    private static string? FormatOperatorDefinition(string? email, string? pager, string? netsend)
+    {
+        var parts = new List<string>(3);
+        if (!string.IsNullOrWhiteSpace(email)) parts.Add("Email: " + email.Trim());
+        if (!string.IsNullOrWhiteSpace(pager)) parts.Add("Pager: " + pager.Trim());
+        if (!string.IsNullOrWhiteSpace(netsend)) parts.Add("Net Send: " + netsend.Trim());
+        return parts.Count == 0 ? null : string.Join("\n", parts);
+    }
+
+    private static string? FormatProxyDefinition(string? credential, string? description)
+    {
+        var parts = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(credential)) parts.Add("Credential: " + credential.Trim());
+        if (!string.IsNullOrWhiteSpace(description)) parts.Add(description.Trim());
+        return parts.Count == 0 ? null : string.Join("\n", parts);
+    }
+
+    private static string? FormatCategoryDefinition(int categoryClass, int categoryType)
+    {
+        var cls = categoryClass switch { 1 => "Job category", 2 => "Alert category", 3 => "Operator category", _ => "Agent category" };
+        var scope = categoryType switch { 1 => "Local", 2 => "Multi-Server", _ => null };
+        return scope is null ? cls : cls + " (" + scope + ")";
+    }
+
+    private static string? FormatSsisParameterDefinition(string? dataType, bool sensitive, string? value, string? referencedVariable, string? description)
+    {
+        var parts = new List<string>(4);
+        if (!string.IsNullOrWhiteSpace(dataType)) parts.Add("Type: " + dataType + (sensitive ? " (Sensitive)" : ""));
+        else if (sensitive) parts.Add("Sensitive");
+        if (!sensitive && !string.IsNullOrEmpty(value)) parts.Add("Default: " + value);
+        if (!string.IsNullOrWhiteSpace(referencedVariable)) parts.Add("Variable: " + referencedVariable.Trim());
+        if (!string.IsNullOrWhiteSpace(description)) parts.Add(description.Trim());
+        return parts.Count == 0 ? null : string.Join("\n", parts);
+    }
+
+    private static string? FormatSsisVariableDefinition(string? dataType, bool sensitive, string? value, string? description)
+    {
+        var parts = new List<string>(3);
+        if (!string.IsNullOrWhiteSpace(dataType)) parts.Add("Type: " + dataType + (sensitive ? " (Sensitive)" : ""));
+        else if (sensitive) parts.Add("Sensitive");
+        if (!sensitive && !string.IsNullOrEmpty(value)) parts.Add("Value: " + value);
+        if (!string.IsNullOrWhiteSpace(description)) parts.Add(description.Trim());
+        return parts.Count == 0 ? null : string.Join("\n", parts);
+    }
+
+    /// <summary>Pools a synthesized or short C# definition string on entry <paramref name="at"/>, respecting the names' reserve.</summary>
+    private void StoreDefinition(int at, string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        var longer = text.Length > limits.DefinitionChars;
+        var trimmed = longer ? text[..limits.DefinitionChars] : text;
+        var reserve = limits.NamesReserveBytes;
+        if ((PackedText.TryPack(trimmed) is { } packed ? (object?)Pooled(packed, reserve) : Pooled(trimmed, reserve)) is not { } copy)
+        {
+            cut++;
+            leftOut++;
+            return;
+        }
+        modules++;
+        if (longer) cut++;
+        objects.SetDefinition(at, copy, longer);
+    }
 
     /// <summary>The resource database's objects (<see cref="ObjectSearchSql.ResourceObjects"/>), each a system one, with their
     /// columns and parameters and the definitions cut at the per-module limit; the shared catalog charges them to the budget.</summary>

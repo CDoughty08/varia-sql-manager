@@ -1,16 +1,25 @@
+import type { AgentAlertDocumentModel } from '../../../shared/actions/agent-alert.ts'
+import type { AgentJobDocumentModel } from '../../../shared/actions/agent-job.ts'
+import type { AgentOperatorDocumentModel } from '../../../shared/actions/agent-operator.ts'
+import type { AgentProxyDocumentModel } from '../../../shared/actions/agent-proxy.ts'
+import type { AgentSchedulesModel } from '../../../shared/actions/agent-schedule.ts'
 import { bigQueryDetailKinds, bigQueryTablePropertyKinds, type BigQueryDetailKind, type BigQueryProperties } from '../../../shared/bigquery/objects'
 import type { BigQueryDryRunResult } from '../../../shared/bigquery/dry-run.ts'
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import { isLiveConnection, type ConnectionAvailability } from '../services/connection-availability'
 import { isPeekKind, type PeekKind, type PeekResult } from '../../../shared/explorer/peek.ts'
+import type { ObjectRef } from '../../../shared/explorer/refs.ts'
 import type { ObjectSearchHit } from '../../../shared/explorer/search.ts'
 import { scriptMenuState } from '../../../shared/scripting/catalog.ts'
 import type { ScriptingOptions } from '../../../shared/scripting/options.ts'
+import type { SsisDescribeView } from '../../../shared/ssis/catalog.ts'
+import type { SsisModel, SsisPackageRunsModel } from '../../../shared/ssis/schema.ts'
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore } from '../core/types'
 import { peekMessages, type PeekChange, type PeekDefinition, type PeekPart, type PeekReader, type PeekTarget } from '../explorer/PeekService'
+import { ssisDocumentTargetOf } from './hit-actions'
 import { hitKey } from './ObjectSearchService'
 
 /**
@@ -75,6 +84,15 @@ export interface SearchDetails {
   readonly lists?: PeekResult['lists']
   /** A BigQuery table-like object's or routine's facts, view text or body, and columns: bigquery.properties, free. */
   readonly bigQuery?: PeekPart<BigQueryProperties>
+  /** SQL Server Agent describes (actions.describe): job (+ steps/schedules), schedules, alert, operator, proxy. */
+  readonly agentJob?: PeekPart<AgentJobDocumentModel>
+  readonly agentSchedules?: PeekPart<AgentSchedulesModel>
+  readonly agentAlert?: PeekPart<AgentAlertDocumentModel>
+  readonly agentOperator?: PeekPart<AgentOperatorDocumentModel>
+  readonly agentProxy?: PeekPart<AgentProxyDocumentModel>
+  /** SSIS Catalog describe (ssis.describe) and recent runs for packages (ssis.packageRuns). */
+  readonly ssis?: PeekPart<SsisModel>
+  readonly ssisRuns?: PeekPart<SsisPackageRunsModel>
   /** Its server was lost: whatever had not arrived says so, and the hit is read again when the server comes back. */
   readonly lost?: true
 }
@@ -88,7 +106,8 @@ export interface SearchDetailsSnapshot {
 }
 
 export interface SearchDetailsOptions {
-  readonly api: Pick<VariaApi, 'scriptObjects' | 'cancelScripting'> & Partial<Pick<VariaApi, 'bigQueryProperties'>>
+  readonly api: Pick<VariaApi, 'scriptObjects' | 'cancelScripting'>
+    & Partial<Pick<VariaApi, 'bigQueryProperties' | 'describeObject' | 'cancelObjectActions' | 'describeSsis' | 'cancelSsis' | 'packageRunsSsis'>>
   /** BigQuery's cost prompts before a table's billed CREATE statement is read (BigQueryCostService.beforeScript); without it the pane offers none. */
   readonly billedGate?: (connectionId: string, estimate: BigQueryDryRunResult, signal: AbortSignal) => Promise<{ readonly run: boolean; readonly maximumBytesBilled?: number }>
   readonly peek: { read(target: PeekTarget, fresh: boolean, update: (change: PeekChange) => void, maxChars?: number): PeekReader }
@@ -100,8 +119,8 @@ export interface SearchDetailsOptions {
   readonly newId?: () => string
 }
 
-/** A tab's reads: Peek's reader, a Script As request, a BigQuery properties request, a billed CREATE's cost prompt. */
-interface Reads { peek?: PeekReader; script?: string; timer?: unknown; properties?: string; prompt?: AbortController }
+/** A tab's reads: Peek's reader, a Script As request, a BigQuery properties request, Agent/SSIS describes, a billed CREATE's cost prompt. */
+interface Reads { peek?: PeekReader; script?: string; timer?: unknown; properties?: string; prompt?: AbortController; action?: string; ssis?: string; ssisRuns?: string }
 
 const isBigQueryTableKind = (kind: string): boolean => (bigQueryTablePropertyKinds as readonly string[]).includes(kind)
 /** The kind bigquery.properties reads for a BigQuery hit: a table-like object or a routine. */
@@ -110,7 +129,7 @@ export const bigQueryDetailKind = (object: ObjectSearchHit['object']): BigQueryD
 export const columnsOf = (object: ObjectSearchHit['object']): boolean => object.kind === 'table' || object.kind === 'view' || object.project !== undefined && isBigQueryTableKind(object.kind)
 /** Whether Script As can write `hit`'s CREATE script, as its menu would offer it. */
 export const scriptable = (hit: ObjectSearchHit): boolean =>
-  scriptMenuState({ kind: hit.object.kind, subtype: hit.subtype, parentKind: hit.object.parent?.kind }).verbs.create === 'enabled'
+  scriptMenuState({ kind: hit.object.kind as ObjectRef['kind'], subtype: hit.subtype as Parameters<typeof scriptMenuState>[0] extends infer T ? T extends { readonly subtype?: infer S } ? S : never : never, parentKind: hit.object.parent?.kind }).verbs.create === 'enabled'
 
 /**
  * The details pane of each Search Objects tab: the selected hit's properties and its definition, read once the selection
@@ -202,6 +221,8 @@ export class SearchDetailsService extends SnapshotStore<SearchDetailsSnapshot> i
   private load(documentId: string, connectionId: string, hit: ObjectSearchHit, fresh: boolean, settle: boolean): void {
     this.release(documentId)
     if (hit.object.project !== undefined) { this.loadBigQuery(documentId, connectionId, hit, settle); return }
+    if (hit.object.kind.startsWith('agent')) { this.loadAgent(documentId, connectionId, hit, settle); return }
+    if (hit.object.kind.startsWith('ssis')) { this.loadSsis(documentId, connectionId, hit, settle); return }
     const id = ++this.next, kind = isPeekKind(hit.object.kind) ? hit.object.kind : undefined
     const live = this.isLive(connectionId)
     const definition: DefinitionPart = !live ? { status: 'error', message: peekMessages.notConnected } : kind || scriptable(hit) ? { status: 'loading' } : { status: 'none' }
@@ -216,6 +237,127 @@ export class SearchDetailsService extends SnapshotStore<SearchDetailsSnapshot> i
     }
     if (!settle) { start(); return }
     this.reads.set(documentId, { timer: this.timers.setTimeout(start, searchDetailsLimits.settleMs) })
+  }
+
+  /** SQL Server Agent hit: reads its describe (actions.describe) and CREATE script where scriptable, once the selection settles. */
+  private loadAgent(documentId: string, connectionId: string, hit: ObjectSearchHit, settle: boolean): void {
+    const id = ++this.next, live = this.isLive(connectionId), { kind, name, schema } = hit.object
+    const canDescribe = !!this.options.api.describeObject
+    const gone = { status: 'error' as const, message: peekMessages.notConnected }
+    const part = <T,>(enabled: boolean): PeekPart<T> | undefined => enabled ? (live ? { status: 'loading' } : gone) : undefined
+    const wantsJob = canDescribe && ((kind === 'agentJob' && !!name) || (kind === 'agentJobStep' && !!schema))
+    const wantsSchedules = canDescribe && kind === 'agentSchedule'
+    const wantsAlert = canDescribe && kind === 'agentAlert' && !!name
+    const wantsOperator = canDescribe && kind === 'agentOperator' && !!name
+    const wantsProxy = canDescribe && kind === 'agentProxy' && !!name
+    const wantsScript = scriptable(hit)
+    const definition: DefinitionPart = !live ? (wantsScript || kind === 'agentJobStep' ? gone : { status: 'none' })
+      : wantsScript || (kind === 'agentJobStep' && wantsJob) ? { status: 'loading' } : { status: 'none' }
+    const details: SearchDetails = {
+      id, key: hitKey(hit), connectionId, hit, definition,
+      ...wantsJob ? { agentJob: part<AgentJobDocumentModel>(true) } : {},
+      ...wantsSchedules ? { agentSchedules: part<AgentSchedulesModel>(true) } : {},
+      ...wantsAlert ? { agentAlert: part<AgentAlertDocumentModel>(true) } : {},
+      ...wantsOperator ? { agentOperator: part<AgentOperatorDocumentModel>(true) } : {},
+      ...wantsProxy ? { agentProxy: part<AgentProxyDocumentModel>(true) } : {},
+      ...(live ? {} : { lost: true as const })
+    }
+    this.put(documentId, details)
+    if (!live || this.getSnapshot().hidden) return
+    const start = () => {
+      const reads = this.reads.get(documentId)
+      if (reads) reads.timer = undefined
+      if (wantsJob) this.readAgent(documentId, details, 'agentJob', { kind: 'agentJob', name: kind === 'agentJobStep' ? schema! : name! })
+      else if (wantsSchedules) this.readAgent(documentId, details, 'agentSchedules', { kind: 'agent' })
+      else if (wantsAlert) this.readAgent(documentId, details, 'agentAlert', { kind: 'agentAlert', name: name! })
+      else if (wantsOperator) this.readAgent(documentId, details, 'agentOperator', { kind: 'agentOperator', name: name! })
+      else if (wantsProxy) this.readAgent(documentId, details, 'agentProxy', { kind: 'agentProxy', name: name! })
+      if (wantsScript) this.readScript(documentId, details)
+    }
+    if (!settle) { start(); return }
+    this.reads.set(documentId, { timer: this.timers.setTimeout(start, searchDetailsLimits.settleMs) })
+  }
+
+  private readAgent(documentId: string, details: SearchDetails, dialog: 'agentJob' | 'agentSchedules' | 'agentAlert' | 'agentOperator' | 'agentProxy', target: ObjectRef): void {
+    const requestId = this.newId(), reads = this.readsOf(documentId)
+    reads.action = requestId
+    void settled(this.options.api.describeObject!({ connectionId: details.connectionId, requestId, dialog, target })).then(result => {
+      if (this.reads.get(documentId)?.action !== requestId) return
+      this.readsOf(documentId).action = undefined
+      const failure = !result.ok ? result.error : result.value.error?.message
+      if (dialog === 'agentJob') {
+        const model = result.ok ? result.value.agentJobDocument : undefined
+        const part: PeekPart<AgentJobDocumentModel> = failure || !model ? { status: 'error', message: failure ?? 'Job details could not be loaded.' } : { status: 'ready', value: model }
+        if (details.hit.object.kind === 'agentJobStep') {
+          const stepName = details.hit.object.name ?? ''
+          const step = model?.steps.find(item => item.name === stepName) ?? model?.steps.find(item => item.name.toLowerCase() === stepName.toLowerCase())
+          const definition: DefinitionPart = part.status === 'error' ? { status: 'error', message: part.message }
+            : { status: 'ready', value: step?.command !== undefined ? { text: step.command } : {} }
+          this.update(documentId, details.id, { agentJob: part, definition })
+        } else this.update(documentId, details.id, { agentJob: part })
+      } else if (dialog === 'agentSchedules') {
+        const model = result.ok ? result.value.agentSchedules : undefined
+        this.update(documentId, details.id, { agentSchedules: failure || !model ? { status: 'error', message: failure ?? 'Schedules could not be loaded.' } : { status: 'ready', value: model } })
+      } else if (dialog === 'agentAlert') {
+        const model = result.ok ? result.value.agentAlertDocument : undefined
+        this.update(documentId, details.id, { agentAlert: failure || !model ? { status: 'error', message: failure ?? 'Alert details could not be loaded.' } : { status: 'ready', value: model } })
+      } else if (dialog === 'agentOperator') {
+        const model = result.ok ? result.value.agentOperatorDocument : undefined
+        this.update(documentId, details.id, { agentOperator: failure || !model ? { status: 'error', message: failure ?? 'Operator details could not be loaded.' } : { status: 'ready', value: model } })
+      } else if (dialog === 'agentProxy') {
+        const model = result.ok ? result.value.agentProxyDocument : undefined
+        this.update(documentId, details.id, { agentProxy: failure || !model ? { status: 'error', message: failure ?? 'Proxy details could not be loaded.' } : { status: 'ready', value: model } })
+      }
+    }).catch(onUnexpectedError)
+  }
+
+  /** SSIS Catalog hit: reads ssis.describe (and ssis.packageRuns for packages) once the selection settles. */
+  private loadSsis(documentId: string, connectionId: string, hit: ObjectSearchHit, settle: boolean): void {
+    const id = ++this.next, live = this.isLive(connectionId)
+    const target = ssisDocumentTargetOf(hit)
+    const canDescribe = !!this.options.api.describeSsis && !!target
+    const wantsRuns = hit.object.kind === 'ssisPackage' && !!this.options.api.packageRunsSsis && !!hit.object.ssisFolder && !!hit.object.ssisProject && !!hit.object.name
+    const gone = { status: 'error' as const, message: peekMessages.notConnected }
+    const details: SearchDetails = {
+      id, key: hitKey(hit), connectionId, hit, definition: { status: 'none' },
+      ...canDescribe ? { ssis: live ? { status: 'loading' as const } : gone } : {},
+      ...wantsRuns ? { ssisRuns: live ? { status: 'loading' as const } : gone } : {},
+      ...(live ? {} : { lost: true as const })
+    }
+    this.put(documentId, details)
+    if (!live || !canDescribe || this.getSnapshot().hidden) return
+    const start = () => {
+      const reads = this.reads.get(documentId)
+      if (reads) reads.timer = undefined
+      this.readSsis(documentId, details, target!.view, target!.ref)
+      if (wantsRuns) this.readSsisRuns(documentId, details)
+    }
+    if (!settle) { start(); return }
+    this.reads.set(documentId, { timer: this.timers.setTimeout(start, searchDetailsLimits.settleMs) })
+  }
+
+  private readSsis(documentId: string, details: SearchDetails, view: SsisDescribeView, target: ObjectRef): void {
+    const requestId = this.newId(), reads = this.readsOf(documentId)
+    reads.ssis = requestId
+    void settled(this.options.api.describeSsis!({ connectionId: details.connectionId, requestId, view, target })).then(result => {
+      if (this.reads.get(documentId)?.ssis !== requestId) return
+      this.readsOf(documentId).ssis = undefined
+      const failure = !result.ok ? result.error : result.value.error?.message
+      const model = result.ok ? result.value.model : undefined
+      this.update(documentId, details.id, { ssis: failure || !model ? { status: 'error', message: failure ?? 'SSIS details could not be loaded.' } : { status: 'ready', value: model } })
+    }).catch(onUnexpectedError)
+  }
+
+  private readSsisRuns(documentId: string, details: SearchDetails): void {
+    const requestId = this.newId(), reads = this.readsOf(documentId), { ssisFolder, ssisProject, name } = details.hit.object
+    reads.ssisRuns = requestId
+    void settled(this.options.api.packageRunsSsis!({ connectionId: details.connectionId, requestId, folder: ssisFolder!, project: ssisProject!, package: name! })).then(result => {
+      if (this.reads.get(documentId)?.ssisRuns !== requestId) return
+      this.readsOf(documentId).ssisRuns = undefined
+      const failure = !result.ok ? result.error : result.value.error?.message
+      const model = result.ok ? result.value.model : undefined
+      this.update(documentId, details.id, { ssisRuns: failure || !model ? { status: 'error', message: failure ?? 'Package runs could not be loaded.' } : { status: 'ready', value: model } })
+    }).catch(onUnexpectedError)
   }
 
   /**
@@ -248,7 +390,7 @@ export class SearchDetailsService extends SnapshotStore<SearchDetailsSnapshot> i
   private readPeek(documentId: string, details: SearchDetails, kind: PeekKind, fresh: boolean): void {
     const reads = this.readsOf(documentId)
     // A long module is read only as far as the pane shows: its later pages would cost time and memory for nothing.
-    reads.peek = this.options.peek.read({ connectionId: details.connectionId, object: details.hit.object, kind, ...(details.hit.subtype === undefined ? {} : { subtype: details.hit.subtype }) }, fresh,
+    reads.peek = this.options.peek.read({ connectionId: details.connectionId, object: details.hit.object as ObjectRef, kind, ...(details.hit.subtype === undefined ? {} : { subtype: details.hit.subtype as PeekTarget['subtype'] }) }, fresh,
       change => this.update(documentId, details.id, change), shownChars)
   }
 
@@ -292,7 +434,7 @@ export class SearchDetailsService extends SnapshotStore<SearchDetailsSnapshot> i
     const reads = this.readsOf(documentId), id = details.id
     const current = () => !this.disposed && this.reads.get(documentId) === reads && this.getSnapshot().documents[documentId]?.id === id
     this.update(documentId, id, { definition: { status: 'loading' } })
-    const request = { connectionId: details.connectionId, targets: [details.hit.object], verb: 'create' as const, options: this.options.scriptingOptions.getSnapshot().options }
+    const request = { connectionId: details.connectionId, targets: [details.hit.object as ObjectRef], verb: 'create' as const, options: this.options.scriptingOptions.getSnapshot().options }
     const fail = (message: string) => { if (current()) this.update(documentId, id, { definition: { status: 'error', message } }) }
     let requestId = this.newId()
     reads.script = requestId
@@ -324,7 +466,7 @@ export class SearchDetailsService extends SnapshotStore<SearchDetailsSnapshot> i
     const requestId = this.newId(), reads = this.readsOf(documentId)
     reads.script = requestId
     const options = this.options.scriptingOptions.getSnapshot().options
-    void settled(this.options.api.scriptObjects({ connectionId: details.connectionId, requestId, targets: [details.hit.object], verb: 'create', options })).then(result => {
+    void settled(this.options.api.scriptObjects({ connectionId: details.connectionId, requestId, targets: [details.hit.object as unknown as ObjectRef], verb: 'create', options })).then(result => {
       if (this.reads.get(documentId)?.script !== requestId) return
       this.readsOf(documentId).script = undefined
       const definition: DefinitionPart = !result.ok ? { status: 'error', message: result.error }
@@ -350,6 +492,9 @@ export class SearchDetailsService extends SnapshotStore<SearchDetailsSnapshot> i
     reads.prompt?.abort()
     try {
       if (reads.script) report(this.options.api.cancelScripting([reads.script]))
+      if (reads.action && this.options.api.cancelObjectActions) report(this.options.api.cancelObjectActions([reads.action]))
+      const ssisIds = [reads.ssis, reads.ssisRuns].filter((id): id is string => !!id)
+      if (ssisIds.length && this.options.api.cancelSsis) report(this.options.api.cancelSsis(ssisIds))
     } catch (error) { onUnexpectedError(error) }
   }
 
@@ -362,6 +507,10 @@ export class SearchDetailsService extends SnapshotStore<SearchDetailsSnapshot> i
     const loading = (part: { readonly status: string } | undefined) => part?.status === 'loading'
     this.put(documentId, {
       ...details, lost: true, ...(loading(details.facts) ? { facts: gone } : {}), ...(loading(details.bigQuery) ? { bigQuery: gone } : {}),
+      ...(loading(details.agentJob) ? { agentJob: gone } : {}), ...(loading(details.agentSchedules) ? { agentSchedules: gone } : {}),
+      ...(loading(details.agentAlert) ? { agentAlert: gone } : {}), ...(loading(details.agentOperator) ? { agentOperator: gone } : {}),
+      ...(loading(details.agentProxy) ? { agentProxy: gone } : {}), ...(loading(details.ssis) ? { ssis: gone } : {}),
+      ...(loading(details.ssisRuns) ? { ssisRuns: gone } : {}),
       ...(loading(details.definition) || details.definition.status === 'billed' ? { definition: gone } : {})
     })
   }

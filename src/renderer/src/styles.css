@@ -3660,6 +3660,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .object-search-kind[data-tone="key"] { background: var(--varia-searchKind-keyBackground); }
 .object-search-kind[data-tone="security"] { background: var(--varia-searchKind-securityBackground); }
 .object-search-kind[data-tone="database"] { background: var(--varia-searchKind-databaseBackground); }
+.object-search-kind[data-tone="agent"] { background: var(--varia-searchKind-agentBackground); }
+.object-search-kind[data-tone="schedule"] { background: var(--varia-searchKind-scheduleBackground); }
+.object-search-kind[data-tone="ssis"] { background: var(--varia-searchKind-ssisBackground); }
 .object-search-kind[data-tone="other"] { background: var(--varia-searchKind-otherBackground); }
 .object-search-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .object-search-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 50cqw; text-align: end; color: var(--varia-objectExplorer-countForeground); font-size: var(--varia-size-xs); }

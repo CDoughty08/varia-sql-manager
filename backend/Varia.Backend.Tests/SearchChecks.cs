@@ -34,6 +34,7 @@ internal static class SearchChecks
         SearchLookupChecks.Run(check);
         Reader(check).GetAwaiter().GetResult();
         AgentRows(check).GetAwaiter().GetResult();
+        SsisRows(check).GetAwaiter().GetResult();
         ResourceSets(check).GetAwaiter().GetResult();
         Requests(check);
         SearchCostChecks.Run(check);
@@ -550,10 +551,11 @@ internal static class SearchChecks
         check(new[] { "CR", "CP", "AU", "SA", "BD", "LS" }.All(code => DatabaseReader.ServerNamed(code) is { } named && ObjectSearchService.Kinds.Contains(named.Kind) && ObjectSearchSql.Server(true, false).Contains("'" + code + "'", StringComparison.Ordinal)),
             "every named server object code the batch writes maps to a kind the index holds");
         var catalog = ExplorerCatalog.Current;
-        // BigQuery's kinds join the index, for Search Objects over BigQuery connections.
-        var served = catalog.Kinds.Where(kind => kind.Scope is not ("server" or "childUnnamed") && !kind.Scope.StartsWith("ssis", StringComparison.Ordinal) && !kind.BigQuery && !ObjectSearchService.Unindexed.Contains(kind.Kind))
-            .Select(kind => kind.Kind).ToHashSet();
-        check(served.SetEquals(ObjectSearchService.Kinds), "the index holds every kind Object Explorer lists but the server, return values and the SSIS Catalog's: "
+        // BigQuery's kinds join the index, for Search Objects over BigQuery connections; search-only Agent/SSIS kinds are indexed alongside Object Explorer's.
+        string[] searchOnly = ["agentJobStep", "agentSchedule", "agentCategory", "ssisParameter", "ssisEnvironmentVariable"];
+        var served = catalog.Kinds.Where(kind => kind.Scope is not ("server" or "childUnnamed" or "ssisCatalog") && !kind.BigQuery && !ObjectSearchService.Unindexed.Contains(kind.Kind))
+            .Select(kind => kind.Kind).Concat(searchOnly).ToHashSet();
+        check(served.SetEquals(ObjectSearchService.Kinds), "the index holds every kind Object Explorer lists (plus Agent/SSIS search-only kinds) but the server, return values and SSIS catalog root: "
             + string.Join(", ", served.Except(ObjectSearchService.Kinds).Concat(ObjectSearchService.Kinds.Except(served))));
 
         // The server's own objects name no database, and a search of one database leaves them out.
@@ -665,6 +667,91 @@ internal static class SearchChecks
         check(skips.ToList() is [{ Database: "msdb", Agent: true }, { Database: "" }, { Database: "Sales", Agent: null }] && json.Contains("\"database\":\"msdb\"", StringComparison.Ordinal)
             && json.Contains("\"agent\":true", StringComparison.Ordinal) && !plain.Contains("agent", StringComparison.Ordinal),
             "a failed Agent read is reported as msdb with agent: true, first in the skip list, and a database's skip sends no agent flag: " + json + " " + plain);
+
+        // Expanded Agent batch: jobs with category/owner/description, steps with commands, decoded schedules, alerts, operators, proxies and categories.
+        var fullSets = new[]
+        {
+            Rows([("code", typeof(string)), ("name", typeof(string)), ("modified", typeof(DateTime)), ("enabled", typeof(byte)), ("cat", typeof(int)), ("owner", typeof(string)), ("desc", typeof(string))],
+                ["AJ", "Nightly ETL", at, (byte)1, 3, "sa", "Runs nightly load"], ["AJ", "Paused", at, (byte)0, 99, "sa", "No description available."]),
+            Rows([("code", typeof(string)), ("job", typeof(string)), ("step", typeof(string)), ("sub", typeof(string)), ("db", typeof(string)), ("id", typeof(int)), ("len", typeof(long)), ("cmd", typeof(string))],
+                ["AS", "Nightly ETL", "Load Sales", "TSQL", "Sales", 1, 32L, "EXEC dbo.usp_LoadSales;"]),
+            Rows([("code", typeof(string)), ("name", typeof(string)), ("modified", typeof(DateTime)), ("enabled", typeof(byte)), ("ft", typeof(int)), ("fi", typeof(int)), ("fst", typeof(int)), ("fsi", typeof(int)), ("fri", typeof(int)), ("frf", typeof(int)), ("asd", typeof(int)), ("aed", typeof(int)), ("ast", typeof(int)), ("aet", typeof(int))],
+                ["SC", "Daily 2 AM", at, (byte)1, 4, 1, 1, 0, 0, 1, 20260101, 99991231, 20000, 235959]),
+            Rows([("code", typeof(string)), ("name", typeof(string)), ("enabled", typeof(byte)), ("sev", typeof(int)), ("msg", typeof(int)), ("perf", typeof(string)), ("note", typeof(string))],
+                ["AA", "Severity 17", (byte)1, 17, 0, null, "Insufficient resources"]),
+            Rows([("code", typeof(string)), ("name", typeof(string)), ("enabled", typeof(byte)), ("email", typeof(string)), ("pager", typeof(string)), ("net", typeof(string))],
+                ["AO", "DBA team", (byte)1, "dba@contoso.com", null, null]),
+            Rows([("code", typeof(string)), ("name", typeof(string)), ("enabled", typeof(byte)), ("cred", typeof(string)), ("desc", typeof(string))],
+                ["AP", "SSIS Proxy", (byte)1, "cred_ssis", "Runs SSIS steps"]),
+            Rows([("code", typeof(string)), ("name", typeof(string)), ("id", typeof(int)), ("cls", typeof(int)), ("type", typeof(int))],
+                ["AC", "ETL Loads", 3, 1, 1], ["AC", "Critical Alerts", 10, 2, 1])
+        };
+        var limits = new ObjectIndexLimits { MemoryBytes = 1 << 20, NamesReserveBytes = 0 };
+        var expanded = await new DatabaseReader("msdb", limits, new StringPool(new IndexBudget(1 << 20)))
+            .ReadAgentAsync(new SearchCostChecks.Batch(fullSets), alerts: true, proxies: true, definitions: true, CancellationToken.None);
+        var expandedRows = expanded!.Table.Rows().ToList();
+        check(expandedRows.Any(r => r.Kind == "agentJob" && r.Name == "Nightly ETL" && r.Definition is { } d && d.Contains("Category: ETL Loads", StringComparison.Ordinal) && d.Contains("Runs nightly load", StringComparison.Ordinal))
+            && expandedRows.Any(r => r.Kind == "agentJobStep" && r.Schema == "Nightly ETL" && r.Name == "Load Sales" && r.Subtype == "TSQL" && r.Definition == "EXEC dbo.usp_LoadSales;")
+            && expandedRows.Any(r => r.Kind == "agentSchedule" && r.Name == "Daily 2 AM" && r.Definition is { } sd && sd.Contains("every day", StringComparison.Ordinal) && sd.Contains("02:00", StringComparison.Ordinal))
+            && expandedRows.Any(r => r.Kind == "agentProxy" && r.Name == "SSIS Proxy" && r.Definition is { } pd && pd.Contains("cred_ssis", StringComparison.Ordinal))
+            && expandedRows.Any(r => r.Kind == "agentCategory" && r.Name == "ETL Loads" && r.Subtype == "job"),
+            "the expanded Agent read indexes steps, schedules, proxies, categories and definitions");
+        var noDefs = await new DatabaseReader("msdb", limits, new StringPool(new IndexBudget(1 << 20)))
+            .ReadAgentAsync(new SearchCostChecks.Batch(fullSets), alerts: true, proxies: false, definitions: false, CancellationToken.None);
+        check(noDefs!.DefinitionsLeftOut && noDefs.Table.Rows().All(r => r.Definition is null && r.Kind != "agentProxy"),
+            "the Agent read respects proxies: false and definitions: false");
+    }
+
+    /// <summary>SSIS Catalog read: folders, projects, packages, environments, parameters and environment variables; sensitive values
+    /// are never stored even if present in the reader, and server-scoped SSIS hits are excluded when searching a single database.</summary>
+    private static async Task SsisRows(Action<bool, string> check)
+    {
+        var at = new DateTimeOffset(2026, 11, 1, 2, 0, 0, TimeSpan.Zero);
+        var sets = new[]
+        {
+            Rows([("id", typeof(long)), ("name", typeof(string)), ("created", typeof(DateTimeOffset)), ("desc", typeof(string))], [1L, "Finance", at, "Finance ETL folder"]),
+            Rows([("id", typeof(long)), ("folder", typeof(string)), ("name", typeof(string)), ("deployed", typeof(DateTimeOffset)), ("desc", typeof(string))], [10L, "Finance", "BillingETL", at, "Billing packages"]),
+            Rows([("project_id", typeof(long)), ("name", typeof(string)), ("entry", typeof(bool)), ("desc", typeof(string))], [10L, "LoadSales.dtsx", true, "Loads sales facts"], [10L, "Helper.dtsx", false, null]),
+            Rows([("id", typeof(long)), ("folder", typeof(string)), ("name", typeof(string)), ("created", typeof(DateTimeOffset)), ("desc", typeof(string))], [20L, "Finance", "Prod_Env", at, "Production variables"]),
+            Rows([("project_id", typeof(long)), ("obj_type", typeof(short)), ("obj_name", typeof(string)), ("param", typeof(string)), ("type", typeof(string)), ("sens", typeof(bool)), ("def", typeof(string)), ("des", typeof(string)), ("ref", typeof(string)), ("desc", typeof(string))],
+                [10L, (short)20, "BillingETL", "BatchDays", "Int32", false, "7", "7", "VarBatchDays", "Days to process"],
+                [10L, (short)30, "LoadSales.dtsx", "ApiSecret", "String", true, "MUST_NOT_APPEAR", "ALSO_HIDDEN", null, "Secret token"]),
+            Rows([("env_id", typeof(long)), ("name", typeof(string)), ("type", typeof(string)), ("sens", typeof(bool)), ("val", typeof(string)), ("desc", typeof(string))],
+                [20L, "WarehouseConn", "String", false, "Server=dw", "DW connection"],
+                [20L, "ApiKey", "String", true, "TOP_SECRET_VALUE", "API key"])
+        };
+        var budget = new IndexBudget(1 << 20);
+        var pool = new StringPool(budget);
+        var ssisLimits = new ObjectIndexLimits { MemoryBytes = 1 << 20, NamesReserveBytes = 0 };
+        var ssis = await new DatabaseReader("SSISDB", ssisLimits, pool).ReadSsisAsync(new SearchCostChecks.Batch(sets), definitions: true, CancellationToken.None);
+        var rows = ssis!.Table.Rows().ToList();
+        check(rows.Count == 9
+            && rows.Any(r => r.Kind == "ssisFolder" && r.Name == "Finance")
+            && rows.Any(r => r.Kind == "ssisProject" && r.Schema == "Finance" && r.Name == "BillingETL")
+            && rows.Any(r => r.Kind == "ssisPackage" && r.Name == "LoadSales.dtsx" && r.Subtype == "entryPoint")
+            && rows.Any(r => r.Kind == "ssisPackage" && r.Name == "Helper.dtsx" && r.Subtype == "child")
+            && rows.Any(r => r.Kind == "ssisParameter" && r.Name == "BatchDays" && r.Subtype == "project" && r.Definition is { } d && d.Contains("Default: 7", StringComparison.Ordinal))
+            && rows.Any(r => r.Kind == "ssisParameter" && r.Schema == "LoadSales.dtsx" && r.Name == "ApiSecret" && r.Subtype == "package" && r.Definition is { } sd && !sd.Contains("MUST_NOT_APPEAR", StringComparison.Ordinal) && !sd.Contains("ALSO_HIDDEN", StringComparison.Ordinal))
+            && rows.Any(r => r.Kind == "ssisEnvironmentVariable" && r.Name == "ApiKey" && r.Subtype == "sensitive" && r.Definition is { } vd && !vd.Contains("TOP_SECRET_VALUE", StringComparison.Ordinal)),
+            "the SSIS read indexes all 6 catalog kinds and never stores sensitive parameter or variable values");
+
+        // Server-scoped search finds SSIS hits with proper SSIS refs; database-scoped search excludes them.
+        var index = new ConnectionIndex(budget, new ResourceCatalog(pool), pool);
+        try
+        {
+            index.PutSsis(ssis);
+            var (matcher, _) = SearchMatcher.Create("LoadSales", false, false, false, TimeSpan.FromSeconds(1));
+            var serverHits = IndexSearch.Run(index, new SearchQuery("LoadSales", false, false, false, true, true, null, null, 50), matcher!, new ObjectIndexLimits(), new("ready", 0, 0, 8, 0, 0, [], true), CancellationToken.None);
+            var dbHits = IndexSearch.Run(index, new SearchQuery("LoadSales", false, false, false, true, true, null, "Sales", 50), matcher!, new ObjectIndexLimits(), new("ready", 0, 0, 8, 0, 0, [], true), CancellationToken.None);
+            check(serverHits.Hits.Any(h => h.Object is { Kind: "ssisPackage", SsisFolder: "Finance", SsisProject: "BillingETL", Name: "LoadSales.dtsx" }) && dbHits.Hits.Count == 0,
+                "SSIS hits carry ssisFolder/ssisProject refs on server-scoped search and are excluded by a database scope");
+        }
+        finally { index.Dispose(); }
+
+        // SkipList.Ssis orders cleanly and serializes ssis: true.
+        var ssisSkipJson = JsonSerializer.Serialize(ObjectSearchService.SsisSkip("NO_DB_ACCESS", "m"), Json);
+        check(ssisSkipJson.Contains("\"database\":\"SSISDB\"", StringComparison.Ordinal) && ssisSkipJson.Contains("\"ssis\":true", StringComparison.Ordinal),
+            "a failed SSIS read reports SSISDB with ssis: true: " + ssisSkipJson);
     }
 
     private static async Task Reader(Action<bool, string> check)
@@ -931,7 +1018,9 @@ internal static class SearchChecks
         Refused(Args("a\0b"), "a search with U+0000 is refused");
         Refused(Args(scope: "columns"), "an unknown search scope is refused");
         Refused(Args(limit: ObjectSearchService.MaxLimit + 1), "a limit past 1000 is refused");
-        Refused(Args(kinds: ["ssisPackage"]), "a kind the index does not hold is refused");
+        Refused(Args(kinds: ["ssisCatalog"]), "a kind the index does not hold is refused");
+        Refused(Args(kinds: ["agentErrorLog"]), "an unindexed Agent kind is refused");
+        check(ObjectSearchService.Validate(Args(kinds: ["agentJobStep", "agentSchedule", "ssisPackage", "ssisParameter"])).Kinds!.Count == 4, "a search may narrow to Agent and SSIS kinds");
         Refused(Args(kinds: [.. Enumerable.Repeat("table", ObjectSearchService.MaxKinds + 1)]), "more kinds than a search may name are refused");
         check(ObjectSearchService.Validate(Args(kinds: ["login", "column", "schema"])).Kinds!.Count == 3, "a search may narrow to server objects, children and database objects");
         Refused(Args(database: new string('d', 129)), "an overlong database name is refused");

@@ -2,7 +2,10 @@
 
 Object Explorer shows the SSIS Catalog (`SSISDB`) read-only: its folders, projects, packages and environments. Properties
 on any of them (and Enter or a double-click on a package or environment, as in SSMS) opens its properties as a read-only
-document tab, which `ssis.describe` reads. Varia changes it in two ways so far: Create Catalog (Integration Services
+document tab, which `ssis.describe` reads. [Search Objects](object-search.md) indexes `SSISDB` folders, projects, packages,
+environments, project/package parameters and environment variables (never querying or storing sensitive values), with dedicated
+**SSIS Packages** and **SSIS Catalog** filter chips, double-click/Enter opening their Properties tab, and a live details pane
+showing properties, parameters, variables, references and recent package runs. Varia changes it in two ways so far: Create Catalog (Integration Services
 Catalogs › Create Catalog…, S9a), which creates `SSISDB` as SSMS 22 does, and Stop Operation (`ssis.execute`), which the
 backend runs and the Operations view (S3) offers.
 

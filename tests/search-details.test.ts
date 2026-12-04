@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { peekSpecs } from '../src/shared/explorer/peek'
 import { googleSqlLanguage } from '../src/renderer/src/languages/googlesql'
 import { Columns, sqlScopeOf, colouredEnd, shownChars, shownText, hitKindSpec, hitProperties, matchedLine, Properties, scrollKey } from '../src/renderer/src/search/SearchDetails'
+import { agentJobStepFacts, sensitiveMask, ssisModelFacts, ssisParametersTable, ssisVariablesTable } from '../src/renderer/src/search/agent-ssis-details'
 
 const ok = <T>(value: T): ApiResult<T> => ({ ok: true, value })
 const flush = () => new Promise(resolve => setImmediate(resolve))
@@ -297,5 +298,81 @@ describe('Search Objects details definition colouring', () => {
     expect(shownText('SELECT 1')).toBe('SELECT 1')
     expect(shownText('x'.repeat(3_000_000))).toHaveLength(1_000_000)
     expect(shownText('x'.repeat(999_999) + '\u{1F600}')).toHaveLength(999_999)
+  })
+})
+
+describe('Agent and SSISDB search details', () => {
+  it('fetches Agent job step details and populates the step command as definition, cancelling cleanly on switch', async () => {
+    const { api, connections, searches, scriptingOptions, timers, fakeTimers, newId, settle } = (() => {
+      const base = setup()
+      const describeObject = vi.fn(async () => ok({
+        agentJobDocument: {
+          login: 'sa', sysadmin: true, platform: 'windows' as const, categories: [], alertsEditable: true, mail: { checked: false, sysadmin: true },
+          job: { jobId: 'j1', name: 'Nightly', enabled: true, description: 'ETL job', category: 'ETL', owner: 'sa', emailLevel: 0 as const, emailOperator: '', pageLevel: 0 as const, pageOperator: '', netSendLevel: 0 as const, netSendOperator: '', eventLogLevel: 0 as const, deleteLevel: 0 as const, created: '2026-01-01T00:00:00', modified: '2026-01-02T00:00:00', version: 1, startStepId: 1 },
+          steps: [{ id: 2, name: 'Run Billing', subsystem: 'TSQL', databaseName: 'Sales', command: 'EXEC dbo.usp_Bill;', onSuccessAction: 1, onFailAction: 2 }]
+        }
+      }))
+      const cancelObjectActions = vi.fn(async () => ok({ cancelled: 1 }))
+      const describeSsis = vi.fn(async () => ok({
+        model: {
+          view: 'package' as const, id: 1, folder: 'Finance', project: 'BillingETL', name: 'Load.dtsx', formatVersion: 8, version: '1.0', entryPoint: true, validationStatus: 'N', truncated: false,
+          parameters: [{ name: 'SecretKey', dataType: 'String', required: true, sensitive: true, valueType: 'V' as const, valueSet: true, value: 'SHOULD_NEVER_DISPLAY' }]
+        }, elapsedMs: 1
+      }))
+      const packageRunsSsis = vi.fn(async () => ok({ model: { folder: 'Finance', project: 'BillingETL', package: 'Load.dtsx', runs: [{ id: 101, status: 7, errors: 0, warnings: 1 }], truncated: false, now: '2026-01-01T00:00:00Z' }, elapsedMs: 1 }))
+      const cancelSsis = vi.fn(async () => ok({ cancelled: 1 }))
+      const fullApi = { ...base.api, describeObject, cancelObjectActions, describeSsis, packageRunsSsis, cancelSsis }
+      let live = [{ id: connectionId }]
+      const conn = { getSnapshot: () => live, subscribe: () => () => {} }
+      const searchStore = { getSnapshot: () => ({ documents: { tab: {} } }), subscribe: () => () => {} }
+      const optStore = { getSnapshot: () => ({ options: {} as ScriptingOptions }), subscribe: () => () => {} }
+      let t: (() => void) | undefined
+      const ft = { setTimeout: (cb: () => void) => { t = cb; return 1 }, clearTimeout: () => { t = undefined } }
+      let seq = 0
+      return { api: fullApi, connections: conn, searches: searchStore, scriptingOptions: optStore, timers: () => t, fakeTimers: ft, newId: () => `req-${++seq}`, settle: () => { const cb = t; t = undefined; cb?.() } }
+    })()
+    const peek = new PeekService({ api: api as never, connections, scriptingOptions, newId })
+    const service = new SearchDetailsService({ api: api as never, peek, connections, searches, scriptingOptions, timers: fakeTimers, newId })
+
+    const stepHit: ObjectSearchHit = { object: { kind: 'agentJobStep', schema: 'Nightly', name: 'Run Billing' }, folder: 'agentJobs', label: 'Nightly.Run Billing', subtype: 'TSQL' }
+    service.show('tab', connectionId, stepHit)
+    settle()
+    await flush()
+    expect(api.describeObject).toHaveBeenCalledWith(expect.objectContaining({ dialog: 'agentJob', target: { kind: 'agentJob', name: 'Nightly' } }))
+    const stepDetails = service.getSnapshot().documents.tab!
+    expect(stepDetails.definition).toEqual({ status: 'ready', value: { text: 'EXEC dbo.usp_Bill;' } })
+    expect(stepDetails.agentJob?.status).toBe('ready')
+    if (stepDetails.agentJob?.status === 'ready') {
+      expect(agentJobStepFacts(stepDetails.agentJob.value, 'Run Billing')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ label: 'Step', value: '#2' }),
+        expect.objectContaining({ label: 'Database', value: 'Sales' })
+      ]))
+    }
+
+    const pkgHit: ObjectSearchHit = { object: { kind: 'ssisPackage', ssisFolder: 'Finance', ssisProject: 'BillingETL', name: 'Load.dtsx' }, folder: 'ssisPackages', label: 'Finance.BillingETL.Load.dtsx', subtype: 'entryPoint' }
+    service.show('tab', connectionId, pkgHit)
+    settle()
+    await flush()
+    expect(api.describeSsis).toHaveBeenCalledWith(expect.objectContaining({ view: 'package', target: pkgHit.object }))
+    expect(api.packageRunsSsis).toHaveBeenCalledWith(expect.objectContaining({ folder: 'Finance', project: 'BillingETL', package: 'Load.dtsx' }))
+    const pkgDetails = service.getSnapshot().documents.tab!
+    expect(pkgDetails.ssis?.status).toBe('ready')
+    expect(pkgDetails.ssisRuns?.status).toBe('ready')
+    // Sensitive parameters and variables are ALWAYS masked even if a value were somehow passed.
+    if (pkgDetails.ssis?.status === 'ready' && pkgDetails.ssis.value.view === 'package') {
+      const table = ssisParametersTable(pkgDetails.ssis.value.parameters)
+      expect(table.rows[0]?.[3]).toBe(sensitiveMask)
+      expect(JSON.stringify(table)).not.toContain('SHOULD_NEVER_DISPLAY')
+    }
+    const envModel = { view: 'environment' as const, id: 1, folder: 'Finance', name: 'Prod', createdBy: 'sa', created: '2026-01-01T00:00:00Z', truncated: false,
+      variables: [{ name: 'Token', type: 'String', sensitive: true, value: 'TOP_SECRET' }, { name: 'Server', type: 'String', sensitive: false, value: 'sql-prod' }] }
+    const varTable = ssisVariablesTable(envModel)
+    expect(varTable.rows[0]?.[3]).toBe(sensitiveMask)
+    expect(varTable.rows[1]?.[3]).toBe('sql-prod')
+    expect(JSON.stringify(varTable)).not.toContain('TOP_SECRET')
+    const varHit: ObjectSearchHit = { object: { kind: 'ssisEnvironmentVariable', ssisFolder: 'Finance', schema: 'Prod', name: 'Token' }, folder: 'ssisEnvironments', label: 'Finance.Prod.Token', subtype: 'sensitive' }
+    expect(ssisModelFacts(envModel, varHit)).toEqual(expect.arrayContaining([expect.objectContaining({ label: 'Value', value: sensitiveMask })]))
+    expect(timers()).toBeUndefined()
+    service.dispose()
   })
 })

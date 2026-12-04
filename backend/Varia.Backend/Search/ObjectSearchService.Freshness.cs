@@ -376,6 +376,7 @@ internal sealed partial class ObjectSearchService
                 state.Skipped.RemoveFixed(SkipList.Server, skip => skip.Code == "CATALOG_ERROR");
             }
             state.Index.Keep(listed);
+            var refreshSsis = targets.Contains(ServerScope) || databases.Any(name => string.Equals(name, "SSISDB", StringComparison.OrdinalIgnoreCase));
             if (targets.Contains(ServerScope))
             {
                 var serverSkip = await ReadServerAsync(args.ConnectionId, state, !explorer.Cloud, definitions, source.Token);
@@ -387,9 +388,19 @@ internal sealed partial class ObjectSearchService
                     if (serverSkip is not null) state.Skipped.Add(SkipList.Server, serverSkip);
                 }
                 // Agent's objects are the server's too (a job an object action changed).
-                if (explorer.Agent is { } platform && await ReadAgentAsync(args.ConnectionId, state, Varia.Backend.Agent.AgentCatalog.Current.Offers("alerts", platform), source.Token) is { } agentSkip)
+                if (explorer.Agent is { } platform && await ReadAgentAsync(args.ConnectionId, state, Varia.Backend.Agent.AgentCatalog.Current.Offers("alerts", platform), Varia.Backend.Agent.AgentCatalog.Current.Offers("proxies", platform), definitions, source.Token) is { } agentSkip)
                     lock (state.Gate) state.Skipped.Add(SkipList.Agent, agentSkip);
                 Spend(ServerScope, checkedNow: serverSkip is null);
+            }
+            if (refreshSsis)
+            {
+                lock (state.Gate) state.Skipped.RemoveFixed(SkipList.Ssis);
+                if (SsisDatabase(explorer, names) is { } ssisDb)
+                {
+                    if (await ReadSsisAsync(args.ConnectionId, state, ssisDb, definitions, source.Token) is { } ssisSkip)
+                        lock (state.Gate) state.Skipped.Add(SkipList.Ssis, ssisSkip);
+                }
+                else state.Index.ClearSsis();
             }
             await ReadDatabasesAsync(databases, Limits.Total, (name, loop) => CheckDatabaseAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop), (at, outcome) =>
             {

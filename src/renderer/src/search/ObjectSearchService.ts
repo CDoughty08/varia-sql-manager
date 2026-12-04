@@ -171,7 +171,7 @@ function serverChain(folder: FolderId): ExplorerNodeRef[] {
  * above it (address, then address.city).
  */
 function bigQueryRevealPaths(hit: ObjectSearchHit): RevealPath[] {
-  const object = hit.object, project = object.project!
+  const object = hit.object as ObjectRef, project = object.project!
   const steps: ExplorerNodeRef[] = [{ type: 'object', object: { kind: 'bqProject', name: project } }]
   if (object.kind === 'bqDataset' || object.dataset === undefined) return [[...steps, { type: 'object', object }]]
   const dataset: ObjectRef = { kind: 'bqDataset', project, name: object.dataset }
@@ -194,6 +194,37 @@ const parentFolders: { readonly [K in 'table' | 'view' | 'tableType' | 'procedur
   procedure: ['storedProcedures', 'systemStoredProcedures'], function: ['tableValuedFunctions', 'scalarValuedFunctions', 'aggregateFunctions', 'functions']
 }
 /**
+ * Where an SSIS Catalog hit is in Object Explorer: Integration Services Catalogs › SSISDB › folder › Projects/Environments ›
+ * project/environment › Packages › package. Parameters and environment variables reveal their owning package, project or environment.
+ */
+function ssisRevealPaths(hit: ObjectSearchHit): RevealPath[] {
+  const { object } = hit
+  const server: ObjectRef = { kind: 'server' }
+  const catalog: ObjectRef = { kind: 'ssisCatalog', name: 'SSISDB' }
+  const base: ExplorerNodeRef[] = [{ type: 'folder', owner: server, folder: 'integrationServicesCatalogs' }, { type: 'object', object: catalog }]
+  if (object.kind === 'ssisFolder' && object.name !== undefined)
+    return [[...base, { type: 'object', object: { kind: 'ssisFolder', name: object.name } }]]
+  if (!object.ssisFolder) return []
+  const folder: ObjectRef = { kind: 'ssisFolder', name: object.ssisFolder }
+  const inFolder: ExplorerNodeRef[] = [...base, { type: 'object', object: folder }]
+  if (object.kind === 'ssisProject' && object.name !== undefined)
+    return [[...inFolder, { type: 'folder', owner: folder, folder: 'ssisProjects' }, { type: 'object', object: { kind: 'ssisProject', ssisFolder: object.ssisFolder, name: object.name } }]]
+  if (object.kind === 'ssisEnvironment' && object.name !== undefined)
+    return [[...inFolder, { type: 'folder', owner: folder, folder: 'ssisEnvironments' }, { type: 'object', object: { kind: 'ssisEnvironment', ssisFolder: object.ssisFolder, name: object.name } }]]
+  if (object.kind === 'ssisEnvironmentVariable' && object.schema !== undefined)
+    return [[...inFolder, { type: 'folder', owner: folder, folder: 'ssisEnvironments' }, { type: 'object', object: { kind: 'ssisEnvironment', ssisFolder: object.ssisFolder, name: object.schema } }]]
+  if ((object.kind === 'ssisPackage' || object.kind === 'ssisParameter') && object.ssisProject !== undefined) {
+    const project: ObjectRef = { kind: 'ssisProject', ssisFolder: object.ssisFolder, name: object.ssisProject }
+    const toProject: ExplorerNodeRef[] = [...inFolder, { type: 'folder', owner: folder, folder: 'ssisProjects' }, { type: 'object', object: project }]
+    if (object.kind === 'ssisPackage' && object.name !== undefined)
+      return [[...toProject, { type: 'folder', owner: project, folder: 'ssisPackages' }, { type: 'object', object: { kind: 'ssisPackage', ssisFolder: object.ssisFolder, ssisProject: object.ssisProject, name: object.name } }]]
+    if (object.kind === 'ssisParameter' && object.schema !== undefined)
+      return [[...toProject, { type: 'folder', owner: project, folder: 'ssisPackages' }, { type: 'object', object: { kind: 'ssisPackage', ssisFolder: object.ssisFolder, ssisProject: object.ssisProject, name: object.schema } }]]
+    return [toProject]
+  }
+  return []
+}
+/**
  * Where a hit is in Object Explorer, from the server down. A server object is in its folder below the server (Security ›
  * Logins), or below the server singleton that owns the folder (SQL Server Agent › Jobs), and a database in its Databases folder. Anything else is in its database, under Databases (or System Databases,
  * tried first for master, model and msdb, and second for the rest: a distribution database is a system one too): the folders
@@ -204,15 +235,35 @@ const parentFolders: { readonly [K in 'table' | 'view' | 'tableType' | 'procedur
  */
 export function revealPaths(hit: ObjectSearchHit, grouped = false): RevealPath[] {
   const server: ObjectRef = { kind: 'server' }
+  if (hit.object.kind.startsWith('ssis')) return ssisRevealPaths(hit)
+  // Search-only Agent kinds reveal their owning tree node in Object Explorer.
+  if (hit.object.kind === 'agentJobStep') {
+    if (!hit.object.schema) return []
+    return [[...serverChain('agentJobs'), { type: 'object', object: { kind: 'agentJob', name: hit.object.schema } }]]
+  }
+  if (hit.object.kind === 'agentSchedule' || hit.object.kind === 'agentCategory') {
+    if (hit.object.kind === 'agentCategory' && hit.subtype === 'job') return [serverChain('agentJobs')]
+    if (hit.object.kind === 'agentCategory' && hit.subtype === 'alert') return [serverChain('agentAlerts')]
+    if (hit.object.kind === 'agentCategory' && hit.subtype === 'operator') return [serverChain('agentOperators')]
+    return [[{ type: 'object', object: { kind: 'agent' } }]]
+  }
   // A kind this build does not know (a newer backend's) has no place in this build's tree.
   if (!Object.hasOwn(kindSpecs, hit.object.kind)) return []
   if (hit.object.project !== undefined) return bigQueryRevealPaths(hit)
+  if (hit.object.kind === 'agentProxy') {
+    const proxy = hit.object as ObjectRef
+    return [
+      [...serverChain('agentUnassignedProxies'), { type: 'object', object: proxy }],
+      serverChain('agentProxies')
+    ]
+  }
   // Only a BigQuery dataset is listed in no folder.
   if (!hit.folder) return []
   const folder = hit.folder
-  const scope = kindSpecs[hit.object.kind].scope
-  if (scope === 'serverObject' || scope === 'database') return [[...serverChain(folder), { type: 'object', object: hit.object }]]
-  const name = hit.object.database ?? ''
+  const target = hit.object as ObjectRef
+  const scope = kindSpecs[target.kind].scope
+  if (scope === 'serverObject' || scope === 'database') return [[...serverChain(folder), { type: 'object', object: target }]]
+  const name = target.database ?? ''
   const database: ObjectRef = { kind: 'database', name }
   /** The folders down to `folder` below the database, or below the schema row when grouped and the folder moved there. */
   const listing = (folder: FolderId, schema: string | undefined): ExplorerNodeRef[] => {
@@ -220,7 +271,7 @@ export function revealPaths(hit: ObjectSearchHit, grouped = false): RevealPath[]
     const row: ObjectRef = { kind: 'schema', database: name, name: schema }
     return [{ type: 'object', object: row }, ...folderChain(row, folder)]
   }
-  const parent = hit.object.parent
+  const parent = target.parent
   const owner: ObjectRef | undefined = parent && { kind: parent.kind, database: name, schema: parent.schema, name: parent.name }
   // Below a parent: the parent's node, then the folders down to the hit's.
   const belowOwner: ExplorerNodeRef[] = owner ? [{ type: 'object', object: owner }, ...folderChain(owner, folder)] : []
@@ -228,8 +279,8 @@ export function revealPaths(hit: ObjectSearchHit, grouped = false): RevealPath[]
     ? [[...listing(hit.via.folder, hit.via.schema), { type: 'object', object: { kind: 'table', database: name, schema: hit.via.schema, name: hit.via.name } }, ...belowOwner]]
     : parent
       ? (hit.parentFolder ? [hit.parentFolder] : parentFolders[parent.kind]).map(folder => [...listing(folder, parent.schema), ...belowOwner])
-      : [listing(folder, hit.object.schema)]
-  const under = (folder: FolderId): RevealPath[] => belows.map(below => [...folderChain(server, folder), { type: 'object', object: database }, ...below, { type: 'object', object: hit.object }])
+      : [listing(folder, target.schema)]
+  const under = (folder: FolderId): RevealPath[] => belows.map(below => [...folderChain(server, folder), { type: 'object', object: database }, ...below, { type: 'object', object: target }])
   return systemDatabases.has(name.toLowerCase()) ? [...under('systemDatabases'), ...under('databases')] : [...under('databases'), ...under('systemDatabases')]
 }
 /** The hit's identity across answers: its object and the folder that lists it, as the list keys its rows. */

@@ -4,7 +4,7 @@ SQL Server Agent ships in 0.10.0 ([docs/agent-plan.md](agent-plan.md), UI in
 [docs/agent-ui-rethink.md](agent-ui-rethink.md)), on for every SQL Server connection to a server that runs Agent, with no setting or environment variable
 (Express, Azure SQL Database and BigQuery connections have no Agent node). Object Explorer shows the SQL Server Agent node, a job's New Job…, View History,
 Start Job at Step…, Stop Job, Enable, Disable, Rename, Delete and Properties, and the Agent node's Start, Stop, Restart and
-Properties; Search Objects finds jobs, alerts and operators, Script As scripts jobs, alerts, operators and proxies, Job
+Properties; Search Objects finds jobs, job steps (and command text), schedules, alerts, operators, proxies and categories (opening their documents directly on double-click/Enter and showing rich live properties, grids and step commands in the details pane), Script As scripts jobs, alerts, operators and proxies, Job
 Activity Monitor follows the jobs live, the Log File Viewer reads and deletes job history and reads Agent's error logs, the
 job document edits a job's General (including Targets), Steps, Schedules, Notifications & Alerts, and History tabs or
 creates a job and shows its History live, the Schedules document manages the shared schedules, the alert and operator documents and the Operators and
@@ -532,8 +532,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   `SQLAgentOperatorRole`, SMO names a step's proxy only if msdb shows that proxy to the login, so a job with a step of
   another subsystem than T-SQL that names no proxy is scripted with a warning to check its steps. A job name that two jobs share (a
   multi-server job from a master server and a local job) is refused as ambiguous. A cloud database has no Agent to script.
-  As for every kind Script As can write, Search Objects' details pane shows a selected job's, alert's or operator's CREATE
-  script.
+  As for every kind Script As can write, Search Objects' details pane shows a selected job's, alert's, operator's or proxy's CREATE
+  script alongside its live properties, steps, schedules, notifications or references.
 
 ## UI layout and contracts
 

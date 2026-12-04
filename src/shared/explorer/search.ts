@@ -61,16 +61,27 @@ export const objectSearchLimits = {
   bigQuery: { listPages: 500, datasets: 32, details: 64, columns: 10_000, factChars: 1024, maxProjects: 500, maxProjectsCap: 5000, projects: 16, starredProjects: 200, largeListings: 4, detailObjects: 4096 }
 } as const
 
-/** The kinds the index holds, as Object Explorer names them: every kind it lists but the server, return values and the SSIS
- *  Catalog's (tests/object-search.test.ts checks this against the catalogue). */
+/** Indexed kinds that have no node of their own in Object Explorer: Agent job steps, schedules and categories, and SSIS Catalog
+ *  parameters and environment variables (opened in their parent's editor or the Schedules document). */
+export const searchOnlyKinds = ['agentJobStep', 'agentSchedule', 'agentCategory', 'ssisParameter', 'ssisEnvironmentVariable'] as const
+export type SearchOnlyKind = typeof searchOnlyKinds[number]
+export type SearchObjectKind = NodeKind | SearchOnlyKind
+/** An ObjectRef widened to the search-only kinds, so non-tree hits keep their identity cleanly without loosening Object Explorer's refs. */
+export type SearchObjectRef = Omit<ObjectRef, 'kind'> & { readonly kind: SearchObjectKind }
+export const isSearchOnlyKind = (kind: string): kind is SearchOnlyKind => (searchOnlyKinds as readonly string[]).includes(kind)
+
+/** The kinds the index holds: every kind Object Explorer lists (but the server, return values, Agent's node/monitor/subsystems/logs
+ *  and SSISDB's catalog node) plus `searchOnlyKinds` (tests/object-search.test.ts checks this against the catalogue). */
 export const searchKinds = [
   'table', 'view', 'procedure', 'function', 'synonym', 'sequence', 'trigger', 'type', 'tableType', 'databaseTrigger',
   'login', 'serverRole', 'credential', 'cryptographicProvider', 'audit', 'serverAuditSpecification', 'backupDevice', 'linkedServer', 'serverTrigger',
   'database', 'user', 'databaseRole', 'applicationRole', 'schema', 'assembly', 'asymmetricKey', 'certificate', 'symmetricKey', 'columnMasterKey',
   'columnEncryptionKey', 'databaseAuditSpecification', 'externalDataSource', 'externalFileFormat', 'fullTextCatalog', 'fullTextStoplist', 'partitionScheme',
   'partitionFunction', 'searchPropertyList', 'planGuide', 'xmlSchemaCollection', 'rule', 'default', 'securityPolicy',
-  'column', 'key', 'constraint', 'index', 'statistic', 'parameter', 'agentJob', 'agentAlert', 'agentOperator'
-] as const satisfies readonly NodeKind[]
+  'column', 'key', 'constraint', 'index', 'statistic', 'parameter',
+  'agentJob', 'agentJobStep', 'agentSchedule', 'agentAlert', 'agentOperator', 'agentProxy', 'agentCategory',
+  'ssisFolder', 'ssisProject', 'ssisPackage', 'ssisEnvironment', 'ssisParameter', 'ssisEnvironmentVariable'
+] as const satisfies readonly SearchObjectKind[]
 /** BigQuery's indexed kinds (ObjectSearchService.BigQueryKinds): every kind Object Explorer lists for BigQuery but the project. */
 export const bigQuerySearchKinds = ['bqDataset', 'bqTable', 'bqView', 'bqMaterializedView', 'bqExternalTable', 'bqRoutine', 'bqModel', 'bqColumn'] as const satisfies readonly NodeKind[]
 /** BigQuery kinds split by subtype, each a filter of its own (SearchQuery.Variants): a plain kind then keeps only its objects
@@ -87,11 +98,12 @@ export function providerSearchKinds(provider: ProviderId, kinds?: readonly Searc
   const own = provider === 'bigquery' ? (value: string) => value.startsWith('bq') : (value: string) => !value.startsWith('bq')
   return (kinds ?? searchKindFilters).filter(own)
 }
-/** SQL Server Agent's indexed kinds (SQL Server only), under Search Objects' Other type. */
-export const agentSearchKinds = ['agentJob', 'agentAlert', 'agentOperator'] as const satisfies readonly SearchKind[]
-/** Kinds Object Explorer lists that the index does not hold (ObjectSearchService.Unindexed): Agent's proxies, their
- *  subsystems and error logs, which only a sysadmin may read. */
-export const unindexedKinds = ['agentProxySubsystem', 'agentProxy', 'agentErrorLog'] as const satisfies readonly NodeKind[]
+/** SQL Server Agent's indexed kinds (SQL Server only). */
+export const agentSearchKinds = ['agentJob', 'agentJobStep', 'agentSchedule', 'agentAlert', 'agentOperator', 'agentProxy', 'agentCategory'] as const satisfies readonly SearchKind[]
+/** SSIS Catalog (SSISDB)'s indexed kinds (SQL Server only). */
+export const ssisSearchKinds = ['ssisFolder', 'ssisProject', 'ssisPackage', 'ssisEnvironment', 'ssisParameter', 'ssisEnvironmentVariable'] as const satisfies readonly SearchKind[]
+/** Kinds Object Explorer lists that the index does not hold (ObjectSearchService.Unindexed): Agent's proxy subsystems and error logs. */
+export const unindexedKinds = ['agentProxySubsystem', 'agentErrorLog'] as const satisfies readonly NodeKind[]
 export const searchScopes = ['all', 'names', 'definitions'] as const
 export type SearchScope = typeof searchScopes[number]
 /** exact: the text as typed (with Match Case, Whole Word, wildcards or Regex); fuzzy: names also match approximately, word by
@@ -130,9 +142,15 @@ export const searchTypes = [
     'login', 'serverRole', 'credential', 'cryptographicProvider', 'audit', 'serverAuditSpecification', 'user', 'databaseRole', 'applicationRole', 'asymmetricKey',
     'certificate', 'symmetricKey', 'columnMasterKey', 'columnEncryptionKey', 'databaseAuditSpecification', 'securityPolicy'
   ], providers: sqlServer },
+  { id: 'agentJobs', label: 'Agent Jobs', kinds: ['agentJob'], providers: sqlServer },
+  { id: 'agentSteps', label: 'Job Steps', kinds: ['agentJobStep'], providers: sqlServer },
+  { id: 'agentSchedules', label: 'Schedules', kinds: ['agentSchedule'], providers: sqlServer },
+  { id: 'agentOther', label: 'Alerts, Operators & More', kinds: ['agentAlert', 'agentOperator', 'agentProxy', 'agentCategory'], providers: sqlServer },
+  { id: 'ssisPackages', label: 'SSIS Packages', kinds: ['ssisPackage'], providers: sqlServer },
+  { id: 'ssisCatalog', label: 'SSIS Catalog', kinds: ['ssisFolder', 'ssisProject', 'ssisEnvironment', 'ssisParameter', 'ssisEnvironmentVariable'], providers: sqlServer },
   { id: 'other', label: 'Other', kinds: [
     'synonym', 'sequence', 'database', 'assembly', 'backupDevice', 'linkedServer', 'externalDataSource', 'externalFileFormat', 'fullTextCatalog', 'fullTextStoplist',
-    'partitionScheme', 'partitionFunction', 'searchPropertyList', 'planGuide', 'agentJob', 'agentAlert', 'agentOperator'
+    'partitionScheme', 'partitionFunction', 'searchPropertyList', 'planGuide'
   ], providers: sqlServer }
 ] as const satisfies readonly { readonly id: string; readonly label: string; readonly kinds: readonly SearchKindFilter[]; readonly providers: readonly ProviderId[] }[]
 export type SearchType = typeof searchTypes[number]['id']
@@ -143,11 +161,13 @@ export function searchTypesFor(providers: ReadonlySet<ProviderId>): readonly typ
 
 /** A result's kind badge: its tone (a theme key, `searchKind.<tone>Background`) and a letter, as Search Objects' mock draws
  *  T, V, P and F (the tone and the path tell kinds that share a letter apart); tests/object-search.test.ts checks every kind has one. */
-export const searchKindTones = ['table', 'view', 'procedure', 'function', 'column', 'key', 'security', 'database', 'other'] as const
+export const searchKindTones = ['table', 'view', 'procedure', 'function', 'column', 'key', 'security', 'database', 'agent', 'schedule', 'ssis', 'other'] as const
 export type SearchKindTone = typeof searchKindTones[number]
 const typeTones: Record<SearchType, SearchKindTone> = {
   tables: 'table', views: 'view', columns: 'column', procedures: 'procedure', functions: 'function', parameters: 'column', triggers: 'procedure',
   indexes: 'key', schemas: 'database', types: 'other', security: 'security', other: 'other',
+  agentJobs: 'agent', agentSteps: 'agent', agentSchedules: 'schedule', agentOther: 'agent',
+  ssisPackages: 'ssis', ssisCatalog: 'ssis',
   bqMaterializedViews: 'view', bqExternalTables: 'table', bqSnapshots: 'table', bqClones: 'table', bqRoutines: 'function',
   bqTableFunctions: 'function', bqModels: 'other', bqDatasets: 'database'
 }
@@ -158,7 +178,8 @@ const kindLetters: Record<SearchKind, string> = {
   symmetricKey: 'K', columnMasterKey: 'K', columnEncryptionKey: 'K', databaseAuditSpecification: 'A', externalDataSource: 'E', externalFileFormat: 'E',
   fullTextCatalog: 'X', fullTextStoplist: 'X', partitionScheme: 'P', partitionFunction: 'P', searchPropertyList: 'X', planGuide: 'G',
   xmlSchemaCollection: 'X', rule: 'R', default: 'D', securityPolicy: 'P', column: 'C', key: 'K', constraint: 'K', index: 'I', statistic: 'S', parameter: 'A',
-  agentJob: 'J', agentAlert: 'A', agentOperator: 'O',
+  agentJob: 'J', agentJobStep: 'ST', agentSchedule: 'SC', agentAlert: 'A', agentOperator: 'O', agentProxy: 'PX', agentCategory: 'CT',
+  ssisFolder: 'FD', ssisProject: 'PJ', ssisPackage: 'PK', ssisEnvironment: 'EN', ssisParameter: 'PA', ssisEnvironmentVariable: 'EV',
   // BigQuery, as Search Objects' mock draws them: M a materialized view, R a routine, ML a model.
   bqDataset: 'D', bqTable: 'T', bqView: 'V', bqMaterializedView: 'M', bqExternalTable: 'E', bqRoutine: 'R', bqModel: 'ML', bqColumn: 'C'
 }
@@ -222,10 +243,11 @@ export interface ObjectIndexParams {
    *  on; absent leaves the limit as it is. Nothing held is dropped when it is lowered. */
   readonly memoryLimitMiB?: number
 }
-/** `agent`: SQL Server Agent's objects were left out, not the database named (msdb, where they are read). `project`: a BigQuery
- *  dataset's project (`database` is the dataset, or empty when the project's listing failed). `details`: the dataset is indexed, but
- *  some of its objects' details (pass 2) could not be read. */
-export interface ObjectIndexSkip { readonly database: string; readonly code: string; readonly message: string; readonly agent?: boolean; readonly project?: string; readonly details?: boolean }
+/** `agent`: SQL Server Agent's objects were left out, not the database named (msdb, where they are read). `ssis`: SSIS Catalog's
+ *  objects were left out, not the database named (SSISDB, where they are read). `project`: a BigQuery dataset's project
+ *  (`database` is the dataset, or empty when the project's listing failed). `details`: the dataset is indexed, but some of its
+ *  objects' details (pass 2) could not be read. */
+export interface ObjectIndexSkip { readonly database: string; readonly code: string; readonly message: string; readonly agent?: boolean; readonly ssis?: boolean; readonly project?: string; readonly details?: boolean }
 /** none: never built; building: a build is reading; ready: the last build ended. `indexed` counts the databases read so far. */
 export interface ObjectIndexStatus {
   readonly state: 'none' | 'building' | 'ready'
@@ -312,8 +334,8 @@ export interface DefinitionMatch {
 /** A date-sharded table group (events_20260101, …) a BigQuery hit stands for: its prefix, shards and first and last date suffix. */
 export interface BigQueryShards { readonly prefix: string; readonly count: number; readonly first: string; readonly last: string }
 export interface ObjectSearchHit {
-  readonly object: ObjectRef
-  /** The folder that lists the object; '' for a BigQuery dataset, which its project lists directly. */
+  readonly object: SearchObjectRef
+  /** The folder that lists the object; '' for a BigQuery dataset, SSIS folder, Agent schedule or category, which have no static folder. */
   readonly folder: FolderId | ''
   /** schema.name, parentSchema.parent.name for a child (a column, key or trigger), or the name alone. */
   readonly label: string
@@ -323,8 +345,8 @@ export interface ObjectSearchHit {
   readonly approximate?: boolean
   readonly modified?: string
   readonly definition?: DefinitionMatch
-  /** The node's subtype, where the index knows it (a foreign key, an inline function, a SQL login). */
-  readonly subtype?: NodeSubtype
+  /** The node's subtype, where the index knows it (a foreign key, an inline function, a SQL login, a job step subsystem, a category class). */
+  readonly subtype?: NodeSubtype | string
   /** The folder that lists a child's parent (a graph table's columns are under Tables › Graph Tables). */
   readonly parentFolder?: FolderId
   /** The table (in the hit's database, listed in `folder`) whose history row is a temporal or ledger history table: the hit
@@ -335,28 +357,44 @@ export interface ObjectSearchHit {
   /** A BigQuery table that stands for its date-sharded group (it is the newest shard). */
   readonly shards?: BigQueryShards
 }
-/** A hit's name as its row shows it, with the match's range in it: a BigQuery object's or column's label without its dataset,
- *  which the path names (orders, orders.address.city). */
-export function searchHitLabel(hit: ObjectSearchHit): { readonly text: string; readonly range?: readonly [number, number] } {
-  const dataset = hit.object.project !== undefined && hit.object.kind !== 'bqDataset' ? hit.object.dataset : undefined
-  if (dataset === undefined || !hit.label.startsWith(dataset + '.')) return { text: hit.label, ...hit.range ? { range: hit.range } : {} }
-  const cut = dataset.length + 1, text = hit.label.slice(cut)
+const stripPrefix = (hit: ObjectSearchHit, prefix: string): { readonly text: string; readonly range?: readonly [number, number] } => {
+  if (!hit.label.startsWith(prefix)) return { text: hit.label, ...hit.range ? { range: hit.range } : {} }
+  const cut = prefix.length, text = hit.label.slice(cut)
   if (!hit.range) return { text }
-  // A match inside the dataset name is not in the text shown: what is left of it, if any, is marked.
   const start = Math.max(0, hit.range[0] - cut), end = Math.max(0, hit.range[0] + hit.range[1] - cut)
   return end > start ? { text, range: [start, end - start] } : { text }
+}
+/** A hit's name as its row shows it, with the match's range in it: a BigQuery object's or column's label without its dataset,
+ *  and an SSIS Catalog object's label without the folder/project prefix that the path already shows. */
+export function searchHitLabel(hit: ObjectSearchHit): { readonly text: string; readonly range?: readonly [number, number] } {
+  const { object } = hit
+  if (object.project !== undefined && object.kind !== 'bqDataset' && object.dataset !== undefined) return stripPrefix(hit, object.dataset + '.')
+  if (object.ssisFolder !== undefined) {
+    if (object.kind === 'ssisParameter' && object.schema !== undefined) return stripPrefix(hit, `${object.schema}.`)
+    if ((object.kind === 'ssisPackage' || object.kind === 'ssisParameter') && object.ssisProject !== undefined)
+      return stripPrefix(hit, `${object.ssisFolder}.${object.ssisProject}.`)
+    if (object.kind === 'ssisEnvironmentVariable' && object.schema !== undefined)
+      return stripPrefix(hit, `${object.ssisFolder}.${object.schema}.`)
+    if (object.kind === 'ssisProject' || object.kind === 'ssisEnvironment' || object.kind === 'ssisEnvironmentVariable')
+      return stripPrefix(hit, `${object.ssisFolder}.`)
+  }
+  return { text: hit.label, ...hit.range ? { range: hit.range } : {} }
 }
 
 /** Whether a hit is a BigQuery object (its ref names a project). */
 export const isBigQueryHit = (hit: ObjectSearchHit): boolean => hit.object.project !== undefined
+/** Whether a hit is an SSIS Catalog object. */
+export const isSsisHit = (hit: ObjectSearchHit): boolean => hit.object.kind.startsWith('ssis')
+/** Whether a hit is a SQL Server Agent object. */
+export const isAgentHit = (hit: ObjectSearchHit): boolean => hit.object.kind.startsWith('agent')
 /** A search hit's names as Copy gives them: `qualified` brackets only the parts that need it, `bracketed` every part. */
 export interface SearchHitNames {
   readonly name: string
   /** In a schema (the object's, or its parent's for a column, key or trigger): schema, parent and name. */
   readonly schema?: string
-  /** With the schema-qualified name, the database first; a BigQuery object's backtick-quoted path. */
+  /** With the schema-qualified name, the database first; a BigQuery object's backtick-quoted path; an SSIS Catalog path. */
   readonly qualified?: string
-  /** Every part bracketed; none for a BigQuery object. */
+  /** Every part bracketed; none for a BigQuery or SSIS Catalog object. */
   readonly bracketed?: string
 }
 /**
@@ -365,7 +403,7 @@ export interface SearchHitNames {
  * identifier or is a reserved keyword, as a query needs it; Bracketed brackets every part. An object outside a schema (a login,
  * a database, a database user) has only its name.
  */
-export function searchHitNames(object: ObjectRef): SearchHitNames {
+export function searchHitNames(object: SearchObjectRef): SearchHitNames {
   const name = object.name ?? ''
   // BigQuery: the name, and the backtick-quoted full name (`project.dataset.table`, a column's table path then its field path) as
   // its fully qualified one; BigQuery has no schema-qualified or bracketed form.
@@ -375,6 +413,14 @@ export function searchHitNames(object: ObjectRef): SearchHitNames {
       : bigQueryPath(...[object.project, object.dataset, name].filter((part): part is string => part !== undefined))
     return { name, qualified: full }
   }
+  // SSIS Catalog: the name, and the `\SSISDB\folder\project\...` path as its fully qualified form.
+  if (object.kind.startsWith('ssis')) {
+    const parts = ['SSISDB', ...object.ssisFolder ? [object.ssisFolder] : [], ...object.ssisProject ? [object.ssisProject] : [],
+      ...object.schema ? [object.schema] : [], ...name ? [name] : []]
+    return { name, qualified: '\\' + parts.join('\\') }
+  }
+  // Agent job step: the step's name, and `<job>.<step>` as qualified (not a T-SQL schema).
+  if (object.kind === 'agentJobStep') return { name, ...object.schema ? { qualified: `${object.schema}.${name}` } : {} }
   const schema = object.parent ? object.parent.schema : object.schema
   if (!schema) return { name, bracketed: bracketName(name) }
   const parts = [schema, ...object.parent ? [object.parent.name] : [], name]

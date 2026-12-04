@@ -401,6 +401,7 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
     private ResourceSet? resource;
     private DatabaseIndex? server;
     private DatabaseIndex? agent;
+    private DatabaseIndex? ssis;
     public bool Disposed { get; private set; }
     /// <summary>Told of every read this index holds and of every unit it drops as gone (<see cref="IndexStoreSink"/>), under the
     /// index's gate so the store hears of a unit's reads in the order they were held; null while nothing is saved for the
@@ -411,20 +412,23 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
     public ResourceSet? Resource { get { lock (gate) return resource; } }
     /// <summary>The server's own objects, whose refs name no database.</summary>
     public DatabaseIndex? Server { get { lock (gate) return server; } }
-    public int Objects { get { lock (gate) return databases.Values.Sum(value => value.Table.Count) + (resource?.Table.Count ?? 0) + (server?.Table.Count ?? 0) + (agent?.Table.Count ?? 0); } }
-    /// <summary>SQL Server Agent's objects (jobs, alerts, operators), read apart from the server's, whose refs name no database.</summary>
+    public int Objects { get { lock (gate) return databases.Values.Sum(value => value.Table.Count) + (resource?.Table.Count ?? 0) + (server?.Table.Count ?? 0) + (agent?.Table.Count ?? 0) + (ssis?.Table.Count ?? 0); } }
+    /// <summary>SQL Server Agent's objects (jobs, steps, schedules, alerts, operators, proxies, categories), read apart from the server's, whose refs name no database.</summary>
     public DatabaseIndex? Agent { get { lock (gate) return agent; } }
-    /// <summary>Every database index it holds, the server's and Agent's included, read together (the Memory panel's Nerd metrics).</summary>
+    /// <summary>SSIS Catalog (SSISDB) objects (folders, projects, packages, environments, parameters, variables), read apart from SSISDB's relational schema, whose refs name no database.</summary>
+    public DatabaseIndex? Ssis { get { lock (gate) return ssis; } }
+    /// <summary>Every database index it holds, the server's, Agent's and SSIS's included, read together (the Memory panel's Nerd metrics).</summary>
     public List<DatabaseIndex> Held
     {
         get
         {
             lock (gate)
             {
-                var held = new List<DatabaseIndex>(databases.Count + 2);
+                var held = new List<DatabaseIndex>(databases.Count + 3);
                 held.AddRange(databases.Values);
                 if (server is not null) held.Add(server);
                 if (agent is not null) held.Add(agent);
+                if (ssis is not null) held.Add(ssis);
                 return held;
             }
         }
@@ -440,6 +444,31 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
             Settle(agent, value);
             agent = value;
             Sink?.Held(IndexUnitKind.Agent, value);
+        }
+    }
+
+    /// <summary>Holds SSIS Catalog's objects in place of those held before, as <see cref="PutAgent"/>.</summary>
+    public void PutSsis(DatabaseIndex value)
+    {
+        lock (gate)
+        {
+            Unlisted(value);
+            if (Disposed) { Drop(value, value.Bytes - value.Credited); return; }
+            Settle(ssis, value);
+            ssis = value;
+            Sink?.Held(IndexUnitKind.Ssis, value);
+        }
+    }
+
+    /// <summary>Drops SSIS Catalog's held objects when SSISDB is no longer listed on the server.</summary>
+    public void ClearSsis()
+    {
+        lock (gate)
+        {
+            if (ssis is null) return;
+            var old = ssis;
+            ssis = null;
+            Drop(old, old.Bytes);
         }
     }
 
@@ -517,6 +546,17 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         }
     }
 
+    /// <summary>SSIS Catalog's objects, pinned as <see cref="GetAndPin"/> pins a database's read.</summary>
+    public DatabaseIndex? PinSsis()
+    {
+        lock (gate)
+        {
+            ssis?.Pin();
+            Pinned?.Invoke(ssis);
+            return ssis;
+        }
+    }
+
     /// <summary>A check's hook: called under the gate with each predecessor a rebuild pins (null when nothing was held).</summary>
     internal Action<DatabaseIndex?>? Pinned { get; set; }
 
@@ -568,6 +608,7 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
                 if (current(value)) sink.Held(value);
             if (server is not null) sink.Held(IndexUnitKind.Server, server);
             if (agent is not null) sink.Held(IndexUnitKind.Agent, agent);
+            if (ssis is not null) sink.Held(IndexUnitKind.Ssis, ssis);
             if (resource is not null) sink.HeldResource(resource);
         }
     }
@@ -632,6 +673,8 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
             server = null;
             if (agent is not null) Drop(agent, agent.Bytes);
             agent = null;
+            if (ssis is not null) Drop(ssis, ssis.Bytes);
+            ssis = null;
             old = resource;
             resource = null;
         }
@@ -899,6 +942,7 @@ internal static class IndexSearch
         var sources = new List<(string? Database, ObjectTable Table, BigQueryFacts? Facts)>();
         if (query.Database is null && index.Server is { } server) sources.Add((null, server.Table, null));
         if (query.Database is null && index.Agent is { } agent) sources.Add((null, agent.Table, null));
+        if (query.Database is null && index.Ssis is { } ssis) sources.Add((null, ssis.Table, null));
         // A BigQuery search narrowed to a project or dataset keeps only its reads (a dataset's leaves out the project's own entry).
         sources.AddRange(databases.Where(value => (query.Database is null || string.Equals(value.Database, query.Database, StringComparison.Ordinal))
                 && (query.Project is null || string.Equals(value.Database, query.Project, StringComparison.Ordinal))
@@ -1048,10 +1092,24 @@ internal static class IndexSearch
         var via = table.Via(at);
         var modified = table.Modified(at)?.ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
         int[]? range = hit.From < 0 ? null : [hit.From, hit.Length];
-        if (BigQueryFacts.IsBigQuery(table.Kind(at)))
+        var kind = table.Kind(at);
+        if (BigQueryFacts.IsBigQuery(kind))
             return new(BigQueryFacts.RefOf(table, at, hit.Database!), table.Folder(at), label, range, modified, definition, table.Subtype(at), parent < 0 ? null : table.Folder(parent),
-                Approximate: hit.Approximate ? true : null, Type: table.Kind(at) == "bqColumn" ? table.Typed(at)?.TypeName : null, Shards: hit.Facts?.Shards(at));
-        var value = new ObjectRefDto(table.Kind(at), hit.Database, table.Schema(at), table.Name(at), parent < 0 ? null : new ParentRefDto(table.Kind(parent), table.Schema(parent)!, table.Name(parent)));
+                Approximate: hit.Approximate ? true : null, Type: kind == "bqColumn" ? table.Typed(at)?.TypeName : null, Shards: hit.Facts?.Shards(at));
+        if (kind.StartsWith("ssis", StringComparison.Ordinal))
+        {
+            var ssisRef = kind switch
+            {
+                "ssisFolder" => new ObjectRefDto(kind, Name: table.Name(at)),
+                "ssisProject" or "ssisEnvironment" => new ObjectRefDto(kind, Name: table.Name(at), SsisFolder: table.Schema(at)),
+                "ssisPackage" => new ObjectRefDto(kind, Name: table.Name(at), SsisFolder: parent >= 0 ? table.Schema(parent) : null, SsisProject: parent >= 0 ? table.Name(parent) : null),
+                "ssisParameter" => new ObjectRefDto(kind, Schema: table.Schema(at), Name: table.Name(at), SsisFolder: parent >= 0 ? table.Schema(parent) : null, SsisProject: parent >= 0 ? table.Name(parent) : null),
+                "ssisEnvironmentVariable" => new ObjectRefDto(kind, Schema: parent >= 0 ? table.Name(parent) : null, Name: table.Name(at), SsisFolder: parent >= 0 ? table.Schema(parent) : null),
+                _ => new ObjectRefDto(kind, Name: table.Name(at))
+            };
+            return new(ssisRef, table.Folder(at), label, range, modified, definition, table.Subtype(at), parent < 0 ? null : table.Folder(parent), Approximate: hit.Approximate ? true : null);
+        }
+        var value = new ObjectRefDto(kind, hit.Database, table.Schema(at), table.Name(at), parent < 0 ? null : new ParentRefDto(table.Kind(parent), table.Schema(parent)!, table.Name(parent)));
         return new(value, table.Folder(at), label, range, modified,
             definition, table.Subtype(at), parent < 0 ? null : table.Folder(parent), via >= 0 ? new ViaRefDto(table.Schema(via)!, table.Name(via), table.Folder(via)) : null, hit.Approximate ? true : null);
     }

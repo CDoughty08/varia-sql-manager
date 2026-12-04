@@ -73,17 +73,67 @@ internal static class ObjectSearchSql
             : "");
 
     /// <summary>
-    /// SQL Server Agent's named objects, run in msdb through <see cref="ModuleCall"/> where Agent runs, apart from the server batch
-    /// so a refusal skips only Agent kinds. Each row starts with a two-letter code. Only where msdb lets the login read them: the
-    /// jobs it may see (sysjobs_view filters by role; a login in no Agent role may not read it, and gets no jobs rather than an
-    /// error), then the alerts and operators (SQLAgentOperatorRole or sysadmin). Proxies, proxy subsystems and error logs are not
-    /// indexed: subsystems and archives are groupings rather than named objects, and proxies list below each subsystem they serve.
+    /// SQL Server Agent's objects, run in msdb through <see cref="ModuleCall"/> where Agent runs, apart from the server batch
+    /// so a refusal skips only Agent kinds. Each result set starts with a two-letter code and is guarded by HAS_PERMS_BY_NAME so
+    /// lower-privilege logins read what msdb lets them see without an error: jobs (with category id, owner and description),
+    /// job steps (with subsystem, target database and command text when <paramref name="definitions"/> is on), shared and job
+    /// schedules (decoded to human-readable sentences in C#), alerts, operators, proxies and categories. Proxy subsystems and
+    /// error logs remain unindexed.
     /// </summary>
-    public const string Agent = "IF HAS_PERMS_BY_NAME(N'dbo.sysjobs_view', N'OBJECT', N'SELECT') = 1 SELECT 'AJ', j.name, j.date_modified FROM dbo.sysjobs_view AS j;\n"
-        + "IF HAS_PERMS_BY_NAME(N'dbo.sysalerts', N'OBJECT', N'SELECT') = 1 AND HAS_PERMS_BY_NAME(N'dbo.sysoperators', N'OBJECT', N'SELECT') = 1"
-        + " SELECT 'AA', a.name FROM dbo.sysalerts AS a UNION ALL SELECT 'AO', o.name FROM dbo.sysoperators AS o;\n";
+    public static string AgentBatch(bool definitions) =>
+        "IF HAS_PERMS_BY_NAME(N'dbo.sysjobs_view', N'OBJECT', N'SELECT') = 1"
+        + " SELECT 'AJ', j.name, j.date_modified, j.enabled, j.category_id, own.name, j.description"
+        + " FROM dbo.sysjobs_view AS j LEFT JOIN sys.server_principals AS own ON own.sid = j.owner_sid ORDER BY j.name;\n"
+        + "IF HAS_PERMS_BY_NAME(N'dbo.sysjobs_view', N'OBJECT', N'SELECT') = 1 AND HAS_PERMS_BY_NAME(N'dbo.sysjobsteps', N'OBJECT', N'SELECT') = 1"
+        + " SELECT 'AS', j.name, s.step_name, s.subsystem, s.database_name, s.step_id"
+        + (definitions ? ", " + Length("s.command") + ", s.command" : "")
+        + " FROM dbo.sysjobsteps AS s JOIN dbo.sysjobs_view AS j ON j.job_id = s.job_id ORDER BY j.name, s.step_id;\n"
+        + "IF HAS_PERMS_BY_NAME(N'dbo.sysschedules_localserver_view', N'OBJECT', N'SELECT') = 1"
+        + " SELECT 'SC', s.name, s.date_modified, s.enabled, s.freq_type, s.freq_interval, s.freq_subday_type, s.freq_subday_interval,"
+        + " s.freq_relative_interval, s.freq_recurrence_factor, s.active_start_date, s.active_end_date, s.active_start_time, s.active_end_time"
+        + " FROM dbo.sysschedules_localserver_view AS s ORDER BY s.name;\n"
+        + "IF HAS_PERMS_BY_NAME(N'dbo.sysalerts', N'OBJECT', N'SELECT') = 1"
+        + " SELECT 'AA', a.name, a.enabled, a.severity, a.message_id, a.performance_condition, a.notification_message FROM dbo.sysalerts AS a ORDER BY a.name;\n"
+        + "IF HAS_PERMS_BY_NAME(N'dbo.sysoperators', N'OBJECT', N'SELECT') = 1"
+        + " SELECT 'AO', o.name, o.enabled, o.email_address, o.pager_address, o.netsend_address FROM dbo.sysoperators AS o ORDER BY o.name;\n"
+        + "IF HAS_PERMS_BY_NAME(N'dbo.sysproxies', N'OBJECT', N'SELECT') = 1"
+        + " SELECT 'AP', p.name, p.enabled, c.name, p.description FROM dbo.sysproxies AS p LEFT JOIN sys.credentials AS c ON c.credential_id = p.credential_id ORDER BY p.name;\n"
+        + "IF HAS_PERMS_BY_NAME(N'dbo.syscategories', N'OBJECT', N'SELECT') = 1"
+        + " SELECT 'AC', c.name, c.category_id, c.category_class, c.category_type FROM dbo.syscategories AS c ORDER BY c.category_class, c.name;\n";
+
+    /// <summary>The default Agent batch (with definitions).</summary>
+    public static readonly string Agent = AgentBatch(definitions: true);
+
     /// <summary>The Agent batch's literals.</summary>
-    public static readonly IReadOnlySet<string> AgentLiterals = new HashSet<string>(StringComparer.Ordinal) { "N'dbo.sysjobs_view'", "N'dbo.sysalerts'", "N'dbo.sysoperators'", "N'OBJECT'", "N'SELECT'" };
+    public static readonly IReadOnlySet<string> AgentLiterals = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "N'dbo.sysjobs_view'", "N'dbo.sysjobsteps'", "N'dbo.sysschedules_localserver_view'", "N'dbo.sysalerts'",
+        "N'dbo.sysoperators'", "N'dbo.sysproxies'", "N'dbo.syscategories'", "N'OBJECT'", "N'SELECT'"
+    };
+
+    /// <summary>
+    /// SSIS Catalog (SSISDB) objects, run in SSISDB through <see cref="ModuleCall"/> when SSISDB is accessible, apart from the
+    /// relational database read so a refusal skips only SSIS Catalog kinds. Reads folders, projects, packages, environments,
+    /// project/package parameters and environment variables. Sensitive parameter and variable values are NEVER queried
+    /// (guarded with <c>CASE WHEN sensitive = 1 THEN NULL</c>).
+    /// </summary>
+    public static string SsisBatch(bool definitions) =>
+        "IF EXISTS (SELECT 1 FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id WHERE s.name = N'catalog' AND o.name = N'folders')\n"
+        + "BEGIN\n"
+        + "SELECT f.folder_id, f.name, f.created_time" + (definitions ? ", f.description" : "") + " FROM [catalog].[folders] AS f ORDER BY f.folder_id;\n"
+        + "SELECT p.project_id, f.name, p.name, p.last_deployed_time" + (definitions ? ", p.description" : "") + " FROM [catalog].[projects] AS p JOIN [catalog].[folders] AS f ON f.folder_id = p.folder_id ORDER BY p.project_id;\n"
+        + "SELECT pk.project_id, pk.name, pk.entry_point" + (definitions ? ", pk.description" : "") + " FROM [catalog].[packages] AS pk ORDER BY pk.package_id;\n"
+        + "SELECT e.environment_id, f.name, e.name, e.created_time" + (definitions ? ", e.description" : "") + " FROM [catalog].[environments] AS e JOIN [catalog].[folders] AS f ON f.folder_id = e.folder_id ORDER BY e.environment_id;\n"
+        + "SELECT op.project_id, op.object_type, op.object_name, op.parameter_name, op.data_type, op.sensitive"
+        + (definitions ? ", CASE WHEN op.sensitive = 1 THEN NULL ELSE CONVERT(nvarchar(4000), op.default_value) END, CASE WHEN op.sensitive = 1 THEN NULL ELSE CONVERT(nvarchar(4000), op.design_default_value) END, op.referenced_variable_name, op.description" : "")
+        + " FROM [catalog].[object_parameters] AS op WHERE op.object_type IN (20, 30) ORDER BY op.parameter_id;\n"
+        + "SELECT ev.environment_id, ev.name, ev.type, ev.sensitive"
+        + (definitions ? ", CASE WHEN ev.sensitive = 1 THEN NULL ELSE CONVERT(nvarchar(4000), ev.value) END, ev.description" : "")
+        + " FROM [catalog].[environment_variables] AS ev ORDER BY ev.variable_id;\n"
+        + "END;\n";
+
+    /// <summary>The SSIS batch's literals.</summary>
+    public static readonly IReadOnlySet<string> SsisLiterals = new HashSet<string>(StringComparer.Ordinal) { "N'catalog'", "N'folders'" };
 
     /// <summary>
     /// One database's batch, in its order:
@@ -396,7 +446,7 @@ internal static class ObjectSearchSql
     {
         var problems = new List<string>();
         var hashed = new HashSet<string>(OnlyLiterals.Concat(HashLiterals), StringComparer.Ordinal);
-        var texts = new List<string> { Databases, ResourceFingerprint, ModuleCall, ModuleCallIds, Listing, ResourceObjects(true), Server(true, true), Agent };
+        var texts = new List<string> { Databases, ResourceFingerprint, ModuleCall, ModuleCallIds, Listing, ResourceObjects(true), Server(true, true), AgentBatch(false), AgentBatch(true), SsisBatch(false), SsisBatch(true) };
         for (var band = ExplorerCatalog.MinBand; band <= ExplorerCatalog.MaxBand; band++)
         {
             var render = new SqlRender(band);
@@ -422,6 +472,8 @@ internal static class ObjectSearchSql
                 problems.AddRange(CatalogSql.Lint(ResourceObjects(definitions), render, list: false, mayCheckAccess: false).Select(problem => "resource " + problem));
                 foreach (var box in new[] { false, true })
                     problems.AddRange(CatalogSql.Lint(Server(box, definitions), render, list: false, mayCheckAccess: false).Select(problem => "server " + problem));
+                problems.AddRange(CatalogSql.Lint(AgentBatch(definitions), render, list: false, mayCheckAccess: false, AgentLiterals).Select(problem => "agent " + problem));
+                problems.AddRange(CatalogSql.Lint(SsisBatch(definitions), render, list: false, mayCheckAccess: false, SsisLiterals).Select(problem => "ssis " + problem));
             }
             problems.AddRange(CatalogSql.Lint(ResourceFingerprint, render, list: false, mayCheckAccess: false, HashLiterals).Select(problem => "fingerprint " + problem));
             foreach (var serverScope in new[] { false, true })
@@ -432,8 +484,11 @@ internal static class ObjectSearchSql
             texts.Add(Related(render));
             problems.AddRange(CatalogSql.Lint(Related(render), render, list: false, mayCheckAccess: false, OnlyLiterals).Select(problem => "related " + band + " " + problem));
             problems.AddRange(CatalogSql.Lint(Listing, render, list: false, mayCheckAccess: false, HashLiterals).Select(problem => "listing " + problem));
-            problems.AddRange(CatalogSql.Lint(Agent, render, list: false, mayCheckAccess: false, AgentLiterals).Select(problem => "agent " + problem));
         }
+        // SSIS sensitive parameter and variable values must always be masked behind CASE WHEN sensitive = 1 THEN NULL.
+        var ssisFull = SsisBatch(true);
+        if (!ssisFull.Contains("CASE WHEN op.sensitive = 1 THEN NULL", StringComparison.Ordinal) || !ssisFull.Contains("CASE WHEN ev.sensitive = 1 THEN NULL", StringComparison.Ordinal))
+            problems.Add("ssis reads parameter or variable values without masking sensitive rows");
         foreach (var text in texts)
         {
             if (text.Contains("OBJECT_DEFINITION", StringComparison.OrdinalIgnoreCase)) problems.Add("reads OBJECT_DEFINITION");
