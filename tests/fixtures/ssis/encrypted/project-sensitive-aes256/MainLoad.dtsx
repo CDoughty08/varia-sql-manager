@@ -1,0 +1,153 @@
+<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationDate="12/4/2026 3:50:00 PM"
+  DTS:CreationName="Microsoft.Package"
+  DTS:CreatorComputerName="VARIA-FIXTURE"
+  DTS:CreatorName="VARIA\fixture"
+  DTS:Description="SSDT/ManagedDTS golden fixture package"
+  DTS:DTSID="{760ED2C7-3E29-4F74-BCA7-A5865D2AB2BB}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:LastModifiedProductVersion="17.0.1000.7"
+  DTS:LocaleID="1033"
+  DTS:ObjectName="MainLoad"
+  DTS:ProtectionLevel="2"
+  DTS:VersionGUID="{ED5F27B3-9919-44A6-A803-C9D34B5F181E}">
+  <DTS:Property
+    DTS:Name="PackageFormatVersion">8</DTS:Property>
+  <DTS:ConnectionManagers>
+    <DTS:ConnectionManager
+      DTS:refId="Package.ConnectionManagers[PartnerApiHttp]"
+      DTS:CreationName="HTTP"
+      DTS:DTSID="{7C9DC1D7-8BC8-41AA-9600-2B42003BEFBD}"
+      DTS:ObjectName="PartnerApiHttp">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager
+          DTS:ConnectionString="https://partner-api.example.invalid/v1/feed">
+          <DTS:HttpConnection
+            DTS:ServerURL="https://partner-api.example.invalid/v1/feed">
+            <EncryptedData
+              Type="http://www.w3.org/2001/04/xmlenc#Element"
+              Salt="uUoGS2l3YU4="
+              IV="5r74V6VUlagcpUYyCmrRPw==" xmlns="http://www.w3.org/2001/04/xmlenc#">
+              <EncryptionMethod
+                Algorithm="http://www.w3.org/2001/04/xmlenc#aes256-cbc" />
+              <CipherData>
+                <CipherValue>5r74V6VUlagcpUYyCmrRP90QI6nbhZ3u+kjOGeqyKipvXk7LK6M2nILnAlR8JFSN6to9p0Ah7KFKcoiAsoJyMLT+ECwWcCvnShsLniHH8GJ+q/C664g0Os8wpi44PPPlHNSRKwt60kcPp80dNll18jc/en8rjtnq6Ty3R2oi408FlgpNdfD5nkPreYmngJWNlVC5HOYsA6wEzG9px1aHcg==</CipherValue>
+              </CipherData>
+            </EncryptedData>
+            <EncryptedData
+              Type="http://www.w3.org/2001/04/xmlenc#Element"
+              Salt="/ZauH1cd24E="
+              IV="y3bsysZtg8xALmVlHumd/g==" xmlns="http://www.w3.org/2001/04/xmlenc#">
+              <EncryptionMethod
+                Algorithm="http://www.w3.org/2001/04/xmlenc#aes256-cbc" />
+              <CipherData>
+                <CipherValue>y3bsysZtg8xALmVlHumd/mptWyZat9BDCLLq5YaJDT43bqsZrhpTM8ijGUIuf6RND86eGatwnumZtfqWPxa8RY2Geqnh1eg/xdIFTwPpnazolfA+gbetYX8Efyi9ljVTj/09WqiVCUKLElEBpWNLm3q7b8iNch6DsbUEcc0N7uTjuAh2C+aDwK8Zn6LhxpAu</CipherValue>
+              </CipherData>
+            </EncryptedData>
+          </DTS:HttpConnection>
+        </DTS:ConnectionManager>
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+    <DTS:ConnectionManager
+      DTS:refId="Package.ConnectionManagers[SalesStageOleDb]"
+      DTS:CreationName="OLEDB"
+      DTS:DTSID="{A1E7B6E0-FBE8-4AB2-8155-C21A9F030E43}"
+      DTS:ObjectName="SalesStageOleDb">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager
+          DTS:ConnectRetryCount="1"
+          DTS:ConnectRetryInterval="5"
+          DTS:ConnectionString="Data Source=stage-sql.example.invalid;User ID=etl_stage;Initial Catalog=SalesStage;Provider=MSOLEDBSQL.1;Persist Security Info=True;">
+          <EncryptedData
+            Type="http://www.w3.org/2001/04/xmlenc#Element"
+            Salt="WQo1fHPEFwk="
+            IV="Clg0QVbF3kdmDw4yoPP2bQ==" xmlns="http://www.w3.org/2001/04/xmlenc#">
+            <EncryptionMethod
+              Algorithm="http://www.w3.org/2001/04/xmlenc#aes256-cbc" />
+            <CipherData>
+              <CipherValue>Clg0QVbF3kdmDw4yoPP2bRWEy3CYeGNWoyWjr04DnQUuXWu0bL1J9nf9FptzlvAMc8jNCs8571/wHZ/Ka12yADnu/b0OCMkdvabeJtHl8Arro6JCl77EvrPiTh2gZqRurr8DO/DhKhFIKGA50VjJH0FlFnfFtxCNI7Hp/1nA/hu8MU+3WcypLX6SpWBomGEE</CipherValue>
+            </CipherData>
+          </EncryptedData>
+        </DTS:ConnectionManager>
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+  </DTS:ConnectionManagers>
+  <DTS:PackageParameters>
+    <DTS:PackageParameter
+      DTS:CreationName=""
+      DTS:DataType="8"
+      DTS:DTSID="{D64EAA9F-C4B2-4B40-8752-A96BC5991C99}"
+      DTS:ObjectName="BatchLabel">
+      <DTS:Property
+        DTS:DataType="8"
+        DTS:Name="ParameterValue">2026-Q4</DTS:Property>
+    </DTS:PackageParameter>
+    <DTS:PackageParameter
+      DTS:CreationName=""
+      DTS:DataType="8"
+      DTS:Description="Sensitive package API key"
+      DTS:DTSID="{3D38C821-A05E-4228-A53E-1B4467F94282}"
+      DTS:ObjectName="SecretApiKey"
+      DTS:Required="True"
+      DTS:Sensitive="True">
+      <DTS:Property
+        DTS:Name="ParameterValue">
+        <EncryptedData
+          IV="tddMO0dXORKBwywPzfZwOA=="
+          Salt="DY0IXmUpfIY="
+          Type="http://www.w3.org/2001/04/xmlenc#Element" xmlns="http://www.w3.org/2001/04/xmlenc#">
+          <EncryptionMethod
+            Algorithm="http://www.w3.org/2001/04/xmlenc#aes256-cbc" />
+          <CipherData>
+            <CipherValue>tddMO0dXORKBwywPzfZwON6nThG7L2gQmdNwvW+FNI3ogulP2aPaVDjJiiKcTGCE9fdTXOxmvvRQnDLGws+mEDfAfaDFrWGQW0R3oFQrZkH8rl/9BObKTLf45pXQrI8SltR+ckq6no59lEyNoOs+b0w58ZJ89VlIbYBEgIGVKpOuilHz/lTB1MD9Tb5edU2aEz+k112iDUKrfSEqVPTKop9RL7aAGURMSWVLy0idenM=</CipherValue>
+          </CipherData>
+        </EncryptedData>
+      </DTS:Property>
+    </DTS:PackageParameter>
+    <DTS:PackageParameter
+      DTS:CreationName=""
+      DTS:DataType="3"
+      DTS:DTSID="{88D52C05-538E-4B4F-8FB1-1FDC6B7D4E70}"
+      DTS:ObjectName="SecretPin"
+      DTS:Sensitive="True">
+      <DTS:Property
+        DTS:Name="ParameterValue">
+        <EncryptedData
+          IV="AZy8XWKm5vObIeOEbwfn1Q=="
+          Salt="byfcpUfbwCo="
+          Type="http://www.w3.org/2001/04/xmlenc#Element" xmlns="http://www.w3.org/2001/04/xmlenc#">
+          <EncryptionMethod
+            Algorithm="http://www.w3.org/2001/04/xmlenc#aes256-cbc" />
+          <CipherData>
+            <CipherValue>AZy8XWKm5vObIeOEbwfn1a6z7VxPGWW5WEOSx8MF/z6kKZnTENP0xXp6hZ5gfyl7I9X4jjSmXMcKXWLmi/erEau9mjQlv29HbV8/5wOLoyPpoXzO2cT7J9jYOVdn7fePa5pzS02jcYwxm0gFgRdzc2bf+csAyEGKtTkhJAu29NakxbQfZTQJ+JKioreOxQ8S</CipherValue>
+          </CipherData>
+        </EncryptedData>
+      </DTS:Property>
+    </DTS:PackageParameter>
+  </DTS:PackageParameters>
+  <DTS:Variables>
+    <DTS:Variable
+      DTS:CreationName=""
+      DTS:DTSID="{FE26AB93-59C6-4B6F-A6B2-53AA8E6276BF}"
+      DTS:IncludeInDebugDump="2345"
+      DTS:Namespace="User"
+      DTS:ObjectName="RunMode">
+      <DTS:VariableValue
+        DTS:DataType="8">Incremental</DTS:VariableValue>
+    </DTS:Variable>
+  </DTS:Variables>
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\LoadSequence"
+      DTS:CreationName="STOCK:SEQUENCE"
+      DTS:DTSID="{753AEFC4-28B4-4A75-A974-25F088F2B419}"
+      DTS:ExecutableType="STOCK:SEQUENCE"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="LoadSequence">
+      <DTS:Variables />
+      <DTS:Executables />
+    </DTS:Executable>
+  </DTS:Executables>
+</DTS:Executable>

@@ -1011,9 +1011,9 @@ internal static class SsisCoreChecks
         try
         {
             const string secretMarker = "never-leak-this-password";
-            check(!SsisPasswordCrypto.Default.IsImplemented, "SsisPasswordCrypto.Default reports IsImplemented=false by default");
+            check(SsisPasswordCrypto.Default.IsImplemented, "SsisPasswordCrypto.Default reports IsImplemented=true by default");
 
-            static bool ThrowsNotImplementedWithoutSecret(Action act, string secret)
+            static bool ThrowsWithoutSecret(Action act, string expectedCode, string secret)
             {
                 try
                 {
@@ -1022,16 +1022,15 @@ internal static class SsisCoreChecks
                 }
                 catch (SsisCoreException error)
                 {
-                    return error.Code == SsisErrorCodes.NotImplemented
+                    return error.Code == expectedCode
                         && !error.Message.Contains(secret, StringComparison.Ordinal);
                 }
             }
 
-            check(ThrowsNotImplementedWithoutSecret(() => SsisPasswordCrypto.Default.DecryptPackageXml("<x/>", secretMarker), secretMarker)
-                && ThrowsNotImplementedWithoutSecret(() => SsisPasswordCrypto.Default.EncryptPackageXml("<x/>", secretMarker, SsisProtectionLevel.EncryptAllWithPassword), secretMarker)
-                && ThrowsNotImplementedWithoutSecret(() => SsisPasswordCrypto.Default.DecryptSensitiveValue("abc", secretMarker), secretMarker)
-                && ThrowsNotImplementedWithoutSecret(() => SsisPasswordCrypto.Default.EncryptSensitiveValue("plain", secretMarker), secretMarker),
-                "SsisPasswordCrypto.Default stub throws NOT_IMPLEMENTED on all methods without leaking password");
+            var enc = SsisPasswordCrypto.Default.EncryptSensitiveValue("seam-value", secretMarker);
+            check(SsisPasswordCrypto.Default.DecryptSensitiveValue(enc.CiphertextBase64, secretMarker, enc.SaltBase64, enc.IvBase64) == "seam-value"
+                && ThrowsWithoutSecret(() => SsisPasswordCrypto.Default.DecryptSensitiveValue(enc.CiphertextBase64, "wrong-" + secretMarker, enc.SaltBase64, enc.IvBase64), SsisErrorCodes.InvalidPassword, secretMarker),
+                "SsisPasswordCrypto.Default performs real password crypto and never leaks password on errors");
 
             var fake = new StubCrypto();
             SsisPasswordCrypto.Default = fake;
