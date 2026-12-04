@@ -406,6 +406,8 @@ internal static partial class BigQueryExecutionChecks
         await EdgesAsync(check);
         Trace("CancelAsync");
         await CancelAsync(check);
+        Trace("JobSummaryMetadataAsync");
+        await JobSummaryMetadataAsync(check);
     }
 
     public static Task RunStorageAsync(Action<bool, string> check) => StorageReadAsync(check);
@@ -1218,5 +1220,270 @@ internal static partial class BigQueryExecutionChecks
         check(timed.Result is { Status: "timedOut", Error.Code: "TIMEOUT" } && Says(timed.Result, "exceeded its execution timeout")
             && jobs.InsertBodies.Last()["configuration"]?["jobTimeoutMs"]?.ToString() == "1000",
             $"the execution timeout ends the request as timedOut, and the job carries it as jobTimeoutMs: {timed.Result?.Status} {timed.Result?.Error}");
+    }
+
+    static async Task JobSummaryMetadataAsync(Action<bool, string> check)
+    {
+        // Unit check on SqlService.JobSummary: destination table (temporary vs named), timestamps, user, priority, useLegacySql, session, labels, and control/format-char filtering.
+        var tempJob = new Google.Apis.Bigquery.v2.Data.Job
+        {
+            UserEmail = "analyst@example.com",
+            JobReference = new() { ProjectId = "varia-emulator", JobId = "varia_meta_1", Location = "US" },
+            Configuration = new()
+            {
+                Labels = new Dictionary<string, string> { ["varia_client"] = "varia", ["bad\nkey"] = "ignored", [""] = "empty_key", ["zwsp"] = "bad\u200Bval" },
+                Query = new()
+                {
+                    Priority = "INTERACTIVE",
+                    UseLegacySql = false,
+                    MaximumBytesBilled = 5_000_000,
+                    DestinationTable = new() { ProjectId = "varia-emulator", DatasetId = "_7e4a_anon", TableId = "anon_tbl_1" }
+                }
+            },
+            Statistics = new()
+            {
+                CreationTime = 1_700_000_000_000,
+                StartTime = 1_700_000_000_100,
+                EndTime = 1_700_000_000_500,
+                SessionInfo = new() { SessionId = "secret-session-id" },
+                Query = new() { StatementType = "SELECT", TotalBytesProcessed = 4096, TotalBytesBilled = 10_485_760, CacheHit = false, TotalSlotMs = 120 }
+            }
+        };
+        var summary = SqlService.JobSummary("varia-emulator", "US", "varia_meta_1", tempJob);
+        check(summary is
+            {
+                User: "analyst@example.com",
+                CreatedAt: 1_700_000_000_000,
+                StartedAt: 1_700_000_000_100,
+                EndedAt: 1_700_000_000_500,
+                Priority: "INTERACTIVE",
+                UseLegacySql: false,
+                MaximumBytesBilled: 5_000_000,
+                Session: true,
+                Destination: { Project: "varia-emulator", Dataset: "_7e4a_anon", Table: "anon_tbl_1", Temporary: true },
+                Labels.Count: 1
+            } && summary.Labels[0] == new BigQueryJobLabel("varia_client", "varia"),
+            $"SqlService.JobSummary extracts destination temp table, timestamps, user, priority, useLegacySql, session flag, and valid labels: {summary}");
+
+        var namedJob = new Google.Apis.Bigquery.v2.Data.Job
+        {
+            UserEmail = "bad\U000E0001user@example.com",
+            Configuration = new()
+            {
+                Labels = new Dictionary<string, string> { ["tag_cf"] = "val\U000E0020x" },
+                Query = new() { DestinationTable = new() { ProjectId = "varia-emulator", DatasetId = "analytics", TableId = "daily_totals" } }
+            }
+        };
+        var namedSummary = SqlService.JobSummary("varia-emulator", "US", "varia_meta_2", namedJob);
+        check(namedSummary is { User: null, Labels: null, Destination: { Project: "varia-emulator", Dataset: "analytics", Table: "daily_totals", Temporary: false } },
+            $"named destination table has Temporary=false and astral format-char (\\p{{Cf}}) user emails and labels are dropped: {namedSummary}");
+
+        // Failed job suppresses Destination; destructive/non-table DDL suppresses Destination; DML suppresses temporary Destination.
+        var failedJob = new Google.Apis.Bigquery.v2.Data.Job
+        {
+            Status = new() { State = "DONE", ErrorResult = new() { Reason = "invalidQuery", Message = "boom" } },
+            Configuration = new() { Query = new() { DestinationTable = new() { ProjectId = "varia-emulator", DatasetId = "_7e4a_anon", TableId = "never_written" } } },
+            Statistics = new() { Query = new() { StatementType = "SELECT" } }
+        };
+        var dropJob = new Google.Apis.Bigquery.v2.Data.Job
+        {
+            Configuration = new() { Query = new() { DestinationTable = new() { ProjectId = "varia-emulator", DatasetId = "analytics", TableId = "dropped_tbl" } } },
+            Statistics = new() { Query = new() { StatementType = "DROP_TABLE" } }
+        };
+        var createViewJob = new Google.Apis.Bigquery.v2.Data.Job
+        {
+            Configuration = new() { Query = new() { DestinationTable = new() { ProjectId = "varia-emulator", DatasetId = "analytics", TableId = "my_view" } } },
+            Statistics = new() { Query = new() { StatementType = "CREATE_VIEW" } }
+        };
+        var dmlTempJob = new Google.Apis.Bigquery.v2.Data.Job
+        {
+            Configuration = new() { Query = new() { DestinationTable = new() { ProjectId = "varia-emulator", DatasetId = "_7e4a_anon", TableId = "dml_temp" } } },
+            Statistics = new() { Query = new() { StatementType = "UPDATE" } }
+        };
+        check(SqlService.JobSummary("varia-emulator", "US", "j_fail", failedJob).Destination is null
+            && SqlService.JobSummary("varia-emulator", "US", "j_drop", dropJob).Destination is null
+            && SqlService.JobSummary("varia-emulator", "US", "j_view", createViewJob).Destination is null
+            && SqlService.JobSummary("varia-emulator", "US", "j_dml", dmlTempJob).Destination is null
+            && BigQueryCost.SlotTime(1150) == "1.2 s",
+            "failed jobs, DROP/CREATE_VIEW, and DML temp tables suppress Destination; SlotTime rounds half-away-from-zero at 1150 ms");
+
+        // TryAddChildTable enforces IsJobId, MaxSafeInteger, ResultNames.MaxChars clipping, control/format rejection, and MaxChildTableBytes cap.
+        var childList = new List<BigQueryChildTable>();
+        var childBytes = 0;
+        var sampleDest = new BigQueryDestinationTable("varia-emulator", "_anon_ds", "anon_tbl", true);
+        SqlService.TryAddChildTable(childList, ref childBytes, 1, "ok", new BigQueryChild("bad/id", "US", 1, true, "SELECT", null, null, null, Destination: sampleDest), "US", 5);
+        SqlService.TryAddChildTable(childList, ref childBytes, 1, new string('n', ResultNames.MaxChars + 20), new BigQueryChild("child_clip", "US", 2, true, "SELECT", null, null, null, Destination: sampleDest, BytesProcessed: 1024), "US", BigQueryLimits.MaxSafeInteger + 10);
+        SqlService.TryAddChildTable(childList, ref childBytes, 2, "bad\u2028name", new BigQueryChild("child_sep", "US", 3, true, "SELECT", null, null, null, Destination: sampleDest, BytesProcessed: 512), "US", 7);
+        var cappedList = new List<BigQueryChildTable>();
+        var cappedBytes = SqlService.MaxChildTableBytes - 32;
+        SqlService.TryAddChildTable(cappedList, ref cappedBytes, 1, "over", new BigQueryChild("child_cap", "US", 4, true, "SELECT", null, null, null, Destination: sampleDest, BytesProcessed: 512), "US", 1);
+        check(childList.Count == 2
+            && childList[0] is { JobId: "child_clip", Rows: null, Name.Length: ResultNames.MaxChars }
+            && childList[1] is { JobId: "child_sep", Name: null, Rows: 7 }
+            && cappedList.Count == 0,
+            $"TryAddChildTable validates jobId, clips long names, strips line-separator names, drops unsafe row counts, and enforces MaxChildTableBytes: count={childList.Count}, capped={cappedList.Count}");
+
+        // End-to-end query.execute carries destination table on a single query.
+        var jobs = new Jobs
+        {
+            Schema = Schema(Field("n", "INTEGER")),
+            Rows = [Row("1"), Row("2")],
+            Destination = new JsonObject { ["projectId"] = "varia-emulator", ["datasetId"] = "_anon_exec", ["tableId"] = "anon_single_1" }
+        };
+        using (var harness = new Harness(jobs))
+        {
+            await harness.ConnectAsync();
+            var (code, result, _) = await harness.Execute("SELECT 1");
+            check(code == "ok" && result?.Job?.Destination is { Project: "varia-emulator", Dataset: "_anon_exec", Table: "anon_single_1", Temporary: true },
+                $"query.execute reports the finished job's anonymous destination table in QueryResult.Job: {code} {result?.Job?.Destination}");
+        }
+
+        // Multi-statement script child SELECT jobs expose ChildTables with ResultIndex and #Name labels.
+        var scriptJobs = new Jobs
+        {
+            StatementType = "SCRIPT",
+            ScriptChild = true,
+            ScriptChildren = 2,
+            Schema = Schema(Field("n", "INTEGER")),
+            Rows = [Row("1")],
+            Destination = new JsonObject { ["projectId"] = "varia-emulator", ["datasetId"] = "_script_anon", ["tableId"] = "anon_child" }
+        };
+        using (var harness = new Harness(scriptJobs))
+        {
+            await harness.ConnectAsync();
+            harness.Fake.On("GET", Base + "/jobs", request =>
+            {
+                if (HttpUtility.ParseQueryString(request.Uri.Query)["parentJobId"] is not { } parent)
+                    return new(200, "{\"kind\":\"bigquery#jobList\"}");
+                return new(200, new JsonObject
+                {
+                    ["kind"] = "bigquery#jobList",
+                    ["jobs"] = new JsonArray(
+                        new JsonObject
+                        {
+                            ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = "child_1", ["location"] = "US" },
+                            ["state"] = "DONE",
+                            ["status"] = new JsonObject { ["state"] = "DONE" },
+                            ["configuration"] = new JsonObject { ["query"] = new JsonObject { ["destinationTable"] = new JsonObject { ["projectId"] = "varia-emulator", ["datasetId"] = "_script_1", ["tableId"] = "anon_first" } } },
+                            ["statistics"] = new JsonObject { ["parentJobId"] = parent, ["creationTime"] = "1001", ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "2048" } }
+                        },
+                        new JsonObject
+                        {
+                            ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = "child_2", ["location"] = "US" },
+                            ["state"] = "DONE",
+                            ["status"] = new JsonObject { ["state"] = "DONE" },
+                            ["configuration"] = new JsonObject { ["query"] = new JsonObject { ["destinationTable"] = new JsonObject { ["projectId"] = "varia-emulator", ["datasetId"] = "_script_1", ["tableId"] = "anon_second" } } },
+                            ["statistics"] = new JsonObject { ["parentJobId"] = parent, ["creationTime"] = "1002", ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "4096" } }
+                        })
+                }.ToJsonString());
+            });
+            var (code, result, _) = await harness.Execute("-- #Name=\"First\"\nSELECT 1;\n-- #Name=\"Second\"\nSELECT 2;");
+            var childTables = result?.Job?.ChildTables;
+            check(code == "ok" && result?.Job?.Destination is null && childTables is { Count: 2 }
+                && childTables[0] is { ResultIndex: 1, Name: "First", JobId: "child_1", Rows: 1, BytesProcessed: 2048, Destination: { Dataset: "_script_1", Table: "anon_first", Temporary: true } }
+                && childTables[1] is { ResultIndex: 2, Name: "Second", JobId: "child_2", Rows: 1, BytesProcessed: 4096, Destination: { Dataset: "_script_1", Table: "anon_second", Temporary: true } },
+                $"script execution reports ChildTables mapped to ResultIndex and #Name labels: {code} count={childTables?.Count}");
+
+            // Discarded script results skip EXPRESSION children (no ResultIndex shift) and preserve #Name labels with null rows.
+            harness.Fake.On("GET", Base + "/jobs", request =>
+            {
+                if (HttpUtility.ParseQueryString(request.Uri.Query)["parentJobId"] is not { } parent)
+                    return new(200, "{\"kind\":\"bigquery#jobList\"}");
+                return new(200, new JsonObject
+                {
+                    ["kind"] = "bigquery#jobList",
+                    ["jobs"] = new JsonArray(
+                        new JsonObject
+                        {
+                            ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = "child_expr", ["location"] = "US" },
+                            ["state"] = "DONE",
+                            ["status"] = new JsonObject { ["state"] = "DONE" },
+                            ["configuration"] = new JsonObject { ["query"] = new JsonObject { ["destinationTable"] = new JsonObject { ["projectId"] = "varia-emulator", ["datasetId"] = "_script_1", ["tableId"] = "anon_expr" } } },
+                            ["statistics"] = new JsonObject
+                            {
+                                ["parentJobId"] = parent, ["creationTime"] = "1000",
+                                ["query"] = new JsonObject { ["statementType"] = "SELECT" },
+                                ["scriptStatistics"] = new JsonObject { ["evaluationKind"] = "EXPRESSION" }
+                            }
+                        },
+                        new JsonObject
+                        {
+                            ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = "child_1", ["location"] = "US" },
+                            ["state"] = "DONE",
+                            ["status"] = new JsonObject { ["state"] = "DONE" },
+                            ["configuration"] = new JsonObject { ["query"] = new JsonObject { ["destinationTable"] = new JsonObject { ["projectId"] = "varia-emulator", ["datasetId"] = "_script_1", ["tableId"] = "anon_first" } } },
+                            ["statistics"] = new JsonObject { ["parentJobId"] = parent, ["creationTime"] = "1001", ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "2048" } }
+                        },
+                        new JsonObject
+                        {
+                            ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = "child_2", ["location"] = "US" },
+                            ["state"] = "DONE",
+                            ["status"] = new JsonObject { ["state"] = "DONE" },
+                            ["configuration"] = new JsonObject { ["query"] = new JsonObject { ["destinationTable"] = new JsonObject { ["projectId"] = "varia-emulator", ["datasetId"] = "_script_1", ["tableId"] = "anon_second" } } },
+                            ["statistics"] = new JsonObject { ["parentJobId"] = parent, ["creationTime"] = "1002", ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "4096" } }
+                        })
+                }.ToJsonString());
+            });
+            var (discCode, discResult, _) = await harness.Execute("-- #Name=\"First\"\nSELECT 1;\n-- #Name=\"Second\"\nSELECT 2;", args => args["discardResults"] = true);
+            var discChildren = discResult?.Job?.ChildTables;
+            check(discCode == "ok" && discResult?.ResultSets.Count == 0 && discResult?.DiscardedResultSets == 2 && discChildren is { Count: 2 }
+                && discChildren[0] is { ResultIndex: 1, Name: "First", Rows: null, Destination.Table: "anon_first" }
+                && discChildren[1] is { ResultIndex: 2, Name: "Second", Rows: null, Destination.Table: "anon_second" },
+                $"discarded script skips EXPRESSION child and preserves #Name labels on ChildTables with 1-based ResultIndex: {discCode} count={discChildren?.Count} first={discChildren?.FirstOrDefault()}");
+        }
+
+        // Partial-failure script retains ChildTables for statements that succeeded before the failing statement.
+        var failingScriptJobs = new Jobs
+        {
+            StatementType = "SCRIPT",
+            ScriptChild = true,
+            ScriptChildren = 1,
+            Schema = Schema(Field("n", "INTEGER")),
+            Rows = [Row("1")],
+            Failure = Error("invalidQuery", "Division by zero at [2:8]")
+        };
+        using (var harness = new Harness(failingScriptJobs))
+        {
+            await harness.ConnectAsync();
+            harness.Fake.On("GET", Base + "/queries/child_1", new BigQueryFake.Reply(200, new JsonObject
+            {
+                ["kind"] = "bigquery#getQueryResultsResponse",
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = "child_1", ["location"] = "US" },
+                ["jobComplete"] = true,
+                ["totalRows"] = "1",
+                ["schema"] = Schema(Field("n", "INTEGER")),
+                ["rows"] = new JsonArray(Row("1"))
+            }.ToJsonString()));
+            harness.Fake.On("GET", Base + "/jobs", request =>
+            {
+                if (HttpUtility.ParseQueryString(request.Uri.Query)["parentJobId"] is not { } parent)
+                    return new(200, "{\"kind\":\"bigquery#jobList\"}");
+                return new(200, new JsonObject
+                {
+                    ["kind"] = "bigquery#jobList",
+                    ["jobs"] = new JsonArray(
+                        new JsonObject
+                        {
+                            ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = "child_1", ["location"] = "US" },
+                            ["state"] = "DONE",
+                            ["status"] = new JsonObject { ["state"] = "DONE" },
+                            ["configuration"] = new JsonObject { ["query"] = new JsonObject { ["destinationTable"] = new JsonObject { ["projectId"] = "varia-emulator", ["datasetId"] = "_script_partial", ["tableId"] = "anon_ok" } } },
+                            ["statistics"] = new JsonObject { ["parentJobId"] = parent, ["creationTime"] = "1001", ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "1024" } }
+                        },
+                        new JsonObject
+                        {
+                            ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = "child_2", ["location"] = "US" },
+                            ["state"] = "DONE",
+                            ["status"] = new JsonObject { ["state"] = "DONE", ["errorResult"] = Error("invalidQuery", "Division by zero at [2:8]") },
+                            ["statistics"] = new JsonObject { ["parentJobId"] = parent, ["creationTime"] = "1002", ["query"] = new JsonObject { ["statementType"] = "SELECT" } }
+                        })
+                }.ToJsonString());
+            });
+            var (failCode, failResult, _) = await harness.Execute("SELECT 1;\nSELECT 1 / 0;");
+            check(failCode == "ok" && failResult is { Status: "failed", ResultSets.Count: 1 }
+                && failResult.Job?.Destination is null
+                && failResult.Job?.ChildTables is [{ ResultIndex: 1, JobId: "child_1", Destination: { Dataset: "_script_partial", Table: "anon_ok", Temporary: true } }],
+                $"partial-failure script retains succeeded ChildTables on failed QueryResult.Job: {failCode} status={failResult?.Status} children={failResult?.Job?.ChildTables?.Count}");
+        }
     }
 }

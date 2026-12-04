@@ -118,13 +118,21 @@ internal static partial class BigQueryLimits
     }
 }
 
+/// <summary>A BigQuery query job's destination table: an anonymous temporary result table (dataset starting with `_`) or a named table.</summary>
+internal sealed record BigQueryDestinationTable(string Project, string Dataset, string Table, bool Temporary);
+
+/// <summary>A BigQuery script child SELECT job's destination table, mapped to its 1-based result set index and optional `#Name` label.</summary>
+internal sealed record BigQueryChildTable(int ResultIndex, string? Name, string JobId, string? Location, long? Rows, long? BytesProcessed, BigQueryDestinationTable Destination);
+
 /// <summary>
 /// A BigQuery query's job, on its query.execute result: its fully qualified id and, once BigQuery reported them, its
-/// statement type and statistics (bytes processed and billed, cache hit, slot milliseconds). The status bar prices the
-/// bytes (docs/bigquery.md, Cost); figures BigQuery did not report are left out.
+/// statement type, statistics (bytes processed and billed, cache hit, slot milliseconds), destination table(s), and job
+/// metadata. The status bar prices the bytes (docs/bigquery.md, Cost); figures BigQuery did not report are left out.
 /// </summary>
 internal sealed record BigQueryJobSummary(string Project, string JobId, string? Location = null, string? StatementType = null, long? BytesProcessed = null,
-    long? BytesBilled = null, bool? CacheHit = null, long? SlotMs = null);
+    long? BytesBilled = null, bool? CacheHit = null, long? SlotMs = null, string? User = null, long? CreatedAt = null, long? StartedAt = null, long? EndedAt = null,
+    string? Priority = null, bool? UseLegacySql = null, long? MaximumBytesBilled = null, bool? Session = null, List<BigQueryJobLabel>? Labels = null, BigQueryDestinationTable? Destination = null,
+    List<BigQueryChildTable>? ChildTables = null);
 
 /// <summary>bigquery.dryRun's parameters (src/shared/bigquery/dry-run.ts): a connected handle, GoogleSQL text (the editor's,
 /// or the text Execute is about to run) and the tab's default dataset; or, instead of text, Remote: a results.remoteQuery request

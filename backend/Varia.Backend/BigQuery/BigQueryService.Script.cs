@@ -33,8 +33,8 @@ internal sealed partial class BigQueryService
         var project = target.Project!;
         var dataset = target.Dataset!;
         var name = target.Name!;
-        // A new query window runs in the dataset when it is in the billing project; elsewhere the script's full names stand alone.
-        var home = project == connection.Options.Project ? dataset : "";
+        // A new query window runs in the dataset when it is in the billing project (never an anonymous `_`-prefixed dataset); elsewhere the script's full names stand alone.
+        var home = project == connection.Options.Project && !dataset.StartsWith('_') ? dataset : "";
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
         budget.CancelAfter(ScriptLimit);
         try

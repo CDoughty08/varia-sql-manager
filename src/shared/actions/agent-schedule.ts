@@ -110,6 +110,15 @@ function scheduleValues(record: AgentScheduleFields, fields: AgentScheduleFields
     ...!sameTiming(record, fields) ? { timing: timingOf(fields) } : {}
   }
 }
+/** Whether the fields change when the schedule runs (its Enabled or timing), not only its name. */
+export function scheduleRunsEdited(record: AgentScheduleFields, fields: AgentScheduleFields): boolean {
+  const values = scheduleValues(record, fields)
+  return values.enabled !== undefined || values.timing !== undefined
+}
+/** Whether the fields change the schedule as read (its name, Enabled or timing), as the save would send them. */
+export function scheduleEdited(record: AgentScheduleFields, fields: AgentScheduleFields): boolean {
+  return Object.keys(scheduleValues(record, fields)).length > 0
+}
 /** The timing fields alone, normalized as msdb stores them. */
 export function timingOf(fields: AgentScheduleTiming): AgentScheduleTiming {
   const timing = normalizedTiming(fields)
@@ -149,6 +158,11 @@ export const jobScheduleText = {
   unknownOwner: 'Owned by another login: only its owner and sysadmin can change it. Copy it for this job to change when this job runs.',
   shared: (count: number) => `Shared: a change here changes when ${count === 1 ? 'the other job runs' : `the other ${count} jobs run`} too. To change only this job, copy the schedule first.`,
   copy: 'Copy for this job only',
+  sharedEdited: (count: number) => `Also used by ${count === 1 ? 'one other job' : `${count} other jobs`}.`,
+  sharedEditedRuns: (count: number) => `Saving changes when ${count === 1 ? 'it runs' : 'they run'} too:`,
+  sharedEditedRenamed: (count: number) => `Renaming it renames it for ${count === 1 ? 'that job' : 'those jobs'} too:`,
+  sharedEditedUnlisted: (count: number) => `${count === 1 ? 'one job' : `${count} jobs`} Varia could not list`,
+  sharedEditedUnseen: (count: number) => `${count === 1 ? 'one job' : `${count} jobs`} you cannot see`,
   copyName: (name: string) => `${name} (copy)`.slice(0, agentLimits.nameChars),
   removed: 'removed from this job',
   detachKeep: 'Detach it and keep the schedule',
@@ -170,6 +184,7 @@ export const jobScheduleText = {
   pickedGone: (count: number) => count === 1 ? 'A shared schedule you attached was deleted since, so it is no longer attached.' : `${count} shared schedules you attached were deleted since, so they are no longer attached.`,
   onlyYourJobs: 'Only your own jobs are listed.',
   jobsReadFailed: 'Which jobs use it could not be read.',
+  jobsReading: 'Reading which jobs use it…',
   attachHint: 'Attaching adds it to this job when you save; nothing changes on the server until then.',
   noneYet: 'This job has no schedule, so it runs only when started.',
   listFailed: 'The shared schedules could not be read, so only New schedule is offered.'

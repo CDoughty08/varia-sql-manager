@@ -209,8 +209,20 @@ not re-attached yet only attaches, so that job's session and results come back f
   grouping, profile distinct counts and profile minimum and maximum values use the UTC instant down to its microsecond.
 - **Summary.** Messages name the job (`project:LOCATION.job_id`), the rows (`(N rows affected)`, DML's affected rows),
   a DDL statement's completion, and the job's statistics: bytes processed and billed with their price, slot time and
-  cache hit. The summary's `job` carries the same figures, and the Results status shows the bytes processed beside the
-  row count ("1.24 GiB processed · < $0.01"). Each job's start and end also go to the renderer as a `query.job` event
+  cache hit. The summary's `job` carries those figures plus the finished job's destination table (an anonymous temporary
+  result table in a `_`-prefixed dataset, or a named destination table; for multi-statement scripts, `childTables` maps
+  each `SELECT` child's temporary table to its result set index and `#Name` label, including when results are discarded)
+  and Console-parity metadata (user,
+  creation/start/end timestamps, priority, maximum bytes billed, session flag, and labels) with no extra BigQuery API
+  calls. In the Messages tab, finished BigQuery runs render a collapsible **Job Summary Card** with the status pill,
+  copyable Job ID, **Show in Job History**, **Console Link** copy, an expandable **Job details** grid, and a
+  destination/temporary table strip with an approximate 24-hour expiry pill and one-click actions: clicking the
+  hyperlink or **Inspect Properties** opens Varia's own BigQuery Properties tab (a free `tables.get` read that never
+  indexes `_`-prefixed anonymous datasets), **Copy SQL Ref** copies the backtick-quoted `` `project.dataset.table` ``
+  path, **Query in New Tab** opens a pre-filled `SELECT * FROM … LIMIT 1000;` tab, and **Insert** inserts the table
+  reference into the active query editor. Inside the Results pane's compact bottom Messages strip, the card degrades to
+  lean inline Job ID and table-link rows. The Results status shows the bytes processed beside the row count
+  ("1.24 GiB processed · < $0.01"). Each job's start and end also go to the renderer as a `query.job` event
   (docs/ipc.md, Query events).
 - **Error positions.** BigQuery's `[line:column]` positions are the submitted text's; the backend maps them to the
   editor's, adding a selection's first line and, on that line, its first column (`startColumn`).
@@ -228,7 +240,7 @@ read) and reads each finished one in statement order. The listing uses `projecti
 out `statistics.query`, so it names no statement type, rows affected or DDL target. Full jobs carry each statement's SQL,
 so each page is read under 16 MiB: the final listing asks for 200 jobs a page and a poll for 20, a page that fits doubles
 the next (up to 200, and to at most half a size that was too large) and a larger one is asked again with a quarter. Only
-the statistics are decoded and the SQL is never kept. A statement too large to read alone leaves the listing incomplete:
+the statistics and `configuration.query.destinationTable` are decoded, and the SQL is never kept. A statement too large to read alone leaves the listing incomplete:
 a poll's incomplete listing reads nothing and stops the early reads, so statements keep their order, and an incomplete
 final listing says that earlier statements' results may be missing and leaves the transaction unknown. A SELECT's rows become the next result set, a DML statement's affected rows a `(N rows affected)` line, any other statement its completion sentence, and "The script completed." ends
 it. Early results show while the script runs. A listing that fails between polls stops the early reads (`jobs.list`
